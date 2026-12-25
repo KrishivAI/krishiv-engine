@@ -4985,6 +4985,699 @@
 {"function": "xpath_double", "xml": "<1a/>", "path": "count(//node())", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The markup in the document preceding the root element must be well-formed."}}
 {"function": "xpath_number", "xml": "<1a/>", "path": "count(//node())", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The markup in the document preceding the root element must be well-formed."}}
 {"function": "xpath_string", "xml": "<1a/>", "path": "count(//node())", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The markup in the document preceding the root element must be well-formed."}}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@t", "value": ["x y"]}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@t", "value": "true"}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@t", "value": "0"}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@t", "value": "0"}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@t", "value": "0"}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@t", "value": "NaN"}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@t", "value": "NaN"}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@t", "value": "NaN"}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@t", "value": "x y"}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@c", "value": ["  x   y  "]}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@c", "value": "true"}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@c", "value": "0"}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@c", "value": "0"}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@c", "value": "0"}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@c", "value": "NaN"}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@c", "value": "NaN"}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@c", "value": "NaN"}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@c", "value": "  x   y  "}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@e", "value": ["u"]}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@e", "value": "true"}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@e", "value": "0"}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@e", "value": "0"}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@e", "value": "0"}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@e", "value": "NaN"}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@e", "value": "NaN"}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@e", "value": "NaN"}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@e", "value": "u"}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@f", "value": ["d e"]}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@f", "value": "true"}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@f", "value": "0"}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@f", "value": "0"}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@f", "value": "0"}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@f", "value": "NaN"}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@f", "value": "NaN"}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@f", "value": "NaN"}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[1]/@f", "value": "d e"}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[2]/@t", "value": ["\tp q"]}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[2]/@t", "value": "true"}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[2]/@t", "value": "0"}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[2]/@t", "value": "0"}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[2]/@t", "value": "0"}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[2]/@t", "value": "NaN"}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[2]/@t", "value": "NaN"}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[2]/@t", "value": "NaN"}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]><a><b t=\"  x   y  \" c=\"  x   y  \" e=\" u \" /><b t=\"&#9;p &#32;&#32;q\"/></a>", "path": "a/b[2]/@t", "value": "\tp q"}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ATTLIST a p CDATA #IMPLIED q NMTOKENS #IMPLIED r CDATA ' f  g '><!ATTLIST a p NMTOKENS ' d  e ' q CDATA ' d  e ' r NMTOKENS ' d  e '>]><a/>", "path": "concat('[', a/@p, '][', a/@q, '][', a/@r, ']')", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #STRING to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ATTLIST a p CDATA #IMPLIED q NMTOKENS #IMPLIED r CDATA ' f  g '><!ATTLIST a p NMTOKENS ' d  e ' q CDATA ' d  e ' r NMTOKENS ' d  e '>]><a/>", "path": "concat('[', a/@p, '][', a/@q, '][', a/@r, ']')", "value": "true"}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ATTLIST a p CDATA #IMPLIED q NMTOKENS #IMPLIED r CDATA ' f  g '><!ATTLIST a p NMTOKENS ' d  e ' q CDATA ' d  e ' r NMTOKENS ' d  e '>]><a/>", "path": "concat('[', a/@p, '][', a/@q, '][', a/@r, ']')", "value": "0"}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ATTLIST a p CDATA #IMPLIED q NMTOKENS #IMPLIED r CDATA ' f  g '><!ATTLIST a p NMTOKENS ' d  e ' q CDATA ' d  e ' r NMTOKENS ' d  e '>]><a/>", "path": "concat('[', a/@p, '][', a/@q, '][', a/@r, ']')", "value": "0"}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ATTLIST a p CDATA #IMPLIED q NMTOKENS #IMPLIED r CDATA ' f  g '><!ATTLIST a p NMTOKENS ' d  e ' q CDATA ' d  e ' r NMTOKENS ' d  e '>]><a/>", "path": "concat('[', a/@p, '][', a/@q, '][', a/@r, ']')", "value": "0"}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ATTLIST a p CDATA #IMPLIED q NMTOKENS #IMPLIED r CDATA ' f  g '><!ATTLIST a p NMTOKENS ' d  e ' q CDATA ' d  e ' r NMTOKENS ' d  e '>]><a/>", "path": "concat('[', a/@p, '][', a/@q, '][', a/@r, ']')", "value": "NaN"}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ATTLIST a p CDATA #IMPLIED q NMTOKENS #IMPLIED r CDATA ' f  g '><!ATTLIST a p NMTOKENS ' d  e ' q CDATA ' d  e ' r NMTOKENS ' d  e '>]><a/>", "path": "concat('[', a/@p, '][', a/@q, '][', a/@r, ']')", "value": "NaN"}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ATTLIST a p CDATA #IMPLIED q NMTOKENS #IMPLIED r CDATA ' f  g '><!ATTLIST a p NMTOKENS ' d  e ' q CDATA ' d  e ' r NMTOKENS ' d  e '>]><a/>", "path": "concat('[', a/@p, '][', a/@q, '][', a/@r, ']')", "value": "NaN"}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ATTLIST a p CDATA #IMPLIED q NMTOKENS #IMPLIED r CDATA ' f  g '><!ATTLIST a p NMTOKENS ' d  e ' q CDATA ' d  e ' r NMTOKENS ' d  e '>]><a/>", "path": "concat('[', a/@p, '][', a/@q, '][', a/@r, ']')", "value": "[d e][ d  e ][ f  g ]"}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ATTLIST a p BOGUS #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The attribute type is required in the declaration of attribute \"p\" for element \"a\"."}}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ATTLIST a p BOGUS #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The attribute type is required in the declaration of attribute \"p\" for element \"a\"."}}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ATTLIST a p BOGUS #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The attribute type is required in the declaration of attribute \"p\" for element \"a\"."}}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ATTLIST a p BOGUS #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The attribute type is required in the declaration of attribute \"p\" for element \"a\"."}}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ATTLIST a p BOGUS #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The attribute type is required in the declaration of attribute \"p\" for element \"a\"."}}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ATTLIST a p BOGUS #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The attribute type is required in the declaration of attribute \"p\" for element \"a\"."}}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ATTLIST a p BOGUS #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The attribute type is required in the declaration of attribute \"p\" for element \"a\"."}}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ATTLIST a p BOGUS #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The attribute type is required in the declaration of attribute \"p\" for element \"a\"."}}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ATTLIST a p BOGUS #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The attribute type is required in the declaration of attribute \"p\" for element \"a\"."}}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ATTLIST a p cdata #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The attribute type is required in the declaration of attribute \"p\" for element \"a\"."}}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ATTLIST a p cdata #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The attribute type is required in the declaration of attribute \"p\" for element \"a\"."}}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ATTLIST a p cdata #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The attribute type is required in the declaration of attribute \"p\" for element \"a\"."}}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ATTLIST a p cdata #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The attribute type is required in the declaration of attribute \"p\" for element \"a\"."}}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ATTLIST a p cdata #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The attribute type is required in the declaration of attribute \"p\" for element \"a\"."}}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ATTLIST a p cdata #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The attribute type is required in the declaration of attribute \"p\" for element \"a\"."}}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ATTLIST a p cdata #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The attribute type is required in the declaration of attribute \"p\" for element \"a\"."}}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ATTLIST a p cdata #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The attribute type is required in the declaration of attribute \"p\" for element \"a\"."}}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ATTLIST a p cdata #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The attribute type is required in the declaration of attribute \"p\" for element \"a\"."}}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ATTLIST a p (u|v #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The enumerated type list must end with ')' in the \"p\" attribute declaration."}}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ATTLIST a p (u|v #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The enumerated type list must end with ')' in the \"p\" attribute declaration."}}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ATTLIST a p (u|v #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The enumerated type list must end with ')' in the \"p\" attribute declaration."}}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ATTLIST a p (u|v #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The enumerated type list must end with ')' in the \"p\" attribute declaration."}}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ATTLIST a p (u|v #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The enumerated type list must end with ')' in the \"p\" attribute declaration."}}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ATTLIST a p (u|v #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The enumerated type list must end with ')' in the \"p\" attribute declaration."}}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ATTLIST a p (u|v #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The enumerated type list must end with ')' in the \"p\" attribute declaration."}}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ATTLIST a p (u|v #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The enumerated type list must end with ')' in the \"p\" attribute declaration."}}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ATTLIST a p (u|v #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The enumerated type list must end with ')' in the \"p\" attribute declaration."}}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ATTLIST a p NOTATION u #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The '(' character must follow \"NOTATION\" in the \"p\" attribute declaration."}}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ATTLIST a p NOTATION u #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The '(' character must follow \"NOTATION\" in the \"p\" attribute declaration."}}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ATTLIST a p NOTATION u #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The '(' character must follow \"NOTATION\" in the \"p\" attribute declaration."}}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ATTLIST a p NOTATION u #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The '(' character must follow \"NOTATION\" in the \"p\" attribute declaration."}}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ATTLIST a p NOTATION u #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The '(' character must follow \"NOTATION\" in the \"p\" attribute declaration."}}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ATTLIST a p NOTATION u #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The '(' character must follow \"NOTATION\" in the \"p\" attribute declaration."}}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ATTLIST a p NOTATION u #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The '(' character must follow \"NOTATION\" in the \"p\" attribute declaration."}}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ATTLIST a p NOTATION u #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The '(' character must follow \"NOTATION\" in the \"p\" attribute declaration."}}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ATTLIST a p NOTATION u #IMPLIED>]><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The '(' character must follow \"NOTATION\" in the \"p\" attribute declaration."}}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id('x')", "value": [null]}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id('x')", "value": "true"}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id('x')", "value": "0"}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id('x')", "value": "0"}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id('x')", "value": "0"}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id('x')", "value": "NaN"}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id('x')", "value": "NaN"}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id('x')", "value": "NaN"}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id('x')", "value": "A"}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('x x'))", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('x x'))", "value": "true"}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('x x'))", "value": "1"}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('x x'))", "value": "1"}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('x x'))", "value": "1"}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('x x'))", "value": "1.0"}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('x x'))", "value": "1.0"}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('x x'))", "value": "1.0"}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('x x'))", "value": "1"}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id(''))", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id(''))", "value": "false"}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id(''))", "value": "0"}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id(''))", "value": "0"}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id(''))", "value": "0"}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id(''))", "value": "0.0"}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id(''))", "value": "0.0"}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id(''))", "value": "0.0"}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id(''))", "value": "0"}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('y'))", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('y'))", "value": "false"}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('y'))", "value": "0"}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('y'))", "value": "0"}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('y'))", "value": "0"}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('y'))", "value": "0.0"}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('y'))", "value": "0.0"}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('y'))", "value": "0.0"}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('y'))", "value": "0"}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('z'))", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('z'))", "value": "false"}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('z'))", "value": "0"}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('z'))", "value": "0"}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('z'))", "value": "0"}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('z'))", "value": "0.0"}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('z'))", "value": "0.0"}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('z'))", "value": "0.0"}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('z'))", "value": "0"}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "name(id('dflt'))", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #STRING to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "name(id('dflt'))", "value": "true"}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "name(id('dflt'))", "value": "0"}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "name(id('dflt'))", "value": "0"}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "name(id('dflt'))", "value": "0"}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "name(id('dflt'))", "value": "NaN"}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "name(id('dflt'))", "value": "NaN"}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "name(id('dflt'))", "value": "NaN"}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "name(id('dflt'))", "value": "d"}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('w'))", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('w'))", "value": "false"}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('w'))", "value": "0"}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('w'))", "value": "0"}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('w'))", "value": "0"}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('w'))", "value": "0.0"}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('w'))", "value": "0.0"}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('w'))", "value": "0.0"}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id('w'))", "value": "0"}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id(a/r)", "value": [null, null]}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id(a/r)", "value": "true"}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id(a/r)", "value": "0"}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id(a/r)", "value": "0"}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id(a/r)", "value": "0"}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id(a/r)", "value": "NaN"}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id(a/r)", "value": "NaN"}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id(a/r)", "value": "NaN"}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id(a/r)", "value": "A"}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id(a/r[1])", "value": [null, null]}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id(a/r[1])", "value": "true"}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id(a/r[1])", "value": "0"}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id(a/r[1])", "value": "0"}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id(a/r[1])", "value": "0"}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id(a/r[1])", "value": "NaN"}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id(a/r[1])", "value": "NaN"}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id(a/r[1])", "value": "NaN"}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "id(a/r[1])", "value": "A"}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "name(id('x')/..)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #STRING to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "name(id('x')/..)", "value": "true"}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "name(id('x')/..)", "value": "0"}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "name(id('x')/..)", "value": "0"}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "name(id('x')/..)", "value": "0"}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "name(id('x')/..)", "value": "NaN"}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "name(id('x')/..)", "value": "NaN"}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "name(id('x')/..)", "value": "NaN"}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "name(id('x')/..)", "value": "a"}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id(1))", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id(1))", "value": "false"}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id(1))", "value": "0"}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id(1))", "value": "0"}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id(1))", "value": "0"}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id(1))", "value": "0.0"}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id(1))", "value": "0.0"}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id(1))", "value": "0.0"}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED><!ATTLIST d k ID 'dflt'>]><a><b k=\" x \">A</b><b k=\"x\">B</b><b k=\"\">C</b><b k=\"y z\">D</b><c k=\"w\">E</c><d>F</d><r>x dflt x</r><r>w</r></a>", "path": "count(id(1))", "value": "0"}
+{"function": "xpath", "xml": "<a><b k='x'/></a>", "path": "count(id('x'))", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<a><b k='x'/></a>", "path": "count(id('x'))", "value": "false"}
+{"function": "xpath_short", "xml": "<a><b k='x'/></a>", "path": "count(id('x'))", "value": "0"}
+{"function": "xpath_int", "xml": "<a><b k='x'/></a>", "path": "count(id('x'))", "value": "0"}
+{"function": "xpath_long", "xml": "<a><b k='x'/></a>", "path": "count(id('x'))", "value": "0"}
+{"function": "xpath_float", "xml": "<a><b k='x'/></a>", "path": "count(id('x'))", "value": "0.0"}
+{"function": "xpath_double", "xml": "<a><b k='x'/></a>", "path": "count(id('x'))", "value": "0.0"}
+{"function": "xpath_number", "xml": "<a><b k='x'/></a>", "path": "count(id('x'))", "value": "0.0"}
+{"function": "xpath_string", "xml": "<a><b k='x'/></a>", "path": "count(id('x'))", "value": "0"}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ENTITY e \"p\r\nq\rr\">]><a b=\"&e;\">&e;</a>", "path": "a", "value": [null]}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ENTITY e \"p\r\nq\rr\">]><a b=\"&e;\">&e;</a>", "path": "a", "value": "true"}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ENTITY e \"p\r\nq\rr\">]><a b=\"&e;\">&e;</a>", "path": "a", "value": "0"}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ENTITY e \"p\r\nq\rr\">]><a b=\"&e;\">&e;</a>", "path": "a", "value": "0"}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ENTITY e \"p\r\nq\rr\">]><a b=\"&e;\">&e;</a>", "path": "a", "value": "0"}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ENTITY e \"p\r\nq\rr\">]><a b=\"&e;\">&e;</a>", "path": "a", "value": "NaN"}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ENTITY e \"p\r\nq\rr\">]><a b=\"&e;\">&e;</a>", "path": "a", "value": "NaN"}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ENTITY e \"p\r\nq\rr\">]><a b=\"&e;\">&e;</a>", "path": "a", "value": "NaN"}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ENTITY e \"p\r\nq\rr\">]><a b=\"&e;\">&e;</a>", "path": "a", "value": "p\nq\nr"}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ENTITY e \"p\r\nq\rr\">]><a b=\"&e;\">&e;</a>", "path": "a/@b", "value": ["p q r"]}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ENTITY e \"p\r\nq\rr\">]><a b=\"&e;\">&e;</a>", "path": "a/@b", "value": "true"}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ENTITY e \"p\r\nq\rr\">]><a b=\"&e;\">&e;</a>", "path": "a/@b", "value": "0"}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ENTITY e \"p\r\nq\rr\">]><a b=\"&e;\">&e;</a>", "path": "a/@b", "value": "0"}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ENTITY e \"p\r\nq\rr\">]><a b=\"&e;\">&e;</a>", "path": "a/@b", "value": "0"}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ENTITY e \"p\r\nq\rr\">]><a b=\"&e;\">&e;</a>", "path": "a/@b", "value": "NaN"}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ENTITY e \"p\r\nq\rr\">]><a b=\"&e;\">&e;</a>", "path": "a/@b", "value": "NaN"}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ENTITY e \"p\r\nq\rr\">]><a b=\"&e;\">&e;</a>", "path": "a/@b", "value": "NaN"}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ENTITY e \"p\r\nq\rr\">]><a b=\"&e;\">&e;</a>", "path": "a/@b", "value": "p q r"}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ENTITY e \"p&#13;&#10;q\">]><a b=\"&e;\">&e;</a>", "path": "a", "value": [null]}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ENTITY e \"p&#13;&#10;q\">]><a b=\"&e;\">&e;</a>", "path": "a", "value": "true"}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ENTITY e \"p&#13;&#10;q\">]><a b=\"&e;\">&e;</a>", "path": "a", "value": "0"}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ENTITY e \"p&#13;&#10;q\">]><a b=\"&e;\">&e;</a>", "path": "a", "value": "0"}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ENTITY e \"p&#13;&#10;q\">]><a b=\"&e;\">&e;</a>", "path": "a", "value": "0"}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ENTITY e \"p&#13;&#10;q\">]><a b=\"&e;\">&e;</a>", "path": "a", "value": "NaN"}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ENTITY e \"p&#13;&#10;q\">]><a b=\"&e;\">&e;</a>", "path": "a", "value": "NaN"}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ENTITY e \"p&#13;&#10;q\">]><a b=\"&e;\">&e;</a>", "path": "a", "value": "NaN"}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ENTITY e \"p&#13;&#10;q\">]><a b=\"&e;\">&e;</a>", "path": "a", "value": "p\r\nq"}
+{"function": "xpath", "xml": "<!DOCTYPE a [<!ENTITY e \"p&#13;&#10;q\">]><a b=\"&e;\">&e;</a>", "path": "a/@b", "value": ["p  q"]}
+{"function": "xpath_boolean", "xml": "<!DOCTYPE a [<!ENTITY e \"p&#13;&#10;q\">]><a b=\"&e;\">&e;</a>", "path": "a/@b", "value": "true"}
+{"function": "xpath_short", "xml": "<!DOCTYPE a [<!ENTITY e \"p&#13;&#10;q\">]><a b=\"&e;\">&e;</a>", "path": "a/@b", "value": "0"}
+{"function": "xpath_int", "xml": "<!DOCTYPE a [<!ENTITY e \"p&#13;&#10;q\">]><a b=\"&e;\">&e;</a>", "path": "a/@b", "value": "0"}
+{"function": "xpath_long", "xml": "<!DOCTYPE a [<!ENTITY e \"p&#13;&#10;q\">]><a b=\"&e;\">&e;</a>", "path": "a/@b", "value": "0"}
+{"function": "xpath_float", "xml": "<!DOCTYPE a [<!ENTITY e \"p&#13;&#10;q\">]><a b=\"&e;\">&e;</a>", "path": "a/@b", "value": "NaN"}
+{"function": "xpath_double", "xml": "<!DOCTYPE a [<!ENTITY e \"p&#13;&#10;q\">]><a b=\"&e;\">&e;</a>", "path": "a/@b", "value": "NaN"}
+{"function": "xpath_number", "xml": "<!DOCTYPE a [<!ENTITY e \"p&#13;&#10;q\">]><a b=\"&e;\">&e;</a>", "path": "a/@b", "value": "NaN"}
+{"function": "xpath_string", "xml": "<!DOCTYPE a [<!ENTITY e \"p&#13;&#10;q\">]><a b=\"&e;\">&e;</a>", "path": "a/@b", "value": "p  q"}
+{"function": "xpath", "xml": "<a xmlns:xml=\"u\"/>", "path": "count(a/namespace::*)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<a xmlns:xml=\"u\"/>", "path": "count(a/namespace::*)", "value": "true"}
+{"function": "xpath_short", "xml": "<a xmlns:xml=\"u\"/>", "path": "count(a/namespace::*)", "value": "1"}
+{"function": "xpath_int", "xml": "<a xmlns:xml=\"u\"/>", "path": "count(a/namespace::*)", "value": "1"}
+{"function": "xpath_long", "xml": "<a xmlns:xml=\"u\"/>", "path": "count(a/namespace::*)", "value": "1"}
+{"function": "xpath_float", "xml": "<a xmlns:xml=\"u\"/>", "path": "count(a/namespace::*)", "value": "1.0"}
+{"function": "xpath_double", "xml": "<a xmlns:xml=\"u\"/>", "path": "count(a/namespace::*)", "value": "1.0"}
+{"function": "xpath_number", "xml": "<a xmlns:xml=\"u\"/>", "path": "count(a/namespace::*)", "value": "1.0"}
+{"function": "xpath_string", "xml": "<a xmlns:xml=\"u\"/>", "path": "count(a/namespace::*)", "value": "1"}
+{"function": "xpath", "xml": "<a xmlns:xmlns=\"u\"/>", "path": "count(a/namespace::*)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<a xmlns:xmlns=\"u\"/>", "path": "count(a/namespace::*)", "value": "true"}
+{"function": "xpath_short", "xml": "<a xmlns:xmlns=\"u\"/>", "path": "count(a/namespace::*)", "value": "2"}
+{"function": "xpath_int", "xml": "<a xmlns:xmlns=\"u\"/>", "path": "count(a/namespace::*)", "value": "2"}
+{"function": "xpath_long", "xml": "<a xmlns:xmlns=\"u\"/>", "path": "count(a/namespace::*)", "value": "2"}
+{"function": "xpath_float", "xml": "<a xmlns:xmlns=\"u\"/>", "path": "count(a/namespace::*)", "value": "2.0"}
+{"function": "xpath_double", "xml": "<a xmlns:xmlns=\"u\"/>", "path": "count(a/namespace::*)", "value": "2.0"}
+{"function": "xpath_number", "xml": "<a xmlns:xmlns=\"u\"/>", "path": "count(a/namespace::*)", "value": "2.0"}
+{"function": "xpath_string", "xml": "<a xmlns:xmlns=\"u\"/>", "path": "count(a/namespace::*)", "value": "2"}
+{"function": "xpath", "xml": "<a xmlns=\"\"/>", "path": "count(a/namespace::*)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<a xmlns=\"\"/>", "path": "count(a/namespace::*)", "value": "true"}
+{"function": "xpath_short", "xml": "<a xmlns=\"\"/>", "path": "count(a/namespace::*)", "value": "2"}
+{"function": "xpath_int", "xml": "<a xmlns=\"\"/>", "path": "count(a/namespace::*)", "value": "2"}
+{"function": "xpath_long", "xml": "<a xmlns=\"\"/>", "path": "count(a/namespace::*)", "value": "2"}
+{"function": "xpath_float", "xml": "<a xmlns=\"\"/>", "path": "count(a/namespace::*)", "value": "2.0"}
+{"function": "xpath_double", "xml": "<a xmlns=\"\"/>", "path": "count(a/namespace::*)", "value": "2.0"}
+{"function": "xpath_number", "xml": "<a xmlns=\"\"/>", "path": "count(a/namespace::*)", "value": "2.0"}
+{"function": "xpath_string", "xml": "<a xmlns=\"\"/>", "path": "count(a/namespace::*)", "value": "2"}
+{"function": "xpath", "xml": "<a xmlns=\"\"/>", "path": "count(a/@*)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<a xmlns=\"\"/>", "path": "count(a/@*)", "value": "false"}
+{"function": "xpath_short", "xml": "<a xmlns=\"\"/>", "path": "count(a/@*)", "value": "0"}
+{"function": "xpath_int", "xml": "<a xmlns=\"\"/>", "path": "count(a/@*)", "value": "0"}
+{"function": "xpath_long", "xml": "<a xmlns=\"\"/>", "path": "count(a/@*)", "value": "0"}
+{"function": "xpath_float", "xml": "<a xmlns=\"\"/>", "path": "count(a/@*)", "value": "0.0"}
+{"function": "xpath_double", "xml": "<a xmlns=\"\"/>", "path": "count(a/@*)", "value": "0.0"}
+{"function": "xpath_number", "xml": "<a xmlns=\"\"/>", "path": "count(a/@*)", "value": "0.0"}
+{"function": "xpath_string", "xml": "<a xmlns=\"\"/>", "path": "count(a/@*)", "value": "0"}
+{"function": "xpath", "xml": "<a xmlns=\"u\"><b xmlns=\"\"/></a>", "path": "count(a/b/namespace::*)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<a xmlns=\"u\"><b xmlns=\"\"/></a>", "path": "count(a/b/namespace::*)", "value": "true"}
+{"function": "xpath_short", "xml": "<a xmlns=\"u\"><b xmlns=\"\"/></a>", "path": "count(a/b/namespace::*)", "value": "2"}
+{"function": "xpath_int", "xml": "<a xmlns=\"u\"><b xmlns=\"\"/></a>", "path": "count(a/b/namespace::*)", "value": "2"}
+{"function": "xpath_long", "xml": "<a xmlns=\"u\"><b xmlns=\"\"/></a>", "path": "count(a/b/namespace::*)", "value": "2"}
+{"function": "xpath_float", "xml": "<a xmlns=\"u\"><b xmlns=\"\"/></a>", "path": "count(a/b/namespace::*)", "value": "2.0"}
+{"function": "xpath_double", "xml": "<a xmlns=\"u\"><b xmlns=\"\"/></a>", "path": "count(a/b/namespace::*)", "value": "2.0"}
+{"function": "xpath_number", "xml": "<a xmlns=\"u\"><b xmlns=\"\"/></a>", "path": "count(a/b/namespace::*)", "value": "2.0"}
+{"function": "xpath_string", "xml": "<a xmlns=\"u\"><b xmlns=\"\"/></a>", "path": "count(a/b/namespace::*)", "value": "2"}
+{"function": "xpath", "xml": "<a xmlns:p=\"u\"><b xmlns:p=\"\"/></a>", "path": "count(a/b/namespace::*)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<a xmlns:p=\"u\"><b xmlns:p=\"\"/></a>", "path": "count(a/b/namespace::*)", "value": "true"}
+{"function": "xpath_short", "xml": "<a xmlns:p=\"u\"><b xmlns:p=\"\"/></a>", "path": "count(a/b/namespace::*)", "value": "2"}
+{"function": "xpath_int", "xml": "<a xmlns:p=\"u\"><b xmlns:p=\"\"/></a>", "path": "count(a/b/namespace::*)", "value": "2"}
+{"function": "xpath_long", "xml": "<a xmlns:p=\"u\"><b xmlns:p=\"\"/></a>", "path": "count(a/b/namespace::*)", "value": "2"}
+{"function": "xpath_float", "xml": "<a xmlns:p=\"u\"><b xmlns:p=\"\"/></a>", "path": "count(a/b/namespace::*)", "value": "2.0"}
+{"function": "xpath_double", "xml": "<a xmlns:p=\"u\"><b xmlns:p=\"\"/></a>", "path": "count(a/b/namespace::*)", "value": "2.0"}
+{"function": "xpath_number", "xml": "<a xmlns:p=\"u\"><b xmlns:p=\"\"/></a>", "path": "count(a/b/namespace::*)", "value": "2.0"}
+{"function": "xpath_string", "xml": "<a xmlns:p=\"u\"><b xmlns:p=\"\"/></a>", "path": "count(a/b/namespace::*)", "value": "2"}
+{"function": "xpath", "xml": "<a xmlns:p=\"u\"><b xmlns:p=\"\"/></a>", "path": "string(a/b/namespace::p)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #STRING to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<a xmlns:p=\"u\"><b xmlns:p=\"\"/></a>", "path": "string(a/b/namespace::p)", "value": "false"}
+{"function": "xpath_short", "xml": "<a xmlns:p=\"u\"><b xmlns:p=\"\"/></a>", "path": "string(a/b/namespace::p)", "value": "0"}
+{"function": "xpath_int", "xml": "<a xmlns:p=\"u\"><b xmlns:p=\"\"/></a>", "path": "string(a/b/namespace::p)", "value": "0"}
+{"function": "xpath_long", "xml": "<a xmlns:p=\"u\"><b xmlns:p=\"\"/></a>", "path": "string(a/b/namespace::p)", "value": "0"}
+{"function": "xpath_float", "xml": "<a xmlns:p=\"u\"><b xmlns:p=\"\"/></a>", "path": "string(a/b/namespace::p)", "value": "NaN"}
+{"function": "xpath_double", "xml": "<a xmlns:p=\"u\"><b xmlns:p=\"\"/></a>", "path": "string(a/b/namespace::p)", "value": "NaN"}
+{"function": "xpath_number", "xml": "<a xmlns:p=\"u\"><b xmlns:p=\"\"/></a>", "path": "string(a/b/namespace::p)", "value": "NaN"}
+{"function": "xpath_string", "xml": "<a xmlns:p=\"u\"><b xmlns:p=\"\"/></a>", "path": "string(a/b/namespace::p)", "value": ""}
+{"function": "xpath", "xml": "<?xml version='1.1' encoding=\"a b\" standalone = 'no' ?><a>t</a>", "path": "a", "value": [null]}
+{"function": "xpath_boolean", "xml": "<?xml version='1.1' encoding=\"a b\" standalone = 'no' ?><a>t</a>", "path": "a", "value": "true"}
+{"function": "xpath_short", "xml": "<?xml version='1.1' encoding=\"a b\" standalone = 'no' ?><a>t</a>", "path": "a", "value": "0"}
+{"function": "xpath_int", "xml": "<?xml version='1.1' encoding=\"a b\" standalone = 'no' ?><a>t</a>", "path": "a", "value": "0"}
+{"function": "xpath_long", "xml": "<?xml version='1.1' encoding=\"a b\" standalone = 'no' ?><a>t</a>", "path": "a", "value": "0"}
+{"function": "xpath_float", "xml": "<?xml version='1.1' encoding=\"a b\" standalone = 'no' ?><a>t</a>", "path": "a", "value": "NaN"}
+{"function": "xpath_double", "xml": "<?xml version='1.1' encoding=\"a b\" standalone = 'no' ?><a>t</a>", "path": "a", "value": "NaN"}
+{"function": "xpath_number", "xml": "<?xml version='1.1' encoding=\"a b\" standalone = 'no' ?><a>t</a>", "path": "a", "value": "NaN"}
+{"function": "xpath_string", "xml": "<?xml version='1.1' encoding=\"a b\" standalone = 'no' ?><a>t</a>", "path": "a", "value": "t"}
+{"function": "xpath", "xml": "<?xml version=\"2.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "XML version \"2.0\" is not supported, only XML 1.0 is supported."}}
+{"function": "xpath_boolean", "xml": "<?xml version=\"2.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "XML version \"2.0\" is not supported, only XML 1.0 is supported."}}
+{"function": "xpath_short", "xml": "<?xml version=\"2.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "XML version \"2.0\" is not supported, only XML 1.0 is supported."}}
+{"function": "xpath_int", "xml": "<?xml version=\"2.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "XML version \"2.0\" is not supported, only XML 1.0 is supported."}}
+{"function": "xpath_long", "xml": "<?xml version=\"2.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "XML version \"2.0\" is not supported, only XML 1.0 is supported."}}
+{"function": "xpath_float", "xml": "<?xml version=\"2.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "XML version \"2.0\" is not supported, only XML 1.0 is supported."}}
+{"function": "xpath_double", "xml": "<?xml version=\"2.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "XML version \"2.0\" is not supported, only XML 1.0 is supported."}}
+{"function": "xpath_number", "xml": "<?xml version=\"2.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "XML version \"2.0\" is not supported, only XML 1.0 is supported."}}
+{"function": "xpath_string", "xml": "<?xml version=\"2.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "XML version \"2.0\" is not supported, only XML 1.0 is supported."}}
+{"function": "xpath", "xml": "<?xml version=\"1.0\" standalone=\"maybe\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The standalone document declaration value must be \"yes\" or \"no\", not \"maybe\"."}}
+{"function": "xpath_boolean", "xml": "<?xml version=\"1.0\" standalone=\"maybe\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The standalone document declaration value must be \"yes\" or \"no\", not \"maybe\"."}}
+{"function": "xpath_short", "xml": "<?xml version=\"1.0\" standalone=\"maybe\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The standalone document declaration value must be \"yes\" or \"no\", not \"maybe\"."}}
+{"function": "xpath_int", "xml": "<?xml version=\"1.0\" standalone=\"maybe\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The standalone document declaration value must be \"yes\" or \"no\", not \"maybe\"."}}
+{"function": "xpath_long", "xml": "<?xml version=\"1.0\" standalone=\"maybe\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The standalone document declaration value must be \"yes\" or \"no\", not \"maybe\"."}}
+{"function": "xpath_float", "xml": "<?xml version=\"1.0\" standalone=\"maybe\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The standalone document declaration value must be \"yes\" or \"no\", not \"maybe\"."}}
+{"function": "xpath_double", "xml": "<?xml version=\"1.0\" standalone=\"maybe\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The standalone document declaration value must be \"yes\" or \"no\", not \"maybe\"."}}
+{"function": "xpath_number", "xml": "<?xml version=\"1.0\" standalone=\"maybe\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The standalone document declaration value must be \"yes\" or \"no\", not \"maybe\"."}}
+{"function": "xpath_string", "xml": "<?xml version=\"1.0\" standalone=\"maybe\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The standalone document declaration value must be \"yes\" or \"no\", not \"maybe\"."}}
+{"function": "xpath", "xml": "<?xml version=\"1.0\" standalone=\"yes\" encoding=\"UTF-8\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "No more pseudo attributes are allowed."}}
+{"function": "xpath_boolean", "xml": "<?xml version=\"1.0\" standalone=\"yes\" encoding=\"UTF-8\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "No more pseudo attributes are allowed."}}
+{"function": "xpath_short", "xml": "<?xml version=\"1.0\" standalone=\"yes\" encoding=\"UTF-8\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "No more pseudo attributes are allowed."}}
+{"function": "xpath_int", "xml": "<?xml version=\"1.0\" standalone=\"yes\" encoding=\"UTF-8\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "No more pseudo attributes are allowed."}}
+{"function": "xpath_long", "xml": "<?xml version=\"1.0\" standalone=\"yes\" encoding=\"UTF-8\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "No more pseudo attributes are allowed."}}
+{"function": "xpath_float", "xml": "<?xml version=\"1.0\" standalone=\"yes\" encoding=\"UTF-8\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "No more pseudo attributes are allowed."}}
+{"function": "xpath_double", "xml": "<?xml version=\"1.0\" standalone=\"yes\" encoding=\"UTF-8\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "No more pseudo attributes are allowed."}}
+{"function": "xpath_number", "xml": "<?xml version=\"1.0\" standalone=\"yes\" encoding=\"UTF-8\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "No more pseudo attributes are allowed."}}
+{"function": "xpath_string", "xml": "<?xml version=\"1.0\" standalone=\"yes\" encoding=\"UTF-8\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "No more pseudo attributes are allowed."}}
+{"function": "xpath", "xml": "<?xml encoding=\"UTF-8\" version=\"1.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The version is required in the XML declaration."}}
+{"function": "xpath_boolean", "xml": "<?xml encoding=\"UTF-8\" version=\"1.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The version is required in the XML declaration."}}
+{"function": "xpath_short", "xml": "<?xml encoding=\"UTF-8\" version=\"1.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The version is required in the XML declaration."}}
+{"function": "xpath_int", "xml": "<?xml encoding=\"UTF-8\" version=\"1.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The version is required in the XML declaration."}}
+{"function": "xpath_long", "xml": "<?xml encoding=\"UTF-8\" version=\"1.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The version is required in the XML declaration."}}
+{"function": "xpath_float", "xml": "<?xml encoding=\"UTF-8\" version=\"1.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The version is required in the XML declaration."}}
+{"function": "xpath_double", "xml": "<?xml encoding=\"UTF-8\" version=\"1.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The version is required in the XML declaration."}}
+{"function": "xpath_number", "xml": "<?xml encoding=\"UTF-8\" version=\"1.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The version is required in the XML declaration."}}
+{"function": "xpath_string", "xml": "<?xml encoding=\"UTF-8\" version=\"1.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The version is required in the XML declaration."}}
+{"function": "xpath", "xml": "<?xml version=\"1.0\"encoding=\"UTF-8\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "White space is required before the encoding pseudo attribute in the XML declaration."}}
+{"function": "xpath_boolean", "xml": "<?xml version=\"1.0\"encoding=\"UTF-8\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "White space is required before the encoding pseudo attribute in the XML declaration."}}
+{"function": "xpath_short", "xml": "<?xml version=\"1.0\"encoding=\"UTF-8\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "White space is required before the encoding pseudo attribute in the XML declaration."}}
+{"function": "xpath_int", "xml": "<?xml version=\"1.0\"encoding=\"UTF-8\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "White space is required before the encoding pseudo attribute in the XML declaration."}}
+{"function": "xpath_long", "xml": "<?xml version=\"1.0\"encoding=\"UTF-8\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "White space is required before the encoding pseudo attribute in the XML declaration."}}
+{"function": "xpath_float", "xml": "<?xml version=\"1.0\"encoding=\"UTF-8\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "White space is required before the encoding pseudo attribute in the XML declaration."}}
+{"function": "xpath_double", "xml": "<?xml version=\"1.0\"encoding=\"UTF-8\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "White space is required before the encoding pseudo attribute in the XML declaration."}}
+{"function": "xpath_number", "xml": "<?xml version=\"1.0\"encoding=\"UTF-8\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "White space is required before the encoding pseudo attribute in the XML declaration."}}
+{"function": "xpath_string", "xml": "<?xml version=\"1.0\"encoding=\"UTF-8\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "White space is required before the encoding pseudo attribute in the XML declaration."}}
+{"function": "xpath", "xml": "<?xml version=\"1.0\" other=\"1\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "A pseudo attribute name is expected."}}
+{"function": "xpath_boolean", "xml": "<?xml version=\"1.0\" other=\"1\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "A pseudo attribute name is expected."}}
+{"function": "xpath_short", "xml": "<?xml version=\"1.0\" other=\"1\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "A pseudo attribute name is expected."}}
+{"function": "xpath_int", "xml": "<?xml version=\"1.0\" other=\"1\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "A pseudo attribute name is expected."}}
+{"function": "xpath_long", "xml": "<?xml version=\"1.0\" other=\"1\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "A pseudo attribute name is expected."}}
+{"function": "xpath_float", "xml": "<?xml version=\"1.0\" other=\"1\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "A pseudo attribute name is expected."}}
+{"function": "xpath_double", "xml": "<?xml version=\"1.0\" other=\"1\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "A pseudo attribute name is expected."}}
+{"function": "xpath_number", "xml": "<?xml version=\"1.0\" other=\"1\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "A pseudo attribute name is expected."}}
+{"function": "xpath_string", "xml": "<?xml version=\"1.0\" other=\"1\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "A pseudo attribute name is expected."}}
+{"function": "xpath", "xml": "<?xml?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The processing instruction target matching \"[xX][mM][lL]\" is not allowed."}}
+{"function": "xpath_boolean", "xml": "<?xml?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The processing instruction target matching \"[xX][mM][lL]\" is not allowed."}}
+{"function": "xpath_short", "xml": "<?xml?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The processing instruction target matching \"[xX][mM][lL]\" is not allowed."}}
+{"function": "xpath_int", "xml": "<?xml?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The processing instruction target matching \"[xX][mM][lL]\" is not allowed."}}
+{"function": "xpath_long", "xml": "<?xml?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The processing instruction target matching \"[xX][mM][lL]\" is not allowed."}}
+{"function": "xpath_float", "xml": "<?xml?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The processing instruction target matching \"[xX][mM][lL]\" is not allowed."}}
+{"function": "xpath_double", "xml": "<?xml?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The processing instruction target matching \"[xX][mM][lL]\" is not allowed."}}
+{"function": "xpath_number", "xml": "<?xml?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The processing instruction target matching \"[xX][mM][lL]\" is not allowed."}}
+{"function": "xpath_string", "xml": "<?xml?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The processing instruction target matching \"[xX][mM][lL]\" is not allowed."}}
+{"function": "xpath", "xml": "<?XML version=\"1.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The processing instruction target matching \"[xX][mM][lL]\" is not allowed."}}
+{"function": "xpath_boolean", "xml": "<?XML version=\"1.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The processing instruction target matching \"[xX][mM][lL]\" is not allowed."}}
+{"function": "xpath_short", "xml": "<?XML version=\"1.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The processing instruction target matching \"[xX][mM][lL]\" is not allowed."}}
+{"function": "xpath_int", "xml": "<?XML version=\"1.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The processing instruction target matching \"[xX][mM][lL]\" is not allowed."}}
+{"function": "xpath_long", "xml": "<?XML version=\"1.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The processing instruction target matching \"[xX][mM][lL]\" is not allowed."}}
+{"function": "xpath_float", "xml": "<?XML version=\"1.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The processing instruction target matching \"[xX][mM][lL]\" is not allowed."}}
+{"function": "xpath_double", "xml": "<?XML version=\"1.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The processing instruction target matching \"[xX][mM][lL]\" is not allowed."}}
+{"function": "xpath_number", "xml": "<?XML version=\"1.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The processing instruction target matching \"[xX][mM][lL]\" is not allowed."}}
+{"function": "xpath_string", "xml": "<?XML version=\"1.0\"?><a/>", "path": "a", "error": {"cause": "org.xml.sax.SAXParseException", "message": "The processing instruction target matching \"[xX][mM][lL]\" is not allowed."}}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x)", "value": "false"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x)", "value": "0"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x)", "value": "0"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x)", "value": "0"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x)", "value": "0.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x)", "value": "0.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x)", "value": "0.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x)", "value": "0"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant::x)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant::x)", "value": "false"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant::x)", "value": "0"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant::x)", "value": "0"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant::x)", "value": "0"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant::x)", "value": "0.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant::x)", "value": "0.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant::x)", "value": "0.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant::x)", "value": "0"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::x)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::x)", "value": "false"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::x)", "value": "0"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::x)", "value": "0"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::x)", "value": "0"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::x)", "value": "0.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::x)", "value": "0.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::x)", "value": "0.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::x)", "value": "0"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::node()/x)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::node()/x)", "value": "false"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::node()/x)", "value": "0"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::node()/x)", "value": "0"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::node()/x)", "value": "0"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::node()/x)", "value": "0.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::node()/x)", "value": "0.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::node()/x)", "value": "0.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::node()/x)", "value": "0"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(.//x)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(.//x)", "value": "false"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(.//x)", "value": "0"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(.//x)", "value": "0"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(.//x)", "value": "0"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(.//x)", "value": "0.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(.//x)", "value": "0.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(.//x)", "value": "0.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(.//x)", "value": "0"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(./descendant::x)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(./descendant::x)", "value": "false"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(./descendant::x)", "value": "0"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(./descendant::x)", "value": "0"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(./descendant::x)", "value": "0"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(./descendant::x)", "value": "0.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(./descendant::x)", "value": "0.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(./descendant::x)", "value": "0.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(./descendant::x)", "value": "0"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(self::node()/descendant::x)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(self::node()/descendant::x)", "value": "false"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(self::node()/descendant::x)", "value": "0"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(self::node()/descendant::x)", "value": "0"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(self::node()/descendant::x)", "value": "0"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(self::node()/descendant::x)", "value": "0.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(self::node()/descendant::x)", "value": "0.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(self::node()/descendant::x)", "value": "0.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(self::node()/descendant::x)", "value": "0"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::node()/x)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::node()/x)", "value": "false"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::node()/x)", "value": "0"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::node()/x)", "value": "0"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::node()/x)", "value": "0"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::node()/x)", "value": "0.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::node()/x)", "value": "0.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::node()/x)", "value": "0.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::node()/x)", "value": "0"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::node()/descendant-or-self::node()/x)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::node()/descendant-or-self::node()/x)", "value": "false"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::node()/descendant-or-self::node()/x)", "value": "0"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::node()/descendant-or-self::node()/x)", "value": "0"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::node()/descendant-or-self::node()/x)", "value": "0"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::node()/descendant-or-self::node()/x)", "value": "0.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::node()/descendant-or-self::node()/x)", "value": "0.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::node()/descendant-or-self::node()/x)", "value": "0.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::node()/descendant-or-self::node()/x)", "value": "0"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant::x)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant::x)", "value": "true"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant::x)", "value": "1"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant::x)", "value": "1"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant::x)", "value": "1"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant::x)", "value": "1.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant::x)", "value": "1.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant::x)", "value": "1.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant::x)", "value": "1"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::x)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::x)", "value": "true"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::x)", "value": "1"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::x)", "value": "1"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::x)", "value": "1"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::x)", "value": "1.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::x)", "value": "1.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::x)", "value": "1.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(descendant-or-self::x)", "value": "1"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/.//x)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/.//x)", "value": "true"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/.//x)", "value": "1"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/.//x)", "value": "1"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/.//x)", "value": "1"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/.//x)", "value": "1.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/.//x)", "value": "1.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/.//x)", "value": "1.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/.//x)", "value": "1"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//r//x)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//r//x)", "value": "true"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//r//x)", "value": "1"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//r//x)", "value": "1"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//r//x)", "value": "1"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//r//x)", "value": "1.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//r//x)", "value": "1.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//r//x)", "value": "1.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//r//x)", "value": "1"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(r//x)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(r//x)", "value": "true"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(r//x)", "value": "1"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(r//x)", "value": "1"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(r//x)", "value": "1"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(r//x)", "value": "1.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(r//x)", "value": "1.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(r//x)", "value": "1.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(r//x)", "value": "1"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//*/x)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//*/x)", "value": "true"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//*/x)", "value": "1"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//*/x)", "value": "1"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//*/x)", "value": "1"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//*/x)", "value": "1.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//*/x)", "value": "1.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//*/x)", "value": "1.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//*/x)", "value": "1"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(.//.//x)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(.//.//x)", "value": "true"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(.//.//x)", "value": "1"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(.//.//x)", "value": "1"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(.//.//x)", "value": "1"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(.//.//x)", "value": "1.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(.//.//x)", "value": "1.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(.//.//x)", "value": "1.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(.//.//x)", "value": "1"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//descendant::x)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//descendant::x)", "value": "true"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//descendant::x)", "value": "1"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//descendant::x)", "value": "1"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//descendant::x)", "value": "1"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//descendant::x)", "value": "1.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//descendant::x)", "value": "1.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//descendant::x)", "value": "1.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//descendant::x)", "value": "1"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::node()/descendant::x)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::node()/descendant::x)", "value": "true"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::node()/descendant::x)", "value": "1"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::node()/descendant::x)", "value": "1"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::node()/descendant::x)", "value": "1"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::node()/descendant::x)", "value": "1.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::node()/descendant::x)", "value": "1.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::node()/descendant::x)", "value": "1.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(/descendant-or-self::node()/descendant::x)", "value": "1"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x/y)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x/y)", "value": "true"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x/y)", "value": "1"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x/y)", "value": "1"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x/y)", "value": "1"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x/y)", "value": "1.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x/y)", "value": "1.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x/y)", "value": "1.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x/y)", "value": "1"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x/..)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x/..)", "value": "true"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x/..)", "value": "1"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x/..)", "value": "1"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x/..)", "value": "1"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x/..)", "value": "1.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x/..)", "value": "1.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x/..)", "value": "1.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x/..)", "value": "1"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "sum(//x/@k)", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "sum(//x/@k)", "value": "true"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "sum(//x/@k)", "value": "1"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "sum(//x/@k)", "value": "1"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "sum(//x/@k)", "value": "1"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "sum(//x/@k)", "value": "1.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "sum(//x/@k)", "value": "1.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "sum(//x/@k)", "value": "1.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "sum(//x/@k)", "value": "1"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[@k])", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[@k])", "value": "false"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[@k])", "value": "0"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[@k])", "value": "0"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[@k])", "value": "0"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[@k])", "value": "0.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[@k])", "value": "0.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[@k])", "value": "0.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[@k])", "value": "0"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y])", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y])", "value": "false"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y])", "value": "0"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y])", "value": "0"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y])", "value": "0"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y])", "value": "0.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y])", "value": "0.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y])", "value": "0.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y])", "value": "0"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[true()])", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[true()])", "value": "false"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[true()])", "value": "0"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[true()])", "value": "0"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[true()])", "value": "0"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[true()])", "value": "0.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[true()])", "value": "0.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[true()])", "value": "0.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[true()])", "value": "0"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[string-length('a')])", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[string-length('a')])", "value": "false"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[string-length('a')])", "value": "0"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[string-length('a')])", "value": "0"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[string-length('a')])", "value": "0"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[string-length('a')])", "value": "0.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[string-length('a')])", "value": "0.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[string-length('a')])", "value": "0.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[string-length('a')])", "value": "0"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[count(y)])", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[count(y)])", "value": "false"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[count(y)])", "value": "0"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[count(y)])", "value": "0"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[count(y)])", "value": "0"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[count(y)])", "value": "0.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[count(y)])", "value": "0.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[count(y)])", "value": "0.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[count(y)])", "value": "0"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y[1]])", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y[1]])", "value": "false"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y[1]])", "value": "0"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y[1]])", "value": "0"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y[1]])", "value": "0"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y[1]])", "value": "0.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y[1]])", "value": "0.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y[1]])", "value": "0.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y[1]])", "value": "0"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[1])", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[1])", "value": "true"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[1])", "value": "1"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[1])", "value": "1"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[1])", "value": "1"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[1])", "value": "1.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[1])", "value": "1.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[1])", "value": "1.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[1])", "value": "1"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[1+0])", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[1+0])", "value": "true"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[1+0])", "value": "1"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[1+0])", "value": "1"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[1+0])", "value": "1"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[1+0])", "value": "1.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[1+0])", "value": "1.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[1+0])", "value": "1.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[1+0])", "value": "1"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[last()])", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[last()])", "value": "true"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[last()])", "value": "1"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[last()])", "value": "1"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[last()])", "value": "1"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[last()])", "value": "1.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[last()])", "value": "1.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[last()])", "value": "1.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[last()])", "value": "1"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[position()>0])", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[position()>0])", "value": "true"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[position()>0])", "value": "1"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[position()>0])", "value": "1"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[position()>0])", "value": "1"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[position()>0])", "value": "1.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[position()>0])", "value": "1.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[position()>0])", "value": "1.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[position()>0])", "value": "1"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y][1])", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y][1])", "value": "true"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y][1])", "value": "1"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y][1])", "value": "1"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y][1])", "value": "1"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y][1])", "value": "1.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y][1])", "value": "1.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y][1])", "value": "1.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(//x[y][1])", "value": "1"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(r[.//x])", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(r[.//x])", "value": "false"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(r[.//x])", "value": "0"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(r[.//x])", "value": "0"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(r[.//x])", "value": "0"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(r[.//x])", "value": "0.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(r[.//x])", "value": "0.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(r[.//x])", "value": "0.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count(r[.//x])", "value": "0"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count((//x))", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count((//x))", "value": "false"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count((//x))", "value": "0"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count((//x))", "value": "0"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count((//x))", "value": "0"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count((//x))", "value": "0.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count((//x))", "value": "0.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count((//x))", "value": "0.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count((//x))", "value": "0"}
+{"function": "xpath", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count((//x)[1])", "error": {"cause": "com.sun.org.apache.xpath.internal.XPathException", "message": "Can not convert #NUMBER to a NodeList!"}}
+{"function": "xpath_boolean", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count((//x)[1])", "value": "false"}
+{"function": "xpath_short", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count((//x)[1])", "value": "0"}
+{"function": "xpath_int", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count((//x)[1])", "value": "0"}
+{"function": "xpath_long", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count((//x)[1])", "value": "0"}
+{"function": "xpath_float", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count((//x)[1])", "value": "0.0"}
+{"function": "xpath_double", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count((//x)[1])", "value": "0.0"}
+{"function": "xpath_number", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count((//x)[1])", "value": "0.0"}
+{"function": "xpath_string", "xml": "<r><p:x xmlns:p=\"u\" p:k=\"1\"><y/></p:x></r>", "path": "count((//x)[1])", "value": "0"}
 {"function": "xpath", "xml": null, "path": "a", "value": null}
 {"function": "xpath_boolean", "xml": null, "path": "a", "value": null}
 {"function": "xpath_short", "xml": null, "path": "a", "value": null}

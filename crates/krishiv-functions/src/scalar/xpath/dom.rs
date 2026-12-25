@@ -70,11 +70,17 @@ pub(super) struct Node {
 #[derive(Debug)]
 pub(super) struct Dom {
     nodes: Vec<Node>,
+    ids: HashMap<String, NodeId>,
 }
 
 impl Dom {
     pub(super) fn node(&self, id: NodeId) -> &Node {
         &self.nodes[id]
+    }
+
+    /// The element whose `ID` attribute is `id`.
+    pub(super) fn element_by_id(&self, id: &str) -> Option<NodeId> {
+        self.ids.get(id).copied()
     }
 
     pub(super) fn len(&self) -> usize {
@@ -205,11 +211,24 @@ fn normalize_text(raw: &str, out: &mut String) -> Parsed<()> {
     Ok(())
 }
 
-/// One element's declared attribute defaults.
+/// What an attribute's declared type does to its value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AttType {
+    Cdata,
+    Id,
+    /// Any other type: the value's spaces are collapsed, as an `ID`'s are.
+    Token,
+}
+
+/// One element's declared attributes.
 #[derive(Default)]
-struct Defaults {
-    names: HashSet<String>,
-    list: Vec<(String, String)>,
+struct Attlist {
+    /// The first declared type of each attribute wins.
+    types: HashMap<String, AttType>,
+    /// The attributes that have a default, for the first-default-wins rule.
+    defaulted: HashSet<String>,
+    /// (attribute, raw value, whether the declaration carrying it is not `CDATA`).
+    defaults: Vec<(String, String, bool)>,
 }
 
 /// What the internal DTD subset declares.
@@ -217,9 +236,8 @@ struct Defaults {
 struct Dtd {
     /// General entities: `None` is an external one (read as empty).
     entities: HashMap<String, Option<String>>,
-    /// Attribute defaults per element name: the declared (attribute, raw value) and the names, for the
-    /// first-declaration-wins rule.
-    defaults: HashMap<String, Defaults>,
+    /// Attribute declarations per element name.
+    attlists: HashMap<String, Attlist>,
 }
 
 impl Dtd {
@@ -283,7 +301,10 @@ impl Dtd {
             let next = t.peek_quoted();
             if let Some(value) = next {
                 // An internal entity: character references are resolved now, the rest at use.
-                let text = resolve_char_refs(value)?;
+                // Literal line endings are normalised first; a referenced CR or LF stays as written.
+                let mut literal = String::new();
+                normalize_text(value, &mut literal)?;
+                let text = resolve_char_refs(&literal)?;
                 self.entities.entry(name).or_insert(Some(text));
             } else {
                 self.entities.entry(name).or_insert(None);
@@ -303,19 +324,31 @@ impl Dtd {
                 } else {
                     ty
                 };
+                let kind = match ty {
+                    "CDATA" => AttType::Cdata,
+                    "ID" => AttType::Id,
+                    "IDREF" | "IDREFS" | "ENTITY" | "ENTITIES" | "NMTOKEN" | "NMTOKENS" => {
+                        AttType::Token
+                    }
+                    _ if group.starts_with('(') => AttType::Token,
+                    _ => return Err(format!("\"{ty}\" is not an attribute type.")),
+                };
+                let list = self.attlists.entry(element.clone()).or_default();
+                list.types.entry(attr.clone()).or_insert(kind);
+                let token = kind != AttType::Cdata;
                 if group.starts_with('(') && !group.contains(')') {
                     while t.word().is_some_and(|w| !w.contains(')')) {}
                 }
                 match t.word() {
                     Some("#FIXED") => {
                         if let Some(v) = t.peek_quoted() {
-                            self.add_default(&element, attr, v)?;
+                            self.add_default(&element, attr, v, token);
                         }
                     }
                     Some("#REQUIRED" | "#IMPLIED") => {}
                     Some(w) if w.starts_with(['"', '\'']) => {
                         if let Some(v) = w.get(1..w.len().saturating_sub(1)) {
-                            self.add_default(&element, attr, v)?;
+                            self.add_default(&element, attr, v, token);
                         }
                     }
                     _ => return Err("An ATTLIST default is not valid.".to_owned()),
@@ -325,14 +358,57 @@ impl Dtd {
         Ok(())
     }
 
-    fn add_default(&mut self, element: &str, attr: String, value: &str) -> Parsed<()> {
+    fn add_default(&mut self, element: &str, attr: String, value: &str, token: bool) {
         // The value is read as an attribute value when the element first uses it (entities may follow).
-        let d = self.defaults.entry(element.to_owned()).or_default();
-        if d.names.insert(attr.clone()) {
-            d.list.push((attr, value.to_owned()));
+        let d = self.attlists.entry(element.to_owned()).or_default();
+        if d.defaulted.insert(attr.clone()) {
+            d.defaults.push((attr, value.to_owned(), token));
         }
-        Ok(())
     }
+}
+
+/// The value of an attribute that is not `CDATA`: no leading or trailing space, one between words. Only
+/// `#x20` counts; a referenced tab or line ending stays.
+fn collapse_spaces(v: &str) -> String {
+    let words: Vec<&str> = v.split(' ').filter(|w| !w.is_empty()).collect();
+    words.join(" ")
+}
+
+/// Checks the XML declaration's text after `<?xml`: `version` (1.0 or 1.1), then an optional `encoding`, then
+/// an optional `standalone`.
+fn check_declaration(body: &str) -> Parsed<()> {
+    const BAD: &str = "The XML declaration is not well-formed.";
+    let mut rest = body;
+    // The position, in that order, of the last pseudo-attribute read.
+    let mut seen = 0_u8;
+    loop {
+        let next = rest.trim_start_matches(is_space);
+        if next.is_empty() {
+            break;
+        }
+        if next.len() == rest.len() {
+            return Err(BAD.to_owned());
+        }
+        let (name, value) = next.split_once('=').ok_or(BAD)?;
+        let value = value.trim_start_matches(is_space);
+        let quote = value
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '"' | '\''))
+            .ok_or(BAD)?;
+        let (value, after) = value[1..].split_once(quote).ok_or(BAD)?;
+        seen = match (name.trim_end_matches(is_space), seen) {
+            ("version", 0) if matches!(value, "1.0" | "1.1") => 1,
+            ("encoding", 1) => 2,
+            ("standalone", 1 | 2) if matches!(value, "yes" | "no") => 3,
+            _ => return Err(BAD.to_owned()),
+        };
+        rest = after;
+    }
+    if seen == 0 {
+        return Err(BAD.to_owned());
+    }
+    Ok(())
 }
 
 /// The end of a markup declaration starting at `s`: the `>` outside quotes.
@@ -504,7 +580,7 @@ fn push_literal(s: &str, attr: bool, out: &mut String, budget: &mut Budget) -> P
     if attr {
         out.extend(s.chars().map(|c| if is_space(c) { ' ' } else { c }));
     } else {
-        normalize_text(s, out)?;
+        out.push_str(s);
     }
     Ok(())
 }
@@ -530,6 +606,8 @@ struct Builder {
     scopes: Vec<Rc<Scope>>,
     /// Default attributes per element name, read as attribute values the first time an element uses them.
     resolved: HashMap<String, Defaulted>,
+    /// The first element carrying each value of a DTD-declared `ID` attribute.
+    ids: HashMap<String, NodeId>,
     /// The most nodes the document may hold ([`MAX_NODES`]; a parameter so a test can use a small one).
     max_nodes: usize,
 }
@@ -621,6 +699,13 @@ impl Builder {
             let value = self.attr_value(&utf8(&a.value)?)?;
             attrs.push((key, value));
         }
+        if let Some(list) = self.dtd.attlists.get(&name) {
+            for (k, v) in &mut attrs {
+                if list.types.get(k).is_some_and(|t| *t != AttType::Cdata) {
+                    *v = collapse_spaces(v);
+                }
+            }
+        }
         if let Some(defaults) = self.resolved_defaults(&name)? {
             let present: HashSet<String> = attrs.iter().map(|(a, _)| a.clone()).collect();
             for (k, v) in defaults.iter() {
@@ -630,11 +715,20 @@ impl Builder {
                 }
             }
         }
+        if let Some(list) = self.dtd.attlists.get(&name) {
+            for (k, v) in &attrs {
+                if !v.is_empty() && list.types.get(k) == Some(&AttType::Id) {
+                    self.budget.charge(v.len())?;
+                    self.ids.entry(v.clone()).or_insert(el);
+                }
+            }
+        }
         attrs.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
         let mut decls: Scope = Vec::new();
         for (k, v) in attrs {
             if let Some(prefix) = ns_prefix(&k) {
-                if self.want_ns {
+                // `xml` always has its own node; declaring it adds none.
+                if self.want_ns && prefix != "xml" {
                     decls.push((prefix.to_owned(), v));
                 }
             } else {
@@ -676,9 +770,9 @@ impl Builder {
             .filter(|(p, _)| !declared.contains(p.as_str()))
             .cloned()
             .collect();
-        // `xmlns:p=""` undeclares the prefix: it holds no entry, so every entry in a scope is a namespace
-        // node (charged per element).
-        scope.extend(decls.into_iter().filter(|(_, u)| !u.is_empty()));
+        // An empty declaration (`xmlns:p=""`, `xmlns=""`) is a namespace node too: the parse is not namespace
+        // aware, so it is an attribute like any other to Xalan.
+        scope.extend(decls);
         Rc::new(scope)
     }
 
@@ -687,12 +781,15 @@ impl Builder {
         if let Some(r) = self.resolved.get(name) {
             return Ok(Some(Rc::clone(r)));
         }
-        let Some(raw) = self.dtd.defaults.get(name).map(|d| d.list.clone()) else {
+        let Some(raw) = self.dtd.attlists.get(name).map(|d| d.defaults.clone()) else {
             return Ok(None);
         };
         let mut list = Vec::with_capacity(raw.len());
-        for (k, v) in raw {
-            let v = self.attr_value(&v)?;
+        for (k, v, token) in raw {
+            let mut v = self.attr_value(&v)?;
+            if token {
+                v = collapse_spaces(&v);
+            }
             list.push((k, v));
         }
         let list: Defaulted = Rc::from(list);
@@ -790,6 +887,7 @@ pub(super) fn parse_with(text: &str, want_ns: bool, max_nodes: usize) -> Parsed<
         text: None,
         scopes: Vec::new(),
         resolved: HashMap::new(),
+        ids: HashMap::new(),
     };
     // A byte order mark is character data to a parser handed characters (Java's `StringReader`).
     if text.starts_with('\u{feff}') {
@@ -804,13 +902,15 @@ pub(super) fn parse_with(text: &str, want_ns: bool, max_nodes: usize) -> Parsed<
         let before = usize::try_from(reader.buffer_position()).map_err(|e| e.to_string())?;
         let event = reader.read_event().map_err(|e| e.to_string())?;
         match event {
-            Event::Decl(_) => {
+            Event::Decl(d) => {
                 if before != 0 {
                     return Err(
                         "The processing instruction target matching \"[xX][mM][lL]\" is not allowed."
                             .to_owned(),
                     );
                 }
+                let d = utf8(&d)?;
+                check_declaration(d.strip_prefix("xml").unwrap_or(&d))?;
             }
             Event::DocType(d) => {
                 if phase != Phase::Prolog || doctype {
@@ -947,5 +1047,8 @@ pub(super) fn parse_with(text: &str, want_ns: bool, max_nodes: usize) -> Parsed<
             b.nodes[i].sv_nodes = walked;
         }
     }
-    Ok(Dom { nodes: b.nodes })
+    Ok(Dom {
+        nodes: b.nodes,
+        ids: b.ids,
+    })
 }
