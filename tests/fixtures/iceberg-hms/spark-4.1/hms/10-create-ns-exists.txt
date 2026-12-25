@@ -1,0 +1,2 @@
+AnalysisException: [SCHEMA_ALREADY_EXISTS] Cannot create schema `db1` because it already exists.
+Choose a different name, drop the existing schema, or add the IF NOT EXISTS clause to tolerate pre-existing schema. SQLSTATE: 42P06

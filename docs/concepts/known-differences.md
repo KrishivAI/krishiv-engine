@@ -319,6 +319,17 @@ can differ by a bin or its counts otherwise:
 
 Pinned by `crates/krishiv-session/tests/aggregate_histogram_numeric.rs` and the golden runner (`group-by.sql`).
 
+## `approx_top_k` argument checks and window use
+
+- A constant `k` or `maxItemsTracked` that Spark refuses (`APPROX_TOP_K_NON_POSITIVE_ARG`,
+  `APPROX_TOP_K_MAX_ITEMS_TRACKED_EXCEEDS_LIMIT`, `APPROX_TOP_K_MAX_ITEMS_TRACKED_LESS_THAN_K`) is refused when
+  `approx_top_k` or `approx_top_k_accumulate` is planned. Spark checks it when it builds the first buffer, so over a
+  grouped input with no rows (`SELECT approx_top_k(id, 0, 10) FROM range(3) WHERE id > 100 GROUP BY id`) Spark 4.2.0
+  answers no rows and Krishiv raises the error. `EXPLAIN` prints a plan on both.
+- `approx_top_k(..) OVER (..)` answers in Spark 4.2.0 and is `KRISHIV_UNSUPPORTED_FEATURE` here.
+
+The fixture README (`tests/spark-golden/functions/approx_top_k/README.md`) lists the same gaps.
+
 ## `SELECT *` next to `window(..)` or `session_window(..)`
 
 `SELECT *, window(ts, '5 minutes') FROM t` returns the window column once, as Spark does, also with a
@@ -528,6 +539,14 @@ annotated file), and a read that asks for anything but a `variant` over an annot
 - In the `_LEGACY_ERROR_TEMP_3071` message, a read-schema field missing from the file whose type is a variant is left out
   of the printed group; Spark prints it as its Parquet form.
 
+## Bytes of a shredded `VARIANT` read back
+
+A variant read from a shredded Parquet file (plain Parquet, Delta or Iceberg) is rebuilt from `value` and
+`typed_value` with a new metadata dictionary, and integers at their smallest width. It is the same value as Spark's
+(the same `to_json`, the same types), but its bytes can differ: Spark keeps the file's dictionary, so the field ids
+differ where the order of keys does. The bytes show only where a client sees them, such as PySpark's `VariantVal`
+(`value`, `metadata`).
+
 ## Variant fields read in the scan, and which partitions raise
 
 With `spark.sql.variant.pushVariantIntoScan` on, a strict `variant_get` or cast of a Parquet variant runs in the scan,
@@ -690,7 +709,7 @@ Krishiv also infers at the semi and anti joins that `IN`/`EXISTS`/`NOT EXISTS` s
 q22: `isnotnull` on their keys); Spark rewrites those subqueries after its inference and adds none there. A null key
 never matches, so these filters drop only rows the join drops.
 
-The rows returned are the same. ADR 0023 (update 2026-11-06).
+The rows returned are the same.
 
 ## A multi-table `INSERT` that fails while it runs keeps the clauses written before
 
@@ -738,12 +757,11 @@ relation's column ids of the first, where Spark shows fresh ones.
 
 Spark's `CacheManager` lives in the `SharedState` of a `SparkContext` (believed shared by every session of it, not
 yet confirmed against a Spark run): a frame cached in one session reads as cached, and is reused, in another.
-Krishiv keeps `cache()` / `persist()` registrations and their data per session (owner decision 2026-11-12, design
-P3-T083 §3.7), because each session can have its own memory pool (`krishiv.session.memoryLimit`) and a shared
+Krishiv keeps `cache()` / `persist()` registrations and their data per session, because each session can have its own memory pool (`krishiv.session.memoryLimit`) and a shared
 entry would charge one tenant for another's cache. `isCached` and `storageLevel` in one session do not see a
 `cache()` made in another, and closing a session drops its entries (memory and spill files). Invalidation does
 cross sessions: a write or `REFRESH TABLE` in one session drops what every session cached over the table, as in
-Spark. To be revisited with multi-tenant resource groups (P3-T003).
+Spark. This may change with multi-tenant resource groups.
 
 Storage levels: `_2`/`_3` replication and `OFF_HEAP` are accepted and reported as asked, but one copy is kept, in
 the engine's memory or one local spill file. Spilled and `DISK_ONLY` entries are scratch data in the spill
@@ -753,6 +771,31 @@ A temporary view over a file read (`spark.read.parquet(p).createOrReplaceTempVie
 at every query, so files added later show up. When the frame was persisted before the view was made, the view
 keeps the frame's plan instead and reads the cached rows, as in Spark. A view made before `persist()` is not
 matched to the entry: queries over it read the files (same rows, no cache), where Spark reads the cache.
+
+## Writes into temporary views
+
+`INSERT INTO` and `INSERT OVERWRITE` write into a temporary view over files, as in Spark: one made with
+`CREATE TEMPORARY VIEW v USING parquet OPTIONS (path '..')`, or `spark.read.parquet(p).createOrReplaceTempView("v")`.
+Parquet, CSV, JSON and text are written. The view must read exactly one folder, and a view over a query, a table or
+any other DataFrame is refused as in Spark. The differences:
+
+- **ORC.** Krishiv writes no ORC, so an insert into a view over ORC files is refused.
+- **`DELETE` on a view that is not one whole table.** For a view of files, or one with a filter, a join or other
+  columns than the table's, Spark 4.2 fails with an internal error; Krishiv refuses it with
+  `EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE`.
+- **`INSERT INTO v AS t REPLACE ON` a view over a DataFrame.** Spark 4.2 reports the target's alias as an unresolved
+  column; Krishiv reports `UNSUPPORTED_INSERT.RDD_BASED`, as Spark does for `REPLACE USING`.
+- **Error classes under the 3.5 and 4.1 profiles.** Where Spark 3.5 or 4.1 has only a `_LEGACY_ERROR_TEMP_*` class for
+  one of these refusals, Krishiv raises the class of Spark 4.2.
+- **Views `USING` Delta, Iceberg, Avro, JDBC or an SDK connector** are not written.
+- **`CREATE GLOBAL TEMPORARY VIEW .. USING`** needs a `path`, and is refused for Delta.
+- **`REPLACE ON` with an aliased query.** `INSERT INTO v REPLACE ON <condition> (SELECT ..) AS s` is a parse error, for
+  tables as well as views; Spark 4.2 reads it.
+- **`REPLACE USING` under the 3.5 and 4.1 profiles.** Krishiv reads the clause under every profile; Spark has it since
+  4.2 and reports a parse error before that.
+- **An unknown column in `UPDATE`, `DELETE` or `MERGE` on a view.** Krishiv refuses the statement before it resolves its
+  columns, with the error it gives for known columns (`UNSUPPORTED_FEATURE.TABLE_OPERATION`, or the `DELETE` error
+  above); Spark reports `UNRESOLVED_COLUMN.WITH_SUGGESTION`.
 
 ## Checkpoint files and where a checkpoint lives
 
@@ -992,7 +1035,7 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   catalog when it is first used. In server mode that would mean fetching from an endpoint the client chose. Embedded
   sessions are unchanged. Registered settings such as `krishiv.catalog.default` are not declaration keys.
 
-## `Dataset.observe`: where the counts differ from Spark's (follow-up P3-T084c)
+## `Dataset.observe`: where the counts differ from Spark's
 
 `DataFrame::observe` / PySpark `Observation` match Spark 4.2.0 on every case of
 `tests/fixtures/spark-4.2.0/observe-goldens.json` except the ones below
@@ -1002,7 +1045,7 @@ or above projections only, counts exactly the rows it takes, as Spark's `Collect
 its consumer pulled; the cap is one budget per node instance, so over several partitions the rows
 counted are the first the racing drivers hand over (Spark's are partition 0's: a `sum` metric can differ).
 The budget is per instantiation, not global: in a staged or distributed run every task that instantiates the
-observed node has its own, so the count can exceed `n` (P3-T084c).
+observed node has its own, so the count can exceed `n`.
 
 - **Limit not last, or a filter in between:** Spark counts the rows its limit operator *pulled* through the node, and
   which limit operator runs depends on the action (`observe-goldens-followup.json`, `limit_counts`, run on Spark 4.2.0,
@@ -1429,15 +1472,17 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
   with a clear error, so `dropDuplicates(subset)` on a DataFrame with a nested column fails. `select` the nested column out
   before the `dropDuplicates`; the result then has no nested column, unlike Spark, which keeps every column of each
   retained row.
-- **`mode(col)` when several values are equally frequent.** For numbers, strings, booleans, dates and timestamps
-  Krishiv picks as Spark does in window frames, and in a `GROUP BY` of fewer than 128 groups that Spark runs in two
-  phases over one input partition. The pick can differ from Spark's in these cases:
+- **`mode(col)` when several values are equally frequent.** For numbers (decimals included), strings, booleans,
+  dates and timestamps Krishiv picks as Spark does in window frames, and in a `GROUP BY` of fewer than 128 groups that
+  Spark runs in two phases over one input partition. The pick can differ from Spark's in these cases:
   - the input has several partitions: Spark's own pick depends on which partition arrives first;
   - the input has one partition and the profile is Spark 4.3, which then aggregates in one phase if the plan needs no
     shuffle;
   - a Spark task aggregates 128 groups or more (`spark.sql.objectHashAggregate.sortBased.fallbackThreshold`): Spark
     then falls back to sorting, and the picks of some groups change with the order of the input;
-  - the values are decimals, structs or arrays (Krishiv keeps the first struct or array it read);
+  - the values are structs or arrays (Krishiv keeps the first one it read);
+  - the values are decimals and Spark runs on Java 18 or older, which hashes a few decimals of 16 or 17 digits in
+    another way;
   - the values are binaries on Spark 4.2 and earlier, where Spark's own pick differs from run to run.
 
   `mode(col, true)` and `mode() WITHIN GROUP (ORDER BY col)` pick by value and have no such case.
@@ -1512,6 +1557,7 @@ an enclosing `AND`, `OR` or `BETWEEN` decides anything. Under ANSI mode an error
 even when the short circuit would have skipped it. Observed on Spark 4.2.0 (a real run, 2026-12-16; Spark 3.5 and 4.0/4.1 were not checked and may not evaluate the argument early). With a table whose column `m` is 0 on some row:
 
 ```sql
+CREATE TEMPORARY VIEW t AS SELECT 0 AS m, 1 AS i;
 SELECT (false AND nullif(m % m, m % i) = 0) FROM t;   -- Spark: REMAINDER_BY_ZERO; Krishiv: false
 SELECT (false AND (m % m) = 0) FROM t;                -- both: false
 ```
@@ -1519,3 +1565,38 @@ SELECT (false AND (m % m) = 0) FROM t;                -- both: false
 Krishiv evaluates the short circuit lazily and answers the rows. The nightly expression differential
 (`krishiv-testkit`, `expr_diff`) skips a mismatch only when Spark raised an error class and the engine answered rows,
 and the first argument of a `nullif(` in the expression, run alone on the engine, raises that same class.
+
+## Features that the 3.5 and 4.0 profiles accept but Spark 3.5 and 4.0 refuse
+
+The 3.5 and 4.0 profiles accept some features that Spark 3.5 or 4.0 refuse, mostly ones from later Spark versions. Choose a profile with `--spark-profile`
+(`krishiv server`), `krishiv.connect.sparkProfile`, or `SessionBuilder::profile` in an embedded session; the default
+for Spark Connect clients is `auto`. A query that runs here under those profiles may fail on Spark 3.5.9 or 4.0.0.
+Of the 234 checks in Krishiv's Spark compatibility tests, 26 work under profile 3.5 where Spark 3.5.9 fails, and 11 work under
+profile 4.0 where Spark 4.0.0 fails. Those counts cover all areas of those tests, not only SQL syntax. The SQL syntax
+includes recursive CTEs, pipe syntax (`|>`), `QUALIFY`, `SELECT * EXCEPT`, scripting, session variables and SQL user-defined
+functions (`CREATE FUNCTION`). Other areas include `toArrow`, `lateralJoin`, `asTable`, `arrow_udf`, `applyInArrow`,
+XML round trips and store assignment with STRICT and CHECK on Parquet (3.5), and VARIANT, store assignment, CHECK
+and `arrow_udf` (4.0). `from_avro` is counted on 4.0 and later only, because Spark 3.5 refuses it without the Avro package. Test a
+query under the profile of the Spark version it will run on before you rely on it.
+
+## Plain Python UDFs with a loose return type
+
+A plain `@udf` whose returned value does not match its declared return type gives another result than Spark 3.5.9,
+4.0.0 and 4.1.0. Krishiv always runs Python UDFs on the Arrow path and does not follow the Spark setting
+`spark.sql.execution.pythonUDF.arrow.enabled`, which is `false` by default on those three versions and `true` on 4.2.
+Under the 3.5, 4.0 and 4.1 profiles, Krishiv converts the value as Spark 4.2 does. Examples; the Spark column shows
+what Spark 3.5.9, 4.0.0 and 4.1.0 return:
+
+| Declared type, returned value | Spark 3.5.9, 4.0.0, 4.1.0 | Krishiv (3.5, 4.0, 4.1 profiles) |
+|---|---|---|
+| `int`, `"1"` | `NULL` | `1` |
+| `int`, `"q"` | `NULL` | error |
+| `int`, `1.5` | `NULL` | `1` |
+| `int`, `2**40` | `0` | error |
+| `double`, `1` | `NULL` | `1.0` |
+| `boolean`, `1` | `NULL` | `True` |
+| `string`, a `date` | Java calendar text | `2024-01-02` |
+| `string`, `{"a": 1}` | `{a=1}` | `{'a': 1}` |
+
+Eleven of the nineteen functions tested differ this way. Return values that match the declared type give the same
+result on every version. Under the 4.2 profile, Krishiv matches Spark 4.2.0 in the cases tested. Declare the return type that the function really returns.

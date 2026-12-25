@@ -43,11 +43,13 @@ mod sql_session;
 mod state;
 mod statement;
 mod stream;
+mod stream_joins;
 mod ui_embed;
 pub use access::{
     ACCESS_EXTERNAL_ENDPOINT, ACCESS_EXTERNAL_SECURABLES, ACCESS_EXTERNAL_TIMEOUT,
     ACCESS_EXTERNAL_TOKEN, ACCESS_PROVIDER, IO_EGRESS_ALLOWED_CIDRS, IO_EGRESS_PRIVATE_ADDRESSES,
-    IO_EGRESS_PROXY,
+    IO_EGRESS_PROXY, PLATFORM_ACCESS_CHECK_CA_FILE, PLATFORM_ACCESS_CHECK_TOKEN_FILE,
+    PLATFORM_ACCESS_CHECK_URL,
 };
 pub use advisor::{
     ADVISOR_ENABLED, ADVISOR_MAX_HINTS, ADVISOR_MEMORY_WAIT_FACTOR, ADVISOR_MEMORY_WAIT_MIN_TIME,
@@ -120,6 +122,7 @@ pub use statement::{
     STATEMENT_RESULT_TTL, STATEMENT_STREAM_IDLE_TIMEOUT,
 };
 pub use stream::*;
+pub use stream_joins::{EXPERIMENTAL_LOOKUP_JOIN, EXPERIMENTAL_TEMPORAL_JOIN};
 pub use ui_embed::{
     UI_ALLOWED_HOSTS, UI_ALLOWED_ORIGINS, UI_EMBED_HIDE_ATTRIBUTION, UI_EMBED_LINK_TTL,
 };
@@ -295,7 +298,10 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &STREAM_RECOVERY_MAX_ANCESTORS,
     &STREAM_RECOVERY_CLOSE_TIMEOUT,
     &EXPERIMENTAL_IVM,
+    &EXPERIMENTAL_CONNECTOR_SDK,
     &EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
+    &EXPERIMENTAL_TEMPORAL_JOIN,
+    &EXPERIMENTAL_LOOKUP_JOIN,
     &STREAM_MIN_INPUT_BYTES,
     &STREAM_RECEIVER_BYTES,
     &STREAM_MAX_FRAME_BYTES,
@@ -356,6 +362,9 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &ACCESS_EXTERNAL_TIMEOUT,
     &ACCESS_EXTERNAL_TOKEN,
     &ACCESS_EXTERNAL_SECURABLES,
+    &PLATFORM_ACCESS_CHECK_URL,
+    &PLATFORM_ACCESS_CHECK_TOKEN_FILE,
+    &PLATFORM_ACCESS_CHECK_CA_FILE,
     &IO_OBJECT_STORE_ALLOWED_PREFIXES,
     &IO_EGRESS_PRIVATE_ADDRESSES,
     &IO_EGRESS_ALLOWED_CIDRS,
@@ -1109,6 +1118,22 @@ pub static EXPERIMENTAL_IVM: ConfigEntry = ConfigEntry {
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
     version_added: "0.1.0",
+    spark_alias: None,
+};
+
+/// Experimental: the connector SDK.
+pub static EXPERIMENTAL_CONNECTOR_SDK: ConfigEntry = ConfigEntry {
+    key: "krishiv.experimental.connectorSdk",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Experimental: read tables through connectors written against the connector SDK \
+          (`krishiv-connector-sdk`) and registered with `with_connector`. Off, a name that \
+          resolves to a registered connector fails with `KRISHIV_EXPERIMENTAL_FEATURE_DISABLED`. \
+          The SDK has no stability promise in 0.4 and runs in embedded and single-process \
+          server mode only.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.4.0",
     spark_alias: None,
 };
 

@@ -22,10 +22,10 @@ use super::vended::{VendedCache, VendedClock};
 use crate::iceberg_rest::test_server::{Reply, Server, serve};
 use crate::s3_test_server::{S3Server, serve_s3, write_s3_table};
 
-const WRITER: &str = "AKIAWRITERKEY";
+pub(super) const WRITER: &str = "AKIAWRITERKEY";
 
 /// `db.t` written to `s3://bucket/wh` on `s3`, every request signed with [`WRITER`].
-fn s3_table(s3: &S3Server) -> WrittenTable {
+pub(super) fn s3_table(s3: &S3Server) -> WrittenTable {
     let table = write_s3_table(s3, "s3://bucket/wh", WRITER);
     assert!(table.metadata_location.starts_with("s3://bucket/wh/db/t/"));
     assert!(
@@ -37,7 +37,7 @@ fn s3_table(s3: &S3Server) -> WrittenTable {
 }
 
 /// An S3 credential for `prefix` signed as `key_id`, expiring `ttl` from now.
-fn vended(prefix: &str, key_id: &str, ttl: Duration) -> String {
+pub(super) fn vended(prefix: &str, key_id: &str, ttl: Duration) -> String {
     vended_until(prefix, key_id, SystemTime::now() + ttl)
 }
 
@@ -93,7 +93,7 @@ fn catalog(load: String, credentials: Option<String>) -> Server {
 
 /// The `iceberg-rest` factory keeping vended answers in a cache of its own, whose clock the test moves.
 #[derive(Debug)]
-struct ClockedFactory(Arc<VendedCache>);
+pub(super) struct ClockedFactory(pub(super) Arc<VendedCache>);
 
 impl CatalogFactory for ClockedFactory {
     fn kind(&self) -> CatalogType {
@@ -176,7 +176,7 @@ fn a_zero_vended_default_ttl_is_refused_at_startup() {
 }
 
 /// The sorted ids of `SELECT id FROM lake.db.t`.
-fn ids(s: &Session) -> Vec<i64> {
+pub(super) fn ids(s: &Session) -> Vec<i64> {
     let batches =
         block_on(async { s.sql("SELECT id FROM lake.db.t").await?.collect().await }).unwrap();
     let mut out: Vec<i64> = batches
@@ -187,7 +187,7 @@ fn ids(s: &Session) -> Vec<i64> {
     out
 }
 
-fn signed_with(key_ids: &[&str]) -> BTreeSet<Option<String>> {
+pub(super) fn signed_with(key_ids: &[&str]) -> BTreeSet<Option<String>> {
     key_ids.iter().map(|k| Some((*k).to_owned())).collect()
 }
 

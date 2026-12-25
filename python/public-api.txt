@@ -155,7 +155,7 @@ Session.def register_python_source(self, label: str, schema: object, read: objec
 Session.def register_python_udf(self, name: str, eval_type: int, return_type: str, deterministic: bool, thread_safe: bool, wrapper: object) -> int
 Session.def sql(self, query: str, substituted: bool=False) -> DataFrame
 Session.def sql_over(self, query: str, frames: list[tuple[str, DataFrame]], substituted: bool=False) -> DataFrame
-Session.def table(self, name: str) -> DataFrame
+Session.def table(self, name: str, options: list[tuple[str, str]]=...) -> DataFrame
 Session.def tagged(self, tags: list[str]) -> Session
 Session.def temp_table_names(self) -> list[str]
 Session.def uncache_table(self, name: str) -> None
@@ -1692,6 +1692,7 @@ def ui(source: Any, *, path: str | Path | None=None) -> ProfileView
 ## sql/readwriter.py
 DataFrameReader.def __init__(self, session: SparkSession) -> None
 DataFrameReader.def csv(self, path: str | list[str], **options: object) -> DataFrame
+DataFrameReader.def excel(self, path: str | list[str], **options: object) -> DataFrame
 DataFrameReader.def format(self, source: str) -> DataFrameReader
 DataFrameReader.def jdbc(self, *args: object, **kwargs: object) -> DataFrame
 DataFrameReader.def json(self, path: str | list[str], **options: object) -> DataFrame

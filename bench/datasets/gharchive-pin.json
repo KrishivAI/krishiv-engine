@@ -1,0 +1,6 @@
+{
+  "hour": "2024-01-15-12",
+  "url": "https://data.gharchive.org/2024-01-15-12.json.gz",
+  "sha256": null,
+  "note": "sha256 of the compressed file; recorded by `krishiv-datasets gharchive --fetch --record-pin` and committed"
+}

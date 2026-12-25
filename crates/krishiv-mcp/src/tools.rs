@@ -17,9 +17,9 @@ use krishiv_common::error::{KrishivError, KrishivMcpQueueFull};
 use krishiv_session::agent::{
     AgentLimits, AgentRender, AgentResult, AgentStatus, AgentStop, DEFAULT_MAX_BYTES,
     DEFAULT_MAX_CELL_CHARS, DEFAULT_MAX_ROWS, ErrorSource, cell, escape_text, render_batches,
-    render_counted, render_error, render_estimate, session_zone,
+    render_counted, render_error, render_estimate, render_stopped_counted, session_zone,
 };
-use krishiv_session::{PathPrefixPolicy, Principal, Session};
+use krishiv_session::{PathPrefixPolicy, Principal, Session, StreamRegistry};
 use krishiv_sql::ParserOptions;
 use serde_json::{Map, Value};
 use tokio::sync::Semaphore;
@@ -27,7 +27,7 @@ use tokio::sync::Semaphore;
 use crate::gate::{SetupLock, check_analysis, check_read};
 
 /// Tools of this server, in `tools/list` order.
-pub const TOOL_NAMES: [&str; 10] = [
+pub const TOOL_NAMES: [&str; 12] = [
     "list_catalogs",
     "list_tables",
     "search_tables",
@@ -38,6 +38,8 @@ pub const TOOL_NAMES: [&str; 10] = [
     "query_history",
     "get_query_profile",
     "sql_reference",
+    "stream_status",
+    "mv_status",
 ];
 
 /// The sentence every tool description carries (ADR 0025 section 5).
@@ -63,6 +65,10 @@ pub struct McpConfig {
     pub max_seconds: f64,
     /// Estimated scan bytes that need `allow_heavy`.
     pub gate_bytes: u64,
+    /// The runtime's streaming queries, when the server runs inside one (the HTTP
+    /// server), and the caller whose rows the status tools report. `None` for stdio, which builds
+    /// a fresh session per call and so sees no streams.
+    pub streams: Option<(std::sync::Arc<StreamRegistry>, Principal)>,
 }
 
 impl McpConfig {
@@ -74,7 +80,22 @@ impl McpConfig {
             max_rows: DEFAULT_MAX_ROWS,
             max_seconds: DEFAULT_MAX_SECONDS,
             gate_bytes: DEFAULT_GATE_BYTES,
+            streams: None,
         }
+    }
+
+    /// Hands the server the streams of the runtime it runs in, so the stream and
+    /// materialized view tools can report them. Every call of this server is answered as
+    /// `caller`, who sees only its own streams; a server with several callers must not share one
+    /// config between them.
+    #[must_use]
+    pub fn with_runtime(
+        mut self,
+        streams: std::sync::Arc<StreamRegistry>,
+        caller: Principal,
+    ) -> Self {
+        self.streams = Some((streams, caller));
+        self
     }
 }
 
@@ -157,6 +178,10 @@ pub struct Answer {
 }
 
 impl Answer {
+    pub(crate) fn ok_text(text: String) -> Self {
+        Self::ok(text)
+    }
+
     fn ok(text: String) -> Self {
         Self {
             text,
@@ -191,6 +216,26 @@ fn schema(props: &[(&str, &str, &str)], required: &[&str]) -> Map<String, Value>
         return Map::new();
     };
     map
+}
+
+/// The arguments of the status tools.
+fn status_args() -> [(&'static str, &'static str, &'static str); 2] {
+    [
+        (
+            "dataset",
+            "string",
+            "A streaming table or materialized view; omit to list all.",
+        ),
+        ("pipeline", "string", "The pipeline the dataset is in."),
+    ]
+}
+
+fn address(args: &Map<String, Value>) -> Result<crate::pipelines::Address<'_>, Answer> {
+    check_args(args, &["dataset", "pipeline"])?;
+    Ok(crate::pipelines::Address {
+        dataset: str_arg(args, "dataset")?,
+        pipeline: str_arg(args, "pipeline")?,
+    })
 }
 
 /// `(name, description, input schema)` of every tool.
@@ -310,6 +355,20 @@ pub fn definitions() -> Vec<(&'static str, String, Map<String, Value>)> {
                 &[],
             ),
         ),
+        (
+            "stream_status",
+            d(
+                "Show the streaming queries of the runtime this server runs in: state, delivery guarantee, lag and errors. With no dataset, the newest 200. Empty with a status when the server has no runtime.",
+            ),
+            schema(&status_args(), &[]),
+        ),
+        (
+            "mv_status",
+            d(
+                "Show the materialized views of the runtime this server runs in. Empty with a status when the server has no runtime.",
+            ),
+            schema(&status_args(), &[]),
+        ),
     ]
 }
 
@@ -329,7 +388,7 @@ fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
-fn arg_err(message: String) -> Answer {
+pub(crate) fn arg_err(message: String) -> Answer {
     let text = format!(
         "{{\"error_class\":\"INVALID_PARAMETER_VALUE\",\"message\":{}}}\n",
         Value::String(message)
@@ -384,6 +443,12 @@ impl Tools {
             history: std::sync::Mutex::default(),
             next_id: AtomicUsize::new(1),
         }
+    }
+
+    /// Takes the one query slot, so a test can keep a call waiting.
+    #[cfg(test)]
+    pub(crate) async fn occupy(&self) -> Option<tokio::sync::SemaphorePermit<'_>> {
+        self.running.acquire().await.ok()
     }
 
     /// Runs the tool `name` with `args`.
@@ -547,9 +612,20 @@ impl Tools {
                 check_args(args, &["function"])?;
                 return Ok(function_reference(str_arg(args, "function")?));
             }
+            "stream_status" => {
+                return crate::pipelines::stream_status(self.runtime(), address(args)?);
+            }
+            "mv_status" => {
+                return crate::pipelines::mv_status(self.runtime(), address(args)?);
+            }
             _ => return Err(arg_err(format!("unknown tool `{name}`"))),
         };
         Ok(self.run(&sql, &limits).await)
+    }
+
+    /// The runtime the status tools read, and the caller they answer as.
+    fn runtime(&self) -> Option<(&StreamRegistry, &Principal)> {
+        self.config.streams.as_ref().map(|(s, p)| (&**s, p))
     }
 
     fn record(&self, id: &str, started: Instant, ok: bool, sql: &str) {
@@ -797,6 +873,9 @@ impl Tools {
             let counted = render_counted(&schema, &batches, &tail, seen, &render);
             batches.extend(tail);
             counted
+        } else if limits.count_total && stop.is_some() {
+            // The count was asked for: the rows read are a far better lower bound than the kept.
+            render_stopped_counted(&schema, &batches, seen, &render)
         } else {
             render_batches(&schema, &batches, &render)
         };
@@ -1089,7 +1168,7 @@ fn function_reference(filter: Option<&str>) -> Answer {
         .map(|d| {
             serde_json::json!({
                 "name": d.name,
-                "kind": format!("{:?}", d.kind),
+                "kind": d.kind.name(),
                 "arity": d.arity.expected(),
                 "deterministic": d.deterministic,
             })
@@ -1399,5 +1478,53 @@ mod pattern_tests {
         assert!(!glob("abc", "a*b"));
         assert!(glob("", "*"));
         assert!(!glob("a", ""));
+    }
+}
+
+#[cfg(test)]
+mod tail_tests {
+    use super::Tail;
+    use arrow_array::{Int64Array, RecordBatch};
+    use std::sync::Arc;
+
+    fn batch(values: &[i64]) -> RecordBatch {
+        RecordBatch::try_from_iter([(
+            "id",
+            Arc::new(Int64Array::from(values.to_vec())) as arrow_array::ArrayRef,
+        )])
+        .expect("one column")
+    }
+
+    fn rows(t: Tail) -> Vec<i64> {
+        t.into_batches()
+            .iter()
+            .flat_map(|b| {
+                let a = b
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .expect("i64");
+                a.values().to_vec()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn eviction_crosses_batches_and_keeps_the_last_rows_once() {
+        // Batches of 2, 2 and 5 rows under a keep of 3: the first two pop whole, the third is cut.
+        let mut t = Tail::new(3);
+        t.push(&batch(&[1, 2]));
+        t.push(&batch(&[3, 4]));
+        t.push(&batch(&[5, 6, 7, 8, 9]));
+        assert_eq!(rows(t), vec![7, 8, 9]);
+    }
+
+    #[test]
+    fn a_partial_front_batch_is_sliced_not_dropped() {
+        let mut t = Tail::new(3);
+        t.push(&batch(&[1, 2]));
+        t.push(&batch(&[3, 4]));
+        assert_eq!(t.rows, 3);
+        assert_eq!(t.batches.front().map(RecordBatch::num_rows), Some(1));
     }
 }
