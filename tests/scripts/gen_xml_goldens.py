@@ -37,7 +37,7 @@ NSMAP = '<r xmlns:p="urn:p"><row><m><p:k>1</p:k><j p:z="3">2</j></m></row></r>'
 BAD = "<r><row><n>1</n></row><row><n>oops</n></row><row><n>3</n></row></r>"
 NULLV = "<r><row><a>NA</a><b>1</b></row><row><a>x</a><b></b></row></r>"
 WILD = (
-    "<r><row><a>1</a><u>x &amp; &lt;y</u><n><b>2</b><v q=\"2\">2</v><v>3</v></n><z/></row>"
+    '<r><row><a>1</a><u>x &amp; &lt;y</u><n><b>2</b><v q="2">2</v><v>3</v></n><z/></row>'
     "<row><a>2</a></row><row><A>3</A><deep><p>  s  </p></deep></row></r>"
 )
 SPECIAL = "<r><row><d>NaN</d></row><row><d>Infinity</d></row><row><d>-Infinity</d></row><row><d>Inf</d></row></r>"
@@ -105,7 +105,12 @@ READS = [
     ("ns_map_keys_kept", NSMAP, {"rowTag": "row"}, "m MAP<STRING,STRING>"),
     ("corrupt_name_is_a_field", "<r><row><_corrupt_record>1</_corrupt_record></row></r>", {"rowTag": "row"}, None),
     ("exclude_attribute_infer", DOC, {"rowTag": "book", "excludeAttribute": "true"}, None),
-    ("exclude_attribute_schema", VALTAG, {"rowTag": "row", "excludeAttribute": "true"}, "_id INT, _VALUE STRING, c INT"),
+    (
+        "exclude_attribute_schema",
+        VALTAG,
+        {"rowTag": "row", "excludeAttribute": "true"},
+        "_id INT, _VALUE STRING, c INT",
+    ),
     ("exclude_attribute_map", NSMAP, {"rowTag": "row", "excludeAttribute": "true"}, "m MAP<STRING,STRING>"),
     *[
         (f"wildcard_{name}", WILD, {"rowTag": "row", **opts}, schema)
