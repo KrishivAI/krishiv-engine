@@ -17,6 +17,8 @@ Lance tables on Lance's storage crates (`lance-table-runtime` and below), withou
 - `src/table.rs` `LanceTable`: a table at one pinned version, its options (`version`, `tag`, `branch`) and scan units.
 - `src/scan.rs` `LanceScan`, `LanceSource`: the pushed columns and the drivers' reads. Filters are not pushed yet.
 - `src/blobs.rs` `rows_within`: cuts a batch of blob descriptions so that at most 64 MiB of blobs load at once.
+- `src/indexes.rs` `list`, `choose`: which index answers a search on a column, and which fragments it leaves uncovered.
+  Nothing calls it yet.
 - `src/types.rs`: Lance's Arrow types as the engine's. `src/error.rs`: Lance's errors as ours.
 - `src/tests/scans.rs`: the engine reads what Lance wrote.
 - `src/tests.rs` (in the crate, because it needs the Lance session inside `LanceSession`) Lance writes and reads a table through the provider; schemes and folders we refuse stay refused.

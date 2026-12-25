@@ -35,6 +35,7 @@ lance-io.workspace = true
 lance-table.workspace = true
 lance-table-runtime.workspace = true
 object_store.workspace = true
+roaring.workspace = true
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "sync"] }
 url.workspace = true
@@ -43,4 +44,5 @@ url.workspace = true
 arrow-schema-59.workspace = true
 krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
 tempfile.workspace = true
+uuid.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }

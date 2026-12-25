@@ -18,6 +18,11 @@
 
 mod blobs;
 mod error;
+#[expect(
+    dead_code,
+    reason = "the index search that asks for an index is not written yet"
+)]
+mod indexes;
 mod places;
 mod provider;
 mod scan;
