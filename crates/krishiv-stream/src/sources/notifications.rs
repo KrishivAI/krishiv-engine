@@ -142,7 +142,7 @@ pub struct NotificationCounts {
     pub received: u64,
     /// Messages of no known form. They are acknowledged, otherwise they come back for ever.
     pub malformed: u64,
-    /// Files outside the input path. Acknowledged for the same reason.
+    /// Files outside the input path, or with a key that is not plain. Acknowledged for the same reason.
     pub refused: u64,
     /// Files below the input path that are no input: hidden, or not matched by the pattern.
     pub ignored: u64,
@@ -155,6 +155,9 @@ pub struct NotificationCounts {
     /// Messages that could not be acknowledged; they come back and are dropped then.
     pub unacknowledged: u64,
 }
+
+/// The longest key S3 and Google Cloud Storage have, in bytes.
+const MAX_KEY_BYTES: usize = 1024;
 
 /// Where a file named by a message lies.
 #[derive(Debug, PartialEq, Eq)]
@@ -206,8 +209,10 @@ impl Scope {
 
     /// Where `file` lies. Whole segments are compared, so `data` does not hold `data-private`, and
     /// a key with an empty segment, `.` or `..` is refused, whatever a store would make of it. So is
-    /// one that has `.` or `..` only once its escapes are decoded, in case a store does that; the
-    /// next listing finds such a file if it is real.
+    /// one that has `.` or `..` only once its escapes are decoded, in case a store does that. A key
+    /// that is too long or has a control character is refused too: a store answers it with an error,
+    /// and the message would come back and fail every batch. The next listing finds such a file if it
+    /// is real.
     pub(super) fn place(&self, file: &NotifiedFile) -> Place {
         let (key, marker) = match file.key.strip_suffix('/') {
             Some(key) => (key, true),
@@ -217,6 +222,8 @@ impl Scope {
         let plain = segments.iter().all(|s| !matches!(*s, "" | "." | ".."));
         let decoded = (key.to_ascii_lowercase().replace("%2e", ".")).replace("%2f", "/");
         let plain = plain && decoded.split('/').all(|s| !matches!(s, "." | ".."));
+        let plain =
+            plain && key.len() <= MAX_KEY_BYTES && !key.bytes().any(|b| b.is_ascii_control());
         let inside = segments.len() >= self.base.len()
             && self.base.iter().zip(&segments).all(|(base, s)| base == s);
         if file.bucket != self.bucket || !plain || !inside {
@@ -283,6 +290,25 @@ mod tests {
         assert_eq!(place(&scope, "b", "data/in"), Place::Ignored);
         assert_eq!(place(&scope, "b", "data/in/"), Place::Ignored);
         assert_eq!(place(&scope, "b", "data/in/d/"), Place::Ignored);
+    }
+
+    /// A store fails such a key instead of answering that there is no file.
+    #[test]
+    fn a_key_that_no_store_takes_is_refused() {
+        let scope = Scope::new("s3a://b/in", None).unwrap();
+        let of_length = |n: usize| format!("in/{}", "x".repeat(n - 3));
+        let longest = of_length(MAX_KEY_BYTES);
+        assert_eq!(
+            place(&scope, "b", &longest),
+            Place::Input(format!("s3a://b/{longest}"))
+        );
+        let wide = format!("in/{}", "é".repeat(MAX_KEY_BYTES / 2));
+        for key in [&of_length(MAX_KEY_BYTES + 1), &wide] {
+            assert_eq!(place(&scope, "b", key), Place::Refused);
+        }
+        for key in ["in/a\0b", "in/a\nb", "in/a\x7fb"] {
+            assert_eq!(place(&scope, "b", key), Place::Refused, "{key:?}");
+        }
     }
 
     #[test]
