@@ -462,7 +462,8 @@ impl Parser<'_> {
             // `REPLACE` with nothing Spark takes: a syntax error here.
             return self.fail();
         }
-        self.restore(save);
+        // No `REPLACE` variant. A broken column list of an alias still says where Spark stopped.
+        self.restore_keeping_far(save);
         let target_options = self.table_options()?;
         let partition = if self.kw_at(0, "PARTITION") {
             Some(self.partition_spec()?)
