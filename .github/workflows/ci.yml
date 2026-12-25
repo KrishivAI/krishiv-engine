@@ -230,8 +230,8 @@ jobs:
             grep -qE '^(proto/|tools/|xtask/|crates/krishiv-(connect|connect-server|plan-codec|server|access-proto)/|tests/scripts/check_proto_manifest\.py$|tests/fixtures/spark-connect-[^/]*\.fds$|tests/connect/proto-manifest\.json$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || protos=false
             # fuzz/ and the crates it links (every krishiv-* name in fuzz/Cargo.lock, which also covers the session auth files two targets include by #[path]; state, stream and connector-sdk are listed too and only cost an extra run), plus the FFI file capsule_import includes. ci_policy_wiring checks this list against fuzz/Cargo.lock.
             grep -qE '^(fuzz/|crates/krishiv-(alloc|catalogs|common|types|memory|kernels|functions|io|sql|plan|optimizer|exec|plan-codec|state|stream|connect|connectors-delta|udf-pool|udf-sdk|connector-sdk|testkit|session|store|udf-sandbox)/|crates/krishiv-python/src/stream/ffi\.rs$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || fuzz=false
-            # The generated Rust API pages (`cargo xtask docs-rust`): public items and their docs, the page text, the generator.
-            grep -qE '^(crates/[^/]+/(src/|Cargo\.toml$)|docs/reference/rust/|xtask/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || docsref=false
+            # The generated Rust API pages (`cargo xtask docs-rust`) and public-api.txt: public items and their docs, the page text, the snapshots, the generator.
+            grep -qE '^(crates/[^/]+/(src/|Cargo\.toml$|public-api\.txt$)|docs/reference/rust/|xtask/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || docsref=false
           fi
           { echo "ui=$ui"; echo "protos=$protos"; echo "fuzz=$fuzz"; echo "docsref=$docsref"; } >> "$GITHUB_OUTPUT"
           echo "ui: $ui, protos: $protos, fuzz: $fuzz, docsref: $docsref"
@@ -1017,8 +1017,9 @@ jobs:
         # linked libc"). Name the runner's target.
         run: cargo "+$NIGHTLY" fuzz build --target x86_64-unknown-linux-gnu
 
-  # The generated Rust API pages must match the code (`docs-rust --check`; the nightly docs-reference job also runs the SQL, Python and error generators, which stay nightly-only):
-  # a pull request and the merge queue run it when a crate's sources or the pages change. Nightly keeps its own job.
+  # The generated files that need a nightly toolchain must match the code: the Rust API pages (`docs-rust --check`) and
+  # `public-api.txt` of the crates the change touches (`regen --check --only public-api`). A pull request and the merge
+  # queue run it when a crate's sources, a snapshot or the pages change. Nightly checks both for every crate.
   docs-rust:
     needs: changes
     if: needs.changes.outputs.docsref == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
@@ -1032,6 +1033,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # `regen --only public-api` compares with the base commit to find the changed crates.
+          fetch-depth: 0
       - name: Nightly toolchain (rustdoc JSON)
         run: rustup toolchain install nightly-2026-08-12 --profile minimal
       - uses: $/.github/actions/setup-rust
@@ -1043,6 +1046,16 @@ jobs:
         run: cargo install rustdoc-md --version 0.2.0 --locked
       - name: Rust API pages match the generator
         run: cargo xtask docs-rust --check
+      - name: Install cargo-public-api
+        if: always()
+        uses: $/.github/actions/install-tool
+        with:
+          tool: cargo-public-api@0.52.0
+      - name: public-api.txt of the changed crates matches the code
+        if: always()
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+        run: cargo xtask regen --check --only public-api --base "$BASE_SHA"
 
   msrv:
     needs: changes

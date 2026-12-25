@@ -131,6 +131,24 @@ The mapping from each required CI check to a precheck step is in `xtask/src/prec
 `xtask/tests/precheck.rs` fails when a required check has no mapping. When branch protection gains a required check,
 add it to `REQUIRED_CI_CHECKS` and map it.
 
+## Generated files
+
+`cargo xtask regen` rewrites every committed file that a generator in this repository owns: the reference pages
+(configuration, metrics, errors, SQL, Python, Rust, I/O, Connect, packaging), the parity and compatibility pages, and
+`public-api.txt` for the crates your branch changed. Run it after a merge with `main` that conflicts in one of them,
+and never merge such a file by hand.
+
+```text
+cargo xtask regen                    # rewrite them all
+cargo xtask regen --check            # change nothing; fail on the files that differ, and name the command that fixes each
+cargo xtask regen --only config      # one generator (repeatable); --skip NAME leaves one out
+cargo xtask regen --list             # the generators and the files each one writes
+```
+
+`rust` and `public-api` need the pinned nightly toolchain, `rustdoc-md` and `cargo-public-api`; the error message names
+the install command. CI runs the check on a pull request (`docs-site.yml`, and `docs-rust` in `ci.yml` for those two)
+and every night.
+
 ## Profiling a query
 
 `cargo xtask profile` builds the release CLI with line tables, records the query profile as JSON, and samples
