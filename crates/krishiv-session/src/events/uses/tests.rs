@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
+//! Tests of what a statement's analysis, authorization and planning record as read.
+
 use std::collections::BTreeSet;
 
 use krishiv_common::secret::OptionValue;

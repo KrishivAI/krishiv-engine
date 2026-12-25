@@ -70,7 +70,9 @@ table or a path) commits after its query: its first end event says `pending`, an
 between the two steps or its row had left `system.queries` by then, so `pending` as the last word means "not known".
 
 `outcome` is absent for a write that failed, for a write through a connector (`format(...)`) and for a statement that
-reports none, such as `DROP TABLE`. The create or replace of a Delta table has no `table_uuid`.
+reports none, such as `DROP TABLE` or `CALL … expire_snapshots`. The create or replace of a Delta table has no
+`table_uuid`. `CALL … rewrite_data_files` commits once per file group, and the query of each group has its own end event
+with the version that group committed.
 
 ## Audit events (minor 3)
 
