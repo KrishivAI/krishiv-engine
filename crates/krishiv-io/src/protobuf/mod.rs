@@ -162,15 +162,7 @@ impl DescriptorSet {
     /// `CANNOT_PARSE_PROTOBUF_DESCRIPTOR` when the bytes are not a descriptor set, `PROTOBUF_DEPENDENCY_NOT_FOUND` naming the
     /// first import the set does not hold (Spark's order).
     pub fn parse(bytes: &[u8]) -> Result<Self, KrishivError> {
-        Self::parse_bounded(bytes, usize::MAX)
-    }
-
-    /// [`Self::parse`], refusing (`KRISHIV_UNSUPPORTED_FEATURE`) a set whose message full names total more than `name_budget` bytes.
-    ///
-    /// # Errors
-    /// As [`Self::parse`], and the refusal above.
-    pub(crate) fn parse_bounded(bytes: &[u8], name_budget: usize) -> Result<Self, KrishivError> {
-        match desc::parse(bytes, name_budget) {
+        match desc::parse(bytes) {
             Ok(Ok(pool)) => Ok(Self { pool }),
             Ok(Err(Refused::Unsupported(feature))) => Err(unsupported(feature)),
             Ok(Err(Refused::MissingDependency(name))) => Err(ProtobufDependencyNotFound {

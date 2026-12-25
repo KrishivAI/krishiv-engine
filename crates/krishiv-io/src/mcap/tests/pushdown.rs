@@ -760,8 +760,6 @@ fn options_that_cannot_be_honoured_are_refused() {
         vec![("startTime", "20"), ("endTime", "10")],
         vec![("startTime", "yesterday")],
         vec![("endTime", "-5")],
-        vec![("decode", "typed"), ("table", "channels")],
-        vec![("messageSchema", "pkg.Msg")],
     ] {
         let err = env
             .try_options(&kv)
@@ -773,14 +771,14 @@ fn options_that_cannot_be_honoured_are_refused() {
             "{kv:?}: {err}"
         );
     }
-    for kv in [vec![("decode", "raw")], vec![("table", "chunks")]] {
-        let err = env.try_options(&kv).expect_err(&format!("{kv:?}"));
-        assert_eq!(
-            err.error_class(),
-            ErrorClass::KrishivInvalidFormatOptionValue,
-            "{kv:?}: {err}"
-        );
-    }
+    let err = env
+        .try_options(&[("table", "chunks")])
+        .expect_err("table=chunks");
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivInvalidFormatOptionValue,
+        "{err}"
+    );
 }
 
 #[test]

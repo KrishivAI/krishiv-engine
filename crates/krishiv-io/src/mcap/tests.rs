@@ -39,7 +39,6 @@ mod damage;
 mod grants;
 mod memory;
 mod pushdown;
-mod typed;
 
 use std::sync::Arc;
 
