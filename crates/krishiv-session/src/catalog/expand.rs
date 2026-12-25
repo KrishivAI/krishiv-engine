@@ -148,7 +148,7 @@ fn view_read(
 }
 
 impl Expander<'_> {
-    /// Refuses the time travel clause where the relation it rides on resolves to something Spark cannot travel:
+    /// Refuses the time travel clause, or the time travel read options, where the relation it rides on resolves to something Spark cannot travel:
     /// a `WITH` definition and a temporary view (named as written), and a path (`format`.`path`). A table and a
     /// permanent view are refused where they resolve (`expand_stored`, and the read check for a table).
     fn refuse_time_travel_here(
@@ -174,17 +174,25 @@ impl Expander<'_> {
             }
             ReadSource::Table {
                 name,
-                time_travel: Some(_),
-                ..
+                time_travel,
+                options,
             } => {
+                // The clause and the options refuse the same relations, with the options' own errors.
+                let refusal = |relation_id: String| match time_travel {
+                    Some(_) => Some(
+                        krishiv_common::error::UnsupportedFeatureTimeTravel { relation_id }.into(),
+                    ),
+                    None => super::declared::option_travel_refusal(options, || relation_id)
+                        .or_else(|| super::declared::option_feed_refusal(options)),
+                };
+                if refusal(String::new()).is_none() {
+                    return Ok(());
+                }
                 // A temporary relation named `session.v`, whatever `WITH` defines.
                 if let Some(view) = self.session_view_name(name)
                     && self.catalog.exists(view, self.case_sensitive)
                 {
-                    return Err(krishiv_common::error::UnsupportedFeatureTimeTravel {
-                        relation_id: quote(view),
-                    }
-                    .into());
+                    return refusal(quote(view)).map_or(Ok(()), Err);
                 }
                 let bare = match name.as_slice() {
                     [bare] => bare,
@@ -196,10 +204,8 @@ impl Expander<'_> {
                         {
                             return Ok(());
                         }
-                        return Err(krishiv_common::error::UnsupportedFeatureTimeTravel {
-                            relation_id: format!("{}.{}", quote(GLOBAL_NAMESPACE), quote(view)),
-                        }
-                        .into());
+                        return refusal(format!("{}.{}", quote(GLOBAL_NAMESPACE), quote(view)))
+                            .map_or(Ok(()), Err);
                     }
                     _ => return Ok(()),
                 };
@@ -208,10 +214,14 @@ impl Expander<'_> {
                     .any(|c| same_name(c, bare, self.case_sensitive));
                 let temporary =
                     self.view_namespace.is_none() && self.catalog.exists(bare, self.case_sensitive);
-                if !cte && !temporary {
+                // A `WITH` definition refuses the clause and a change feed range; other
+                // options on one are not a travel.
+                let dropped = time_travel.is_none()
+                    && super::declared::option_feed_refusal(options).is_none();
+                if (!cte && !temporary) || (cte && dropped) {
                     return Ok(());
                 }
-                quote(bare)
+                return refusal(quote(bare)).map_or(Ok(()), Err);
             }
             _ => return Ok(()),
         };
@@ -364,12 +374,13 @@ impl Expander<'_> {
                 Arc::new(LogicalPlan::new(PlanNode::Read(qualified)).with_origin(plan.origin));
             return self.expand_stored(plan, scope);
         }
+        // A view is inlined whatever options its reference carries: Spark's `resolveTempView` drops them
+        // (the time travel ones were refused above).
         if let PlanNode::Read(ReadSource::Table {
             time_travel: _,
             name,
-            options,
+            options: _,
         }) = &plan.node
-            && options.is_empty()
         {
             // A bare name (not shadowed by a `WITH` definition) is a temporary view; `global_temp.name`
             // is a global one, and `session.name` one of the session, before a database `session`.
@@ -664,12 +675,9 @@ impl Expander<'_> {
         else {
             return Ok(plan);
         };
-        let travel = time_travel.is_some();
-        // Other options beside the clause still reach the refusal of a view with it (Spark reports the clause).
-        if (!travel && !options.is_empty())
-            || scope
-                .iter()
-                .any(|c| name.len() == 1 && same_name(c, &name[0], self.case_sensitive))
+        if scope
+            .iter()
+            .any(|c| name.len() == 1 && same_name(c, &name[0], self.case_sensitive))
         {
             return Ok(plan);
         }
@@ -740,23 +748,31 @@ impl Expander<'_> {
         let Some((entry, view)) = entry.as_ref().and_then(|e| Some((e, e.view.as_ref()?))) else {
             return Ok(plan);
         };
-        if travel {
+        let relation_id = || {
+            format!(
+                "{}.{}.{}",
+                quote(CATALOG),
+                quote(&entry.namespace),
+                quote(&entry.name)
+            )
+        };
+        let refused = match time_travel {
+            Some(_) => Some(
+                krishiv_common::error::UnsupportedFeatureTimeTravel {
+                    relation_id: relation_id(),
+                }
+                .into(),
+            ),
+            None => super::declared::option_travel_refusal(options, relation_id)
+                .or_else(|| super::declared::option_feed_refusal(options)),
+        };
+        if let Some(error) = refused {
             // Spark's `failTimeTravel` names the view in full. Raised once the reads are authorized
             // (as a failure inside the view's text is), so a caller who may not read the view is
             // denied exactly as for a missing one: no existence oracle.
             if self.deferred.is_none() {
                 self.deferred_in_definer = !self.in_definer.is_empty() || view.definer.is_some();
-                self.deferred = Some(
-                    krishiv_common::error::UnsupportedFeatureTimeTravel {
-                        relation_id: format!(
-                            "{}.{}.{}",
-                            quote(CATALOG),
-                            quote(&entry.namespace),
-                            quote(&entry.name)
-                        ),
-                    }
-                    .into(),
-                );
+                self.deferred = Some(error);
             }
             return Ok(plan);
         }

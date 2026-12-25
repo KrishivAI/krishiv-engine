@@ -34,6 +34,16 @@ const REFUSED_OPTIONS: &[&str] = &["versionasof", "timestampasof"];
 /// The change data feed's range options, taken only on a `readChangeFeed` read (P4-T026).
 const CHANGE_RANGE_OPTIONS: &[&str] = &["startingversion", "startingtimestamp"];
 
+/// Whether `key` is `readChangeFeed` or its older name.
+pub(crate) fn is_change_feed_key(key: &str) -> bool {
+    key.eq_ignore_ascii_case("readchangefeed") || key.eq_ignore_ascii_case("readchangedata")
+}
+
+/// Whether one of `keys` bounds a change feed read; `table_changes` always sets a start.
+pub(crate) fn names_change_range<'a>(mut keys: impl Iterator<Item = &'a String>) -> bool {
+    keys.any(|k| CHANGE_RANGE_OPTIONS.contains(&k.to_ascii_lowercase().as_str()))
+}
+
 /// Whether `options` ask for the change data feed: `readChangeFeed` or its older name
 /// `readChangeData` read with Scala's `toBoolean` (delta-spark's `DeltaOptions.readChangeFeed`);
 /// keys without regard to case. A value other than `true`/`false` is refused by name.

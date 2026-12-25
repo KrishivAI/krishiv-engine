@@ -27,6 +27,7 @@ use arrow_array::types::{
 };
 use arrow_array::{Array, ArrayRef, ArrowPrimitiveType, BooleanArray, PrimitiveArray};
 use arrow_buffer::{NullBuffer, ScalarBuffer, ToByteSlice};
+use krishiv_kernels::bm25::{Bm25Params, Bm25Term};
 use krishiv_kernels::compare::{
     self, BoolOperand, BytesOperand, CompareKind, CompareOp, Equal, Greater, GreaterEq, Less,
     LessEq, NotEqual, SparkOrd, Validity,
@@ -1168,5 +1169,29 @@ proptest! {
             .collect();
         let want = reference::collation_key_lists(c, &rows).unwrap();
         prop_assert_eq!(got, want);
+    }
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    /// BM25 equals the printed formula, and `max_score` bounds every score.
+    #[test]
+    fn bm25_equals_the_formula(
+        k1 in 0.0_f64..10.0,
+        b in 0.0_f64..=1.0,
+        term_freq in 0_u32..10_000,
+        doc_len in 0_u32..1_000_000,
+        avg_doc_len in 0.01_f64..1e6,
+        (doc_freq, doc_count) in (0_u64..1_000_000_000).prop_flat_map(|n| (0..=n, Just(n))),
+    ) {
+        let params = Bm25Params::new(k1, b).unwrap();
+        let term = Bm25Term::new(params, doc_freq, doc_count, avg_doc_len);
+        let fast = term.score(term_freq, doc_len);
+        let slow = reference::bm25((k1, b), term_freq, doc_freq, doc_len, avg_doc_len, doc_count);
+        // `ln(1 + x)` loses digits for a small x where `ln_1p` does not, so
+        // the difference allowed is absolute as well as relative.
+        prop_assert!((fast - slow).abs() <= 1e-9 * slow.max(1e-3), "{fast} != {slow}");
+        prop_assert!((0.0..=term.max_score()).contains(&fast));
     }
 }
