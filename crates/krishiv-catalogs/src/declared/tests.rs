@@ -5,10 +5,11 @@
 use std::sync::Arc;
 
 use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_plan::analyzer::{NameForm, TableIdent, TableMeta};
+use krishiv_plan::analyzer::{NameForm, TableIdent, TableMeta, contract};
+use krishiv_session::EngineRuntime;
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogDeclarations, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CatalogCaller, CatalogDeps, CatalogFactory,
+    CallerCatalog, CatalogCaller, CatalogDeps, CatalogFactory, CatalogSetup,
 };
 use krishiv_store::egress::{EgressPolicy, PrivateAddresses, ProviderEndpoints};
 
@@ -630,4 +631,34 @@ fn delegated_config_is_kept_per_principal_and_claims() {
         .collect();
     // Other groups, same claims: the same entry; other claims: a fetch of its own.
     assert_eq!(configs, ["Bearer x-alice-jwt", "Bearer x-alice-jwt"]);
+}
+
+/// The contracts every catalog shares (audit F-36), on a declared `iceberg-rest` catalog over the
+/// real Java fixture (`tests/scripts/iceberg_rest_fixture.sh`): read-only as declared, then with
+/// `option.write`. Skipped without `KRISHIV_ICEBERG_REST_URL`.
+#[test]
+fn fixture_passes_the_shared_catalog_contracts() {
+    let Ok(url) = std::env::var("KRISHIV_ICEBERG_REST_URL") else {
+        return;
+    };
+    let declared = |write: bool| {
+        let mut setup = CatalogSetup::new(DeclMode::Embedded)
+            .factory(Arc::new(IcebergRestFactory))
+            .setting("krishiv.catalog.lake.type", "iceberg-rest")
+            .setting("krishiv.catalog.lake.uri", url.as_str())
+            .setting("krishiv.catalog.lake.allowInsecure", "true");
+        if write {
+            setup = setup.setting("krishiv.catalog.lake.option.write", "true");
+        }
+        let runtime = EngineRuntime::builder().catalogs(setup).build().unwrap();
+        runtime.catalogs().catalog("lake", None).unwrap()
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(contract::read_only_contract(declared(false).as_ref()))
+        .unwrap();
+    rt.block_on(contract::write_contract(declared(true).as_ref()))
+        .unwrap();
 }

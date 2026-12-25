@@ -906,6 +906,22 @@ mod tests {
         }
     }
 
+    /// The contract every catalog shares (audit F-36), for a catalog with no write half.
+    #[test]
+    fn it_passes_the_shared_read_only_contract() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let (address, server) = serve(1, |method, seq, o| {
+            reply_with(o, method, seq, |o| exception(o, 2, "no such table"))
+        });
+        let c = catalog(&address);
+        rt.block_on(krishiv_plan::analyzer::contract::read_only_contract(&c))
+            .unwrap();
+        drop(c);
+        server.join().unwrap();
+    }
+
     #[test]
     fn a_missing_table_is_none() {
         let (address, server) = serve(1, |method, seq, o| {
