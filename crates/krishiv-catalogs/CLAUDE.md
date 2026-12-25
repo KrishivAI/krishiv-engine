@@ -25,7 +25,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/iceberg_hadoop/` `HadoopWarehouse`, Iceberg's file-system ("Hadoop") catalog layout; `commit.rs` its commit
 - `src/opened.rs` the file or directory that is open goes through the location policy (`check_opened`, `anchored`)
 - `src/sqlite/` the embedded catalog: `mod.rs` `SqliteCatalog`, `store.rs` the schema, rows and their JSON columns, `mvs.rs` (feature `mv-store`) the materialized view store
-- `src/unity/` the Unity Catalog client for the OSS UC REST API; a drop renames to a private name first, never deletes by the table's own
+- `src/unity/` the Unity Catalog client for the OSS UC REST API; a drop renames to a private name first, never deletes by the table's own; managed-table Delta API calls in `client/managed.rs` (an unknown commit answer may have landed)
 - `src/sigv4.rs` AWS SigV4 signing for Glue and Iceberg REST
 - `src/glue/` the AWS Glue Data Catalog read-only client
 - `src/declared.rs` `IcebergRestFactory`, the session registry's `iceberg-rest` factory
