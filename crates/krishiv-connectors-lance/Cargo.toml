@@ -21,6 +21,7 @@ arrow-cast.workspace = true
 arrow-data.workspace = true
 arrow-schema.workspace = true
 arrow-schema-59.workspace = true
+arrow-select.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
 futures = { workspace = true, features = ["std"] }
@@ -30,10 +31,12 @@ krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
 krishiv-io = { path = "../krishiv-io", version = "=0.3.0" }
 krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
 krishiv-optimizer = { path = "../krishiv-optimizer", version = "=0.3.0" }
+krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 lance-core.workspace = true
 lance-file.workspace = true
 lance-io.workspace = true
+lance-select.workspace = true
 lance-table.workspace = true
 lance-table-runtime.workspace = true
 object_store.workspace = true

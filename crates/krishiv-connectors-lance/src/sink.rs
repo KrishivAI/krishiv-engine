@@ -24,6 +24,7 @@ use lance_core::Error;
 use lance_file::writer::FileWriterOptions;
 use lance_io::object_store::{ObjectStore, ObjectStoreParams};
 use lance_io::stream::RecordBatchStreamAdapter;
+use lance_select::RowAddrTreeMap;
 use lance_table::format::Fragment;
 use lance_table::io::commit::ConditionalPutCommitHandler;
 use lance_table::transaction::{Operation, Transaction};
@@ -38,6 +39,7 @@ use tokio::task::JoinHandle;
 
 use crate::error::{from_lance, internal};
 use crate::options::LanceWriteOptions;
+use crate::row_level::{self, Changes, split};
 use crate::stored::to_stored;
 
 /// Encoded pages one Lance file writer holds before it writes them.
@@ -58,6 +60,8 @@ pub(crate) enum Target {
     Append(Arc<Table>),
     /// Replaces rows and schema in a new version; older versions stay readable.
     Overwrite(Arc<Table>),
+    /// Deletes and replaces rows of the table as it was planned.
+    RowLevel(Arc<Changes>),
 }
 
 /// The sink of one Lance write.
@@ -101,6 +105,7 @@ impl Job {
         let planned = match &self.target {
             Target::Create => 0,
             Target::Append(table) | Target::Overwrite(table) => table.version_id(),
+            Target::RowLevel(changes) => changes.table.version_id(),
         };
         match lost(error, planned) {
             Some(version) => KrishivConcurrentCommit {
@@ -118,6 +123,7 @@ impl Job {
             Target::Append(table) | Target::Overwrite(table) => {
                 CommitDestination::Table(Arc::clone(table))
             }
+            Target::RowLevel(changes) => CommitDestination::Table(Arc::clone(&changes.table)),
         }
     }
 
@@ -125,7 +131,7 @@ impl Job {
         let mut params = WriteParams {
             mode: match self.target {
                 Target::Create => LanceMode::Create,
-                Target::Append(_) => LanceMode::Append,
+                Target::Append(_) | Target::RowLevel(_) => LanceMode::Append,
                 Target::Overwrite(_) => LanceMode::Overwrite,
             },
             session: Some(Arc::clone(&self.session)),
@@ -169,12 +175,14 @@ impl Job {
             Ok(Written {
                 read_version: written.read_version,
                 operation: written.operation,
+                moved: Vec::new(),
             })
         });
         Ok(Running {
             tx: Some(tx),
             task,
             sent: 0,
+            moved: Vec::new(),
         })
     }
 
@@ -209,28 +217,77 @@ struct Running {
     task: JoinHandle<Result<Written, KrishivError>>,
     /// Bytes of the batches it was given.
     sent: usize,
+    /// The addresses of the rows its rows replace, when those keep their row ids.
+    moved: Vec<u64>,
 }
 
 struct Written {
     read_version: u64,
     operation: Operation,
+    /// For rows that replace stored ones and keep their row ids: the addresses of those, in order.
+    moved: Vec<u64>,
 }
 
 /// One driver's part of the write.
 struct DriverWriter {
     job: Arc<Job>,
     running: Option<Running>,
+    /// A second write, for the rows that keep the row ids of the rows they replace.
+    moving: Option<Running>,
     /// Finished and not committed.
     done: Vec<Written>,
+    /// The stored rows a row-level statement deletes or replaces.
+    deleted: RowAddrTreeMap,
     memory: Reservation,
+    /// What `deleted` and the `moved` lists take. It stays until the commit.
+    kept: Reservation,
     failed: Option<KrishivError>,
 }
 
 impl DriverWriter {
     async fn write(&mut self, batch: arrow_array::RecordBatch) -> Result<(), KrishivError> {
-        let batch = record_batch_60_to_59(&to_stored(&batch, &self.job.stored)?)?;
+        let mut bytes = 0;
+        if let Target::RowLevel(changes) = &self.job.target {
+            let rows = split(&batch, changes.keeps_row_ids())?;
+            drop(batch);
+            for address in rows.deleted {
+                self.deleted.insert(address);
+            }
+            if let Some(fresh) = rows.fresh {
+                bytes += self.send(&fresh, None).await?;
+            }
+            if let Some((batch, from)) = rows.moved {
+                bytes += self.send(&batch, Some(from)).await?;
+            }
+        } else {
+            bytes += self.send(&batch, None).await?;
+        }
+        // The channel and the encoder can each still hold a batch.
+        let held = [&self.running, &self.moving]
+            .into_iter()
+            .flatten()
+            .map(|running| running.sent.min(WRITER_BYTES))
+            .sum::<usize>()
+            + 2 * bytes;
+        self.memory.shrink(self.memory.size().saturating_sub(held));
+        Ok(())
+    }
+
+    /// Gives `batch` to the running write, or to the second one with the addresses its rows come
+    /// `from`. Returns the size of what was sent.
+    async fn send(
+        &mut self,
+        batch: &arrow_array::RecordBatch,
+        from: Option<Vec<u64>>,
+    ) -> Result<usize, KrishivError> {
+        let batch = record_batch_60_to_59(&to_stored(batch, &self.job.stored)?)?;
         let bytes = batch.get_array_memory_size();
-        let running = match &mut self.running {
+        let slot = if from.is_some() {
+            &mut self.moving
+        } else {
+            &mut self.running
+        };
+        let running = match slot {
             Some(running) => running,
             none => none.insert(self.job.start()?),
         };
@@ -244,40 +301,51 @@ impl DriverWriter {
             return Err(internal("a Lance write ended before its rows"));
         }
         running.sent = running.sent.saturating_add(bytes);
-        // The channel and the encoder can each still hold a batch.
-        let held = running.sent.min(WRITER_BYTES) + 2 * bytes;
-        self.memory.shrink(self.memory.size().saturating_sub(held));
-        Ok(())
+        running.moved.extend(from.into_iter().flatten());
+        Ok(bytes)
     }
 
-    /// Waits for the running write, which must have been told how its rows ended.
+    /// Waits for the running writes, which must have been told how their rows ended.
     ///
-    /// The write stays in `self` until it has ended, so a caller cancelled here loses no files: the
+    /// A write stays in `self` until it has ended, so a caller cancelled here loses no files: the
     /// `abort` that follows waits for it again.
     async fn ended(&mut self) -> Result<(), KrishivError> {
-        let Some(running) = &mut self.running else {
-            return Ok(());
-        };
-        let written = (&mut running.task).await;
-        self.running = None;
+        let mut first = None;
+        for slot in [&mut self.running, &mut self.moving] {
+            let Some(running) = slot else {
+                continue;
+            };
+            let written = (&mut running.task).await;
+            let moved = std::mem::take(&mut running.moved);
+            *slot = None;
+            match written {
+                Ok(Ok(written)) => self.done.push(Written { moved, ..written }),
+                Ok(Err(e)) => {
+                    first.get_or_insert(e);
+                }
+                Err(e) => {
+                    first.get_or_insert(internal(&format!("a Lance write task stopped: {e}")));
+                }
+            }
+        }
         self.memory.shrink(self.memory.size());
-        self.done
-            .push(written.map_err(|e| internal(&format!("a Lance write task stopped: {e}")))??);
-        Ok(())
+        first.map_or(Ok(()), Err)
     }
 
-    /// Ends the running write, if there is one, and keeps its fragments.
+    /// Ends the running writes, if there are any, and keeps their fragments.
     async fn finish(&mut self) -> Result<(), KrishivError> {
-        if let Some(tx) = self.running.as_mut().and_then(|r| r.tx.take()) {
-            // Not delivered when the task has failed; its result says why.
-            let _ = tx.send(Message::End).await;
+        for running in [&mut self.running, &mut self.moving].into_iter().flatten() {
+            if let Some(tx) = running.tx.take() {
+                // Not delivered when the task has failed; its result says why.
+                let _ = tx.send(Message::End).await;
+            }
         }
         self.ended().await
     }
 
-    /// Stops the running write and deletes everything written.
+    /// Stops the running writes and deletes everything written.
     async fn abort(&mut self) {
-        if let Some(running) = &mut self.running {
+        for running in [&mut self.running, &mut self.moving].into_iter().flatten() {
             running.tx = None;
         }
         // Lance deletes the files of a write that failed, as one does whose rows did not end.
@@ -396,8 +464,11 @@ impl Sink for LanceWrite {
             writer: Arc::new(AsyncMutex::new(DriverWriter {
                 job: Arc::clone(&self.job),
                 running: None,
+                moving: None,
                 done: Vec::new(),
+                deleted: RowAddrTreeMap::new(),
                 memory: memory.reservation(),
+                kept: memory.reservation(),
                 failed: None,
             })),
             signal: Arc::clone(memory.signal()),
@@ -430,6 +501,17 @@ impl Sink for LanceWrite {
         let bytes = 2 * batch.get_array_memory_size();
         if writer.memory.try_grow(bytes).is_err() {
             return Ok(SinkStatus::NeedMemory { bytes });
+        }
+        if let Target::RowLevel(changes) = &self.job.target {
+            // The address of every row, twice when its row id moves too.
+            let lists = 1 + usize::from(changes.keeps_row_ids());
+            let kept = lists * size_of::<u64>() * batch.num_rows();
+            if writer.kept.try_grow(kept).is_err() {
+                writer.memory.shrink(bytes);
+                return Ok(SinkStatus::NeedMemory {
+                    bytes: bytes + kept,
+                });
+            }
         }
         let global = Arc::clone(global);
         let signal = Arc::clone(&local.signal);
@@ -532,10 +614,16 @@ impl Sink for LanceWrite {
                 .handle
                 .spawn(async move {
                     let mut written = Vec::new();
+                    let mut deleted = RowAddrTreeMap::new();
                     for writer in &writers {
-                        written.append(&mut writer.lock().await.done);
+                        let mut writer = writer.lock().await;
+                        written.append(&mut writer.done);
+                        deleted |= std::mem::take(&mut writer.deleted);
                     }
-                    job.commit(written).await
+                    match &job.target {
+                        Target::RowLevel(changes) => job.change(changes, written, deleted).await,
+                        _ => job.commit(written).await,
+                    }
                 })
                 .await
                 .map_err(|e| internal(&format!("the Lance commit task stopped: {e}")))?
@@ -545,7 +633,7 @@ impl Sink for LanceWrite {
 
 impl Job {
     /// Commits everything the drivers wrote as one version.
-    async fn commit(self: Arc<Self>, mut written: Vec<Written>) -> Result<(), KrishivError> {
+    async fn commit(self: &Arc<Self>, mut written: Vec<Written>) -> Result<(), KrishivError> {
         if written.is_empty() {
             if matches!(self.target, Target::Append(_)) {
                 // Spark makes no version for an insert without rows.
@@ -571,6 +659,7 @@ impl Job {
         let Some(Written {
             read_version,
             mut operation,
+            ..
         }) = merged
         else {
             return Err(internal("a Lance commit without a transaction"));
@@ -585,10 +674,71 @@ impl Job {
                 )));
             }
         }
+        self.publish(read_version, operation, &all, None).await
+    }
+
+    /// Commits a row-level statement: `deleted` rows go, `written` ones come. A statement that
+    /// matched nothing makes a version too, as in lance-spark.
+    async fn change(
+        &self,
+        changes: &Changes,
+        written: Vec<Written>,
+        deleted: RowAddrTreeMap,
+    ) -> Result<(), KrishivError> {
+        let mut all: Vec<Fragment> = Vec::new();
+        let mut parts = Vec::new();
+        for part in written {
+            let fragments = fragments(&part.operation).to_vec();
+            all.extend_from_slice(&fragments);
+            parts.push(row_level::Written {
+                fragments,
+                moved: part.moved,
+            });
+        }
+        let operation = match &self.idempotency_key {
+            // Lance looks for the key of an append only.
+            Some(key) => match changes.planned.has_idempotency_key(key).await {
+                Ok(true) => {
+                    self.delete(&all).await;
+                    return Ok(());
+                }
+                Ok(false) => changes.operation(&deleted, parts).await,
+                Err(e) => {
+                    self.delete(&all).await;
+                    return Err(e);
+                }
+            },
+            None => changes.operation(&deleted, parts).await,
+        };
+        match operation {
+            Ok(operation) => {
+                let version = changes.table.version_id();
+                self.publish(version, operation, &all, Some(deleted)).await
+            }
+            Err(e) => {
+                // Nothing was committed yet.
+                self.delete(&all).await;
+                Err(self.error(&e))
+            }
+        }
+    }
+
+    /// Makes the version of `operation`, whose new files are those of `all`. `changed` are the
+    /// stored rows it touches: another commit that touched none of them does not conflict.
+    async fn publish(
+        &self,
+        read_version: u64,
+        operation: Operation,
+        all: &[Fragment],
+        changed: Option<RowAddrTreeMap>,
+    ) -> Result<(), KrishivError> {
         let append = matches!(self.target, Target::Append(_));
         let mut commit = CommitBuilder::new(self.destination())
             .with_session(Arc::clone(&self.session))
             .with_commit_handler(Arc::new(ConditionalPutCommitHandler));
+        if let Some(changed) = changed {
+            commit = commit.with_affected_rows(changed);
+        }
         if let Some(stable) = self.options.stable_row_ids {
             commit = commit.use_stable_row_ids(stable);
         }
@@ -611,11 +761,11 @@ impl Job {
         };
         // The same write landed before: these files are a second copy of its rows.
         if e.append_already_committed_version().is_some() {
-            self.delete(&all).await;
+            self.delete(all).await;
             return Ok(());
         }
         if lost(&e, read_version).is_some() {
-            self.delete(&all).await;
+            self.delete(all).await;
         }
         Err(self.error(&e))
     }
@@ -625,7 +775,7 @@ impl Job {
 /// commit made no version. Any other error may hide a commit that landed, so its files must stay
 /// and the caller must not be told to write again. That includes `TooMuchWriteContention`, which
 /// Lance also returns when its time runs out during an attempt.
-fn lost(error: &Error, read_version: u64) -> Option<u64> {
+pub(crate) fn lost(error: &Error, read_version: u64) -> Option<u64> {
     match error {
         Error::RetryableCommitConflict { version, .. } => Some(*version),
         // Lance does not say which: the first one that can have got in between.

@@ -15,6 +15,9 @@ use tokio::runtime::Handle;
 use super::*;
 use crate::{LanceLocation, LanceRef, LanceTable, NewLanceTable};
 
+mod maintenance;
+mod row_level;
+
 struct Nothing;
 
 impl Source for Nothing {

@@ -13,6 +13,7 @@ use krishiv_common::error::{
     ErrorClass, InvalidTimeTravelTimestampExprOption, KrishivError, MultipleTimeTravelSpec,
 };
 use krishiv_common::secret::OptionValue;
+use krishiv_connectors_lance::alter::AlterRequest;
 use krishiv_connectors_lance::{
     ElsewhereCheck, LanceCaches, LanceLocation, LanceReadOptions, LanceRef, LanceTable,
     NewLanceTable,
@@ -20,6 +21,7 @@ use krishiv_connectors_lance::{
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::analyzer::{AllowAll, SessionZone, TableColumn, timestamp_micros};
 use krishiv_plan::{ReadSource, TableVersionSpec, TimeTravel, TimeTravelOption};
+use krishiv_types::{DataType, StructField};
 use url::Url;
 
 use super::LanceInputs;
@@ -272,6 +274,38 @@ impl LanceReads {
         source: &ReadSource,
     ) -> Result<Vec<TableColumn>, KrishivError> {
         fields_columns(self.open(source).await?.schema())
+    }
+
+    /// The top-level fields of the table `source` reads (opening it), with their comments.
+    ///
+    /// # Errors
+    /// As [`Self::open`]; a column type without a Spark type.
+    pub(crate) async fn fields(
+        &self,
+        source: &ReadSource,
+    ) -> Result<Vec<StructField>, KrishivError> {
+        let fields = self.open(source).await?.schema().fields().clone();
+        match DataType::from_arrow(&arrow_schema::DataType::Struct(fields))? {
+            DataType::Struct(all) => Ok(all.fields().to_vec()),
+            _ => Err(internal("a Lance schema that is not a struct")),
+        }
+    }
+
+    /// Changes the metadata of the table `source` names, in one commit.
+    ///
+    /// # Errors
+    /// As [`Self::open`] and [`LanceTable::alter`].
+    pub(crate) async fn alter(
+        &self,
+        source: &ReadSource,
+        request: Arc<AlterRequest>,
+    ) -> Result<u64, KrishivError> {
+        let table = self.open(source).await?;
+        crate::catalog::run_on(
+            &self.inputs.runtime,
+            async move { table.alter(&request).await }.boxed(),
+        )
+        .await
     }
 
     /// Opens the table of a planned scan whose analyzed columns are `scanned`.

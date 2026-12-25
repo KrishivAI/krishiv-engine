@@ -32,6 +32,7 @@ use object_store::{
 use super::*;
 use crate::{LanceLocation, LanceReadOptions, LanceRef, LanceTable};
 
+mod alters;
 mod writes;
 
 struct Leaf(Arc<dyn Source>);

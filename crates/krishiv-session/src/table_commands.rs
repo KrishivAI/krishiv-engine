@@ -1348,6 +1348,14 @@ impl Session {
                 .alter_delta_table(a, &name, &table, original, &env)
                 .await;
         }
+        #[cfg(feature = "lance")]
+        if lance_alter::is_lance_table(&table)
+            && !matches!(a.action, AlterTableAction::RenameTo { .. })
+        {
+            return self
+                .alter_lance_table(a, &name, &table, original, &env)
+                .await;
+        }
         let mut changed = (*table).clone();
         match &a.action {
             AlterTableAction::AddColumns(defs, positions) => {
@@ -1735,6 +1743,10 @@ impl Session {
         if let Some(table) = self.delta_alterable(a, &name, operation, env)? {
             return Ok((name, table));
         }
+        #[cfg(feature = "lance")]
+        if let Some(table) = self.lance_alterable(a, &name, operation, env)? {
+            return Ok((name, table));
+        }
         let table = self.table_for_write(&name, operation, env)?;
         Ok((name, table))
     }
@@ -1936,6 +1948,8 @@ mod declared_writes;
 mod insert_parameters;
 mod writes;
 
+#[cfg(any(feature = "delta", feature = "lance"))]
+mod column_path;
 mod create;
 pub(crate) use create::with_default_collation;
 #[cfg(feature = "delta")]
@@ -1952,6 +1966,8 @@ mod delta_options;
 #[cfg(feature = "delta")]
 mod delta_writes;
 mod insert_default;
+#[cfg(feature = "lance")]
+mod lance_alter;
 #[cfg(feature = "lance")]
 mod lance_writes;
 #[cfg(feature = "delta")]

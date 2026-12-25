@@ -17,12 +17,15 @@
 
 #![forbid(unsafe_code)]
 
+pub mod alter;
 mod blobs;
 mod error;
 mod matching;
+mod optimize;
 mod options;
 mod places;
 mod provider;
+mod row_level;
 mod scan;
 mod sink;
 mod store;
@@ -33,9 +36,12 @@ mod target;
 mod tests;
 mod types;
 mod upload;
+mod vacuum;
 
+pub use optimize::{LanceOptimizeMetrics, LanceOptimizeOptions};
 pub use options::LanceWriteOptions;
 pub use places::ElsewhereCheck;
 pub use provider::{LanceCaches, LanceSession};
 pub use table::{LanceLocation, LanceReadOptions, LanceRef, LanceTable};
 pub use target::{NewLanceTable, WritableLanceTable};
+pub use vacuum::{LanceVacuumMetrics, LanceVacuumOptions};

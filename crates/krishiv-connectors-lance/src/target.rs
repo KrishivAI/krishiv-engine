@@ -8,13 +8,15 @@ use arrow_schema::{DataType as ArrowType, Field, Schema, SchemaRef};
 use krishiv_arrow_bridge::schema_59_to_60;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::planner::{
-    MemoryTable, TableCapabilities, TableProvider, WriteMode, WriteRequest,
+    MemoryTable, RowLevelOperation, RowLevelTable, TableCapabilities, TableProvider, WriteMode,
+    WriteRequest,
 };
 use krishiv_exec::{ScanPushdown, Sink};
 use krishiv_optimizer::TableStats;
 use tokio::runtime::Handle;
 
 use crate::options::LanceWriteOptions;
+use crate::row_level::LanceRowLevel;
 use crate::sink::{Job, LanceWrite, Target};
 use crate::stored::{existing_schema, new_schema};
 use crate::table::{LanceLocation, LanceTable};
@@ -30,8 +32,8 @@ fn capabilities() -> TableCapabilities {
 /// A table that exists, with the runtime its writes run on.
 #[derive(Clone, Debug)]
 pub struct WritableLanceTable {
-    table: LanceTable,
-    handle: Handle,
+    pub(crate) table: LanceTable,
+    pub(crate) handle: Handle,
 }
 
 impl LanceTable {
@@ -107,6 +109,10 @@ impl TableProvider for WritableLanceTable {
             options: LanceWriteOptions::parse(&request.options)?,
             idempotency_key: request.idempotency_key(),
         })))
+    }
+
+    fn row_level(&self, op: RowLevelOperation) -> Option<Arc<dyn RowLevelTable>> {
+        LanceRowLevel::new(&self.table, &self.handle, op).map(|table| Arc::new(table) as _)
     }
 }
 
