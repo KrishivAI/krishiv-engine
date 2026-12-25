@@ -234,8 +234,8 @@ fn versions_past_the_retention_go_unless_something_needs_them() {
     let kept = |catalog: &PipelineCatalog| catalog.versions("p").collect::<Vec<_>>();
     // Never refreshed: the first refresh is a full one, so no old version is needed.
     assert_eq!(kept(&history(&[None; 4], None)), [4]);
-    // Not refreshed since version 2.
-    assert_eq!(kept(&history(&[None; 5], Some(2))), [3, 4, 5]);
+    // Not refreshed since version 2, whose fingerprint the next run compares with.
+    assert_eq!(kept(&history(&[None; 5], Some(2))), [2, 3, 4, 5]);
 
     let mut catalog = history(&[None; 5], Some(1));
     let mut next = write("p", 6, &[("c.s.a", None)]);

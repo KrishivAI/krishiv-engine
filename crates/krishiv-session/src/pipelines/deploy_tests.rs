@@ -554,6 +554,17 @@ async fn a_marker_in_or_above_the_storage_is_refused_even_when_adopting() {
 }
 
 #[tokio::test]
+async fn not_empty_check_finds_marker_below() {
+    let f = Fixture::new().await;
+    let below = f.dir.path().join("p/checkpoints/x");
+    std::fs::create_dir_all(&below).unwrap();
+    std::fs::write(below.join("_krishiv_pipeline"), "x").unwrap();
+    let mut request = f.request("p", vec![mv("m", "SELECT k FROM src")]);
+    request.adopt = true;
+    refused(&f.session, request, "KRISHIV_PIPELINE_STORAGE_NOT_EMPTY").await;
+}
+
+#[tokio::test]
 async fn nested_and_parent_storage_refused() {
     let f = Fixture::new().await;
     deploy(

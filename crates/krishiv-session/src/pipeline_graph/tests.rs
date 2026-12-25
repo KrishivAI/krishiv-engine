@@ -67,6 +67,95 @@ fn a_clients_name_is_parsed_into_parts() {
 }
 
 #[test]
+fn a_schema_in_ddl_is_a_list_of_columns() {
+    let parser = ParserOptions::default();
+    let schema = parse_schema("id BIGINT NOT NULL, `a b` STRING", &parser).unwrap();
+    let columns: Vec<_> = schema
+        .fields()
+        .iter()
+        .map(|f| (f.name(), f.data_type().simple_string(), f.nullable()))
+        .collect();
+    assert_eq!(
+        columns,
+        [
+            ("id", "bigint".to_owned(), false),
+            ("a b", "string".to_owned(), true)
+        ]
+    );
+    let refused = parse_schema("id BIGINT,", &parser).unwrap_err();
+    assert_eq!(refused.error_class().name(), "PARSE_SYNTAX_ERROR");
+}
+
+/// A graph with the temporary view `v`, the persisted view `p` and the sink `s`.
+fn graph_with_outputs() -> PipelineGraphBuilder {
+    let (mut builder, result) =
+        register("CREATE TEMPORARY VIEW v AS SELECT 1; CREATE VIEW p AS SELECT 1");
+    result.unwrap();
+    builder.add_sink(GraphSink {
+        name: GraphName::unqualified(vec!["s".to_owned()]),
+        format: "memory".to_owned(),
+        options: BTreeMap::new(),
+        location: SourceLocation::default(),
+    });
+    builder
+}
+
+#[test]
+fn a_flow_and_its_target_are_named_by_what_the_target_is() {
+    let builder = graph_with_outputs();
+    let names = |flow: &str, target: &str| {
+        let (flow, target) = builder
+            .flow_names(flow, target, &ParserOptions::default())
+            .unwrap();
+        (flow.parts().join("."), target.parts().join("."))
+    };
+    let pair = |flow: &str, target: &str| (flow.to_owned(), target.to_owned());
+    // Datasets of the catalog: both names are completed from the scope.
+    assert_eq!(
+        names("t", "t"),
+        pair("spark_catalog.default.t", "spark_catalog.default.t")
+    );
+    assert_eq!(
+        names("f", "d.t"),
+        pair("spark_catalog.default.f", "spark_catalog.d.t")
+    );
+    // The implicit flow of a dataset may be qualified, as the dataset is.
+    assert_eq!(
+        names("d.t", "d.t"),
+        pair("spark_catalog.d.t", "spark_catalog.d.t")
+    );
+    assert_eq!(
+        names("p", "p"),
+        pair("spark_catalog.default.p", "spark_catalog.default.p")
+    );
+    // A temporary view's implicit flow and every flow into a sink stay as written.
+    assert_eq!(names("v", "v"), pair("v", "v"));
+    assert_eq!(names("s", "s"), pair("s", "s"));
+    assert_eq!(names("f", "s"), pair("f", "s"));
+    // Only the implicit flow of a temporary view does.
+    assert_eq!(
+        names("f", "v"),
+        pair("spark_catalog.default.f", "spark_catalog.default.v")
+    );
+}
+
+#[test]
+fn a_flow_with_a_name_of_its_own_has_one_part() {
+    let refused = |flow: &str, target: &str| {
+        graph_with_outputs()
+            .flow_names(flow, target, &ParserOptions::default())
+            .unwrap_err()
+            .error_class()
+            .name()
+            .to_owned()
+    };
+    assert_eq!(refused("d.f", "t"), "MULTIPART_FLOW_NAME_NOT_SUPPORTED");
+    assert_eq!(refused("d.f", "s"), "MULTIPART_FLOW_NAME_NOT_SUPPORTED");
+    assert_eq!(refused("", "t"), "PARSE_EMPTY_STATEMENT");
+    assert_eq!(refused("f", ""), "PARSE_EMPTY_STATEMENT");
+}
+
+#[test]
 fn an_empty_graph_does_not_run() {
     assert_eq!(
         graph().finish().unwrap_err().error_class().name(),
