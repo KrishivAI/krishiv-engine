@@ -8,7 +8,6 @@
 //! * [`batch_stream`]: batch == bounded-stream invariant harness (ADR 0015/0017).
 //! * [`golden`]: Spark `SQLQueryTestSuite` golden-file runner, exclusion manifest and three-number report.
 //! * [`manifest_dir`]: split test manifests, one small JSON file per key.
-//! * [`slt`]: sqllogictest runner stub.
 #![forbid(unsafe_code)]
 
 pub mod batch_stream;
@@ -23,7 +22,6 @@ pub mod metamorphic;
 pub mod metamorphic_reduce;
 pub mod partitioned_writes;
 pub mod query_oracle;
-pub mod slt;
 
 use std::path::PathBuf;
 
