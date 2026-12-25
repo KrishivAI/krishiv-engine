@@ -242,6 +242,7 @@ impl EngineRuntimeBuilder {
 
 impl EngineRuntime {
     /// The process memory limit in bytes, and whether the configuration set it.
+    #[cfg(feature = "unstable-ir")]
     pub(crate) fn loader_memory_limit(&self) -> (Option<u64>, bool) {
         use krishiv_memory::MemoryPool as _;
         let set = self

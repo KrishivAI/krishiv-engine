@@ -12,8 +12,8 @@ use arrow_array::{Int64Array, RecordBatch, StringArray};
 use krishiv_common::config::Config;
 use krishiv_common::error::ErrorClass;
 use krishiv_exec::loader::{
-    EpochEnd, EpochOrder, LoaderUnit, OrderSettings, PlanUnitReader, QueryContexts, RankLoader,
-    RankShape, UnitReader, bind_units, count_units, list_units,
+    EpochEnd, EpochOrder, LoaderUnit, MemoryBound, OrderSettings, PlanUnitReader, QueryContexts,
+    RankLoader, RankShape, UnitReader, UnitSize, bind_units, count_units, list_units,
 };
 use krishiv_exec::physical::{PhysNode, PhysicalPlan, SplitFileRef, WorkerContext};
 use krishiv_exec::planner::{DefaultPlanner, PhysicalPlanner as _, PlanningContext};
@@ -258,7 +258,7 @@ fn every_rank_count_and_thread_count_gives_the_planned_rows() {
     let units: Arc<[LoaderUnit]> = units.into();
     let order = Arc::new(EpochOrder::new(&rows, &SETTINGS, 2).unwrap());
     assert!(order.steps() > 10);
-    for threads in [1_u32, 4] {
+    for threads in [1_u32, 4, 24] {
         let executor = executor(threads as usize);
         let reader: Arc<dyn UnitReader> = Arc::new(table.reader(FILTERED, &executor, &pool, true));
         for ranks in [1, 2, 4] {
@@ -297,6 +297,57 @@ fn every_rank_count_and_thread_count_gives_the_planned_rows() {
                     got,
                     expected(&order, &want, (rank, ranks)),
                     "rank {rank} of {ranks}, {threads} threads"
+                );
+            }
+        }
+    }
+}
+
+/// The bound a user is told before the run covers everything one rank holds in
+/// its pool: its windows, its batches and the queries that read its row groups.
+#[test]
+fn a_rank_stays_within_the_memory_bound() {
+    let table = Table::new();
+    let mut units = table.units();
+    let reader = table.reader(FILTERED, &executor(1), &pool(), true);
+    table
+        .rt
+        .block_on(count_units(&reader, &mut units, true, 4))
+        .unwrap();
+    let sizes: Vec<UnitSize> = units.iter().map(|u| u.size).collect();
+    let rows: Vec<u64> = sizes.iter().map(|s| s.rows).collect();
+    let units: Arc<[LoaderUnit]> = units.into();
+    let order = Arc::new(EpochOrder::new(&rows, &SETTINGS, 2).unwrap());
+    for threads in [1_u32, 4] {
+        let executor = executor(threads as usize);
+        for ranks in [1, 2, 4] {
+            let shape = RankShape {
+                ranks,
+                decode_threads: threads,
+                prefetch_batches: 2,
+            };
+            let bound = MemoryBound::new(&sizes, &SETTINGS, &shape).unwrap();
+            for rank in 0..ranks {
+                // A pool of its own, so the peak is this rank's.
+                let pool = pool();
+                let loader = RankLoader::new(
+                    Arc::clone(&units),
+                    SETTINGS.lanes,
+                    rank,
+                    shape,
+                    Arc::new(table.reader(FILTERED, &executor, &pool, true)),
+                    Arc::clone(&executor),
+                    Arc::clone(&pool),
+                )
+                .unwrap();
+                table.rt.block_on(async {
+                    let mut steps = loader.steps(Arc::clone(&order), 0);
+                    while steps.next().await.unwrap().is_some() {}
+                });
+                let peak = pool.peak_reserved() as u64;
+                assert!(
+                    peak > 0 && peak <= bound.total(),
+                    "rank {rank} of {ranks}, {threads} threads: {peak} bytes, {bound:?}"
                 );
             }
         }
@@ -343,7 +394,7 @@ fn a_changed_or_missing_file_is_named_and_a_new_one_is_counted() {
 
     write_file(table.dir.path(), ("b.parquet", 0, 701, 37));
     let error = bind_units(&units, &table.files()).unwrap_err();
-    assert_eq!(error.error_class(), "KRISHIV_ML_LOADER.UNIT_CHANGED");
+    assert_eq!(error.error_class(), ErrorClass::KrishivMlLoaderUnitChanged);
     assert!(error.to_string().contains("b.parquet"), "{error}");
 
     now.retain(|f| f.path.as_ref() != "c.parquet");

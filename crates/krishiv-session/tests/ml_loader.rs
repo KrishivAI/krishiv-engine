@@ -7,8 +7,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use arrow_array::RecordBatch;
+use futures::StreamExt as _;
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
+use krishiv_exec::loader::read_hashes;
 use krishiv_plan::analyzer::{BoxFuture, PolicyVersion, RowColumnPolicy};
 use krishiv_session::{
     AccessDecision, AccessPolicy, DataFrame, Principal, PrincipalKind, Privilege, Securable,
@@ -155,4 +158,140 @@ fn a_reader_with_a_row_or_column_policy_is_refused() {
         .build()
         .unwrap();
     assert_eq!(refusal(&read(&filtered, &dir)).0, UNSUPPORTED);
+}
+
+/// The read hashes of `df`, for a table written as `table` in the plan.
+fn hashes(df: &DataFrame, table: &str, schema: &str) -> Vec<(u32, String)> {
+    let frame = block_on(df.loader_frame()).unwrap();
+    read_hashes(frame.analyzed(), table, schema)
+        .into_iter()
+        .map(|h| (h.version, h.hash.to_string()))
+        .collect()
+}
+
+/// Writes the rows of `query` as Parquet in `dir` and reads them back.
+fn table(s: &Session, dir: &Path, query: &str) -> DataFrame {
+    let rows = block_on(s.sql(query)).unwrap();
+    block_on(rows.write().parquet(dir.to_str().unwrap())).unwrap();
+    read(s, dir)
+}
+
+#[test]
+fn the_read_hash_covers_what_the_query_reads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = session();
+    let make = |name: &str, columns: &str| {
+        let query = format!("SELECT {columns} FROM range(0, 10, 1, 1)");
+        table(&s, &tmp.path().join(name), &query)
+    };
+    let ab = make("ab", "id AS a, id + 1 AS b, id + 2 AS c");
+    let query = |df: &DataFrame, expr: &str| df.select_expr([expr]).unwrap();
+    let base = hashes(&query(&ab, "abs(a) AS x"), "t", "schema");
+    assert!(!base.is_empty());
+
+    // The same facts: the query again, its name in capitals, the table's
+    // columns in another order, and a column nothing reads.
+    let moved = make("moved", "id + 2 AS c, id + 1 AS b, id AS a");
+    let more = make("more", "id AS a, id + 1 AS b, id + 2 AS c, 'z' AS d");
+    for (what, df) in [
+        ("again", query(&ab, "abs(a) AS x")),
+        ("capitals", query(&ab, "ABS(a) AS x")),
+        ("columns moved", query(&moved, "abs(a) AS x")),
+        ("a column added", query(&more, "abs(a) AS x")),
+    ] {
+        assert_eq!(hashes(&df, "t", "schema"), base, "{what}");
+    }
+
+    // One fact changed at a time.
+    let typed = make("typed", "CAST(id AS INT) AS a, id + 1 AS b, id + 2 AS c");
+    let same = query(&ab, "abs(a) AS x");
+    for (what, got) in [
+        ("table", hashes(&same, "u", "schema")),
+        ("output schema", hashes(&same, "t", "other")),
+        ("column", hashes(&query(&ab, "abs(b) AS x"), "t", "schema")),
+        ("type", hashes(&query(&typed, "abs(a) AS x"), "t", "schema")),
+        (
+            "function",
+            hashes(&query(&ab, "negative(a) AS x"), "t", "schema"),
+        ),
+        (
+            "column of the filter",
+            hashes(
+                &query(&ab.filter_expr("b > 3").unwrap(), "abs(a) AS x"),
+                "t",
+                "schema",
+            ),
+        ),
+    ] {
+        assert_eq!(got.len(), base.len(), "{what}");
+        assert!(got.iter().zip(&base).all(|(g, b)| g != b), "{what}");
+    }
+}
+
+/// Every row the loader reads of `df`, unit by unit.
+fn rows(df: &DataFrame) -> Vec<RecordBatch> {
+    let frame = block_on(df.loader_frame()).unwrap();
+    let units = block_on(frame.units(true, 2)).unwrap();
+    let reader = frame.reader();
+    units
+        .iter()
+        .flat_map(|unit| block_on(reader.read(unit).collect::<Vec<_>>()))
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// A plan is made on one machine and read on others: neither the rows nor what
+/// the plan stores may depend on the session time zone. The table's times are
+/// around the hour New York skips.
+#[test]
+fn accepted_casts_and_functions_ignore_the_time_zone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    table(
+        &session(),
+        &dir,
+        "SELECT id, date_add(DATE'2024-03-08', CAST(id AS INT)) AS d, \
+         TIMESTAMP_NTZ'2024-03-10 02:30:00' AS n, \
+         CAST(date_add(DATE'2024-03-08', CAST(id AS INT)) AS STRING) AS s, \
+         id * 1.5D AS x FROM range(0, 10, 1, 1)",
+    );
+    let in_zone = |zone: &str| {
+        let s = Session::builder()
+            .config("spark.sql.session.timeZone", zone)
+            .build()
+            .unwrap();
+        let df = read(&s, &dir);
+        for refused in [
+            "CAST(d AS TIMESTAMP)",
+            "CAST(n AS TIMESTAMP)",
+            "CAST(s AS TIMESTAMP)",
+        ] {
+            let df = df.select_expr([refused]).unwrap();
+            assert_eq!(refusal(&df).0, UNSUPPORTED, "{refused} in {zone}");
+        }
+        let df = df
+            .filter_expr("d >= DATE'2024-03-09' AND n < TIMESTAMP_NTZ'2024-03-10 03:00:00'")
+            .unwrap()
+            .select_expr([
+                "id",
+                "CAST(d AS STRING) AS d_text",
+                "CAST(d AS TIMESTAMP_NTZ) AS d_ntz",
+                "CAST(n AS STRING) AS n_text",
+                "CAST(n AS DATE) AS n_date",
+                "CAST(s AS DATE) AS s_date",
+                "CAST(x AS STRING) AS x_text",
+                "CAST(x AS INT) AS x_int",
+                "upper(concat(s, '-', CAST(id AS STRING))) AS joined",
+                "coalesce(CAST(n AS DATE), d) AS either",
+                "abs(x) AS size",
+            ])
+            .unwrap();
+        let settings = block_on(df.loader_frame()).unwrap().settings().clone();
+        (rows(&df), settings, hashes(&df, "t", "schema"))
+    };
+    let utc = in_zone("UTC");
+    assert_eq!(utc.0.iter().map(RecordBatch::num_rows).sum::<usize>(), 9);
+    for zone in ["America/New_York", "Asia/Kolkata", "Pacific/Kiritimati"] {
+        assert_eq!(in_zone(zone), utc, "{zone}");
+    }
 }

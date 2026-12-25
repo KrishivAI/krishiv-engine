@@ -94,16 +94,19 @@ fn units() -> Arc<[LoaderUnit]> {
         .collect()
 }
 
-fn order(shuffle: bool, epoch_end: EpochEnd) -> Arc<EpochOrder> {
-    let settings = OrderSettings {
+fn settings(shuffle: bool, epoch_end: EpochEnd) -> OrderSettings {
+    OrderSettings {
         global_batch: 32,
         lanes: 4,
         window_units: 2,
         seed: 42,
         shuffle,
         epoch_end,
-    };
-    Arc::new(EpochOrder::new(&UNIT_ROWS, &settings, 1).unwrap())
+    }
+}
+
+fn order(shuffle: bool, epoch_end: EpochEnd) -> Arc<EpochOrder> {
+    Arc::new(EpochOrder::new(&UNIT_ROWS, &settings(shuffle, epoch_end), 1).unwrap())
 }
 
 /// The ids `lanes` give to `step`, from the order alone.
@@ -199,7 +202,7 @@ async fn every_rank_count_and_thread_count_gives_the_order() {
         let order = order(shuffle, end);
         assert!(order.steps() > 10);
         for ranks in [1, 2, 4] {
-            for threads in [1, 4] {
+            for threads in [1, 4, 24] {
                 for rank in 0..ranks {
                     let pool = pool(None);
                     let loader = loader(FakeReader::default(), (rank, ranks), threads, &pool);
@@ -216,6 +219,37 @@ async fn every_rank_count_and_thread_count_gives_the_order() {
                     emptied(&pool).await;
                 }
             }
+        }
+    }
+}
+
+/// The rows of a rank never take more than the bound a user is told before the
+/// run. The sizes are counted as a plan counts them.
+#[tokio::test]
+async fn an_epoch_stays_within_the_memory_bound() {
+    let mut units = units().to_vec();
+    count_units(&FakeReader::default(), &mut units, true, 4)
+        .await
+        .unwrap();
+    let sizes: Vec<UnitSize> = units.iter().map(|u| u.size).collect();
+    let order = order(true, EpochEnd::Drop);
+    for (ranks, threads) in [(1, 1), (1, 24), (2, 4), (4, 1), (4, 24)] {
+        let shape = RankShape {
+            ranks,
+            decode_threads: threads,
+            prefetch_batches: 2,
+        };
+        let bound = MemoryBound::new(&sizes, &settings(true, EpochEnd::Drop), &shape).unwrap();
+        for rank in 0..ranks {
+            let pool = pool(None);
+            let loader = loader(FakeReader::default(), (rank, ranks), threads, &pool).unwrap();
+            let steps = ids(&mut loader.steps(Arc::clone(&order), 0)).await.unwrap();
+            assert_eq!(steps.len() as u64, order.steps());
+            let peak = pool.peak_reserved() as u64;
+            assert!(
+                peak > 0 && peak <= bound.total(),
+                "rank {rank} of {ranks}, {threads} threads: {peak} bytes, {bound:?}"
+            );
         }
     }
 }
