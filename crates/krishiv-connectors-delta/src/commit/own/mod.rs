@@ -18,8 +18,9 @@
 //! `outcome.rs` says how a call that found no commit of its own ends: whether its commit may still
 //! land, and whether its data files may be deleted ([`Puts`]).
 //!
-//! Not wired yet: the commit loop still builds every commit with the kernel. `tests.rs` holds the
-//! parity of the two paths (test P1 of the design), `tests/store.rs` the answers of a store (P8),
+//! The commit loop (`commit/run.rs`) takes this path for a table the kernel's writer refuses
+//! ([`kernel_refuses`]) and, with `krishiv.experimental.delta.ownCommit`, for every commit without a
+//! change of columns; it asks again on every rebased snapshot. `tests.rs` holds the parity of the two paths (test P1 of the design), `tests/store.rs` the answers of a store (P8),
 //! `tests/gate.rs` the gate, compared with the kernel's own refusals, `tests/outcome.rs`
 //! the end of a call.
 
@@ -32,7 +33,6 @@ mod store;
 mod tests;
 
 pub(super) use build::{Stamp, build};
-pub(crate) use gate::kernel_refuses;
-pub(super) use gate::{check_writable, in_use};
-pub(super) use outcome::{End, Failed, OnConflict, Path, Puts};
-pub(super) use store::{LogStore, OwnPut, Put, Sent, TableLog, commit_bytes};
+pub(crate) use gate::{check_writable, in_use, kernel_refuses, plannable};
+pub(super) use outcome::{End, OnConflict, Path, Puts};
+pub(super) use store::{OwnPut, Sent, TableLog, commit_bytes};

@@ -12,6 +12,7 @@ fn limits() -> RetryLimits {
         timeout: Duration::from_secs(60),
         backoff_min: Duration::from_millis(1),
         backoff_max: Duration::from_millis(4),
+        own_commit: false,
     }
 }
 

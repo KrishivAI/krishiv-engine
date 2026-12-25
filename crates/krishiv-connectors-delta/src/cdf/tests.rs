@@ -530,3 +530,82 @@ fn the_table_scan_takes_a_projection() {
     let (_, direct) = read(&env, ChangeRange::versions(1, None)).unwrap();
     assert_eq!(rows(&batches, &fields), rows(&direct, &fields));
 }
+
+mod subscriptions {
+    use std::time::Duration;
+
+    use krishiv_common::error::{ErrorClass, KrishivError};
+
+    use super::super::{Position, Since, Subscription};
+    use crate::table::oracle_tests::Env;
+
+    const FOREVER: Duration = Duration::from_secs(u32::MAX as u64);
+
+    fn class(e: &KrishivError) -> ErrorClass {
+        e.error_class()
+    }
+
+    #[test]
+    fn a_position_round_trips_and_other_text_is_refused() {
+        let p: Position = "ks1:7:0b5c".parse().unwrap();
+        assert_eq!((p.version(), p.to_string()), (7, "ks1:7:0b5c".to_owned()));
+        for bad in ["", "ks1:7", "ks1:x:id", "ks2:7:id", "ks1:7:"] {
+            let e = bad.parse::<Position>().unwrap_err();
+            assert_eq!(class(&e), ErrorClass::KrishivSubscriptionExpired, "{bad}");
+        }
+    }
+
+    #[test]
+    fn commits_come_in_order_and_resume_from_a_position() {
+        let env = Env::fixture("cdf/basic");
+        let at = |since| env.block_on(Subscription::open(env.engine.clone(), since, FOREVER));
+        // Only new commits: nothing yet on a table nobody writes.
+        let mut latest = at(Since::Latest).unwrap();
+        assert!(env.block_on(latest.next()).unwrap().is_none());
+        let id = latest.position().to_string();
+        let id = id.splitn(3, ':').nth(2).unwrap();
+
+        let from = |v: u64| Since::Position(format!("ks1:{v}:{id}").parse().unwrap());
+        let mut all = at(from(0)).unwrap();
+        let mut seen = Vec::new();
+        while let Some(commit) = env.block_on(all.next()).unwrap() {
+            assert!(commit.batches.iter().any(|b| b.num_rows() > 0));
+            seen.push(commit.position);
+        }
+        assert!(seen.len() >= 2, "{seen:?}");
+        assert!(seen.windows(2).all(|w| w[0].version() < w[1].version()));
+        let mut resumed = at(Since::Position(seen[0].clone())).unwrap();
+        let next = env.block_on(resumed.next()).unwrap().unwrap();
+        assert_eq!(next.position, seen[1]);
+    }
+
+    #[test]
+    fn a_position_that_cannot_be_resumed_is_refused() {
+        let env = Env::fixture("cdf/basic");
+        let open = |since, retention| {
+            env.block_on(Subscription::open(env.engine.clone(), since, retention))
+        };
+        let latest = open(Since::Latest, FOREVER).unwrap();
+        let head = latest.position().clone();
+        let id = head.to_string().splitn(3, ':').nth(2).unwrap().to_owned();
+        let other: Position = "ks1:0:other".parse().unwrap();
+        let ahead: Position = format!("ks1:{}:{id}", head.version() + 1).parse().unwrap();
+        for p in [other, ahead] {
+            let e = open(Since::Position(p), FOREVER).unwrap_err();
+            assert_eq!(class(&e), ErrorClass::KrishivSubscriptionExpired);
+        }
+        // Commits older than the retention: the copy's files are new.
+        for file in std::fs::read_dir(env.dir.join("_delta_log")).unwrap() {
+            let path = file.unwrap().path();
+            if path.is_file() {
+                let file = std::fs::File::options().write(true).open(path).unwrap();
+                let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3_600);
+                file.set_modified(hour_ago).unwrap();
+            }
+        }
+        let first: Position = format!("ks1:0:{id}").parse().unwrap();
+        let mut old = open(Since::Position(first), Duration::from_secs(1)).unwrap();
+        let e = env.block_on(old.next()).unwrap_err();
+        assert_eq!(class(&e), ErrorClass::KrishivSubscriptionExpired);
+    }
+}

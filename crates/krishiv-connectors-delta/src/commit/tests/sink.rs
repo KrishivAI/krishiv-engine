@@ -10,6 +10,8 @@ use krishiv_exec::mv_table::{MvCommit, SINK_WRITER, SinkLineage, SinkMark, SinkW
 use super::*;
 use crate::commit::writer::WriterTxn;
 
+mod history;
+
 const APP: &str = "00000000-0000-0000-0000-000000000001/mv";
 
 fn sink_commit(write_id: &str, file: &str, epoch: i64) -> StagedCommit {
@@ -39,9 +41,21 @@ fn compaction(removed: &str, added: &str) -> Vec<Value> {
 
 #[test]
 fn a_sink_commit_records_its_txn_and_tags_and_is_not_blind() {
+    sink_commit_records(false, None);
+}
+
+/// The own path writes the flag as delta-spark's sink does (`own-commit/OWN-COMMIT-blind.json`);
+/// the conflict checker still treats the commit as one that read the table.
+#[test]
+fn an_own_sink_commit_records_its_txn_and_tags_and_is_blind_as_sparks() {
+    sink_commit_records(true, Some(true));
+}
+
+fn sink_commit_records(own_commit: bool, blind: Option<bool>) {
     let env = Env::new();
+    let sink = sink_commit("w", "a.parquet", 3);
     let done = env
-        .commit(&env.snapshot(), sink_commit("w", "a.parquet", 3))
+        .commit_with(&env.snapshot(), sink, on_path(own_commit))
         .unwrap();
     assert!(!done.deduplicated);
     let log = env.log(done.version);
@@ -53,7 +67,8 @@ fn a_sink_commit_records_its_txn_and_tags_and_is_not_blind() {
     let info = log.iter().find_map(|a| a.get("commitInfo")).unwrap();
     assert_eq!(info["tags"]["krishiv.writeId"], "w");
     assert_eq!(info["tags"]["krishiv.mv.sourceVersions"], r#"{"s":"4"}"#);
-    assert_ne!(info.get("isBlindAppend"), Some(&json!(true)), "{info}");
+    let written = info.get("isBlindAppend").and_then(Value::as_bool);
+    assert_eq!(written, blind, "{info}");
 }
 
 #[test]

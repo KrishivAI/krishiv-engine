@@ -54,6 +54,21 @@ pub static DELTA_MAX_COMMIT_ATTEMPTS: ConfigEntry = ConfigEntry {
     spark_alias: Some("spark.databricks.delta.maxCommitAttempts"),
 };
 
+/// Experimental: Krishiv's own Delta commit path for every table.
+pub static DELTA_OWN_COMMIT: ConfigEntry = ConfigEntry {
+    key: "krishiv.experimental.delta.ownCommit",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Experimental: write the commits of every Delta table with Krishiv's own commit path. \
+          Off, only tables whose protocol the kernel library cannot write (writer versions 3 to \
+          6, and tables with CHECK constraints, generated or identity columns in their \
+          protocol) use it. Commits that change a table's columns do not use it.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
 /// Longest time a Delta commit retries.
 pub static WRITE_COMMIT_RETRY_TIMEOUT: ConfigEntry = ConfigEntry {
     key: "krishiv.write.commitRetryTimeout",

@@ -108,15 +108,22 @@ impl Puts {
             return;
         };
         match sent {
-            Ok(Sent::Unresolved(_)) => self.kernel_unclear |= open.path == Path::Kernel,
+            Ok(Sent::Unresolved(_)) => self.unclear(version),
             Ok(Sent::Lost) => {
                 self.open = None;
                 if open.above_tip {
                     self.lost_at = Some(version);
                 }
             }
-            Ok(Sent::Landed) | Err(_) => self.open = None,
+            Ok(Sent::Landed { .. }) | Err(_) => self.open = None,
         }
+    }
+
+    /// The put of `version` has no clear answer: it stays open.
+    pub(in crate::commit) fn unclear(&mut self, version: u64) {
+        self.kernel_unclear |= self
+            .open
+            .is_some_and(|open| open.version == version && open.path == Path::Kernel);
     }
 
     /// Every version from the one after the statement's up to `through` was read, and none is

@@ -25,7 +25,9 @@ mod delta;
 pub use self::delta::{
     DeltaAttempt, DeltaCounts, KeyEncoder, MAX_DELTA_ATTEMPTS, MvDelta, commit_delta,
 };
+mod lost_mark;
 mod writer;
+pub use self::lost_mark::{GroupAction, GroupCommit, OnLostMark, mark_lost};
 pub use self::writer::{SINK_WRITER, SinkLineage, SinkWriter, StoredWriter};
 
 /// Iceberg snapshot-summary key holding the writing query's id (commit protocol D-8).

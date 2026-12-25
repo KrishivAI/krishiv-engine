@@ -13,6 +13,7 @@ use arrow_array::{Array, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::Result as ExecResult;
 use krishiv_stream::sources::file::{
     FileDecoder, FileEntry, FileSource, FileSourceOptions, FileStore,
@@ -633,7 +634,14 @@ fn a_sink_log_refuses_clean_source() -> TestResult {
         &sink_batch(&["file:///w/out/part-0"]),
     );
     let source = source_at(&store, &[("cleanSource", "delete")], "w/out")?;
-    let error = Run::new(source)?.drain().err().map(|e| e.to_string());
-    assert!(error.is_some_and(|e| e.contains("Clean up source files is not supported")));
+    let error = Run::new(source)?.drain().err().ok_or("no error")?;
+    // The message does not carry the name of a legacy class.
+    let error = error.downcast::<KrishivError>()?;
+    assert_eq!(error.error_class(), ErrorClass::LegacyErrorTemp2261);
+    assert!(
+        error
+            .message()
+            .contains("Clean up source files is not supported")
+    );
     Ok(())
 }

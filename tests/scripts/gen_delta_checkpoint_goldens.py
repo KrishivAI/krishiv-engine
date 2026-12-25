@@ -5,13 +5,14 @@ Writes ``CHECKPOINTS.json`` with Spark 4.2.0 + delta-spark 4.4.1:
 
 * ``checksum``: the ``.crc`` file delta-spark writes beside each commit, as written;
 * ``v2``: the ``_delta_log`` of a ``delta.checkpointPolicy = v2`` table, for both top-level file
-  formats: file names (UUIDs replaced), the schema and rows of the top-level file and of each
+  formats: file names (UUIDs numbered), the schema and rows of the top-level file and of each
   sidecar;
 * ``isolation``: the ``isolationLevel`` and ``isBlindAppend`` of each operation's ``commitInfo``,
   with and without a stored ``delta.isolationLevel``.
 
-Values that differ between runs (UUIDs, clock times, the sizes and checksums of log files) are
-replaced, and rows and actions are sorted, so that a rerun writes the same file.
+Values that differ between runs (clock times, the sizes and checksums of log files) are replaced,
+rows and actions are sorted, and each UUID becomes ``00000000-0000-0000-0000-<number>``, numbered
+in the order of the file. Different UUIDs stay different, and a rerun writes the same file.
 
 Run it inside the Spark image (it fetches delta-spark from Maven Central), from the repo root:
 
@@ -66,21 +67,33 @@ def stable(value: object, key: str = "") -> object:
     if isinstance(value, list):
         items = [stable(v) for v in value]
         if key in UNORDERED:
-            items.sort(key=lambda v: json.dumps(v, sort_keys=True))
+            # Not by the UUIDs themselves: they are random, and `number_uuids` follows this order.
+            items.sort(key=lambda v: masked(json.dumps(v, sort_keys=True)))
         return items
-    if isinstance(value, str):
-        return UUID.sub("<uuid>", value)
     return value
+
+
+def masked(text: str) -> str:
+    return UUID.sub("<uuid>", text)
+
+
+def number_uuids(text: str) -> str:
+    """``text`` with each distinct UUID replaced by its number in order of first appearance."""
+    numbers: dict[str, int] = {}
+
+    def number(found: re.Match[str]) -> str:
+        n = numbers.setdefault(found.group(), len(numbers) + 1)
+        return f"00000000-0000-0000-0000-{n:012d}"
+
+    return UUID.sub(number, text)
 
 
 def log_files(path: str) -> list[str]:
     log = os.path.join(path, "_delta_log")
-    return sorted(
-        UUID.sub("<uuid>", os.path.relpath(os.path.join(d, f), log))
-        for d, _, files in os.walk(log)
-        for f in files
-        if not f.startswith(".")
-    )
+    names = [
+        os.path.relpath(os.path.join(d, f), log) for d, _, files in os.walk(log) for f in files if not f.startswith(".")
+    ]
+    return sorted(names, key=masked)
 
 
 def parquet_file(spark: SparkSession, file: str) -> dict:
@@ -199,8 +212,7 @@ def run(spark: SparkSession, out: str) -> None:
         "isolation": isolation(spark, root),
     }
     with open(os.path.join(out, "CHECKPOINTS.json"), "w") as f:
-        json.dump(stable(result), f, indent=1, sort_keys=True, default=str)
-        f.write("\n")
+        f.write(number_uuids(json.dumps(stable(result), indent=1, sort_keys=True, default=str)) + "\n")
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@
 //! schemas, so the file holds exactly what a reader expects.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use arrow_array::{RecordBatch, StringArray};
 use arrow_schema::{DataType as ArrowType, Field, Schema};
@@ -37,6 +38,40 @@ impl KrishivCommitter {
     /// A committer writing `injected` beside the kernel's actions.
     pub(crate) fn new(injected: Injected) -> Self {
         Self { injected }
+    }
+}
+
+/// A committer that notes when the kernel hands it the commit: an error of a transaction whose
+/// committer was never called comes before the put.
+pub(super) struct Marked {
+    inner: Box<dyn Committer>,
+    called: Arc<AtomicBool>,
+}
+
+impl Marked {
+    /// `inner`, setting `called` when its commit starts.
+    pub(super) fn new(inner: Box<dyn Committer>, called: Arc<AtomicBool>) -> Self {
+        Self { inner, called }
+    }
+}
+
+impl Committer for Marked {
+    fn commit(
+        &self,
+        engine: &dyn Engine,
+        actions: KernelResultIterator<'_, FilteredEngineData>,
+        commit_metadata: CommitMetadata,
+    ) -> KernelResult<CommitResponse> {
+        self.called.store(true, Ordering::Release);
+        self.inner.commit(engine, actions, commit_metadata)
+    }
+
+    fn is_catalog_committer(&self) -> bool {
+        self.inner.is_catalog_committer()
+    }
+
+    fn publish(&self, engine: &dyn Engine, publish_metadata: PublishMetadata) -> KernelResult<()> {
+        self.inner.publish(engine, publish_metadata)
     }
 }
 

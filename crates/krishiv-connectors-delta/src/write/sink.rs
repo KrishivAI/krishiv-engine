@@ -1251,7 +1251,8 @@ fn plan_existing(
 }
 
 /// The files' plan of a write on `snapshot` (also the MV sink's, `crate::mv`): one kernel
-/// transaction gives the write state and the stats schema.
+/// transaction gives the write state and the stats schema, on a table whose protocol the kernel
+/// refuses too (`plannable`).
 pub(crate) fn snapshot_plan(
     e: &DeltaEngine,
     snapshot: &SnapshotRef,
@@ -1261,7 +1262,7 @@ pub(crate) fn snapshot_plan(
     check: Option<(PredicateRef, String, Arc<StructType>)>,
 ) -> Result<Plan, KrishivError> {
     let kernel = |err: &delta_kernel::KernelError| from_kernel(err, name);
-    let mut txn = Arc::clone(snapshot)
+    let mut txn = crate::commit::plannable(name, snapshot)?
         .update_table(
             UpdateTableOperation::Write,
             format!("krishiv {}", env!("CARGO_PKG_VERSION")),
