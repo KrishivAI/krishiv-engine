@@ -711,6 +711,13 @@ jobs:
           if in_scope krishiv-catalogs; then
             cargo nextest run -p krishiv-catalogs --features hive,iceberg-rest,unity-session,hive-session,glue-session --locked
           fi
+          # The CLI as it is released: its tests with the release feature set of binaries.yml (the one place that lists
+          # it). Only with no crate scope (the merge queue, nightly): any crate below the CLI can break this build.
+          if [ -z "$PACKAGES" ]; then
+            features=$(sed -n 's/^  RELEASE_FEATURES: //p' .github/workflows/binaries.yml)
+            [ -n "$features" ] || { echo "::error::no RELEASE_FEATURES in binaries.yml"; exit 1; }
+            cargo nextest run -p krishiv-cli --features "$features" --locked
+          fi
       - name: Disk left
         if: always() && needs.changes.outputs.full == 'true'
         run: |
