@@ -125,10 +125,11 @@ pub fn compare(expected: &Expected, got: &Answer) -> Option<Difference> {
         Answer::Timeout => return Some(Difference::Timeout),
         Answer::Error(class) => {
             return match expected {
-                // An unstable class is no API: only that the case fails counts.
-                Expected::Error { error, .. } => {
-                    (error.stable && error.error_class != *class).then_some(Difference::ErrorClass)
-                }
+                // An unstable class is no API: only that the case fails counts. An internal error is a defect
+                // of the engine (a caught panic is one), so it never stands for Spark's refusal.
+                Expected::Error { error, .. } => ((error.stable || is_internal(class))
+                    && error.error_class != *class)
+                    .then_some(Difference::ErrorClass),
                 Expected::Rows { .. } | Expected::Nondeterministic { .. } => {
                     Some(Difference::Refuses)
                 }
@@ -194,6 +195,11 @@ pub fn compare(expected: &Expected, got: &Answer) -> Option<Difference> {
         return Some(Difference::Nullable);
     }
     None
+}
+
+/// Whether an error class says that the engine itself is at fault.
+fn is_internal(class: &str) -> bool {
+    class == "INTERNAL_ERROR" || class.starts_with("INTERNAL_ERROR_")
 }
 
 /// A recorded row's typed cells in their text form, those of an incomparable column left empty.
@@ -612,6 +618,15 @@ mod tests {
             Some(Difference::ErrorClass)
         );
         assert_eq!(compare(&spark_error("UNCLASSIFIED.X", false), &error), None);
+        let internal = Answer::Error("INTERNAL_ERROR".to_owned());
+        assert_eq!(
+            compare(&spark_error("UNCLASSIFIED.X", false), &internal),
+            Some(Difference::ErrorClass)
+        );
+        assert_eq!(
+            compare(&spark_error("INTERNAL_ERROR", false), &internal),
+            None
+        );
         assert_eq!(
             compare(&spark_error("X", false), &krishiv(int(), &[])),
             Some(Difference::Accepts)
