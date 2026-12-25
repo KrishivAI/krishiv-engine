@@ -253,7 +253,7 @@ async fn content(folder: &Path) -> (u64, Vec<i64>) {
     (version.version_id(), numbers(&table).await.unwrap())
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn an_epoch_is_one_version_and_is_committed_once() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), rows(0..1)).await;
@@ -278,7 +278,7 @@ async fn an_epoch_is_one_version_and_is_committed_once() {
     assert_eq!(content(dir.path()).await.0, 4);
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_commit_of_several_epochs_leaves_out_those_in_the_table() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), rows(0..1)).await;
@@ -291,7 +291,7 @@ async fn a_commit_of_several_epochs_leaves_out_those_in_the_table() {
     assert_eq!(content(dir.path()).await, (3, vec![0, 1, 2]));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn an_epoch_without_rows_makes_no_version() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), rows(0..1)).await;
@@ -307,7 +307,7 @@ fn data_files(folder: &Path) -> usize {
     std::fs::read_dir(folder.join("data")).unwrap().count()
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn an_abort_deletes_only_files_that_were_not_committed() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), rows(0..1)).await;
