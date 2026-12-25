@@ -34,6 +34,7 @@ pub mod source;
 pub mod sources;
 pub mod task;
 pub mod topn;
+pub mod window;
 
 pub use ack::{BarrierAck, EventTimeStats};
 pub use checkpoint_file::WriterId;

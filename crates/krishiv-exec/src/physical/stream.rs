@@ -10,7 +10,8 @@
 //! [`StreamSymmetricJoinPlan`] is the join of two append-only streams (S13), under the `stream_join_v1` feature.
 //! [`StreamDedupPlan`] is the deduplication of one (P4-T032), under the `stream_dedup_v1` feature.
 //! [`StreamLimitPlan`] is the `LIMIT` of one (P4-T034), under `stream_limit_v1`, and [`StreamTopNPlan`] the top rows of
-//! each partition of a stream, which may take rows back, under `stream_topn_v1`.
+//! each partition of a stream, which may take rows back, under `stream_topn_v1`. [`StreamWindowPlan`] is every other
+//! window function over the partitions of a stream (P4-T034), under `stream_window_v1`.
 //!
 //! [`StreamLookupJoinPlan`] (0.4 S18 part B, codec feature `lookup_join_v1`) is a stream node too: a
 //! processing-time join of each input row with the rows an external lookup source answers for its key.
@@ -22,7 +23,7 @@ use krishiv_types::DataType;
 use super::data::plan_data;
 use super::{AggregatePlan, PhysNode, Residual, ScanNode};
 use crate::SortKey;
-use crate::window::RankLike;
+use crate::window::{RankLike, WindowFunctionPlan};
 
 /// The stable id of a stateful stream operator in its query (S0 §4), assigned by the incrementalization pass
 /// (`krishiv_plan::ivm` numbers operators from 1; 0 is the serving-index slot).
@@ -440,6 +441,56 @@ pub struct StreamLookupJoinPlan {
     pub source_schema: SchemaRef,
 }
 
+/// What a stream window emits at a barrier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamWindowOutput {
+    /// The changes since the last barrier, as weighted rows.
+    Changelog,
+    /// A partition's rows once, when the watermark closes it.
+    Append,
+}
+
+/// Window functions over the partitions of a stream (P4-T034): each partition a barrier finds changed is computed again
+/// from its rows in state. The output is the input's columns, then one column per function.
+///
+/// Every row of a partition stays in state until the watermark closes the partition, so `time` is required.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamWindowPlan {
+    /// The operator's stable id.
+    pub operator_id: OperatorId,
+    /// The input stream, exchanged by the partition.
+    pub input: Box<PhysNode>,
+    /// The partition's columns. NULL equals NULL.
+    pub partition_by: Vec<StreamDedupKey>,
+    /// The order within a partition; empty if the functions need none.
+    pub order_by: Vec<SortKey>,
+    /// The functions and their frames, at least one.
+    pub functions: Vec<WindowFunctionPlan>,
+    /// Whether the input takes rows back.
+    pub retracts: bool,
+    /// The partition column whose event time closes a partition; [`Self::fault`] refuses a plan without one.
+    pub time: Option<StreamDedupTime>,
+    /// What is emitted.
+    pub output: StreamWindowOutput,
+}
+
+impl StreamWindowPlan {
+    /// Why the plan is no window an operator can run, if it is not. The plan codec refuses such a plan both ways.
+    #[must_use]
+    pub fn fault(&self) -> Option<&'static str> {
+        if self.functions.is_empty() {
+            return Some("a stream window without a function");
+        }
+        match self.time {
+            None => Some("a stream window without an event time"),
+            Some(time) if !self.partition_by.iter().any(|k| k.column == time.column) => {
+                Some("a stream window whose event time is not a partition column")
+            }
+            Some(_) => None,
+        }
+    }
+}
+
 plan_data!(tuple OperatorId(id));
 plan_data!(struct StreamDeltaScanPlan { scan, from, to });
 plan_data!(struct DeltaJoinInput { input, keys, projection });
@@ -504,4 +555,13 @@ plan_data!(struct StreamLookupJoinPlan {
     retry_on_miss,
     cache,
     source_schema
+});
+plan_data!(
+    enum StreamWindowOutput {
+        Changelog,
+        Append,
+    }
+);
+plan_data!(struct StreamWindowPlan {
+    operator_id, input, partition_by, order_by, functions, retracts, time, output
 });

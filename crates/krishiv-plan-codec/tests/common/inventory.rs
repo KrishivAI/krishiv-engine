@@ -25,7 +25,7 @@ use krishiv_exec::physical::{
     StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
     StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
     StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamSymmetricJoinPlan,
-    StreamTopNOutput, StreamTopNPlan,
+    StreamTopNOutput, StreamTopNPlan, StreamWindowOutput, StreamWindowPlan,
 };
 use krishiv_exec::planner::{
     ExplainNode, Isolation, ReadContext, ReadFiles, RowLevelOperation, RowLevelWrite, TableBase,
@@ -1187,6 +1187,42 @@ pub(crate) fn stream_topn_global() -> StreamTopNPlan {
     topn
 }
 
+fn stream_window_functions() -> Vec<WindowFunctionPlan> {
+    let running = WindowFrame::running(FrameUnits::Rows);
+    vec![
+        window_function(WindowFunction::RowNumber, running, "rn"),
+        window_function(
+            WindowFunction::Aggregate(aggregate_exprs()[2].clone()),
+            running,
+            "total",
+        ),
+    ]
+}
+
+/// A running aggregate and a `row_number` over changes, per long column and window, whose end closes the partition.
+pub(crate) fn stream_window() -> StreamWindowPlan {
+    let topn = stream_topn();
+    StreamWindowPlan {
+        operator_id: OperatorId(10),
+        input: topn.input,
+        partition_by: topn.partition_by,
+        order_by: topn.order_by,
+        functions: stream_window_functions(),
+        retracts: true,
+        time: topn.time,
+        output: StreamWindowOutput::Changelog,
+    }
+}
+
+/// A stream window in append mode, without an order.
+pub(crate) fn stream_window_append() -> StreamWindowPlan {
+    let mut window = stream_window();
+    window.order_by.clear();
+    window.retracts = false;
+    window.output = StreamWindowOutput::Append;
+    window
+}
+
 /// A three-input delta join (two change feeds and a table) on a two-column key, one key null-safe, with a residual.
 pub(crate) fn delta_join() -> StreamDeltaJoinPlan {
     let feed = |from| {
@@ -1802,6 +1838,14 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
         (
             "stream_topn_global",
             PhysNode::StreamTopN(stream_topn_global()),
+        ),
+        (
+            "stream_window_changes",
+            PhysNode::StreamWindow(stream_window()),
+        ),
+        (
+            "stream_window_append",
+            PhysNode::StreamWindow(stream_window_append()),
         ),
         (
             "stream_join_time",

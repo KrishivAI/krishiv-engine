@@ -94,7 +94,7 @@ pub use stream::{
     StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
     StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
     StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamSymmetricJoinPlan,
-    StreamTopNOutput, StreamTopNPlan,
+    StreamTopNOutput, StreamTopNPlan, StreamWindowOutput, StreamWindowPlan,
 };
 
 use crate::aggregate::{AggregateExpr, AggregateOutput};
@@ -834,6 +834,8 @@ pub enum PhysNode {
     StreamTopN(StreamTopNPlan),
     /// A processing-time join with a lookup source (`lookup_join_v1`, see [`StreamLookupJoinPlan`]).
     StreamLookupJoin(Box<StreamLookupJoinPlan>),
+    /// Window functions over the partitions of a stream (`stream_window_v1`).
+    StreamWindow(StreamWindowPlan),
 }
 
 /// The bounds on a [`PhysNode::UnionLoop`], decided at planning from the

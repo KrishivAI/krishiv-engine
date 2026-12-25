@@ -21,7 +21,7 @@
 //! in steps, each of a bounded number of bytes, and a step that gets no memory changes nothing.
 
 pub mod lower;
-mod order_key;
+pub(crate) mod order_key;
 mod partition;
 #[cfg(test)]
 mod tests;

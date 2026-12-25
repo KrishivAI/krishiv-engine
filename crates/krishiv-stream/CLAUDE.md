@@ -52,6 +52,12 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   all. `topn/order_key.rs`: ORDER BY as bytes that sort; `topn/partition.rs`: the state key and
   the ranking walk over one partition. `topn/tests.rs`: against a reference model, restores, more tasks, a full pool.
   `topn/lower.rs`: `topn_spec`, the plan node to a `StreamTopNSpec`.
+- `window.rs` (P4-T034): `StreamWindow`, the window functions of a stream: a barrier feeds each partition the epoch changed
+  from state through krishiv-exec's `Window` and sends the rows whose values changed, or (`WindowOutput::Append`) a
+  partition once, when it closes. Ties are ordered by the row's bytes. `spill` spills the exec window of the partition
+  under way, so a partition may be larger than memory when the spec has a scope. An aggregate UDF is refused.
+  `window/entry.rs`: the rows and the results sent, one table; `window/tests.rs`: against a reference model, restores,
+  more tasks, a full pool, a spilled partition. `window/lower.rs`: `window_spec`, the plan node to a `StreamWindowSpec`.
 - `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1; `SplitEnd`: the unit and its split ended, S2 R3).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
   `Delivery` (S0 §6.2).

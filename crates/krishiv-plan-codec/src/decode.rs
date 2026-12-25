@@ -746,6 +746,7 @@ impl Decoder {
             Kind::StreamDedup(d) => self.stream_dedup(d)?,
             Kind::StreamLimit(l) => self.stream_limit(l)?,
             Kind::StreamTopN(t) => self.stream_top_n(t)?,
+            Kind::StreamWindow(w) => self.stream_window(w)?,
             Kind::StreamIncAggregate(a) => PhysNode::StreamIncAggregate(self.stream_aggregate(a)?),
             Kind::StreamRecomputeGroups(a) => {
                 PhysNode::StreamRecomputeGroups(self.stream_aggregate(a)?)
@@ -1261,7 +1262,7 @@ pub(crate) fn rank_like(function: i32) -> Result<RankLike> {
     })
 }
 
-fn window_function(f: &pb::WindowFunctionPlan) -> Result<WindowFunctionPlan> {
+pub(crate) fn window_function(f: &pb::WindowFunctionPlan) -> Result<WindowFunctionPlan> {
     use pb::window_function_plan::Function;
     let function = match required(&f.function, "a window function")? {
         Function::RowNumber(_) => WindowFunction::RowNumber,

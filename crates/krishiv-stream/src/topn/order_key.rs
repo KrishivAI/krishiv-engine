@@ -40,7 +40,7 @@ struct OrderColumn {
 
 /// Encodes the `ORDER BY` columns of a batch's rows.
 #[derive(Debug)]
-pub(super) struct OrderKeyEncoder {
+pub(crate) struct OrderKeyEncoder {
     columns: Vec<OrderColumn>,
 }
 
@@ -49,10 +49,10 @@ impl OrderKeyEncoder {
     ///
     /// # Errors
     /// `INTERNAL_ERROR` when the counts differ or a type has no order in Spark.
-    pub(super) fn new(keys: &[SortKey], types: &[DataType]) -> Result<Self> {
+    pub(crate) fn new(keys: &[SortKey], types: &[DataType]) -> Result<Self> {
         if keys.len() != types.len() {
             return Err(internal(format!(
-                "a top-N has {} order columns but {} types",
+                "an order key has {} columns but {} types",
                 keys.len(),
                 types.len()
             )));
@@ -64,7 +64,9 @@ impl OrderKeyEncoder {
                 if data_type
                     .any_type(&|t| matches!(t, DataType::Map(_) | DataType::CalendarInterval))
                 {
-                    return Err(internal(format!("a top-N cannot order by {data_type}")));
+                    return Err(internal(format!(
+                        "a stream cannot be ordered by {data_type}"
+                    )));
                 }
                 Ok(OrderColumn {
                     encoder: NormKeyEncoder::new(std::slice::from_ref(data_type))?,
@@ -77,7 +79,7 @@ impl OrderKeyEncoder {
     }
 
     /// Whether a column has a collation other than `UTF8_BINARY`: the state name then carries the collation version.
-    pub(super) fn collated(&self) -> bool {
+    pub(crate) fn collated(&self) -> bool {
         self.columns.iter().any(|c| c.encoder.collated())
     }
 
@@ -85,10 +87,10 @@ impl OrderKeyEncoder {
     ///
     /// # Errors
     /// `INTERNAL_ERROR` when the arrays do not match the keys.
-    pub(super) fn encode(&self, arrays: &[ArrayRef], num_rows: usize) -> Result<Vec<Vec<u8>>> {
+    pub(crate) fn encode(&self, arrays: &[ArrayRef], num_rows: usize) -> Result<Vec<Vec<u8>>> {
         if arrays.len() != self.columns.len() {
             return Err(internal(format!(
-                "a top-N got {} order columns instead of {}",
+                "an order key got {} columns instead of {}",
                 arrays.len(),
                 self.columns.len()
             )));

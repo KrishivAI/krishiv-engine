@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The wire forms of the stream nodes of an incremental plan (feature `ivm_v1`, 0.4 M1 design §8) of a stream join
-//! (`stream_join_v1`), a stream deduplication (`stream_dedup_v1`), a stream limit (`stream_limit_v1`) and a stream top-N
-//! (`stream_topn_v1`) and the lookup join (`lookup_join_v1`, 0.4 S18 part B), kept out of `encode.rs`, which is near the file-size cap.
+//! The wire forms of the stream nodes: an incremental plan (feature `ivm_v1`, 0.4 M1 design §8), a stream join
+//! (`stream_join_v1`), a stream deduplication (`stream_dedup_v1`), a stream limit (`stream_limit_v1`), a stream
+//! top-N (`stream_topn_v1`), a lookup join (`lookup_join_v1`, 0.4 S18 part B) and a stream window
+//! (`stream_window_v1`). Kept out of `encode.rs`, which is near the file-size cap.
 
+use crate::decode_stream::{batch_only_setting, lookup_join_problem};
+use crate::encode::{Encoder, flagged_schema_bytes, indexes, rank_like, sort_key, spark_type};
+use crate::encode_window::window_function;
+use crate::error::{CodecError, Result};
+use crate::proto as pb;
 use krishiv_exec::physical::{
     LookupJoinType, LookupOutputMode, OperatorId, StreamAggregatePlan, StreamDedupKey,
     StreamDedupKind, StreamDedupPlan, StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan,
     StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinRange,
     StreamJoinSide, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamSymmetricJoinPlan,
-    StreamTopNOutput, StreamTopNPlan,
+    StreamTopNOutput, StreamTopNPlan, StreamWindowOutput, StreamWindowPlan,
 };
-
-use crate::decode_stream::{batch_only_setting, lookup_join_problem};
-use crate::encode::{Encoder, flagged_schema_bytes, indexes, rank_like, sort_key, spark_type};
-use crate::error::{CodecError, Result};
-use crate::proto as pb;
 
 fn stream_time(time: StreamDedupTime) -> pb::StreamDedupTime {
     pb::StreamDedupTime {
@@ -191,6 +192,31 @@ impl Encoder {
                 StreamTopNOutput::Changelog => pb::StreamTopNOutput::Changelog,
                 StreamTopNOutput::Complete => pb::StreamTopNOutput::Complete,
                 StreamTopNOutput::Append => pb::StreamTopNOutput::Append,
+            }
+            .into(),
+        })
+    }
+
+    /// A stream window. One the decoder would call corrupt ([`StreamWindowPlan::fault`]) is refused.
+    pub(crate) fn stream_window(&mut self, w: &StreamWindowPlan) -> Result<pb::StreamWindowNode> {
+        if let Some(fault) = w.fault() {
+            return Err(CodecError::Unsupported(fault.to_owned()));
+        }
+        Ok(pb::StreamWindowNode {
+            operator_id: operator_id(w.operator_id)?,
+            input: self.node_index(&w.input)?,
+            partition_by: self.stream_keys(&w.partition_by)?,
+            order_by: w.order_by.iter().map(sort_key).collect(),
+            functions: w
+                .functions
+                .iter()
+                .map(|f| window_function(f, &self.nested))
+                .collect::<Result<_>>()?,
+            retracts: w.retracts,
+            time: w.time.map(stream_time),
+            output: match w.output {
+                StreamWindowOutput::Changelog => pb::StreamWindowOutput::Changelog,
+                StreamWindowOutput::Append => pb::StreamWindowOutput::Append,
             }
             .into(),
         })

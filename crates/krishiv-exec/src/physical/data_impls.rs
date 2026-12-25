@@ -144,6 +144,7 @@ plan_data!(enum PhysNode {
     StreamDedup(plan),
     StreamLimit(plan),
     StreamTopN(plan),
+    StreamWindow(plan),
     StreamIncAggregate(plan),
     StreamDistinct(plan),
     StreamRecomputeGroups(plan),
