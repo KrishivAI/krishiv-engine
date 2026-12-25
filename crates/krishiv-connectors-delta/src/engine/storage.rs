@@ -5,7 +5,7 @@
 //! |---|---|
 //! | `list_from(url)` | `IoContext::list_from`: recursive, UTF-8 sorted, strictly after `url` (a directory-like `url` lists everything under it) |
 //! | `read_files` | `get_object` (whole file) or a ranged read; `_last_checkpoint` and `*.crc`, which the kernel parses itself, get the size and depth limits here |
-//! | `put(overwrite)` | `put_object` when overwriting, else `put_if_absent` (an existing object is the kernel's `FileAlreadyExists`) |
+//! | `put(overwrite)` | `put_object` when overwriting, else `put_if_absent` (an existing object is the kernel's `FileAlreadyExists`), once `require_exclusive_create` has seen the remote store refuse a second create |
 //! | `head` | `head`; a missing object is `FileNotFound` |
 //! | `delete` | `delete`, idempotent |
 //! | `copy_atomic` | the kernel's `Unsupported`; nothing in the kernel calls it |
@@ -64,6 +64,12 @@ impl KrishivStorageHandler {
             return self
                 .shared
                 .block_on_to_completion(io.put_object(store, &path, data));
+        }
+        // Before the first commit to a remote store: one that ignores the condition answers every
+        // create with success, and two writers would both win a version.
+        if let Some((log, _)) = path.as_ref().rsplit_once('/') {
+            self.shared
+                .block_on_to_completion(io.require_exclusive_create(store, &Path::from(log)))?;
         }
         match self
             .shared

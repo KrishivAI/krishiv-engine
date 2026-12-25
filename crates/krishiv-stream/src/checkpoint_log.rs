@@ -171,6 +171,14 @@ impl CheckpointLog {
         Ok(out)
     }
 
+    /// [`CheckpointRoot::require_exclusive_create`] of the root.
+    ///
+    /// # Errors
+    /// As there.
+    pub async fn require_exclusive_create(&self) -> Result<(), KrishivError> {
+        self.root.require_exclusive_create().await
+    }
+
     /// The root's location in its store, for error messages.
     #[must_use]
     pub fn location(&self) -> String {

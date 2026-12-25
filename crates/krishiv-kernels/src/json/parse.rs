@@ -73,10 +73,19 @@ std::thread_local! {
     static NO_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Puts [`ON_BIG_STACK`] back when a moved walk ends, also when it unwinds.
+struct Marked(bool);
+
+impl Drop for Marked {
+    fn drop(&mut self) {
+        ON_BIG_STACK.with(|b| b.set(self.0));
+    }
+}
+
 /// A closure [`moved`] hands to the thread starter.
 type Moved<'a, T, E> = Box<dyn FnOnce() -> Option<Result<T, E>> + Send + 'a>;
 
-/// Runs `f` on a new big stack ([`krishiv_common::stack::on_big_stack`]) marked as one;
+/// Runs `f` on a big stack ([`krishiv_common::stack::on_big_stack`]) marked as one;
 /// [`Error::NoThread`] when no thread can be started.
 fn moved<T: Send, E: From<Error> + Send>(f: impl FnOnce() -> Result<T, E> + Send) -> Result<T, E> {
     #[cfg(test)]
@@ -105,7 +114,8 @@ fn moved_with<'a, T: Send + 'a, E: From<Error> + Send + 'a>(
     let mut slot = Some(f);
     let taken = &mut slot;
     let ran = start(Box::new(move || {
-        ON_BIG_STACK.with(|b| b.set(true));
+        // The starter may run this in place, on a thread that goes on to other rows.
+        let _marked = Marked(ON_BIG_STACK.with(|b| b.replace(true)));
         taken.take().map(|f| f())
     }))
     .flatten();
