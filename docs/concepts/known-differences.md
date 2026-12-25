@@ -83,6 +83,17 @@ default warehouse. That default warehouse is temporary: it is deleted when the r
 files written under it do not survive a restart. Set `spark.sql.warehouse.dir` when the session is built (it is a
 static key) to keep them, and to read it back.
 
+The setting keeps the files, not the catalog entry. The session catalog is in memory, so after a restart on the same
+warehouse its tables and persistent views are not listed, reading one is `TABLE_OR_VIEW_NOT_FOUND`, and creating a
+managed table of the same name again is `LOCATION_ALREADY_EXISTS`. Spark 4.2.0's Connect server and a plain
+`SparkSession.builder` do the same. A Spark session with Hive support, which `spark-shell` turns on when the Hive
+classes are present, keeps them in its metastore; Krishiv does not.
+
+To get a table back, register its files: `CREATE TABLE t USING parquet LOCATION '<warehouse>/t'`, with the table's
+own format. A table of a database other than `default` is under `<warehouse>/<database>.db/`; create the database again first. The table is now
+external, so `DROP TABLE` leaves its files. A partitioned table shows no rows until
+`MSCK REPAIR TABLE t` recovers its partitions. A view has to be created again.
+
 ## Zstandard text files under the Spark 3.5 and 4.0 profiles
 
 CSV, JSON and text reads decompress `.zst` and `.zstd` files from the 4.1 profile on. Under the 3.5 and 4.0 profiles
@@ -515,6 +526,12 @@ analysis time. They match PySpark 4.2.0's answers (`python/tests/pyspark_udf/udt
   (`KRISHIV_UNSUPPORTED_FEATURE`) until its rows are checked against a Spark run; an inner `JOIN LATERAL f(..) ON
   cond` runs as Spark runs it, and `LEFT JOIN LATERAL f(..)` without a condition gives Spark's rows (those of the
   inner join).
+
+## `VARIANT` inputs to Python functions
+
+Spark passes a `VARIANT` to a Python function as a `VariantVal`. Krishiv refuses it, also inside arrays, structs and
+maps, with `KRISHIV_UNSUPPORTED_FEATURE`: this covers Python UDFs, UDTFs, the pandas and Arrow functions and Python
+data source writes. Pass `to_json(v)` to the function and parse the text there.
 
 ## Parquet `VARIANT` annotation settings
 

@@ -29,7 +29,7 @@ use arrow_schema::DataType;
 use futures::channel::oneshot;
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUdfNotAvailable, PythonException};
-use krishiv_exec::python_eval::{PreparedUdf, UdfCallSpec, UdfRuntime};
+use krishiv_exec::python_eval::{PreparedUdf, UdfCallSpec, UdfRuntime, refuse_variant_input};
 use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::{MutexExt, PyOnceLock};
@@ -471,6 +471,7 @@ pub(super) fn to_pyarrow<'py>(
     array_type: &Bound<'py, PyType>,
     column: &ArrayRef,
 ) -> Result<Bound<'py, PyAny>, KrishivError> {
+    refuse_variant_input(column.data_type())?;
     let (schema, array) = export_column(column)?;
     PyCapsule::new_with_value(py, schema, SCHEMA_CAPSULE)
         .and_then(|s| {
