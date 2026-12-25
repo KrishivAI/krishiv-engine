@@ -530,7 +530,7 @@ async fn drive(
 }
 
 /// Checks that the owner may write the pipeline's storage and that the storage is the pipeline's:
-/// its marker names this pipeline, or is written now.
+/// no pipeline marked a directory above it, and its marker names this pipeline or is written now.
 async fn claim_storage(owner: &Session, snapshot: &Snapshot) -> Result<(), KrishivError> {
     let Some(uri) = snapshot.storage.as_deref() else {
         return Ok(());
@@ -541,6 +541,10 @@ async fn claim_storage(owner: &Session, snapshot: &Snapshot) -> Result<(), Krish
     }
     let env = owner.query_env();
     let at = deploy::object_paths(owner, &env.config).locate(uri)?;
+    // Another catalog's pipeline may have claimed a directory above since the deploy looked.
+    if deploy::marker_above(&env.io, &at).await {
+        return Err(KrishivPipelineStorageNotEmpty {}.into());
+    }
     let marker = at.path.clone().join(deploy::MARKER);
     let id = snapshot.run.pipeline_id.as_bytes();
     let write = || id.to_vec().into();
@@ -606,7 +610,7 @@ async fn plan(
         if chosen.contains(&index) {
             match kind {
                 Some(kind) => steps.push((index, kind)),
-                None => undecided.push(quoted(&member.ident)),
+                None => undecided.push(undecided_name(snapshot, &member.ident)),
             }
         } else if snapshot.before.get(&member.ident) != Some(&now) {
             events.send(
@@ -627,6 +631,16 @@ async fn plan(
             .to_owned(),
     }
     .into())
+}
+
+/// A member the run has no decision for, with the reason when it is not a changed definition: the
+/// version it was last refreshed with is gone, so nothing says whether it changed.
+fn undecided_name(snapshot: &Snapshot, member: &DatasetName) -> String {
+    let name = quoted(member);
+    if snapshot.refreshed.contains_key(member) && !snapshot.before.contains_key(member) {
+        return format!("{name} (history_expired)");
+    }
+    name
 }
 
 fn is_dataset(kind: StoredKind) -> bool {

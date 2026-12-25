@@ -480,6 +480,113 @@ async fn a_run_claims_its_storage_and_refuses_another_pipelines() {
     assert!(recorder.take().is_empty());
 }
 
+/// The marker files below the test's folder, each with the id it holds.
+fn markers(f: &Fixture) -> Vec<(String, Vec<u8>)> {
+    f.files()
+        .into_iter()
+        .filter(|(path, _)| path.ends_with(super::super::deploy::MARKER))
+        .collect()
+}
+
+/// Deploys to the first fixture's folder from a catalog of its own, which knows nothing of the first one's.
+async fn deployed_from_elsewhere(f: &Fixture, name: &str) -> (Fixture, PipelineKey) {
+    let other = Fixture::new().await;
+    let request = f.request(name, vec![mv("base", "SELECT k, v FROM src")]);
+    let key = request.key.clone();
+    deploy(&other.session, request).await;
+    (other, key)
+}
+
+#[tokio::test]
+async fn racing_first_deploys_one_marker() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let (other, _) = deployed_from_elsewhere(&f, "p").await;
+    let sessions = [&f.session, &other.session];
+    let recorders = [Arc::new(Recorder::default()), Arc::new(Recorder::default())];
+    let runs = [
+        spawn(sessions[0], everything(&key), &recorders[0]),
+        spawn(sessions[1], everything(&key), &recorders[1]),
+    ];
+    let [one, two] = runs;
+    let (one, two) = tokio::join!(one, two);
+    let results = [one.unwrap(), two.unwrap()];
+
+    let winner = usize::from(results[0].is_err());
+    let id = sessions[winner]
+        .pipelines()
+        .status(&key)
+        .await
+        .unwrap()
+        .pipeline_id;
+    let [first_result, second_result] = results;
+    let (won, lost) = if winner == 0 {
+        (first_result, second_result)
+    } else {
+        (second_result, first_result)
+    };
+    assert_eq!(won.unwrap().status, RunStatus::Succeeded);
+    fails_with(lost, "KRISHIV_PIPELINE_STORAGE_NOT_EMPTY");
+    assert_eq!(recorders[winner].take(), [first("base")]);
+    assert!(recorders[1 - winner].take().is_empty());
+    let found = markers(&f);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].1, id.as_bytes());
+}
+
+#[tokio::test]
+async fn a_run_refuses_a_storage_below_another_catalogs_pipeline() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    // Deployed before the pipeline above it left a marker.
+    let (other, inner) = deployed_from_elsewhere(&f, "p/inner").await;
+    let recorder = Arc::new(Recorder::default());
+    start(&f.session, everything(&key), &recorder)
+        .await
+        .unwrap();
+    recorder.take();
+    fails_with(
+        start(&other.session, everything(&inner), &recorder).await,
+        "KRISHIV_PIPELINE_STORAGE_NOT_EMPTY",
+    );
+    assert!(recorder.take().is_empty());
+    assert_eq!(markers(&f).len(), 1, "the refused run leaves no marker");
+}
+
+#[tokio::test]
+async fn run_after_owner_transfer_checks_storage_write() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    transfer(&f, &key, "heir").await;
+    let heir = f.as_user("heir", &[("Path", Privilege::Modify)]);
+    heir.pipelines().resume(&key).await.unwrap();
+    let recorder = Arc::new(Recorder::default());
+    fails_with(
+        start(&heir, everything(&key), &recorder).await,
+        "KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED",
+    );
+    assert!(recorder.take().is_empty());
+    assert!(markers(&f).is_empty());
+}
+
+#[tokio::test]
+async fn revoked_owner_grant_fails_next_run() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let recorder = Arc::new(Recorder::default());
+    start(&f.session, everything(&key), &recorder)
+        .await
+        .unwrap();
+    assert_eq!(recorder.take(), [first("base")]);
+
+    let revoked = f.as_user("owner", &[("src", Privilege::Select)]);
+    fails_with(
+        start(&revoked, everything(&key), &recorder).await,
+        "KRISHIV_INSUFFICIENT_PERMISSIONS",
+    );
+    assert!(recorder.take().is_empty(), "no member is refreshed");
+}
+
 #[tokio::test]
 async fn a_changed_view_outside_the_pipeline_stops_the_run_until_a_full_refresh() {
     let f = Fixture::new().await;
@@ -507,6 +614,122 @@ async fn a_changed_view_outside_the_pipeline_stops_the_run_until_a_full_refresh(
         .await
         .unwrap();
     assert_eq!(recorder.take(), [again("base")]);
+}
+
+/// Deploys and refreshes `base` with `sql`, runs `change`, and gives what the next run answers with
+/// what it refreshed.
+async fn rerun_after(
+    f: &Fixture,
+    sql: &str,
+    change: &str,
+) -> (
+    Result<PipelineRun, KrishivError>,
+    Vec<(String, RefreshKind)>,
+) {
+    let (key, _) = deployed(f, vec![mv("base", sql)]).await;
+    let recorder = Arc::new(Recorder::default());
+    start(&f.session, everything(&key), &recorder)
+        .await
+        .unwrap();
+    assert_eq!(recorder.take(), [first("base")]);
+    f.sql(change).await;
+    let next = start(&f.session, everything(&key), &recorder).await;
+    (next, recorder.take())
+}
+
+#[tokio::test]
+async fn fingerprint_same_on_unreferenced_source_column() {
+    let f = Fixture::new().await;
+    let add = "ALTER TABLE src ADD COLUMNS (w INT)";
+    let (next, refreshed) = rerun_after(&f, "SELECT k, v FROM src", add).await;
+    next.unwrap();
+    assert_eq!(refreshed, [again("base")]);
+}
+
+#[tokio::test]
+async fn select_star_over_a_source_with_a_new_column_is_a_changed_definition() {
+    let f = Fixture::new().await;
+    let add = "ALTER TABLE src ADD COLUMNS (w INT)";
+    let (next, refreshed) = rerun_after(&f, "SELECT * FROM src", add).await;
+    let refused = fails_with(next, "KRISHIV_PIPELINE_DEFINITION_CHANGED");
+    assert!(refused.contains("base"), "{refused}");
+    assert!(!refused.contains("history_expired"), "{refused}");
+    assert!(refreshed.is_empty());
+}
+
+#[tokio::test]
+async fn persisted_function_body_change_is_definition_change() {
+    let f = Fixture::new().await;
+    f.sql("CREATE FUNCTION bump(x INT) RETURNS INT RETURN x + 1")
+        .await;
+    let replace = "CREATE OR REPLACE FUNCTION bump(x INT) RETURNS INT RETURN x + 2";
+    let (next, refreshed) = rerun_after(&f, "SELECT bump(k) AS k FROM src", replace).await;
+    let refused = fails_with(next, "KRISHIV_PIPELINE_DEFINITION_CHANGED");
+    assert!(refused.contains("base"), "{refused}");
+    assert!(refreshed.is_empty());
+}
+
+#[tokio::test]
+async fn reanalysis_failure_reported() {
+    let f = Fixture::new().await;
+    let (next, refreshed) = rerun_after(&f, "SELECT k, v FROM src", "DROP TABLE src").await;
+    let refused = fails_with(next, "TABLE_OR_VIEW_NOT_FOUND");
+    assert!(refused.contains("src"), "{refused}");
+    assert!(refreshed.is_empty());
+}
+
+#[tokio::test]
+async fn an_unchanged_member_stays_known_past_the_deployment_retention() {
+    let f = Fixture::new().await;
+    f.sql("SET krishiv.pipeline.deploymentRetention=1").await;
+    let (key, request) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let recorder = Arc::new(Recorder::default());
+    start(&f.session, everything(&key), &recorder)
+        .await
+        .unwrap();
+    recorder.take();
+    // Each deploy adds a member, so each is a new version.
+    let mut request = request;
+    for name in ["one", "two"] {
+        let member = mv(name, "SELECT k FROM src");
+        request.graph.members.push(member);
+        deploy(&f.session, request.clone()).await;
+    }
+    start(&f.session, everything(&key), &recorder)
+        .await
+        .unwrap();
+    let refreshed = recorder.take();
+    assert!(refreshed.contains(&again("base")), "{refreshed:?}");
+}
+
+#[tokio::test]
+async fn aged_out_refreshed_def_is_history_expired() {
+    let f = Fixture::new().await;
+    let (key, mut request) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let recorder = Arc::new(Recorder::default());
+    start(&f.session, everything(&key), &recorder)
+        .await
+        .unwrap();
+    recorder.take();
+    request.graph.members.push(mv("one", "SELECT k FROM src"));
+    deploy(&f.session, request).await;
+    let id = f
+        .session
+        .pipelines()
+        .status(&key)
+        .await
+        .unwrap()
+        .pipeline_id;
+    let store = &f.session.state.runtime.catalog_store;
+    store.change_pipelines(|catalog| catalog.forget_version_for_test(&id, 1));
+
+    let refused = fails_with(
+        start(&f.session, everything(&key), &recorder).await,
+        "KRISHIV_PIPELINE_DEFINITION_CHANGED",
+    );
+    assert!(refused.contains("(history_expired)"), "{refused}");
+    assert!(!refused.contains("one"), "{refused}");
+    assert!(recorder.take().is_empty());
 }
 
 /// What an owner transfer writes: the new owner, whose consent is awaited, and a stopped pipeline.

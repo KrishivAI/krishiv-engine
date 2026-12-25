@@ -17,9 +17,10 @@ use super::run_record::RunRecord;
 
 pub(crate) mod runs;
 
-/// How many versions stay only because a member was last refreshed before them. Past it the
-/// decisions of the dropped versions are carried in the row, and the reason a refresh reports is
-/// `history_expired`.
+/// How many versions stay only because a member was last refreshed with them or before them: the
+/// one it was refreshed with holds the fingerprint the next run compares with. Past it the
+/// decisions of the dropped versions are carried in the row, and a run cannot tell whether the
+/// member changed (`history_expired`).
 const MAX_UNREFRESHED_VERSIONS: usize = 1_000;
 
 /// Whether runs of a pipeline start.
@@ -162,6 +163,13 @@ impl PipelineCatalog {
         row.owner.name = to.into();
         row.awaiting_owner = Some(row.owner.clone());
         row.state = PipelineState::Stopped;
+    }
+
+    /// Drops one version, as the cap on kept versions does.
+    #[cfg(test)]
+    pub(crate) fn forget_version_for_test(&mut self, pipeline_id: &str, version: u64) {
+        let versions = self.deployments.get_mut(pipeline_id).unwrap();
+        versions.remove(&version).unwrap();
     }
 
     /// The explicit name of a pipeline keyed by one.
@@ -390,7 +398,7 @@ fn age_out(
         .enumerate()
         .filter(|(age, version)| {
             let unrefreshed = *age < MAX_UNREFRESHED_VERSIONS
-                && oldest_refresh.is_some_and(|oldest| **version > oldest);
+                && oldest_refresh.is_some_and(|oldest| **version >= oldest);
             *age >= keep && !retention.held.contains(version) && !unrefreshed
         })
         .map(|(_, version)| *version)

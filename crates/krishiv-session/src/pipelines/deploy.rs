@@ -17,7 +17,7 @@ use krishiv_common::error::{
 };
 use krishiv_common::principal::{Principal, PrincipalKind};
 use krishiv_common::secret::OptionValue;
-use krishiv_exec::files::{ObjectPaths, PathLocator as _};
+use krishiv_exec::files::{LocatedPath, ObjectPaths, PathLocator as _};
 use krishiv_io::StoreId;
 use krishiv_plan::FINGERPRINT_VERSION;
 use krishiv_plan::analyzer::{AccessDecision, Privilege, Securable, TableIdent};
@@ -475,12 +475,8 @@ async fn check_location(session: &Session, uri: &str, adopt: bool) -> Result<(),
     let refused = || KrishivError::from(KrishivPipelineStorageNotEmpty {});
     let env = session.query_env();
     let at = object_paths(session, &env.config).locate(uri)?;
-    for ancestor in ancestors(&at.path) {
-        let marker = ancestor.join(MARKER);
-        // The caller's credentials may not reach above the location; only an answer counts.
-        if let Ok(Some(_)) = env.io.head(&at.store, &marker).await {
-            return Err(refused());
-        }
+    if marker_above(&env.io, &at).await {
+        return Err(refused());
     }
     let Some(objects) = env.io.list_directory(&at.store, &at.path).await? else {
         return Ok(());
@@ -506,6 +502,19 @@ pub(super) fn object_paths(
         Arc::clone(&session.state.io),
         session.scoped_stores(config),
     )
+}
+
+/// Whether a directory above the location holds a pipeline's marker.
+///
+/// The credentials may not reach above the location, so only an answer counts.
+pub(super) async fn marker_above(io: &krishiv_io::IoContext, at: &LocatedPath) -> bool {
+    for ancestor in ancestors(&at.path) {
+        let marker = ancestor.join(MARKER);
+        if let Ok(Some(_)) = io.head(&at.store, &marker).await {
+            return true;
+        }
+    }
+    false
 }
 
 /// The directories above `path`, without the root of the store when it is `path` itself.
