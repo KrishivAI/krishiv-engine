@@ -63,7 +63,10 @@ impl Statement {
                 Select::Column(name) => quote(name),
                 Select::ServerText(name) => {
                     let name = quote(name);
-                    format!("CASE WHEN {name} IS NOT NULL THEN pg_catalog.format('%s', {name}) END")
+                    // `IS NOT NULL` is false for a composite value with a NULL field.
+                    format!(
+                        "CASE WHEN {name} IS DISTINCT FROM NULL THEN pg_catalog.format('%s', {name}) END"
+                    )
                 }
                 Select::ArrayText(name) => format!("{}::text::text[]", quote(name)),
             })

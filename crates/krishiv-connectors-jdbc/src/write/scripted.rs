@@ -16,6 +16,8 @@ pub(crate) enum Answer {
     HangUp,
     /// Never answers.
     Stall,
+    /// Describes a result with these `text` columns, and runs the statement.
+    Columns(&'static [&'static str]),
 }
 
 pub(crate) type Script = &'static [(&'static str, Answer)];
@@ -30,6 +32,20 @@ fn reply(out: &mut Vec<u8>, kind: u8, body: &[u8]) {
 fn refusal(out: &mut Vec<u8>, state: &str) {
     let body = format!("SERROR\0C{state}\0Mrefused\0Dsecret value\0\0");
     reply(out, b'E', body.as_bytes());
+}
+
+fn columns(out: &mut Vec<u8>, names: &[&str]) {
+    let mut body = u16::try_from(names.len()).unwrap().to_be_bytes().to_vec();
+    for name in names {
+        body.extend(name.as_bytes());
+        // The end of the name, no table and no column number, then the type.
+        body.extend([0; 7]);
+        body.extend(25_u32.to_be_bytes());
+        body.extend((-1_i16).to_be_bytes());
+        body.extend((-1_i32).to_be_bytes());
+        body.extend([0; 2]);
+    }
+    reply(out, b'T', &body);
 }
 
 fn text(body: &[u8]) -> (String, &[u8]) {
@@ -72,7 +88,10 @@ async fn serve(mut stream: DuplexStream, script: Script, log: Log) {
             }
             b'D' => {
                 reply(&mut out, b't', &types);
-                reply(&mut out, b'n', &[]);
+                match script.iter().find(|(part, _)| parsed.contains(part)) {
+                    Some((_, Answer::Columns(names))) => columns(&mut out, names),
+                    _ => reply(&mut out, b'n', &[]),
+                }
                 None
             }
             b'B' => {
@@ -96,7 +115,7 @@ async fn serve(mut stream: DuplexStream, script: Script, log: Log) {
         let answer = script.iter().find(|(part, _)| run.starts_with(part));
         log.lock().unwrap().push(run);
         match answer {
-            None => reply(&mut out, b'C', b"DONE 1\0"),
+            None | Some((_, Answer::Columns(_))) => reply(&mut out, b'C', b"DONE 1\0"),
             Some((_, Answer::Refuse(state))) => {
                 refusal(&mut out, state);
                 skipping = kind == b'E';

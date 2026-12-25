@@ -251,11 +251,16 @@ pub(crate) fn decode(text: &str) -> Result<String, UrlError> {
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
+/// An `sslmode` that names no mode. It does not hold the value: a password can end up there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("Invalid sslmode value")]
+pub struct UnknownSslMode;
+
 /// The encryption the properties ask for.
 ///
 /// # Errors
-/// The unknown `sslmode` value.
-pub fn ssl_mode(props: &Properties) -> Result<SslMode, String> {
+/// [`UnknownSslMode`] for a value that is not one of the six.
+pub fn ssl_mode(props: &Properties) -> Result<SslMode, UnknownSslMode> {
     let Some(mode) = props.get("sslmode") else {
         let on = props
             .get("ssl")
@@ -277,7 +282,7 @@ pub fn ssl_mode(props: &Properties) -> Result<SslMode, String> {
     .into_iter()
     .find(|(name, _)| mode.eq_ignore_ascii_case(name))
     .map(|(_, value)| value)
-    .ok_or_else(|| mode.to_owned())
+    .ok_or(UnknownSslMode)
 }
 
 /// The first property, if any, that asks for something this reader does not do and must not ignore.

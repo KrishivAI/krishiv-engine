@@ -16,6 +16,9 @@ pub mod options;
 pub mod postgres;
 #[cfg(test)]
 #[cfg(feature = "postgres")]
+mod postgres_golden_tests;
+#[cfg(test)]
+#[cfg(feature = "postgres")]
 pub(crate) mod scripted;
 #[cfg(feature = "driver")]
 pub mod session;

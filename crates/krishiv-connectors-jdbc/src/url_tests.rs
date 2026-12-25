@@ -18,7 +18,11 @@ fn ssl(props: &Properties) -> String {
         Ok(SslMode::Require) => "REQUIRE".to_owned(),
         Ok(SslMode::VerifyCa) => "VERIFY_CA".to_owned(),
         Ok(SslMode::VerifyFull) => "VERIFY_FULL".to_owned(),
-        Err(value) => format!("! Invalid sslmode value: {value}"),
+        // The error leaves the value out; pgjdbc's message has it.
+        Err(UnknownSslMode) => format!(
+            "! Invalid sslmode value: {}",
+            props.get("sslmode").unwrap_or_default()
+        ),
     }
 }
 

@@ -7,6 +7,8 @@ ADR 0068 (krishiv-internal).
 - `binary.rs`: the binary forms of `bool`, `numeric`, `uuid`, `jsonb` and `bit(n)` values (design 4.1).
 - `column.rs`: the Arrow builder of one column, filled from the `COPY` fields (design 3).
 - `connect.rs` (feature `postgres`): dial, TLS, the two checking streams, then the driver, under one time limit; `cancel` sends the cancel request to the address the session has.
+- `read.rs` (feature `postgres`): one read on one session: the schema probe, then the `COPY` as batches,
+  with a cancel request when it stops early (design 3, 3.1).
 - `certhash.rs`: the certificate hash SCRAM-SHA-256-PLUS binds to (RFC 5929).
 - `clock.rs`: dates and times as Spark reads them through pgjdbc and Java's old calendar (design 4.1).
 - `copy.rs`: splits a binary `COPY` stream into rows, with a limit on each row (design 3).
@@ -36,6 +38,7 @@ ADR 0068 (krishiv-internal).
 - `write/transaction.rs` (feature `driver`): one partition's inserts in one transaction over a session, and its commit, which is sent once. Dropping it closes the connection.
 - `write/postgres/wire.rs`, `write/postgres/server.rs`: a parameter's binary form; the server the sink dials.
 - `mysql/` (feature `mysql`), `sqlserver/` (feature `sqlserver`): `url.rs` reads the URL and properties as that database's JDBC driver, `session.rs` is its `Session`, `server.rs` what the sink dials. `sqlserver/value.rs`: typed parameters.
+- `write/postgres_golden_tests.rs`: the write against what real Spark ran (`tests/scripts/gen_jdbc_write_postgres_goldens.py`).
 - `partition.rs`: Spark's partition `WHERE` clauses (`decimal.rs`: its `BigDecimal` rounding).
 - `java.rs`: Java's text parsing rules.
 - `tests/mysql_live.rs`: the MySQL write against a real server; ignored without `KRISHIV_TEST_MYSQL_URL`.

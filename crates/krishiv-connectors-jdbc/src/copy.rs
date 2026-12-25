@@ -5,6 +5,8 @@
 use std::ops::Range;
 
 const SIGNATURE: &[u8] = b"PGCOPY\n\xff\r\n\0";
+/// The signature, the flags and the length of the header extension.
+const HEADER_LENGTH: usize = SIGNATURE.len() + 8;
 
 /// Flag bits a reader must understand; none is defined that this one reads.
 const CRITICAL_FLAGS: u32 = 0xffff_0000;
@@ -124,7 +126,12 @@ impl CopyRows {
             joined.drain(..used);
             self.pending = joined;
         }
-        if self.pending.len() > self.max_row {
+        // The header is not a row: its fixed part comes on top of the limit.
+        let limit = match self.state {
+            State::Header => self.max_row.saturating_add(HEADER_LENGTH),
+            State::Rows | State::Done => self.max_row,
+        };
+        if self.pending.len() > limit {
             return Err(CopyError::RowTooLong(self.max_row).into());
         }
         Ok(())
@@ -159,7 +166,7 @@ impl CopyRows {
             let Some((length, is_row)) = step else {
                 return Ok(used);
             };
-            if length > self.max_row {
+            if is_row && length > self.max_row {
                 return Err(CopyError::RowTooLong(self.max_row).into());
             }
             if is_row {

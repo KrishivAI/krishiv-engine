@@ -23,7 +23,11 @@ impl Clock<'_> {
     #[must_use]
     pub fn date_text(&self, days: i32) -> String {
         let day = rebased_day(i64::from(days));
-        let instant = self.instant_of(day * DAY);
+        let midnight = day.saturating_mul(DAY);
+        // A day past what microseconds hold: the clamped moment only picks the offset.
+        let instant = self
+            .instant_of(midnight)
+            .unwrap_or_else(|_| self.before_wall(midnight));
         let mut text = String::new();
         push_day(&mut text, day);
         if day < YEAR_ONE {
@@ -78,6 +82,14 @@ impl Clock<'_> {
         Label { wall, offset }.bare()
     }
 
+    /// A `TIMESTAMP_LTZ(p)` with `p` above 6 (nanoseconds since the epoch) as a parameter: Spark sends
+    /// the session's wall time, on today's calendar and without an offset.
+    #[must_use]
+    pub fn timestamp_nanos_text(&self, nanos: i64) -> String {
+        let wall = rounded_micros(nanos) + self.offset_at(nanos.div_euclid(1_000));
+        timestamp_ntz_micros_text(wall)
+    }
+
     fn legacy_offset(&self, instant: i64) -> i32 {
         self.zone.legacy_offset_at_utc(instant.div_euclid(SECOND))
     }
@@ -102,7 +114,11 @@ impl Clock<'_> {
     /// `Timestamp.valueOf`: lenient, so a wall time the zone or the calendar skips moves on.
     fn wall_label(&self, wall: i64) -> Label {
         let wall = skip_gap(wall.div_euclid(DAY)) * DAY + wall.rem_euclid(DAY);
-        let instant = self.instant_of(wall);
+        let Ok(instant) = self.instant_of(wall) else {
+            // Next to the end of `i64`: the clamped moment only picks the offset.
+            let offset = self.legacy_offset(self.before_wall(wall));
+            return Label { wall, offset };
+        };
         let offset = self.legacy_offset(instant);
         let real = self.offset_at(instant);
         let wall = if i64::from(offset) * SECOND == real {
@@ -111,6 +127,48 @@ impl Clock<'_> {
             wall
         };
         Label { wall, offset }
+    }
+}
+
+/// A `TIMESTAMP_NTZ(p)` with `p` above 6 (nanoseconds of wall time) as a parameter.
+#[must_use]
+pub fn timestamp_ntz_nanos_text(wall: i64) -> String {
+    timestamp_ntz_micros_text(rounded_micros(wall))
+}
+
+/// A `TIME` (nanoseconds since midnight) as a parameter. The last half microsecond of a day is
+/// `24:00:00`, which the server takes.
+#[must_use]
+pub fn time_text(nanos: i64) -> String {
+    let mut text = String::new();
+    push_time(&mut text, rounded_micros(nanos));
+    text
+}
+
+/// pgjdbc rounds to the microseconds the server keeps, half up.
+fn rounded_micros(nanos: i64) -> i64 {
+    nanos.div_euclid(1_000) + i64::from(nanos.rem_euclid(1_000) >= 500)
+}
+
+fn timestamp_ntz_micros_text(wall: i64) -> String {
+    let mut text = String::new();
+    Label { wall, offset: 0 }.push_wall(&mut text);
+    text
+}
+
+/// `of_day` microseconds as a time, without the zeros that end a fraction.
+fn push_time(text: &mut String, of_day: i64) {
+    let seconds = of_day / SECOND;
+    let _ = write!(
+        text,
+        "{:02}:{:02}:{:02}",
+        seconds / 3_600,
+        seconds / 60 % 60,
+        seconds % 60
+    );
+    if of_day % SECOND != 0 {
+        let fraction = format!(".{:06}", of_day % SECOND);
+        text.push_str(fraction.trim_end_matches('0'));
     }
 }
 
@@ -137,19 +195,8 @@ impl Label {
 
     fn push_wall(self, text: &mut String) {
         push_day(text, self.wall.div_euclid(DAY));
-        let of_day = self.wall.rem_euclid(DAY);
-        let seconds = of_day / SECOND;
-        let _ = write!(
-            text,
-            " {:02}:{:02}:{:02}",
-            seconds / 3_600,
-            seconds / 60 % 60,
-            seconds % 60
-        );
-        if of_day % SECOND != 0 {
-            let fraction = format!(".{:06}", of_day % SECOND);
-            text.push_str(fraction.trim_end_matches('0'));
-        }
+        text.push(' ');
+        push_time(text, self.wall.rem_euclid(DAY));
     }
 }
 

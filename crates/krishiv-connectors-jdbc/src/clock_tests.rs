@@ -180,3 +180,15 @@ fn refuses_values_that_do_not_fit() {
     let leap = stored("0005-02-29 BC", false);
     assert_eq!(clock.timestamp(leap, true), Err(ValueError::OutOfRange));
 }
+
+#[test]
+fn a_wall_time_next_to_the_end_of_i64_is_not_clamped_on_the_way() {
+    let zone = resolve_zone("-01:00").unwrap();
+    let clock = Clock::new(&zone, SparkLine::V4);
+    // 2000-01-01 is 946,684,800 seconds after 1970-01-01.
+    let epoch = 946_684_800 * 1_000_000_i64;
+    assert_eq!(
+        clock.timestamp(i64::MAX - 1 - epoch, true),
+        Ok(i64::MAX - 1)
+    );
+}

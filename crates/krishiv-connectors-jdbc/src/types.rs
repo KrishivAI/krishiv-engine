@@ -3,13 +3,13 @@
 //! Built-in scalar types only: arrays, domains and extension types are resolved from the catalog
 //! before they reach here.
 
+use crate::clock::SparkLine;
 use arrow_schema::{DataType, TimeUnit};
 
 /// The numbers the server gives its built-in types.
 mod oid {
     pub(super) const BOOL: u32 = 16;
     pub(super) const BYTEA: u32 = 17;
-    pub(super) const CHAR: u32 = 18;
     pub(super) const NAME: u32 = 19;
     pub(super) const INT8: u32 = 20;
     pub(super) const INT2: u32 = 21;
@@ -119,8 +119,8 @@ impl Decoder {
     pub fn of(type_oid: u32, modifier: i32, in_array: bool) -> Self {
         match type_oid {
             oid::BOOL => Self::Bool,
-            // Without a length, `bit` is `bit(1)`.
-            oid::BIT if modifier == 1 || modifier < 0 => Self::OneBit,
+            // A `bit` with no length, as an expression has, is bytes: Spark sees a size of -1.
+            oid::BIT if modifier == 1 => Self::OneBit,
             oid::BIT => Self::Bits,
             oid::INT2 => Self::Int2,
             oid::INT4 => Self::Int4,
@@ -133,9 +133,7 @@ impl Decoder {
                 let (precision, scale) = decimal(modifier, in_array);
                 Self::Numeric { precision, scale }
             }
-            oid::TEXT | oid::VARCHAR | oid::BPCHAR | oid::NAME | oid::CHAR | oid::JSON => {
-                Self::Text
-            }
+            oid::TEXT | oid::VARCHAR | oid::BPCHAR | oid::NAME | oid::JSON => Self::Text,
             oid::JSONB => Self::Jsonb,
             oid::UUID => Self::Uuid,
             oid::BYTEA => Self::Bytes,
@@ -148,8 +146,20 @@ impl Decoder {
         }
     }
 
-    /// The Arrow type the column is built as. With `ntz`, `timestamp` and `time` are
-    /// `TIMESTAMP_NTZ`; `timestamptz` and `timetz` never are.
+    /// Whether `line` reads this type as `TIMESTAMP_NTZ` when the caller prefers it (`prefer`).
+    /// Spark 4 does for `timestamp` and `time`; Spark 3.5 for `timestamp` and `timestamptz`
+    /// columns, and for no array.
+    #[must_use]
+    pub fn is_ntz(self, prefer: bool, line: SparkLine, in_array: bool) -> bool {
+        prefer
+            && match (self, line) {
+                (Self::Timestamp | Self::Time, SparkLine::V4) => true,
+                (Self::Timestamp | Self::TimestampTz, SparkLine::V3) => !in_array,
+                _ => false,
+            }
+    }
+
+    /// The Arrow type the column is built as; `ntz` is [`Decoder::is_ntz`]'s answer.
     #[must_use]
     pub fn arrow_type(self, ntz: bool) -> DataType {
         let timestamp =
@@ -168,8 +178,8 @@ impl Decoder {
             Self::Text | Self::Jsonb | Self::Uuid | Self::ServerText => DataType::Utf8,
             Self::Bytes | Self::Bits => DataType::Binary,
             Self::Date => DataType::Date32,
-            Self::Timestamp | Self::Time => timestamp(ntz),
-            Self::TimestampTz | Self::TimeTz => timestamp(false),
+            Self::Timestamp | Self::TimestampTz | Self::Time => timestamp(ntz),
+            Self::TimeTz => timestamp(false),
         }
     }
 }

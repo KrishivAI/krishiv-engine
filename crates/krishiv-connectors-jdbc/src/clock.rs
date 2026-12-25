@@ -11,6 +11,8 @@ use crate::binary::ValueError;
 
 mod label;
 
+pub use label::{time_text, timestamp_ntz_nanos_text};
+
 const DAY_SECONDS: i64 = 86_400;
 const SECOND: i64 = 1_000_000;
 const DAY: i64 = DAY_SECONDS * SECOND;
@@ -84,12 +86,15 @@ impl<'z> Clock<'z> {
             .checked_add((skip_gap(label.div_euclid(DAY)) - label.div_euclid(DAY)) * DAY)
             .ok_or(ValueError::OutOfRange)?;
         // A wall time that a spring-forward skips moves forward, for both types.
+        // The clamped moment only picks the offset; the wall time moves by the two offsets'
+        // difference, so a label next to the end of `i64` is not clamped on the way.
         let earlier = self.before_wall(skipped);
-        let wall = earlier.saturating_add(self.offset_at(earlier));
+        let moved = self.offset_at(earlier) - self.local_offset(skipped);
+        let wall = skipped.checked_add(moved).ok_or(ValueError::OutOfRange)?;
         if ntz {
             without_era(wall)
         } else {
-            Ok(self.instant_of(wall))
+            self.instant_of(wall)
         }
     }
 
@@ -123,7 +128,7 @@ impl<'z> Clock<'z> {
         if ntz {
             without_era(wall)
         } else {
-            Ok(self.instant_of(wall))
+            self.instant_of(wall)
         }
     }
 
@@ -132,7 +137,7 @@ impl<'z> Clock<'z> {
         let local = instant + i64::from(self.zone.legacy_offset_at_utc(seconds)) * SECOND;
         let day = local.div_euclid(DAY);
         let wall = rebase_julian_days(day) * DAY + local.rem_euclid(DAY);
-        Ok(self.instant_of(wall))
+        self.instant_of(wall)
     }
 
     /// A `time` (microseconds since midnight, `24:00` included) on 1970-01-01. Spark 3.5 never
@@ -165,21 +170,27 @@ impl<'z> Clock<'z> {
         i64::from(self.zone.offset_at_utc(instant.div_euclid(SECOND))) * SECOND
     }
 
+    fn local_offset(&self, wall: i64) -> i64 {
+        i64::from(self.zone.offset_for_local(wall.div_euclid(SECOND))) * SECOND
+    }
+
     /// The moment `java.time` gives a wall time: the earlier of two, and past a skipped one.
     fn before_wall(&self, wall: i64) -> i64 {
-        wall.saturating_sub(i64::from(self.zone.offset_for_local(wall.div_euclid(SECOND))) * SECOND)
+        wall.saturating_sub(self.local_offset(wall))
     }
 
     /// The moment Java's old calendar gives a wall time: the later of two.
-    fn instant_of(&self, wall: i64) -> i64 {
+    fn instant_of(&self, wall: i64) -> Result<i64, ValueError> {
+        let before = self.before_wall(wall);
         [-DAY, DAY]
             .into_iter()
-            .map(|near| self.offset_at(self.before_wall(wall).saturating_add(near)))
-            .map(|offset| (wall.saturating_sub(offset), offset))
+            .map(|near| self.offset_at(before.saturating_add(near)))
+            .filter_map(|offset| Some((wall.checked_sub(offset)?, offset)))
             .filter(|&(instant, offset)| self.offset_at(instant) == offset)
             .map(|(instant, _)| instant)
             .max()
-            .unwrap_or_else(|| self.before_wall(wall))
+            .or_else(|| wall.checked_sub(self.local_offset(wall)))
+            .ok_or(ValueError::OutOfRange)
     }
 }
 
