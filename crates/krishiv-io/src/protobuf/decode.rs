@@ -259,9 +259,9 @@ struct Cost {
 fn text_bytes(c: &FieldConv, t: &ArrowType) -> usize {
     match (c.fd.kind(), t) {
         (Kind::Enum(e), ArrowType::Utf8 | ArrowType::Utf8View | ArrowType::LargeUtf8) => {
-            let declared = e.values().iter().map(|v| v.name().len()).max().unwrap_or(0);
             // `UNKNOWN_ENUM_VALUE_`, the enum's name, `_` and an `i32`.
-            declared.max(e.name().len().saturating_add(31))
+            e.longest_value_name()
+                .max(e.name().len().saturating_add(31))
         }
         _ => 0,
     }

@@ -835,13 +835,23 @@ fn the_typed_decoder_counts_in_the_metadata_size() {
             _ => 0,
         }
     }
+    fn name_bytes(t: &arrow_schema::DataType) -> usize {
+        use arrow_schema::DataType as T;
+        let field = |f: &arrow_schema::Field| f.name().len() + name_bytes(f.data_type());
+        match t {
+            T::Struct(fs) => fs.iter().map(|f| field(f)).sum(),
+            T::List(f) | T::LargeList(f) | T::Map(f, _) | T::FixedSizeList(f, _) => field(f),
+            _ => 0,
+        }
+    }
     // The parsed descriptor set (64 times the encoded set, which the
-    // decoder keeps whole) and 256 bytes per node of the message type. The
+    // decoder keeps whole), 256 bytes per node of the message type, and
+    // its field names twice. The
     // schema has as many fields as the envelope's (`message` in place of
     // `payload`).
     assert_eq!(
         typed - envelope,
-        64 * set[0] + 256 * nodes(&message),
+        64 * set[0] + 256 * nodes(&message) + 2 * name_bytes(&message),
         "{typed} vs {envelope}"
     );
 }

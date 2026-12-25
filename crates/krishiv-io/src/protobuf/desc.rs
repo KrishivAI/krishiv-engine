@@ -74,6 +74,8 @@ struct EnumData {
     name: String,
     proto2: bool,
     values: Vec<(String, i32)>,
+    /// Found once: a schema may read one large enum from many fields.
+    longest_value_name: usize,
 }
 
 /// Every message and enum of a set, in set order.
@@ -349,6 +351,7 @@ fn declare_enum(
         name: e.name.clone(),
         proto2,
         values: e.values.clone(),
+        longest_value_name: e.values.iter().map(|(n, _)| n.len()).max().unwrap_or(0),
     });
     Ok(())
 }
@@ -814,6 +817,11 @@ impl EnumDescriptor {
 
     pub(crate) fn name(&self) -> &str {
         &self.data().name
+    }
+
+    /// The length of the longest declared value name.
+    pub(crate) fn longest_value_name(&self) -> usize {
+        self.data().longest_value_name
     }
 
     /// The first value declared with `number` (aliases name the first).

@@ -1203,10 +1203,12 @@ pub(crate) async fn read_meta(
         Decode::Envelope => None,
         Decode::Typed => {
             let scanned;
+            // Holds the scanned catalog's memory until the type is built from it.
+            let _scanned_mem;
             let from = if catalog_complete {
                 &catalog
             } else {
-                scanned = scan_catalog(io, file, opts).await?;
+                (scanned, _scanned_mem) = scan_catalog(io, file, opts).await?;
                 &scanned
             };
             // A schema past the limit is refused with the message that names it, then the parse
@@ -1244,7 +1246,12 @@ pub(crate) async fn read_meta(
 
 /// The channels and schemas of a file whose summary does not list them all:
 /// a read of the whole file (one chunk at a time, as a linear scan).
-async fn scan_catalog(io: &IoContext, file: &FileRef, opts: &McapOptions) -> FormatResult<Catalog> {
+/// Returns it with the reservation of the memory it holds.
+async fn scan_catalog(
+    io: &IoContext,
+    file: &FileRef,
+    opts: &McapOptions,
+) -> FormatResult<(Catalog, Option<Reservation>)> {
     // The schemas table: a linear read of it keeps the schemas' data,
     // which the typed decoders are built from.
     let scan_opts = McapOptions {
@@ -1308,8 +1315,11 @@ async fn scan_catalog(io: &IoContext, file: &FileRef, opts: &McapOptions) -> For
             Step::Done => break,
         }
     }
-    d.scanned()
-        .ok_or_else(|| corrupt_footer("an MCAP file whose channels could not be listed"))
+    let catalog = d
+        .scanned()
+        .ok_or_else(|| corrupt_footer("an MCAP file whose channels could not be listed"))?;
+    io.resize_reservation(&mut mem, catalog.heap_size()).await?;
+    Ok((catalog, mem))
 }
 
 /// Whether any two of the records at `(offset, length)` share a byte: two

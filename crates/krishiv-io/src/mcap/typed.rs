@@ -326,11 +326,15 @@ impl Typed {
     }
 
     /// Memory the decoder holds, roughly: for each node of the type its
-    /// Spark and Arrow forms and its conversion plan, and for protobuf the
-    /// parsed descriptor set, which the decoder keeps whole: at most
+    /// Spark and Arrow forms and its conversion plan, the fields' names, and
+    /// for protobuf the parsed descriptor set, which the decoder keeps whole: at most
     /// [`PROTOBUF_SCHEMA_BYTES`] for each byte of its encoding.
     pub(crate) fn heap_size(&self) -> usize {
-        let types = nodes(&self.arrow_type()).saturating_mul(TYPE_NODE_BYTES);
+        let arrow = self.arrow_type();
+        // The field names are kept twice, by the Spark and the Arrow form.
+        let types = nodes(&arrow)
+            .saturating_mul(TYPE_NODE_BYTES)
+            .saturating_add(name_bytes(&arrow).saturating_mul(2));
         match self {
             Self::Protobuf {
                 descriptor_bytes, ..
@@ -663,6 +667,22 @@ fn nodes(t: &ArrowType) -> usize {
         _ => 0,
     };
     under.saturating_add(1)
+}
+
+/// Bytes of the field names of `t`, nested ones too.
+fn name_bytes(t: &ArrowType) -> usize {
+    let field = |f: &Field| f.name().len().saturating_add(name_bytes(f.data_type()));
+    match t {
+        ArrowType::Struct(fields) => fields
+            .iter()
+            .map(|f| field(f))
+            .fold(0, usize::saturating_add),
+        ArrowType::List(f)
+        | ArrowType::LargeList(f)
+        | ArrowType::Map(f, _)
+        | ArrowType::FixedSizeList(f, _) => field(f),
+        _ => 0,
+    }
 }
 
 /// Bytes a value of `t` takes in a column, roughly (see
