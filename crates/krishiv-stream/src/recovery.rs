@@ -8,6 +8,7 @@ use crate::generation::{EndReason, GenerationEnd, GenerationFiles};
 
 mod background;
 mod replay;
+mod sinks;
 #[cfg(feature = "slatedb")]
 mod slate;
 mod start;
@@ -17,6 +18,7 @@ pub use background::{
     BackgroundCheck, BackgroundOutcome, FullCheckFiles, StateFile, VerifiedFiles,
 };
 pub use replay::{ConfSource, Replay, ReplayError, ReplayFiles, StoredRecord, plan_replay};
+pub use sinks::{PlanSinks, SinkLedger, manifest_offsets};
 pub use start::{
     ANCESTRY_WARNING, StartChecks, StartConfig, Started, VerifyError, full_due_after, start,
 };
