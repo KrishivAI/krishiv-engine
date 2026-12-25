@@ -28,6 +28,13 @@ struct Uc {
     retaken: bool,
     /// The first rename is applied, then answered with a 500.
     rename_answer_lost: bool,
+    /// The first rename is answered with a 500 and applied only after the next one: a slow server.
+    rename_applied_late: bool,
+    late: Option<(String, String)>,
+    /// The first rename is refused with a 403.
+    rename_refused: bool,
+    /// Its table entries have no `table_id`.
+    no_id: bool,
     /// A delete is refused with a 403.
     delete_refused: bool,
     /// A delete is applied, then answered with a 500.
@@ -105,6 +112,10 @@ impl Uc {
             return uc_error(500, "INTERNAL");
         }
         match self.tables.get(name) {
+            Some((_, kind)) if self.no_id => Reply::Json(
+                200,
+                table_json(name, "", kind).replace(r#""table_id":"","#, ""),
+            ),
             Some((id, kind)) => Reply::Json(200, table_json(name, id, kind)),
             None => uc_error(404, "TABLE_NOT_FOUND"),
         }
@@ -138,7 +149,18 @@ impl Uc {
         if first && let Some(new) = self.replaced_by.take() {
             self.tables.insert(from.clone(), new);
         }
+        if first && self.rename_refused {
+            return delta_error(403, "PermissionDeniedException");
+        }
+        if first && self.rename_applied_late {
+            self.late = Some((from, to));
+            return delta_error(500, "InternalServerErrorException");
+        }
         if !self.tables.contains_key(&from) {
+            if let Some((from, to)) = self.late.take() {
+                let entry = self.tables.remove(&from).unwrap();
+                self.tables.insert(to, entry);
+            }
             return delta_error(404, "NoSuchTableException");
         }
         if self.tables.contains_key(&to) {
@@ -281,6 +303,43 @@ fn lost_answers_leave_no_private_name() {
 }
 
 #[test]
+fn a_rename_applied_after_the_rename_back_leaves_the_private_name_in_the_error() {
+    let mut uc = Uc::with(&["t"]);
+    uc.rename_applied_late = true;
+    let (server, state, catalog) = start(uc);
+    let e = drop_t(&catalog).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivCatalogFailure);
+    assert!(calls(&server, "DELETE").is_empty());
+    let left = left(&state);
+    let private = left[0].strip_suffix("=id-t").unwrap();
+    assert!(private.starts_with(PRIVATE), "{private}");
+    assert!(e.to_string().contains(private), "{e}");
+}
+
+#[test]
+fn a_refused_rename_is_not_followed_by_a_rename_back() {
+    let mut uc = Uc::with(&["t"]);
+    uc.rename_refused = true;
+    let (server, state, catalog) = start(uc);
+    let e = drop_t(&catalog).unwrap_err();
+    assert!(!e.to_string().contains(PRIVATE), "{e}");
+    assert_eq!(calls(&server, "POST").len(), 1);
+    assert_eq!(left(&state), ["t=id-t"]);
+}
+
+#[test]
+fn a_table_without_an_id_is_not_dropped_by_rename() {
+    let mut uc = Uc::with(&["t"]);
+    uc.no_id = true;
+    let (server, state, catalog) = start(uc);
+    let e = drop_t(&catalog).unwrap_err();
+    assert!(e.to_string().contains("no usable table id"), "{e}");
+    assert!(calls(&server, "POST").is_empty());
+    assert!(calls(&server, "DELETE").is_empty());
+    assert_eq!(left(&state), ["t=id-t"]);
+}
+
+#[test]
 fn a_server_without_the_route_deletes_by_name() {
     let mut uc = Uc::with(&["t"]);
     uc.no_route = true;
@@ -315,11 +374,13 @@ fn a_cascade_drops_each_table_by_rename_and_asks_for_the_route_once() {
 
 #[test]
 fn a_failing_config_call_is_not_read_as_no_route() {
-    let server = serve(|_| uc_error(403, "PERMISSION_DENIED"));
-    let mut config = UnityConfig::new(&server.base, "unity").unwrap();
-    config.allow_http = true;
-    let client = UnityClient::new("uc", config).unwrap();
-    client.renames_tables_as(&RestCaller::server()).unwrap_err();
+    for status in [400, 403, 500] {
+        let server = serve(move |_| uc_error(status, "SOMETHING_ELSE"));
+        let mut config = UnityConfig::new(&server.base, "unity").unwrap();
+        config.allow_http = true;
+        let client = UnityClient::new("uc", config).unwrap();
+        client.renames_tables_as(&RestCaller::server()).unwrap_err();
+    }
 }
 
 #[test]
@@ -330,6 +391,7 @@ fn a_rename_reads_the_delta_error_form() {
         (404, "NoSuchCatalogException", "failed"),
         (409, "AlreadyExistsException", "exists"),
         (403, "PermissionDeniedException", "failed"),
+        (500, "InternalServerErrorException", "unclear"),
     ] {
         let server = serve(move |_| delta_error(status, kind));
         let mut config = UnityConfig::new(&server.base, "unity").unwrap();
@@ -340,6 +402,7 @@ fn a_rename_reads_the_delta_error_form() {
             Err(UcWriteError::NotFound) => "not found",
             Err(UcWriteError::AlreadyExists) => "exists",
             Err(UcWriteError::Failed(_)) => "failed",
+            Err(UcWriteError::Unclear(_)) => "unclear",
         };
         assert_eq!(got, want, "{status} {kind}");
     }

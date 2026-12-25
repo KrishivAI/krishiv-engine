@@ -22,6 +22,7 @@ a declaration of this type and names the type.
 - `DROP TABLE` takes only an `EXTERNAL` table and never touches its files. Unity Catalog 0.7.0 deletes by name only, so
   the drop first renames the table to `__krishiv_drop_<random>`, checks that it moved the table it was asked for, and
   deletes that name. If the table was replaced in the meantime, it gets its name back and the drop fails. If the drop is
-  interrupted, the table can be left registered under the private name; drop it or rename it back. On a server that has
-  no rename call, the delete goes by the table's own name: a table dropped and recreated as managed just before it would
-  be deleted with its data.
+  interrupted, or the server gives no clear answer to a rename, the table can be left registered under the private name
+  (the error gives it); drop it or rename it back. A table for which the server gives no id is not dropped. On a server
+  that has no rename call, the delete goes by the table's own name: a table dropped and recreated as managed just before
+  it would be deleted with its data. The log warns about this once per catalog.

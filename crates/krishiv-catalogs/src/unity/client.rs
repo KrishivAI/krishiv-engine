@@ -530,9 +530,9 @@ impl UnityClient {
         comment: Option<&str>,
     ) -> Result<(), UcWriteError> {
         let relation = self.schema_relation(schema);
-        let run = || -> Result<(), UnityError> {
+        let run = || -> Result<(), WriteFailure> {
             if !is_name(schema) {
-                return Err(protocol("an unusable schema name"));
+                return Err(protocol("an unusable schema name").into());
             }
             let mut body = serde_json::json!({"name": schema, "catalog_name": self.config.catalog});
             if let (Some(c), Some(map)) = (comment, body.as_object_mut()) {
@@ -555,9 +555,9 @@ impl UnityClient {
         force: bool,
     ) -> Result<(), UcWriteError> {
         let relation = self.schema_relation(schema);
-        let run = || -> Result<(), UnityError> {
+        let run = || -> Result<(), WriteFailure> {
             if !is_name(schema) {
-                return Err(protocol("an unusable schema name"));
+                return Err(protocol("an unusable schema name").into());
             }
             let full = format!("{}.{schema}", self.config.catalog);
             let query: &[(&str, &str)] = if force { &[("force", "true")] } else { &[] };
@@ -581,12 +581,12 @@ impl UnityClient {
             self.schema_relation(&table.schema),
             quoted(&table.name)
         );
-        let run = || -> Result<(), UnityError> {
+        let run = || -> Result<(), WriteFailure> {
             if !is_name(&table.schema) || !is_name(&table.name) {
-                return Err(protocol("an unusable table name"));
+                return Err(protocol("an unusable table name").into());
             }
             if table.columns.len() > self.config.limits.max_columns {
-                return Err(UnityError::Limit(UnityLimit::Columns));
+                return Err(UnityError::Limit(UnityLimit::Columns).into());
             }
             let columns: Vec<Value> = table
                 .columns
@@ -622,9 +622,9 @@ impl UnityClient {
         table: &str,
     ) -> Result<(), UcWriteError> {
         let relation = format!("{}.{}", self.schema_relation(schema), quoted(table));
-        let run = || -> Result<(), UnityError> {
+        let run = || -> Result<(), WriteFailure> {
             if !is_name(schema) || !is_name(table) {
-                return Err(protocol("an unusable table name"));
+                return Err(protocol("an unusable table name").into());
             }
             let full = format!("{}.{schema}.{table}", self.config.catalog);
             self.write(caller, &["tables", &full], &[], None)
@@ -633,7 +633,7 @@ impl UnityClient {
     }
 
     /// Whether the server has the route [`Self::rename_table_as`] calls, from its Delta API's own endpoint list
-    /// (`GET delta/v1/config`). A server that answers 400, 404, 405 or 501 to that call has no such API. Asked first
+    /// (`GET delta/v1/config`). A server that answers 404, 405 or 501 to that call has no such API. Asked first
     /// because a missing route and a missing table are both a 404.
     ///
     /// # Errors
@@ -652,7 +652,7 @@ impl UnityClient {
                     .and_then(Value::as_array)
                     .is_some_and(|all| all.iter().any(|e| e.as_str() == Some(RENAME_ROUTE)))),
                 Err(UnityError::Status {
-                    status: 400 | 404 | 405 | 501,
+                    status: 404 | 405 | 501,
                     ..
                 }) => Ok(false),
                 Err(e) => Err(e),
@@ -674,9 +674,9 @@ impl UnityClient {
         to: &str,
     ) -> Result<(), UcWriteError> {
         let relation = format!("{}.{}", self.schema_relation(schema), quoted(table));
-        let run = || -> Result<(), UnityError> {
+        let run = || -> Result<(), WriteFailure> {
             if !is_name(schema) || !is_name(table) || !is_name(to) {
-                return Err(protocol("an unusable table name"));
+                return Err(protocol("an unusable table name").into());
             }
             let catalog = self.config.catalog.as_str();
             let segments = [
@@ -695,7 +695,7 @@ impl UnityClient {
         segments: &[&str],
         query: &[(&str, &str)],
         body: Option<&Value>,
-    ) -> Result<(), UnityError> {
+    ) -> Result<(), WriteFailure> {
         let url = self.url(segments, query)?;
         let json = body
             .map(|b| {
@@ -707,7 +707,7 @@ impl UnityClient {
             .as_ref()
             .is_some_and(|j| j.len() > self.config.limits.max_response_bytes)
         {
-            return Err(UnityError::Limit(UnityLimit::Bytes));
+            return Err(UnityError::Limit(UnityLimit::Bytes).into());
         }
         let request = || Request {
             post: json.is_some(),
@@ -718,12 +718,14 @@ impl UnityClient {
         let deadline = Instant::now() + self.config.limits.request_timeout;
         self.send_checked(caller, &request, deadline, true)
             .map(|_| ())
+            .map_err(|error| WriteFailure { error, sent: true })
     }
 
     /// `kind` is `SCHEMA` or `TABLE`: the server's `<kind>_ALREADY_EXISTS` and `<kind>_NOT_FOUND` codes are the two
     /// answers a caller acts on, as are the Delta API's exception types for the same. (v0.7.0 codes: unverified against
     /// a live server until step G's goldens land.)
-    fn write_failure(&self, e: UnityError, relation: &str, kind: &str) -> UcWriteError {
+    fn write_failure(&self, failure: WriteFailure, relation: &str, kind: &str) -> UcWriteError {
+        let WriteFailure { error: e, sent } = failure;
         if let UnityError::Status { status, code, .. } = &e {
             let code = code.as_deref().unwrap_or_default();
             if code == format!("{kind}_ALREADY_EXISTS")
@@ -741,7 +743,22 @@ impl UnityClient {
                 return UcWriteError::NotFound;
             }
         }
-        UcWriteError::Failed(self.fail(e, relation))
+        // A `Protocol` or `Limit` failure of a sent write is about the answer: a 200 that cannot be read is one.
+        let unclear = sent
+            && match &e {
+                UnityError::Status { status, .. } => *status == 408 || *status >= 500,
+                UnityError::Timeout
+                | UnityError::Protocol(_)
+                | UnityError::Transport(_)
+                | UnityError::Limit(_) => true,
+                _ => false,
+            };
+        let e = self.fail(e, relation);
+        if unclear {
+            UcWriteError::Unclear(e)
+        } else {
+            UcWriteError::Failed(e)
+        }
     }
 
     fn fail(&self, e: UnityError, relation: &str) -> KrishivError {
@@ -769,15 +786,31 @@ pub struct UcNewTable {
 /// The rename route as the server's `delta/v1/config` lists it (UC v0.7.0).
 const RENAME_ROUTE: &str = "POST /v1/catalogs/{catalog}/schemas/{schema}/tables/{table}/rename";
 
-/// Why a write did not apply.
+/// A write's failure, and whether the request may have left.
+struct WriteFailure {
+    error: UnityError,
+    sent: bool,
+}
+
+impl From<UnityError> for WriteFailure {
+    /// A failure before the request: a name, a limit or a column that is not sent.
+    fn from(error: UnityError) -> Self {
+        Self { error, sent: false }
+    }
+}
+
+/// Why a write did not apply, or may not have.
 #[derive(Debug)]
 pub enum UcWriteError {
     /// The server says the schema or table is there already.
     AlreadyExists,
     /// The server says the schema or table is not there.
     NotFound,
-    /// Anything else; the error is the catalog's.
+    /// The server refused the write, or it was never sent; the error is the catalog's.
     Failed(KrishivError),
+    /// No clear answer (a timeout, a broken connection, a 5xx): the write may have been applied, or may still be. The
+    /// error is the catalog's.
+    Unclear(KrishivError),
 }
 
 /// UC's `ColumnTypeName` for a Spark type, or `None` when UC has no name for it (the column is refused).

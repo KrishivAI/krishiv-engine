@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use krishiv_common::error::{
     KrishivCatalogFailure, KrishivCatalogLimitExceeded, KrishivError, KrishivUnsupportedFeature,
@@ -81,6 +82,8 @@ struct Inner {
     name: String,
     client: Arc<UnityClient>,
     policy: Arc<dyn LocationPolicy + Send + Sync>,
+    /// Whether the log already says that drops go by name on this server.
+    warned_drop_by_name: AtomicBool,
 }
 
 /// A Unity Catalog catalog, read-only. Cheap to clone.
@@ -116,6 +119,7 @@ impl UnityCatalog {
                 name,
                 client: Arc::new(client),
                 policy,
+                warned_drop_by_name: AtomicBool::new(false),
             }),
         })
     }
@@ -262,7 +266,7 @@ impl UnityCatalog {
             }
             .into()),
             Err(UcWriteError::NotFound) => Err(self.not_found_schema(&schema)),
-            Err(UcWriteError::Failed(e)) => Err(e),
+            Err(UcWriteError::Failed(e) | UcWriteError::Unclear(e)) => Err(e),
         }
     }
 
@@ -315,7 +319,7 @@ impl UnityCatalog {
             Ok(()) => Ok(()),
             Err(UcWriteError::NotFound) => Err(self.not_found_schema(&schema)),
             Err(UcWriteError::AlreadyExists) => Err(self.unsupported_operation("DROP SCHEMA")),
-            Err(UcWriteError::Failed(e)) => Err(e),
+            Err(UcWriteError::Failed(e) | UcWriteError::Unclear(e)) => Err(e),
         }
     }
 
@@ -408,7 +412,7 @@ impl UnityCatalog {
             }
             .into()),
             Err(UcWriteError::NotFound) => Err(self.not_found_schema(&schema)),
-            Err(UcWriteError::Failed(e)) => Err(e),
+            Err(UcWriteError::Failed(e) | UcWriteError::Unclear(e)) => Err(e),
         }
     }
 
@@ -439,7 +443,8 @@ impl UnityCatalog {
     ///
     /// # Errors
     /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` for a table that is not `EXTERNAL`; the catalog's failure, which names the
-    /// private name when the entry could not be renamed back.
+    /// private name when the entry has it or may still get it (a rename without a clear answer), and which is also what
+    /// a table without a usable id gets on a server that renames.
     pub fn drop_table_as(
         &self,
         caller: &RestCaller,
@@ -471,11 +476,18 @@ impl UnityCatalog {
         if by_rename {
             return self.drop_by_rename(caller, schema, name, &raw);
         }
+        if !self.inner.warned_drop_by_name.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                target: "krishiv::catalog",
+                catalog = %self.inner.name,
+                "this Unity Catalog server has no table rename call, so DROP TABLE deletes by name: a table dropped and recreated as managed just before the delete would lose its data (logged once per catalog)"
+            );
+        }
         match client.delete_table_as(caller, schema, name) {
             Ok(()) => Ok(true),
             Err(UcWriteError::NotFound) => Ok(false),
             Err(UcWriteError::AlreadyExists) => Err(self.unsupported_operation("DROP TABLE")),
-            Err(UcWriteError::Failed(e)) => Err(e),
+            Err(UcWriteError::Failed(e) | UcWriteError::Unclear(e)) => Err(e),
         }
     }
 
@@ -487,6 +499,14 @@ impl UnityCatalog {
         checked: &UcTable,
     ) -> Result<bool, KrishivError> {
         let client = &self.inner.client;
+        // Without an id the entry that was moved cannot be told from another one.
+        if checked.table_id.is_none() {
+            return Err(self.drop_failure(
+                schema,
+                name,
+                "the server gave no usable table id, so the drop cannot check which table it deletes; nothing was changed",
+            ));
+        }
         let private = private_name()
             .ok_or_else(|| self.drop_failure(schema, name, "no random name could be made"))?;
         match client.rename_table_as(caller, schema, name, &private) {
@@ -495,11 +515,30 @@ impl UnityCatalog {
             Err(UcWriteError::AlreadyExists) => {
                 return Err(self.drop_failure(schema, name, "the server refused the rename"));
             }
-            // The rename may have been applied all the same (a lost answer).
-            Err(UcWriteError::Failed(e)) => {
+            Err(UcWriteError::Failed(e)) => return Err(e),
+            // The rename may have been applied all the same (a lost answer), or may still be: nothing under the
+            // private name now does not mean there will be nothing later.
+            Err(UcWriteError::Unclear(e)) => {
                 return Err(match self.put_back(caller, schema, name, &private) {
-                    PutBack::Taken => self.stranded(schema, name, &private),
-                    PutBack::Done | PutBack::NotThere | PutBack::Unknown => e,
+                    PutBack::Done => e,
+                    PutBack::NotThere => {
+                        tracing::warn!(
+                            target: "krishiv::catalog",
+                            catalog = %self.inner.name,
+                            table = %self.relation(schema, name),
+                            private_name = %private,
+                            "the rename that starts a Unity Catalog drop got no clear answer; the table may still be registered under the private name later"
+                        );
+                        self.drop_failure(
+                            schema,
+                            name,
+                            &format!(
+                                "the rename that starts the drop got no clear answer; nothing was deleted, but the table may later be registered as {}",
+                                self.relation(schema, &private)
+                            ),
+                        )
+                    }
+                    PutBack::Taken | PutBack::Unknown => self.stranded(schema, name, &private),
                 });
             }
         }
@@ -520,7 +559,7 @@ impl UnityCatalog {
                         Err(UcWriteError::AlreadyExists) => {
                             self.unsupported_operation("DROP TABLE")
                         }
-                        Err(UcWriteError::Failed(e)) => e,
+                        Err(UcWriteError::Failed(e) | UcWriteError::Unclear(e)) => e,
                     }
                 }
                 Err(e) => e,
@@ -547,7 +586,9 @@ impl UnityCatalog {
             Err(UcWriteError::AlreadyExists) => {
                 (PutBack::Taken, "the old name is taken".to_owned())
             }
-            Err(UcWriteError::Failed(e)) => (PutBack::Unknown, e.to_string()),
+            Err(UcWriteError::Failed(e) | UcWriteError::Unclear(e)) => {
+                (PutBack::Unknown, e.to_string())
+            }
         };
         tracing::warn!(
             target: "krishiv::catalog",
