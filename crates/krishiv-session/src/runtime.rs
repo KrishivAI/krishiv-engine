@@ -63,6 +63,8 @@ pub struct EngineRuntime {
     /// The spill directory, opened by the first query that spills.
     pub(crate) spill: Arc<Mutex<Option<SpillManager>>>,
     pub(crate) formats: Arc<FormatRegistry>,
+    /// The canonical folders of `krishiv.io.local.allowedRoots`; empty when the local store is not confined.
+    pub(crate) local_roots: Arc<[std::path::PathBuf]>,
     /// The worker-local index of the next query: unique across the
     /// runtime's sessions, so they share one runner.
     query_index: AtomicU64,
@@ -436,16 +438,16 @@ impl EngineRuntime {
             ),
         });
         io.attach_memory(&(Arc::<TreePool>::clone(&memory_tree) as Arc<dyn MemoryPool>));
-        // With `krishiv.io.local.allowedRoots` set (server mode), listings never follow a link
-        // out of the roots (ADR 0046 §3a): the policy checks the paths as written, the store
-        // what a glob or directory read finds below them.
+        let local_roots: Arc<[std::path::PathBuf]> = crate::access::allowed_roots(&config)?.into();
+        // With `krishiv.io.local.allowedRoots` set (server mode), neither reads nor listings follow
+        // a link out of the roots (ADR 0046 §3a): the policy checks the paths as written, the store
+        // the file or directory it opens, and what a glob or directory read finds below it.
         #[cfg(unix)]
         {
-            let roots = crate::access::allowed_roots(&config)?;
-            let local = if roots.is_empty() {
+            let local = if local_roots.is_empty() {
                 krishiv_io::SettledLocalFileSystem::new()
             } else {
-                krishiv_io::SettledLocalFileSystem::confined(roots)
+                krishiv_io::SettledLocalFileSystem::confined(local_roots.to_vec())
             };
             let local = Arc::new(local);
             io.register_whole_listing_store(
@@ -454,12 +456,11 @@ impl EngineRuntime {
             );
             io.register_staging_sweeper(StoreId::new(crate::session::LOCAL_STORE), local);
         }
-        // Off Unix the roots are still read, so a bad one refuses startup as on Unix; the access
+        // Off Unix the roots are still read above, so a bad one refuses startup as on Unix; the access
         // policy checks every path against them, but a listing is not confined to them (the
         // confined store walks by device and inode).
         #[cfg(not(unix))]
         {
-            crate::access::allowed_roots(&config)?;
             io.register_store(
                 StoreId::new(crate::session::LOCAL_STORE),
                 Arc::new(krishiv_io::LocalDirsAsMissing::new(
@@ -528,6 +529,7 @@ impl EngineRuntime {
             metrics,
             spill: Arc::new(Mutex::new(None)),
             formats: Arc::new(FormatRegistry::with_defaults()),
+            local_roots,
             query_index: AtomicU64::new(0),
             session_seq: AtomicU64::new(0),
             draining: AtomicBool::new(false),

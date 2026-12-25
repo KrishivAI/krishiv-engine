@@ -1250,7 +1250,8 @@ impl Session {
                 Arc::clone(&paths),
                 Arc::clone(&config),
             )
-            .with_nanos_types_known(self.state.profile >= SparkProfile::V4_3),
+            .with_nanos_types_known(self.state.profile >= SparkProfile::V4_3)
+            .with_confined_local(cfg!(unix) && !self.state.runtime.local_roots.is_empty()),
         );
         let declared_paths = Arc::clone(&paths);
         let delta = Arc::new(crate::delta::DeltaReads::new(crate::delta::DeltaInputs {

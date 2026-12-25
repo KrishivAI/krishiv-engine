@@ -62,6 +62,7 @@ use crate::operators::PathRoots;
 use crate::operators::spark_dir_text;
 use crate::ordered::in_order;
 
+mod descriptor;
 mod inference;
 mod left_out;
 mod local_url;
@@ -371,6 +372,8 @@ pub struct FileReads {
     session: Arc<Config>,
     /// The session's Spark release has the nanosecond timestamp types (4.3 on).
     nanos_types_known: bool,
+    /// See [`FileReads::with_confined_local`].
+    confined_local: bool,
     listed: Mutex<Vec<(ReadKey, Arc<FileListing>)>>,
 }
 
@@ -399,6 +402,7 @@ impl FileReads {
             paths,
             session,
             nanos_types_known: true,
+            confined_local: false,
             listed: Mutex::new(Vec::new()),
         }
     }
@@ -1835,6 +1839,14 @@ impl FileSchemaResolver for FileReads {
                 .await?;
             listing_columns(&listing)
         })
+    }
+
+    fn read_descriptor<'a>(
+        &'a self,
+        path: &'a str,
+        qualified: &'a OptionValue,
+    ) -> BoxFuture<'a, Result<Vec<u8>, KrishivError>> {
+        Box::pin(self.descriptor(path, qualified))
     }
 }
 

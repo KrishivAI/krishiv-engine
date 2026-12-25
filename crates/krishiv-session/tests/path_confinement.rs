@@ -327,10 +327,7 @@ fn listings_never_follow_a_link_out_of_a_root() {
         format!("{root}/l*"),
     ] {
         let e = run(&s, &read(&path)).unwrap_err();
-        assert!(
-            e.contains(DENIED) || e.contains("a link out of the allowed roots"),
-            "{path}: {e}"
-        );
+        assert!(e.contains(DENIED), "{path}: {e}");
     }
     std::fs::remove_file(allowed.join("link")).unwrap();
 
@@ -341,13 +338,13 @@ fn listings_never_follow_a_link_out_of_a_root() {
     std::fs::create_dir(&table).unwrap();
     std::os::unix::fs::symlink(secret.join("k=1"), table.join("k=1")).unwrap();
     let e = run(&s, &read(table.to_str().unwrap())).unwrap_err();
-    assert!(e.contains("a link out of the allowed roots"), "{e}");
+    assert!(e.contains(DENIED), "{e}");
     std::fs::remove_file(table.join("k=1")).unwrap();
 
     // A file link out of the root.
     std::os::unix::fs::symlink(secret.join("s.csv"), table.join("s.csv")).unwrap();
     let e = run(&s, &read(table.to_str().unwrap())).unwrap_err();
-    assert!(e.contains("a link out of the allowed roots"), "{e}");
+    assert!(e.contains(DENIED), "{e}");
 }
 
 /// A managed table's own directory is a local path inside the roots: an admin creates, truncates,
