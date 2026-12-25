@@ -78,6 +78,7 @@ use crate::error::{Result, internal};
 use crate::morsel::Lane;
 use crate::morsel::MorselCursor;
 use crate::operator::{GlobalState, LocalState, Source};
+use crate::physical::{ScanDeal, SplitFileRef};
 
 mod meta_cols;
 pub(crate) use meta_cols::spark_dir_text;
@@ -479,6 +480,13 @@ impl ScanPushdown for FileScan {
         partitions: Vec<FilePartition>,
     ) -> Result<Arc<dyn ScanPushdown>> {
         Ok(Arc::new(self.clone().with_file_splits(files, partitions)))
+    }
+
+    fn deal(&self) -> Option<ScanDeal> {
+        Some(ScanDeal::Files {
+            files: self.files.iter().map(SplitFileRef::from_file_ref).collect(),
+            partitions: self.plan().to_vec(),
+        })
     }
 
     fn output_schema(&self, pushdowns: &ScanPushdowns) -> Result<SchemaRef> {
