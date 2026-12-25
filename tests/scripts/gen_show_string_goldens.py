@@ -5,7 +5,8 @@
 
 Every expectation comes from a REAL Spark 4.3.0 run (Spark Connect), never from memory. A case is a query
 (`sql`), `num_rows`, `truncate` and `vertical`; the answer is the text of the ShowString relation that
-`DataFrame._show_string` sends. A case with `html` is the HtmlString relation of `DataFrame._repr_html_`. Queries use only literals and `range`, so the shared oracle takes no tables.
+`DataFrame._show_string` sends. A case with `html` is the HtmlString relation
+of `DataFrame._repr_html_`. Queries use only literals and `range`, so the shared oracle takes no tables.
 
     uv run --no-project --python 3.12 --with 'pyspark-client==4.3.0' --with pandas --with pyarrow \\
       python tests/scripts/gen_show_string_goldens.py --remote sc://127.0.0.1:15077 \\
@@ -80,7 +81,9 @@ CASES = [
 
 # Every code point `htmlString` writes as a named entity is in 0x20..0x2666.
 EVERY_ENTITY = "SELECT '{}' AS s".format(
-    "".join(chr(c) for c in [*range(160, 256), 338, 339, 352, 353, 376, 402, 710, 732, *range(913, 983), *range(8194, 8365)])
+    "".join(
+        chr(c) for c in [*range(160, 256), 338, 339, 352, 353, 376, 402, 710, 732, *range(913, 983), *range(8194, 8365)]
+    )
 )
 
 # (name, sql, num_rows, truncate): the HtmlString relation that `DataFrame._repr_html_` sends.
@@ -97,7 +100,13 @@ HTML_CASES = [
     ("html_truncate_negative", f"SELECT '{LONG}' AS s", 20, -1),
     ("html_header", "SELECT 1 AS `<a & 'b' \"c\" é>`", 20, 2),
     ("html_control_characters", "SELECT 'a\\nb\\tc\\rd' AS s", 20, 20),
-    ("html_outside_latin1", "SELECT 'Δ α ≤ → € — … 中 😀 Š œ ˆ ♦ ỳ' AS s", 20, 0),
+    (
+        "html_outside_latin1",
+        "SELECT '\u0394 \u03b1 \u2264 \u2192 \u20ac \u2014 \u2026 "
+        "\u4e2d \U0001f600 \u0160 \u0153 \u02c6 \u2666 \u1ef3' AS s",
+        20,
+        0,
+    ),
     ("html_entities", EVERY_ENTITY, 20, 0),
     ("html_no_columns", "SELECT * FROM (SELECT 1 AS a) WHERE false", 20, 20),
 ]
