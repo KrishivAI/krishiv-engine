@@ -196,16 +196,21 @@ impl PyAnonymousUdf {
         self.version
     }
 
-    /// A call of this UDF on `args`.
+    /// A call of this UDF on `args`, then the keyword arguments `named` in
+    /// the caller's order.
+    #[pyo3(signature = (args, named = Vec::new()))]
     fn call(
         &self,
         py: Python<'_>,
         args: Vec<crate::column::PyColumn>,
+        named: Vec<(String, crate::column::PyColumn)>,
     ) -> PyResult<crate::column::PyColumn> {
-        krishiv_session::functions::python_udf_call(
+        krishiv_session::functions::python_udf_call_named(
             &self.def,
             self.version,
-            args.into_iter().map(|c| c.inner),
+            args.into_iter()
+                .map(|c| (None, c.inner))
+                .chain(named.into_iter().map(|(n, c)| (Some(n), c.inner))),
         )
         .map(crate::column::PyColumn::wrap)
         .map_err(|e| crate::errors::to_py(py, &e))

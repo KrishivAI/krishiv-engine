@@ -45,6 +45,7 @@ from krishiv._udf.worker import (
     _spark_arrow_type,
     _to_spark,
     fail_on_stopiteration,
+    with_names,
 )
 
 #: Spark's ``PythonEvalType`` codes (``pyspark/util.py:655-688``) of the relation kinds run here.
@@ -840,7 +841,7 @@ def _grouped_agg_pandas(f: Callable[..., Any], return_type: Any, iterator: bool)
                 concatenated = [
                     pd.concat([batch[i] for batch in batches], ignore_index=True) for i in range(num_columns)
                 ]
-                result = udf(*[concatenated[o] for o in arg_offsets])
+                result = with_names(udf, conf)(*[concatenated[o] for o in arg_offsets])
             yield _from_pandas(pd.Series([result]), return_type, conf, schema)
 
     return run
@@ -887,7 +888,7 @@ def _grouped_agg_arrow(f: Callable[..., Any], return_type: Any, iterator: bool) 
                     concatenated = pa.RecordBatch.from_struct_array(
                         pa.concat_arrays([b.to_struct_array() for b in batch_list])
                     )
-                result = udf_func(*[concatenated.column(o) for o in args_offsets])
+                result = with_names(udf_func, conf)(*[concatenated.column(o) for o in args_offsets])
             batch = pa.RecordBatch.from_arrays([pa.array([result])], ["_0"])
             yield _from_arrow(ArrowBatchTransformer.enforce_schema(batch, return_schema), schema)
 
@@ -927,23 +928,24 @@ def _window_agg_pandas(f: Callable[..., Any], return_type: Any) -> Runner:
 
     func = fail_on_stopiteration(f)
 
-    def unbounded(*series: Any) -> Any:
-        result = func(*series)
+    def unbounded(call: Callable[..., Any], *series: Any) -> Any:
+        result = call(*series)
         return pd.Series([result]).repeat(len(series[0]))
 
-    def bounded(begin_index: Any, end_index: Any, *series: Any) -> Any:
+    def bounded(call: Callable[..., Any], begin_index: Any, end_index: Any, *series: Any) -> Any:
         result = []
         begin_array = begin_index.values
         end_array = end_index.values
         for i in range(len(begin_array)):
             series_slices = [s.iloc[begin_array[i] : end_array[i]] for s in series]
-            result.append(func(*series_slices))
+            result.append(call(*series_slices))
         return pd.Series(result)
 
     def run(source: FrameSource, key_count: int, arity: int) -> Iterator[Any]:
         conf = _runner_conf()
         schema = _engine_schema(return_type, conf)
         wrapped = bounded if _window_bound_type(conf) == "bounded" else unbounded
+        call = with_names(func, conf)
         for group in _groups(source):
             batches = [
                 tuple(
@@ -959,7 +961,7 @@ def _window_agg_pandas(f: Callable[..., Any], return_type: Any) -> Runner:
             ]
             num_columns = len(batches[0])
             concatenated = [pd.concat([batch[i] for batch in batches], ignore_index=True) for i in range(num_columns)]
-            yield _from_pandas(wrapped(*concatenated), return_type, conf, schema)
+            yield _from_pandas(wrapped(call, *concatenated), return_type, conf, schema)
 
     return run
 
@@ -977,6 +979,7 @@ def _window_agg_arrow(f: Callable[..., Any], return_type: Any) -> Runner:
         conf = _runner_conf()
         schema = _engine_schema(return_type, conf)
         bound_type = _window_bound_type(conf)
+        call = with_names(udf_func, conf)
         return_schema = to_arrow_schema(
             StructType([StructField("_0", return_type)]),
             timezone="UTC",
@@ -989,7 +992,7 @@ def _window_agg_arrow(f: Callable[..., Any], return_type: Any) -> Runner:
             concatenated = _concat_batches(batch_list)
             num_rows = concatenated.num_rows
             if bound_type == "unbounded":
-                result = udf_func(*[concatenated.column(o) for o in range(concatenated.num_columns)])
+                result = call(*[concatenated.column(o) for o in range(concatenated.num_columns)])
                 result_array = pa.repeat(result, num_rows)
             else:
                 begin_col = concatenated.column(0)
@@ -1002,7 +1005,7 @@ def _window_agg_arrow(f: Callable[..., Any], return_type: Any) -> Runner:
                         concatenated.column(o).slice(offset=offset, length=length)
                         for o in range(2, concatenated.num_columns)
                     ]
-                    results.append(udf_func(*slices))
+                    results.append(call(*slices))
                 result_array = pa.array(results)
             batch = pa.RecordBatch.from_arrays([result_array], ["_0"])
             yield _from_arrow(ArrowBatchTransformer.enforce_schema(batch, return_schema), schema)

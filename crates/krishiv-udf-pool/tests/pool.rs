@@ -127,6 +127,7 @@ fn spec(name: &str, eval_type: PythonEvalType, return_arrow: ArrowType) -> UdfCa
         eval_type,
         thread_safe: true,
         arg_types: vec![DataType::Long],
+        arg_names: Vec::new(),
         return_type,
         return_arrow,
     }
@@ -1188,4 +1189,45 @@ fn a_principal_without_a_tenant_is_capped_like_a_tenant() {
     assert_ne!(first, pid_and_limit(&m2, &py));
     assert_eq!(pool.live_workers(), 2, "one per principal");
     assert_eq!(pid_and_limit(&a1, &py), other, "alice's worker was kept");
+}
+
+#[test]
+fn named_arguments_reach_the_worker_by_keyword() {
+    let Some(py) = python() else { return };
+    let pool = Pool::new(config(&py)).expect("pool");
+    let udfs = SessionUdfs::new(pool, owner("named"));
+    let row = command(&py, "def f(a, b=0):\n    return a - b", "LongType()");
+    let args = RecordBatch::try_from_iter([
+        ("_0", Arc::new(Int64Array::from(vec![1, 2])) as ArrayRef),
+        ("_1", Arc::new(Int64Array::from(vec![10, 20])) as ArrayRef),
+    ])
+    .expect("batch");
+    let run = |name: &str, eval_type: (i32, PythonEvalType), names: [Option<&str>; 2]| {
+        udfs.register(
+            name.to_owned(),
+            1,
+            PythonPayload {
+                eval_type: eval_type.0,
+                ..row.clone()
+            },
+        );
+        let mut spec = spec(name, eval_type.1, ArrowType::Int64);
+        spec.arg_types = vec![DataType::Long; 2];
+        spec.arg_names = names.map(|n| n.map(str::to_owned)).to_vec();
+        block_on(udfs.prepare(&spec)?.call(args.clone()))
+    };
+    for (name, kind) in [("row", ARROW_BATCHED), ("pandas", PANDAS)] {
+        let swapped = run(name, kind, [Some("b"), Some("a")]).expect("both named");
+        assert_eq!(as_longs(&swapped), [Some(9), Some(18)], "{name}");
+        // The same function called by position: names belong to the call.
+        let positional = run(name, kind, [None, None]).expect("by position");
+        assert_eq!(as_longs(&positional), [Some(-9), Some(-18)], "{name}");
+        let twice = run(name, kind, [None, Some("a")]).expect_err("a given twice");
+        assert!(
+            twice
+                .to_string()
+                .contains("multiple values for argument 'a'"),
+            "{twice}"
+        );
+    }
 }

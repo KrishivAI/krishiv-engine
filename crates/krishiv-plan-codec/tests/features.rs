@@ -2854,6 +2854,28 @@ fn a_python_udf_needs_its_feature() {
     );
 }
 
+/// A Python UDF call with arguments passed by name also lists
+/// `python_udf_named_args`: a reader without it refuses the plan, which it
+/// would run with the arguments in the wrong places.
+#[test]
+fn named_arguments_of_a_python_udf_need_their_feature() {
+    let message = message("python_udf_named_args");
+    assert_eq!(message.features, ["python_udf", "python_udf_named_args"]);
+    assert_eq!(Feature::PythonUdfNamedArgs.kind(), FeatureKind::Semantic);
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::PythonUdfNamedArgs),
+    );
+    assert_eq!(
+        decode_with(&message.encode_to_vec(), &Limits::default(), &older).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["python_udf_named_args".to_owned()]
+        }
+    );
+}
+
 /// A plan observing metrics lists `observe`; a reader without it refuses
 /// the plan naming the feature.
 #[test]

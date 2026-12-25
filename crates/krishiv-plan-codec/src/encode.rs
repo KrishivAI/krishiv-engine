@@ -1041,6 +1041,7 @@ impl Encoder {
                 version: u64::from(r.udf.version),
                 eval_type: r.udf.eval_type.code(),
                 thread_safe: r.udf.thread_safe,
+                arg_names: Vec::new(),
             }),
             deterministic: r.udf.deterministic,
             sides: r
@@ -1088,11 +1089,16 @@ impl Encoder {
                 version,
                 eval_type,
                 thread_safe,
+                arg_names,
             } => pb::function::Id::PythonUdf(pb::PythonUdfFunction {
                 name: name.clone(),
                 version: u64::from(*version),
                 eval_type: eval_type.code(),
                 thread_safe: *thread_safe,
+                arg_names: arg_names
+                    .iter()
+                    .map(|n| pb::PythonUdfArgName { name: n.clone() })
+                    .collect(),
             }),
             _ => return Err(unresolved("a function identity this version does not know")),
         };
