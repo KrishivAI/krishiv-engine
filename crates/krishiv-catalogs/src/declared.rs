@@ -419,6 +419,8 @@ mod hadoop_tests;
 mod hive_tests;
 #[cfg(test)]
 mod interop_tests;
+#[cfg(all(test, unix, any(feature = "hive-session", feature = "glue-session")))]
+mod merge_tests;
 #[cfg(all(test, any(feature = "hive-session", feature = "glue-session")))]
 mod metastore_test_tables;
 #[cfg(test)]
