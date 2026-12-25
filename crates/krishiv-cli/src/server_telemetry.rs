@@ -173,7 +173,8 @@ fn subscribe(telemetry: &Telemetry) {
     }
 }
 
-#[cfg(all(test, feature = "telemetry-otlp"))]
+#[cfg(test)]
+#[cfg(feature = "telemetry-otlp")]
 mod tests {
     use super::*;
 
@@ -196,5 +197,28 @@ mod tests {
             assert!(e.contains("line 2"), "{e}");
             assert!(!e.contains("secret"), "{e}");
         }
+    }
+
+    #[test]
+    fn the_otlp_keys_reach_the_exporter_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let headers = dir.path().join("headers");
+        std::fs::write(&headers, "x-team: core\n").unwrap();
+        let mut config = Config::new();
+        assert!(otlp_config(&config).unwrap().is_none());
+        for (key, value) in [
+            ("krishiv.telemetry.otlp.endpoint", "http://localhost:4318"),
+            (
+                "krishiv.telemetry.otlp.headersFile",
+                headers.to_str().unwrap(),
+            ),
+            ("krishiv.telemetry.otlp.queryText", "true"),
+        ] {
+            config.set(key, value).unwrap();
+        }
+        let otlp = otlp_config(&config).unwrap().unwrap();
+        assert_eq!(otlp.endpoint, "http://localhost:4318");
+        assert_eq!(otlp.headers, vec![("x-team".to_owned(), "core".to_owned())]);
+        assert!(otlp.query_text);
     }
 }
