@@ -1,0 +1,19 @@
+# Generates the Rust messages of PySpark's state server protocol from the vendored
+# proto/spark-state/4.2/StateMessage.proto. A workspace of its own, like admin-protogen: protox (a pure-Rust
+# protobuf compiler, so no protoc anywhere) and prost-build stay out of the product dependency graph.
+# Run from the repository root:
+#   cargo run --locked --manifest-path tools/state-protogen/Cargo.toml -- --write
+#   cargo run --locked --manifest-path tools/state-protogen/Cargo.toml -- --check
+[package]
+name = "state-protogen"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+prost-build = "0.14.4"
+protox = "0.9"
+tempfile = "3"
+
+[workspace]

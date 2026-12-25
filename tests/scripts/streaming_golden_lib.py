@@ -110,7 +110,12 @@ def main(topic: str, cases: dict, conf=None, master: str = "local[2]") -> None:
     """Runs `cases` and writes the topic's file. `conf` maps the Spark version to extra session settings."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", required=True)
+    ap.add_argument(
+        "--case", action="append", help="run only this case and print it on one line; the file is not written"
+    )
     args = ap.parse_args()
+    if args.case:
+        cases = {case_id: cases[case_id] for case_id in args.case}
     os.environ["TZ"] = "UTC"
     time.tzset()
 
@@ -145,10 +150,14 @@ def main(topic: str, cases: dict, conf=None, master: str = "local[2]") -> None:
                 for q in spark.streams.active:
                     q.stop()
             out_cases.append({"id": case_id, "what": " ".join((fn.__doc__ or "").split()), "observed": observed})
+            if args.case:
+                print(json.dumps(out_cases[-1]), flush=True)
     finally:
         spark.stop()
         shutil.rmtree(root, ignore_errors=True)
 
+    if args.case:
+        return
     out_dir = ROOT / "tests" / "spark-golden" / "streaming" / topic
     out_dir.mkdir(parents=True, exist_ok=True)
     doc = {

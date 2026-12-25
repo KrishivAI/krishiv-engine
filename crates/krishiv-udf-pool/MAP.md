@@ -14,6 +14,11 @@ Paths are relative to this crate.
   relation task's messages (`start_task`, `task_event`, `send_frame`, `abandon`), the
   error mapping (`PYTHON_EXCEPTION`, `KRISHIV_PYTHON_WORKER_EXITED`, `KRISHIV_UDF_SANDBOX_UNAVAILABLE` for a trampoline
   that exits 125 before the worker greets the server; afterwards, or with the sandbox off, 125 is an ordinary exit) and the validating result readers `decode_result` (scalar) and `decode_batch` (a relation task's result, given the declared schema)
+- `src/worker/stateful.rs` the worker's side of a stateful streaming task (G19): `start_stateful` (the `stateful`
+  message with two descriptors: the spec, sealed, then the state socket), `send_call`, `send_states` and
+  `stateful_event`. The host writes only after the worker's `want` or `want_state`; an event out of turn is
+  `KRISHIV_PYTHON_WORKER_EXITED`. Results are checked as a relation task's are; `change_schema` is that of the 208
+  state changes
 - `src/wire.rs` control messages (JSON, `SCM_RIGHTS`), memfds (`sealed_memfd`, `read_untrusted`)
 - `src/runtime.rs` `SessionUdfs`: a session's payload store keyed by `(name, version)` as a `UdfRuntime`; its runner conf read at each `prepare` and `prepare_relation` from a `ConfSource` (`with_conf_source`, the session's live conf) or set with `set_runner_conf`; a call of another kind than the payload's eval type (the store finds payloads by name and version only) is `KRISHIV_PYTHON_UDF_EVAL_TYPE_MISMATCH` before any worker starts (`check_eval_type`; a scalar call takes any scalar payload, `runs_as_scalar`: 100 or a `PythonEvalType::is_scalar` code, pinned to `worker.py`'s wrappers by a test, and the worker runs the payload's own eval type on purpose, since Connect registers a plain `@udf` as 100 and plans it as 101; a relation call needs its exact code, but for a grouped aggregate over a window, 202 as 203 and 252 as 253, `relation.rs` `runs_as`); each call
   runs on a pool call thread and is cancelled (worker killed, even one still starting) when its future is dropped
@@ -30,6 +35,18 @@ Paths are relative to this crate.
   dropping the task cancels it; a thread that ends without `done` or a failure (a panic, a job dropped unrun) is
   `INTERNAL_ERROR` (`Ending`), never a clean end; a `want` after `end` is a protocol break. `PoolSlots`: the
   session's relation slots, the call sites' capacity hint (design P3-T085 §3.3a)
+- `src/stateful/` stateful Python streaming (G19, P4-T033; design `0.4-T033-stateful-python.md` §5), Linux only.
+  `caller.rs` `StatefulCallSpec` and krishiv-stream's `ProcessorCaller` over a worker: one worker and one relation
+  slot for the streaming task's life, taken at once or not at all (tasks never give theirs back, so waiting could
+  hang the query); dropping the caller kills the worker. `protocol.rs` `StateProtocol`: answers PySpark's own
+  `StatefulProcessorApiClient` from a `KeyedStateServer`; it refuses keys outside the current call, ended iterators
+  and another protocol version, and pages lists and maps (1 MiB or 1,000 rows). An error of the user's code (SQLSTATE
+  class 0A, 22 or 42, or a reproduced Spark internal error) is answered with status 1 and raised by PySpark in that
+  code, which may catch it; any other error (a breach, state, memory, cancellation) ends the attempt. `socket.rs` the framed state socket: a
+  **socket pair**, not Spark's port or path, because a sandboxed worker may open neither; a length over 64 MiB fails
+  the attempt before anything is allocated. `pickle.rs` and `convert.rs` the rows of the state as PySpark pickles them:
+  a reader for plain values only, which runs no code and refuses every other opcode. `state.pb.rs` is generated from
+  `proto/spark-state` by `tools/state-protogen` (`-- --write`): never edit it by hand
 - `src/udtf.rs` (PR-26c-3 part B) `UdfRuntime::analyze_udtf` on the pool: a 300/301 payload's static `analyze`
   run on a worker of the owner on a call thread (wire `analyze`/`analyzed`), its answer read as a `UdtfAnalysis`
   (untrusted: an unreadable one fails the analysis); a Python failure is
@@ -98,7 +115,13 @@ Paths are relative to this crate.
   wrappers' names between the `krishiv` facade (in-process) and `pyspark` (here)
 - `python/krishiv/_udf/relations.py` (through the link) the relation kinds' runners, Spark 4.2.0's per-eval-type
   loops of `worker.py` over the engine's frames (host-agnostic: the in-process runtime of PR-48 can reuse them)
+- `python/krishiv/_udf/stateful.py` (through the link) the stateful kinds' runners: 211 to 214 hand the state socket
+  to PySpark's own client and call the processor's `init`, `handleInputRows`, `handleExpiredTimer` and `close`; 208
+  reads the group states in pages and returns the changes. A processor is unpickled again for every epoch, as Spark
+  does. The message formats are in the module doc of `pool_worker.py`
 - `tests/relations.rs` each relation kind through the pool with real workers (same interpreter rule as below)
+- `tests/stateful.rs` a `StatefulOperator` over the pool with real workers: state, timers and timeouts over epochs, a
+  user error, no free worker (same interpreter rule as below; `transformWithState` needs a client of Spark 4.1+)
 - `tests/udtf.rs` the UDTFs through the pool: `eval`/`terminate` per kind, a partitioned `TABLE` argument, the
   `UDTF_*` errors, `analyze` and its result reaching `__init__`, large and oversize `analyze` data, constants of
   each type; `python/krishiv/_udf/udtf.py` is the Python side (a port of pyspark 4.2.0's `read_udtf` and

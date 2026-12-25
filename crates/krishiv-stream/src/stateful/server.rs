@@ -240,12 +240,15 @@ impl KeyedStateServer {
         self.iterators.clear();
     }
 
-    /// The current key.
+    /// The current key. Without one the error is Spark's `implicitKeyNotFound`: user code causes it by reading state in
+    /// `init` or `close`.
     pub(super) fn key(&self) -> Result<StateKey> {
         self.current
             .and_then(|index| self.keys.get(index))
             .cloned()
-            .ok_or_else(|| internal("a state operation has no current key"))
+            .ok_or_else(|| {
+                internal("a state operation has no current key").reproducing_spark_internal()
+            })
     }
 
     /// Defines a state variable. Only `init` may.

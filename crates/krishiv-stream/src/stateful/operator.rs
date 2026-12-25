@@ -30,7 +30,7 @@ use super::{
     ProcessorKind, ProcessorSpec, SharedCallerFactory, StateKey, TimeMode,
 };
 use crate::context::StreamTaskContext;
-use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
+use crate::operator::{EmitStep, EmitTrigger, StreamStateOp};
 
 /// The input port of the initial state.
 const INITIAL_STATE: u32 = 1;
@@ -471,13 +471,11 @@ impl StreamStateOp for StatefulOperator {
 
     fn prefetch<'a>(
         &'a self,
-        _input: u32,
-        _batch: &'a Batch,
-        _budget: usize,
+        _input: &'a Batch,
         _local: &'a mut LocalState,
-    ) -> BoxFuture<'a, Result<PrefetchStep>> {
+    ) -> BoxFuture<'a, Result<()>> {
         // `process` only buffers: the state is read at the barrier, key by key.
-        Box::pin(async { Ok(PrefetchStep::Ready) })
+        Box::pin(async { Ok(()) })
     }
 
     fn process(&self, input: u32, batch: &Batch, local: &mut LocalState) -> Result<OperatorOutput> {

@@ -50,6 +50,10 @@ const FILES: &[(&str, &str)] = &[
         include_str!("../worker/krishiv/_udf/relations.py"),
     ),
     (
+        "krishiv/_udf/stateful.py",
+        include_str!("../worker/krishiv/_udf/stateful.py"),
+    ),
+    (
         "krishiv/_udf/source.py",
         include_str!("../worker/krishiv/_udf/source.py"),
     ),
