@@ -10,11 +10,17 @@ reach it yet, so no artifact links the crate.
 ## Layout
 - `src/position.rs` (tests in `position_tests.rs`): the position a stream leaves in its target's commits, for every kind
   of source, and what a start makes of the target's history. It knows no table format; `History` reads one.
+- `src/spool/`: what every log reader shares; it knows no server. A source gives its rows as `SpoolRows`.
+  - `src/spool/lsn.rs`: log positions.
+  - `src/spool/rows.rs`: the added columns, a table's two schemas, and how a file's columns fit a query's (`fit`,
+    `ColumnMapping`, `complete`).
+  - `src/spool/segment.rs`: a segment of the log as Arrow files per table, written once by the log's reader and read by
+    the tasks.
+  - `src/spool/log.rs`: the segments in memory, what each table still needs of them, and where a table's rows stop.
 - `src/postgres/client.rs` (tests in `client_tests.rs`): sign-in, simple queries, the replication stream, over any
   byte stream the caller opened.
 - `src/postgres/copy.rs` (tests in `copy_tests.rs`): the first copy of a table: adding it to the publication, the
   exported snapshot and its position, and the rows as inserts at that position.
-- `src/postgres/lsn.rs`: log positions.
 - `src/postgres/reader.rs`: bounds-checked reads and `ProtocolError`.
 - `src/postgres/frame.rs`: `CopyData` bodies of the replication stream (data, keepalive, standby status).
 - `src/postgres/pgoutput.rs`: `pgoutput` protocol 1 messages.
@@ -23,13 +29,11 @@ reach it yet, so no artifact links the crate.
   and the position that may be confirmed.
 - `src/postgres/rows.rs` (tests in `rows_tests.rs`): changes to Arrow rows with `_change_type`, `_sequence` and
   `_unchanged`; the supported column types.
-- `src/postgres/segment.rs` (tests in `segment_tests.rs`): the spool; a segment of the log as Arrow files per table,
-  written once by the slot's reader and read by the tasks.
+- `src/postgres/segment.rs`, `src/postgres/log.rs`: the spool with Postgres's rows and reasons (tests in
+  `segment_tests.rs` and `log_tests.rs`).
 - `src/postgres/feed.rs` (tests in `feed_tests.rs`): reads the slot for all its tables into segments, with its own
   timer for the status messages; stops reading when the spool is full, but not before the end of an epoch that a table
   replays (its files are deleted only after its commit, so waiting for room would never end).
-- `src/postgres/log.rs` (tests in `log_tests.rs`): the segments in memory, what each table still needs of them, and
-  where a table's rows stop.
 - `src/postgres/source.rs` (tests in `source_tests.rs`; kills and slow sinks in
   `source_faults_tests.rs`): one `StreamSource` per table over the slot's one reader.
 - `src/postgres/server.rs` (tests in `server_tests.rs`): the start checks (server, slot, publication) and the log a slot

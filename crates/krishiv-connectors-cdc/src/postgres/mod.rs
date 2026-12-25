@@ -8,7 +8,6 @@ pub mod create;
 pub mod feed;
 pub mod frame;
 mod log;
-mod lsn;
 pub mod options;
 pub mod partitions;
 pub mod pgoutput;
@@ -20,5 +19,5 @@ pub mod server;
 pub mod slot;
 pub mod source;
 
-pub use lsn::{Lsn, ParseLsnError};
+pub use crate::spool::{Lsn, ParseLsnError};
 pub use reader::ProtocolError;

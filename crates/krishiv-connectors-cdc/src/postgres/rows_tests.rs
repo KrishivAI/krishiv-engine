@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Rows from made-up changes and from the recording of a real server.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use arrow_array::Array;
 use arrow_array::cast::AsArray;
@@ -12,6 +12,8 @@ use bytes::Bytes;
 
 use super::super::pgoutput::{Column, Message, ReplicaIdentity};
 use super::*;
+use crate::spool::rows::{CHANGE_LSN, COMMIT_LSN, COMMIT_TS};
+use arrow_schema::DataType as ArrowType;
 
 const BIGINT: u32 = 20;
 const INT: u32 = 23;

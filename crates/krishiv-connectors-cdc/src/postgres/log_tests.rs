@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What a table can read of the log, and which files may go.
 
-use futures::FutureExt;
+use std::sync::Arc;
 
+use futures::FutureExt;
+use krishiv_stream::source::ReadLimit;
+
+use super::super::Lsn;
+use super::super::feed::Delivery;
 use super::super::pgoutput::{Column, Relation, ReplicaIdentity};
-use super::super::rows::TableSchema;
-use super::super::segment::Segment;
+use super::super::rows::ColumnMapping;
+use super::super::segment::{Part, PartFile, Segment};
 use super::*;
 
 const BIGINT: u32 = 20;
