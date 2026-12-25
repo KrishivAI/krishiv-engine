@@ -152,3 +152,96 @@ fn an_unknown_version_and_an_unknown_table_are_refused() {
         assert!(error.to_string().contains("LeRobot dataset"), "{error}");
     }
 }
+
+/// The dataset of `dataset_v3` in the v2.1 layout: one data file per episode, JSON lines metadata.
+fn dataset_v2(s: &Session, root: &Path) {
+    std::fs::create_dir_all(root.join("meta")).unwrap();
+    std::fs::write(
+        root.join("meta/info.json"),
+        format!(
+            r#"{{"codebase_version":"v2.1","fps":10,"chunks_size":1000,
+"video_path":"videos/chunk-{{episode_chunk:03d}}/{{video_key}}/episode_{{episode_index:06d}}.mp4",
+"features":{{"{CAMERA}":{{"dtype":"video"}}}}}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("meta/tasks.jsonl"),
+        "{\"task_index\":0,\"task\":\"pick\"}\n{\"task_index\":1,\"task\":\"place\"}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("meta/episodes.jsonl"),
+        "{\"episode_index\":0,\"length\":3}\n{\"episode_index\":1,\"length\":2}\n",
+    )
+    .unwrap();
+    for (episode, frames) in [(0, "(0L), (1L), (2L)"), (1, "(0L), (1L)")] {
+        parquet(
+            s,
+            &format!(
+                "SELECT {episode}L AS episode_index, frame_index, {episode}L AS task_index, \
+                 frame_index / 10.0D AS timestamp FROM VALUES {frames} AS t(frame_index)"
+            ),
+            &root.join(format!("data/chunk-000/episode_{episode:06}.parquet")),
+        );
+    }
+}
+
+#[test]
+fn a_v2_dataset_has_one_video_file_per_episode() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("ds");
+    let s = Session::new().unwrap();
+    dataset_v2(&s, &root);
+    block_on(read(&s, &root, "frames").create_or_replace_temp_view("frames")).unwrap();
+    let rows = strings(
+        &s,
+        &format!(
+            "SELECT concat_ws('|', episode_index, frame_index, task, \
+             `{CAMERA}`.path, format_number(`{CAMERA}`.from_timestamp, 1), \
+             format_number(`{CAMERA}`.to_timestamp, 1), \
+             format_number(`{CAMERA}`.timestamp, 1)) \
+             FROM frames ORDER BY episode_index, frame_index"
+        ),
+    );
+    let video = |episode: u8| {
+        format!(
+            "{}/videos/chunk-000/{CAMERA}/episode_00000{episode}.mp4",
+            root.display()
+        )
+    };
+    let (first, second) = (video(0), video(1));
+    assert_eq!(
+        rows,
+        [
+            format!("0|0|pick|{first}|0.0|0.3|0.0"),
+            format!("0|1|pick|{first}|0.0|0.3|0.1"),
+            format!("0|2|pick|{first}|0.0|0.3|0.2"),
+            format!("1|0|place|{second}|0.0|0.2|0.0"),
+            format!("1|1|place|{second}|0.0|0.2|0.1"),
+        ]
+    );
+}
+
+#[test]
+fn a_filter_on_the_episode_opens_fewer_files() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("ds");
+    let s = Session::new().unwrap();
+    dataset_v2(&s, &root);
+    block_on(read(&s, &root, "frames").create_or_replace_temp_view("frames")).unwrap();
+    let opened = |marker: &str, filter: &str| -> i64 {
+        strings(&s, &format!("SELECT task AS {marker} FROM frames {filter}"));
+        let files = strings(
+            &s,
+            &format!(
+                "SELECT CAST(files_read AS STRING) FROM system.queries \
+                 WHERE query_text LIKE 'SELECT task AS {marker} %'"
+            ),
+        );
+        files[0].parse().unwrap()
+    };
+    let all = opened("every_episode", "");
+    let one = opened("one_episode", "WHERE episode_index = 1");
+    assert!(one < all, "{one} of {all} files");
+}
