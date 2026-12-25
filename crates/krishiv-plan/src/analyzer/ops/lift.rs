@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The lift of aggregate calls out of expressions, and the check of what an expression contains.
 
+use super::super::exprs::ARRAY_FIELD_VAR;
 use super::*;
 
 /// The state of [`Resolver::lift`]: the aggregate it reads (and grows),
@@ -221,6 +222,91 @@ pub(in crate::analyzer) fn lateral_refs(e: &Arc<Expr>, ids: &[AttrId]) -> Arc<Ex
         ids.contains(&c.id)
             .then(|| format!("lateralAliasReference({})", c.name))
     })
+}
+
+/// The array and the field name of a field read of an array of structs, from
+/// the arguments of the `transform` it is bound as.
+fn array_field(args: &[Arc<Expr>]) -> Option<(&Arc<Expr>, &str)> {
+    let [array, lambda] = args else {
+        return None;
+    };
+    let ExprNode::Lambda { params, body } = &lambda.node else {
+        return None;
+    };
+    let ExprNode::Resolved(ResolvedExpr::Field { name, .. }) = &body.node else {
+        return None;
+    };
+    (params.first()?.name == ARRAY_FIELD_VAR).then_some((array, name))
+}
+
+/// The bound call `bound` with each field read of an array of structs
+/// (`items.price`, bound as a `transform` over `items`) printed as the
+/// field read `shown`, the call as written, has in its place.
+pub(in crate::analyzer) fn with_field_reads(bound: &Arc<Expr>, shown: &Arc<Expr>) -> Arc<Expr> {
+    // The bound nodes to print otherwise, with the field read each stands
+    // for: `bound` keeps the keyed addresses alive.
+    let mut reads: HashMap<usize, Arc<Expr>> = HashMap::new();
+    let mut seen = HashSet::new();
+    let mut stack = vec![(Arc::clone(bound), Arc::clone(shown))];
+    while let Some((b, s)) = stack.pop() {
+        if !seen.insert((addr(&*b), addr(&*s))) {
+            continue;
+        }
+        match (&b.node, &s.node) {
+            (ExprNode::Resolved(ResolvedExpr::Function(f)), ExprNode::Field { base, name }) => {
+                if let Some(array) = f.args.first() {
+                    reads.insert(
+                        addr(&*b),
+                        Arc::new(
+                            Expr::new(ExprNode::Field {
+                                base: Arc::clone(array),
+                                name: name.clone(),
+                            })
+                            .with_origin(s.origin),
+                        ),
+                    );
+                    stack.push((Arc::clone(array), Arc::clone(base)));
+                }
+            }
+            // Written as one name (`items.price`): the variable's name marks
+            // the `transform` the analyzer built, the lambda's body the field.
+            (ExprNode::Resolved(ResolvedExpr::Function(f)), ExprNode::Column(_)) => {
+                if let Some((array, name)) = array_field(&f.args) {
+                    reads.insert(
+                        addr(&*b),
+                        Arc::new(
+                            Expr::new(ExprNode::Field {
+                                base: Arc::clone(array),
+                                name: name.to_owned(),
+                            })
+                            .with_origin(s.origin),
+                        ),
+                    );
+                    stack.push((Arc::clone(array), s));
+                }
+            }
+            (ExprNode::Resolved(ResolvedExpr::Field { base, .. }), ExprNode::Column(_)) => {
+                stack.push((Arc::clone(base), s));
+            }
+            // A cast the coercion added.
+            (ExprNode::Cast { expr, .. }, other) if !matches!(other, ExprNode::Cast { .. }) => {
+                stack.push((Arc::clone(expr), s));
+            }
+            _ => {
+                let (mut bs, mut ss) = (Vec::new(), Vec::new());
+                b.for_each_child(&mut |k| bs.push(Arc::clone(k)));
+                s.for_each_child(&mut |k| ss.push(Arc::clone(k)));
+                stack.extend(bs.into_iter().zip(ss));
+            }
+        }
+    }
+    if reads.is_empty() {
+        return Arc::clone(bound);
+    }
+    let out = Arc::clone(bound).transform_down(&mut |x: Arc<Expr>| {
+        Ok::<_, std::convert::Infallible>(reads.get(&addr(&*x)).map_or(x, Arc::clone))
+    });
+    out.unwrap_or_else(|never| match never {})
 }
 
 /// The attribute an aliased item defines.

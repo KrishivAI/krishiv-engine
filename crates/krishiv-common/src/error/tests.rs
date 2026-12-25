@@ -913,3 +913,41 @@ fn a_value_equal_to_the_key_stays() {
         [("confValue", "x".to_owned()), ("confName", key.to_owned())]
     );
 }
+
+#[test]
+fn an_ordinal_parameter_index_becomes_a_number() {
+    let e: KrishivError = DatatypeMismatchUnexpectedInputType {
+        sql_expr: "\"f(a, b)\"".to_owned(),
+        param_index: "second".to_owned(),
+        required_type: "\"INT\"".to_owned(),
+        input_sql: "\"b\"".to_owned(),
+        input_type: "\"STRING\"".to_owned(),
+    }
+    .into();
+    assert!(
+        e.to_string().contains("The second parameter requires"),
+        "{e}"
+    );
+    let e = e.with_numeric_param_index();
+    assert!(e.to_string().contains("The 2 parameter requires"), "{e}");
+    assert!(
+        e.message_parameters()
+            .contains(&("paramIndex", "2".to_owned())),
+        "{:?}",
+        e.message_parameters()
+    );
+}
+
+#[test]
+fn an_error_without_a_parameter_index_is_unchanged() {
+    let error = || -> KrishivError {
+        InvalidConfValueTimeZone {
+            conf_name: "second".to_owned(),
+            conf_value: "x".to_owned(),
+        }
+        .into()
+    };
+    let (before, after) = (error(), error().with_numeric_param_index());
+    assert_eq!(after.to_string(), before.to_string());
+    assert_eq!(after.message_parameters(), before.message_parameters());
+}

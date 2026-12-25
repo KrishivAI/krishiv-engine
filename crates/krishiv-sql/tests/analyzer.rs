@@ -300,11 +300,10 @@ const GAPS: [&str; 12] = [
 const NULLABLE_BY_DESIGN: [&str; 1] = ["SELECT TRY_CAST(X'01' AS STRING) FROM n"];
 
 /// The corpus statements (with their configuration) in documented [`GAPS`].
-const KNOWN_GAP_CASES: [&str; 6] = [
+const KNOWN_GAP_CASES: [&str; 5] = [
     "SELECT * FROM t JOIN u ON t.a = (SELECT max(i) FROM n WHERE n.i = u.a) {}",
     "SELECT sum((SELECT max(a) FROM u WHERE u.a = t.a)) FROM t {}",
     "SELECT count(*) FROM t GROUP BY (SELECT max(a) FROM u WHERE u.a = t.a) {}",
-    "SELECT a FROM t WHERE (SELECT max(u.a + t.a) FROM u WHERE u.a = t.a) > 1 {}",
     "SELECT a FROM t WHERE (SELECT max(t.a) FROM u) > 1 {}",
     "SELECT a, (SELECT max(u.a) + t.a FROM u WHERE u.a = t.a) FROM t {}",
 ];
@@ -377,9 +376,11 @@ fn resolution_corpus_matches_spark() {
     // 8 since a correlated subquery's own `WITH` is inlined, P2-T115; 7
     // since `v IN` over a projection of a correlated global aggregate, such as
     // the cast the comparison adds, takes the scalar rewrite, #981; 6 since
-    // the B3 SQL and session bundle, #1115, resolves one more as Spark does).
-    assert_eq!(gaps, 6, "statements in documented gaps");
-    // And they are these six: a gap closed while another statement starts
+    // the B3 SQL and session bundle, #1115, resolves one more as Spark does; 5
+    // since an aggregate over inner and outer columns is refused with Spark's
+    // class before the correlation is checked, SC-02).
+    assert_eq!(gaps, 5, "statements in documented gaps");
+    // And they are these five: a gap closed while another statement starts
     // failing as a gap leaves the count alone, never the list.
     assert_eq!(
         gap_cases, KNOWN_GAP_CASES,

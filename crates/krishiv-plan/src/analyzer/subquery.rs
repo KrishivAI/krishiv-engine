@@ -60,6 +60,7 @@ use krishiv_common::stack::{STEP, on_big_stack};
 
 #[path = "subquery_rank.rs"]
 mod rank;
+use domain_types::check_pulled_predicates;
 use rank::{outer_only, repartitioned, window_reads_outer};
 
 pub(super) type R<T> = Result<T, AnalysisError>;
@@ -108,6 +109,9 @@ pub(super) fn rewrite(
         decorrelate_limit: conf.decorrelate_limit && profile != SparkProfile::V3_5,
         decorrelate_offset: conf.decorrelate_offset && profile != SparkProfile::V3_5,
         decorrelate_window: profile != SparkProfile::V3_5,
+        root: Arc::clone(root),
+        predicates_need_domains: profile != SparkProfile::V3_5,
+        map_values_in_domains: profile != SparkProfile::V3_5,
         row_number: match functions.lookup(&["row_number".to_owned()], profile) {
             FunctionLookup::Found(entry) => Some((entry.id, entry.kind)),
             _ => None,
@@ -160,6 +164,14 @@ pub(super) struct Rewriter {
     /// `CheckAnalysis.checkPlan` has no case for `Window` and so forbids outer
     /// references below it, as below a `LIMIT`.
     decorrelate_window: bool,
+    /// The query as resolved, to name an outer column's relation in an error.
+    root: Arc<LogicalPlan>,
+    /// Whether `EXISTS` and `IN` are decorrelated through a domain too: from
+    /// Spark 4.0 on.
+    predicates_need_domains: bool,
+    /// Whether a domain holds `outer_map[key]` rather than the map: from
+    /// Spark 4.0 on.
+    map_values_in_domains: bool,
 }
 
 /// A predicate subquery conjunct, as a join.
@@ -683,6 +695,16 @@ impl Rewriter {
                     self.check_single(&inlined)?;
                 }
                 self.check_bounds(&inlined)?;
+                let domains = match kind {
+                    SubqueryKind::Exists | SubqueryKind::In(_) => self.predicates_need_domains,
+                    // One row over no relation is inlined, without a domain.
+                    _ => one_row_select(&inlined).is_none(),
+                };
+                if domains {
+                    self.check_domain_types(&inlined, None)?;
+                } else if matches!(kind, SubqueryKind::Exists | SubqueryKind::In(_)) {
+                    check_pulled_predicates(&inlined)?;
+                }
                 let mut rewritten = self.plan(&inlined)?;
                 if self.legacy_exists_in_count
                     && matches!(kind, SubqueryKind::Exists | SubqueryKind::In(_))
@@ -1029,6 +1051,7 @@ impl Rewriter {
             }
             return Ok(plan);
         }
+        self.check_domain_types(right, Some(left))?;
         if !plan_is_deterministic(left) && on_path_through(right, lateral_hit, true) {
             return Err(unsupported(
                 "a lateral join over a nondeterministic input that its right side correlates with",
@@ -1614,6 +1637,7 @@ mod support;
 pub(in crate::analyzer) use support::*;
 
 mod domain;
+mod domain_types;
 
 mod scalar;
 
