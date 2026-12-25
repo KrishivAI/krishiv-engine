@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use krishiv_common::error::{
-    ErrorClass, InternalError, KrishivError, KrishivIngestHistoryGap, KrishivIngestTargetNotEmpty,
+    InternalError, KrishivError, KrishivIngestHistoryGap, KrishivIngestTargetNotEmpty,
     KrishivInvalidFormatOptionValue, KrishivPostgresCdcFailed, KrishivPostgresCdcGap,
     KrishivPostgresCdcSchemaChanged, KrishivPostgresCdcTableStopped,
 };
@@ -86,8 +86,8 @@ fn every_error_becomes_the_registrys() {
         let sqlstate = ours.sqlstate.clone();
         let mapped = engine_error(&ours);
         assert_eq!(mapped.error_class(), expected.error_class());
-        assert_eq!(mapped.sqlstate(), expected.sqlstate());
-        assert_eq!(Some(sqlstate.as_str()), expected.sqlstate());
+        assert_eq!(mapped.sql_state(), expected.sql_state());
+        assert_eq!(Some(sqlstate.as_str()), expected.sql_state());
         assert_eq!(mapped.to_string(), expected.to_string());
     }
 }

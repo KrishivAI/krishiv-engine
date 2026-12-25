@@ -9,6 +9,7 @@ use krishiv_common::error::ErrorClass;
 use krishiv_connector_sdk::ConnectorError;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
 use krishiv_stream::connector::storage::{CheckpointState, ObjectSpool};
+use object_store::ObjectStore;
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use tokio::io::duplex;
@@ -138,13 +139,16 @@ impl Place {
             Lsn(flushed),
             tables,
             limits,
-            Spool::new(Arc::new(ObjectSpool::new(
-                Arc::clone(&self.store),
-                Path::from(format!("spool/{}", self.runs)),
-            ))),
+            Spool::new(self.spool()),
             reservation(64 << 20),
         );
         (Server::new(server), reader, tokio::spawn(driver))
+    }
+
+    /// The spool of the latest run, as the engine makes it for any worker.
+    fn spool(&self) -> Arc<dyn SpoolStore> {
+        let run = Path::from(format!("spool/{}", self.runs));
+        Arc::new(ObjectSpool::new(Arc::clone(&self.store), run))
     }
 
     /// The number of files in the spool of the latest run.
@@ -196,7 +200,7 @@ async fn batches(source: &PostgresSource, from: u64, to: u64) -> Result<Vec<Reco
         assert_eq!(reader.position(), encode(from));
         loop {
             match reader.next().await? {
-                SplitEvent::Data(batch) => all.push(batch.data().clone()),
+                SplitEvent::Data(batch) => all.push(batch),
                 SplitEvent::End => break,
                 other => panic!("{other:?}"),
             }
@@ -223,6 +227,13 @@ fn check(error: &ConnectorError, class: ErrorClass, state: &str, parameters: &[(
     let found = error.message_parameters().iter();
     let found: BTreeMap<_, _> = found.map(|(name, value)| (*name, value.as_str())).collect();
     assert_eq!(found, parameters.iter().copied().collect());
+}
+
+/// The connector failed, and the message has `part`.
+fn check_failed(error: &ConnectorError, part: &str) {
+    let error = engine_error(error);
+    assert_eq!(error.error_class(), ErrorClass::KrishivPostgresCdcFailed);
+    assert!(error.message().contains(part), "{error}");
 }
 
 fn check_internal(error: &ConnectorError) {
@@ -369,14 +380,12 @@ async fn positions_the_slot_cannot_serve_are_named_errors() {
     check(&error, ErrorClass::KrishivPostgresCdcGap, "55000", &gap);
     // The server was restored from a backup: it has not written what the table has.
     let error = latest(&run.one, 500, &ReadLimit::All).await.unwrap_err();
-    assert_eq!(error.error_class(), ErrorClass::KrishivPostgresCdcFailed);
-    assert!(error.message().contains("0/1F4"), "{error}");
+    check_failed(&error, "0/1F4");
     let error = run.one.committed(&offsets(500)).await.unwrap_err();
-    assert_eq!(error.error_class(), ErrorClass::KrishivPostgresCdcFailed);
+    check_failed(&error, "");
     // Nor has it the end of an epoch to replay, which would never come.
     let error = units(&run.two, 111, 500).await.unwrap_err();
-    assert_eq!(error.error_class(), ErrorClass::KrishivPostgresCdcFailed);
-    assert!(error.message().contains("0/1F4"), "{error}");
+    check_failed(&error, "0/1F4");
     // Neither moved the table.
     assert!(run.reader.0.log.is_new(1));
     assert_eq!(latest(&run.one, 111, &ReadLimit::All).await.unwrap(), 111);
@@ -576,6 +585,7 @@ async fn a_table_that_cannot_go_on_does_not_stop_the_other() {
     let end = latest(&run.two, START, &ReadLimit::All).await.unwrap();
     assert_eq!(ids(&run.two, START, end).await, [2]);
     let error = latest(&run.two, end, &ReadLimit::All).await.unwrap_err();
+    let error = engine_error(&error);
     let class = ErrorClass::KrishivPostgresCdcTableStopped;
     assert_eq!(error.error_class(), class);
     assert_eq!(error.sql_state(), Some("55000"));
@@ -700,6 +710,7 @@ async fn what_was_read_is_given_before_the_end_of_the_stream() {
             latest(&run.one, 111, &ReadLimit::All).await.unwrap_err(),
             units(&run.one, 111, 112).await.unwrap_err(),
         ] {
+            let error = engine_error(&error);
             let class = ErrorClass::KrishivPostgresCdcFailed;
             assert_eq!(error.error_class(), class, "{error}");
             assert_eq!(error.sql_state(), Some("58000"));

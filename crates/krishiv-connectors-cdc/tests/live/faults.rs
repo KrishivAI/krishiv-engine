@@ -136,7 +136,7 @@ pub(super) async fn ids(source: &PostgresSource, from: Lsn, to: Lsn) -> Vec<i32>
         loop {
             match reader.next().await.unwrap() {
                 SplitEvent::Data(batch) => {
-                    let column = batch.data().column(0).as_primitive::<Int32Type>();
+                    let column = batch.column(0).as_primitive::<Int32Type>();
                     ids.extend(column.values());
                 }
                 SplitEvent::End => break,

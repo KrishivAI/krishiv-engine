@@ -882,7 +882,7 @@ impl StreamSource for PostgresSource {
 
     fn combine_positions(
         &self,
-        _split: SplitId,
+        _split: &SplitId,
         _units: &[(ReadUnit, SourceOffset)],
     ) -> Result<SourceOffset> {
         Err(SourceError::Invalid("it does not run in the continuous profile").into())

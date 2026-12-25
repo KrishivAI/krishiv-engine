@@ -242,6 +242,27 @@ impl KrishivError {
         }
     }
 
+    /// The error of the registered class named `name`, for code that carries a class as text (a
+    /// connector built on the SDK). `None` when the registry has no such class, or `parameters`
+    /// is not exactly the set of parameters the class takes, in any order: a message with an
+    /// unfilled placeholder is never built.
+    #[must_use]
+    pub fn from_class_name(name: &str, parameters: &[(String, String)]) -> Option<Self> {
+        let class = ErrorClass::from_name(name)?;
+        let names = class.parameters();
+        if names.len() != parameters.len() {
+            return None;
+        }
+        let filled = names
+            .iter()
+            .map(|&n| {
+                let (_, value) = parameters.iter().find(|(given, _)| given == n)?;
+                Some((n, value.clone()))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self::from_parts(class, filled))
+    }
+
     /// This error with its message worded as `release` words it (the default text is Spark
     /// 4.3's: `UNSUPPORTED_TIME_PRECISION` says `[0, 9]` there and `[0, 6]` in 4.2), without the
     /// parameters that release's message does not have. Unchanged when the class does not exist

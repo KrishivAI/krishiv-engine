@@ -465,6 +465,12 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_KAFKA_CLIENT_ERROR" : {
+    "message" : [
+      "The Kafka client could not <operation>: <reason>. Check the kafka.* options (kafka.bootstrap.servers first), that the brokers can be reached, and that the user may read the topic. Spark raises the Kafka client's Java exception here without an error class."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_LOOKUP_JOIN_UNSUPPORTED" : {
     "message" : [
       "The LOOKUP hint on the join with <relation> cannot be a lookup join:"
@@ -878,6 +884,12 @@
   "KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES" : {
     "message" : [
       "The streaming query refused to start: checkpoint <file> was written by Krishiv <version> for a plan that uses features [<missing>], which this build does not implement. Start the query with Krishiv <version> or a newer build."
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_STREAM_DELIVERY_UNSUPPORTED" : {
+    "message" : [
+      "The streaming query refused to start: it gives delivery guarantee <effective>, but <expected> is required (<reason>). <fix>"
     ],
     "sqlState" : "0A000"
   },

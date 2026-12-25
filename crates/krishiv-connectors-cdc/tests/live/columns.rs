@@ -86,7 +86,7 @@ async fn batches(source: &PostgresSource, from: Lsn, to: Lsn) -> Vec<RecordBatch
         let mut reader = source.reader(unit).await.unwrap();
         loop {
             match reader.next().await.unwrap() {
-                SplitEvent::Data(batch) => batches.push(batch.data().clone()),
+                SplitEvent::Data(batch) => batches.push(batch),
                 SplitEvent::End => break,
                 _ => {}
             }

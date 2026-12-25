@@ -8,5 +8,25 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[dependencies]
+arrow-array.workspace = true
+arrow-buffer.workspace = true
+arrow-schema.workspace = true
+futures = { workspace = true, features = ["alloc"] }
+krafka.workspace = true
+krishiv-connector-sdk = { path = "../krishiv-connector-sdk" }
+serde_json = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["sync", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+krafka = { workspace = true, features = ["test-broker"] }
+krishiv-common = { path = "../krishiv-common" }
+krishiv-exec = { path = "../krishiv-exec" }
+krishiv-memory = { path = "../krishiv-memory" }
+krishiv-stream = { path = "../krishiv-stream" }
+krishiv-types = { path = "../krishiv-types" }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
+
 [lints]
 workspace = true

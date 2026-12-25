@@ -2,7 +2,7 @@
 //! The files of an SDK source in an object store: its state as checkpoint files, its spool as plain ones.
 
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
 use futures::{Stream, StreamExt, TryStreamExt, stream};
@@ -142,7 +142,7 @@ impl SpoolStore for ObjectSpool {
             .with_max_concurrency(1);
         Ok(Box::new(Upload {
             path,
-            upload,
+            upload: Mutex::new(upload),
             size: 0,
             largest: 0,
         }))
@@ -189,10 +189,16 @@ impl SpoolStore for ObjectSpool {
 
 struct Upload {
     path: Path,
-    upload: BufWriter,
+    /// Never locked: a [`SpoolFile`] is `Sync` and the store's writer is not.
+    upload: Mutex<BufWriter>,
     size: u64,
     /// The largest piece given to `upload`.
     largest: usize,
+}
+
+/// The writer in `upload`, without a lock.
+fn writer(upload: &mut Mutex<BufWriter>) -> &mut BufWriter {
+    upload.get_mut().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl std::fmt::Debug for Upload {
@@ -209,21 +215,21 @@ impl SpoolFile for Upload {
         Box::pin(async move {
             self.size += bytes.len() as u64;
             self.largest = self.largest.max(bytes.len());
-            let put = self.upload.put(Bytes::from(bytes)).await;
+            let put = writer(&mut self.upload).put(Bytes::from(bytes)).await;
             put.map_err(|e| store_error("write", &self.path, e))
         })
     }
 
     fn finish(&mut self) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
-            let shut = self.upload.shutdown().await;
+            let shut = writer(&mut self.upload).shutdown().await;
             shut.map_err(|e| store_error("write", &self.path, e))
         })
     }
 
     /// What a store keeps of an upload that cannot be stopped is for its own clean-up rule.
     fn abort(&mut self) -> BoxFuture<'_, ()> {
-        Box::pin(async move { drop(self.upload.abort().await) })
+        Box::pin(async move { drop(writer(&mut self.upload).abort().await) })
     }
 
     /// At most one part waits, one is on its way, and the last piece can be over the size of a part.

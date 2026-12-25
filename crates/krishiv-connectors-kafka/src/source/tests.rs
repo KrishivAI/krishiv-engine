@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Unit tests of the Kafka source's pure helpers: rate limit, chunking, names and offset codecs.
+
+use krishiv_common::error::{ErrorClass, KrishivError};
+
+use super::*;
+use crate::testing::{context, engine_error};
+
+fn parameter(e: &KrishivError, name: &str) -> String {
+    e.message_parameters()
+        .iter()
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default()
+}
+
+fn assert_internal<T: std::fmt::Debug>(result: Result<T>, message: &str) {
+    let e = engine_error(&result.unwrap_err());
+    assert_eq!(e.error_class(), ErrorClass::InternalError);
+    assert_eq!(parameter(&e, "message"), message);
+}
+
+fn tp(topic: &str, partition: i32) -> Tp {
+    (topic.to_owned(), partition)
+}
+
+#[test]
+fn rate_limit_shares_in_proportion() {
+    // Spark's KafkaMicroBatchStream.rateLimit: 10 records over sizes 30 and 10 -> 7.5 floor 7, 2.5 floor 2.
+    let from = BTreeMap::from([(tp("t", 0), 0), (tp("t", 1), 100)]);
+    let until = BTreeMap::from([(tp("t", 0), 30), (tp("t", 1), 110)]);
+    let out = rate_limit(10, &from, until);
+    assert_eq!(out, BTreeMap::from([(tp("t", 0), 7), (tp("t", 1), 102)]));
+}
+
+#[test]
+fn rate_limit_rounds_small_shares_up() {
+    // A share below 1 is rounded up, so every partition with data moves.
+    let from = BTreeMap::from([(tp("t", 0), 0), (tp("t", 1), 0)]);
+    let until = BTreeMap::from([(tp("t", 0), 1000), (tp("t", 1), 1)]);
+    let out = rate_limit(2, &from, until);
+    assert_eq!(out[&tp("t", 0)], 1);
+    assert_eq!(out[&tp("t", 1)], 1);
+}
+
+#[test]
+fn rate_limit_leaves_empty_and_unknown_partitions() {
+    let from = BTreeMap::from([(tp("t", 0), 5)]);
+    let until = BTreeMap::from([(tp("t", 0), 5), (tp("t", 1), 9)]);
+    // Nothing to read at all: `until` unchanged.
+    assert_eq!(rate_limit(1, &from, until.clone()), until);
+    let from = BTreeMap::from([(tp("t", 0), 0), (tp("t", 1), 9)]);
+    let until = BTreeMap::from([(tp("t", 0), 100), (tp("t", 1), 9), (tp("t", 2), 4)]);
+    let out = rate_limit(10, &from, until);
+    assert_eq!(out[&tp("t", 0)], 10);
+    assert_eq!(out[&tp("t", 1)], 9);
+    assert_eq!(out[&tp("t", 2)], 4);
+}
+
+#[test]
+fn rate_limit_saturates() {
+    let from = BTreeMap::from([(tp("t", 0), i64::MAX - 1)]);
+    let until = BTreeMap::from([(tp("t", 0), i64::MAX)]);
+    assert_eq!(rate_limit(i64::MAX, &from, until)[&tp("t", 0)], i64::MAX);
+}
+
+#[test]
+fn row_limit_takes_the_smaller() {
+    assert_eq!(row_limit(None, &ReadLimit::All), None);
+    assert_eq!(row_limit(Some(5), &ReadLimit::All), Some(5));
+    assert_eq!(row_limit(None, &ReadLimit::MaxRows(7)), Some(7));
+    assert_eq!(row_limit(Some(9), &ReadLimit::MaxRows(7)), Some(7));
+    let composite = ReadLimit::Composite(vec![
+        ReadLimit::MaxRows(4),
+        ReadLimit::MaxRows(3),
+        ReadLimit::MaxFiles(1),
+    ]);
+    assert_eq!(row_limit(Some(9), &composite), Some(3));
+    assert_eq!(row_limit(None, &ReadLimit::MaxFiles(2)), None);
+}
+
+#[test]
+fn a_split_is_cut_into_a_bounded_number_of_units() {
+    let source = |max: &str| {
+        let options = [
+            ("kafka.bootstrap.servers", "h:9092"),
+            ("subscribe", "t"),
+            ("maxRecordsPerPartition", max),
+        ];
+        let options = options.map(|(k, v)| (k.to_owned(), v.to_owned())).into();
+        KafkaSource::try_new(&options, &context()).unwrap()
+    };
+    let units = |max: &str, from: i64, to: i64| {
+        let (from, to) = (encode_offset(from), encode_offset(to));
+        source(max).units(&SplitId::new("t-0"), &from, Some(&to))
+    };
+    assert_eq!(units("1", 5, 5 + MAX_UNITS).unwrap().len(), 1_000_000);
+    let e = engine_error(&units("1", 5, 6 + MAX_UNITS).unwrap_err());
+    assert_eq!(e.error_class(), ErrorClass::KrishivInvalidFormatOptionValue);
+    assert_eq!(
+        parameter(&e, "reason"),
+        "it cuts the 1000001 records of t-0 into 1000001 parts, and Krishiv plans at most 1000000; \
+         set a higher value, or read less at a time with maxOffsetsPerTrigger"
+    );
+    // A read without an end is one unit.
+    let whole = source("1").units(&SplitId::new("t-0"), &encode_offset(0), None);
+    assert_eq!(whole.unwrap().len(), 1);
+    assert_internal(
+        units("1", i64::MIN, 5),
+        "a Kafka offset to read from is negative",
+    );
+}
+
+#[test]
+fn names_render_as_spark() {
+    assert_eq!(name(&tp("a-b", 3)), "a-b-3");
+    assert_eq!(scala_set(&[tp("t", 0)]), "Set(t-0)");
+    let five: Vec<Tp> = (0..5).map(|p| tp("t", p)).collect();
+    assert_eq!(scala_set(&five), "HashSet(t-0, t-1, t-2, t-3, t-4)");
+    assert_eq!(scala_set(&five[..4]), "Set(t-0, t-1, t-2, t-3)");
+}
+
+#[test]
+fn splits_parse_on_the_last_dash() {
+    assert_eq!(
+        parse_split(&SplitId::new("a-b-12")).ok(),
+        Some(tp("a-b", 12))
+    );
+    assert_internal(
+        parse_split(&SplitId::new("nodash")),
+        "not a Kafka split: nodash",
+    );
+    assert_internal(parse_split(&SplitId::new("t-x")), "not a Kafka split: t-x");
+}
+
+#[test]
+fn offsets_round_trip_and_refuse_other_versions() {
+    for offset in [0, 42, i64::MAX] {
+        assert_eq!(decode_offset(&encode_offset(offset)).ok(), Some(offset));
+    }
+    assert_internal(
+        decode_offset(&SourceOffset::new(2, &0_i64.to_le_bytes())),
+        "Kafka offset version 2 is not 1",
+    );
+    for bytes in [&[1, 2, 3][..], &[0; 9]] {
+        assert_internal(
+            decode_offset(&SourceOffset::new(OFFSET_VERSION, bytes)),
+            "a Kafka offset is not 8 bytes",
+        );
+    }
+}
+
+#[test]
+fn units_decode_only_their_own_version() {
+    let mut descriptor = 3_i64.to_le_bytes().to_vec();
+    descriptor.extend_from_slice(&9_i64.to_le_bytes());
+    let unit = |version, bytes: &[u8]| ReadUnit::new(SplitId::new("t-0"), 0, version, bytes);
+    let whole = unit(UNIT_VERSION, &descriptor);
+    assert_eq!(decode_unit(&whole).ok(), Some((3, 9)));
+    let other = unit(UNIT_VERSION + 1, &descriptor);
+    assert_internal(decode_unit(&other), "not a Kafka read unit");
+    let short = unit(UNIT_VERSION, &descriptor[..8]);
+    assert_internal(decode_unit(&short), "not a Kafka read unit");
+}
+
+#[test]
+fn schema_follows_include_headers() {
+    let plain = kafka_schema(false);
+    let names: Vec<&str> = plain.fields().iter().map(|f| f.name().as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "key",
+            "value",
+            "topic",
+            "partition",
+            "offset",
+            "timestamp",
+            "timestampType"
+        ]
+    );
+    assert!(plain.fields().iter().all(|f| f.is_nullable()));
+    let with = kafka_schema(true);
+    assert_eq!(with.fields().len(), 8);
+    assert_eq!(with.field(7).data_type(), &headers_type());
+}
+
+/// The connector names the Arrow types itself; they must stay the engine's.
+#[test]
+fn the_schema_is_the_engines() {
+    use krishiv_types::{ArrayType, DataType as Spark, StructField, StructType};
+
+    let header = StructType::new([
+        StructField::new("key", Spark::String, true),
+        StructField::new("value", Spark::Binary, true),
+    ]);
+    let headers = Spark::Array(Arc::new(ArrayType::new(Spark::Struct(header), true)));
+    let engine = [
+        ("key", Spark::Binary),
+        ("value", Spark::Binary),
+        ("topic", Spark::String),
+        ("partition", Spark::Integer),
+        ("offset", Spark::Long),
+        ("timestamp", Spark::Timestamp),
+        ("timestampType", Spark::Integer),
+        ("headers", headers),
+    ];
+    let fields: Vec<Field> = engine
+        .iter()
+        .map(|(name, t)| t.to_arrow_field(*name, true))
+        .collect();
+    assert_eq!(kafka_schema(true).as_ref(), &Schema::new(fields));
+}

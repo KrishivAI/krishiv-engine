@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
+use bytes::Bytes;
 use krishiv_stream::connector::storage::ObjectSpool;
 use object_store::memory::InMemory;
 use object_store::path::Path;
@@ -351,7 +352,7 @@ async fn a_read_that_was_dropped_gives_the_same_batch_again() {
     writer.commit(Lsn(10)).unwrap();
     let segment = writer.finish(Lsn(10)).await.unwrap();
     let file = segment.parts[0].file.clone();
-    let mut reader = PartReader::new(plain, file, Arc::clone(schema.rows())).unwrap();
+    let mut reader = PartReader::new(files_of(&plain), file, Arc::clone(schema.rows()));
     for id in 1..=3 {
         store.config_mut(|c| c.wait_get_per_call = Duration::from_secs(3600));
         tokio::time::timeout(Duration::from_millis(20), reader.next())
