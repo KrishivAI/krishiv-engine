@@ -1465,8 +1465,8 @@ impl PhysicalPlan {
         self.for_each_connector_scan(&mut |s| s.decided = decisions.get(&s.id).cloned());
     }
 
-    fn for_each_connector_scan(&mut self, f: &mut dyn FnMut(&mut ScanNode)) {
-        fn walk(n: &mut PhysNode, f: &mut dyn FnMut(&mut ScanNode)) {
+    fn for_each_connector_scan<F: FnMut(&mut ScanNode)>(&mut self, f: &mut F) {
+        fn walk<F: FnMut(&mut ScanNode)>(n: &mut PhysNode, f: &mut F) {
             if let PhysNode::Scan(s) = n
                 && is_connector(s)
             {
