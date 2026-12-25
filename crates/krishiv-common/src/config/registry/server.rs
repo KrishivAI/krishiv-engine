@@ -296,13 +296,14 @@ pub static CONNECT_MAX_CONNECTIONS: ConfigEntry = startup(
     None,
 );
 
-/// Deadline for a new connection's first byte.
+/// Deadline for a new connection's handshake.
 pub static CONNECT_HANDSHAKE_TIMEOUT: ConfigEntry = startup(
     "krishiv.connect.handshakeTimeout",
     ValueType::Duration,
     ConfigValue::Duration(Duration::from_secs(10)),
-    "A new Spark Connect connection that has not sent the HTTP/2 client preface within this \
-     long is closed, so silent or stalled sockets cannot hold \
+    "A new Spark Connect connection that has not sent its first 24 bytes (the length of the \
+     HTTP/2 client preface; a shorter HTTP/1.x request is not answered) within this long is \
+     closed, so silent or stalled sockets cannot hold \
      `krishiv.connect.maxConnections` for longer; with TLS the TLS handshake must finish \
      within the same time. `0s` means no deadline, so a client that stalls mid-handshake \
      holds its connection slot until it disconnects.",

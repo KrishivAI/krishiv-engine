@@ -77,7 +77,7 @@ pub struct ConnectServerConfig {
     /// the accept loop waits for one to close.
     pub max_connections: usize,
     /// A new connection that has not finished its handshake (TLS, if any,
-    /// then the HTTP/2 client preface) within this long is closed
+    /// then the first 24 bytes, the length of the HTTP/2 client preface) within this long is closed
     /// (`krishiv.connect.handshakeTimeout`, 10 s; zero: no deadline).
     pub handshake_timeout: Duration,
     /// How often idle sessions are swept
@@ -503,13 +503,14 @@ async fn abandon_loop(manager: Arc<SessionManager>, every: Duration, timeout: Du
 const PREFACE_LEN: usize = 24;
 
 /// The accepted connections of `listener`, at most `max` open at once. A
-/// connection is handed to the server only once it has sent the HTTP/2
-/// client preface's [`PREFACE_LEN`] bytes, after the TLS handshake with
+/// connection is handed to the server only once it has sent
+/// [`PREFACE_LEN`] bytes (the length of the HTTP/2 client preface; a
+/// shorter HTTP/1.x request is not answered), after the TLS handshake with
 /// `tls`. All of that must finish within `handshake` (zero: no deadline), or
 /// the connection is closed, so a socket that sends nothing or stalls part
 /// way holds a slot for at most that long (threat model T-D6). The server
-/// checks the bytes themselves; from there on its keepalive covers an HTTP/2
-/// connection and its header read timeout (30 s) an HTTP/1.1 request.
+/// checks the bytes themselves; from there on its keepalive, when on, covers
+/// an HTTP/2 connection and its header read timeout (30 s) an HTTP/1.1 request.
 /// Accepting runs on a task of its own, aborted when the stream is dropped;
 /// each new connection does its handshake on a task of its own, so one slow
 /// client delays no other.
