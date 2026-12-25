@@ -11,8 +11,8 @@
 # those the branch changes since it left its base (origin/main or an origin/release/* branch, whichever is nearest),
 # without their dependents (`cargo xtask hook-scope`; the workspace for a root Cargo.toml, toolchain, .cargo/ or
 # proto/ change). Dependents are tested by CI and the merge queue. Documentation, scripts, workflows, tests/ and
-# .config/nextest.toml alone run no Rust checks; a Cargo.lock or deny.toml change runs `cargo build --workspace`
-# and `cargo deny check` (alone, or before the changed crates' checks).
+# .config/nextest.toml alone run no Rust checks; a change of Cargo.lock, deny.toml or only [workspace.dependencies] in
+# the root Cargo.toml runs `cargo build --workspace` and `cargo deny check` (alone, or before the changed crates' checks).
 # All hook builds share one folder, without debug info (hook_folder below):
 #   KRISHIV_HOOK_TARGET_DIR      the folder (default: see hook_folder)
 #   KRISHIV_HOOK_TARGET_MAX_GB   its build is deleted before a run when it is larger (default 70)
