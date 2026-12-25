@@ -40,3 +40,14 @@ impl Mvs {
         Arc::clone(locks.entry(name.clone()).or_default())
     }
 }
+
+impl crate::runtime::EngineRuntime {
+    /// The records of the materialized views; `None` in a build without `delta`, which has no views.
+    pub(crate) fn mv_store(&self) -> Option<std::sync::Arc<dyn store::MvStore>> {
+        #[cfg(feature = "delta")]
+        let store = Some(std::sync::Arc::clone(&self.mvs.store));
+        #[cfg(not(feature = "delta"))]
+        let store = None;
+        store
+    }
+}
