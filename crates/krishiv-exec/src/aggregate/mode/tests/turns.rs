@@ -9,7 +9,7 @@ use super::*;
 fn replays_of_large_values_take_turns() {
     // Two different structs of a text of `len` bytes, equally frequent.
     let mode_of = |len: usize, values: usize| {
-        let text = |i: usize| format!("{i:0>len$}");
+        let text = |i: usize| format!("{}{i}", "0".repeat(len - 1));
         let texts = arrow_array::StringViewArray::from_iter_values((0..values).map(text));
         let field = arrow_schema::Field::new("s", DataType::Utf8View, true);
         let col: ArrayRef = Arc::new(arrow_array::StructArray::from(vec![(
