@@ -37,6 +37,7 @@ use super::format::{self, FILE_HEADER_LEN, FRAME_HEADER_LEN};
 use super::*;
 use crate::{ConsumerId, MemoryConfig, MemoryPool, Reservation, TreePool};
 
+mod random_read;
 mod scratch_wait;
 mod spill_dir;
 

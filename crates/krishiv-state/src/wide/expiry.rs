@@ -14,6 +14,7 @@ use crate::backend::{Result, StateHandle};
 use crate::key::{decode_ordered_i64, encode_window_key, window_bound};
 use crate::snapshot::{KeyGroup, StateSnapshot};
 use crate::wide::overlay::Overlay;
+use crate::wide::runs::OverlaySpill;
 
 /// One entry of an [`ExpiryIndex`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,8 +38,18 @@ impl ExpiryIndex {
     /// An index over `handle`, which owns the key groups `groups`.
     #[must_use]
     pub fn new(handle: Box<dyn StateHandle>, groups: Range<u32>) -> Self {
+        Self::with_spill(handle, groups, None)
+    }
+
+    /// [`ExpiryIndex::new`] whose [`flush`](Self::flush) spills the epoch's writes as `spill` says.
+    #[must_use]
+    pub fn with_spill(
+        handle: Box<dyn StateHandle>,
+        groups: Range<u32>,
+        spill: Option<OverlaySpill>,
+    ) -> Self {
         Self {
-            overlay: Overlay::new(handle),
+            overlay: Overlay::with_spill(handle, spill),
             groups,
         }
     }
@@ -123,10 +134,11 @@ impl ExpiryIndex {
         self.overlay.held_bytes() + self.overlay.buffered_bytes()
     }
 
-    /// Flushes the handle's buffered writes.
+    /// Flushes the handle's buffered writes and, with an [`OverlaySpill`], moves the epoch's
+    /// writes to local disk.
     ///
     /// # Errors
-    /// The handle's flush error.
+    /// As [`Overlay::flush`].
     pub async fn flush(&mut self) -> Result<()> {
         self.overlay.flush().await
     }

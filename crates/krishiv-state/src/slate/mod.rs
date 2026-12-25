@@ -11,7 +11,7 @@
 //!   with `CheckpointScope::All` (which waits for the memtable to reach L0) and no expiry; it resolves once the
 //!   checkpoint is stored, so every object the snapshot names is durable (S0 §5.1).
 //! - `delete_range` is a scan of the range and point deletes: SlateDB 0.18.1 has no range tombstone.
-//! - Restore is only `open(.., Some(snapshot))`: a clone of the snapshot's checkpoint into a new instance,
+//! - Restore is only `open(.., &[snapshot])`: a clone of the snapshot's checkpoint into a new instance,
 //!   projected to the handle's key groups. A snapshot that does not check out is a hard error, never empty state.
 //! - **Nothing relies on SlateDB's writer fencing** (design §2 item 4): a late task of an old generation writes
 //!   only into its own instance, and a clone reads only files its checkpoint pins, so an old writer that keeps
@@ -31,7 +31,7 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use ::slatedb::admin::Admin;
+use ::slatedb::admin::{Admin, CloneBuilder};
 use ::slatedb::config::{CheckpointOptions, CheckpointScope, FlushOptions, FlushType, Settings};
 use ::slatedb::db_cache::DbCache;
 use ::slatedb::db_cache::moka::{MokaCache, MokaCacheOptions};
@@ -58,7 +58,7 @@ pub use self::handle_bytes::SLATEDB_FORMAT_VERSION;
 use self::handle_bytes::SlateHandle;
 use crate::backend::{InvalidWrite, Result, StateBackend, StateHandle, SweepReport, internal};
 use crate::key::{KeyRef, in_groups};
-use crate::snapshot::{StateNamespace, StateSnapshot};
+use crate::snapshot::{StateNamespace, StateSnapshot, check_sources, overlap};
 
 /// The backend name in a [`StateSnapshot`] this backend wrote.
 pub const SLATEDB_BACKEND: &str = "slatedb";
@@ -273,12 +273,21 @@ impl SlateDbBackend {
         ns: &StateNamespace,
         generation: u32,
         groups: Range<u32>,
-        from: Option<&StateSnapshot>,
+        from: &[StateSnapshot],
     ) -> Result<Box<dyn StateHandle>> {
         if groups.start > groups.end || groups.end > KEY_GROUPS {
             return Err(internal(format!("invalid key-group range {groups:?}")));
         }
-        let source = from.map(|s| check_snapshot(ns, &groups, s)).transpose()?;
+        let sources = from
+            .iter()
+            .map(|s| check_snapshot(ns, s))
+            .collect::<Result<Vec<_>>>()?;
+        let owned: Vec<_> = sources
+            .iter()
+            .map(|s| (s.epoch, s.groups.clone()))
+            .collect();
+        let restored = check_sources(&groups, &owned)
+            .map_err(|why| load_err(&format!("restore of {ns:?}"), &why))?;
         let rel = Path::from_iter([
             "state".to_owned(),
             ns.operator.to_string(),
@@ -286,37 +295,45 @@ impl SlateDbBackend {
             format!("{}-{}", groups.start, groups.end),
             format!("g{generation}-{}", Uuid::from_u128((self.instance_ids)())),
         ]);
-        if let Some(src) = &source
-            && !groups.is_empty()
-        {
+        // One clone over every source that owns some of `groups`, each cut to its part of them.
+        let mut depth = 0;
+        let mut specs = Vec::with_capacity(sources.len());
+        for src in &sources {
+            let part = overlap(&groups, &src.groups);
+            if part.is_empty() {
+                continue;
+            }
+            depth = depth.max(src.depth.saturating_add(1));
             let src_path =
                 Path::parse(&src.path).map_err(|e| load_err("snapshot instance path", &e))?;
             let mut spec = CloneSourceSpec::with_checkpoint(self.full(&src_path), src.checkpoint);
-            if groups != src.groups {
-                spec = spec.with_projection_range(key_range(&groups));
+            // SlateDB refuses a union of ranges that meet, so each of several is cut to its own.
+            if part != src.groups || sources.len() > 1 {
+                spec = spec.with_projection_range(key_range(&part));
             }
-            Admin::builder(self.full(&rel), Arc::clone(&self.store))
+            specs.push(spec);
+        }
+        let mut specs = specs.into_iter();
+        if let Some(first) = specs.next() {
+            let clone = Admin::builder(self.full(&rel), Arc::clone(&self.store))
                 .build()
-                .create_clone_builder_from_source(spec)
-                .build()
-                .await
-                .map_err(|e| {
-                    load_err(
-                        &format!("restore of {ns:?} from checkpoint e{}", src.epoch.0),
-                        &e,
-                    )
-                })?;
+                .create_clone_builder_from_source(first);
+            let clone = specs.fold(clone, CloneBuilder::with_source);
+            clone.build().await.map_err(|e| {
+                let epoch = restored.map_or(0, |e| e.0);
+                load_err(&format!("restore of {ns:?} from checkpoint e{epoch}"), &e)
+            })?;
         }
         let db = self
             .open_writer(&rel)
             .await
             .map_err(|e| load_err(&format!("open of {ns:?}"), &e))?;
         let mut snapshots = VecDeque::new();
-        if let Some(src) = &source {
+        if let Some(epoch) = restored {
             let snap = db
                 .snapshot()
                 .map_err(|e| load_err(&format!("open of {ns:?}"), &e))?;
-            snapshots.push_back((src.epoch, snap));
+            snapshots.push_back((epoch, snap));
         }
         let admin = Admin::builder(self.full(&rel), Arc::clone(&self.store)).build();
         Ok(Box::new(SlateDbHandle {
@@ -327,8 +344,8 @@ impl SlateDbBackend {
             groups,
             snapshots,
             checkpoints: VecDeque::new(),
-            history_complete: source.is_none(),
-            depth: source.as_ref().map_or(0, |s| s.depth.saturating_add(1)),
+            history_complete: restored.is_none(),
+            depth,
             buffer: Vec::new(),
             buffered: 0,
             unflushed: Unflushed {
@@ -356,11 +373,8 @@ fn key_range(groups: &Range<u32>) -> (std::ops::Bound<Bytes>, std::ops::Bound<By
     )
 }
 
-fn check_snapshot(
-    ns: &StateNamespace,
-    groups: &Range<u32>,
-    s: &StateSnapshot,
-) -> Result<SlateHandle> {
+/// Checks `s` on its own and returns its handle.
+fn check_snapshot(ns: &StateNamespace, s: &StateSnapshot) -> Result<SlateHandle> {
     let fail =
         |why: &str| -> Result<SlateHandle> { Err(load_err(&format!("restore of {ns:?}"), &why)) };
     // The checksum covers the backend and the version, so a flipped version is damage, not a
@@ -398,10 +412,10 @@ fn check_snapshot(
     let Some(h) = SlateHandle::decode(&s.handle) else {
         return fail("malformed snapshot handle");
     };
-    if h.groups != s.groups || groups.start < s.groups.start || groups.end > s.groups.end {
+    if h.groups != s.groups {
         return fail(&format!(
-            "key groups {groups:?} not within the snapshot's {:?}",
-            s.groups
+            "key groups {:?} are not the {:?} the handle was written for",
+            s.groups, h.groups
         ));
     }
     Ok(h)
@@ -432,7 +446,7 @@ impl StateBackend for SlateDbBackend {
         ns: &'a StateNamespace,
         generation: u32,
         groups: Range<u32>,
-        from: Option<&'a StateSnapshot>,
+        from: &'a [StateSnapshot],
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>>> {
         self.open_handle(ns, generation, groups, from).boxed()
     }

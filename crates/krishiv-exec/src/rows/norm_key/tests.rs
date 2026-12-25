@@ -3,7 +3,7 @@
 //! a two-column key, a string over 32 bytes, a string holding `0x00`, a struct, an array, a map, floats, a decimal
 //! and a calendar interval; every fixed-width code and collated keys under `UTF8_LCASE`, `UNICODE`, `UNICODE_CI`
 //! and `de` (r8 F3, the ICU ones with `collations-icu`); literal key groups and `kg(())` = 579 (r8 F4); prefix scans that return only their own key's entries; byte order = value order; float
-//! and collation normalization; key groups (`H_kg` v1) and the key size cap.
+//! and collation normalization; key groups (`H_kg` v1 and v2) and the key size cap.
 //!
 //! **These bytes are persisted state.** A golden that fails means the change needs a new `KEY_FORMAT`
 //! (`super::KEY_FORMAT`), never a re-blessed golden.
@@ -19,7 +19,7 @@ use arrow_array::{
 };
 use arrow_schema::{DataType as A, Field, Fields};
 use krishiv_common::error::ErrorClass;
-use krishiv_kernels::hash::routing::{EMPTY_KEY_GROUP, FOLD_INIT, KEY_GROUPS, key_group};
+use krishiv_kernels::hash::routing::{self, EMPTY_KEY_GROUP, FOLD_INIT, KEY_GROUPS, key_group};
 use krishiv_types::parse_data_type;
 
 use super::*;
@@ -459,10 +459,16 @@ fn key_groups_are_the_routing_function_over_normalized_columns() {
         _,
         _,
     >(vec![Some(vec![Some(1)])]));
-    let error = nested
-        .key_groups(&[list], 1)
-        .expect_err("H_kg v1 routes no nested key");
-    assert_eq!(error.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    let kg = nested
+        .key_groups(&[Arc::clone(&list)], 1)
+        .expect("H_kg v2 routes an array key");
+    let mut hashes = Vec::new();
+    routing::hash_columns(&[list.as_ref()], &mut hashes).expect("routes");
+    assert_eq!(
+        kg.iter().map(|&g| u32::from(g)).collect::<Vec<_>>(),
+        [routing::key_group(hashes[0])],
+        "the state's key group is the exchange's"
+    );
 }
 
 fn key_groups(types: &[&str], columns: &[ArrayRef], num_rows: usize) -> Vec<u16> {

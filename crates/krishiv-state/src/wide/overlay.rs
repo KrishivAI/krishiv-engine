@@ -4,14 +4,22 @@
 //! after writing them in the same epoch must see its own puts, deletes and range deletes. The
 //! overlay keeps them until `commit_epoch` and merges them over the committed reads (the latest
 //! commit, `EpochId(u64::MAX)`). Every write also goes to the handle at once.
+//!
+//! With an [`OverlaySpill`] a flush moves the held writes to sorted runs on local disk once there
+//! are enough of them (`runs`), so an epoch may write more than memory holds. Reads take
+//! the writes in memory first, then the runs from the newest to the oldest, then the epoch's range
+//! deletes, then committed state.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Bound;
+use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::StreamExt as _;
 use krishiv_types::stream::EpochId;
 
+use super::ranges::RangeSet;
+use super::runs::{Entry, OverlaySpill, Runs};
 use crate::backend::{Result, StateHandle};
 use crate::key::KeyRef;
 use crate::snapshot::StateSnapshot;
@@ -22,12 +30,15 @@ const LATEST: EpochId = EpochId(u64::MAX);
 /// A [`StateHandle`] with the epoch's own writes readable.
 pub struct Overlay {
     inner: Box<dyn StateHandle>,
-    /// Puts (`Some`) and deletes (`None`) since the last commit, the newest per key.
-    points: BTreeMap<Bytes, Option<Bytes>>,
-    /// Range deletes since the last commit, merged: disjoint `from -> to` (`to` exclusive).
-    ranges: BTreeMap<Bytes, Bytes>,
-    /// Bytes the overlay holds (keys and values).
-    held: usize,
+    /// Puts (`Some`) and deletes (`None`) since the last commit, the newest per key, that no run
+    /// has. Shared only with a spill in progress.
+    points: Arc<BTreeMap<Bytes, Option<Bytes>>>,
+    /// Bytes of `points` (keys and values).
+    points_held: usize,
+    /// Range deletes since the last commit.
+    ranges: RangeSet,
+    /// The writes since the last commit that left memory; `None`: they never do.
+    runs: Option<Runs>,
 }
 
 impl std::fmt::Debug for Overlay {
@@ -35,7 +46,8 @@ impl std::fmt::Debug for Overlay {
         f.debug_struct("Overlay")
             .field("points", &self.points.len())
             .field("ranges", &self.ranges.len())
-            .field("held", &self.held)
+            .field("runs", &self.runs.as_ref().map_or(0, Runs::len))
+            .field("held", &self.held_bytes())
             .finish_non_exhaustive()
     }
 }
@@ -49,16 +61,33 @@ impl Overlay {
     pub fn new(inner: Box<dyn StateHandle>) -> Self {
         Self {
             inner,
-            points: BTreeMap::new(),
-            ranges: BTreeMap::new(),
-            held: 0,
+            points: Arc::default(),
+            points_held: 0,
+            ranges: RangeSet::default(),
+            runs: None,
         }
     }
 
-    /// Bytes the overlay holds for reads of the epoch's own writes.
+    /// An overlay over `inner` that spills as `spill` says, if there is one.
+    #[must_use]
+    pub fn with_spill(inner: Box<dyn StateHandle>, spill: Option<OverlaySpill>) -> Self {
+        Self {
+            runs: spill.map(Runs::new),
+            ..Self::new(inner)
+        }
+    }
+
+    /// Bytes the overlay holds in memory for reads of the epoch's own writes: the writes
+    /// themselves, or the index of the runs they are in.
     #[must_use]
     pub fn held_bytes(&self) -> usize {
-        self.held
+        self.points_held + self.ranges.held() + self.runs.as_ref().map_or(0, Runs::held)
+    }
+
+    /// How many spill runs the epoch's writes are in now.
+    #[must_use]
+    pub fn spill_runs(&self) -> usize {
+        self.runs.as_ref().map_or(0, Runs::len)
     }
 
     /// Buffered bytes of the handle ([`StateHandle::buffered_bytes`]).
@@ -82,9 +111,9 @@ impl Overlay {
     /// Keeps the newest write of `key`; what it replaces no longer counts, its key included.
     fn set_point(&mut self, key: Bytes, value: Option<Bytes>) {
         let key_len = key.len();
-        self.held += key_len + value.as_ref().map_or(0, Bytes::len);
-        if let Some(old) = self.points.insert(key, value) {
-            self.held -= key_len + old.map_or(0, |v| v.len());
+        self.points_held += key_len + value.as_ref().map_or(0, Bytes::len);
+        if let Some(old) = Arc::make_mut(&mut self.points).insert(key, value) {
+            self.points_held -= key_len + old.map_or(0, |v| v.len());
         }
     }
 
@@ -99,45 +128,24 @@ impl Overlay {
             .range::<[u8], _>((Bound::Included(from), Bound::Excluded(to)))
             .map(|(k, _)| k.clone())
             .collect();
-        for k in gone {
-            if let Some(v) = self.points.remove(&k) {
-                self.held -= k.len() + v.map_or(0, |v| v.len());
+        if !gone.is_empty() {
+            let points = Arc::make_mut(&mut self.points);
+            for k in gone {
+                if let Some(v) = points.remove(&k) {
+                    self.points_held -= k.len() + v.map_or(0, |v| v.len());
+                }
             }
         }
-        // Merge with every range it touches.
-        let mut lo = Bytes::copy_from_slice(from);
-        let mut hi = Bytes::copy_from_slice(to);
-        let touching: Vec<Bytes> = self
-            .ranges
-            .range::<[u8], _>((Bound::Unbounded, Bound::Included(to)))
-            .rev()
-            .take_while(|(_, end)| end.as_ref() >= from)
-            .map(|(start, _)| start.clone())
-            .collect();
-        for start in touching {
-            if let Some(end) = self.ranges.remove(&start) {
-                self.held -= start.len() + end.len();
-                lo = lo.min(start);
-                hi = hi.max(end);
-            }
+        if let Some(runs) = &mut self.runs {
+            runs.delete_range(from, to);
         }
-        self.held += lo.len() + hi.len();
-        self.ranges.insert(lo, hi);
-    }
-
-    /// The end of the deleted range `key` is in.
-    fn deleted_until(&self, key: &[u8]) -> Option<&[u8]> {
-        self.ranges
-            .range::<[u8], _>((Bound::Unbounded, Bound::Included(key)))
-            .next_back()
-            .map(|(_, end)| end.as_ref())
-            .filter(|end| key < *end)
+        self.ranges.insert(from, to);
     }
 
     /// The first key at or after `key` that no range delete of this epoch covers.
     #[must_use]
     pub fn skip_deleted<'a>(&'a self, key: &'a [u8]) -> &'a [u8] {
-        self.deleted_until(key).unwrap_or(key)
+        self.ranges.end_of(key).unwrap_or(key)
     }
 
     /// The value of `key`: the epoch's own writes over the latest commit.
@@ -154,14 +162,27 @@ impl Overlay {
     /// # Errors
     /// The handle's read error.
     pub async fn multi_get(&self, keys: &[&[u8]]) -> Result<Vec<Option<Bytes>>> {
-        let mut out: Vec<Option<Option<Bytes>>> = keys
-            .iter()
-            .map(|k| match self.points.get(*k) {
-                Some(v) => Some(v.clone()),
-                None if self.deleted_until(k).is_some() => Some(None),
-                None => None,
-            })
-            .collect();
+        let mut out: Vec<Option<Option<Bytes>>> =
+            keys.iter().map(|k| self.points.get(*k).cloned()).collect();
+        if let Some(runs) = self.runs.as_ref().filter(|r| !r.is_empty()) {
+            let ask: Vec<Bytes> = keys
+                .iter()
+                .zip(&out)
+                .filter(|(_, known)| known.is_none())
+                .map(|(k, _)| Bytes::copy_from_slice(k))
+                .collect();
+            if !ask.is_empty() {
+                let mut got = runs.get(ask).await?.into_iter();
+                for slot in out.iter_mut().filter(|s| s.is_none()) {
+                    *slot = got.next().flatten();
+                }
+            }
+        }
+        for (k, slot) in keys.iter().zip(&mut out) {
+            if slot.is_none() && self.ranges.end_of(k).is_some() {
+                *slot = Some(None);
+            }
+        }
         let ask: Vec<KeyRef<'_>> = keys
             .iter()
             .zip(&out)
@@ -195,29 +216,40 @@ impl Overlay {
             .points
             .range::<[u8], _>((Bound::Included(from), Bound::Excluded(to)))
             .peekable();
+        let mut spilled = Spilled::new(self.runs.as_ref(), from, to, budget);
+        let mut next_spilled = spilled.next().await?;
         let start = self.skip_deleted(from).min(to);
         let mut committed = self.inner.scan_range(KeyRef(start), KeyRef(to), LATEST);
         let mut next_committed = committed.next().await.transpose()?;
         loop {
-            let take_mine = match (mine.peek(), &next_committed) {
-                (None, None) => return Ok((out, None)),
-                (Some(_), None) => true,
-                (None, Some(_)) => false,
-                (Some((mk, _)), Some((ck, _))) => mk.as_ref() <= ck.as_ref(),
+            // The smallest key; on equal keys memory wins over the runs, they over committed state.
+            let mine_key = mine.peek().map(|(k, _)| (*k).clone());
+            let spilled_key = next_spilled.as_ref().map(|(k, _)| k.clone());
+            let own = match (mine_key, spilled_key) {
+                (Some(m), Some(s)) => Some((m <= s, m.min(s))),
+                (Some(m), None) => Some((true, m)),
+                (None, Some(s)) => Some((false, s)),
+                (None, None) => None,
             };
-            let entry = if take_mine {
-                let Some((k, v)) = mine.next() else {
-                    return Ok((out, None));
-                };
-                if next_committed.as_ref().is_some_and(|(ck, _)| ck == k) {
+            let own = own.filter(|(_, k)| next_committed.as_ref().is_none_or(|(ck, _)| k <= ck));
+            let entry = if let Some((in_memory, key)) = own {
+                let mut value = None;
+                if next_spilled.as_ref().is_some_and(|(k, _)| *k == key) {
+                    value = next_spilled.take().and_then(|(_, v)| v);
+                    next_spilled = spilled.next().await?;
+                }
+                if in_memory {
+                    value = mine.next().and_then(|(_, v)| v.clone());
+                }
+                if next_committed.as_ref().is_some_and(|(ck, _)| *ck == key) {
                     next_committed = committed.next().await.transpose()?;
                 }
-                v.as_ref().map(|v| (k.clone(), v.clone()))
+                value.map(|v| (key, v))
             } else {
                 let Some((k, v)) = next_committed.take() else {
                     return Ok((out, None));
                 };
-                if let Some(end) = self.deleted_until(&k) {
+                if let Some(end) = self.ranges.end_of(&k) {
                     let start = end.min(to);
                     committed = self.inner.scan_range(KeyRef(start), KeyRef(to), LATEST);
                     next_committed = committed.next().await.transpose()?;
@@ -237,11 +269,21 @@ impl Overlay {
         }
     }
 
-    /// Flushes the handle ([`StateHandle::flush`]); the overlay keeps its entries.
+    /// Flushes the handle ([`StateHandle::flush`]), and moves the held writes to a spill run when
+    /// the overlay spills and they reach its run size. Without a spill the overlay keeps them.
     ///
     /// # Errors
-    /// The handle's flush error.
+    /// The spill's error (the writes stay in memory, and the call can be repeated), or the
+    /// handle's flush error.
     pub async fn flush(&mut self) -> Result<()> {
+        if let Some(runs) = &mut self.runs
+            && runs.wants(self.points_held)
+        {
+            runs.push(Arc::clone(&self.points)).await?;
+            self.points = Arc::default();
+            self.points_held = 0;
+            runs.compact().await?;
+        }
         self.inner.flush().await
     }
 
@@ -251,9 +293,47 @@ impl Overlay {
     /// The handle's commit error (the overlay keeps its entries).
     pub async fn commit_epoch(&mut self, epoch: EpochId) -> Result<StateSnapshot> {
         let snapshot = self.inner.commit_epoch(epoch).await?;
-        self.points.clear();
+        self.points = Arc::default();
+        self.points_held = 0;
         self.ranges.clear();
-        self.held = 0;
+        if let Some(runs) = &mut self.runs {
+            runs.clear();
+        }
         Ok(snapshot)
+    }
+}
+
+/// The runs' part of a scan, read chunk by chunk.
+struct Spilled<'a> {
+    runs: Option<&'a Runs>,
+    chunk: VecDeque<Entry>,
+    /// Where the next chunk starts; `None`: there is none.
+    from: Option<Bytes>,
+    to: Bytes,
+    budget: usize,
+}
+
+impl<'a> Spilled<'a> {
+    fn new(runs: Option<&'a Runs>, from: &[u8], to: &[u8], budget: usize) -> Self {
+        let runs = runs.filter(|r| !r.is_empty());
+        Self {
+            from: runs.map(|_| Bytes::copy_from_slice(from)),
+            to: runs.map_or_else(Bytes::new, |_| Bytes::copy_from_slice(to)),
+            runs,
+            chunk: VecDeque::new(),
+            budget,
+        }
+    }
+
+    async fn next(&mut self) -> Result<Option<Entry>> {
+        while self.chunk.is_empty() {
+            let (Some(runs), Some(from)) = (self.runs, self.from.clone()) else {
+                return Ok(None);
+            };
+            let (chunk, next) = runs.scan(from, self.to.clone(), self.budget).await?;
+            self.chunk = chunk.into();
+            self.from = next;
+        }
+        Ok(self.chunk.pop_front())
     }
 }

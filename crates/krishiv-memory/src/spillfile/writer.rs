@@ -147,7 +147,9 @@ impl SpillWriter {
         self.rows
     }
 
-    /// Bytes written so far, charged to the spill cap.
+    /// Bytes written so far, charged to the spill cap. Taken just before a
+    /// [`SpillWriter::write`], it is that frame's offset for
+    /// [`SpillFrames::read`](super::SpillFrames::read).
     pub fn bytes_written(&self) -> u64 {
         self.charged
     }

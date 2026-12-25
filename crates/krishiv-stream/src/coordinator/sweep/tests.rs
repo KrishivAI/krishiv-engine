@@ -36,7 +36,7 @@ impl StateBackend for Recorder {
         _ns: &'a StateNamespace,
         _generation: u32,
         _groups: Range<u32>,
-        _from: Option<&'a StateSnapshot>,
+        _from: &'a [StateSnapshot],
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>, KrishivError>> {
         async { Err(refused()) }.boxed()
     }
