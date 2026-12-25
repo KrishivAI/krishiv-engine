@@ -135,13 +135,145 @@ class DataFrameReader:
         given = {k: options[k] for k in names if options.get(k) is not None}
         return self.load(list(paths), format="parquet", **given)
 
-    def csv(self, path: str | list[str], **options: object) -> DataFrame:
-        """Reads CSV file(s) at ``path``."""
-        return self.load(path, format="csv", **options)
+    def csv(
+        self,
+        path: str | list[str],
+        schema: StructType | str | None = None,
+        sep: object = None,
+        encoding: object = None,
+        quote: object = None,
+        escape: object = None,
+        comment: object = None,
+        header: object = None,
+        inferSchema: object = None,
+        ignoreLeadingWhiteSpace: object = None,
+        ignoreTrailingWhiteSpace: object = None,
+        nullValue: object = None,
+        nanValue: object = None,
+        positiveInf: object = None,
+        negativeInf: object = None,
+        dateFormat: object = None,
+        timestampFormat: object = None,
+        maxColumns: object = None,
+        maxCharsPerColumn: object = None,
+        maxMalformedLogPerPartition: object = None,
+        mode: object = None,
+        columnNameOfCorruptRecord: object = None,
+        multiLine: object = None,
+        charToEscapeQuoteEscaping: object = None,
+        samplingRatio: object = None,
+        enforceSchema: object = None,
+        emptyValue: object = None,
+        locale: object = None,
+        lineSep: object = None,
+        pathGlobFilter: object = None,
+        recursiveFileLookup: object = None,
+        modifiedBefore: object = None,
+        modifiedAfter: object = None,
+        unescapedQuoteHandling: object = None,
+        **options: object,
+    ) -> DataFrame:
+        """Reads CSV file(s) at ``path``. PySpark's parameters, in its order; one given as ``None`` is not set."""
+        given = {
+            "schema": schema,
+            "sep": sep,
+            "encoding": encoding,
+            "quote": quote,
+            "escape": escape,
+            "comment": comment,
+            "header": header,
+            "inferSchema": inferSchema,
+            "ignoreLeadingWhiteSpace": ignoreLeadingWhiteSpace,
+            "ignoreTrailingWhiteSpace": ignoreTrailingWhiteSpace,
+            "nullValue": nullValue,
+            "nanValue": nanValue,
+            "positiveInf": positiveInf,
+            "negativeInf": negativeInf,
+            "dateFormat": dateFormat,
+            "timestampFormat": timestampFormat,
+            "maxColumns": maxColumns,
+            "maxCharsPerColumn": maxCharsPerColumn,
+            "maxMalformedLogPerPartition": maxMalformedLogPerPartition,
+            "mode": mode,
+            "columnNameOfCorruptRecord": columnNameOfCorruptRecord,
+            "multiLine": multiLine,
+            "charToEscapeQuoteEscaping": charToEscapeQuoteEscaping,
+            "samplingRatio": samplingRatio,
+            "enforceSchema": enforceSchema,
+            "emptyValue": emptyValue,
+            "locale": locale,
+            "lineSep": lineSep,
+            "pathGlobFilter": pathGlobFilter,
+            "recursiveFileLookup": recursiveFileLookup,
+            "modifiedBefore": modifiedBefore,
+            "modifiedAfter": modifiedAfter,
+            "unescapedQuoteHandling": unescapedQuoteHandling,
+        }
+        options.update(given)
+        set_options = {k: v for k, v in options.items() if v is not None}
+        return self.load(path, format="csv", **set_options)
 
-    def json(self, path: str | list[str], **options: object) -> DataFrame:
-        """Reads JSON-lines file(s) at ``path``."""
-        return self.load(path, format="json", **options)
+    def json(
+        self,
+        path: str | list[str],
+        schema: StructType | str | None = None,
+        primitivesAsString: object = None,
+        prefersDecimal: object = None,
+        allowComments: object = None,
+        allowUnquotedFieldNames: object = None,
+        allowSingleQuotes: object = None,
+        allowNumericLeadingZero: object = None,
+        allowBackslashEscapingAnyCharacter: object = None,
+        mode: object = None,
+        columnNameOfCorruptRecord: object = None,
+        dateFormat: object = None,
+        timestampFormat: object = None,
+        multiLine: object = None,
+        allowUnquotedControlChars: object = None,
+        lineSep: object = None,
+        samplingRatio: object = None,
+        dropFieldIfAllNull: object = None,
+        encoding: object = None,
+        locale: object = None,
+        pathGlobFilter: object = None,
+        recursiveFileLookup: object = None,
+        modifiedBefore: object = None,
+        modifiedAfter: object = None,
+        allowNonNumericNumbers: object = None,
+        useUnsafeRow: object = None,
+        **options: object,
+    ) -> DataFrame:
+        """Reads JSON-lines file(s) at ``path``. PySpark's parameters in its order; ``None`` means not set."""
+        given = {
+            "schema": schema,
+            "primitivesAsString": primitivesAsString,
+            "prefersDecimal": prefersDecimal,
+            "allowComments": allowComments,
+            "allowUnquotedFieldNames": allowUnquotedFieldNames,
+            "allowSingleQuotes": allowSingleQuotes,
+            "allowNumericLeadingZero": allowNumericLeadingZero,
+            "allowBackslashEscapingAnyCharacter": allowBackslashEscapingAnyCharacter,
+            "mode": mode,
+            "columnNameOfCorruptRecord": columnNameOfCorruptRecord,
+            "dateFormat": dateFormat,
+            "timestampFormat": timestampFormat,
+            "multiLine": multiLine,
+            "allowUnquotedControlChars": allowUnquotedControlChars,
+            "lineSep": lineSep,
+            "samplingRatio": samplingRatio,
+            "dropFieldIfAllNull": dropFieldIfAllNull,
+            "encoding": encoding,
+            "locale": locale,
+            "pathGlobFilter": pathGlobFilter,
+            "recursiveFileLookup": recursiveFileLookup,
+            "modifiedBefore": modifiedBefore,
+            "modifiedAfter": modifiedAfter,
+            "allowNonNumericNumbers": allowNonNumericNumbers,
+            "useUnsafeRow": useUnsafeRow,
+        }
+        options.update(given)
+        set_options = {k: v for k, v in options.items() if v is not None}
+        return self.load(path, format="json", **set_options)
 
     def excel(self, path: str | list[str], **options: object) -> DataFrame:
         """Reads the Excel workbook(s) (``.xlsx``, ``.xlsm``, ``.xls``) at ``path``: ``format("excel")``.
@@ -187,11 +319,27 @@ class DataFrameReader:
             raise AnalysisException(errorClass="_LEGACY_ERROR_TEMP_1189", messageParameters={"operation": "table"})
         return DataFrame(self._session._native.table(tableName, self._options), self._session)
 
-    def orc(self, path: str | list[str], **options: object) -> DataFrame:
-        """Reads ORC file(s) at ``path``."""
-        # As PySpark: an option given as ``None`` is not set.
-        given = {k: v for k, v in options.items() if v is not None}
-        return self.load(path, format="orc", **given)
+    def orc(
+        self,
+        path: str | list[str],
+        mergeSchema: object = None,
+        pathGlobFilter: object = None,
+        recursiveFileLookup: object = None,
+        modifiedBefore: object = None,
+        modifiedAfter: object = None,
+        **options: object,
+    ) -> DataFrame:
+        """Reads ORC file(s) at ``path``. PySpark's parameters, in its order; one given as ``None`` is not set."""
+        given = {
+            "mergeSchema": mergeSchema,
+            "pathGlobFilter": pathGlobFilter,
+            "recursiveFileLookup": recursiveFileLookup,
+            "modifiedBefore": modifiedBefore,
+            "modifiedAfter": modifiedAfter,
+        }
+        options.update(given)
+        set_options = {k: v for k, v in options.items() if v is not None}
+        return self.load(path, format="orc", **set_options)
 
     def xml(
         self,
