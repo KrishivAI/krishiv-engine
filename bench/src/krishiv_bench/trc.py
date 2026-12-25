@@ -169,6 +169,7 @@ def main(argv: list[str] | None = None) -> int:
     names = a.engines.split(",")
     names.sort(key=lambda n: n != "duckdb")  # the reference first
     path = results_dir() / f"{dt.datetime.now(dt.UTC):%Y%m%dT%H%M%SZ}_trc_{a.rows}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)  # a fresh data root has no results/
     for name in names:
         print(f"== {name}", flush=True)
         ent = run_engine(name, ds, q, a.threads, a.memory_gb, a.timeout, a.warm, a.cgroup_gb or None)

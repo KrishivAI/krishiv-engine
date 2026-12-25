@@ -73,6 +73,9 @@ enum Conv {
     Same,
     /// A representation change, widening or narrowing of a leaf.
     Cast,
+    /// A decimal stored as `FIXED_LEN_BYTE_ARRAY` of this many bytes read as
+    /// `binary`: Spark returns the stored bytes.
+    FixedDecimalBytes(usize),
     /// A nanosecond timestamp read at a lower precision (a `timestamp_ltz(7)`
     /// table column over a file's `(9)`): each value floored to a multiple of
     /// this many nanoseconds, as Spark 4.3 cuts the digits past the precision.
@@ -499,6 +502,9 @@ pub(crate) const DECIMAL_CARRIER_KEY: &str = "krishiv.parquet.decimal_carrier";
 pub(crate) const CARRIER_INT32: &str = "int32";
 pub(crate) const CARRIER_INT64: &str = "int64";
 pub(crate) const CARRIER_BYTES: &str = "bytes";
+/// The byte width of a `FIXED_LEN_BYTE_ARRAY` decimal, on a
+/// [`CARRIER_BYTES`] field.
+pub(crate) const DECIMAL_WIDTH_KEY: &str = "krishiv.parquet.decimal_width";
 
 /// Whether the file leaf `file` can be read as `table` by a leaf cast.
 /// `parquet` selects the Parquet rules; every other format keeps the
@@ -793,7 +799,21 @@ impl Resolver {
                     .map_or(Conv::Same, |(c, _)| c);
                 Ok(Some((Conv::Map(Box::new(k), Box::new(v)), whole)))
             }
-            _ if leaf_castable(ff, t, self.parquet) => Ok(Some((Conv::Cast, whole))),
+            _ if leaf_castable(ff, t, self.parquet) => {
+                let width = ff.metadata().get(DECIMAL_WIDTH_KEY);
+                let conv = match width.and_then(|w| w.parse().ok()) {
+                    Some(w)
+                        if matches!(
+                            t,
+                            DataType::Binary | DataType::LargeBinary | DataType::BinaryView
+                        ) =>
+                    {
+                        Conv::FixedDecimalBytes(w)
+                    }
+                    _ => Conv::Cast,
+                };
+                Ok(Some((conv, whole)))
+            }
             _ => Err(self.mismatch(at, t, f)),
         }
     }
@@ -1217,6 +1237,7 @@ fn convert(array: &ArrayRef, conv: &Conv, target: &DataType) -> Result<ArrayRef>
             Ok(Arc::new(floored.with_timezone_opt(tz.clone())))
         }
         Conv::Same if array.data_type() == target => Ok(Arc::clone(array)),
+        Conv::FixedDecimalBytes(width) => decimal_binary(array, Some(*width), target),
         Conv::Same | Conv::Cast if !is_nested(target) => cast_leaf(array, target),
         Conv::Same | Conv::Cast => convert(array, &same_conv(target), target),
         Conv::Struct(children) => {
@@ -1493,23 +1514,9 @@ fn cast_leaf(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
                 .reinterpret_cast::<Int64Type>(),
         ),
         (
-            D::Decimal32(p, _) | D::Decimal64(p, _) | D::Decimal128(p, _),
+            D::Decimal32(..) | D::Decimal64(..) | D::Decimal128(..),
             D::Binary | D::LargeBinary | D::BinaryView,
-        ) => {
-            // A byte-stored decimal as BINARY: the big-endian two's complement
-            // of the unscaled value, in the least bytes for the precision (the
-            // width Spark and parquet-mr write).
-            let n = decimal_bytes(*p);
-            let values: Vec<Option<[u8; 16]>> =
-                unscaled(array)?.map(|v| v.map(i128::to_be_bytes)).collect();
-            binary_of(
-                values
-                    .iter()
-                    .map(|v| v.as_ref().map(|v| &v[16 - n..]))
-                    .collect(),
-                target,
-            )?
-        }
+        ) => decimal_binary(array, None, target)?,
         (
             D::Decimal32(..) | D::Decimal64(..) | D::Decimal128(..),
             D::Int8
@@ -1715,15 +1722,33 @@ fn unscaled(array: &ArrayRef) -> Result<Box<dyn Iterator<Item = Option<i128>> + 
     })
 }
 
-/// The bytes Parquet stores a decimal of `precision` in (the fewest whose
-/// two's complement holds 10^precision - 1).
-fn decimal_bytes(precision: u8) -> usize {
-    (1..=16_usize)
-        .find(|n| {
-            let bits = 8 * n - 1;
-            bits >= 127 || 10_i128.pow(u32::from(precision)) <= 1_i128 << bits
+/// A byte-stored decimal as `binary`: the big-endian two's complement of the
+/// unscaled value, `width` bytes wide (a `FIXED_LEN_BYTE_ARRAY` column) or
+/// in the fewest bytes (a `BYTE_ARRAY` column as writers encode it).
+fn decimal_binary(array: &ArrayRef, width: Option<usize>, target: &DataType) -> Result<ArrayRef> {
+    let values: Vec<Option<[u8; 32]>> = unscaled(array)?
+        .map(|v| {
+            v.map(|v| {
+                let mut bytes = [if v < 0 { u8::MAX } else { 0 }; 32];
+                bytes[16..].copy_from_slice(&v.to_be_bytes());
+                bytes
+            })
         })
-        .unwrap_or(16)
+        .collect();
+    let slices = values.iter().map(|v| {
+        v.as_ref().map(|b| {
+            let start = match width {
+                Some(w) => b.len().saturating_sub(w),
+                // Drop each byte that only repeats the next one's sign bit.
+                None => b
+                    .windows(2)
+                    .take_while(|p| matches!((p[0], p[1] >> 7), (0, 0) | (u8::MAX, 1)))
+                    .count(),
+            };
+            b.get(start..).unwrap_or(b)
+        })
+    });
+    binary_of(slices.collect(), target)
 }
 
 /// A physical integer read as the table's integer or `double`: narrower
