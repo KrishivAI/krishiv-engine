@@ -1,0 +1,27 @@
+[package]
+name = "krishiv-ext-js"
+description = "JavaScript and TypeScript functions for Krishiv, run by QuickJS inside the WebAssembly host"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = true
+# The guests are a workspace of their own, built for wasm32; the package ships the built modules.
+exclude = ["guest"]
+
+[lints]
+workspace = true
+
+[dependencies]
+arrow-ipc.workspace = true
+arrow-schema.workspace = true
+krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+krishiv-functions = { path = "../krishiv-functions", version = "=0.3.0" }
+krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
+
+[dev-dependencies]
+sha2.workspace = true

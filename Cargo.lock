@@ -3597,6 +3597,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "krishiv-ext-js"
+version = "0.3.0"
+dependencies = [
+ "arrow-ipc 60.2.0",
+ "arrow-schema 60.2.0",
+ "krishiv-common",
+ "krishiv-functions",
+ "krishiv-types",
+ "sha2",
+]
+
+[[package]]
 name = "krishiv-flight-sql"
 version = "0.3.0"
 dependencies = [

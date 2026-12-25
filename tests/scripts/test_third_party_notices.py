@@ -203,3 +203,14 @@ def test_every_vendored_file_is_there() -> None:
             name = source.removeprefix("vendored:")
             assert name in tpn.VENDORED_FROM
             assert (tpn.VENDORED_DIR / name).is_file()
+
+
+def test_the_notices_of_embedded_modules_are_found_through_linked_workspace_crates(
+    metadata: dict, tmp_path: Path
+) -> None:
+    assert tpn.module_notices(metadata, "app") == set()
+    for root in (tmp_path / "ws" / "w", tmp_path / "reg" / "a"):  # only the workspace crate's counts
+        (root / "modules").mkdir()
+        (root / tpn.MODULE_NOTICES).write_text("QuickJS")
+    assert tpn.module_notices(metadata, "app") == {tmp_path / "ws" / "w" / tpn.MODULE_NOTICES}
+    assert tpn.module_notices(metadata, "w") == {tmp_path / "ws" / "w" / tpn.MODULE_NOTICES}
