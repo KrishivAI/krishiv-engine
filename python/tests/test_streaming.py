@@ -230,6 +230,21 @@ assert called.wait(60)
     assert (done.returncode, done.stdout, done.stderr) == (0, "active: False\n", "")
 
 
+def test_a_file_reader_takes_pysparks_positional_options(spark: SparkSession, tmp_path) -> None:
+    (tmp_path / "in").mkdir()
+    (tmp_path / "in" / "a.csv").write_text("1;x\n2;-\n")
+    # path, schema, sep, then by keyword.
+    frame = spark.readStream.csv(str(tmp_path / "in"), "id INT, name STRING", ";", nullValue="-")
+    query = frame.writeStream.format("memory").queryName("py_csv").trigger(availableNow=True).start()
+    assert query.awaitTermination(WAIT) is True
+    assert sorted(spark.table("py_csv").collect()) == [Row(id=1, name="x"), Row(id=2, name=None)]
+
+
+def test_a_file_reader_refuses_an_unknown_keyword(spark: SparkSession, tmp_path) -> None:
+    with pytest.raises(TypeError, match="unexpected keyword argument 'nope'"):
+        spark.readStream.json(str(tmp_path), "id INT", nope=1)  # ty: ignore[unknown-argument]
+
+
 def test_failed_foreach_batch_ends_the_query(spark: SparkSession, ticks: DataFrame) -> None:
     def sink(_batch: DataFrame, _id: int) -> None:
         raise ValueError("sink is full")
