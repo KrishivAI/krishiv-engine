@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Starts a lowered streaming query: its checkpoint, its settings and its query context, then the
+//! thread that runs `krishiv_stream::query::run_query` (design DS-2 §3, §3.2).
+//!
+//! The caller has planned, authorized and lowered the query, so every refusal of the plan comes
+//! before anything is created.
+
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::{Arc, PoisonError};
+
+use krishiv_common::config::{
+    Config, ConfigEntry, ConfigValue, STREAM_RECOVERY_MAX_ANCESTORS,
+    STREAM_RECOVERY_MAX_FAILED_STARTS, STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT,
+    STREAM_RECOVERY_VERIFY_STATE,
+};
+use krishiv_common::error::KrishivError;
+use krishiv_exec::{ExecConfig, QueryContext, QueryId, WorkloadClass};
+use krishiv_kernels::hash::routing::KEY_GROUPS;
+use krishiv_memory::{SpillConfig, SpillManager, SystemClock};
+use krishiv_plan_codec::ReaderFeatures;
+use krishiv_stream::checkpoint_log::CheckpointLog;
+use krishiv_stream::checkpoint_root::CheckpointRoot;
+use krishiv_stream::coordinator::drive::SourceFacts;
+use krishiv_stream::generation::{OnCorruptCheckpoint, VerifyDepth};
+use krishiv_stream::lower::LoweredQuery;
+use krishiv_stream::metadata::{CheckpointMetadata, new_query_id};
+use krishiv_stream::query::{QueryRun, Stateless, run_query};
+use krishiv_stream::recovery::StartConfig;
+use krishiv_stream::source_ids::PlanSources;
+use krishiv_stream::trigger::StreamTrigger;
+use krishiv_stream::{ReadLimit, StreamSink, WriterId};
+use krishiv_types::stream::SinkId;
+use object_store::local::LocalFileSystem;
+use object_store::path::Path;
+
+use super::StreamingQuery;
+use super::env::Env;
+use super::registry::{Launch, NewQuery, launch};
+use super::rights::Rights;
+use crate::partitions::internal;
+use crate::session::SessionState;
+use crate::streams::DeliveryGuarantee;
+
+/// Deletes a temporary checkpoint even when its query failed.
+const FORCE_DELETE_TEMP: &str = "spark.sql.streaming.forceDeleteTempCheckpointLocation";
+
+/// Makes the sink on the query's thread, where a `foreachBatch` function can be told whose thread
+/// it runs on ([`Launch::enter`]).
+pub(super) type SinkFactory =
+    Box<dyn FnOnce(&Launch) -> Result<Arc<dyn StreamSink>, KrishivError> + Send>;
+
+/// Where a query keeps its checkpoint.
+pub(super) enum Checkpoint {
+    /// The location the user gave, already authorized.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "`start()` refuses a checkpoint location until DS-2c"
+        )
+    )]
+    At(CheckpointRoot),
+    /// A folder of the session's scratch space, for sinks that need no location.
+    Temporary,
+}
+
+/// A query ready to start.
+pub(super) struct Starting {
+    pub(super) name: Option<String>,
+    pub(super) lowered: LoweredQuery,
+    pub(super) source: SourceFacts,
+    pub(super) limit: ReadLimit,
+    pub(super) sink: SinkFactory,
+    pub(super) guarantee: DeliveryGuarantee,
+    pub(super) trigger: StreamTrigger,
+    /// The plan's text, for `explain()`.
+    pub(super) plan: String,
+    pub(super) checkpoint: Checkpoint,
+    /// Its rights, checked between epochs.
+    pub(super) rights: Rights,
+}
+
+/// A temporary checkpoint folder, removed when this is dropped. It holds the spill directory it
+/// lies in, which a later process removes if this one dies.
+pub(super) struct TempCheckpoint {
+    dir: PathBuf,
+    _spill: SpillManager,
+}
+
+impl TempCheckpoint {
+    fn create(state: &SessionState, run_id: &str) -> Result<(Self, CheckpointRoot), KrishivError> {
+        let spill = spill_manager(state)?;
+        let dir = spill.session_dir().join("stream-checkpoints").join(run_id);
+        let failed = |e: &dyn std::fmt::Display| {
+            internal(format!(
+                "cannot create the temporary checkpoint folder of a streaming query (set \
+                 `krishiv.spill.dir` to a writable local directory): {e}"
+            ))
+        };
+        std::fs::create_dir_all(&dir).map_err(|e| failed(&e))?;
+        let temp = Self { dir, _spill: spill };
+        let store = LocalFileSystem::new_with_prefix(&temp.dir).map_err(|e| failed(&e))?;
+        let root = CheckpointRoot::new(Arc::new(store), Path::default());
+        Ok((temp, root))
+    }
+}
+
+impl Drop for TempCheckpoint {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_dir_all(&self.dir) {
+            tracing::warn!(
+                dir = %self.dir.display(),
+                "cannot remove the temporary checkpoint of a streaming query: {e}"
+            );
+        }
+    }
+}
+
+/// The runtime's spill directory, opened if no query has needed it yet.
+fn spill_manager(state: &SessionState) -> Result<SpillManager, KrishivError> {
+    let mut slot = state
+        .runtime
+        .spill
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(manager) = slot.as_ref() {
+        return Ok(manager.clone());
+    }
+    let config = SpillConfig::from_config(&state.runtime.config);
+    let manager = SpillManager::open(&config).map_err(|e| {
+        internal(format!(
+            "cannot set up the spill directory (set `krishiv.spill.dir` to a writable local \
+             directory): {e}"
+        ))
+    })?;
+    *slot = Some(manager.clone());
+    Ok(manager)
+}
+
+/// The recovery settings of a query started through the Spark API: unset, `onCorruptCheckpoint`
+/// is `fail` and the two limits are off, as Spark behaves.
+fn start_config(config: &Config, started_at_ms: i64) -> StartConfig {
+    let count = |entry: &ConfigEntry| {
+        config
+            .get(entry)
+            .and_then(ConfigValue::as_int)
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0)
+    };
+    let on_corrupt_checkpoint = match config
+        .get(&STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT)
+        .and_then(ConfigValue::as_str)
+    {
+        Some("previous") => OnCorruptCheckpoint::Previous,
+        _ => OnCorruptCheckpoint::Fail,
+    };
+    StartConfig {
+        on_corrupt_checkpoint,
+        verify_state: match config
+            .get(&STREAM_RECOVERY_VERIFY_STATE)
+            .and_then(ConfigValue::as_str)
+        {
+            Some("full") => VerifyDepth::Full,
+            _ => VerifyDepth::Structure,
+        },
+        max_failed_starts: count(&STREAM_RECOVERY_MAX_FAILED_STARTS),
+        max_ancestors: count(&STREAM_RECOVERY_MAX_ANCESTORS),
+        // S0 §5.4 step 3a: destructive source hooks are held back exactly under `previous`.
+        destructive_hold_back: on_corrupt_checkpoint == OnCorruptCheckpoint::Previous,
+        state_format_version: 1,
+        state_backends: Vec::new(),
+        key_group_hash: 1,
+        key_groups: KEY_GROUPS,
+        plan_features: ReaderFeatures::all(),
+        // The query has one source, and the API has no source names yet.
+        sources: PlanSources::Unnamed(1),
+        started_at_ms,
+    }
+}
+
+/// Starts a query and returns once its source and sink are open.
+///
+/// # Errors
+/// What stopped the start, as it is: a checkpoint that does not fit, a source or sink that does
+/// not open, a limit on active queries.
+pub(super) async fn start(
+    state: &SessionState,
+    starting: Starting,
+) -> Result<StreamingQuery, KrishivError> {
+    let Starting {
+        name,
+        lowered,
+        source,
+        limit,
+        sink,
+        guarantee,
+        trigger,
+        plan,
+        checkpoint,
+        rights,
+    } = starting;
+    let config = state.conf.snapshot();
+    let settings: BTreeMap<String, String> = state.conf.explicit_entries().into_iter().collect();
+    // Before the checkpoint is touched; the run checks it again.
+    trigger.check_at_start(&settings)?;
+    let started_at_ms = crate::system::now_ms();
+    let run_id = new_query_id().to_string();
+    let executor = Arc::clone(state.runtime.executor());
+
+    let (temp, root) = match checkpoint {
+        Checkpoint::At(root) => (None, root),
+        Checkpoint::Temporary => {
+            let (temp, root) = TempCheckpoint::create(state, &run_id)?;
+            (Some(temp), root)
+        }
+    };
+    // The checkpoint knows the query's id: a restart from it is the same query.
+    let log = CheckpointLog::new(root.clone(), WriterId::random());
+    let new = CheckpointMetadata {
+        query_id: new_query_id(),
+        created_at_ms: started_at_ms,
+    };
+    let metadata = executor
+        .io_handle()
+        .spawn(async move { log.open_metadata(new).await })
+        .await
+        .map_err(|e| internal(format!("reading a checkpoint's metadata did not end: {e}")))??;
+
+    let query_id = QueryId(state.runtime.next_index());
+    let pool = state
+        .memory
+        .child(&format!("stream-query-{}", query_id.0), None);
+    let query = QueryContext::new(
+        query_id,
+        WorkloadClass::Interactive,
+        ExecConfig::from_config(&state.conf.effective()),
+        pool,
+    );
+    let parallelism = u32::try_from(executor.parallelism()).unwrap_or(u32::MAX);
+    let force_delete = state
+        .conf
+        .value(FORCE_DELETE_TEMP)
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    let start = start_config(&config, started_at_ms);
+    let spark_line = state.conf.profile().line().to_owned();
+    let streams = Arc::clone(&state.streams);
+
+    let new = NewQuery {
+        id: metadata.query_id.to_string(),
+        run_id,
+        name,
+        guarantee,
+    };
+    launch(state, new, move |launch: Launch| {
+        launch.set_plan(plan);
+        // A stop that comes before the tasks run cancels the query itself.
+        launch.on_stop({
+            let query = Arc::clone(&query);
+            move || query.cancel()
+        });
+        let run = QueryRun {
+            lowered,
+            sink: sink(&launch)?,
+            sink_id: SinkId::default_single(),
+            trigger,
+            source,
+            limit,
+            parallelism,
+            settings,
+            spark_line,
+            root,
+            metadata,
+            start,
+            // Without state no key group has an owner to look up; the manifest still names them.
+            key_group_ranges: parallelism.clamp(1, KEY_GROUPS),
+            plan_features: BTreeSet::new(),
+            query,
+            executor: Arc::clone(&executor),
+            clock: Arc::new(SystemClock::default()),
+        };
+        let env = Env {
+            launch: launch.clone(),
+            rights,
+        };
+        let started = Cell::new(false);
+        let ended = executor
+            .io_handle()
+            .block_on(run_query(run, &Stateless, &env, |cancel| {
+                launch.on_stop(move || cancel.cancel());
+                started.set(true);
+                launch.started();
+            }));
+        if let Some(temp) = temp
+            && ended.is_err()
+            && started.get()
+            && !force_delete
+        {
+            streams.keep(temp);
+        }
+        ended
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests;

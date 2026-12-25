@@ -18,8 +18,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef, TimeUnit};
-use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
+use futures::{FutureExt, TryFutureExt};
 use krafka::admin::{
     AlterConsumerGroupOffsetsOptions, DescribeTopicsOptions, ListConsumerGroupOffsetsOptions,
     ListOffsetsOptions, ListTopicsOptions, OffsetSpec, TopicPartition,
@@ -33,7 +33,7 @@ use krishiv_connector_sdk::{
 use tokio::sync::{Mutex, OnceCell};
 use tokio::time::Instant;
 
-use crate::error::{Result, data_loss, internal};
+use crate::error::{Result, available_now_lost, data_loss, internal};
 use crate::options::{EARLIEST, KafkaOptions, LATEST, StartingOffsets, Strategy, invalid};
 use crate::ranges::{Range, at_least, cut, pieces};
 use crate::reader::KafkaReader;
@@ -438,10 +438,84 @@ impl KafkaSource {
         start: &BTreeMap<SplitId, SourceOffset>,
         limit: &ReadLimit,
     ) -> Result<BTreeMap<SplitId, SourceOffset>> {
-        let mut from = BTreeMap::new();
-        for (split, offset) in start {
-            from.insert(parse_split(split)?, decode_offset(offset)?);
+        let (from, until) = self.available(start).await?;
+        if self.wait_for_more(&from, &until).await {
+            return Ok(start.clone());
         }
+        Ok(encode_offsets(self.limited(limit, &from, until)))
+    }
+
+    /// `until` cut to the smaller of `maxOffsetsPerTrigger` and `limit`.
+    fn limited(
+        &self,
+        limit: &ReadLimit,
+        from: &BTreeMap<Tp, i64>,
+        until: BTreeMap<Tp, i64>,
+    ) -> BTreeMap<Tp, i64> {
+        match row_limit(self.options.max_offsets_per_trigger, limit) {
+            Some(max) => rate_limit(max, from, until),
+            None => until,
+        }
+    }
+
+    /// One batch of an `AvailableNow` run: `start` moved towards `targets` within the limit, then
+    /// checked against the cluster as Spark's `verifyEndOffsetForTriggerAvailableNow` does. A
+    /// partition that is gone or shorter than the batch's end is an error, also with
+    /// `failOnDataLoss=false`. A split `targets` lacks stays where it is and is not checked.
+    async fn latest_until(
+        &self,
+        start: &BTreeMap<SplitId, SourceOffset>,
+        limit: &ReadLimit,
+        targets: &BTreeMap<SplitId, SourceOffset>,
+    ) -> Result<BTreeMap<SplitId, SourceOffset>> {
+        let from = decode_offsets(start)?;
+        let mut until = decode_offsets(targets)?;
+        until.retain(|tp, _| from.contains_key(tp));
+        // As in Spark, `minOffsetsPerTrigger` holds a batch back here too: a rest below it ends the
+        // run and stays for the next one.
+        if self.wait_for_more(&from, &until).await {
+            return Ok(start.clone());
+        }
+        let end = self.limited(limit, &from, until);
+        let (current, listed) = self.fetch_latest(&end).await?;
+        if end.keys().any(|tp| !current.contains(tp)) {
+            let current: Vec<Tp> = current.into_iter().collect();
+            let ends: Vec<Tp> = end.into_keys().collect();
+            return Err(available_now_lost(&format!(
+                "Some of partitions in Kafka topic(s) have been lost during running query \
+                     with Trigger.AvailableNow. The error could be transient - restart your \
+                     query, and report if you still see the same issue.\n\
+                     topic-partitions for latest offset: {}, topic-partitions for end offset: {}",
+                scala_set(&current),
+                scala_set(&ends)
+            )));
+        }
+        if end
+            .iter()
+            .any(|(tp, offset)| listed.get(tp).is_none_or(|latest| latest < offset))
+        {
+            return Err(available_now_lost(&format!(
+                "Some of partitions in Kafka topic(s) report available offset which is less \
+                     than end offset during running query with Trigger.AvailableNow. The error \
+                     could be transient - restart your query, and report if you still see the \
+                     same issue.\n\
+                     latest offset: {}, end offset: {}",
+                scala_map(&listed),
+                scala_map(&end)
+            )));
+        }
+        let mut out = start.clone();
+        out.extend(encode_offsets(end));
+        Ok(out)
+    }
+
+    /// The offsets of `start` and the latest offset of each of its partitions, with the data-loss
+    /// checks and without a limit. With `failOnDataLoss=false` a deleted partition is in neither.
+    async fn available(
+        &self,
+        start: &BTreeMap<SplitId, SourceOffset>,
+    ) -> Result<(BTreeMap<Tp, i64>, BTreeMap<Tp, i64>)> {
+        let mut from = decode_offsets(start)?;
         let (current, listed) = self.fetch_latest(&from).await?;
         let deleted: Vec<Tp> = from
             .keys()
@@ -490,16 +564,7 @@ impl KafkaSource {
             }
             until.insert(tp.clone(), latest);
         }
-        if self.wait_for_more(&from, &until).await {
-            return Ok(start.clone());
-        }
-        if let Some(max) = row_limit(self.options.max_offsets_per_trigger, limit) {
-            until = rate_limit(max, &from, until);
-        }
-        Ok(until
-            .into_iter()
-            .map(|(tp, offset)| (SplitId::new(&name(&tp)), encode_offset(offset)))
-            .collect())
+        Ok((from, until))
     }
 
     /// Spark's `delayBatch`: whether a batch waits, as it has fewer than `minOffsetsPerTrigger` new
@@ -768,6 +833,29 @@ impl StreamSource for KafkaSource {
         self.latest(start, limit).boxed()
     }
 
+    fn supports_available_now(&self) -> bool {
+        true
+    }
+
+    /// Without `maxOffsetsPerTrigger`: the run reads everything there is now, in limited batches.
+    fn prepare_available_now<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
+        self.available(start)
+            .map_ok(|(_, until)| encode_offsets(until))
+            .boxed()
+    }
+
+    fn latest_offset_until<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+        limit: &'a ReadLimit,
+        until: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
+        self.latest_until(start, limit, until).boxed()
+    }
+
     fn read_units(
         &self,
         split: SplitId,
@@ -972,6 +1060,30 @@ fn names(tps: &[Tp]) -> Vec<String> {
 pub(crate) fn scala_set(tps: &[Tp]) -> String {
     let prefix = if tps.len() > 4 { "HashSet" } else { "Set" };
     format!("{prefix}({})", names(tps).join(", "))
+}
+
+/// A Scala immutable `Map`'s `toString`, as [`scala_set`] for a set.
+fn scala_map(offsets: &BTreeMap<Tp, i64>) -> String {
+    let prefix = if offsets.len() > 4 { "HashMap" } else { "Map" };
+    let entries: Vec<String> = offsets
+        .iter()
+        .map(|(tp, offset)| format!("{} -> {offset}", name(tp)))
+        .collect();
+    format!("{prefix}({})", entries.join(", "))
+}
+
+fn decode_offsets(offsets: &BTreeMap<SplitId, SourceOffset>) -> Result<BTreeMap<Tp, i64>> {
+    offsets
+        .iter()
+        .map(|(split, offset)| Ok((parse_split(split)?, decode_offset(offset)?)))
+        .collect()
+}
+
+fn encode_offsets(offsets: BTreeMap<Tp, i64>) -> BTreeMap<SplitId, SourceOffset> {
+    offsets
+        .into_iter()
+        .map(|(tp, offset)| (SplitId::new(&name(&tp)), encode_offset(offset)))
+        .collect()
 }
 
 fn initial_not_found(tp: &Tp) -> ConnectorError {

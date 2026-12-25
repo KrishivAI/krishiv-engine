@@ -30,3 +30,10 @@ fn iceberg_exposes_catalogs() {
     #[expect(unused_imports, reason = "the path compiling is the test")]
     use krishiv::catalogs::declared as _;
 }
+
+#[cfg(feature = "kafka")]
+#[test]
+fn kafka_exposes_its_crate_and_registers_its_source() {
+    let factory = std::sync::Arc::new(krishiv::kafka::KafkaSourceFactory);
+    let _ = krishiv::EngineRuntime::builder().stream_source(factory);
+}

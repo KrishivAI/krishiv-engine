@@ -83,7 +83,7 @@ fn rows(source: &RateMicroBatchSource, units: &[ReadUnit]) -> TestResult<Vec<[i6
                         rows.push([ts.value(i) / 1000, value.value(i)]);
                     }
                 }
-                SplitEvent::End => break,
+                SplitEvent::End | SplitEvent::SplitEnd => break,
                 SplitEvent::Watermark(_) | SplitEvent::Idle => {}
             }
         }

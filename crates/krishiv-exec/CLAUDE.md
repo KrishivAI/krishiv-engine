@@ -64,7 +64,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/files.rs` `FileReads`: reads by path listed and their schema inferred, or taken from a user schema
 - `src/profile/hints.rs` `hints(plan, metrics, settings)`, the advisor
 - `src/physical/mod.rs` `PhysNode` and `PhysicalPlan` as serializable data
-- `src/physical/stream.rs` the incremental-view stream nodes as plan data
+- `src/physical/stream.rs` the incremental-view stream nodes and the streaming source as plan data
+- `src/physical/instantiate/stream_ops.rs` a streaming plan's filters and projections as operators, compiled again per epoch
 - `src/planner/mod.rs` physical planner; `src/planner/runtime_filter.rs` runtime-filter sites
 - `src/planner/build.rs` `Planner::demand`: a projection or an aggregate passes the columns it reads down through filters, aliases
 - `src/planner/build_project.rs` an exact, narrowing expression above an inner hash join computed on the build input before its table is built

@@ -128,6 +128,12 @@ mod sql_over;
 mod sql_path;
 mod store;
 mod store_catalog;
+#[cfg(feature = "streaming")]
+pub mod stream;
+#[cfg(feature = "streaming")]
+pub mod stream_sources;
+#[cfg(feature = "streaming")]
+mod streaming;
 mod streams;
 mod system;
 mod system_catalogs;
@@ -151,7 +157,13 @@ pub use admin_view::{QueryInfo, SessionInfo};
 pub use admission::{AdmissionController, Permit, QueryRequest, Unlimited};
 pub use analyze::{Analysis, AnalysisWarning, OutputColumn};
 pub use config_defaults::{ConfigListing, ConfigSource};
+#[cfg(feature = "streaming")]
+pub use krishiv_stream::sinks::foreach::ForeachWriter;
+#[cfg(feature = "streaming")]
+pub use krishiv_stream::trigger::StreamTrigger as Trigger;
 pub use sessions::Transport;
+#[cfg(feature = "streaming")]
+pub use streaming::{DataStreamReader, DataStreamWriter};
 pub use streams::{DeliveryGuarantee, StreamInfo, StreamRegistry, StreamState};
 pub use system::{capabilities, register_build_features, register_surface};
 

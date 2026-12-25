@@ -230,6 +230,7 @@ fn referenced_scan_columns(root: &LogicalPlan) -> Option<HashSet<u64>> {
         p.for_each_expr(&mut |e| collect(e, &mut refs, &mut subplans, &mut seen_exprs));
         let positional = match &p.node {
             PlanNode::Scan(_)
+            | PlanNode::StreamScan(_)
             | PlanNode::OneRowRelation
             | PlanNode::Range { .. }
             | PlanNode::Project { .. }

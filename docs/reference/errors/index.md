@@ -1777,6 +1777,7 @@ Krishiv raises.
 | [`KRISHIV_COMPUTE_RUN_REQUIRED`](krishiv.md#krishiv_compute_run_required) | `42501` |
 | [`KRISHIV_CONCURRENT_COMMIT`](krishiv.md#krishiv_concurrent_commit) | `40001` |
 | [`KRISHIV_CONNECTOR_CANCELLED`](krishiv.md#krishiv_connector_cancelled) | `57014` |
+| [`KRISHIV_CONNECTOR_DUPLICATE`](krishiv.md#krishiv_connector_duplicate) | `42710` |
 | [`KRISHIV_CONNECTOR_INVALID_OPTION`](krishiv.md#krishiv_connector_invalid_option) | `42000` |
 | [`KRISHIV_CONNECTOR_IO`](krishiv.md#krishiv_connector_io) | `58030` |
 | [`KRISHIV_CONNECTOR_NOT_FOUND`](krishiv.md#krishiv_connector_not_found) | `42704` |
@@ -1831,6 +1832,7 @@ Krishiv raises.
 | [`KRISHIV_JOIN_PARTITION_TOO_LARGE`](krishiv.md#krishiv_join_partition_too_large) | `53200` |
 | [`KRISHIV_JSON_NUMBER_NOT_DECIMAL`](krishiv.md#krishiv_json_number_not_decimal) | `22018` |
 | [`KRISHIV_JVM_FUNCTION_UNSUPPORTED`](krishiv.md#krishiv_jvm_function_unsupported) | `0A000` |
+| [`KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST`](krishiv.md#krishiv_kafka_available_now_offsets_lost) | `22000` |
 | [`KRISHIV_KAFKA_CLIENT_ERROR`](krishiv.md#krishiv_kafka_client_error) | `08000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.JOIN_TYPE`](krishiv.md#krishiv_lookup_join_unsupportedjoin_type) | `0A000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NOT_BUILT`](krishiv.md#krishiv_lookup_join_unsupportednot_built) | `0A000` |
@@ -1898,7 +1900,14 @@ Krishiv raises.
 | [`KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`](krishiv.md#krishiv_stream_checkpoint_plan_features) | `0A000` |
 | [`KRISHIV_STREAM_DELIVERY_UNSUPPORTED`](krishiv.md#krishiv_stream_delivery_unsupported) | `0A000` |
 | [`KRISHIV_STREAM_FAILED_STARTS_LIMIT`](krishiv.md#krishiv_stream_failed_starts_limit) | `54000` |
+| [`KRISHIV_STREAM_QUERY_ID_ACTIVE`](krishiv.md#krishiv_stream_query_id_active) | `42710` |
+| [`KRISHIV_STREAM_QUERY_NAME_ACTIVE`](krishiv.md#krishiv_stream_query_name_active) | `42710` |
+| [`KRISHIV_STREAM_REAL_TIME_BATCH_DURATION`](krishiv.md#krishiv_stream_real_time_batch_duration) | `22023` |
 | [`KRISHIV_STREAM_STATE_ANCESTRY_LIMIT`](krishiv.md#krishiv_stream_state_ancestry_limit) | `54000` |
+| [`KRISHIV_STREAM_STOP_TIMEOUT`](krishiv.md#krishiv_stream_stop_timeout) | `57014` |
+| [`KRISHIV_STREAM_TIMEOUT_NOT_POSITIVE`](krishiv.md#krishiv_stream_timeout_not_positive) | `22023` |
+| [`KRISHIV_STREAM_TOO_MANY_QUERIES`](krishiv.md#krishiv_stream_too_many_queries) | `54000` |
+| [`KRISHIV_STREAM_WAIT_ON_OWN_THREAD`](krishiv.md#krishiv_stream_wait_on_own_thread) | `55000` |
 | [`KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE`](krishiv.md#krishiv_substitution_circular_reference) | `22023` |
 | [`KRISHIV_SUBSTITUTION_LIMIT`](krishiv.md#krishiv_substitution_limit) | `54000` |
 | [`KRISHIV_TEMPORAL_JOIN_UNSUPPORTED.JOIN_TYPE`](krishiv.md#krishiv_temporal_join_unsupportedjoin_type) | `0A000` |

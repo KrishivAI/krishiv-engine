@@ -110,6 +110,15 @@ fn offsets_to_sdk(
         .collect()
 }
 
+fn offsets_from_sdk(
+    offsets: &BTreeMap<sdk::SplitId, sdk::SourceOffset>,
+) -> BTreeMap<SplitId, SourceOffset> {
+    offsets
+        .iter()
+        .map(|(split, offset)| (split_from_sdk(split), offset_from_sdk(offset)))
+        .collect()
+}
+
 fn limit_to_sdk(limit: &ReadLimit) -> sdk::ReadLimit {
     match limit {
         ReadLimit::All => sdk::ReadLimit::All,
@@ -137,6 +146,10 @@ impl StreamSource for ConnectorSource {
 
     fn may_lose(&self) -> bool {
         self.inner.may_lose()
+    }
+
+    fn refuses_bounded_triggers(&self) -> bool {
+        self.inner.refuses_bounded_triggers()
     }
 
     fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>>> {
@@ -169,11 +182,42 @@ impl StreamSource for ConnectorSource {
         Box::pin(async move {
             let (start, limit) = (offsets_to_sdk(start), limit_to_sdk(limit));
             let end = self.inner.latest_offset(&start, &limit).await;
-            let end = end.map_err(|e| self.origin.error(&e))?;
-            Ok(end
-                .iter()
-                .map(|(split, offset)| (split_from_sdk(split), offset_from_sdk(offset)))
-                .collect())
+            end.map(|end| offsets_from_sdk(&end))
+                .map_err(|e| self.origin.error(&e))
+        })
+    }
+
+    fn supports_available_now(&self) -> bool {
+        self.inner.supports_available_now()
+    }
+
+    fn prepare_available_now<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
+        Box::pin(async move {
+            let until = self
+                .inner
+                .prepare_available_now(&offsets_to_sdk(start))
+                .await;
+            until
+                .map(|until| offsets_from_sdk(&until))
+                .map_err(|e| self.origin.error(&e))
+        })
+    }
+
+    fn latest_offset_until<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+        limit: &'a ReadLimit,
+        until: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
+        Box::pin(async move {
+            let (start, until) = (offsets_to_sdk(start), offsets_to_sdk(until));
+            let limit = limit_to_sdk(limit);
+            let end = self.inner.latest_offset_until(&start, &limit, &until).await;
+            end.map(|end| offsets_from_sdk(&end))
+                .map_err(|e| self.origin.error(&e))
         })
     }
 
@@ -283,6 +327,7 @@ impl SplitReader for ConnectorReader {
                 sdk::SplitEvent::Watermark(at) => SplitEvent::Watermark(at),
                 sdk::SplitEvent::Idle => SplitEvent::Idle,
                 sdk::SplitEvent::End => SplitEvent::End,
+                sdk::SplitEvent::SplitEnd => SplitEvent::SplitEnd,
                 // An event of a newer SDK: dropping it could lose rows.
                 other => {
                     return Err(InternalError {

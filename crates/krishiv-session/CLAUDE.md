@@ -31,10 +31,19 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/profile_history.rs` the persisted query history
 - `src/sessions.rs` the runtime's session registry
 - `src/streams.rs` the runtime's streaming query registry behind `system.streams`
+- `src/stream/mod.rs` (feature `streaming`) `StreamingQuery`, its status and progress, `Session::streams`
+- `src/stream/registry.rs` the process's active streaming queries: admission, the query's thread, how a run ends
+- `src/stream/manager.rs` `StreamingQueryManager`, the queries of one session
+- `src/stream/run.rs` `start`: one query from its lowered plan to its handle, with the temporary checkpoint
+- `src/stream/env.rs` the driver's `DriverEnv` over a query's handle
+- `src/stream/rights.rs` `Rights`, a running query's rights checked again between epochs
 - `src/information_schema.rs` `information_schema.catalogs|schemata|tables|columns|views|routines` of `spark_catalog`
 - `src/conf.rs` configuration snapshot taken per query
 - `src/spark_catalog.rs` `Session::catalog()`: `Database`/`Table`/`Column`/`Function` structs
 - `src/function_commands.rs` `DROP [TEMPORARY] FUNCTION` and `REFRESH FUNCTION` with Spark's refusals
+- `src/streaming.rs`, `src/streaming/{reader,writer}.rs` (feature `streaming`, DS-2) `Session::read_stream` / `DataFrame::{is_streaming,write_stream}`: `DataStreamReader` and `DataStreamWriter` with Spark's refusals
+- `src/stream/start.rs` `start`: from the writer's request to a running query, its source and its sink
+- `src/stream_sources.rs` `StreamSourceFactory` and the stream sources registered on the runtime
 - `src/catalog.rs` session catalog
 - `src/delta.rs` Delta tables in the session: `spark.read.format("delta").load(p)`, `` delta.`p` ``
 - `src/carrier.rs` decimals and calendar intervals at the session's edges
