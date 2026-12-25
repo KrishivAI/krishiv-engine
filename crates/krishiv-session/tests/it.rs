@@ -556,6 +556,8 @@ mod scripting_control;
 mod scripting_goldens;
 #[path = "scripting_semantics.rs"]
 mod scripting_semantics;
+#[path = "sdk_using_goldens.rs"]
+mod sdk_using_goldens;
 #[path = "select_from_column.rs"]
 mod select_from_column;
 #[path = "sequence_goldens.rs"]

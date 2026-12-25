@@ -19,6 +19,19 @@ impl Session {
             return Ok(done);
         }
         let env = self.query_env();
+        if let Some(using) = &t.using {
+            let written = using
+                .parts
+                .iter()
+                .map(|p| p.value.as_str())
+                .collect::<Vec<_>>()
+                .join(".");
+            if let Some(connector) = self.connector_named(&written) {
+                self.create_connector_table(t, original, connector, written)
+                    .await?;
+                return self.empty_frame().await;
+            }
+        }
         #[cfg(feature = "delta")]
         if let Some(path) = self.delta_path_target(t, &env)? {
             self.create_delta_path_table(t, &path, original).await?;
@@ -488,12 +501,17 @@ impl Session {
         if table.managed {
             self.allow_managed_location(&table.namespace, &table.name, &table.location);
         }
-        let checked = crate::grants::engine_dir(
-            table.managed,
-            &table.location,
-            self.authorize_location(&table.location, table.managed),
-        )
-        .await?;
+        // A connector's table has no location: the statement's `CREATE` was all there was to ask.
+        let checked = if crate::table_commands::connector_tables::is_connector_table(&table) {
+            None
+        } else {
+            crate::grants::engine_dir(
+                table.managed,
+                &table.location,
+                self.authorize_location(&table.location, table.managed),
+            )
+            .await?
+        };
         // Spark creates the directory of a managed table only; an external table's location is
         // made by its first write. The directory made is the canonical one checked, verified level by
         // level, so a link swapped in after the check makes nothing outside it.
@@ -785,6 +803,13 @@ impl Session {
             .store
             .table(&source.namespace, &source.name)
         {
+            if crate::table_commands::connector_tables::is_connector_table(&s) {
+                return Err(crate::table_commands::connector_tables::refused(
+                    &s,
+                    &source,
+                    "CREATE TABLE LIKE",
+                ));
+            }
             layout
                 .partition_columns
                 .clone_from(&s.layout.partition_columns);
