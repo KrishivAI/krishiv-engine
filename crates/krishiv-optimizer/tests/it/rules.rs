@@ -944,6 +944,39 @@ fn renaming_aliases_keep_their_input() {
 }
 
 #[test]
+fn limit_and_offset_pass_projections() {
+    let ctx = support::ctx();
+    // The sort column is not selected: the projection that drops it is
+    // between the `OFFSET` and the sort.
+    let plan = support::resolve("SELECT b FROM t ORDER BY a, b LIMIT 2 OFFSET 1", &ctx);
+    let optimized = optimize(&plan).unwrap();
+    assert!(optimize(&optimized).unwrap().structurally_eq(&optimized));
+    let mut p = optimized.root();
+    while let PlanNode::Project { input, .. } = &p.node {
+        p = input;
+    }
+    let PlanNode::Limit { input, .. } = &p.node else {
+        panic!("{}", optimized.root());
+    };
+    let PlanNode::Offset { input, .. } = &input.node else {
+        panic!("{}", optimized.root());
+    };
+    assert!(
+        matches!(input.node, PlanNode::Sort { global: true, .. }),
+        "{}",
+        optimized.root()
+    );
+    for seed in 1..=8 {
+        let db = data::small(seed);
+        assert_eq!(
+            eval::rows(&db, optimized.root()),
+            eval::rows(&db, plan.root()),
+            "seed {seed}"
+        );
+    }
+}
+
+#[test]
 fn limits_pass_long_projection_runs_at_once() {
     let mut sql = "SELECT a AS x FROM t".to_owned();
     for _ in 0..150 {
