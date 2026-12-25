@@ -137,6 +137,18 @@ async fn deployed(f: &Fixture, members: Vec<MemberSpec>) -> (PipelineKey, Deploy
     (request.key.clone(), request)
 }
 
+/// Like [`deployed`], with the strict rule: a changed definition nobody decided about is refused.
+/// A Spark declarative pipeline refreshes such a member in full unless it asks for this.
+async fn deployed_strict(f: &Fixture, members: Vec<MemberSpec>) -> (PipelineKey, DeployRequest) {
+    let mut request = f.request("p", members);
+    request.analysis.conf.insert(
+        "krishiv.pipeline.onDefinitionChange".to_owned(),
+        "error".to_owned(),
+    );
+    deploy(&f.session, request.clone()).await;
+    (request.key.clone(), request)
+}
+
 fn fails_with<T: std::fmt::Debug>(result: Result<T, KrishivError>, class: &str) -> String {
     let error = result.unwrap_err().to_string();
     assert!(error.contains(class), "expected {class}, got: {error}");
@@ -618,7 +630,7 @@ async fn revoked_owner_grant_fails_next_run() {
 async fn a_changed_view_outside_the_pipeline_stops_the_run_until_a_full_refresh() {
     let f = Fixture::new().await;
     f.sql("CREATE VIEW outside AS SELECT k, v FROM src").await;
-    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM outside")]).await;
+    let (key, _) = deployed_strict(&f, vec![mv("base", "SELECT k, v FROM outside")]).await;
     let recorder = Arc::new(Recorder::default());
     start(&f.session, everything(&key), &recorder)
         .await
@@ -643,7 +655,27 @@ async fn a_changed_view_outside_the_pipeline_stops_the_run_until_a_full_refresh(
     assert_eq!(recorder.take(), [again("base")]);
 }
 
-/// Deploys and refreshes `base` with `sql`, runs `change`, and gives what the next run answers with
+#[tokio::test]
+async fn a_changed_view_outside_a_spark_pipeline_refreshes_its_reader_in_full_once() {
+    let f = Fixture::new().await;
+    f.sql("CREATE VIEW outside AS SELECT k, v FROM src").await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM outside")]).await;
+    let recorder = Arc::new(Recorder::default());
+    start(&f.session, everything(&key), &recorder)
+        .await
+        .unwrap();
+    assert_eq!(recorder.take(), [first("base")]);
+    f.sql("CREATE OR REPLACE VIEW outside AS SELECT k, v FROM src WHERE k > 1")
+        .await;
+    for expected in [full("base"), again("base")] {
+        start(&f.session, everything(&key), &recorder)
+            .await
+            .unwrap();
+        assert_eq!(recorder.take(), [expected]);
+    }
+}
+
+/// Deploys and refreshes `base` with `sql` under the strict rule, runs `change`, and gives what the next run answers with
 /// what it refreshed.
 async fn rerun_after(
     f: &Fixture,
@@ -653,7 +685,7 @@ async fn rerun_after(
     Result<PipelineRun, KrishivError>,
     Vec<(String, RefreshKind)>,
 ) {
-    let (key, _) = deployed(f, vec![mv("base", sql)]).await;
+    let (key, _) = deployed_strict(f, vec![mv("base", sql)]).await;
     let recorder = Arc::new(Recorder::default());
     start(&f.session, everything(&key), &recorder)
         .await
@@ -732,7 +764,7 @@ async fn an_unchanged_member_stays_known_past_the_deployment_retention() {
 #[tokio::test]
 async fn aged_out_refreshed_def_is_history_expired() {
     let f = Fixture::new().await;
-    let (key, mut request) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let (key, mut request) = deployed_strict(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
     let recorder = Arc::new(Recorder::default());
     start(&f.session, everything(&key), &recorder)
         .await
