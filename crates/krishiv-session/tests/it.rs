@@ -350,6 +350,9 @@ mod lateral_join;
 mod lateral_view_generators;
 #[path = "legacy_interval_literal.rs"]
 mod legacy_interval_literal;
+#[path = "lerobot.rs"]
+#[expect(clippy::unwrap_used, reason = "test support")]
+mod lerobot;
 #[path = "list_compare.rs"]
 mod list_compare;
 #[path = "local_path_names.rs"]

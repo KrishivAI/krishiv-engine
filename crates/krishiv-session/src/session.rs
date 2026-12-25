@@ -1212,8 +1212,13 @@ impl Session {
             .with_principal(Arc::clone(&self.state.principal))
     }
 
+    /// The directory relative paths are resolved from.
+    pub(crate) fn cwd(&self) -> &str {
+        &self.state.cwd
+    }
+
     /// A store registry reading with this session's credential scope (E15).
-    fn scoped_stores(&self, config: &Arc<Config>) -> Arc<StoreRegistry> {
+    pub(crate) fn scoped_stores(&self, config: &Arc<Config>) -> Arc<StoreRegistry> {
         Arc::new(
             krishiv_io::query_registry(Arc::clone(config), &self.state.io)
                 .with_cache_scope(self.credential_scope()),
@@ -1509,6 +1514,9 @@ impl Session {
                 stored_body: false,
             }),
         )?;
+        // After the views, so a temporary view over a `lerobot` read is rewritten too. A plan
+        // without one comes back as the same nodes (views are trusted by node identity).
+        expansion.plan = self.expand_lerobot(&expansion.plan, env).await?;
         #[cfg(feature = "delta")]
         let feed_conflict = (env.catalog.delta.feed_reads)
             .record(&expansion.plan, env.analysis.conf.case_sensitive)
