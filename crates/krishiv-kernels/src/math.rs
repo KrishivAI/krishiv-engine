@@ -7,16 +7,18 @@
 //! # Floating-point bits
 //!
 //! Spark runs the `double` functions on the JVM, whose `Math.*` calls are
-//! JIT intrinsics on some CPUs and fdlibm's `StrictMath` elsewhere. These
-//! kernels use pure-Rust implementations (the `libm` crate, plus the fdlibm
-//! ports of `math/fdlibm.rs` where `libm` differs), so a result is the same on
-//! every worker and CPU. Measured against Spark 4.0-4.2 on 280 random inputs
-//! per function, the results are bit-identical for `sqrt`, `cbrt`, `exp`,
-//! `expm1`, `log2`, `log1p`, `log10` (one input in 145 differs), `ln` (fdlibm's `log`, which Spark's `Log` calls through `StrictMath`), `asin`,
-//! `acos`, `atan`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`,
-//! `hypot`, `pow` and `atan2` (fdlibm's, checked on 1,756 inputs in
-//! `tests/atan2_goldens.rs`); `sin`, `cos` and `tan` differ in the last
-//! bit for about 1 to 2 inputs in 100 (the JVM's intrinsics are not fdlibm).
+//! JIT intrinsics on some CPUs and fdlibm's `StrictMath` elsewhere. `sin`,
+//! `cos`, `tan` (and `cot`, `csc`, `sec`, their reciprocals) follow the JVM
+//! per CPU: on x86-64 they are the intrinsics' Intel LIBM routines
+//! (`math/unsafe_trig.rs`), bit for bit; elsewhere `libm`'s. The other
+//! functions use pure-Rust implementations (the `libm` crate, plus the fdlibm
+//! ports of `math/fdlibm.rs` where `libm` differs) and give the same result
+//! on every CPU. Measured against Spark 4.0-4.2 on 280 random inputs per
+//! function, they are bit-identical for `sqrt`, `cbrt`, `exp`, `expm1`,
+//! `log2`, `log1p`, `log10` (one input in 145 differs), `ln` (fdlibm's `log`,
+//! which Spark's `Log` calls through `StrictMath`), `asin`, `acos`, `atan`,
+//! `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`, `hypot`, `pow` and
+//! `atan2` (fdlibm's, checked on 1,756 inputs in `tests/atan2_goldens.rs`).
 //!
 //! # Domains
 //!
@@ -31,6 +33,7 @@ mod extremum;
 mod fdlibm;
 mod pmod;
 mod round;
+mod unsafe_trig;
 
 use arrow_array::types::Float64Type;
 use arrow_array::{Array, Float64Array};
@@ -127,9 +130,9 @@ impl UnaryFn {
             Self::Log2 => return (x > 0.0 || x.is_nan()).then(|| fdlibm::log(x) / LN_2),
             Self::Log10 => return (x > 0.0 || x.is_nan()).then(|| fdlibm::log10(x)),
             Self::Log1p => return (x > -1.0 || x.is_nan()).then(|| fdlibm::log1p(x)),
-            Self::Sin => libm::sin(x),
-            Self::Cos => libm::cos(x),
-            Self::Tan => libm::tan(x),
+            Self::Sin => unsafe_trig::sin(x),
+            Self::Cos => unsafe_trig::cos(x),
+            Self::Tan => unsafe_trig::tan(x),
             Self::Asin => libm::asin(x),
             Self::Acos => libm::acos(x),
             Self::Atan => libm::atan(x),
@@ -147,9 +150,9 @@ impl UnaryFn {
             Self::Acosh if version < SparkVersion::V4_2 => fdlibm::log(x + (x * x - 1.0).sqrt()),
             Self::Acosh => fdlibm::acosh(x),
             Self::Atanh => 0.5 * (fdlibm::log1p(x) - fdlibm::log1p(-x)),
-            Self::Cot => 1.0 / libm::tan(x),
-            Self::Csc => 1.0 / libm::sin(x),
-            Self::Sec => 1.0 / libm::cos(x),
+            Self::Cot => 1.0 / unsafe_trig::tan(x),
+            Self::Csc => 1.0 / unsafe_trig::sin(x),
+            Self::Sec => 1.0 / unsafe_trig::cos(x),
             Self::Degrees => x * RADIANS_TO_DEGREES,
             Self::Radians => x * DEGREES_TO_RADIANS,
             Self::Rint => x.round_ties_even(),
