@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `sin`, `cos` and `tan` as `HotSpot` computes `java.lang.Math`'s on x86-64.
+//! `sin`, `cos` and `tan` as `HotSpot` computes `java.lang.Math`'s, per CPU.
 //!
-//! There the JVM does not call fdlibm: its intrinsics are Intel's LIBM
+//! On x86-64 the JVM does not call fdlibm: its intrinsics are Intel's LIBM
 //! routines, which Intel also gave to Android's bionic under the BSD-3 licence
 //! (`intel_trig/*.s`, see the repository `NOTICE`). The results match
 //! `Math.sin`/`cos`/`tan` of JDK 21 bit for bit on 5,000,000 inputs per
-//! function. Other CPUs use `libm` (fdlibm's algorithms).
+//! function. On aarch64 `sin` and `cos` are `aarch64_trig` and `tan` is
+//! `libm`'s; other CPUs use `libm` (fdlibm's algorithms).
 
 #[cfg(all(target_arch = "x86_64", not(miri)))]
 mod intel {
@@ -25,14 +26,21 @@ mod intel {
 }
 
 macro_rules! trig {
-    ($($name:ident, $intel:ident;)*) => {$(
+    ($($name:ident, $intel:ident, $aarch64:path;)*) => {$(
         /// The JVM's `Math` function of the same name.
         pub(super) fn $name(x: f64) -> f64 {
             #[cfg(all(target_arch = "x86_64", not(miri)))]
             {
                 intel::$intel(x)
             }
-            #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+            #[cfg(target_arch = "aarch64")]
+            {
+                $aarch64(x)
+            }
+            #[cfg(not(any(
+                all(target_arch = "x86_64", not(miri)),
+                target_arch = "aarch64"
+            )))]
             {
                 libm::$name(x)
             }
@@ -41,7 +49,7 @@ macro_rules! trig {
 }
 
 trig! {
-    sin, krishiv_intel_sin;
-    cos, krishiv_intel_cos;
-    tan, krishiv_intel_tan;
+    sin, krishiv_intel_sin, super::aarch64_trig::sin;
+    cos, krishiv_intel_cos, super::aarch64_trig::cos;
+    tan, krishiv_intel_tan, libm::tan;
 }

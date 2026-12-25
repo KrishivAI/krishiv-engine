@@ -19,4 +19,7 @@ runs:
         echo "MATH_EXACT_DIR=$d" >> "$GITHUB_ENV"
     - name: Compare
       shell: bash
+      env:
+        # Set, so every Spark function must match on every input.
+        MATH_EXACT_MAX: ""
       run: cargo test -p krishiv-kernels --release --locked --test math_exact -- --nocapture

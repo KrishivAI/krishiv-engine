@@ -6,7 +6,8 @@
 //! `MATH_EXACT_DIR` (`inputs.bin` and `out/<fn>.bin`, little-endian u64 bit patterns), counts per
 //! function the inputs that differ and the largest distance in ULPs, and prints one line each.
 //! `MATH_EXACT_MAX` (default: no gate) fails the test when a function differs on more inputs
-//! than listed, `fn=count,fn=count`. Two NaNs match; a NULL result matches a NaN or an infinity
+//! than listed, `fn=count,fn=count`; a function not listed may differ on none, except the
+//! `strict_*` rows, which compare Spark's `Math` function to `StrictMath`. Two NaNs match; a NULL result matches a NaN or an infinity
 //! the JVM gave for an input outside the domain.
 //!
 //! Not run under Miri (files) and ignored unless `MATH_EXACT_DIR` is set.
@@ -94,11 +95,12 @@ fn math_functions_match_the_jvm() {
     let dir = PathBuf::from(dir);
     let inputs = read_u64s(&dir.join("inputs.bin")).expect("inputs.bin");
     let version = SparkVersion::V4_2;
-    let gate: std::collections::HashMap<String, u64> = std::env::var("MATH_EXACT_MAX")
-        .unwrap_or_default()
-        .split(',')
+    let max = std::env::var("MATH_EXACT_MAX").ok();
+    let gate: std::collections::HashMap<&str, u64> = max
+        .iter()
+        .flat_map(|m| m.split(','))
         .filter_map(|kv| kv.split_once('='))
-        .filter_map(|(k, v)| Some((k.to_owned(), v.parse().ok()?)))
+        .filter_map(|(k, v)| Some((k, v.parse().ok()?)))
         .collect();
     let pairs = read_u64s(&dir.join("pairs.bin")).expect("pairs.bin");
     let pairs = pairs.as_chunks::<2>().0;
@@ -123,7 +125,8 @@ fn math_functions_match_the_jvm() {
             }
         }
         println!("{name}: {diff} of {n} differ, max {max_ulp} ulp, first {first:?}");
-        if let Some(&allowed) = gate.get(name)
+        let unlisted = (max.is_some() && !name.starts_with("strict_")).then_some(0);
+        if let Some(allowed) = gate.get(name).copied().or(unlisted)
             && diff > allowed
         {
             failed.push(format!("{name}: {diff} > {allowed}"));

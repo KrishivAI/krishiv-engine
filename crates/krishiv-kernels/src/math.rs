@@ -9,8 +9,9 @@
 //! Spark runs the `double` functions on the JVM, whose `Math.*` calls are
 //! JIT intrinsics on some CPUs and fdlibm's `StrictMath` elsewhere. `sin`,
 //! `cos`, `tan` (and `cot`, `csc`, `sec`, their reciprocals) follow the JVM
-//! per CPU: on x86-64 they are the intrinsics' Intel LIBM routines
-//! (`math/unsafe_trig.rs`), bit for bit; elsewhere `libm`'s. The other
+//! per CPU, bit for bit: on x86-64 they are the intrinsics' Intel LIBM routines
+//! (`math/unsafe_trig.rs`), on aarch64 `math/aarch64_trig.rs` (`tan`:
+//! `libm`'s); other CPUs use `libm`'s. The other
 //! functions use pure-Rust implementations (the `libm` crate, plus the fdlibm
 //! ports of `math/fdlibm.rs` where `libm` differs) and give the same result
 //! on every CPU. Measured against Spark 4.0-4.2 on 280 random inputs per
@@ -29,6 +30,9 @@
 //! `asinh` and `acosh` follow the context's [`SparkVersion`]
 //! (see [`UnaryFn::apply`]).
 
+// Built on every CPU under test, so that the answers are checked everywhere.
+#[cfg(any(test, target_arch = "aarch64"))]
+mod aarch64_trig;
 mod extremum;
 mod fdlibm;
 mod pmod;
