@@ -16,10 +16,11 @@ use arrow_array::RecordBatch;
 use arrow_schema::{DataType, Field, FieldRef, Schema, SchemaRef};
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
-use krishiv_io::{ColumnPath, FilterId};
+use krishiv_io::{ColumnPath, FilterId, RowFile};
 use krishiv_plan::Expr;
 use krishiv_types::batch::Batch;
 
+use super::data_files::DataFileIdentity;
 use super::table_base::{ReadContext, TableBase, TableVersion};
 use crate::context::TaskContext;
 use crate::error::Result;
@@ -386,6 +387,13 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
     /// # Errors
     /// Errors opening the table.
     fn scan(&self) -> Result<Arc<dyn ScanPushdown>>;
+
+    /// The value [`scan`](Self::scan) gives `_krishiv_row_file` for each of `files`, the table's
+    /// data files as [`TableProvider::data_files`](super::TableProvider::data_files) lists them,
+    /// in that order. The default is the encoded [`RowFile`], as the engine's scans name a file.
+    fn row_file_names(&self, files: &[DataFileIdentity]) -> Vec<Vec<u8>> {
+        files.iter().map(|f| RowFile::encode(&f.file)).collect()
+    }
 
     /// [`scan`](Self::scan) restricted to `files` (values of `_krishiv_row_file`): the input of a
     /// rewrite.

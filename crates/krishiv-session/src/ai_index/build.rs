@@ -30,8 +30,8 @@ use krishiv_exec::planner::{
     BatchMap, DataFiles, MappedScan, RowLevelOperation, RowLevelTable, TableProvider,
 };
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
+use krishiv_io::ColumnPath;
 use krishiv_io::io::Upload;
-use krishiv_io::{ColumnPath, RowFile};
 use krishiv_kernels::kmeans;
 use krishiv_kernels::pq::ProductQuantizer;
 use krishiv_memory::{ConsumerId, MemoryPool, Reservation};
@@ -617,11 +617,11 @@ impl Source<'_> {
 
     /// Each data file's row in `files.parquet`, by the text a scan names it with.
     fn file_ids(&self) -> Result<HashMap<Vec<u8>, i32>, KrishivError> {
-        self.files
-            .files
-            .iter()
+        let names = self.table.row_file_names(&self.files.files);
+        names
+            .into_iter()
             .enumerate()
-            .map(|(i, f)| Ok((RowFile::encode(&f.file), length(i)?)))
+            .map(|(i, name)| Ok((name, length(i)?)))
             .collect()
     }
 

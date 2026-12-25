@@ -88,8 +88,8 @@ use krishiv_common::error::{
     KrishivError, TaskWriteFailed, UnsupportedFeatureTableOperation,
 };
 use krishiv_exec::planner::{
-    CardinalityRule, MERGE_ON_READ_OPTION, RowIdScan, RowLevelCapabilities, RowLevelCounts,
-    RowLevelOperation, RowLevelProblem, RowLevelTable, RowLevelWrite,
+    CardinalityRule, DataFileIdentity, MERGE_ON_READ_OPTION, RowIdScan, RowLevelCapabilities,
+    RowLevelCounts, RowLevelOperation, RowLevelProblem, RowLevelTable, RowLevelWrite,
 };
 use krishiv_exec::{ScanPushdown, Sink};
 use krishiv_plan::{Expr, ExprNode};
@@ -230,6 +230,12 @@ impl RowLevelTable for DeltaRowLevel {
         );
         c.idempotent_commit = true;
         c
+    }
+
+    // A row-level statement writes its row ids back to the log, so its scan names a file by its
+    // path there; `files` is in the order of the table's files.
+    fn row_file_names(&self, _files: &[DataFileIdentity]) -> Vec<Vec<u8>> {
+        self.table.log_paths()
     }
 
     /// A `MERGE` marks rows whenever the command writes vectors; a `DELETE` or `UPDATE` only

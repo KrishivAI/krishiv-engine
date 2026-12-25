@@ -346,7 +346,7 @@ fn an_index_has_vectors_and_words_side_by_side() {
     let row: Vec<&str> = shown[0].split('|').collect();
     assert_eq!((row[2], row[3], row[4]), ("v", "ivf_flat", "cosine"));
     assert_eq!(row[row.len() - 2], "tag");
-    let near = "SELECT id FROM vector_search(TABLE t, 'v', array(1.0, 0.0), top_k => 3)";
+    let near = "SELECT id FROM vector_search(TABLE(t), 'v', array(1.0, 0.0), top_k => 3)";
     assert_eq!(ok(&s, near).len(), 3);
 }
 
@@ -713,7 +713,7 @@ fn a_refresh_that_stops_after_any_write_leaves_a_usable_index() {
         ok(
             &s,
             &format!(
-                "SELECT id, score FROM vector_search(TABLE t, 'v', \
+                "SELECT id, score FROM vector_search(TABLE(t), 'v', \
                  array(CAST(35 AS FLOAT), CAST(4 AS FLOAT)), top_k => 5, exact => {exact})"
             ),
         )
@@ -731,5 +731,262 @@ fn a_refresh_that_stops_after_any_write_leaves_a_usable_index() {
             "after {stopped} writes"
         );
         assert_eq!(search(false), search(true), "refreshed after {stopped}");
+    }
+}
+
+/// Commits `version` of the Delta table at `root`: the newest metadata with its fields changed
+/// by `fields`, after the lines `actions`. Krishiv cannot rename a Delta column itself.
+fn change_schema(root: &Path, version: u64, actions: &str, fields: impl Fn(&mut Vec<Value>)) {
+    let commit = |v: u64| root.join(format!("_delta_log/{v:020}.json"));
+    let mut action = (0..version)
+        .rev()
+        .find_map(|v| {
+            std::fs::read_to_string(commit(v))
+                .unwrap()
+                .lines()
+                .map(|l| serde_json::from_str::<Value>(l).unwrap())
+                .find(|a| a.get("metaData").is_some())
+        })
+        .unwrap();
+    let metadata = &mut action["metaData"];
+    let mut schema: Value =
+        serde_json::from_str(metadata["schemaString"].as_str().unwrap()).unwrap();
+    let all = schema["fields"].as_array_mut().unwrap();
+    fields(all);
+    let last = all.len().to_string();
+    metadata["schemaString"] = schema.to_string().into();
+    metadata["configuration"]["delta.columnMapping.mode"] = "name".into();
+    metadata["configuration"]["delta.columnMapping.maxColumnId"] = last.into();
+    assert!(!commit(version).exists());
+    std::fs::write(commit(version), format!("{actions}{action}\n")).unwrap();
+}
+
+fn mapped(name: &str, kind: &str, id: u64, physical: &str) -> Value {
+    serde_json::json!({"name": name, "type": kind, "nullable": true, "metadata": {
+        "delta.columnMapping.id": id, "delta.columnMapping.physicalName": physical}})
+}
+
+/// The folder of the one Delta table below `dir`.
+fn delta_root(dir: &Path) -> PathBuf {
+    let all = files(dir);
+    let log = all
+        .iter()
+        .find(|f| f.ends_with("_delta_log/00000000000000000000.json"))
+        .unwrap();
+    dir.join(log.parent().unwrap().parent().unwrap())
+}
+
+fn commits(root: &Path) -> u64 {
+    let mut all = names(&root.join("_delta_log"));
+    all.retain(|n| n.len() == 25 && n.ends_with(".json"));
+    all.len() as u64
+}
+
+const TERMS: &str = "term_id, term, df, postings_file, row_group, row";
+
+#[test]
+fn a_refresh_follows_a_renamed_text_column() {
+    let w = World::new();
+    let s = w.open();
+    ok(&s, "CREATE TABLE d (id INT, body STRING) USING delta");
+    ok(
+        &s,
+        "INSERT INTO d VALUES (1, 'The cat, the CAT!'), (2, NULL), (3, ''), (4, 'a cat')",
+    );
+    let root = delta_root(w.dir.path());
+    change_schema(
+        &root,
+        commits(&root),
+        "{\"protocol\":{\"minReaderVersion\":2,\"minWriterVersion\":5}}\n",
+        |f| {
+            *f = vec![
+                mapped("id", "integer", 1, "id"),
+                mapped("body", "string", 2, "body"),
+            ];
+        },
+    );
+    ok(&s, "CREATE AI INDEX i ON d (body) OPTIONS (keyword 'bm25')");
+    let folder = w.folder();
+    let (_, old) = manifest(&folder);
+    assert_eq!(old["keyword"]["column"], "body");
+    let terms = stored(&s, &folder, TERMS, "terms", "term_id");
+    assert_eq!(terms.len(), 3);
+
+    // Another column takes the old name: only the id tells which one the index is over.
+    change_schema(&root, commits(&root), "", |f| {
+        *f = vec![
+            mapped("id", "integer", 1, "id"),
+            mapped("text", "string", 2, "body"),
+            mapped("body", "string", 3, "col-3"),
+        ];
+    });
+    ok(&s, "REFRESH AI INDEX i ON d");
+    let (_, new) = manifest(&folder);
+    let (k, was) = (&new["keyword"], &old["keyword"]);
+    assert_eq!(k["column"], "text");
+    assert_eq!(k["column_id"], was["column_id"]);
+    assert!(!k["column_id"].is_null());
+    assert_eq!((&k["documents"], &k["tokens"]), (&3.into(), &6.into()));
+    assert_eq!(stored(&s, &folder, TERMS, "terms", "term_id"), terms);
+    let shown = ok(&s, "SHOW AI INDEXES ON d");
+    let row: Vec<&str> = shown[0].split('|').collect();
+    assert_eq!((row[2], row[row.len() - 2]), ("text", "text"));
+}
+
+#[test]
+fn a_keyword_refresh_that_stops_after_any_write_leaves_a_usable_index() {
+    let w = World::new();
+    let s = w.open();
+    ok(&s, "CREATE TABLE d (id INT, body STRING) USING delta");
+    ok(
+        &s,
+        "INSERT INTO d VALUES (1, 'The cat, the CAT!'), (2, NULL), (3, ''), (4, 'a cat')",
+    );
+    ok(&s, "CREATE AI INDEX i ON d (body) OPTIONS (keyword 'bm25')");
+    ok(&s, "INSERT INTO d VALUES (5, 'dog')");
+    let folder = w.folder();
+    let before = files(&folder);
+    ok(&s, "REFRESH AI INDEX i ON d");
+    let after = files(&folder);
+    let copy = tempfile::tempdir().unwrap();
+    restore(&folder, copy.path(), &after);
+    let (log, build): (Vec<PathBuf>, Vec<PathBuf>) = after
+        .iter()
+        .filter(|f| !before.contains(f))
+        .cloned()
+        .partition(|f| f.starts_with("log"));
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert_eq!(build.len(), 3, "{build:?}");
+    let written: Vec<PathBuf> = build.into_iter().chain(log).collect();
+
+    // The words, texts and postings of the build that the newest manifest names.
+    let check = |fresh: bool, at: &str| {
+        let (_, m) = manifest(&folder);
+        let k = &m["keyword"];
+        let (documents, tokens) = if fresh { (4, 7) } else { (3, 6) };
+        assert_eq!(k["documents"], documents, "{at}");
+        assert_eq!(k["tokens"], tokens, "{at}");
+        let words = stored(&s, &folder, "term, df", "terms", "term");
+        let expected: &[&str] = if fresh {
+            &["a|1", "cat|2", "dog|1", "the|1"]
+        } else {
+            &["a|1", "cat|2", "the|1"]
+        };
+        assert_eq!(words, expected, "{at}");
+        let postings = stored(&s, &folder, "term_id, tf, len", "postings", "term_id, tf");
+        assert_eq!(postings.len(), expected.len() + 1, "{at}");
+        let shown = ok(&s, "SHOW AI INDEXES ON d");
+        assert_eq!(shown.len(), 1, "{at}");
+        assert!(shown[0].ends_with("|body|"), "{at}: {shown:?}");
+    };
+    for stopped in 0..=written.len() {
+        let mut state = before.clone();
+        state.extend_from_slice(&written[..stopped]);
+        restore(copy.path(), &folder, &state);
+        let landed = stopped == written.len();
+        check(landed, &format!("after {stopped} writes"));
+        ok(&s, "REFRESH AI INDEX i ON d");
+        assert_eq!(
+            names(&folder.join("log")).len(),
+            2 + usize::from(landed),
+            "after {stopped} writes"
+        );
+        check(true, &format!("refreshed after {stopped}"));
+    }
+}
+
+/// What a fixture's JSON files hold in place of the folder it was written in.
+const PLACEHOLDER: &str = "/krishiv-fixture";
+
+/// The formats an index was written in, with the statement that wrote each.
+const FORMATS: [(u64, &str); 2] = [
+    (
+        1,
+        "CREATE AI INDEX i ON t (v) KEY (id) OPTIONS (index_type 'ivf_flat', metric 'l2')",
+    ),
+    (
+        2,
+        "CREATE AI INDEX i ON t (v, tag) KEY (id) \
+         OPTIONS (index_type 'ivf_pq', metric 'l2', keyword 'bm25')",
+    ),
+];
+
+/// Copies the files below `from` to `to`, with `old` replaced by `new` in the JSON files.
+fn copy_moved(from: &Path, to: &Path, old: &str, new: &str) {
+    for file in files(from) {
+        let at = to.join(&file);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let bytes = std::fs::read(from.join(&file)).unwrap();
+        if file.extension().is_some_and(|e| e == "json") {
+            let text = String::from_utf8(bytes).unwrap();
+            std::fs::write(at, text.replace(old, new)).unwrap();
+        } else {
+            assert!(
+                !bytes.windows(old.len()).any(|b| b == old.as_bytes()),
+                "{file:?} holds the path {old}"
+            );
+            std::fs::write(at, bytes).unwrap();
+        }
+    }
+}
+
+/// `tests/fixtures/ai-index/v<n>` holds a table and its index as an engine wrote them in format
+/// `n` (see the README there); `KRISHIV_WRITE_FIXTURES=1` writes the folders that are missing.
+#[test]
+fn an_index_written_in_each_format_is_still_read() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ai-index");
+    for (format, create) in FORMATS {
+        let fixture = fixtures.join(format!("v{format}"));
+        if std::env::var_os("KRISHIV_WRITE_FIXTURES").is_some() && !fixture.exists() {
+            let w = World::new();
+            let s = w.open();
+            table(&s, "t", 20);
+            ok(&s, create);
+            let old = w.dir.path().to_str().unwrap();
+            copy_moved(&w.dir.path().join("wh"), &fixture, old, PLACEHOLDER);
+        }
+
+        let w = World::new();
+        let wh = w.dir.path().join("wh");
+        copy_moved(&fixture, &wh, PLACEHOLDER, w.dir.path().to_str().unwrap());
+        let s = w.open();
+        let root = delta_root(&wh);
+        ok(
+            &s,
+            &format!("CREATE TABLE t USING delta LOCATION '{}'", root.display()),
+        );
+        let folder = w.folder();
+        let (_, m) = manifest(&folder);
+        assert_eq!(m["format"], format);
+        let shown = ok(&s, "SHOW AI INDEXES ON t");
+        assert_eq!(shown.len(), 1, "format {format}");
+        assert!(shown[0].ends_with('|'), "format {format}: {shown:?}");
+        if format == 2 {
+            assert_eq!(
+                stored(&s, &folder, "term, df", "terms", "term"),
+                ["secret0|10", "secret1|10"]
+            );
+        }
+
+        let search = |top: usize, exact: bool| {
+            ok(
+                &s,
+                &format!(
+                    "SELECT id, score FROM vector_search(TABLE(t), 'v', array(CAST(35 AS FLOAT), \
+                     CAST(4 AS FLOAT)), top_k => {top}, exact => {exact})"
+                ),
+            )
+        };
+        // One list has fewer rows than the table: the answer is the index's, not a fallback's.
+        ok(&s, "SET krishiv.aiIndex.nprobe = 1");
+        assert!(search(20, false).len() < 20, "format {format}: not used");
+        ok(&s, "SET krishiv.aiIndex.nprobe = 1000000");
+        assert_eq!(search(5, false), search(5, true), "format {format}");
+
+        insert(&s, "t", 20, 5);
+        ok(&s, "REFRESH AI INDEX i ON t");
+        assert_eq!(w.folder(), folder);
+        assert_eq!(search(5, false), search(5, true), "format {format}");
+        assert_eq!(manifest(&folder).1["rows"], 25);
     }
 }
