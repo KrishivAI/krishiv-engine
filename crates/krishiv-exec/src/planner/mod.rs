@@ -74,7 +74,8 @@ pub(crate) use build::concat_schemas;
 pub use explain::{ExplainNode, FilterGap, FilterGapReason, InputFacts, NodeFacts};
 pub use file_table::FileTable;
 pub use ingest_mark::{
-    INGEST_MARK_OPTION, IngestMark, MAX_STREAM_ID, check_stream_id, shown as shown_offset,
+    INGEST_MARK_OPTION, IngestMark, IngestMarks, MAX_STREAM_ID, check_stream_id,
+    shown as shown_offset,
 };
 pub use key_count::{KeyOptions, KeyOutcome, KeyResult, KeyUnknown};
 pub use metadata_answer::{

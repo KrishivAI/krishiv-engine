@@ -63,7 +63,7 @@ impl Instantiation<'_> {
         // A connector that does not know the mark would write the rows and lose it, so a client that
         // resumes would send them again.
         if let TableWriteRequest::Write(w) = request
-            && w.ingest_mark()?.is_some()
+            && !w.ingest_marks()?.is_empty()
             && !(matches!(w.mode, crate::planner::WriteMode::Append)
                 && provider.capabilities().ingest_marks)
         {

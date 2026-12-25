@@ -43,10 +43,11 @@ const SCHEMA_VERSION: &str = "1";
 const LOCAL_WORKER: &str = "local";
 
 /// Every table of the catalog.
-const TABLES: [&str; 11] = [
+const TABLES: [&str; 12] = [
     "capabilities",
     "caches",
     "catalogs",
+    "ingest_streams",
     "memory",
     "metrics",
     "operators",
@@ -247,6 +248,7 @@ fn layout(table: &str) -> Option<Vec<(&'static str, Kind, bool)>> {
         "catalogs" => crate::system_catalogs::layout(),
         "sessions" => crate::sessions::layout(),
         "streams" => crate::streams::layout(),
+        "ingest_streams" => crate::ingest_streams::layout(),
         _ => return None,
     })
 }
@@ -480,6 +482,9 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
     }
     if table.eq_ignore_ascii_case("streams") {
         return crate::streams::columns(sources);
+    }
+    if table.eq_ignore_ascii_case("ingest_streams") {
+        return crate::ingest_streams::columns(sources);
     }
     if table.eq_ignore_ascii_case("partition_advice") {
         return crate::partition_advice::columns(sources);
@@ -1404,6 +1409,7 @@ impl Catalog for SystemCatalog {
                 "operators",
                 "sessions",
                 "streams",
+                "ingest_streams",
                 "resource_groups",
                 "partition_advice",
             ]

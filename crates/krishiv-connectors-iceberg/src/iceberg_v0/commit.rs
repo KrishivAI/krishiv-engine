@@ -109,7 +109,8 @@ use krishiv_common::error::{
 };
 
 use super::append::{
-    Attempt, IDEMPOTENCY_KEY_PROP, NewManifests, WRITE_ID_PROP, WriteIds, held_ingest_mark, prepare,
+    Attempt, IDEMPOTENCY_KEY_PROP, NewManifests, WRITE_ID_PROP, WriteIds, check_ingest_streams,
+    held_ingest_mark, prepare,
 };
 use super::filter::FilterError;
 use super::scan::{read_manifest_files, snapshot_refs};
@@ -810,17 +811,18 @@ impl Loop<'_> {
         }
     }
 
-    /// Passes when the write has no push-ingest mark or `m` holds the offset it expects. This
+    /// Passes when the write has no push-ingest marks or `m` holds the offset each expects. This
     /// write's own late commit was looked for before; the attempt's branch-ref requirement
     /// excludes a move between this base and the catalog applying the request, since every ingest
     /// commit adds a snapshot.
     fn check_ingest_mark(&self, new: &NewManifests, m: &TableMetadata) -> Result<(), End> {
-        let Some(mark) = &new.ingest_mark else {
-            return Ok(());
-        };
-        held_ingest_mark(m, mark.stream())
-            .and_then(|held| mark.check(held, &self.table.name()))
-            .map_err(End::Error)
+        let mut added = 0;
+        for mark in &new.ingest_marks {
+            let held = held_ingest_mark(m, mark.stream()).map_err(End::Error)?;
+            mark.check(held, &self.table.name()).map_err(End::Error)?;
+            added += usize::from(held.is_none());
+        }
+        check_ingest_streams(m, added).map_err(End::Error)
     }
 
     /// §7.3 step 4a.0 for an append: a rebase across a v2 → v3 upgrade only.

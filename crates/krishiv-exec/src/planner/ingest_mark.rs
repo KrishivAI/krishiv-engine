@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The mark of a push-ingest stream in the commit that holds its rows
 //! (design `0.4-push-ingest` §4, §5): the stream's id, the offset the writer
-//! expects the table to hold and the offset this commit moves it to. It
-//! travels as a write option, on the route of the idempotency key; a table
-//! writes it only when it declares
+//! expects the table to hold and the offset this commit moves it to. A commit
+//! shared by several streams holds one mark of each ([`IngestMarks`]). They
+//! travel as one write option, on the route of the idempotency key; a table
+//! writes them only when it declares
 //! [`TableCapabilities::ingest_marks`](super::TableCapabilities::ingest_marks).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use krishiv_common::error::{
     InternalError, KrishivError, KrishivIngestFenced, KrishivIngestStreamId,
 };
 
-/// The write option that carries an [`IngestMark`].
+/// The write option that carries the [`IngestMarks`] of a write.
 pub const INGEST_MARK_OPTION: &str = "krishiv.write.ingestMark";
 
 /// The longest stream id, in characters.
@@ -74,19 +75,6 @@ impl IngestMark {
         self.offset
     }
 
-    /// The mark among write `options` (key matched ASCII case-insensitively).
-    ///
-    /// # Errors
-    /// `KRISHIV_INGEST_STREAM_ID` or `INTERNAL_ERROR` for a value that is no
-    /// mark: a mark is never ignored, or rows would be committed without it.
-    pub fn from_options(options: &BTreeMap<String, String>) -> Result<Option<Self>, KrishivError> {
-        options
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(INGEST_MARK_OPTION))
-            .map(|(_, v)| Self::parse(v))
-            .transpose()
-    }
-
     /// Reads what [`fmt::Display`] writes.
     fn parse(value: &str) -> Result<Self, KrishivError> {
         let mut parts = value.split(':');
@@ -138,6 +126,81 @@ impl fmt::Display for IngestMark {
     }
 }
 
+/// The marks one commit moves, at most one of each stream; empty for every
+/// write that is no push ingest.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IngestMarks(Vec<IngestMark>);
+
+impl IngestMarks {
+    /// The `marks` of one commit, in the order given.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for two marks of one stream: only one of them could
+    /// be the stream's offset after the commit.
+    pub fn new(marks: Vec<IngestMark>) -> Result<Self, KrishivError> {
+        let mut streams = BTreeSet::new();
+        if !marks.iter().all(|m| streams.insert(m.stream())) {
+            return Err(malformed("it names a stream twice"));
+        }
+        Ok(Self(marks))
+    }
+
+    /// The marks among write `options` (key matched ASCII
+    /// case-insensitively); none without the option.
+    ///
+    /// # Errors
+    /// `KRISHIV_INGEST_STREAM_ID` or `INTERNAL_ERROR` for a value that is no
+    /// list of marks: a mark is never ignored, or rows would be committed
+    /// without it.
+    pub fn from_options(options: &BTreeMap<String, String>) -> Result<Self, KrishivError> {
+        let Some((_, value)) = options
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(INGEST_MARK_OPTION))
+        else {
+            return Ok(Self::default());
+        };
+        Self::new(
+            value
+                .split(',')
+                .map(IngestMark::parse)
+                .collect::<Result<_, _>>()?,
+        )
+    }
+
+    /// Whether the write moves no mark.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The marks.
+    pub fn iter(&self) -> std::slice::Iter<'_, IngestMark> {
+        self.0.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a IngestMarks {
+    type Item = &'a IngestMark;
+    type IntoIter = std::slice::Iter<'a, IngestMark>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+/// The marks with a comma between them; an id holds no comma.
+impl fmt::Display for IngestMarks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, mark) in self.iter().enumerate() {
+            if i > 0 {
+                f.write_str(",")?;
+            }
+            mark.fmt(f)?;
+        }
+        Ok(())
+    }
+}
+
 /// Passes for a stream id: 1 to [`MAX_STREAM_ID`] of `A-Z a-z 0-9 _ -`.
 ///
 /// # Errors
@@ -181,18 +244,45 @@ mod tests {
     fn a_mark_survives_the_option_round_trip() {
         for expected in [None, Some(0), Some(41)] {
             let mark = IngestMark::new("orders-3_a", expected, 42).unwrap();
-            let read = IngestMark::from_options(&options(&mark.to_string())).unwrap();
-            assert_eq!(read, Some(mark));
+            let marks = IngestMarks::new(vec![mark]).unwrap();
+            let read = IngestMarks::from_options(&options(&marks.to_string())).unwrap();
+            assert_eq!(read, marks);
         }
-        assert_eq!(IngestMark::from_options(&BTreeMap::new()).unwrap(), None);
+        assert!(
+            IngestMarks::from_options(&BTreeMap::new())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_shared_commit_carries_one_mark_of_each_stream() {
+        let mark = |stream, expected| IngestMark::new(stream, expected, 42).unwrap();
+        let marks = IngestMarks::new(vec![mark("b", Some(3)), mark("a", None)]).unwrap();
+        assert_eq!(marks.to_string(), "b:3:42,a::42");
+        let read = IngestMarks::from_options(&options("b:3:42,a::42")).unwrap();
+        assert_eq!(read, marks);
+        assert!(IngestMarks::new(vec![mark("a", Some(3)), mark("a", None)]).is_err());
     }
 
     #[test]
     fn a_malformed_mark_is_an_error_not_a_missing_one() {
         for bad in [
-            "", "a", "a:1", "a:1:2:3", "a:x:2", "a::", "a:5:5", "a:5:4", "a::-1", "a:-2:1",
+            "",
+            "a",
+            "a:1",
+            "a:1:2:3",
+            "a:x:2",
+            "a::",
+            "a:5:5",
+            "a:5:4",
+            "a::-1",
+            "a:-2:1",
+            "a::1,",
+            ",a::1",
+            "a::1,a:1:2",
         ] {
-            assert!(IngestMark::from_options(&options(bad)).is_err(), "{bad:?}");
+            assert!(IngestMarks::from_options(&options(bad)).is_err(), "{bad:?}");
         }
     }
 

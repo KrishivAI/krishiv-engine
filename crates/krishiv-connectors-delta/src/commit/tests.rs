@@ -15,6 +15,7 @@ use delta_kernel::schema::{DataType, MapType};
 use delta_kernel::{Snapshot, SnapshotRef};
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::CancellationToken;
+use krishiv_exec::planner::IngestMark;
 use krishiv_io::{IoConfig, IoScheduler, StoreId};
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use serde_json::{Value, json};
@@ -294,7 +295,7 @@ fn staged(write_id: &str, adds: Vec<RecordBatch>, read_set: ReadSet) -> StagedCo
         table: "delta.`t`".to_owned(),
         write_id: write_id.to_owned(),
         idempotency_key: None,
-        ingest_mark: None,
+        ingest_marks: IngestMarks::default(),
         operation: CommitOperation::Write,
         operation_parameters: vec![("mode".to_owned(), Some("Append".to_owned()))],
         operation_metrics: Vec::new(),
@@ -636,7 +637,8 @@ fn a_retried_statement_with_the_same_idempotency_key_commits_once() {
 
 fn marked(write_id: &str, expected: Option<i64>, offset: i64, file: &str) -> StagedCommit {
     let mut c = staged(write_id, vec![add(file, Some("x"))], ReadSet::default());
-    c.ingest_mark = Some(IngestMark::new("orders-1", expected, offset).unwrap());
+    let mark = IngestMark::new("orders-1", expected, offset).unwrap();
+    c.ingest_marks = IngestMarks::new(vec![mark]).unwrap();
     c
 }
 
@@ -679,6 +681,44 @@ fn a_moved_ingest_mark_fences_the_older_writer() {
         assert!(format!("{c:?}").starts_with("KrishivIngestFenced"), "{c:?}");
         assert_eq!(env.latest(), latest, "no commit was made");
     }
+}
+
+/// `0.4-push-ingest` §5: a shared commit moves the mark of each of its streams, and one moved mark
+/// fences all of it and names its stream.
+#[test]
+fn a_shared_commit_moves_every_mark_or_none() {
+    let env = Env::new();
+    let shared = |write_id: &str, a: (Option<i64>, i64), b: (Option<i64>, i64), file: &str| {
+        let mut c = staged(write_id, vec![add(file, Some("x"))], ReadSet::default());
+        c.ingest_marks = IngestMarks::new(vec![
+            IngestMark::new("orders-1", a.0, a.1).unwrap(),
+            IngestMark::new("orders-2", b.0, b.1).unwrap(),
+        ])
+        .unwrap();
+        c
+    };
+    let first = env
+        .commit(
+            &env.snapshot(),
+            shared("w1", (None, 10), (None, 3), "a.parquet"),
+        )
+        .unwrap();
+    let log = env.log(first.version);
+    for (app, version) in [
+        ("krishiv.ingest/orders-1", 10),
+        ("krishiv.ingest/orders-2", 3),
+    ] {
+        assert!(
+            log.iter()
+                .any(|a| a["txn"]["appId"] == app && a["txn"]["version"] == version),
+            "{app}"
+        );
+    }
+    let moved = shared("w2", (Some(10), 11), (Some(2), 4), "b.parquet");
+    let e = env.commit(&env.snapshot(), moved).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivIngestFenced);
+    assert!(e.to_string().contains("orders-2"), "{e}");
+    assert_eq!(env.latest(), first.version, "no commit was made");
 }
 
 /// A winner that does not touch the stream's mark is no fence, and the write that landed is

@@ -92,7 +92,7 @@ use iceberg::spec::TableMetadata;
 use krishiv_common::error::{
     InternalError, KrishivError, KrishivUnsupportedFeature, NotNullAssertViolation,
 };
-use krishiv_exec::planner::{IngestMark, WriteRequest};
+use krishiv_exec::planner::{IngestMarks, WriteRequest};
 use krishiv_exec::{GlobalState, LocalState, Sink, SinkStatus, TaskContext};
 use krishiv_types::batch::Batch;
 use tokio::sync::{mpsc, oneshot};
@@ -165,8 +165,8 @@ pub(crate) struct IcebergWriteSink {
     write_id: String,
     /// The caller's `krishiv.write.idempotencyKey` (E34).
     idempotency_key: Option<String>,
-    /// The push-ingest mark the append moves with its rows.
-    ingest_mark: Option<IngestMark>,
+    /// The push-ingest marks the append moves with its rows.
+    ingest_marks: IngestMarks,
     clock: Arc<dyn CommitClock>,
     /// The columns sketched, when the write has statistics (PR-54b).
     sketch_columns: Option<Arc<[SketchColumn]>>,
@@ -298,7 +298,7 @@ impl IcebergWriteSink {
         target: Arc<WriteTarget>,
         request: &WriteRequest,
     ) -> Result<Self, KrishivError> {
-        let ingest_mark = request.ingest_mark()?;
+        let ingest_marks = request.ingest_marks()?;
         let mut sink = Self::build(
             target,
             &request.input_schema,
@@ -307,7 +307,7 @@ impl IcebergWriteSink {
             None,
         )?
         .with_idempotency_key(request.idempotency_key());
-        sink.ingest_mark = ingest_mark;
+        sink.ingest_marks = ingest_marks;
         Ok(sink)
     }
 
@@ -393,7 +393,7 @@ impl IcebergWriteSink {
             has_required,
             write_id,
             idempotency_key: None,
-            ingest_mark: None,
+            ingest_marks: IngestMarks::default(),
             clock: Arc::new(IoClock { handle }),
             sketch_columns,
             overwrite,
@@ -501,7 +501,7 @@ impl IcebergWriteSink {
             written.delete().await;
             return Ok(());
         }
-        if self.ingest_mark.is_some() && entries.is_empty() {
+        if !self.ingest_marks.is_empty() && entries.is_empty() {
             written.delete().await;
             return Err(internal(
                 "a push-ingest write without rows has no commit to hold its mark".to_owned(),
@@ -531,9 +531,7 @@ impl IcebergWriteSink {
         if let Some(columns) = &self.sketch_columns {
             new.statistics = union_tasks(columns, sketches, ctx.consumer().reservation());
         }
-        if let Some(mark) = &self.ingest_mark {
-            new.set_ingest_mark(mark.clone());
-        }
+        new.set_ingest_marks(self.ingest_marks.clone());
         // From here the commit loop owns cleanup (design note §7.4).
         written.armed = false;
         let query_id = ctx.query().id().0.to_string();

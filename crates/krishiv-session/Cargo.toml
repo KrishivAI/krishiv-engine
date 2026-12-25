@@ -147,6 +147,10 @@ required-features = ["telemetry-logs"]
 workspace = true
 
 [[test]]
+name = "push_ingest"
+required-features = ["delta"]
+
+[[test]]
 name = "delta_tables"
 required-features = ["delta"]
 

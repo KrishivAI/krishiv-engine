@@ -250,7 +250,7 @@ impl DeltaMvTable {
             table: self.label(),
             write_id: file_uuid(),
             idempotency_key: None,
-            ingest_mark: None,
+            ingest_marks: krishiv_exec::planner::IngestMarks::default(),
             operation: CommitOperation::Write,
             operation_parameters: vec![
                 ("mode".to_owned(), Some("Append".to_owned())),
@@ -423,7 +423,7 @@ impl DeltaMvTable {
                 table: name.clone(),
                 write_id: file_uuid(),
                 idempotency_key: None,
-                ingest_mark: None,
+                ingest_marks: krishiv_exec::planner::IngestMarks::default(),
                 operation: CommitOperation::Write,
                 operation_parameters: vec![
                     ("mode".to_owned(), Some("Overwrite".to_owned())),

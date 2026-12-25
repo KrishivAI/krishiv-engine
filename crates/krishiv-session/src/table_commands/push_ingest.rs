@@ -1,27 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A push ingest stream: groups of a caller's rows appended to one Delta or Iceberg table, each
-//! in one commit with the caller's offset.
+//! committed with the caller's offset.
 //!
 //! The table keeps the stream's last offset (its *mark*), written by the same commit as the rows,
 //! so a caller that lost the connection opens the stream again, learns the mark and goes on after
 //! it. A commit succeeds only while the table's mark is the one this stream last wrote: of two
-//! callers with one stream id, the later commit fails (`KRISHIV_INGEST_FENCED`).
+//! callers with one stream id, the later commit fails (`KRISHIV_INGEST_FENCED`). Within one runtime
+//! the newer caller ends the older one as soon as it opens the stream.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
 
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
+use futures::future::{Either, select};
 use futures::{Stream, StreamExt as _};
-use krishiv_common::error::{
-    KrishivError, KrishivIngestMarkLost, KrishivIngestTableChanged, KrishivIngestUnsupportedTable,
-};
-use krishiv_exec::planner::{INGEST_MARK_OPTION, IngestMark, check_stream_id, shown_offset};
+use krishiv_common::error::{KrishivError, KrishivIngestMarkLost, KrishivIngestUnsupportedTable};
+use krishiv_exec::planner::check_stream_id;
 use krishiv_plan::analyzer::TableColumn;
+use tokio::sync::{oneshot, watch};
 
-use super::declared_writes::refuse_changed_columns;
 use super::ingest::{IfTableExists, IfTableMissing, IngestTarget, carried, columns_of};
-use super::row_level::Swept;
+use super::push_group::{Call, Member, PushClock, Submission, fenced, taken_over};
+use crate::ingest_streams::{Listed, Record};
 use crate::session::Session;
 
 /// The table and the stream of a push ingest.
@@ -59,12 +61,19 @@ pub struct PushIngest {
     committed: Option<i64>,
     /// A group failed or was dropped midway: the table's mark is no longer known here.
     ended: bool,
+    call: Call,
+    /// Its entry in `system.ingest_streams`.
+    listed: Listed,
+    /// The commit joined for the next group.
+    member: Option<Member>,
 }
 
 /// What a check of the target finds.
-struct Found {
-    columns: Vec<TableColumn>,
-    mark: Option<i64>,
+pub(super) struct Found {
+    /// The table's resolved name.
+    name: Vec<String>,
+    pub(super) columns: Vec<TableColumn>,
+    pub(super) mark: Option<i64>,
 }
 
 impl PushIngest {
@@ -74,7 +83,36 @@ impl PushIngest {
         self.committed
     }
 
-    /// Appends one group in one commit, and returns how many rows it held.
+    /// Ends when a newer call of this runtime opens the same stream, with this call's error
+    /// (`KRISHIV_INGEST_FENCED`); it never ends otherwise. [`Self::append`] watches for it by
+    /// itself: this is for the time between groups.
+    pub fn taken_over(&self) -> impl Future<Output = KrishivError> + Send + 'static {
+        let over = self.call.watch();
+        let error = fenced(&self.target, &self.stream, self.committed);
+        async move {
+            taken_over(over).await;
+            error
+        }
+    }
+
+    /// Joins the next commit into the table, for the group that starts now: the groups of the
+    /// streams that are open on one table at the same time go into it in one commit, which is due
+    /// `linger` after its first stream joined, or once they hold `max_bytes` together.
+    ///
+    /// Streams share a commit when they have the same principal, session settings and columns.
+    /// The caller ends the batches it gives [`Self::append`] when the clock says so: the others
+    /// wait for them. A stream that fails, or is dropped, leaves the commit to the others. A
+    /// second call before `append` returns a clock of the same commit.
+    pub fn join(&mut self, linger: Duration, max_bytes: u64) -> PushClock {
+        self.member
+            .get_or_insert_with(|| {
+                Member::join(self.call.lane(), &self.session, &self.schema, linger)
+            })
+            .clock(max_bytes)
+    }
+
+    /// Appends one group in one commit, and returns how many rows it held. After [`Self::join`]
+    /// other streams' groups are in the same commit; without it the group has its own.
     ///
     /// Each batch comes with its last offset; the last one becomes the table's mark. A group ends
     /// where `batches` ends. A group without a batch commits nothing.
@@ -84,7 +122,7 @@ impl PushIngest {
     ///
     /// # Errors
     /// The stream's first error, with nothing written; `KRISHIV_INGEST_FENCED` when another call
-    /// moved the mark; `KRISHIV_INGEST_TABLE_CHANGED` when the table's columns are no longer those
+    /// moved the mark or, in this runtime, opened the stream; `KRISHIV_INGEST_TABLE_CHANGED` when the table's columns are no longer those
     /// the stream was opened on; the access and write errors of an `INSERT`.
     pub async fn append(
         &mut self,
@@ -102,16 +140,19 @@ impl PushIngest {
             schema: Arc::clone(&self.schema),
             matched: self.matched.clone(),
             committed: self.committed,
+            over: self.call.watch(),
+            record: Arc::clone(self.listed.record()),
         };
+        let member = self
+            .member
+            .take()
+            .unwrap_or_else(|| Member::alone(self.call.lane(), &self.session));
         let batches = Box::pin(batches);
         let written = self
             .session
-            .on_executor(async move {
-                let catalog = Arc::clone(&group.session.state.catalog);
-                // The spill file of the group goes with it, written or not.
-                Swept::new(catalog, group.append(batches)).await
-            })
-            .await?;
+            .on_executor(async move { group.append(batches, member).await })
+            .await
+            .inspect_err(|e| self.listed.record().failed(e))?;
         self.ended = false;
         let Some((rows, last)) = written else {
             return Ok(0);
@@ -121,7 +162,16 @@ impl PushIngest {
     }
 }
 
-/// One group on its way into the table.
+impl Drop for PushIngest {
+    fn drop(&mut self) {
+        if *self.call.watch().borrow() {
+            let error = fenced(&self.target, &self.stream, self.committed);
+            self.listed.record().failed(&error);
+        }
+    }
+}
+
+/// One group on its way to disk.
 struct Group {
     session: Session,
     target: IngestTarget,
@@ -129,6 +179,8 @@ struct Group {
     schema: SchemaRef,
     matched: Vec<TableColumn>,
     committed: Option<i64>,
+    over: watch::Receiver<bool>,
+    record: Arc<Record>,
 }
 
 impl Group {
@@ -136,60 +188,62 @@ impl Group {
     async fn append(
         self,
         batches: impl Stream<Item = Result<(RecordBatch, i64), KrishivError>> + Send + Unpin + 'static,
+        member: Member,
     ) -> Result<Option<(u64, i64)>, KrishivError> {
-        let columns = columns_of(&self.schema)?;
         let (viewed, carry) = carried(Arc::clone(&self.schema))?;
         // Offsets are 0 or more, so a negative one says that no batch came.
         let last = Arc::new(AtomicI64::new(-1));
         let seen = Arc::clone(&last);
+        let record = Arc::clone(&self.record);
         let batches = batches.map(move |item| {
             let (batch, offset) = item?;
             let batch = carry(batch)?;
             seen.store(offset, Ordering::Relaxed);
+            record.staged(batch.num_rows(), batch.get_array_memory_size());
             Ok(batch)
         });
-        let table = self
-            .session
-            .spool("push_ingest", batches, std::future::ready(Ok(viewed)))
-            .await?;
+        let table = {
+            let ready = std::future::ready(Ok(viewed));
+            let spool = Box::pin(self.session.spool("push_ingest", batches, ready));
+            // Once the group is handed in, its commit looks at `over` and answers.
+            match select(spool, Box::pin(taken_over(self.over.clone()))).await {
+                Either::Left((table, _)) => table?,
+                Either::Right(_) => {
+                    return Err(fenced(&self.target, &self.stream, self.committed));
+                }
+            }
+        };
         let last = last.load(Ordering::Relaxed);
         if last < 0 {
             return Ok(None);
         }
-        let rows = table.file().num_rows();
-        let mark = IngestMark::new(&self.stream, self.committed, last)?;
-        // Access and the table are looked at again for every group: a stream is open for long.
-        let now = self.session.push_table(&self.target, &self.stream).await?;
-        let quoted = self.target.quoted();
-        mark.check(now.mark, &quoted)?;
-        let case_sensitive = self.session.query_env().analysis.conf.case_sensitive;
-        refuse_changed_columns(&quoted, &self.matched, &now.columns, case_sensitive).map_err(
-            |e| {
-                KrishivError::from(KrishivIngestTableChanged {
-                    table_name: quoted.clone(),
-                    stream_id: self.stream.clone(),
-                    change: e.to_string(),
-                    committed: shown_offset(self.committed),
-                })
-            },
-        )?;
-        let (hidden, entry) = self
-            .session
-            .state
-            .catalog
-            .put_hidden_provider(columns.clone(), Arc::new(table));
-        self.session
-            .hidden_frame(&hidden, entry, &columns)
-            .write_to_table(&quoted)
-            .option(INGEST_MARK_OPTION, &mark.to_string())
-            .append()
-            .await?;
-        Ok(Some((rows, last)))
+        let (done, landed) = oneshot::channel();
+        member.submit(Submission {
+            rows: table.file().num_rows(),
+            table: Arc::new(table),
+            session: self.session,
+            target: self.target,
+            stream: self.stream,
+            schema: self.schema,
+            matched: self.matched,
+            committed: self.committed,
+            last,
+            over: self.over,
+            record: self.record,
+            done,
+        });
+        let landed = landed.await.map_err(|_| {
+            crate::session::internal("a push ingest commit ended without a result".to_owned())
+        })?;
+        landed.map(Some)
     }
 }
 
 impl Session {
     /// Opens a push ingest stream of batches of `schema` into an existing Delta or Iceberg table.
+    ///
+    /// An older call of this runtime with the same stream id ends (`KRISHIV_INGEST_FENCED`); a
+    /// commit of it that is running is waited for, so the offset answered here is the last one.
     ///
     /// The caller continues after [`PushIngest::committed`]. The columns are matched by name, as
     /// `DataFrame.writeTo(table).append()` matches them, when the first group is written.
@@ -223,14 +277,35 @@ impl Session {
         columns_of(&schema)?;
         let session = self.clone();
         self.on_executor(async move {
-            let found = session.push_table(&target, &stream).await?;
+            let mut found = session.push_table(&target, &stream).await?;
+            let listed = session.state.runtime.ingest_streams.open(
+                &session.state.principal,
+                krishiv_common::names::quote_parts(&found.name),
+                &stream,
+            );
+            let lane = session
+                .state
+                .runtime
+                .pushes
+                .lane(std::mem::take(&mut found.name));
+            let (call, took_over) = Call::open(&lane, &stream);
+            // A call whose connection broke is gone from the lane, but its commit may still run.
+            if took_over || lane.is_busy() {
+                lane.settled().await;
+                found = session
+                    .push_table(&target, &stream)
+                    .await
+                    .inspect_err(|e| listed.record().failed(e))?;
+            }
             if start == PushStart::Resume && found.mark.is_none() {
-                return Err(KrishivIngestMarkLost {
+                let lost = KrishivError::from(KrishivIngestMarkLost {
                     table_name: target.quoted(),
                     stream_id: stream,
-                }
-                .into());
+                });
+                listed.record().failed(&lost);
+                return Err(lost);
             }
+            listed.record().opened(found.mark);
             Ok(PushIngest {
                 session,
                 target,
@@ -239,13 +314,20 @@ impl Session {
                 matched: found.columns,
                 committed: found.mark,
                 ended: false,
+                call,
+                listed,
+                member: None,
             })
         })
         .await
     }
 
     /// The target's columns and mark now, after the access check of an `INSERT` into it.
-    async fn push_table(&self, target: &IngestTarget, stream: &str) -> Result<Found, KrishivError> {
+    pub(super) async fn push_table(
+        &self,
+        target: &IngestTarget,
+        stream: &str,
+    ) -> Result<Found, KrishivError> {
         let env = self.query_env();
         let quoted = target.quoted();
         if let Some(parts) = self.writer_declared_parts(&quoted, &env)? {
@@ -265,6 +347,7 @@ impl Session {
                 .filter(|p| p.capabilities().ingest_marks)
                 .ok_or_else(|| unsupported(&quoted))?;
             return Ok(Found {
+                name: declared.meta.ident.parts(),
                 mark: provider.ingest_mark(stream).await?,
                 columns: declared.meta.columns.clone(),
             });
@@ -279,6 +362,11 @@ impl Session {
             let columns = env.catalog.delta.columns(&source, label.clone()).await?;
             let opened = env.catalog.delta.open(&source, label).await?;
             return Ok(Found {
+                name: vec![
+                    "spark_catalog".to_owned(),
+                    table.namespace.clone(),
+                    table.name.clone(),
+                ],
                 mark: opened.ingest_mark(stream).await?,
                 columns,
             });

@@ -51,7 +51,7 @@ use std::time::Duration;
 use arrow_array::RecordBatch;
 use delta_kernel::actions::deletion_vector::DeletionVectorDescriptor;
 use delta_kernel::expressions::PredicateRef;
-use krishiv_exec::planner::IngestMark;
+use krishiv_exec::planner::IngestMarks;
 
 pub use self::run::commit;
 pub(crate) use self::run::{
@@ -151,10 +151,10 @@ pub struct StagedCommit {
     /// action (app id [`idempotency_app_id`], version 1); a table whose snapshot has it already
     /// gets no commit ([`Committed::deduplicated`]).
     pub idempotency_key: Option<String>,
-    /// The push-ingest mark this commit moves (design `0.4-push-ingest` §4): a `txn` action
-    /// (app id [`ingest_app_id`], the offset as its version), written only on a snapshot that
-    /// still holds the expected offset.
-    pub ingest_mark: Option<IngestMark>,
+    /// The push-ingest marks this commit moves (design `0.4-push-ingest` §4): a `txn` action
+    /// each (app id [`ingest_app_id`], the offset as its version), written only on a snapshot that
+    /// still holds every expected offset.
+    pub ingest_marks: IngestMarks,
     /// The operation.
     pub operation: CommitOperation,
     /// `commitInfo.operationParameters`, already stringified.

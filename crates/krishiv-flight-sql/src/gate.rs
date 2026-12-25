@@ -23,6 +23,7 @@ use futures::stream::Peekable;
 use prost::Message;
 use tonic::{Request, Response, Status, Streaming};
 
+use crate::ingest_proto::{OPEN_STREAM_TYPE_URL, OpenStream};
 use crate::metrics::Command;
 use crate::server::FlightSqlServer;
 use crate::session_options::{
@@ -71,6 +72,8 @@ pub(crate) enum FlightRpc {
     PreparedUpdate,
     /// `DoPut(CommandStatementIngest)`: a bulk load.
     Ingest,
+    /// `DoPut(krishiv.ingest.v1.OpenStream)`: a push ingest stream.
+    OpenStream,
     /// The `SetSessionOptions` action.
     SetSessionOptions,
     /// The `GetSessionOptions` action.
@@ -134,6 +137,7 @@ impl FlightRpc {
         match Any::decode(descriptor.cmd.as_ref()) {
             Ok(any) if any.type_url == CommandStatementUpdate::type_url() => Self::Update,
             Ok(any) if any.type_url == CommandStatementIngest::type_url() => Self::Ingest,
+            Ok(any) if any.type_url == OPEN_STREAM_TYPE_URL => Self::OpenStream,
             Ok(any) if any.type_url == CommandPreparedStatementQuery::type_url() => {
                 Self::PreparedBind
             }
@@ -179,6 +183,7 @@ pub(crate) fn check_flight(rpc: &FlightRpc) -> Result<(), Status> {
         | FlightRpc::PreparedBind
         | FlightRpc::PreparedUpdate
         | FlightRpc::Ingest
+        | FlightRpc::OpenStream
         | FlightRpc::SetSessionOptions
         | FlightRpc::GetSessionOptions
         | FlightRpc::CloseSession => Ok(()),
@@ -388,6 +393,16 @@ impl FlightService for FlightGate {
                 };
                 self.0.counted(Command::Ingest, result)
             }
+            FlightRpc::OpenStream => {
+                let open = command
+                    .and_then(|any| OpenStream::decode(any.value).ok())
+                    .ok_or_else(|| Status::invalid_argument("a malformed OpenStream"));
+                let result = match open {
+                    Ok(open) => self.0.do_put_open_stream(open, stream, &request).await,
+                    Err(s) => Err(s),
+                };
+                self.0.counted(Command::OpenStream, result)
+            }
             _ => self.refuse("DoPut"),
         }
     }
@@ -582,6 +597,12 @@ mod tests {
         assert_eq!(FlightRpc::of_descriptor(&info), FlightRpc::PreparedInfo);
         let ingest = put(any_of(&arrow_flight::sql::CommandStatementIngest::default()));
         assert_eq!(FlightRpc::of_put(Some(&ingest)), FlightRpc::Ingest);
+        let open = Any {
+            type_url: OPEN_STREAM_TYPE_URL.to_owned(),
+            value: OpenStream::default().encode_to_vec().into(),
+        };
+        let open = put(open.encode_to_vec());
+        assert_eq!(FlightRpc::of_put(Some(&open)), FlightRpc::OpenStream);
         assert!(matches!(
             FlightRpc::of_put(Some(&FlightData::new())),
             FlightRpc::Malformed(_)

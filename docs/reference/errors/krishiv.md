@@ -436,6 +436,70 @@ SQLSTATE `22023`. Only operators see its details: a server sends a client the me
 The request id <requestId> was already used for another request. Send a new request id for a different request.
 ~~~
 
+## KRISHIV_INGEST_FENCED
+
+SQLSTATE `55000`.
+
+~~~text
+Another call has taken over the ingest stream <streamId> of the table <tableName>: the table holds the offset <found>, this call expected <expected>. Nothing of this group was written. If no other program uses this stream id, open the stream again and go on after the offset it answers.
+~~~
+
+## KRISHIV_INGEST_IDLE
+
+SQLSTATE `HY008`.
+
+~~~text
+No record batch came on the ingest stream <streamId> for <timeout>; the call was ended. Every row up to the last answered offset is in the table. Open the stream again when there is more to send.
+~~~
+
+## KRISHIV_INGEST_LIMIT
+
+SQLSTATE `53400`.
+
+~~~text
+Cannot use another ingest stream: at most <limit> <limitName> are allowed. Nothing was written. End a stream that is no longer needed, or go on with a stream id that is already in use there.
+~~~
+
+## KRISHIV_INGEST_MARK_LOST
+
+SQLSTATE `55000`.
+
+~~~text
+The table <tableName> holds no offset for the ingest stream <streamId>, although the call asked to resume it. Nothing was written: what the table already has of the stream is unknown. Compare the table with the source, then open the stream as new.
+~~~
+
+## KRISHIV_INGEST_OFFSET
+
+SQLSTATE `22023`.
+
+~~~text
+A batch of the ingest stream <streamId> covers the offsets after <prev> up to <last>, but the last accepted offset is <seen>. The batch was not written. Open the stream again and send what follows the offset it answers.
+~~~
+
+## KRISHIV_INGEST_STREAM_ID
+
+SQLSTATE `22023`.
+
+~~~text
+An ingest stream id has 1 to <maxLength> characters, each a letter A-Z or a-z, a digit, "_" or "-".
+~~~
+
+## KRISHIV_INGEST_TABLE_CHANGED
+
+SQLSTATE `55000`.
+
+~~~text
+The table <tableName> changed while the ingest stream <streamId> was open: <change>. The rows after the offset <committed> were not written. Open the stream again; it is checked against the table as it is now.
+~~~
+
+## KRISHIV_INGEST_UNSUPPORTED_TABLE
+
+SQLSTATE `0A000`.
+
+~~~text
+The table <tableName> cannot take an ingest stream: it has no place to keep the stream's offset with the rows. Delta and Iceberg tables have.
+~~~
+
 ## KRISHIV_INSUFFICIENT_PERMISSIONS
 
 SQLSTATE `42501`.

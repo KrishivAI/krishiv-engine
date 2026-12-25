@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// krishiv.ingest.v1: push ingest over Arrow Flight `DoPut`. A client sends record batches with the
+// offsets of its source; the server appends them to a Delta or Iceberg table and commits the rows
+// and the last offset together, so a client that starts again after any failure sends no row twice.
+//
+// The client sends the descriptor with the Arrow schema, then record batches. It closes its side to
+// commit what is staged and end the call. An error is a gRPC status with the error class and
+// SQLSTATE; the answer to every one is to open the stream again and go on after `Opened.committed`.
+//
+// A public surface (ADR 0026): fields and enum values are only added, never renumbered, renamed,
+// retyped or removed, and a reader ignores fields it does not know; a breaking change is a `v2`
+// package beside this one. `crates/krishiv-flight-sql/src/ingest_proto.rs` has the Rust messages.
+syntax = "proto3";
+
+package krishiv.ingest.v1;
+
+// Client: `FlightDescriptor.cmd` of the first message, packed in `google.protobuf.Any` with the type
+// URL `type.googleapis.com/krishiv.ingest.v1.OpenStream`.
+message OpenStream {
+  // Needs `schema`.
+  optional string catalog = 1;
+  // Absent: the session's current schema.
+  optional string schema = 2;
+  // The table; it must exist.
+  string table = 3;
+  // 1 to 64 characters of A-Z, a-z, 0-9, "_" and "-". One writer at a time uses a stream id.
+  string stream_id = 4;
+  Start start = 5;
+  // The longest wait before a commit, at least 1,000. The server may lower it: `Opened.linger_ms`.
+  optional uint32 linger_ms = 6;
+}
+
+enum Start {
+  // Refused.
+  START_UNSPECIFIED = 0;
+  // The stream may be new. An offset the table already holds is answered, not an error.
+  START_NEW = 1;
+  // The table must hold an offset of the stream: KRISHIV_INGEST_MARK_LOST otherwise.
+  START_RESUME = 2;
+}
+
+// Client: `FlightData.app_metadata` of every record batch. The batch covers the offsets after `prev`
+// up to and including `last`; offsets are 0 or more. Empty metadata is the message with `last` 0 and
+// no `prev`. A batch without rows moves the offset on, but is committed only with the next rows.
+message BatchOffsets {
+  // `last` of the batch before, or `Opened.committed` for the first one. Absent only for the first
+  // batch of a stream without a committed offset.
+  optional int64 prev = 1;
+  int64 last = 2;
+}
+
+// Server: `PutResult.app_metadata` of every answer.
+message StreamAnswer {
+  oneof answer {
+    // Exactly once, first. It does not wait for a batch.
+    Opened opened = 1;
+    // Once per table commit.
+    Committed committed = 2;
+  }
+}
+
+message Opened {
+  // The last offset the table holds. Absent: it holds none of this stream.
+  optional int64 committed = 1;
+  // The limits in force for this call.
+  uint32 linger_ms = 2;
+  uint64 max_staged_bytes = 3;
+  uint32 idle_timeout_ms = 4;
+}
+
+message Committed {
+  // The table holds every row up to and including this offset.
+  int64 offset = 1;
+  // The rows of this commit.
+  uint64 rows = 2;
+}

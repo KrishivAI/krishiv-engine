@@ -284,9 +284,9 @@ async fn keyed_version(
     Ok(found)
 }
 
-/// Passes when the write has no push-ingest mark or `snapshot` holds the offset it expects.
+/// Passes when the write has no push-ingest marks or `snapshot` holds the offset each expects.
 /// Every attempt runs on a snapshot this passed for, and a commit that lands on it is the next
-/// version, so no other commit can move the mark in between.
+/// version, so no other commit can move a mark in between.
 ///
 /// # Errors
 /// `KRISHIV_INGEST_FENCED`; a store failure.
@@ -295,11 +295,11 @@ async fn check_ingest_mark(
     snapshot: &SnapshotRef,
     p: &Arc<Prepared>,
 ) -> Result<(), KrishivError> {
-    let Some(mark) = &p.staged.ingest_mark else {
-        return Ok(());
-    };
-    let held = held_ingest_mark(engine, snapshot, mark.stream(), &p.staged.table).await?;
-    mark.check(held, &p.staged.table)
+    for mark in &p.staged.ingest_marks {
+        let held = held_ingest_mark(engine, snapshot, mark.stream(), &p.staged.table).await?;
+        mark.check(held, &p.staged.table)?;
+    }
+    Ok(())
 }
 
 /// The offset `snapshot` holds for the push-ingest stream `stream`; `None` when it holds none.
@@ -418,7 +418,7 @@ fn transaction(
     if let Some(key) = &p.staged.idempotency_key {
         txn = txn.with_transaction_id(super::idempotency_app_id(key), 1);
     }
-    if let Some(mark) = &p.staged.ingest_mark {
+    for mark in &p.staged.ingest_marks {
         txn = txn.with_transaction_id(super::ingest_app_id(mark.stream()), mark.offset());
     }
     if let Some(sink) = &p.staged.sink {

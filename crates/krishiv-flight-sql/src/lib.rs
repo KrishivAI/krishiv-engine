@@ -13,9 +13,13 @@ pub mod encode;
 mod gate;
 pub mod handles;
 mod ingest;
+#[cfg(feature = "client")]
+mod ingest_client;
+mod ingest_proto;
 mod metadata;
 pub mod metrics;
 mod prepared;
+mod push_ingest;
 pub mod server;
 mod service;
 pub mod session_options;
@@ -30,7 +34,10 @@ pub use cookies::{SessionCookie, session_cookie, set_session_cookie};
 pub use encode::{EncodeLimits, encode_results};
 pub use gate::FlightGate;
 pub use handles::{HandleId, HandleLimits, Handles, Inserted};
+#[cfg(feature = "client")]
+pub use ingest_client::{IngestError, IngestOptions, IngestStream};
 pub use metrics::{Command, Outcome, RequestCount, Requests};
+pub use push_ingest::PushLimits;
 pub use server::{FlightSqlConfig, FlightSqlServer, HANDLES_CONSUMER, SweepGuard};
 pub use sessions::{Exit, Holds, Release, SessionState, Sessions, mint_session_id};
 pub use sql_info::{ServerInfo, sql_info_data};

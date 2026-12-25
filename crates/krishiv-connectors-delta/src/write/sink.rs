@@ -24,7 +24,7 @@ use krishiv_common::error::{
     TableOrViewAlreadyExists, UnsupportedFeatureTableOperation,
 };
 use krishiv_exec::planner::{
-    IngestMark, TableCapabilities, TableProvider, WriteMode, WriteRequest,
+    IngestMarks, TableCapabilities, TableProvider, WriteMode, WriteRequest,
 };
 use krishiv_exec::{
     GlobalState, LocalState, QueryContext, ScanPushdown, Sink, SinkStatus, TaskContext,
@@ -325,7 +325,7 @@ impl TableProvider for NewDeltaTable {
             mode: Mode::Append,
             write_id: write_id(request)?,
             idempotency_key: request.idempotency_key(),
-            ingest_mark: None,
+            ingest_marks: IngestMarks::default(),
             reads_target: false,
             limits: RetryLimits::default(),
             files: file_limits(request)?,
@@ -424,7 +424,7 @@ pub(crate) fn writer(
         mode,
         write_id: write_id(request)?,
         idempotency_key: request.idempotency_key(),
-        ingest_mark: request.ingest_mark()?,
+        ingest_marks: request.ingest_marks()?,
         reads_target: request
             .options
             .get(READS_TARGET_OPTION)
@@ -469,7 +469,7 @@ pub(super) fn row_level_sink(
         mode: Mode::RowLevel(Arc::new(plan)),
         write_id,
         idempotency_key,
-        ingest_mark: None,
+        ingest_marks: IngestMarks::default(),
         reads_target: true,
         limits,
         files: FileLimits::default(),
@@ -536,7 +536,7 @@ pub struct DeltaWriteSink {
     /// `krishiv.write.idempotencyKey` (E34).
     idempotency_key: Option<String>,
     /// `krishiv.write.ingestMark`: only an append of an existing table has one.
-    ingest_mark: Option<IngestMark>,
+    ingest_marks: IngestMarks,
     reads_target: bool,
     limits: RetryLimits,
     files: FileLimits,
@@ -1560,7 +1560,7 @@ impl DeltaWriteSink {
         // a blind append without files. A truncate or `replaceWhere` still commits its removes.
         if matches!(self.mode, Mode::Append | Mode::Dynamic) && written.adds.is_empty() {
             g.release_writers();
-            if self.ingest_mark.is_some() {
+            if !self.ingest_marks.is_empty() {
                 // A caller that took this for a commit would move its stream past rows that a
                 // resuming client then sends again.
                 return Err(Failure::NotCommitted(internal(
@@ -1574,7 +1574,7 @@ impl DeltaWriteSink {
             table: name.clone(),
             write_id: self.write_id.clone(),
             idempotency_key: self.idempotency_key.clone(),
-            ingest_mark: self.ingest_mark.clone(),
+            ingest_marks: self.ingest_marks.clone(),
             operation: CommitOperation::Write,
             operation_parameters: parameters,
             operation_metrics: metrics,
