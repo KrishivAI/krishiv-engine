@@ -14,6 +14,7 @@ use krishiv_common::error::{
 };
 
 use super::super::commit::{CommitClock, CommitOutcome, CommitTable};
+use super::super::mv::mark_of;
 use super::super::scan::{parse_manifest, read_capped, read_manifest_files, snapshot_refs};
 use crate::plan::entry::{ContentKind, EntryStatus};
 
@@ -39,6 +40,10 @@ pub(crate) struct ExpireArgs {
     /// `max_concurrent_deletes`: how many file deletes run at once (one when absent, at most
     /// [`MAX_CONCURRENT_DELETES`]).
     pub(crate) max_concurrent_deletes: Option<usize>,
+    /// A run nobody asked for (a streaming query's own expiry): it also keeps, on every branch,
+    /// each snapshot from the head back to every streaming sink's newest commit mark, and drops
+    /// no ref. `false` is the procedure, which does what Java's does.
+    pub(crate) automatic: bool,
 }
 
 /// What an expire removes from the table's metadata.
@@ -133,7 +138,9 @@ pub(crate) fn plan(
             continue;
         }
         let Some(t) = ts(r.snapshot_id) else {
-            dropped.push(name.clone());
+            if !args.automatic {
+                dropped.push(name.clone());
+            }
             continue;
         };
         let (own_max_ref_age, _) = match &r.retention {
@@ -141,7 +148,7 @@ pub(crate) fn plan(
             | SnapshotRetention::Tag { max_ref_age_ms } => (*max_ref_age_ms, ()),
         };
         let max_ref_age = own_max_ref_age.unwrap_or(defaults.max_ref_age_ms);
-        if now.saturating_sub(t) > max_ref_age {
+        if !args.automatic && now.saturating_sub(t) > max_ref_age {
             dropped.push(name.clone());
         } else {
             kept_refs.push((name, r));
@@ -173,6 +180,13 @@ pub(crate) fn plan(
                 } else {
                     break;
                 }
+            }
+        }
+    }
+    if args.automatic {
+        for (_, r) in &kept_refs {
+            if matches!(r.retention, SnapshotRetention::Branch { .. }) {
+                retained.extend(back_to_marks(meta, r.snapshot_id));
             }
         }
     }
@@ -238,6 +252,33 @@ pub(crate) fn plan(
         plan.schemas.sort_unstable();
     }
     Ok(plan)
+}
+
+/// The snapshots from `head` back to the oldest of the sinks' newest commit marks, both
+/// included; empty when no ancestor carries a mark. All of them, not only the marked ones: a
+/// restarted sink finds its mark by parent pointers from the head, and a missing parent ends
+/// that walk as "no mark".
+fn back_to_marks(meta: &TableMetadata, head: i64) -> Vec<i64> {
+    let mut chain = Vec::new();
+    let mut seen = HashSet::new();
+    let mut sinks = HashSet::new();
+    let mut keep = 0;
+    let mut at = meta.snapshot_by_id(head);
+    while let Some(s) = at {
+        if !seen.insert(s.snapshot_id()) {
+            break;
+        }
+        chain.push(s.snapshot_id());
+        // The first mark of a sink on this walk is its newest one.
+        if let Some((sink, _)) = mark_of(s)
+            && sinks.insert(sink)
+        {
+            keep = chain.len();
+        }
+        at = s.parent_snapshot_id().and_then(|p| meta.snapshot_by_id(p));
+    }
+    chain.truncate(keep);
+    chain
 }
 
 /// The snapshots the kept refs reference: a branch its head and every ancestor, a tag its head
