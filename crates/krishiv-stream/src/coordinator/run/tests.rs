@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_common::error::{ErrorClass, InternalError, KrishivError};
 use krishiv_types::stream::{
     EpochId, EpochRecord, NoDataEpoch, SourceId, SourceOffset, SourceSplit, SplitId, TaskId,
 };
@@ -732,7 +732,11 @@ async fn another_writers_record_ends_the_attempt_and_the_loop_refuses_later_call
         .await;
     assert!(theirs.is_ok());
     let mut run = new_loop(&io, &store);
-    assert!(run.run_epoch(10, &[]).await.is_err());
+    let taken = run.run_epoch(10, &[]).await.err();
+    assert_eq!(
+        taken.map(|e| e.error_class()),
+        Some(ErrorClass::ConcurrentStreamLogUpdate)
+    );
     assert!(
         io.start_epochs().is_empty(),
         "no task started on a record that is not ours"

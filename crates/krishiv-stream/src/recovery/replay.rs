@@ -36,6 +36,9 @@ pub struct ReplayFiles {
     pub cuts: BTreeMap<EpochId, Result<EpochCut, CheckpointFileError>>,
     /// The commit markers above the restored checkpoint.
     pub markers: BTreeSet<EpochId>,
+    /// An operator's fence lies above the restored checkpoint: nothing says which of two branches
+    /// was committed, so a start that finds two is refused.
+    pub operator_fence: bool,
     /// The splits the restored checkpoint holds a position of, or knows as ended.
     pub positioned: BTreeSet<SourceSplit>,
 }
@@ -103,6 +106,17 @@ pub enum ReplayError {
         "epoch {0} was committed or had a checkpoint, and no complete chain of records holds it"
     )]
     NotOnChain(EpochId),
+    /// After an operator's fence, two branches could each be the committed one.
+    #[error(
+        "epochs {chosen} and {other} are on different branches above the restored checkpoint, and \
+         after an operator's fence nothing says which one was committed; run a full refresh"
+    )]
+    TwoBranches {
+        /// The newest epoch of the branch with the higher epoch.
+        chosen: EpochId,
+        /// The newest epoch of the other one.
+        other: EpochId,
+    },
     /// There is no epoch number above the newest one.
     #[error("the epoch number is exhausted")]
     Exhausted,
@@ -116,7 +130,8 @@ impl From<ReplayError> for KrishivError {
             ReplayError::Exhausted => InternalError { message }.into(),
             ReplayError::MissingRecord { .. }
             | ReplayError::MissingCut { .. }
-            | ReplayError::NotOnChain(_) => refused_file(message, None),
+            | ReplayError::NotOnChain(_)
+            | ReplayError::TwoBranches { .. } => refused_file(message, None),
         }
     }
 }
@@ -154,8 +169,9 @@ impl ReplayFiles {
     }
 }
 
-/// Decides what a start with `files` replays. A record's `start_slot` plays no part: only a
-/// rollback, which no entry of this build names, leaves out the records of the runs it undid.
+/// Decides what a start with `files` replays. The records, cuts and commit markers of runs
+/// a rollback undid are not in `files` ([`crate::checkpoint_log::CheckpointLog::replay_files`]);
+/// their names still count in `newest_name`, so no new epoch reuses one.
 ///
 /// # Errors
 /// [`ReplayError`]: the start is refused; going on could read input again under another epoch or
@@ -190,6 +206,7 @@ pub fn plan_replay(files: &ReplayFiles) -> Result<Replay, ReplayError> {
         .filter(|e| above(e))
         .collect();
     let mut chain: Option<Vec<EpochId>> = None;
+    let mut other = None;
     // Every walk runs, also below the chosen top: a hole on any of them refuses the start.
     for (top, stored) in records.iter().rev() {
         if !fixed(top, stored) {
@@ -198,8 +215,15 @@ pub fn plan_replay(files: &ReplayFiles) -> Result<Replay, ReplayError> {
         let Some(walked) = walk(*top, files.restored, &records, &fixed)? else {
             continue;
         };
-        if chain.is_none() && must_hold.iter().all(|e| walked.contains(e)) {
-            chain = Some(walked);
+        if !must_hold.iter().all(|e| walked.contains(e)) {
+            continue;
+        }
+        match &chain {
+            None => chain = Some(walked),
+            Some(chosen) if files.operator_fence && !chosen.contains(top) => {
+                other.get_or_insert(*top);
+            }
+            Some(_) => {}
         }
     }
     let chain = match (chain, must_hold.last()) {
@@ -209,6 +233,9 @@ pub fn plan_replay(files: &ReplayFiles) -> Result<Replay, ReplayError> {
     };
 
     let top = chain.last().copied();
+    if let (Some(chosen), Some(other)) = (top, other) {
+        return Err(ReplayError::TwoBranches { chosen, other });
+    }
     let follows = top.or(files.restored);
     let newest = files
         .newest_name

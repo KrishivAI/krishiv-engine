@@ -491,6 +491,8 @@ async fn files_of_starts_below_the_rollback_are_left_out() {
         };
         let bytes = cut.encode(slot, W).unwrap();
         put(&store, &cut_path(EpochId(epoch)), bytes).await;
+        let marker = encode_marker(EpochId(epoch), W).unwrap();
+        put(&store, &marker_path(EpochId(epoch)), marker).await;
     }
 
     let files = log
@@ -504,5 +506,6 @@ async fn files_of_starts_below_the_rollback_are_left_out() {
         .collect();
     assert_eq!(records, [(6, true), (7, false), (8, false)]);
     assert_eq!(files.cuts.keys().map(|e| e.0).collect::<Vec<_>>(), [6]);
+    assert_eq!(files.markers, BTreeSet::from([EpochId(6)]));
     assert_eq!(files.newest_name, Some(EpochId(8)));
 }

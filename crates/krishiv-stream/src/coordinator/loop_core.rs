@@ -22,8 +22,10 @@ use super::source_commit::SourceCommits;
 use super::store::{CheckpointStore, CreateOutcome, PutOutcome};
 use super::write::{Write, WriteDone, WriteKind, WriteLane};
 use crate::ack::BarrierAck;
+use crate::checkpoint_file::concurrent_update;
 use crate::checkpoint_log::{HINT_DIR, hint_path, hint_slot};
 use crate::log_entry::{EntryBody, EntryHeader, encode_entry, entry_path};
+use crate::record::{cut_path, record_path};
 use crate::recovery::token::replaced;
 use crate::source::ReadUnit;
 use crate::task::{AckKind, SourceControl};
@@ -750,7 +752,9 @@ impl<'a> LoopCore<'a> {
     }
 
     /// Checks a finished write: only `Created` goes on (R13). A taken log slot belongs to a newer
-    /// start or a fence, so this run was replaced (ADR 0085).
+    /// start or a fence, so this run was replaced (ADR 0085). A taken record or cut is
+    /// `CONCURRENT_STREAM_LOG_UPDATE`: the driver restarts in place while this run is the newest
+    /// start ([`crate::recovery::WriterClaim::name_taken`]).
     pub(crate) fn on_write(&self, done: WriteDone) -> Result<(EpochId, WriteKind), KrishivError> {
         match done.outcome {
             CreateOutcome::Created => Ok((done.epoch, done.kind)),
@@ -761,6 +765,12 @@ impl<'a> LoopCore<'a> {
                     .copied()
                     .unwrap_or(self.log_end.0);
                 Err(replaced(self.log_end.1.token, slot, None))
+            }
+            CreateOutcome::AlreadyExists if done.kind == WriteKind::Record => {
+                Err(concurrent_update(&record_path(done.epoch)))
+            }
+            CreateOutcome::AlreadyExists if done.kind == WriteKind::Cut => {
+                Err(concurrent_update(&cut_path(done.epoch)))
             }
             CreateOutcome::AlreadyExists => Err(internal(format!(
                 "the {:?} file of epoch {} was created by another writer",

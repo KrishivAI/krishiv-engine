@@ -610,6 +610,7 @@ async fn choose<C: StartChecks + Sync>(
         )
         .into());
     }
+    let restored_slot = chosen.as_ref().map(|(slot, _, _)| *slot);
     let (restored, depth, fall_back) = match (chosen, last_bad) {
         (Some((_, manifest, depth)), None) => (Some(manifest), depth, None),
         (Some((slot, manifest, depth)), Some(_)) => {
@@ -644,9 +645,13 @@ async fn choose<C: StartChecks + Sync>(
         (Some(_), Some(slot)) if given_up.is_none_or(|g| slot > g) => b_max,
         _ => None,
     };
-    let files = log
+    let mut files = log
         .replay_files(restored.as_ref(), required, header.rollback_slot)
         .await?;
+    // A checkpoint above the fence settled its branches, and a later rollback left them out.
+    files.operator_fence = header
+        .rebuilt_slot
+        .is_some_and(|fence| Some(fence) > restored_slot.max(header.rollback_slot));
     let replay = plan_replay(&files).map_err(KrishivError::from)?;
     let conf = match replay.conf {
         ConfSource::Session => None,

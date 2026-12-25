@@ -112,6 +112,24 @@ async fn a_start_that_another_one_followed_was_replaced() {
 }
 
 #[tokio::test]
+async fn a_taken_name_is_retried_only_while_the_runs_entry_is_the_newest() {
+    let (_, log) = ran(&[1]).await;
+    let claim = with_token(5).claim;
+    let slot = start(&log, &with_token(5), &Fake::default())
+        .await
+        .unwrap()
+        .start_slot;
+    let taken = concurrent_update(&record_path(EpochId(2)));
+    assert!(claim.name_taken(&log, slot, &taken).await.unwrap());
+    let other = KrishivError::from(InternalError {
+        message: "not a taken name".to_owned(),
+    });
+    assert!(!claim.name_taken(&log, slot, &other).await.unwrap());
+    start(&log, &with_token(6), &Fake::default()).await.unwrap();
+    assert!(!claim.name_taken(&log, slot, &taken).await.unwrap());
+}
+
+#[tokio::test]
 async fn an_in_run_restart_takes_only_the_slot_after_its_own_entry() {
     let (_, log) = ran(&[1]).await;
     let first = start(&log, &with_token(5), &Fake::default()).await.unwrap();

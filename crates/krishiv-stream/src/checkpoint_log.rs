@@ -9,6 +9,8 @@
 //! file that does not decode (a [`CheckpointFileError`], which recovery weighs: a damaged
 //! checkpoint may be fallen back from, an intact newer one may not).
 
+use std::collections::BTreeSet;
+
 use krishiv_common::error::KrishivError;
 use krishiv_types::stream::{EpochId, SourceSplit};
 
@@ -268,7 +270,8 @@ impl CheckpointLog {
     /// What a start from `restored` plans its replay on: the records, cuts and commit markers
     /// above it. `required` is the newest checkpoint's epoch after a fall-back to an older one.
     /// Records and cuts of starts below `rollback_slot` do not count: they are left out (also when
-    /// only their body is damaged), and only their names keep their epochs taken.
+    /// only their body is damaged), as are their epochs' commit markers, and only their names keep
+    /// their epochs taken.
     ///
     /// # Errors
     /// The store's error.
@@ -299,6 +302,7 @@ impl CheckpointLog {
                     }));
             }
         }
+        let mut undone = BTreeSet::new();
         for name in self.root.list("epochs").await? {
             let Some(stem) = name.strip_suffix(".json") else {
                 continue;
@@ -316,16 +320,20 @@ impl CheckpointLog {
             }
             // A file gone since the listing is left out: the plan refuses it if it is needed.
             if is_cut {
-                if let Some(bytes) = self.root.get(&cut_path(epoch)).await?
-                    && !rolled_back(EpochCut::decode_start_slot(&bytes))
-                {
-                    let cut = EpochCut::decode(epoch, &bytes).map(|cut| cut.body);
-                    files.cuts.insert(epoch, cut);
+                if let Some(bytes) = self.root.get(&cut_path(epoch)).await? {
+                    if rolled_back(EpochCut::decode_start_slot(&bytes)) {
+                        undone.insert(epoch);
+                    } else {
+                        let cut = EpochCut::decode(epoch, &bytes).map(|cut| cut.body);
+                        files.cuts.insert(epoch, cut);
+                    }
                 }
-            } else if let Some(bytes) = self.root.get(&record_path(epoch)).await?
-                && !rolled_back(RecordHeader::decode(epoch, &bytes).map(|h| h.start_slot))
-            {
-                files.records.insert(epoch, stored_record(epoch, &bytes));
+            } else if let Some(bytes) = self.root.get(&record_path(epoch)).await? {
+                if rolled_back(RecordHeader::decode(epoch, &bytes).map(|h| h.start_slot)) {
+                    undone.insert(epoch);
+                } else {
+                    files.records.insert(epoch, stored_record(epoch, &bytes));
+                }
             }
         }
         files.markers = self
@@ -333,7 +341,7 @@ impl CheckpointLog {
             .await?
             .into_iter()
             .map(EpochId)
-            .filter(|epoch| above(*epoch))
+            .filter(|epoch| above(*epoch) && !undone.contains(epoch))
             .collect();
         Ok(files)
     }

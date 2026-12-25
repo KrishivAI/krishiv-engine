@@ -152,6 +152,33 @@ fn the_markers_choose_the_branch() {
 }
 
 #[test]
+fn after_an_operators_fence_two_branches_need_a_marker() {
+    // 9 and 10 both follow 8.
+    let mut two = files(
+        Some(7),
+        &[(8, Some(7), true), (9, Some(8), true), (10, Some(8), true)],
+    );
+    two.operator_fence = true;
+    let refused = Err(ReplayError::TwoBranches {
+        chosen: EpochId(10),
+        other: EpochId(9),
+    });
+    assert_eq!(plan_replay(&two), refused);
+    // A marker both chains hold decides nothing.
+    two.markers = BTreeSet::from([EpochId(8)]);
+    assert_eq!(plan_replay(&two), refused);
+    two.markers = BTreeSet::from([EpochId(9)]);
+    assert_eq!(plan(&two).chain, ids(&[8, 9]));
+    // An epoch without its cut has no fixed input and is no candidate.
+    let mut open = files(
+        Some(7),
+        &[(8, Some(7), true), (9, Some(8), true), (10, Some(8), false)],
+    );
+    open.operator_fence = true;
+    assert_eq!(plan(&open).chain, ids(&[8, 9]));
+}
+
+#[test]
 fn a_fall_back_needs_the_epoch_of_the_newest_checkpoint() {
     let mut fall_back = files(Some(7), &[(8, Some(7), true), (9, Some(8), false)]);
     fall_back.required = Some(EpochId(9));

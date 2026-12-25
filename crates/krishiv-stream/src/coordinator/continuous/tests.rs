@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use futures::FutureExt;
 use futures::future::BoxFuture;
-use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_common::error::{ErrorClass, InternalError, KrishivError};
 use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, SplitId, TaskId};
 use tokio::sync::{Notify, mpsc};
 
@@ -1698,3 +1698,23 @@ async fn a_restart_tells_the_last_committed_checkpoint_again() {
 }
 
 mod fall_back;
+
+#[tokio::test(start_paused = true)]
+async fn another_writers_record_or_cut_ends_the_attempt() {
+    for theirs in [cut_path(EpochId(1)), record_path(EpochId(2))] {
+        let log = Log::default();
+        let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+        let cadence = cadence(Duration::from_secs(60), 1, 1);
+        let put = store.inner.put_if_absent(&theirs, b"not ours").await;
+        assert!(put.is_ok());
+        let mut lp = new_loop(&io, &store, &cadence);
+        let _start = started(&mut lp, &io).await;
+        let ended = tokio::time::timeout(Duration::from_secs(10), lp.run()).await;
+        let error = ended.unwrap_or_else(|_| panic!("the run goes on past {theirs}"));
+        assert_eq!(
+            error.err().map(|e| e.error_class()),
+            Some(ErrorClass::ConcurrentStreamLogUpdate),
+            "{theirs}"
+        );
+    }
+}

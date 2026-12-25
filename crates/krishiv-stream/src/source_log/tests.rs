@@ -142,18 +142,50 @@ async fn unread_input_found_under_other_options_is_refused() -> TestResult {
     let mut log = SourceLog::read(&root, SOURCE).await?;
     log.append(&root, entry("old", "a", &[]), WRITER).await?;
     log.append(&root, entry("old", "b", &[]), WRITER).await?;
-    log.check_options("old", None)?;
-    log.check_options("new", Some(1))?;
-    let e = log.check_options("new", Some(0)).err().ok_or("accepted")?;
+    log.check_options("old", None, None)?;
+    log.check_options("new", Some(1), None)?;
+    let e = log
+        .check_options("new", Some(0), None)
+        .err()
+        .ok_or("accepted")?;
     let message = text(&e);
     assert!(message.contains("sources/2/1"), "{message}");
     assert!(message.contains("new id"), "{message}");
-    assert!(log.check_options("new", None).is_err());
+    assert!(log.check_options("new", None, None).is_err());
     // A voided entry is not judged and gives no files.
     log.append(&root, entry("new", "c", &[1]), WRITER).await?;
-    let log = SourceLog::read(&root, SOURCE).await?;
-    log.check_options("new", Some(0))?;
+    let mut log = SourceLog::read(&root, SOURCE).await?;
+    log.check_options("new", Some(0), None)?;
     let sizes: Vec<usize> = log.batches().iter().map(Vec::len).collect();
     assert_eq!(sizes, [1, 0, 1]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rollback_voids_the_unread_entries_of_the_starts_it_undid() -> TestResult {
+    let root = root();
+    let mut log = SourceLog::read(&root, SOURCE).await?;
+    for file in ["a", "b", "c"] {
+        assert!(log.append(&root, entry("old", file, &[]), WRITER).await?);
+    }
+    // The entries are of the start in slot 4: a rollback there or below undid none of them.
+    assert!(log.check_options("new", Some(0), Some(4)).is_err());
+    let sizes: Vec<usize> = log.batches().iter().map(Vec::len).collect();
+    assert_eq!(sizes, [1, 1, 1], "a refused start voids nothing");
+    log.check_options("new", Some(0), Some(5))?;
+    let sizes: Vec<usize> = log.batches().iter().map(Vec::len).collect();
+    assert_eq!(sizes, [1, 0, 0], "the covered entry stays");
+
+    // Another writer takes the next number: the voids wait for the entry this log creates.
+    let theirs = entry("new", "theirs", &[]).encode(WriterId([2; 16]))?;
+    root.create("sources/2/3", theirs).await?;
+    assert!(!log.append(&root, entry("new", "d", &[]), WRITER).await?);
+    assert!(log.append(&root, entry("new", "d", &[]), WRITER).await?);
+
+    // They are on disk now: no rollback has to be named again.
+    let mut log = SourceLog::read(&root, SOURCE).await?;
+    log.check_options("new", Some(0), None)?;
+    let sizes: Vec<usize> = log.batches().iter().map(Vec::len).collect();
+    assert_eq!(sizes, [1, 0, 0, 1, 1]);
     Ok(())
 }

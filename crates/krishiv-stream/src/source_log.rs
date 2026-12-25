@@ -7,9 +7,9 @@
 //!
 //! An entry carries the hash of the options that decide which files belong to the source
 //! ([`options_hash`]). Entries that the restored positions do not cover are replayed, so a start
-//! under other options refuses them ([`SourceLog::check_options`]) before it writes anything.
-//! `voids` names earlier entries that a rollback took out of the log: their numbers stay used, their
-//! files do not count.
+//! under other options refuses them ([`SourceLog::check_options`]) before it writes anything. One of
+//! an update that was rolled back is **voided** instead: its number stays used, its files do not
+//! count. The next entry the run writes names it in `voids`, so later runs need not judge it again.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -187,6 +187,8 @@ pub struct SourceLog {
     source: SourceId,
     entries: Vec<SourceLogEntry>,
     voided: BTreeSet<u64>,
+    /// The voided entries that no entry of the log names yet.
+    unwritten_voids: BTreeSet<u64>,
 }
 
 impl SourceLog {
@@ -207,6 +209,7 @@ impl SourceLog {
             source,
             entries: Vec::with_capacity(numbers.len()),
             voided: BTreeSet::new(),
+            unwritten_voids: BTreeSet::new(),
         };
         for (n, found) in (0_u64..).zip(numbers) {
             let path = source_log_path(source, n);
@@ -254,51 +257,68 @@ impl SourceLog {
             .collect()
     }
 
-    /// Checks that the entries still to be read were found under the options of `options_hash`.
-    /// `covered` is the newest entry that the restored positions cover; the entries up to it are
-    /// done with, whatever options they were found under.
+    /// Judges the entries still to be read that were found under other options than those of
+    /// `options_hash`: one written by a start below `rollback_slot` belongs to an update that was
+    /// rolled back and is voided, any other refuses the start. `covered` is the newest entry that
+    /// the restored positions cover; the entries up to it are done with, whatever options they were
+    /// found under. A refusal voids nothing.
     ///
     /// # Errors
     /// A refusal that names the source, the entry and the way out.
     pub fn check_options(
-        &self,
+        &mut self,
         options_hash: &str,
         covered: Option<u64>,
+        rollback_slot: Option<u64>,
     ) -> Result<(), KrishivError> {
-        let changed = (0_u64..).zip(&self.entries).find(|(n, entry)| {
-            covered.is_none_or(|covered| *n > covered)
-                && !self.voided.contains(n)
-                && entry.options_hash != options_hash
-        });
-        match changed {
-            None => Ok(()),
+        let (rolled_back, kept): (Vec<_>, Vec<_>) = (0_u64..)
+            .zip(&self.entries)
+            .filter(|(n, entry)| {
+                covered.is_none_or(|covered| *n > covered)
+                    && !self.voided.contains(n)
+                    && entry.options_hash != options_hash
+            })
+            .map(|(n, entry)| (n, entry.start_slot))
+            .partition(|(_, start)| rollback_slot.is_some_and(|rollback| *start < rollback));
+        match kept.first() {
+            None => {
+                for (n, _) in rolled_back {
+                    self.voided.insert(n);
+                    self.unwritten_voids.insert(n);
+                }
+                Ok(())
+            }
             Some((n, _)) => Err(refused_file(
                 format!(
                     "source {} has input that is not processed yet, found under another path or \
                      other file filters ({}). Start the query with the old options until that input \
                      is processed, or give the source a new id",
                     self.source,
-                    source_log_path(self.source, n)
+                    source_log_path(self.source, *n)
                 ),
                 None,
             )),
         }
     }
 
-    /// Creates `entry` as the log's next one and keeps it; `false` when the number is taken by
-    /// another run's entry, which is then to be adopted by reading the log again.
+    /// Creates `entry` as the log's next one and keeps it, with the entries voided since the last
+    /// one added to its `voids`; `false` when the number is taken by another run's entry, which is
+    /// then to be adopted by reading the log again: the caller ends the attempt with
+    /// `concurrent_update` of the entry's path, and the in-run restart reads the log to its end.
     ///
     /// # Errors
     /// The store's error.
     pub async fn append(
         &mut self,
         root: &CheckpointRoot,
-        entry: SourceLogEntry,
+        mut entry: SourceLogEntry,
         writer: WriterId,
     ) -> Result<bool, KrishivError> {
         let path = source_log_path(self.source, self.next());
+        entry.voids.extend(&self.unwritten_voids);
         let created = root.create_if_free(&path, entry.encode(writer)?).await?;
         if created {
+            self.unwritten_voids.clear();
             self.voided.extend(&entry.voids);
             self.entries.push(entry);
         }

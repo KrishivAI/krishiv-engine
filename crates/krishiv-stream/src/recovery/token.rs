@@ -8,8 +8,8 @@
 //! Without tokens every entry carries none, and the later start wins as before.
 
 use krishiv_common::error::{
-    KrishivError, KrishivStreamWriterFencedLowerToken, KrishivStreamWriterFencedReplaced,
-    KrishivStreamWriterFencedTokenRequired,
+    ErrorClass, KrishivError, KrishivStreamWriterFencedLowerToken,
+    KrishivStreamWriterFencedReplaced, KrishivStreamWriterFencedTokenRequired,
 };
 
 use super::start::Stop;
@@ -68,6 +68,25 @@ impl WriterClaim {
             Ok(_) => concurrent_update(&entry_path(slot)),
             Err(e) => e,
         }
+    }
+
+    /// Whether `error` is a taken epoch record, cut or source-log name that an in-run restart may
+    /// pass: nothing stands above `last_slot`, the newest entry this run wrote, so this run is
+    /// still the newest start. The driver then takes it as
+    /// [`crate::coordinator::attempts::FailureKind::Retryable`], which counts towards
+    /// `krishiv.stream.maxEpochAttempts`; the restart numbers its epochs above every name. A taken
+    /// `log/` slot always has an entry above, so it stays final. Ask once the run's writes ended.
+    ///
+    /// # Errors
+    /// When the store fails.
+    pub async fn name_taken(
+        &self,
+        log: &CheckpointLog,
+        last_slot: u64,
+        error: &KrishivError,
+    ) -> Result<bool, KrishivError> {
+        Ok(error.error_class() == ErrorClass::ConcurrentStreamLogUpdate
+            && log.above(last_slot, self.token).await?.is_none())
     }
 
     /// Whether the head allows this start: its token is not below the log's highest, and an
