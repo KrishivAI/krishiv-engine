@@ -702,11 +702,9 @@ jobs:
   # Spark's own PySpark Connect tests against `krishiv server` (P3-T030, PR-01/PR-01b). Downloaded
   # test code runs here, in the hosted-runner sandbox only. Each version runs the suite, then the
   # pass-list ratchet against `tests/pyspark/summary/<ver>.json`: a recorded pass that fails fails
-  # the job. `min_rate` is the blocking floor (percent); empty = report-only. 4.0.5 and 4.1.4 take
-  # 75 once the owner freezes the manifest, a first run is committed AND the denominator excludes the
-  # run's JVM-only conditional skips (this job passes no --oracle-junit; `ratchet` refuses --min-rate
-  # whenever `counts.skip > 0`, even with oracle exclusions: the run must have no remaining skips before
-  # the floor is enabled); 3.5.7 stays report-only.
+  # the job. `min_rate` is the blocking floor (percent) on the run's own rate, in which a skipped test
+  # counts as not passed; each is the rate of the nightly run of 12-21, so raise it with the rate.
+  # 3.5.10 stays report-only.
   pyspark-suite:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     needs: guard
@@ -718,11 +716,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { version: "4.3.0", sha: "98bc0212c947", python: "3.12", deps: "pandas<3 numpy pyarrow", min_rate: "", pyspark: "pyspark[connect]" }
-          - { version: "4.2.1", sha: "617618396087", python: "3.12", deps: "pandas<3 numpy pyarrow", min_rate: "", pyspark: "pyspark[connect]" }
-          - { version: "4.1.4", sha: "45b9b176e6e2", python: "3.12", deps: "pandas<3 numpy pyarrow", min_rate: "", pyspark: "pyspark[connect]" }
-          - { version: "4.0.5", sha: "b472a3aa3c4b", python: "3.12", deps: "pandas<3 numpy pyarrow", min_rate: "", pyspark: "pyspark[connect]" }
-          - { version: "3.5.10", sha: "8ae0c67e04f0", python: "3.11", deps: "pandas<2.3 numpy<2 pyarrow<18", min_rate: "", pyspark: "pyspark[connect]", report_only: "1" }
+          - { version: "4.3.0", sha: "98bc0212c947", python: "3.12", deps: "pandas<3 numpy pyarrow", min_rate: "53.71", pyspark: "pyspark[connect]" }
+          - { version: "4.2.1", sha: "617618396087", python: "3.12", deps: "pandas<3 numpy pyarrow", min_rate: "53.72", pyspark: "pyspark[connect]" }
+          - { version: "4.1.4", sha: "45b9b176e6e2", python: "3.12", deps: "pandas<3 numpy pyarrow", min_rate: "51.78", pyspark: "pyspark[connect]" }
+          - { version: "4.0.5", sha: "b472a3aa3c4b", python: "3.12", deps: "pandas<3 numpy pyarrow", min_rate: "56.53", pyspark: "pyspark[connect]" }
+          - { version: "3.5.10", sha: "8ae0c67e04f0", python: "3.11", deps: "pandas<2.3 numpy<2 pyarrow<18", min_rate: "50.45", pyspark: "pyspark[connect]", report_only: "1" }
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
