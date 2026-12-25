@@ -21,6 +21,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::model::{ErrorBody, Format, Manifest, State};
+use super::remote::Stored;
 use crate::auth::SessionOwner;
 
 /// How long a finished statement's record is kept (ADR 0067 §2).
@@ -497,6 +498,52 @@ impl Registry {
             true,
             forgotten.iter().filter_map(|r| r.close_result()).collect(),
         )
+    }
+
+    /// Whether `id` is a statement of this process, whoever its owner.
+    #[must_use]
+    pub(crate) fn knows(&self, id: &str) -> bool {
+        lock(&self.inner).records.contains_key(id)
+    }
+
+    /// Puts back a succeeded statement an earlier process uploaded, `age` after it finished.
+    /// `None` at shutdown; the record already there when another request restored it first
+    /// (the flag says whether this call added it).
+    pub(crate) fn restore(
+        &self,
+        id: &str,
+        owner: SessionOwner,
+        stored: Stored,
+        age: Duration,
+    ) -> Option<(Arc<Record>, bool)> {
+        let mut inner = lock(&self.inner);
+        if inner.closed {
+            return None;
+        }
+        if let Some(there) = inner.records.get(id) {
+            return Some((Arc::clone(there), false));
+        }
+        let now = Instant::now();
+        let format = stored.manifest.format;
+        let (state, _) = watch::channel(Snapshot {
+            state: State::Succeeded,
+            finished_at: Some(stored.finished_at),
+            finished: Some(now.checked_sub(age).unwrap_or(now)),
+            error: None,
+            result_bytes: stored.manifest.total_bytes(),
+            manifest: Some(Arc::new(stored.manifest)),
+        });
+        let record = Arc::new(Record {
+            id: id.to_owned(),
+            owner,
+            format,
+            created_at: stored.created_at,
+            state,
+            cancel: watch::Sender::new(false),
+            session: Mutex::new(None),
+        });
+        inner.records.insert(id.to_owned(), Arc::clone(&record));
+        Some((record, true))
     }
 
     /// Admits nothing more (`KRISHIV_SERVER_DRAINING`), at shutdown: every statement admitted
