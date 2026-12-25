@@ -11,8 +11,9 @@
 //! [`recompute`], the `groups` / `out` state of `RecomputeGroupsOp` (float and order-dependent aggregates);
 //! [`partitions`], the same recompute for operators with several rows per key (window partitions);
 //! [`ordered`], the states kept in sort order: top-N ([`ordered::TopN`]), as-of joins ([`ordered::AsOf`])
-//! and joins with no equality ([`ordered::ThetaJoin`]); and
-//! [`fixpoint`], the levels of a recursive CTE and the joins inside its recursive term.
+//! and joins with no equality ([`ordered::ThetaJoin`]);
+//! [`fixpoint`], the levels of a recursive CTE and the joins inside its recursive term; and
+//! [`serve_index`], the `pk` rows of `ServeIndexOp` (0.4 M5) with its state-mismatch check.
 
 pub mod agg_state;
 pub mod arrangement;
@@ -21,6 +22,7 @@ pub mod fixpoint;
 pub mod ordered;
 pub mod partitions;
 pub mod recompute;
+pub mod serve_index;
 pub mod variants;
 pub mod weighted;
 
