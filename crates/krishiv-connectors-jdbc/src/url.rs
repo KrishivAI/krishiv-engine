@@ -191,8 +191,40 @@ fn is_port(text: &str) -> bool {
     !digits.is_empty() && (1..=65535).contains(&value)
 }
 
+/// The text that access to a server's database is granted on: no user, password or option.
+#[cfg(feature = "driver")]
+pub(crate) fn place(scheme: &str, host: &str, port: u16, database: &str) -> String {
+    use std::fmt::Write as _;
+
+    let host = host.to_ascii_lowercase();
+    let mut place = if host.contains(':') && !host.starts_with('[') {
+        format!("{scheme}://[{host}]:{port}/")
+    } else {
+        format!("{scheme}://{host}:{port}/")
+    };
+    for byte in database.bytes() {
+        // Escaped, so that a database's name cannot pass for another path.
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_') {
+            place.push(char::from(byte));
+        } else {
+            // Writing to a string cannot fail.
+            let _ = write!(place, "%{byte:02X}");
+        }
+    }
+    place
+}
+
+/// Whether `host` can stand in the text that access is checked on.
+#[cfg(feature = "driver")]
+pub(crate) fn is_plain_host(host: &str) -> bool {
+    !host.is_empty()
+        && !host
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || "/?#@%\\".contains(c))
+}
+
 /// Java's `URLDecoder` over UTF-8: `+` is a space and a broken escape fails.
-fn decode(text: &str) -> Result<String, UrlError> {
+pub(crate) fn decode(text: &str) -> Result<String, UrlError> {
     let mut out = Vec::with_capacity(text.len());
     let mut bytes = text.bytes();
     while let Some(byte) = bytes.next() {

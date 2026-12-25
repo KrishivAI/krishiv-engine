@@ -139,7 +139,14 @@ impl Transaction {
         let (mut held, mut bytes) = (0, 0);
         for row in 0..rows {
             for (position, (array, column)) in columns.iter().zip(types).enumerate() {
-                let value = parameter(array.as_ref(), column.as_ref(), row, position, clock)?;
+                let value = parameter(
+                    array.as_ref(),
+                    column.as_ref(),
+                    row,
+                    position,
+                    clock,
+                    insert.dialect.date_text(),
+                )?;
                 bytes += value.size();
                 values.push(value);
             }
@@ -192,6 +199,6 @@ impl Transaction {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres"))]
 #[path = "transaction_tests.rs"]
 mod tests;

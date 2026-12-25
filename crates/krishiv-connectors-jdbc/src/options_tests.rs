@@ -133,3 +133,31 @@ fn the_last_of_two_spellings_wins() {
     );
     assert!(matches!(o.map(|o| o.source), Ok(Source::Table(t)) if t == "u"));
 }
+
+/// Every named driver takes its own database's URL and refuses another's, as `DriverManager` would.
+#[test]
+fn a_named_driver_takes_only_its_own_urls() {
+    let parse = |url: &str, driver: &str| {
+        Options::parse(
+            [("url", url), ("dbtable", "t"), ("driver", driver)],
+            Release::V4_2,
+        )
+        .err()
+    };
+    let urls = [
+        ("jdbc:postgresql://h/d", Database::PostgreSql),
+        ("jdbc:mysql://h/d", Database::MySql),
+        ("jdbc:sqlserver://h", Database::SqlServer),
+        ("jdbc:oracle:thin:@//h/d", Database::Oracle),
+    ];
+    for (class, database) in DRIVERS {
+        for (url, served) in urls {
+            let wanted = (served != database).then_some(url::UrlError::NotAccepted.into());
+            assert_eq!(parse(url, class), wanted, "{class} {url}");
+        }
+    }
+    assert_eq!(
+        parse("jdbc:mysql://h/d", "org.h2.Driver"),
+        Some(OptionError::Driver("org.h2.Driver".to_owned()))
+    );
+}

@@ -86,20 +86,9 @@ pub fn target(props: &Properties, roots: Vec<u8>) -> Result<Target, PropertyErro
 /// # Errors
 /// [`PropertyError`] for an address that [`target`] refuses.
 pub fn place(props: &Properties) -> Result<String, PropertyError> {
-    use std::fmt::Write as _;
-
     let (host, port) = address(props)?;
-    let mut place = format!("postgresql://{}:{port}/", host.to_ascii_lowercase());
-    for byte in props.get("PGDBNAME").unwrap_or_default().bytes() {
-        // Escaped, so that a database's name cannot pass for another path.
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_') {
-            place.push(char::from(byte));
-        } else {
-            // Writing to a string cannot fail.
-            let _ = write!(place, "%{byte:02X}");
-        }
-    }
-    Ok(place)
+    let database = props.get("PGDBNAME").unwrap_or_default();
+    Ok(crate::url::place("postgresql", host, port, database))
 }
 
 fn address(props: &Properties) -> Result<(&str, u16), PropertyError> {
@@ -109,11 +98,7 @@ fn address(props: &Properties) -> Result<(&str, u16), PropertyError> {
         return Err(PropertyError::HostList);
     }
     // The host ends up in the text that access is checked on.
-    if host.is_empty()
-        || host
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || "/?#@%\\".contains(c))
-    {
+    if !crate::url::is_plain_host(host) {
         return Err(PropertyError::Invalid("PGHOST"));
     }
     let port = crate::java::long(port)

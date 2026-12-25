@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Makes the target table ready, over one session, before the first row is sent.
 
-use crate::dialect::{ColumnType, Dialect, TypeRules};
+use crate::dialect::{ColumnType, Dialect, Failure, TypeRules};
 use crate::sql::Statement;
 use crate::write::columns::{ColumnError, Field, Names, create_list, insert_names};
 use crate::write::modes::{AlreadyExists, Plan, SaveMode, plan};
@@ -59,9 +59,11 @@ async fn exists(
     match session.run(&dialect.exists_text(table)).await {
         Ok(()) => Ok(true),
         Err(error)
-            if error
-                .state()
-                .is_some_and(|state| dialect.is_not_found(state)) =>
+            if dialect.is_not_found(Failure {
+                state: error.state(),
+                number: error.number(),
+                message: &error.to_string(),
+            }) =>
         {
             Ok(false)
         }
@@ -135,8 +137,10 @@ pub async fn prepare(
             let create = dialect.create_text(table, &list, &options.create_table_options);
             run(session, &create).await?;
             if !options.table_comment.is_empty() {
-                let comment = dialect.comment_text(table, &options.table_comment);
-                comment_failed = run(session, &comment).await.err().map(|e| e.to_string());
+                comment_failed = match dialect.comment_text(table, &options.table_comment) {
+                    Some(comment) => run(session, &comment).await.err().map(|e| e.to_string()),
+                    None => Some("Spark sets no table comment in this database".to_owned()),
+                };
             }
             Some(insert_names(shape.fields, None, shape.names)?)
         }
@@ -147,6 +151,6 @@ pub async fn prepare(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres"))]
 #[path = "target_tests.rs"]
 mod tests;

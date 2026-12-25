@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The engine's sink over [`Transaction`]: the only module of the write side that names engine types.
+//! The engine's sink over [`Transaction`]: with the `server` modules, the only part of the write side that
+//! names engine types.
 //!
 //! Each driver is one Spark task: one connection and one transaction, opened at its first row (Spark's
 //! `savePartition` opens none for an empty partition). `combine` cannot wait, so it hands the open
@@ -10,7 +11,6 @@
 //! does not notice that while it runs a statement, so a [`Cancel`] request goes out as well.
 
 use std::fmt;
-use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -28,11 +28,9 @@ use tokio::runtime::Handle;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::options::Isolation;
-use super::postgres::PgSession;
 use super::session::Session;
 use super::transaction::{Insert, Settings, Transaction, TransactionError};
 use crate::clock::{Clock, SparkLine};
-use crate::connect::{ConnectError, Target, cancel, connect};
 use crate::limits::Memory;
 
 type Result<T> = std::result::Result<T, KrishivError>;
@@ -46,6 +44,9 @@ impl Memory for Reservation {
 
 /// Asks the server to stop the statement a session is running.
 pub type Cancel = Arc<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>;
+
+/// Why a server could not be reached or refused the sign-in.
+pub type DialError = Box<dyn std::error::Error + Send + Sync>;
 
 /// A signed-in session.
 pub struct Dialled {
@@ -64,49 +65,7 @@ impl fmt::Debug for Dialled {
 /// Opens the connection of one partition.
 pub trait Dial: Send + Sync {
     /// A signed-in session whose buffers are reserved from `memory`.
-    fn dial(
-        &self,
-        memory: Reservation,
-    ) -> BoxFuture<'_, std::result::Result<Dialled, ConnectError>>;
-}
-
-/// Dials the server of a `url`.
-pub struct Server {
-    /// Where, and as whom.
-    pub target: Arc<Target>,
-    /// Whether the egress policy lets an address be dialled.
-    pub allowed: Arc<dyn Fn(IpAddr) -> bool + Send + Sync>,
-}
-
-impl fmt::Debug for Server {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Not the target: it holds the password.
-        f.debug_struct("Server").finish_non_exhaustive()
-    }
-}
-
-impl Dial for Server {
-    fn dial(
-        &self,
-        memory: Reservation,
-    ) -> BoxFuture<'_, std::result::Result<Dialled, ConnectError>> {
-        Box::pin(async move {
-            let session = connect(&self.target, |address| (self.allowed)(address), memory).await?;
-            let (target, address) = (Arc::clone(&self.target), session.address);
-            let token = session.client.cancel_token();
-            Ok(Dialled {
-                session: Box::new(PgSession::new(session.client, session.connection)),
-                cancel: Arc::new(move || {
-                    let (target, token) = (Arc::clone(&target), token.clone());
-                    Box::pin(async move {
-                        if let Err(error) = cancel(&target, address, &token).await {
-                            tracing::warn!(%error, "a JDBC cancel request was not sent");
-                        }
-                    })
-                }),
-            })
-        })
-    }
+    fn dial(&self, memory: Reservation) -> BoxFuture<'_, std::result::Result<Dialled, DialError>>;
 }
 
 /// What every partition of a write shares.
@@ -473,6 +432,6 @@ async fn commit(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres"))]
 #[path = "sink_tests.rs"]
 mod tests;

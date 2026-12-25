@@ -40,7 +40,7 @@ pub struct Names {
 }
 
 impl Names {
-    fn same(self, a: &str, b: &str) -> bool {
+    pub(crate) fn same(self, a: &str, b: &str) -> bool {
         a == b || (!self.case_sensitive && a.to_lowercase() == b.to_lowercase())
     }
 }

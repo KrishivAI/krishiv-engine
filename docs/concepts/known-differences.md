@@ -1119,7 +1119,7 @@ observed node has its own, so the count can exceed `n`.
 
 ## JDBC writes
 
-A source build with the `jdbc` feature writes to PostgreSQL ([JDBC](../connectors/jdbc.md)). These parts differ from Spark:
+A source build with the `jdbc` feature writes to PostgreSQL, MySQL and SQL Server ([JDBC](../connectors/jdbc.md)). These parts differ from Spark:
 
 - **Partitions.** `numPartitions=1` is kept to; a higher number does not limit the connections (Spark coalesces to it). A number
   below `1` is refused before the table is touched, where Spark finds it after emptying or creating the table.
@@ -1127,7 +1127,13 @@ A source build with the `jdbc` feature writes to PostgreSQL ([JDBC](../connector
   cannot work leaves the old table in place.
 - **Commits.** Partitions are committed one after another when all rows have been sent; a commit whose outcome is unknown fails
   with `KRISHIV_WRITE_COMMIT_STATE_UNKNOWN` and is not retried.
-- **Refused.** `partitionBy` (Spark ignores it), `sslrootcert`, databases other than PostgreSQL, `USING jdbc` and `saveAsTable`.
+- **MySQL encryption.** `sslMode=PREFERRED` (the default) and `REQUIRED` fail when the server has no TLS; Connector/J's `PREFERRED`
+  goes on without encryption. A password without TLS (`sslMode=DISABLED`) needs `allowPublicKeyRetrieval=true`.
+- **MySQL names and comments.** A backtick in a column name is doubled for every Spark version; Spark 4.0.0 does not double it and its
+  `CREATE TABLE` fails. A quote in `tableComment` is escaped for every version; before 4.2 Spark does not escape it, so MySQL refuses
+  the comment and Spark logs a warning.
+- **Refused.** `partitionBy` (Spark ignores it), `sslrootcert`, databases other than PostgreSQL, MySQL and SQL Server, connection
+  properties of a driver that change the result and are not followed, `USING jdbc` and `saveAsTable`.
 
 ## Delta Lake writes
 

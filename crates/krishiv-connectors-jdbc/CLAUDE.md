@@ -21,23 +21,35 @@ ADR 0068 (krishiv-internal).
 - `url.rs`: a `jdbc:postgresql:` URL and the driver options to connection properties, as pgjdbc (design 4.4).
 - `options.rs`: Spark's jdbc options.
 - `dialect.rs`: what differs between databases when Spark writes: DDL and insert text, column types, error states.
+- `dialect/common.rs`: the column types Spark gives a database that has no own one. `dialect/mysql.rs`, `dialect/sqlserver.rs`, `dialect/oracle.rs`: those databases' types, quoting, DDL and error numbers, per Spark version.
+- `dialect/read.rs`: the type Spark reads a column of those three databases as, from what a JDBC driver reports; no reader calls it yet.
 - `write/options.rs`: the options only a write reads. `write/modes.rs`: save mode to steps.
 - `write/columns.rs`: the column list of a `CREATE TABLE`, and the columns an insert names.
 - `write/commit.rs`: whether a failed `COMMIT` is known to have failed.
 - `write/connection.rs` (feature `postgres`): connection properties to the server a write dials, and the secret-free name access is granted on.
 - `clock/label.rs`: the way back, the text pgjdbc sends for a date or time.
-- `write/encode.rs` (feature `postgres`): one Arrow value as a parameter of the insert, typed and written as pgjdbc does.
-- `write/sink.rs` (feature `postgres`): the engine's sink over `write/transaction.rs`, one connection per driver, opened at its first row; `finalize` commits them in turn; a statement whose query is cancelled gets a cancel request. The write side's one module that names engine types.
-- `write/target.rs` (feature `postgres`): makes the target table ready before the first row.
-- `write/session.rs` (feature `postgres`): what a write asks of a signed-in session, whatever the database.
+- `write/encode.rs` (feature `driver`): one Arrow value as a parameter of the insert, typed and written as pgjdbc does.
+- `write/sink.rs` (feature `driver`): the engine's sink over `write/transaction.rs`, one connection per driver, opened at its first row; `finalize` commits them in turn; a statement whose query is cancelled gets a cancel request. Of the write side only this module and the `server.rs` files name engine types.
+- `write/target.rs` (feature `driver`): makes the target table ready before the first row.
+- `write/session.rs` (feature `driver`): what a write asks of a signed-in session, whatever the database.
 - `write/postgres.rs` (feature `postgres`): a session of PostgreSQL. It drives its connection itself and borrows nothing outside it, so the engine's sink can hold one per driver; dropping it closes the connection. `write/scripted.rs` is the tests' fake server.
-- `write/transaction.rs` (feature `postgres`): one partition's inserts in one transaction over a session, and its commit, which is sent once. Dropping it closes the connection.
+- `write/transaction.rs` (feature `driver`): one partition's inserts in one transaction over a session, and its commit, which is sent once. Dropping it closes the connection.
+- `write/postgres/wire.rs`, `write/postgres/server.rs`: a parameter's binary form; the server the sink dials.
+- `mysql/` (feature `mysql`), `sqlserver/` (feature `sqlserver`): `url.rs` reads the URL and properties as that database's JDBC driver, `session.rs` is its `Session`, `server.rs` what the sink dials. `sqlserver/value.rs`: typed parameters.
+- `write/postgres/unnamed.rs`: the transactions of the streaming sink on a PostgreSQL session, through unnamed statements only, so that it works behind PgBouncer.
+- `stream/` (feature `postgres`), the streaming sink `format("postgresql")`, design `design/0.4-stream-pg-sink.md`:
+  - `sink.rs`: the engine's `StreamSink`; staging in the tasks, one transaction per commit group in the coordinator.
+  - `options.rs`: its options. `checks.rs`: what is checked on the target before the first epoch. `types.rs`: which column type takes which field, and the value checks in the task.
+  - `mark.rs`: the mark row, who may change it, and what a group does given what it says. `group.rs`: a group and its mark in one transaction. `retry.rs`: which failures are tried again, and how an unknown `COMMIT` is settled from the mark.
+  - `stage.rs`: the staged files under the checkpoint root. `statement.rs`: the upsert and delete text and parameters. `server.rs`: what the sink dials.
 - `partition.rs`: Spark's partition `WHERE` clauses (`decimal.rs`: its `BigDecimal` rounding).
 - `java.rs`: Java's text parsing rules.
+- `tests/mysql_live.rs`: the MySQL write against a real server; ignored without `KRISHIV_TEST_MYSQL_URL`.
 
 ## Rules
 - The driver answers any sign-in request, so it never reads the server's first message before `signin.rs` passed it.
 - Text the caller wrote goes only through the extended protocol, and is parsed alone before the `COPY` that holds it.
-- A `COMMIT` whose result is unknown is never retried.
+- A `COMMIT` whose result is unknown is never retried in a batch write. The streaming sink reads its mark row first: only a group the mark does not hold is applied again.
+- The rows of a commit group and its mark change in one transaction, never apart.
 - A refusal writes no byte, and no error or log holds the password or the URL's parameters.
-- Driver, decoders and SQL text take plain data and Arrow; only one module may name engine types.
+- Driver, decoders and SQL text take plain data and Arrow; only `write/sink.rs`, `stream/sink.rs`, `stream/stage.rs` and the `server.rs` files may name engine types.

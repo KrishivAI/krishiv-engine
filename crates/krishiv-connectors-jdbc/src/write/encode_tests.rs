@@ -9,6 +9,10 @@ use arrow_array::{
     StringViewArray, TimestampMicrosecondArray,
 };
 use krishiv_kernels::datetime::{ZoneRef, resolve_zone};
+use tokio_postgres::types::private::BytesMut;
+use tokio_postgres::types::{Format, IsNull, ToSql, Type};
+
+use crate::write::postgres::wire::declared;
 
 fn berlin() -> ZoneRef {
     resolve_zone("Europe/Berlin").unwrap()
@@ -26,6 +30,7 @@ fn encoded<'a>(
         row,
         3,
         &Clock::new(&zone, SparkLine::V4),
+        DateText::WithOffset,
     )
 }
 

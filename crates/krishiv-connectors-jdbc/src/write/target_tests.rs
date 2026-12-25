@@ -32,7 +32,7 @@ async fn ready(
         },
         rules: TypeRules {
             release: Release::V4_2,
-            legacy_postgres_datetime: false,
+            legacy: false,
         },
     };
     let dialect = crate::dialect::of("jdbc:postgresql:").unwrap();

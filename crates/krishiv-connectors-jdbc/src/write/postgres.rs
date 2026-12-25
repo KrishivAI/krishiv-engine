@@ -2,6 +2,10 @@
 //! A session of PostgreSQL. It holds both halves of the driver, so its futures drive the connection
 //! themselves and borrow nothing outside it, and an engine can hold it between batches.
 
+pub mod server;
+mod unnamed;
+pub mod wire;
+
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
 use std::time::Duration;
@@ -11,8 +15,9 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::types::Type;
 use tokio_postgres::{Client, Statement};
 
+use self::wire::declared;
 use super::commit::{CommitResult, judge};
-use super::encode::{Parameter, declared};
+use super::encode::Parameter;
 use super::session::{CommitError, ServerError, Session};
 use super::transaction::{Insert, Settings};
 use crate::connect::server_message;

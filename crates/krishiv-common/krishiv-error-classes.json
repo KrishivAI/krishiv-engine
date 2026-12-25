@@ -722,6 +722,13 @@
     ],
     "sqlState" : "42501"
   },
+  "KRISHIV_SINK_WRITER_CONFLICT" : {
+    "message" : [
+      "Another run of the query commits to the table <table> as the <sink>: the newest commit was written by <stored>, this run is <writer>. Nothing was committed. Stop one of the two runs; a restored copy that is to go on beside the original needs its own query id and table."
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
+  },
   "KRISHIV_SPILL_CAP_EXCEEDED" : {
     "message" : [
       "Spilling <requestedBytes> more bytes would exceed the spill limit of <capBytes> bytes (<usedBytes> bytes are in use). Increase \"krishiv.spill.maxBytes\" or run fewer spilling queries at once."
@@ -845,11 +852,39 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_STREAM_COMMIT_MARK_LOST" : {
+    "message" : [
+      "The table <table> no longer holds the commit mark of sink <sink> of query <query>: the mark is at <stored>, and the checkpoint says group <expected> was committed. Group <group> was not committed, because its rows may be in the table already. The table or its mark row was restored, replaced or changed by hand. Check the table, then set the option onLostCommitMark to skip (leave the group out) or, with an upsertKey, to commit (write it again)."
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
+  },
   "KRISHIV_STREAM_FAILED_STARTS_LIMIT" : {
     "message" : [
       "The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_STREAM_SINK_KEY_NOT_UNIQUE" : {
+    "message" : [
+      "The upsertKey of the streaming sink has no usable unique index on the table <table>. Create one, or name the columns of an existing one: <sql>"
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
+  },
+  "KRISHIV_STREAM_SINK_KEY_UNPROVEN" : {
+    "message" : [
+      "The query does not prove that its rows for the table <table> are unique by the upsertKey<hint>, so which row stays could depend on the order of tasks. Choose a key that it proves, or set the option allowUnprovenKey to true to write anyway."
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
+  },
+  "KRISHIV_STREAM_SINK_MARK_TABLE" : {
+    "message" : [
+      "The streaming sink cannot use its mark table <table>: <reason>. Have its owner run: <sql>"
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
   },
   "KRISHIV_STREAM_STATE_ANCESTRY_LIMIT" : {
     "message" : [

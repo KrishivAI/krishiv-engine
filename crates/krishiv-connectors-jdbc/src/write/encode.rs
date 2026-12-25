@@ -6,8 +6,6 @@
 //! another type, so it is pgjdbc's and not the column's: a SMALLINT value is sent as `int4`. Dates
 //! and times have no declared type, and the server reads their text by the column.
 
-use std::error::Error;
-
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
     Date32Type, Decimal128Type, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type,
@@ -15,11 +13,9 @@ use arrow_array::types::{
 };
 use arrow_array::{Array, ArrayRef};
 use arrow_schema::DataType;
-use tokio_postgres::types::private::BytesMut;
-use tokio_postgres::types::{Format, IsNull, ToSql, Type};
 
 use crate::clock::Clock;
-use crate::dialect::ColumnType;
+use crate::dialect::{ColumnType, DateText};
 
 /// Why a value has no parameter. The text names the column by position, never the value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -77,91 +73,6 @@ impl Parameter<'_> {
     }
 }
 
-impl ToSql for Parameter<'_> {
-    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
-        match self {
-            Self::Null => return Ok(IsNull::Yes),
-            Self::Boolean(value) => out.extend_from_slice(&[u8::from(*value)]),
-            Self::Int(value) => out.extend_from_slice(&value.to_be_bytes()),
-            Self::Long(value) => out.extend_from_slice(&value.to_be_bytes()),
-            Self::Float(value) => out.extend_from_slice(&value.to_be_bytes()),
-            Self::Double(value) => out.extend_from_slice(&value.to_be_bytes()),
-            Self::Str(text) => out.extend_from_slice(text.as_bytes()),
-            Self::Bytes(bytes) => out.extend_from_slice(bytes),
-            Self::Text(text) => out.extend_from_slice(text.as_bytes()),
-        }
-        Ok(IsNull::No)
-    }
-
-    /// The statement is prepared with [`declared`] types, which these forms follow.
-    fn accepts(_: &Type) -> bool {
-        true
-    }
-
-    fn to_sql_checked(
-        &self,
-        ty: &Type,
-        out: &mut BytesMut,
-    ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
-        self.to_sql(ty, out)
-    }
-
-    fn encode_format(&self, _: &Type) -> Format {
-        match self {
-            Self::Str(_) | Self::Text(_) => Format::Text,
-            _ => Format::Binary,
-        }
-    }
-}
-
-/// The type a column's parameters are declared with; `UNKNOWN` leaves it to the server.
-#[must_use]
-pub fn declared(column: Option<&ColumnType>) -> Type {
-    let Some(column) = column else {
-        return Type::UNKNOWN;
-    };
-    match column {
-        ColumnType::Boolean => Type::BOOL,
-        ColumnType::Byte | ColumnType::Short | ColumnType::Int => Type::INT4,
-        ColumnType::Long => Type::INT8,
-        ColumnType::Float => Type::FLOAT4,
-        ColumnType::Double => Type::FLOAT8,
-        ColumnType::Decimal(..) => Type::NUMERIC,
-        ColumnType::String | ColumnType::Char(_) | ColumnType::Varchar(_) => Type::VARCHAR,
-        ColumnType::Binary => Type::BYTEA,
-        ColumnType::Date
-        | ColumnType::Timestamp
-        | ColumnType::TimestampNtz
-        | ColumnType::Time(_)
-        | ColumnType::TimestampNanos(_) => Type::UNKNOWN,
-        ColumnType::Array(element) => declared_array(element),
-    }
-}
-
-/// An array is declared by the name of its element's column type, whatever its depth.
-fn declared_array(element: &ColumnType) -> Type {
-    match element {
-        ColumnType::Array(inner) => declared_array(inner),
-        ColumnType::Boolean => Type::BOOL_ARRAY,
-        ColumnType::Byte | ColumnType::Short => Type::INT2_ARRAY,
-        ColumnType::Int => Type::INT4_ARRAY,
-        ColumnType::Long => Type::INT8_ARRAY,
-        ColumnType::Float => Type::FLOAT4_ARRAY,
-        ColumnType::Double => Type::FLOAT8_ARRAY,
-        ColumnType::Decimal(..) => Type::NUMERIC_ARRAY,
-        ColumnType::String => Type::TEXT_ARRAY,
-        ColumnType::Varchar(_) => Type::VARCHAR_ARRAY,
-        ColumnType::Char(_) => Type::BPCHAR_ARRAY,
-        // The text of these is read in the session's zone by either timestamp type.
-        ColumnType::Binary
-        | ColumnType::Date
-        | ColumnType::Timestamp
-        | ColumnType::TimestampNtz
-        | ColumnType::Time(_)
-        | ColumnType::TimestampNanos(_) => Type::UNKNOWN,
-    }
-}
-
 /// The parameter of one row of the column at `position`.
 ///
 /// # Errors
@@ -173,6 +84,7 @@ pub fn parameter<'a>(
     row: usize,
     position: usize,
     clock: &Clock<'_>,
+    style: DateText,
 ) -> Result<Parameter<'a>, EncodeError> {
     if array.is_null(row) || *array.data_type() == DataType::Null {
         return Ok(Parameter::Null);
@@ -213,15 +125,28 @@ pub fn parameter<'a>(
         ColumnType::Decimal(..) => array
             .as_primitive_opt::<Decimal128Type>()
             .map(|a| Parameter::Text(a.value_as_string(row))),
-        ColumnType::Date => array
-            .as_primitive_opt::<Date32Type>()
-            .map(|a| Parameter::Text(clock.date_text(a.value(row)))),
+        ColumnType::Date => array.as_primitive_opt::<Date32Type>().map(|a| {
+            Parameter::Text(match style {
+                DateText::WithOffset => clock.date_text(a.value(row)),
+                DateText::Plain => clock.date_element(a.value(row)),
+            })
+        }),
         ColumnType::Timestamp => array
             .as_primitive_opt::<TimestampMicrosecondType>()
-            .map(|a| Parameter::Text(clock.timestamp_text(a.value(row)))),
+            .map(|a| {
+                Parameter::Text(match style {
+                    DateText::WithOffset => clock.timestamp_text(a.value(row)),
+                    DateText::Plain => clock.timestamp_element(a.value(row)),
+                })
+            }),
         ColumnType::TimestampNtz => array
             .as_primitive_opt::<TimestampMicrosecondType>()
-            .map(|a| Parameter::Text(clock.timestamp_ntz_text(a.value(row)))),
+            .map(|a| {
+                Parameter::Text(match style {
+                    DateText::WithOffset => clock.timestamp_ntz_text(a.value(row)),
+                    DateText::Plain => clock.timestamp_ntz_shifted(a.value(row)),
+                })
+            }),
         ColumnType::Time(_) | ColumnType::TimestampNanos(_) | ColumnType::Array(_) => {
             return Err(unsupported);
         }
@@ -342,7 +267,7 @@ fn push_quoted(text: &mut String, element: &str) {
     text.push('"');
 }
 
-fn string(array: &dyn Array, row: usize) -> Option<&str> {
+pub(crate) fn string(array: &dyn Array, row: usize) -> Option<&str> {
     if let Some(strings) = array.as_string_view_opt() {
         return Some(strings.value(row));
     }
@@ -362,6 +287,6 @@ fn bytes(array: &dyn Array, row: usize) -> Option<&[u8]> {
     Some(array.as_binary_opt::<i64>()?.value(row))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres"))]
 #[path = "encode_tests.rs"]
 mod tests;
