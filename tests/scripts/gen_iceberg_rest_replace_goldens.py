@@ -17,8 +17,9 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from iceberg_golden_common import error_record
 from pyspark.sql import SparkSession
+
+from iceberg_golden_common import error_record
 
 SQL = """
 CREATE NAMESPACE r.db
