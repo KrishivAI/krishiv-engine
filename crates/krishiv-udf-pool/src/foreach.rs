@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The function of a streaming `foreach` sink, run in a sandboxed worker.
+//! The functions of the streaming `foreach` and `foreachBatch` sinks, run in a
+//! sandboxed worker.
 //!
 //! One call is one task: the rows of one micro-batch go to the worker as
 //! frames and the function sends no rows back. The function runs under the
@@ -22,10 +23,51 @@ use crate::worker::{PythonPayload, TaskEvent, Worker};
 /// The worker's name for a `foreach` function; not a Spark eval type.
 const FOREACH_EVAL_TYPE: i32 = -2;
 
+/// The worker's name for a `foreachBatch` function; not a Spark eval type.
+const FOREACH_BATCH_EVAL_TYPE: i32 = -3;
+
+/// The task conf keys that name a micro-batch's session and cached relation.
+const SESSION_ID: &str = "krishiv.foreachBatch.sessionId";
+const FRAME_ID: &str = "krishiv.foreachBatch.frameId";
+
+/// Answers a Spark Connect call that a `foreachBatch` function makes. It takes
+/// the method and the encoded request, which the worker wrote and nothing has
+/// checked, and returns the encoded responses.
+pub type ForeachRpc = Arc<dyn Fn(&str, &[u8]) -> Result<Vec<Vec<u8>>, RpcFailure> + Send + Sync>;
+
+/// A refused Spark Connect call, as a gRPC status.
+#[derive(Debug, Clone)]
+pub struct RpcFailure {
+    /// The gRPC status code.
+    pub code: i32,
+    /// The status message.
+    pub message: String,
+    /// The `grpc-status-details-bin` bytes; empty when there are none.
+    pub details: Vec<u8>,
+}
+
+/// A micro-batch that a `foreachBatch` function reads over Spark Connect.
+pub struct RemoteBatch {
+    /// The id of the session the query belongs to, as its client knows it.
+    pub session_id: String,
+    /// The id of the cached relation that holds the micro-batch.
+    pub frame_id: String,
+    /// Where the function's calls go.
+    pub rpc: ForeachRpc,
+}
+
+impl std::fmt::Debug for RemoteBatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteBatch")
+            .field("frame_id", &self.frame_id)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The `TaskContext` local property PySpark reads the batch id from.
 const BATCH_ID: &str = "streaming.sql.batchId";
 
-/// A session's `foreach` function, ready to run over micro-batches.
+/// A session's `foreach` or `foreachBatch` function, ready to run over micro-batches.
 pub struct ForeachFunction {
     pool: Pool,
     owner: Owner,
@@ -76,7 +118,37 @@ impl ForeachFunction {
     ///
     /// The function raised, the pool refused the task, or the worker died.
     pub fn run(&self, batches: Vec<RecordBatch>, batch_id: u64) -> Result<(), KrishivError> {
+        self.submit(batches, batch_id, (*self.conf).clone(), None)
+    }
+
+    /// Makes this the function of a `foreachBatch` sink, which runs with
+    /// [`ForeachFunction::run_batch`].
+    #[must_use]
+    pub fn for_each_batch(mut self) -> Self {
+        self.registered.payload.eval_type = FOREACH_BATCH_EVAL_TYPE;
+        self
+    }
+
+    /// Calls the function with the `DataFrame` of `batch` and `batch_id`, and
+    /// blocks until it returns.
+    ///
+    /// # Errors
+    ///
+    /// The function raised, the pool refused the task, or the worker died.
+    pub fn run_batch(&self, batch: RemoteBatch, batch_id: u64) -> Result<(), KrishivError> {
         let mut conf = (*self.conf).clone();
+        conf.insert(SESSION_ID.to_owned(), batch.session_id);
+        conf.insert(FRAME_ID.to_owned(), batch.frame_id);
+        self.submit(Vec::new(), batch_id, conf, Some(batch.rpc))
+    }
+
+    fn submit(
+        &self,
+        batches: Vec<RecordBatch>,
+        batch_id: u64,
+        mut conf: BTreeMap<String, String>,
+        rpc: Option<ForeachRpc>,
+    ) -> Result<(), KrishivError> {
         conf.insert(BATCH_ID.to_owned(), batch_id.to_string());
         let (pool, owner, artifacts) = (
             self.pool.clone(),
@@ -92,9 +164,10 @@ impl ForeachFunction {
                 let answer = with_worker(&pool, &owner, &registered, &artifacts, &call, |worker| {
                     drive(
                         worker,
-                        registered.id,
+                        &registered,
                         &conf,
                         &batches,
+                        rpc.as_ref(),
                         pool.max_result_bytes(),
                     )
                 });
@@ -112,13 +185,14 @@ impl ForeachFunction {
 
 fn drive(
     worker: &mut Worker,
-    udf: u64,
+    udf: &Registered,
     conf: &BTreeMap<String, String>,
     batches: &[RecordBatch],
+    rpc: Option<&ForeachRpc>,
     max_result: u64,
 ) -> Result<(), KrishivError> {
     let output: SchemaRef = Arc::new(Schema::empty());
-    worker.start_task(udf, FOREACH_EVAL_TYPE, 0, 0, 0, conf, None)?;
+    worker.start_task(udf.id, udf.payload.eval_type, 0, 0, 0, conf, None)?;
     let mut rows = batches.iter();
     let mut ended = false;
     loop {
@@ -136,6 +210,13 @@ fn drive(
             }
             TaskEvent::Result(_) => {
                 return Err(worker.broke("rows from a foreach function"));
+            }
+            TaskEvent::Rpc { method, request } => {
+                let Some(rpc) = rpc else {
+                    return Err(worker.broke("a call from a foreach function"));
+                };
+                let reply = rpc(&method, &request);
+                worker.send_rpc_reply(&reply)?;
             }
             TaskEvent::Done => return Ok(()),
         }

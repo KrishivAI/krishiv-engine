@@ -49,7 +49,7 @@ mod worker;
 #[cfg(target_os = "linux")]
 pub use artifacts::PythonArchive;
 #[cfg(target_os = "linux")]
-pub use foreach::ForeachFunction;
+pub use foreach::{ForeachFunction, ForeachRpc, RemoteBatch, RpcFailure};
 #[cfg(target_os = "linux")]
 pub use interpreter::{Interpreter, choose};
 #[cfg(target_os = "linux")]

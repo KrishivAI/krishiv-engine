@@ -430,6 +430,7 @@ fn drive(
                     return Err(OperationCanceled {}.into());
                 }
             }
+            TaskEvent::Rpc { .. } => return Err(worker.broke("a call from a relation")),
             TaskEvent::Done => return Ok(()),
         }
     }
