@@ -216,6 +216,7 @@ impl Session {
         partition_by: &[String],
     ) -> Result<(), KrishivError> {
         let mode = SaveMode::parse(mode)?;
+        refuse_key_option(options.keys())?;
         let qualified = self.qualify_path(path)?;
         let source = hudi_source(&qualified, options);
         // A secret option reaches the store through the table's location, never the request.
@@ -433,6 +434,7 @@ impl Session {
         if table.layout.bucket.is_some() {
             return Err(super::unsupported("a bucketed Hudi table"));
         }
+        refuse_key_option(table.options.keys().chain(table.properties.keys()))?;
         // The reader takes the store's options only: what is Hudi's is a property.
         let (hoodie, rest) = std::mem::take(&mut table.options)
             .into_iter()
@@ -546,6 +548,10 @@ impl Session {
         target: &super::InsertTarget<'_>,
         dynamic: bool,
     ) -> Result<(), KrishivError> {
+        refuse_key_option(
+            (target.options.into_iter().flatten().map(|(k, _)| k))
+                .chain(target.sql_options.iter().map(|(k, _)| k)),
+        )?;
         let mut options = sql_options(&table.properties);
         let given: BTreeMap<String, String> = target
             .options
@@ -607,4 +613,16 @@ impl Session {
         self.refresh_files();
         Ok(())
     }
+}
+
+/// A Hudi write does not deduplicate, so the per-write `krishiv.write.idempotencyKey` is refused as
+/// the session setting is (E34), among the plain and the secret options alike.
+fn refuse_key_option<'a>(mut keys: impl Iterator<Item = &'a String>) -> Result<(), KrishivError> {
+    let named = krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION;
+    if keys.any(|k| k.eq_ignore_ascii_case(named)) {
+        return Err(super::unsupported(
+            "krishiv.write.idempotencyKey on a Hudi write; remove the option",
+        ));
+    }
+    Ok(())
 }

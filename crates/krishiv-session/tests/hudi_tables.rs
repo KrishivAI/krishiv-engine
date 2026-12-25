@@ -119,9 +119,13 @@ fn refused(table: &str) -> bool {
 }
 
 /// Whether `got` is the answer we give, knowingly, where Spark's differs (`docs/connectors/hudi.md`).
-fn differs(table: &str, got: &Result<Vec<String>, KrishivError>) -> bool {
+fn differs(table: &str, q: &Value, got: &Result<Vec<String>, KrishivError>) -> bool {
     // Spark fails with a ClassCastException for the HFile log block.
-    table == "table_hfile_log_block" && got.as_ref().is_ok_and(|rows| !rows.is_empty())
+    table == "table_hfile_log_block"
+        && q["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("ClassCastException"))
+        && got.as_ref().is_ok_and(|rows| !rows.is_empty())
 }
 
 /// The other reads: every recorded query of every table.
@@ -146,7 +150,7 @@ fn queries_of_every_table_give_the_rows_spark_gives() {
                 unanswered += 1;
                 continue;
             }
-            if differs(name, &got) {
+            if differs(name, q, &got) {
                 known += 1;
                 continue;
             }
@@ -366,6 +370,15 @@ fn an_incremental_read_is_refused_when_its_window_has_archived_commits() {
         }
     }
     assert!(refused > 0 && read_as_spark > 0);
+    // A window that starts after every commit has nothing to miss.
+    let later = [
+        ("hoodie.datasource.query.type", "incremental"),
+        (
+            "hoodie.datasource.read.begin.instanttime",
+            "29991231000000000",
+        ),
+    ];
+    assert_eq!(read(&s, &path, &later, Some("id")).unwrap(), [""; 0]);
 }
 
 #[test]

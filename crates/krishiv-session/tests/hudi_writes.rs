@@ -136,6 +136,8 @@ fn as_spark(prefix: &str) {
             .as_bool()
             .unwrap_or_default()
             .then_some(name);
+        // The rows the table holds after the last step run here, for `read-back`.
+        let mut last = Vec::<String>::new();
         for (i, spark) in case["steps"].as_array().unwrap().iter().enumerate() {
             steps += 1;
             let at = format!("{name} step {i}");
@@ -148,6 +150,7 @@ fn as_spark(prefix: &str) {
                 if rows(&s, &path, keyed).unwrap() != before {
                     wrong.push(format!("{at}: refused, but it changed the table"));
                 }
+                last = before;
                 // The next steps start from what Spark left.
                 break;
             }
@@ -157,6 +160,7 @@ fn as_spark(prefix: &str) {
                 if !matches!(&got, Ok(got) if *got == want) {
                     wrong.push(format!("{at}:\n  copy-on-write {want:?}\n  here  {got:?}"));
                 }
+                last = want;
                 // The next steps start from what Spark left.
                 break;
             }
@@ -182,12 +186,16 @@ fn as_spark(prefix: &str) {
                 .map(|r| r.as_str().unwrap())
                 .collect();
             match rows(&s, &path, keyed) {
-                Ok(got) if got == want => {}
+                Ok(got) if got == want => last = got,
                 got => {
                     wrong.push(format!("{at}:\n  Spark {want:?}\n  here  {got:?}"));
                     break;
                 }
             }
+        }
+        if std::env::var_os("KRISHIV_HUDI_KEEP").is_some() {
+            let kept = folder.join(format!("{name}.rows.json"));
+            std::fs::write(kept, serde_json::to_string(&last).unwrap()).unwrap();
         }
     }
     assert!(
@@ -217,9 +225,19 @@ fn save(
     mode: &str,
     options: &[(&str, &str)],
 ) -> Result<(), KrishivError> {
+    save_unkeyed(s, path, query, mode, &[&[KEY], options].concat())
+}
+
+fn save_unkeyed(
+    s: &Session,
+    path: &Path,
+    query: &str,
+    mode: &str,
+    options: &[(&str, &str)],
+) -> Result<(), KrishivError> {
     let df = block_on(s.sql(query))?;
     let mut writer = df.write().format("hudi").mode(mode);
-    for (k, v) in [("hoodie.table.name", "t"), KEY].iter().chain(options) {
+    for (k, v) in [("hoodie.table.name", "t")].iter().chain(options) {
         writer = writer.option(k, v);
     }
     block_on(writer.save(&path.to_string_lossy()))
@@ -363,6 +381,8 @@ fn what_a_hudi_write_refuses() {
         ),
         ErrorClass::UnsupportedFeatureTableOperation
     );
+    let keyed = [("krishiv.write.idempotencyKey", "k1")];
+    assert_eq!(class(row, "append", &keyed), unsupported);
     assert!(!path.exists(), "a refused write leaves nothing");
     save(&s, &path, row, "errorifexists", &[]).unwrap();
     assert_eq!(
@@ -398,7 +418,7 @@ fn a_merge_that_hudi_would_lose_changes_in_is_refused() {
             path.display()
         );
         let keyless = tmp.path().join(format!("keyless_{kind}"));
-        save(
+        save_unkeyed(
             &s,
             &keyless,
             query,
@@ -406,6 +426,8 @@ fn a_merge_that_hudi_would_lose_changes_in_is_refused() {
             &[options[1], options[2]],
         )
         .unwrap();
+        let own = std::fs::read_to_string(keyless.join(".hoodie/hoodie.properties")).unwrap();
+        assert!(!own.contains("hoodie.table.recordkey.fields="), "{own}");
         let moved = merge.replace(&path.display().to_string(), &keyless.display().to_string());
         let moved = format!("{moved} ON t.id = s.id WHEN MATCHED THEN UPDATE SET *");
         let e = run(&s, &moved).unwrap_err();
@@ -414,7 +436,7 @@ fn a_merge_that_hudi_would_lose_changes_in_is_refused() {
             ErrorClass::KrishivUnsupportedFeature,
             "{e}"
         );
-        assert_eq!(count(&s, &keyless), 2);
+        assert_eq!(rows(&s, &keyless, false).unwrap().len(), 2);
         for clauses in [
             // Another partition, another key.
             "ON t.id = s.id WHEN MATCHED THEN UPDATE SET *",
@@ -472,6 +494,20 @@ fn a_catalog_table_is_the_hudi_table_at_its_location() {
         3,
         "an external table keeps its files"
     );
+}
+
+#[test]
+fn a_managed_table_does_not_adopt_what_is_at_its_location() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("warehouse");
+    std::fs::create_dir_all(dir.join("t")).unwrap();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", dir.to_str().unwrap())
+        .build()
+        .unwrap();
+    let e = run(&s, "CREATE TABLE t (id INT) USING hudi").unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::LocationAlreadyExists);
+    assert!(dir.join("t").exists(), "what was there stays");
 }
 
 /// Compaction merges the log files, keeps the rows, and has nothing to do the second time.

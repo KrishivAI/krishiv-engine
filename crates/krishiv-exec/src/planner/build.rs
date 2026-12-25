@@ -271,7 +271,7 @@ pub(crate) struct Planner<'a> {
     /// pruning); each instance is planned once per parent, so each can read only its own.
     pub(super) demand: Option<HashSet<AttrId>>,
     /// `krishiv.exec.scan.instanceProjection`: whether a scan reads only its `demand`.
-    instance_projection: bool,
+    pub(super) instance_projection: bool,
 }
 
 impl<'a> Planner<'a> {

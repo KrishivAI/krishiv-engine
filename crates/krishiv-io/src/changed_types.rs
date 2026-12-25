@@ -18,15 +18,14 @@ use crate::error::{Result, internal};
 /// Whether a file column of type `file` is read as `table` by [`cast`].
 pub(crate) fn reads(file: &DataType, table: &DataType) -> bool {
     use DataType as D;
-    match (file, table) {
+    matches!(
+        (file, table),
         (
             D::Int8 | D::Int16 | D::Int32 | D::Int64 | D::Float32 | D::Float64,
             D::Utf8 | D::LargeUtf8 | D::Utf8View,
-        )
-        | (D::Int8 | D::Int16 | D::Int32 | D::Int64, D::Float32)
-        | (D::Int64 | D::Float32, D::Float64) => true,
-        _ => false,
-    }
+        ) | (D::Int8 | D::Int16 | D::Int32 | D::Int64, D::Float32)
+            | (D::Int64 | D::Float32, D::Float64)
+    )
 }
 
 /// `array` as `target`, for a pair of types that [`reads`] accepts.

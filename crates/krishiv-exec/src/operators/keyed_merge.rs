@@ -289,13 +289,9 @@ impl KeyedMerge {
             if new.kind == RowKind::Base {
                 // The base row is the older side of the merge with what the logs left.
                 let kept = match winner.take() {
-                    Some(log) if !base_seen => {
-                        if orderings.replaces(log, new)? {
-                            settle(&mut out, Some(log));
-                            false
-                        } else {
-                            true
-                        }
+                    Some(log) if !base_seen && orderings.replaces(log, new)? => {
+                        settle(&mut out, Some(log));
+                        false
                     }
                     _ => true,
                 };

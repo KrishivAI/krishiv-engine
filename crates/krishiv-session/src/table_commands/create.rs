@@ -139,6 +139,14 @@ impl Session {
                     env.analysis.conf.case_sensitive,
                 )?;
             }
+            // Only an explicit LOCATION adopts what is already there.
+            if replacing.is_none() && table.managed && table.location.exists() {
+                return Err(LocationAlreadyExists {
+                    identifier: name.quoted(),
+                    location: table.location.display().to_string(),
+                }
+                .into());
+            }
             // The table first: a failure leaves no entry without one.
             self.new_hudi_entry(&mut table, None).await?;
             self.add_table(table, mode, true).await?;

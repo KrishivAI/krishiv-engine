@@ -5,6 +5,7 @@
     clippy::disallowed_methods,
     reason = "test-only runtime plumbing; never runs on a compute worker"
 )]
+#![expect(clippy::unwrap_used, reason = "test helpers fail the test on an error")]
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -42,6 +43,9 @@ fn pool(limit: usize) -> Arc<TreePool> {
 type Version = (i32, i64, i64, RowKind, Option<i64>);
 
 use RowKind::{Base, Data, Delete, DeleteRecord};
+
+/// The rows of each key, as the model keeps them.
+type Groups = BTreeMap<(i32, i64), Vec<(i64, i64, RowKind, Option<i64>)>>;
 
 fn schema() -> SchemaRef {
     Arc::new(Schema::new(vec![
@@ -157,7 +161,7 @@ fn newer_wins(new: (RowKind, Option<i64>), old: (RowKind, Option<i64>)) -> bool 
 
 /// The ids kept of `rows`, one key at a time.
 fn model(rows: &[Version], event_time: bool) -> Vec<i64> {
-    let mut groups: BTreeMap<(i32, i64), Vec<(i64, i64, RowKind, Option<i64>)>> = BTreeMap::new();
+    let mut groups: Groups = BTreeMap::new();
     for (id, r) in (0..).zip(rows) {
         groups
             .entry((r.0, r.1))

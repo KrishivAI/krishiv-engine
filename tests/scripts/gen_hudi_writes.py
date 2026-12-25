@@ -267,7 +267,7 @@ def read_back(folder: Path, target: Path) -> None:
         name, keyed = case["case"], KEY in case["options"]
         path = folder.resolve() / name
         try:
-            want = case["steps"][-1]["rows"]
+            want = json.loads((folder / f"{name}.rows.json").read_text())
             got = rows_of(spark, path, keyed)
             if got != want:
                 wrong.append(f"{name}:\n  Spark's own {want}\n  Krishiv's   {got}")

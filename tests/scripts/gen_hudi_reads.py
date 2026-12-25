@@ -97,6 +97,11 @@ def saved(answers: Path) -> list[dict]:
 
 def record(root: Path, answers: Path, shard: int, shards: int) -> None:
     """Read every `shards`th table and add each answer to `answers`."""
+    if answers.exists():
+        # Drop an unfinished last line, so the next one is not appended to it.
+        data = answers.read_bytes()
+        if data and not data.endswith(b"\n"):
+            os.truncate(answers, data.rfind(b"\n") + 1)
     before = saved(answers)
     done = {(a["table"], a["read"]) for a in before if "answer" in a}
     starts = Counter((a["table"], a["read"]) for a in before if "answer" not in a)

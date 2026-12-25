@@ -73,7 +73,9 @@ impl Planner<'_> {
         let Some(read) = self.cx.tables.provider(scan)?.merge_on_read() else {
             return self.scan_reading(plan, scan, filter, false, demand);
         };
-        let narrowed = demand.and_then(|d| narrow_scan(scan, d));
+        let narrowed = demand
+            .filter(|_| self.instance_projection)
+            .and_then(|d| narrow_scan(scan, d));
         let scan = narrowed.as_ref().unwrap_or(scan);
         let merged = self.merged_versions(plan, scan, &read, filter)?;
         let merged = match filter {

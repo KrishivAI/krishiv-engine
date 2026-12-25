@@ -37,8 +37,8 @@ pub(crate) fn located(
         Url::from_directory_path(&local)
             .map_err(|()| internal(&format!("the {format} table path {local}")))?
     } else {
-        let text = format!("{}/", at.display.trim_end_matches('/'));
-        Url::parse(&text).map_err(|e| internal(&format!("the {format} table URL {text}: {e}")))?
+        object_url(&at.display, at.path.as_ref())
+            .ok_or_else(|| internal(&format!("the {format} table URL {}", at.display)))?
     };
     Ok((at.store, url))
 }
@@ -138,5 +138,33 @@ mod local_dir_path_tests {
     fn a_windows_drive_path_is_already_absolute_only_on_windows() {
         assert_eq!(local_dir_path_for("C:/Users/t", true), "C:/Users/t");
         assert_eq!(local_dir_path_for("C:/Users/t", false), "/C:/Users/t");
+    }
+}
+
+/// The directory URL of the object `key` that `display` ends with. The key is literal text:
+/// a `#`, `?` or `%` in it is percent-encoded, never read as URL syntax.
+fn object_url(display: &str, key: &str) -> Option<Url> {
+    let root = display.strip_suffix(key)?.trim_end_matches('/');
+    let mut url = Url::parse(&format!("{root}/")).ok()?;
+    if !key.is_empty() {
+        url.path_segments_mut()
+            .ok()?
+            .pop_if_empty()
+            .extend(key.split('/'))
+            .push("");
+    }
+    Some(url)
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::object_url;
+
+    #[test]
+    fn a_key_with_url_syntax_stays_part_of_the_path() {
+        let url = object_url("s3://bucket/a#b/c?d/e%41", "a#b/c?d/e%41").map(String::from);
+        assert_eq!(url.as_deref(), Some("s3://bucket/a%23b/c%3Fd/e%2541/"));
+        let root = object_url("s3://bucket", "").map(String::from);
+        assert_eq!(root.as_deref(), Some("s3://bucket/"));
     }
 }

@@ -254,6 +254,14 @@ impl SchemaMapper {
         &self.file_output
     }
 
+    /// Whether [`Self::map_batch`] casts a column by the changed-types
+    /// rules, which builds a second copy of it.
+    pub(crate) fn converts_types(&self) -> bool {
+        self.columns
+            .iter()
+            .any(|p| matches!(p, Plan::Take(_, Conv::Changed)))
+    }
+
     /// The file-level request: file names, nested pruning, the predicate
     /// re-typed to the file, and runtime filters on the file's columns
     /// (each lowers to the file's type when read).
