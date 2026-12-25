@@ -16,6 +16,9 @@ pub struct NodeFacts {
     pub filter_gaps: Vec<FilterGap>,
     /// A scan: the table it reads when the provider reports no statistics.
     pub tables_without_stats: Vec<String>,
+    /// The node's estimated memory (MEM-EST), where it holds memory and the
+    /// planner estimated it.
+    pub memory: Option<super::MemoryEstimate>,
 }
 
 /// One join input's planner facts.

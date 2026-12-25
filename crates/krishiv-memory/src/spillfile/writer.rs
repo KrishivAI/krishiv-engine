@@ -2,7 +2,7 @@
 //! Writing a spill file: atomic (temp file, then rename), capped, cancellable.
 
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Seek, SeekFrom, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -36,9 +36,10 @@ const BUF_BYTES: usize = 64 << 10;
 /// complete, and a writer that is dropped, fails or is cancelled leaves
 /// nothing behind. Durability is not a goal: spill files are scratch data
 /// that is only meaningful to the process that wrote them, and after a crash
-/// they are deleted at the next start, never read. The `fdatasync` at
-/// `finish` (with drop-behind on) is for memory, not durability: it makes
-/// the file's pages clean so they can be dropped from the page cache. Errors that surface only at `close` are not
+/// they are deleted at the next start, never read. The writeback wait at
+/// `finish` (with drop-behind on; `sync_file_range` on ext4 and xfs, data
+/// only and no journal commit, `fdatasync` elsewhere: `cache::sync`) is for memory, not durability: it makes the file's pages clean
+/// so they can be dropped from the page cache. Errors that surface only at `close` are not
 /// observable on a local file system, which is why a network one is refused.
 ///
 /// # Accounting
@@ -81,7 +82,7 @@ pub struct SpillWriter {
     scope: Arc<ScopeInner>,
     tmp: PathBuf,
     dest: PathBuf,
-    file: Option<BufWriter<File>>,
+    file: Option<Out>,
     schema: SchemaRef,
     weighted_schema: SchemaRef,
     reservation: Reservation,
@@ -107,7 +108,7 @@ impl SpillWriter {
         reservation: Reservation,
     ) -> Result<Self, SpillError> {
         let file = create_new_file(&tmp).map_err(|e| SpillError::io("create", &tmp, e))?;
-        let file = BufWriter::with_capacity(BUF_BYTES, file);
+        let file = Out::new(file);
         let mut fields: Vec<Arc<Field>> = schema.fields().iter().cloned().collect();
         fields.push(Arc::new(Field::new(WEIGHT_COLUMN, DataType::Int64, false)));
         let weighted_schema =
@@ -426,8 +427,8 @@ impl SpillWriter {
         // Flush and close before renaming so no descriptor outlives the writer.
         if let Some(file) = self.file.take() {
             let file = file
-                .into_inner()
-                .map_err(|e| SpillError::io("write to", &self.tmp, e.into_error()))?;
+                .into_file()
+                .map_err(|e| SpillError::io("write to", &self.tmp, e))?;
             drop(file);
         }
         fs::rename(&self.tmp, &self.dest).map_err(|e| SpillError::io("rename", &self.tmp, e))
@@ -456,8 +457,13 @@ impl SpillWriter {
         if let Err(e) = result {
             return Err(error.unwrap_or_else(|| encode_error(&self.tmp, &e)));
         }
-        // What `SpillReader::read_payload` reserves for this frame.
-        let read = usize::try_from(len.saturating_add(decoded)).unwrap_or(usize::MAX);
+        // What `SpillReader::read_payload` reserves for this frame (the
+        // next frame's header is read with it).
+        let read = usize::try_from(
+            len.saturating_add(decoded)
+                .saturating_add(FRAME_HEADER_LEN as u64),
+        )
+        .unwrap_or(usize::MAX);
         self.max_read = self.max_read.max(read);
         let header = FrameHeader {
             kind,
@@ -467,12 +473,7 @@ impl SpillWriter {
             crc: 0,
         }
         .seal(crc);
-        let patched = out
-            .seek(SeekFrom::Start(start))
-            .and_then(|_| out.write_all(&header))
-            .and_then(|()| out.seek(SeekFrom::End(0)));
-        patched
-            .map(drop)
+        out.patch(start, &header)
             .map_err(|e| SpillError::io("write to", &self.tmp, e))
     }
 
@@ -672,11 +673,86 @@ fn compact_batch(batch: &Batch) -> Result<Batch, ArrowError> {
         .map_err(|e| ArrowError::InvalidArgumentError(e.to_string()))
 }
 
+/// The spill file behind a buffer of [`BUF_BYTES`]. A frame's header is
+/// patched after its payload; while the frame is still in the buffer (frames
+/// are mostly a few KiB) the patch is made there, so a file is written in
+/// whole buffers. A `BufWriter`'s seek flushes, which made two small writes
+/// and two seeks of every frame.
+#[derive(Debug)]
+struct Out {
+    file: File,
+    buf: Vec<u8>,
+    /// The file offset of `buf[0]`: the bytes written to the file so far.
+    base: u64,
+}
+
+impl Out {
+    fn new(file: File) -> Self {
+        Self {
+            file,
+            buf: Vec::with_capacity(BUF_BYTES),
+            base: 0,
+        }
+    }
+
+    fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
+        if self.buf.len().saturating_add(data.len()) > BUF_BYTES {
+            self.flush()?;
+        }
+        if data.len() >= BUF_BYTES {
+            self.file.write_all(data)?;
+            self.base += data.len() as u64;
+        } else {
+            self.buf.extend_from_slice(data);
+        }
+        Ok(())
+    }
+
+    /// Writes the buffer to the file.
+    fn flush(&mut self) -> io::Result<()> {
+        if !self.buf.is_empty() {
+            self.file.write_all(&self.buf)?;
+            self.base += self.buf.len() as u64;
+            self.buf.clear();
+        }
+        Ok(())
+    }
+
+    /// Overwrites `bytes` at `offset`, all of them written before; the end
+    /// of the file stays where it was.
+    fn patch(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        let at = offset
+            .checked_sub(self.base)
+            .and_then(|at| usize::try_from(at).ok());
+        let held = at.and_then(|at| self.buf.get_mut(at..at.checked_add(bytes.len())?));
+        if let Some(held) = held {
+            held.copy_from_slice(bytes);
+            return Ok(());
+        }
+        // Some of it already went to the file (once a buffer at most).
+        self.flush()?;
+        self.file.seek(SeekFrom::Start(offset))?;
+        self.file.write_all(bytes)?;
+        self.file.seek(SeekFrom::Start(self.base)).map(drop)
+    }
+
+    /// The file; bytes still buffered are not in it.
+    fn get_ref(&self) -> &File {
+        &self.file
+    }
+
+    /// Flushes the buffer and returns the file.
+    fn into_file(mut self) -> io::Result<File> {
+        self.flush()?;
+        Ok(self.file)
+    }
+}
+
 /// Streams frame payload to the file: charges the cap, checks for cancel,
 /// counts and checksums the bytes. Failures are kept in `error` because they
 /// pass through Arrow's `io::Error`-shaped interface.
 struct Sink<'a> {
-    out: &'a mut BufWriter<File>,
+    out: &'a mut Out,
     scope: &'a ScopeInner,
     tmp: &'a Path,
     charged: &'a mut u64,
@@ -686,12 +762,7 @@ struct Sink<'a> {
 }
 
 impl<'a> Sink<'a> {
-    fn new(
-        out: &'a mut BufWriter<File>,
-        scope: &'a ScopeInner,
-        tmp: &'a Path,
-        charged: &'a mut u64,
-    ) -> Self {
+    fn new(out: &'a mut Out, scope: &'a ScopeInner, tmp: &'a Path, charged: &'a mut u64) -> Self {
         Self {
             out,
             scope,
@@ -735,6 +806,66 @@ impl Write for Sink<'_> {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod out_tests {
+    use super::*;
+    use std::io::Read;
+
+    /// Runs `f` on an `Out` over a fresh file and returns the file's bytes.
+    fn written(name: &str, f: impl FnOnce(&mut Out)) -> Vec<u8> {
+        let path = std::env::temp_dir().join(format!("krishiv-out-{}-{name}", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let mut out = Out::new(create_new_file(&path).unwrap());
+        f(&mut out);
+        drop(out.into_file().unwrap());
+        let mut bytes = Vec::new();
+        File::open(&path).unwrap().read_to_end(&mut bytes).unwrap();
+        fs::remove_file(&path).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn a_patch_inside_the_buffer_writes_the_file_once() {
+        let bytes = written("held", |out| {
+            out.write_all(&[0; 4]).unwrap();
+            out.write_all(&[7; 100]).unwrap();
+            out.patch(0, &[1, 2, 3, 4]).unwrap();
+            // Nothing reached the file yet.
+            assert_eq!(out.base, 0);
+            assert_eq!(out.get_ref().metadata().unwrap().len(), 0);
+        });
+        assert_eq!(&bytes[..4], &[1, 2, 3, 4]);
+        assert_eq!(bytes.len(), 104);
+        assert!(bytes[4..].iter().all(|&b| b == 7));
+    }
+
+    #[test]
+    fn a_patch_of_written_bytes_goes_to_the_file_and_the_end_stays() {
+        // A payload of a whole buffer goes to the file at once, header first.
+        let bytes = written("flushed", |out| {
+            out.write_all(&[0; 8]).unwrap();
+            out.write_all(&vec![5; BUF_BYTES]).unwrap();
+            out.patch(0, &[9; 8]).unwrap();
+            out.write_all(&[6; 3]).unwrap();
+        });
+        assert_eq!(bytes.len(), 8 + BUF_BYTES + 3);
+        assert_eq!(&bytes[..8], &[9; 8]);
+        assert_eq!(&bytes[8 + BUF_BYTES..], &[6; 3]);
+        // A header cut by a flush: part in the file, part in the buffer.
+        let cut = BUF_BYTES - 4;
+        let bytes = written("cut", |out| {
+            out.write_all(&vec![1; cut]).unwrap();
+            out.write_all(&[0; 8]).unwrap();
+            out.patch(cut as u64 - 4, &[2; 8]).unwrap();
+            out.write_all(&[3]).unwrap();
+        });
+        assert_eq!(bytes.len(), cut + 9);
+        assert_eq!(&bytes[cut - 4..cut + 4], &[2; 8]);
+        assert_eq!(&bytes[cut + 4..cut + 8], &[0; 4]);
+        assert_eq!(bytes[cut + 8], 3);
     }
 }
 

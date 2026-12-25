@@ -67,6 +67,7 @@ fn sf10() -> ByName {
     let tables = v["tables"].as_object().unwrap().iter().map(|(name, t)| {
         let columns = t["columns"].as_object().unwrap().iter().map(|(c, s)| {
             let stats = ColumnStats {
+                avg_width: None,
                 source: StatSource::default(),
                 distinct: s["distinct"].as_u64(),
                 nulls: Some(0),

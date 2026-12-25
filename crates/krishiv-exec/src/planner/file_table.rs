@@ -326,6 +326,19 @@ impl TableProvider for FileTable {
 }
 
 impl FileTable {
+    /// The same table with the mean value bytes of `widths`' columns (by name; `ANALYZE ... FOR
+    /// COLUMNS`' `avgLen`) where the footers left a column's width unknown (a dictionary-encoded
+    /// chunk without size statistics). Footer widths are kept: they count decoded bytes, `avgLen`
+    /// characters. Only columns the table's statistics list are given one; a table without
+    /// statistics stays without (design `0.4-MEM-EST` 4.5).
+    #[must_use]
+    pub fn with_column_widths(mut self, widths: impl IntoIterator<Item = (String, f64)>) -> Self {
+        if let Some(stats) = &mut self.statistics {
+            fill_widths(stats, widths);
+        }
+        self
+    }
+
     /// The same table with `columns` (the last columns of its schema) read
     /// as partition columns: their values come from the `name=value`
     /// directories above each file.
@@ -510,6 +523,7 @@ fn merge(mut acc: FileStatistics, s: &FileStatistics) -> FileStatistics {
         };
         c.null_count = add(&c.null_count, &o.null_count);
         c.unit_width_sum = c.unit_width_sum.zip(o.unit_width_sum).map(|(a, b)| a + b);
+        c.value_bytes = c.value_bytes.zip(o.value_bytes).map(|(a, b)| a.add(b));
         c.min = pick(&c.min, &o.min, Ordering::Less);
         c.max = pick(&c.max, &o.max, Ordering::Greater);
         true
@@ -626,10 +640,25 @@ fn table_stats(s: &FileStatistics, table: &SchemaRef) -> TableStats {
                 nulls,
                 min: literal(&c.min),
                 max: literal(&c.max),
+                avg_width: c.value_bytes.and_then(krishiv_io::ValueBytes::mean),
             },
         );
     }
     out
+}
+
+/// Each listed column of `stats` without a width takes its width from `widths` (by name), when it
+/// is a length.
+fn fill_widths(stats: &mut TableStats, widths: impl IntoIterator<Item = (String, f64)>) {
+    for (name, width) in widths {
+        if let Some(c) = stats.columns.get_mut(&name)
+            && c.avg_width.is_none()
+            && width.is_finite()
+            && width >= 0.0
+        {
+            c.avg_width = Some(width);
+        }
+    }
 }
 
 /// An integral or date bound as an integer.
@@ -728,6 +757,52 @@ mod tests {
         assert!(unit_spread(&both, 10, &schema(&["one"])).is_empty());
         let unknown = merge(file(0, 999, Some(100.0)), &file(1000, 1999, None));
         assert!(unit_spread(&unknown, 10, &table).is_empty());
+    }
+
+    /// A string column's width is its files' decoded value bytes over their values (summed by
+    /// `merge`, unknown when a file's are); `ANALYZE`'s widths fill only columns left without one.
+    #[test]
+    fn widths_come_from_value_bytes_then_analyzed_lengths() {
+        use krishiv_io::{ColumnPath, ColumnStatistics, Precision, ValueBytes};
+        let file = |s_bytes: Option<ValueBytes>| {
+            let mut f = FileStatistics::with_rows(Precision::Exact(100));
+            let mut s = ColumnStatistics::new(ColumnPath::new("s"));
+            s.value_bytes = s_bytes;
+            f.columns = vec![s, ColumnStatistics::new(ColumnPath::new("t"))];
+            f
+        };
+        let vb = |bytes, values| Some(ValueBytes { bytes, values });
+        let table: SchemaRef = Arc::new(arrow_schema::Schema::new(vec![
+            arrow_schema::Field::new("s", arrow_schema::DataType::Utf8View, true),
+            arrow_schema::Field::new("t", arrow_schema::DataType::Utf8View, true),
+        ]));
+        let both = merge(file(vb(1_000, 100)), &file(vb(3_000, 100)));
+        let mut stats = table_stats(&both, &table);
+        assert_eq!(stats.columns["s"].avg_width, Some(20.0));
+        assert_eq!(stats.columns["t"].avg_width, None);
+        let unknown = merge(file(vb(1_000, 100)), &file(None));
+        assert_eq!(table_stats(&unknown, &table).columns["s"].avg_width, None);
+        fill_widths(
+            &mut stats,
+            [
+                ("s".to_owned(), 99.0),
+                ("t".to_owned(), 7.5),
+                ("absent".to_owned(), 1.0),
+            ],
+        );
+        assert_eq!(
+            stats.columns["s"].avg_width,
+            Some(20.0),
+            "the footer's kept"
+        );
+        assert_eq!(stats.columns["t"].avg_width, Some(7.5));
+        assert!(!stats.columns.contains_key("absent"));
+        let mut bad = table_stats(&both, &table);
+        fill_widths(
+            &mut bad,
+            [("t".to_owned(), f64::NAN), ("t".to_owned(), -1.0)],
+        );
+        assert_eq!(bad.columns["t"].avg_width, None);
     }
 
     #[test]

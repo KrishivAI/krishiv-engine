@@ -47,6 +47,7 @@ pub(crate) fn fixture() -> Fixture {
     let tables = v["tables"].as_object().unwrap().iter().map(|(name, t)| {
         let columns = t["columns"].as_object().unwrap().iter().map(|(c, s)| {
             let stats = ColumnStats {
+                avg_width: None,
                 source: StatSource::default(),
                 distinct: s["distinct"].as_u64(),
                 nulls: Some(0),
@@ -541,6 +542,7 @@ impl Statistics for TpcdsFooters {
         let columns = columns.iter().map(|&(c, _, min, max, nulls, distinct)| {
             let number = |v: f64| (!v.is_nan()).then_some(Literal::Double(v));
             let stats = ColumnStats {
+                avg_width: None,
                 source: StatSource::default(),
                 distinct,
                 nulls: Some(nulls),

@@ -1,11 +1,3 @@
 # Flaky-test quarantine registry (owner policy 2026-11-07). `cargo xtask quarantine` checks it against
 # `.config/nextest.toml`. Each entry: name (exact test name), package, owner (lane), issue, added and
 # deadline (YYYY-MM-DD, at most 3 days after `added`). Past its deadline the gate fails: fix or remove.
-
-[[test]]
-name = "aggregate::tests::disk::parts_that_fit_alone_are_not_split_for_want_of_each_others_memory"
-package = "krishiv-exec"
-owner = "perf"
-issue = "#1500"
-added = "2026-12-23"
-deadline = "2026-12-26"

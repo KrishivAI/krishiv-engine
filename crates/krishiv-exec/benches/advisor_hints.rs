@@ -89,6 +89,7 @@ fn join_fixture() -> (ProfileNode, QueryMetrics) {
             reason: FilterGapReason::Blocked,
         }],
         tables_without_stats: Vec::new(),
+        memory: None,
     };
     let scan = ProfileNode {
         id: Some(0),

@@ -264,19 +264,43 @@ pub(crate) async fn lend_scratch(ctx: &TaskContext, bytes: usize) -> Result<()> 
     Ok(())
 }
 
+/// The most a partition must hold to be worth a spill file of its own.
+const FILE_FLOOR_MAX: usize = 8 << 20;
+
+/// The bytes a partition should hold before a spill gives it a file, so a
+/// build far larger than memory does not trickle each batch of a spilled
+/// partition into a file of its own (UAT-EM-18). Every driver may keep
+/// `fanout` spilled partitions just below it, so together they hold at most
+/// a quarter of the memory limit, which stays for the partitions still in
+/// memory. Between [`SPILL_MIN`] and [`FILE_FLOOR_MAX`].
+pub(crate) fn file_floor(ctx: &TaskContext, fanout: usize) -> usize {
+    let limit = ctx.query().pool().effective_limit().unwrap_or(0);
+    floor_of(limit, ctx.executor().parallelism(), fanout)
+}
+
+fn floor_of(limit: usize, drivers: usize, fanout: usize) -> usize {
+    let holders = drivers.saturating_mul(fanout).saturating_mul(4).max(1);
+    (limit / holders).clamp(SPILL_MIN, FILE_FLOOR_MAX)
+}
+
 /// The partitions to spill for `target` bytes (at least [`SPILL_MIN`]):
-/// those `first` marks, then the largest; at least one that holds memory.
-pub(crate) fn choose(parts: &[Part], first: u64, target: usize) -> Vec<usize> {
+/// those holding at least `floor` before smaller ones, among equals those
+/// `first` marks, then the largest; at least one that holds memory.
+pub(crate) fn choose(parts: &[Part], first: u64, target: usize, floor: usize) -> Vec<usize> {
+    let held: Vec<usize> = parts.iter().map(Part::bytes).collect();
     let mut order: Vec<usize> = (0..parts.len())
         .filter(|&p| !parts[p].chunks.is_empty())
         .collect();
-    order.sort_by_key(|&p| (first & (1 << p) == 0, std::cmp::Reverse(parts[p].bytes())));
+    order.sort_by_key(|&p| {
+        let kept = first & (1 << p) == 0;
+        (held[p] < floor, kept, std::cmp::Reverse(held[p]))
+    });
     let mut freed = 0;
     order
         .into_iter()
         .take_while(|&p| {
             let more = freed < target.max(SPILL_MIN);
-            freed += parts[p].bytes();
+            freed += held[p];
             more
         })
         .collect()
