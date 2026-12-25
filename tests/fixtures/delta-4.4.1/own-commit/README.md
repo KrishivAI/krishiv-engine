@@ -26,3 +26,7 @@ Krishiv.
 `OWN-COMMIT-<part>.json` come from `tests/scripts/gen_delta_own_commit.py`, one file per part. A case has its `steps`
 (statement, session settings, success or error), the `log` (`log_actions` of `gen_delta_fixtures.py`: every commit
 without the values that differ per run) and the number of `rows` read back.
+
+- `OWN-COMMIT-cdf.json`: the actions and `cdc` files of commits on tables with the change data feed on.
+- `OWN-COMMIT-checkpoint.json`: the content of a classic checkpoint and of `_last_checkpoint`.
+- `OWN-COMMIT-last_checkpoint.json`: how a read goes on when `_last_checkpoint` was edited.
