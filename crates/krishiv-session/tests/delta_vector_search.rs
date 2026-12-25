@@ -42,6 +42,13 @@ impl World {
 
     /// The one index folder below the test's directory.
     fn folder(&self) -> PathBuf {
+        let mut found = self.folders();
+        assert_eq!(found.len(), 1, "{found:?}");
+        found.remove(0)
+    }
+
+    /// The index folders below the test's directory.
+    fn folders(&self) -> Vec<PathBuf> {
         let mut found = Vec::new();
         let mut todo = vec![self.dir.path().to_path_buf()];
         while let Some(dir) = todo.pop() {
@@ -61,8 +68,25 @@ impl World {
                 }
             }
         }
-        assert_eq!(found.len(), 1, "{found:?}");
-        found.remove(0)
+        found
+    }
+
+    /// A session of a runtime of its own with the memory limit `limit`, with the table at `path`
+    /// as `t`.
+    fn limited(&self, limit: &str, path: &Path) -> Session {
+        let s = Session::builder()
+            .config(
+                "spark.sql.warehouse.dir",
+                self.dir.path().join("wh-limited").to_str().unwrap(),
+            )
+            .config("krishiv.memory.limit", limit)
+            .build()
+            .unwrap();
+        ok(
+            &s,
+            &format!("CREATE TABLE t USING delta LOCATION '{}'", path.display()),
+        );
+        s
     }
 }
 
@@ -447,6 +471,22 @@ fn best(data: &[Vec<f32>], q: &[f32], metric: &str) -> Vec<usize> {
     all[..10].iter().map(|x| x.1).collect()
 }
 
+/// `data` as the temporary table `made`, a row's place as its `id`.
+fn made(s: &Session, data: &[Vec<f32>]) {
+    let item = Arc::new(Field::new("item", DataType::Float32, true));
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int32, false),
+        Field::new("v", DataType::List(item), true),
+    ]));
+    let ids = Int32Array::from_iter_values(0..i32::try_from(data.len()).unwrap());
+    let vectors = ListArray::from_iter_primitive::<Float32Type, _, _>(
+        data.iter().map(|v| Some(v.iter().copied().map(Some))),
+    );
+    let batch =
+        RecordBatch::try_new(Arc::clone(&schema), vec![Arc::new(ids), Arc::new(vectors)]).unwrap();
+    s.register_batches("made", schema, vec![batch]).unwrap();
+}
+
 /// Recall@10 of at least 0.95 with the default `nprobe` (design §8). A miss changes the default
 /// or the training, never the limit.
 fn recall(metric: &str) {
@@ -465,18 +505,7 @@ fn recall(metric: &str) {
 
     let w = World::new();
     let s = w.open();
-    let item = Arc::new(Field::new("item", DataType::Float32, true));
-    let schema = Arc::new(Schema::new(vec![
-        Field::new("id", DataType::Int32, false),
-        Field::new("v", DataType::List(item), true),
-    ]));
-    let ids = Int32Array::from_iter_values(0..50_000);
-    let vectors = ListArray::from_iter_primitive::<Float32Type, _, _>(
-        data.iter().map(|v| Some(v.iter().copied().map(Some))),
-    );
-    let batch =
-        RecordBatch::try_new(Arc::clone(&schema), vec![Arc::new(ids), Arc::new(vectors)]).unwrap();
-    s.register_batches("made", schema, vec![batch]).unwrap();
+    made(&s, &data);
     ok(&s, &format!("CREATE TABLE t {COLUMNS} USING delta"));
     ok(&s, "INSERT INTO t SELECT * FROM made");
     ok(
@@ -518,4 +547,67 @@ fn recall_with_cosine() {
 #[test]
 fn recall_with_inner_product() {
     recall("inner_product");
+}
+
+/// 20,000 rows of [`DIM`] floats in a Delta table, about 5 MB, and a query near one of them.
+fn large(w: &World) -> (PathBuf, String) {
+    let mut rng = Normal(7);
+    let data: Vec<Vec<f32>> = (0..20_000)
+        .map(|_| (0..DIM).map(|_| rng.next()).collect())
+        .collect();
+    let s = w.open();
+    made(&s, &data);
+    let path = w.dir.path().join("large");
+    ok(
+        &s,
+        &format!(
+            "CREATE TABLE t {COLUMNS} USING delta LOCATION '{}'",
+            path.display()
+        ),
+    );
+    ok(&s, "INSERT INTO t SELECT * FROM made");
+    let q: Vec<String> = data[123].iter().map(|x| format!("{x}f")).collect();
+    (path, format!("array({})", q.join(", ")))
+}
+
+#[test]
+fn an_index_is_built_and_searched_with_little_memory() {
+    let w = World::new();
+    let (path, q) = large(&w);
+    let sql = |more: &str| {
+        format!("SELECT id, score FROM vector_search(TABLE t, 'v', {q}, top_k => 5{more})")
+    };
+    let s = w.limited("24MB", &path);
+    ok(&s, &format!("CREATE AI INDEX i ON t (v) {LISTS}"));
+    let exact = ok(&s, &sql(", exact => true"));
+    assert!(exact[0].starts_with("123|"), "{exact:?}");
+    ok(&s, "SET krishiv.aiIndex.nprobe = 1000000");
+    let (found, counters) = searched(&s, &sql(""));
+    assert!(counters.is_some());
+    assert_eq!(found, exact);
+}
+
+#[test]
+fn a_build_without_enough_memory_leaves_no_index() {
+    let w = World::new();
+    let (path, _) = large(&w);
+    let s = w.limited("16MB", &path);
+    let e = rows(&s, &format!("CREATE AI INDEX i ON t (v) {LISTS}")).unwrap_err();
+    let memory = |c: ErrorClass| {
+        matches!(
+            c,
+            ErrorClass::UnableToAcquireMemory | ErrorClass::KrishivQueryAbortedOutOfMemory
+        )
+    };
+    assert!(
+        memory(e.error_class()) || e.causes().any(|c| memory(c.error_class())),
+        "{e}"
+    );
+    assert!(ok(&s, "SHOW AI INDEXES ON t").is_empty());
+    // Not a file of the build is left.
+    let mut todo = w.folders();
+    while let Some(path) = todo.pop() {
+        assert!(path.is_dir(), "{path:?} is left");
+        todo.extend(children(&path));
+    }
 }

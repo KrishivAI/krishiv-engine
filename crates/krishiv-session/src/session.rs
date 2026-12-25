@@ -1982,6 +1982,8 @@ impl Session {
     }
 }
 
+#[cfg(all(test, feature = "delta"))]
+mod ai_index_requests_tests;
 #[cfg(test)]
 mod store_requests_tests;
 #[cfg(test)]
