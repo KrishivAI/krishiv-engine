@@ -256,10 +256,19 @@ pub(super) fn read_bytes(
     version: u64,
     table: &str,
 ) -> Result<Option<(Url, bytes::Bytes)>, KrishivError> {
+    let url = commit_url(engine.table_root(), version)?;
+    Ok(read_url(engine, &url, table)?.map(|bytes| (url, bytes)))
+}
+
+/// The bytes of the log file `url`; none when there is no such file.
+pub(super) fn read_url(
+    engine: &DeltaEngine,
+    url: &Url,
+    table: &str,
+) -> Result<Option<bytes::Bytes>, KrishivError> {
     use delta_kernel::StorageHandler as _;
     let storage = engine.storage();
-    let url = commit_url(engine.table_root(), version)?;
-    let meta = match storage.head(&url) {
+    let meta = match storage.head(url) {
         Ok(meta) => meta,
         Err(e) if matches!(e.without_backtrace(), KernelError::FileNotFound(_)) => return Ok(None),
         Err(e) => return Err(from_kernel(&e, table)),
@@ -273,7 +282,7 @@ pub(super) fn read_bytes(
         .ok_or_else(|| internal("a commit file read returned nothing"))?
         .map_err(|e| from_kernel(&e, table))?;
     check_size(engine.limits(), url.as_str(), bytes.len() as u64)?;
-    Ok(Some((url, bytes)))
+    Ok(Some(bytes))
 }
 
 /// The actions of the commit file `bytes` of `version`.

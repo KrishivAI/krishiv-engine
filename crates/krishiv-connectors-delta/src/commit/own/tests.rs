@@ -39,6 +39,7 @@ use crate::engine::json::encode;
 use crate::engine::pool::LogPool;
 use crate::engine::{DeltaEngine, DeltaLimits, KrishivEngineData};
 
+mod catalog;
 mod gate;
 mod outcome;
 mod store;
