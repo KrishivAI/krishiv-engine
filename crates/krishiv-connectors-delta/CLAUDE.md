@@ -24,7 +24,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/cdf/` the change data feed, read only: `bounds.rs` `ChangeRange` of two `ChangeBound`s and the session zone
 - `src/commit/` `commit`: the commit loop over `StagedCommit`
 - Krishiv-owned log actions: `StagedCommit::actions` (`src/commit/actions.rs`, `src/commit/protocol.rs`, `src/commit/column_mapping.rs`)
-- `src/write/` the write path: `sink.rs` `DeltaWriteSink` and `NewDeltaTable`
+- `src/write/` the write path: `sink.rs` `DeltaWriteSink` and `NewDeltaTable`; `checkpoint.rs` `.crc` and checkpoints after a commit
 - `src/write/dml.rs` `DeltaRowLevel`, the `RowLevelTable` of `DeltaTable::row_level(Delete | Update | Merge)`
 - `src/write/merge.rs` what `DeltaRowLevel` commits for a `MERGE`
 - `src/write/dv.rs` merge-on-read: `DeltaRowLevel::merge_on_read`
@@ -76,7 +76,7 @@ oracle-wide no-`INTERNAL_ERROR`, coordinated-commits and kernel-gap tests (krish
   have no oracle table.
 - Writes: `variantType` stays off the writer allow-list (no Variant round trip yet); a `replaceWhere` on data
   columns (delta-spark rewrites the matching files' other rows); a `mergeSchema` write that would change the table's schema (refused by name; the kernel cannot); a
-  `krishiv.delta.*` key for the target file size; the CRC after a commit; a `krishiv.delta.checkpointTimeout`
+  `krishiv.delta.*` key for the target file size; a `krishiv.delta.checkpointTimeout`
   key (the checkpoint's budget is a constant 600 s, one per table root at a time); `numDeletedRows` of a
   `replaceWhere`; a file's raw stats rows (up to 64, uncut string bounds per column) are outside the
   driver's reservation; NOT NULL fields inside arrays and maps are checked only by Arrow's own validation. A cancelled write's files (during its batches or `finalize`, up to the commit attempt) are

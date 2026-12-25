@@ -20,7 +20,8 @@
 //!    `WRITE` operation, its parameters and metrics; a create commits version 0 in its one
 //!    transaction, and a lost race or a failure reads version 0: this write's id there means it
 //!    landed;
-//! 4. starts a checkpoint when the commits since the last one reach `delta.checkpointInterval`
+//! 4. writes the version's checksum (`<version>.crc`) before the statement ends, and starts a
+//!    checkpoint when the commits since the last one reach `delta.checkpointInterval`
 //!    (default 10, delta-spark's `DeltaConfig.scala:480-485`), detached from the statement: a
 //!    failed or cut-short checkpoint is logged and counted ([`checkpoint_failures`]), never
 //!    raised. At most one runs per table root ([`checkpoints_skipped`] counts the others),
@@ -49,7 +50,8 @@
 //! - `isDynamicPartitionOverwrite` is the string `"true"` (the kernel's parameters are strings).
 //! - Files are named `part-00000-<uuid>.c000.snappy.parquet` for every task.
 //! - The target file size is a constant 128 MiB (a `krishiv.delta.*` key is a follow-up).
-//! - Checkpoints are written without the `.crc` and V2 checkpoints without sidecars.
+//! - A commit's `.crc` has no `allFiles`, and none follows an `ALTER TABLE` or a `VACUUM` until a
+//!   checkpoint covers it (delta_kernel cannot keep the file counts across them).
 //! - `DELTA_REPLACE_WHERE_MISMATCH`'s nested message names the constraint by the filter's text,
 //!   where delta-spark prints its expression tree.
 
@@ -65,6 +67,7 @@ pub mod stats;
 #[cfg(test)]
 pub(crate) mod test_hooks;
 
+pub(crate) use self::checkpoint::write_checksum;
 pub(crate) use self::files::{file_uuid, now_ms};
 pub use self::sink::{DeltaWriteSink, NewDeltaTable, checkpoint_failures, checkpoints_skipped};
 
