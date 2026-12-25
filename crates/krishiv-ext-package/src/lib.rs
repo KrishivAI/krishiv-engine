@@ -10,6 +10,7 @@ mod check;
 mod digest;
 mod error;
 mod manifest;
+mod settings;
 mod sigstore;
 mod store;
 #[cfg(test)]
@@ -22,6 +23,7 @@ pub use check::{
 pub use digest::Digest;
 pub use error::{ExtensionError, Mismatch, Refusal};
 pub use manifest::{ApiVersion, Capability, HOST_API, Manifest, Provides, Runtime};
+pub use settings::{Mode, Settings};
 pub use sigstore::SigstoreVerifier;
-pub use store::Store;
+pub use store::{Installed, Store};
 pub use trust::{GITHUB_ISSUER, Publisher, Signer, TrustPolicy};

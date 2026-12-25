@@ -28,6 +28,17 @@ pub struct Store {
     root: PathBuf,
 }
 
+/// One package in the store, by its place there. It is not checked: only [`Store::load`] says whether it may be used.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Installed {
+    /// The extension's name.
+    pub name: String,
+    /// Its version.
+    pub version: String,
+    /// The digest the file was stored under.
+    pub digest: Digest,
+}
+
 impl Store {
     /// The store below Krishiv's home folder. Nothing is created until the first install.
     #[must_use]
@@ -155,6 +166,32 @@ impl Store {
         )
     }
 
+    /// The packages in the store, sorted by name and version (as text). Anything else in the folder is left out.
+    ///
+    /// # Errors
+    /// [`ExtensionError::NotAvailable`] when the store cannot be read.
+    pub fn list(&self) -> Result<Vec<Installed>, ExtensionError> {
+        let listed = || -> std::io::Result<Vec<Installed>> {
+            let mut packages = Vec::new();
+            for name in folders(&self.root, check_name)? {
+                let folder = self.root.join(&name);
+                for version in folders(&folder, check_version)? {
+                    for digest in installed(&folder.join(&version))? {
+                        packages.push(Installed {
+                            name: name.clone(),
+                            version: version.clone(),
+                            digest,
+                        });
+                    }
+                }
+            }
+            Ok(packages)
+        };
+        let mut packages = listed().map_err(|e| unreadable(&self.root.to_string_lossy(), &e))?;
+        packages.sort_unstable();
+        Ok(packages)
+    }
+
     /// The folder of a version. Name and version are checked first, since they become parts of the path.
     fn folder(&self, name: &str, version: &str) -> Result<PathBuf, ExtensionError> {
         check_name(name)
@@ -166,6 +203,28 @@ impl Store {
 
 fn unreadable(name: &str, e: &std::io::Error) -> ExtensionError {
     ExtensionError::not_available(name, format!("the extension store cannot be read: {e}"))
+}
+
+/// The names of the folders in a folder that pass `valid`; none when it does not exist.
+fn folders(
+    folder: &Path,
+    valid: impl Fn(&str) -> Result<(), String>,
+) -> std::io::Result<Vec<String>> {
+    let entries = match fs::read_dir(folder) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if let Ok(name) = entry.file_name().into_string()
+            && valid(&name).is_ok()
+            && entry.path().is_dir()
+        {
+            names.push(name);
+        }
+    }
+    Ok(names)
 }
 
 /// The digests of the packages in a version's folder.

@@ -617,3 +617,28 @@ fn a_digest_has_one_spelling() {
     assert!(text.to_uppercase().parse::<Digest>().is_err());
     assert!(text[1..].parse::<Digest>().is_err());
 }
+
+#[test]
+fn the_store_lists_what_is_installed() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::new(home.path());
+    assert_eq!(store.list().unwrap(), []);
+    let package = package();
+    let digest = Digest::of(&package);
+    let verifier = Signed(digest, signer());
+    let bundle = Some(BUNDLE);
+    store
+        .install(&package, bundle, ANY, &policy(), &verifier, LIMIT, false)
+        .unwrap();
+    // Neither a folder with another name nor a file is an extension.
+    let root = home.path().join("extensions/v1/wasm");
+    fs::create_dir_all(root.join("Not A Name/1.0.0")).unwrap();
+    fs::create_dir_all(root.join("acme_geo/latest")).unwrap();
+    fs::write(root.join("acme_other"), b"").unwrap();
+    let expected = Installed {
+        name: "acme_geo".into(),
+        version: "1.2.0".into(),
+        digest,
+    };
+    assert_eq!(store.list().unwrap(), [expected]);
+}

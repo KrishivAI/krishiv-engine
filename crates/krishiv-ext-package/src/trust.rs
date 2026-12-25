@@ -181,6 +181,11 @@ impl TrustPolicy {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.allowed.is_empty() && self.blocked.is_empty()
+    }
+
     pub(crate) fn is_blocked(&self, digest: &Digest) -> bool {
         self.blocked.contains(digest)
     }
