@@ -12,7 +12,11 @@
 //! [`StreamLimitPlan`] is the `LIMIT` of one (P4-T034), under `stream_limit_v1`, and [`StreamTopNPlan`] the top rows of
 //! each partition of a stream, which may take rows back, under `stream_topn_v1`. [`StreamWindowPlan`] is every other
 //! window function over the partitions of a stream (P4-T034), under `stream_window_v1`.
+//!
+//! [`StreamLookupJoinPlan`] (0.4 S18 part B, codec feature `lookup_join_v1`) is a stream node too: a
+//! processing-time join of each input row with the rows an external lookup source answers for its key.
 
+use arrow_schema::SchemaRef;
 use krishiv_plan::TableVersion;
 use krishiv_types::DataType;
 
@@ -376,6 +380,67 @@ impl StreamTopNPlan {
     }
 }
 
+/// Which input rows a lookup join keeps (design 0.4-S18 §3 L1: inner and left outer only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookupJoinType {
+    /// Rows with at least one match.
+    Inner,
+    /// Every row; one with no match or a NULL key gets NULLs for the source's columns.
+    LeftOuter,
+}
+
+/// The order a lookup join emits rows in (the `LOOKUP` hint's `output-mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookupOutputMode {
+    /// Input order.
+    Ordered,
+    /// As the calls complete; rows never pass a watermark, a barrier or the end.
+    Unordered,
+}
+
+/// A lookup join's per-task cache of answers (design 0.4-S18 §3 L2): LRU by bytes under the operator's
+/// reservation, never spilled.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LookupCachePlan {
+    /// How long after its call started an answer may be used, in milliseconds; `None` while it stays cached.
+    pub ttl_ms: Option<u64>,
+    /// The most bytes the cache holds.
+    pub max_bytes: u64,
+    /// Cache keys the source has no row for, too.
+    pub missing_keys: bool,
+}
+
+/// Joins each input row with the rows a lookup source answers for its key, at processing time (design 0.4-S18
+/// §3 L2). Its output is the input's columns, then `source_schema`'s. It holds no state: a barrier waits for the
+/// calls in flight, and the cache is not checkpointed. The source is resolved by `relation` on the worker.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamLookupJoinPlan {
+    /// The input stream.
+    pub input: Box<PhysNode>,
+    /// The lookup source's name, as the query names it.
+    pub relation: String,
+    /// Inner or left outer.
+    pub join_type: LookupJoinType,
+    /// Ordered or unordered.
+    pub output_mode: LookupOutputMode,
+    /// The input's key columns, one per column of the source's lookup key, in that order.
+    pub left_keys: Vec<usize>,
+    /// The most keys of unemitted rows before the input is no longer read; at least 1.
+    pub capacity: u64,
+    /// One call's time limit in milliseconds, from its first attempt to the end of its last.
+    pub timeout_ms: u64,
+    /// Attempts per call before the query fails; at least 1.
+    pub max_attempts: u32,
+    /// The wait between an attempt and the next, in milliseconds.
+    pub retry_delay_ms: u64,
+    /// Ask again, within `max_attempts` and `timeout_ms`, for keys the source has no row for.
+    pub retry_on_miss: bool,
+    /// The answer cache; `None` asks the source for every key.
+    pub cache: Option<LookupCachePlan>,
+    /// The source's columns, appended to the input's.
+    pub source_schema: SchemaRef,
+}
+
 /// What a stream window emits at a barrier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamWindowOutput {
@@ -463,6 +528,33 @@ plan_data!(
 );
 plan_data!(struct StreamTopNPlan {
     operator_id, input, partition_by, order_by, function, limit, retracts, time, output
+});
+plan_data!(
+    enum LookupJoinType {
+        Inner,
+        LeftOuter,
+    }
+);
+plan_data!(
+    enum LookupOutputMode {
+        Ordered,
+        Unordered,
+    }
+);
+plan_data!(struct LookupCachePlan { ttl_ms, max_bytes, missing_keys });
+plan_data!(struct StreamLookupJoinPlan {
+    input,
+    relation,
+    join_type,
+    output_mode,
+    left_keys,
+    capacity,
+    timeout_ms,
+    max_attempts,
+    retry_delay_ms,
+    retry_on_miss,
+    cache,
+    source_schema
 });
 plan_data!(
     enum StreamWindowOutput {

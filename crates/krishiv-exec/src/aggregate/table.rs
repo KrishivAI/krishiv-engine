@@ -251,6 +251,11 @@ impl AggTable {
         }
     }
 
+    /// The group of each row of the batch last [`apply`](Self::apply)ed.
+    pub(crate) fn last_ids(&self) -> &[u32] {
+        &self.ids
+    }
+
     /// Bytes held.
     pub(crate) fn memory_size(&self) -> usize {
         self.keys.memory_size()

@@ -453,11 +453,22 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_LOOKUP_FAILED" : {
+    "message" : [
+      "The lookup join could not read <relation> after <attempts> attempt(s) within the timeout <timeout>: <cause>. The query stops rather than emit rows without their lookup values; check the source, or raise the hint's 'timeout' or 'retry'."
+    ],
+    "sqlState" : "58030"
+  },
   "KRISHIV_LOOKUP_JOIN_UNSUPPORTED" : {
     "message" : [
       "The LOOKUP hint on the join with <relation> cannot be a lookup join:"
     ],
     "subClass" : {
+      "CHECKPOINT_TIMEOUT" : {
+        "message" : [
+          "the checkpoint timeout <checkpointTimeout> is not above the lookup timeout <timeout>, so one slow lookup would fail every checkpoint. Lower the hint's 'timeout', or raise the checkpoint timeout."
+        ]
+      },
       "JOIN_TYPE" : {
         "message" : [
           "a lookup join is an inner or left outer join, not <joinType>. Remove the hint, or change the join type."
@@ -471,6 +482,11 @@
       "NO_KEY_EQUALITY" : {
         "message" : [
           "the join condition has no equality on the lookup key <key> of <relation>. Add one, or remove the hint."
+        ]
+      },
+      "OUTPUT_MODE" : {
+        "message" : [
+          "the 'unordered' output mode needs an upsert key on an input that updates or deletes rows, and this input has none. Use 'ordered', or give the input a primary key."
         ]
       }
     },

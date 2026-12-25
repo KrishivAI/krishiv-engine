@@ -84,6 +84,7 @@ variants!(
     StreamIncAggregate,
     StreamDistinct,
     StreamRecomputeGroups,
+    StreamLookupJoin,
 );
 
 fn variant_of(node: &PhysNode) -> Variant {
@@ -135,6 +136,7 @@ fn variant_of(node: &PhysNode) -> Variant {
         PhysNode::StreamIncAggregate(_) => Variant::StreamIncAggregate,
         PhysNode::StreamDistinct(_) => Variant::StreamDistinct,
         PhysNode::StreamRecomputeGroups(_) => Variant::StreamRecomputeGroups,
+        PhysNode::StreamLookupJoin(_) => Variant::StreamLookupJoin,
     }
 }
 
@@ -776,6 +778,9 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "ivm_inc_aggregate"
             | "ivm_recompute_groups"
             | "ivm_distinct"
+            | "lookup_join_ordered_cached"
+            | "lookup_join_left_unordered"
+            | "lookup_join_uncached"
             | "aggregate_collects"
             | "aggregate_vectors"
             | "aggregate_mode_regr_bit_listagg"

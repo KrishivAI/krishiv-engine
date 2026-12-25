@@ -68,6 +68,7 @@ impl PhysNode {
             Self::StreamWindow(w) => vec![w.input.as_ref()],
             Self::StreamIncAggregate(a) | Self::StreamRecomputeGroups(a) => vec![a.input.as_ref()],
             Self::StreamDistinct(d) => vec![d.input.as_ref()],
+            Self::StreamLookupJoin(j) => vec![j.input.as_ref()],
         }
     }
 
@@ -146,6 +147,7 @@ impl PhysNode {
             Self::StreamWindow(w) => vec![w.input.as_mut()],
             Self::StreamIncAggregate(a) | Self::StreamRecomputeGroups(a) => vec![a.input.as_mut()],
             Self::StreamDistinct(d) => vec![d.input.as_mut()],
+            Self::StreamLookupJoin(j) => vec![j.input.as_mut()],
         }
     }
 }

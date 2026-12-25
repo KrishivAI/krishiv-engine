@@ -89,10 +89,11 @@ pub use splits::{
     partitions_of, plan_file_partitions,
 };
 pub use stream::{
-    DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDedupKey, StreamDedupKind,
-    StreamDedupPlan, StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
-    StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange,
-    StreamJoinSide, StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamSymmetricJoinPlan,
+    DeltaJoinInput, LookupCachePlan, LookupJoinType, LookupOutputMode, OperatorId,
+    StreamAggregatePlan, StreamDedupKey, StreamDedupKind, StreamDedupPlan, StreamDedupTime,
+    StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
+    StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
+    StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamSymmetricJoinPlan,
     StreamTopNOutput, StreamTopNPlan, StreamWindowOutput, StreamWindowPlan,
 };
 
@@ -831,6 +832,8 @@ pub enum PhysNode {
     StreamLimit(StreamLimitPlan),
     /// The top rows of each partition of a stream (`stream_topn_v1`).
     StreamTopN(StreamTopNPlan),
+    /// A processing-time join with a lookup source (`lookup_join_v1`, see [`StreamLookupJoinPlan`]).
+    StreamLookupJoin(Box<StreamLookupJoinPlan>),
     /// Window functions over the partitions of a stream (`stream_window_v1`).
     StreamWindow(StreamWindowPlan),
 }

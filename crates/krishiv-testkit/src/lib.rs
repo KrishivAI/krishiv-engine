@@ -18,6 +18,7 @@ pub mod fn_matrix;
 pub mod golden;
 pub mod hash_fixture;
 pub mod kernel_eval;
+pub mod lookup_fake;
 pub mod manifest_dir;
 pub mod metamorphic;
 pub mod metamorphic_reduce;

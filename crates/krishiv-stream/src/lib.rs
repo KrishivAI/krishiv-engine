@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ack;
+pub mod aggregate;
 pub mod checkpoint_file;
 pub mod checkpoint_log;
 pub mod checkpoint_root;
@@ -17,12 +18,15 @@ mod columns;
 pub mod context;
 pub mod coordinator;
 pub mod dedup;
+pub mod distinct;
 pub mod generation;
 pub mod join;
 pub mod limit;
 pub mod manifest;
+pub mod marker;
 pub mod operator;
 pub mod plan_check;
+pub mod record;
 pub mod recovery;
 pub mod sink;
 pub mod sinks;

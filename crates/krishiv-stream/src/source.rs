@@ -124,6 +124,10 @@ pub enum SplitEvent {
     Idle,
     /// The unit is finished.
     End,
+    /// The unit is finished and so is its split: the source has no more rows for it, ever (a
+    /// bounded split, a removed partition). The task reports the split in its next ack's
+    /// `ended_splits` (S2 R3), so the coordinator stops assigning it.
+    SplitEnd,
 }
 
 /// Reads one [`ReadUnit`].
