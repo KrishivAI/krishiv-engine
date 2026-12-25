@@ -68,7 +68,7 @@ fn statements_agree_with_spark() {
                 (Err(e), Some(class)) => {
                     let message = case["message"].as_str().unwrap();
                     let got = (
-                        e.error.error_class().to_string(),
+                        e.error.error_class().name().to_owned(),
                         text(e.error.message()).to_owned(),
                         Some(e.span.start),
                     );
