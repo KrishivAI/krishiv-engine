@@ -449,6 +449,30 @@ pub enum PlanNode {
         /// The `score` column, after the input's columns.
         output: BoundColumn,
     },
+    /// `ai_search(TABLE t, 'words', mode => 'keyword')` (Krishiv's own): the
+    /// `top_k` rows of `input` whose text `column` has the best BM25 scores
+    /// for `words`, best first, then the score. A row with none of the words
+    /// is not returned. The scoring constants are those of the table's AI
+    /// index, so the physical planner chooses them. Rewrites never move a
+    /// filter or a limit across it: they would change the statistics.
+    KeywordSearch {
+        /// Input.
+        input: Arc<LogicalPlan>,
+        /// The text column of `input`.
+        column: Arc<Expr>,
+        /// The different words searched for, as the tokenizer cuts them.
+        words: Arc<[String]>,
+        /// The statistics of `input` the scores use when no index has them, a
+        /// scalar subquery: its texts, their words, then for each of `words`
+        /// the texts that have it.
+        stats: Arc<Expr>,
+        /// Rows returned at most.
+        top_k: u32,
+        /// Read every row instead of an index's candidates.
+        exact: bool,
+        /// The `score` column, after the input's columns.
+        output: BoundColumn,
+    },
     /// `Dataset.observe(name, metrics)` (Spark's `CollectMetrics`): rows
     /// pass through unchanged while the metrics (aggregate expressions, as
     /// a global aggregate with no grouping) are folded over the rows that
@@ -1248,6 +1272,7 @@ impl LogicalPlan {
             | PlanNode::Window { input, .. }
             | PlanNode::Sample { input, .. }
             | PlanNode::VectorSearch { input, .. }
+            | PlanNode::KeywordSearch { input, .. }
             | PlanNode::ReplicateRows { input, .. }
             | PlanNode::MapPartitions { input, .. }
             | PlanNode::GroupMap { input, .. } => f(input),
@@ -1321,6 +1346,7 @@ impl LogicalPlan {
             | PlanNode::Window { input, .. }
             | PlanNode::Sample { input, .. }
             | PlanNode::VectorSearch { input, .. }
+            | PlanNode::KeywordSearch { input, .. }
             | PlanNode::ReplicateRows { input, .. }
             | PlanNode::MapPartitions { input, .. }
             | PlanNode::GroupMap { input, .. } => f(input),
@@ -1398,6 +1424,10 @@ impl LogicalPlan {
             },
             PlanNode::Project { exprs, .. } => exprs.iter().for_each(f),
             PlanNode::VectorSearch { column, .. } => f(column),
+            PlanNode::KeywordSearch { column, stats, .. } => {
+                f(column);
+                f(stats);
+            }
             PlanNode::PartialAggregate {
                 keys, aggregates, ..
             } => keys.iter().chain(aggregates).for_each(f),
@@ -1527,6 +1557,10 @@ impl LogicalPlan {
             },
             PlanNode::Project { exprs, .. } => exprs.iter_mut().for_each(f),
             PlanNode::VectorSearch { column, .. } => f(column),
+            PlanNode::KeywordSearch { column, stats, .. } => {
+                f(column);
+                f(stats);
+            }
             PlanNode::WithColumns { columns, .. } => {
                 columns.iter_mut().for_each(|(_, e)| f(e));
             }
@@ -1647,7 +1681,8 @@ impl LogicalPlan {
                 | PlanNode::Sample { input, .. }
                 | PlanNode::CollectMetrics { input, .. }
                 | PlanNode::ReplicateRows { input, .. } => p = input,
-                PlanNode::VectorSearch { input, output, .. } => {
+                PlanNode::VectorSearch { input, output, .. }
+                | PlanNode::KeywordSearch { input, output, .. } => {
                     let mut out = input.resolved_output()?;
                     out.push(output.clone());
                     return Some(out);

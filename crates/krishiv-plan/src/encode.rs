@@ -140,6 +140,7 @@ pub(crate) fn plan_tag(node: &PlanNode) -> u8 {
         PlanNode::SecurityBarrier { .. } => 46,
         PlanNode::Zip { .. } => 47,
         PlanNode::VectorSearch { .. } => 48,
+        PlanNode::KeywordSearch { .. } => 49,
     }
 }
 
@@ -1185,6 +1186,22 @@ impl<'k, 'a> Encoder<'k, 'a> {
             }
             PlanNode::Offset { offset, .. } => {
                 self.expr(offset);
+            }
+            PlanNode::KeywordSearch {
+                column,
+                words,
+                stats,
+                top_k,
+                exact,
+                output,
+                ..
+            } => {
+                self.expr(column);
+                self.strs(words);
+                self.expr(stats);
+                self.i64(i64::from(*top_k));
+                self.bool(*exact);
+                self.bound(output);
             }
             PlanNode::VectorSearch {
                 column,

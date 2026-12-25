@@ -72,6 +72,7 @@
 mod access;
 pub mod access_control;
 mod aggregate_text;
+mod ai_search;
 mod analytics;
 mod bind;
 mod builtins;
@@ -136,6 +137,7 @@ mod reads;
 mod recursive;
 mod repartition;
 mod resolve;
+mod search_args;
 mod setops;
 mod sqlfn;
 mod subquery;

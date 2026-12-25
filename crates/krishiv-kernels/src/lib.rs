@@ -77,6 +77,7 @@ pub mod unsafe_utf8;
 pub mod variant;
 pub mod vector;
 pub mod version;
+pub mod words;
 
 pub use dispatch::{Baseline, Dispatch, KernelCtx, TARGET_CAP_ENV, Target, TargetCapError};
 pub use error::KernelError;

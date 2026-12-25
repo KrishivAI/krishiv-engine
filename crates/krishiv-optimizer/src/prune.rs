@@ -145,8 +145,15 @@ impl Graph {
                 p.for_each_expr(&mut |e| references_into(e, &mut need));
                 child(input, Some(need));
             }
-            // The score is made here; the vector column is read whatever is read above.
+            // The score is made here; the searched column is read whatever is read above. The
+            // statistics of a keyword search read no column of `input`.
             PlanNode::VectorSearch {
+                input,
+                column,
+                output,
+                ..
+            }
+            | PlanNode::KeywordSearch {
                 input,
                 column,
                 output,

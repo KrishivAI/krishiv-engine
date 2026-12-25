@@ -204,6 +204,14 @@ pub(super) const EXCLUSIONS: &[Exclusion] = &[
         "the lowering of `JSON_TABLE`: whether a column's path exists in a row text",
     ),
     Exclusion::all(
+        "__ai_search_counts",
+        "the lowering of `ai_search`: how often a text has each query word",
+    ),
+    Exclusion::all(
+        "__ai_search_score",
+        "the lowering of `ai_search`: a text's BM25 score",
+    ),
+    Exclusion::all(
         "__split_part_lcase",
         "the analyzer's `split_part` over `UTF8_LCASE` strings",
     ),

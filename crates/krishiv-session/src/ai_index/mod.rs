@@ -14,7 +14,6 @@ mod pq;
 mod property;
 mod search;
 mod show;
-mod words;
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;

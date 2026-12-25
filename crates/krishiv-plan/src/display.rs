@@ -540,6 +540,22 @@ impl Display for NodeLine<'_> {
             PlanNode::ReplicateRows { count, .. } => {
                 write!(f, "Generate replicaterows({})", Text(count))
             }
+            // The words are counted: there can be a thousand.
+            PlanNode::KeywordSearch {
+                column,
+                words,
+                top_k,
+                exact,
+                output,
+                ..
+            } => write!(
+                f,
+                "KeywordSearch {}, words={}, top_k={top_k}, exact={exact}, {}#{}",
+                Text(column),
+                words.len(),
+                output.name,
+                output.id.0
+            ),
             // The query vector is left out: it can have thousands of elements.
             PlanNode::VectorSearch {
                 column,
