@@ -638,7 +638,7 @@ fn an_mp4() {
 
 #[test]
 fn matroska_and_webm() {
-    for (doc_type, format) in [(&b"matroska"[..], "mkv"), (b"webm", "webm")] {
+    for (doc_type, format) in [(&b"matroska"[..], "matroska"), (b"webm", "webm")] {
         let file = mkv_file(doc_type);
         let v = video_info(&file).unwrap();
         assert_eq!((v.format, v.codec.as_deref()), (format, Some("vp9")));

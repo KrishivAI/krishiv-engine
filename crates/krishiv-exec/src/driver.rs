@@ -249,7 +249,8 @@ impl Future for Timed {
         if !this.threads.contains(&thread) {
             this.threads.push(thread);
         }
-        let out = this.inner.as_mut().poll(cx);
+        // A scalar function that must reserve before it works finds the query's pool here.
+        let out = krishiv_memory::with_pool(this.query.pool(), || this.inner.as_mut().poll(cx));
         let slice = since(&*this.executor, start);
         this.stats.max_slice = this.stats.max_slice.max(slice);
         this.stats.busy = this.stats.busy.saturating_add(slice);

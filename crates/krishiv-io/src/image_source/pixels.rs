@@ -2,7 +2,9 @@
 //! Decoding one file into the fields of Spark's `ImageSchema`: rows of 8-bit samples, BGR or BGRA, with OpenCV's
 //! `mode` codes. A file that does not decode within the limits is an invalid image, never an error.
 
-use image::{ColorType, DynamicImage, ImageDecoder as _, ImageFormat, ImageReader, Limits};
+use image::{
+    ColorType, DynamicImage, ImageDecoder as _, ImageFormat, ImageReader, Limits, RgbImage,
+};
 
 use super::spliced::Spliced;
 
@@ -258,13 +260,7 @@ pub(super) fn decode(file: &[u8], probed: Probed, max_bytes: u64) -> Option<Pixe
             data: wbmp_pixels(file, w, h)?,
         });
     };
-    let mut r = ImageReader::new(Spliced::of(file))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = Limits::default();
-    limits.max_alloc = Some(max_bytes);
-    r.limits(limits);
-    let img = r.decode().ok()?;
+    let img = read(file, max_bytes)?;
     let color = img.color();
     // The GIF decoder always gives RGBA; Java's colour model has alpha only with a transparent index.
     let alpha = color.has_alpha() && (format != ImageFormat::Gif || gif_is_transparent(file));
@@ -293,6 +289,26 @@ pub(super) fn decode(file: &[u8], probed: Probed, max_bytes: u64) -> Option<Pixe
         mode,
         data,
     })
+}
+
+/// The `image` crate's decode of a file, which may allocate `max_bytes`.
+fn read(file: &[u8], max_bytes: u64) -> Option<DynamicImage> {
+    let mut r = ImageReader::new(Spliced::of(file))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(max_bytes);
+    r.limits(limits);
+    r.decode().ok()
+}
+
+/// Decodes a file [`probe`] accepted, with its samples as the file has them.
+pub(super) fn decode_image(file: &[u8], probed: Probed, max_bytes: u64) -> Option<DynamicImage> {
+    let (format, w, h, _) = probed;
+    match format {
+        Some(_) => read(file, max_bytes),
+        None => RgbImage::from_raw(w, h, wbmp_pixels(file, w, h)?).map(DynamicImage::ImageRgb8),
+    }
 }
 
 /// One byte per pixel. Of a 16-bit sample Spark keeps the low byte (`raster.getSample(..).toByte`).

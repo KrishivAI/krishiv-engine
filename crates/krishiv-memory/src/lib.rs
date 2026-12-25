@@ -83,6 +83,7 @@ mod release;
 mod reservation;
 mod resident;
 mod rounds;
+mod scope;
 mod spill;
 mod spillfile;
 mod sync;
@@ -110,6 +111,7 @@ pub use resident::{
     ALLOWANCE_BASE, SAMPLE_INTERVAL, allowance, process_resident_bytes, resident_probe_installed,
     set_resident_probe,
 };
+pub use scope::{scoped_reservation, with_pool};
 pub use spill::{OwnerId, SpillOwner, SpillService, SpillSignal, SpillTicket, Spillable};
 pub use spillfile::{
     SpillCodec, SpillConfig, SpillError, SpillFile, SpillManager, SpillReader, SpillScope,

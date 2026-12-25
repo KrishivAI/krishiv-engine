@@ -1804,6 +1804,7 @@ Krishiv raises.
 | [`KRISHIV_INVALID_CONFIG_VALUE`](krishiv.md#krishiv_invalid_config_value) | `22023` |
 | [`KRISHIV_INVALID_FORMAT_OPTION_VALUE`](krishiv.md#krishiv_invalid_format_option_value) | `22023` |
 | [`KRISHIV_INVALID_FORMAT_STRING`](krishiv.md#krishiv_invalid_format_string) | `22023` |
+| [`KRISHIV_INVALID_FUNCTION_ARGUMENT`](krishiv.md#krishiv_invalid_function_argument) | `22023` |
 | [`KRISHIV_INVALID_OPERATION_TAG`](krishiv.md#krishiv_invalid_operation_tag) | `22023` |
 | [`KRISHIV_INVALID_PARTITION_NUMBER`](krishiv.md#krishiv_invalid_partition_number) | `22023` |
 | [`KRISHIV_INVALID_PROFILE_DOCUMENT`](krishiv.md#krishiv_invalid_profile_document) | `22000` |

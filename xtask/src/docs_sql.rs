@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use krishiv_functions::registry::{Execution, FunctionDef, Registry, builtins};
+use krishiv_functions::registry::{Execution, FunctionDef, Registry, builtins, is_krishiv_only};
 use krishiv_functions::signature::FunctionKind;
 use serde::Deserialize;
 
@@ -111,7 +111,7 @@ fn stale_since<'a>(since: &BTreeMap<&'a str, &str>, implemented: &BTreeSet<&str>
         .collect()
 }
 
-/// One line of the Spark documentation dump.
+/// One line of the Spark documentation dump, or a function of Krishiv's own in its form.
 #[derive(Debug, Deserialize)]
 struct SparkDoc {
     name: String,
@@ -292,15 +292,39 @@ fn differs_from_spark(captured: Option<&serde_json::Value>, spark: &str) -> bool
     squash(&ours.replace(" | ", "\t")) != squash(spark)
 }
 
+/// The documentation of every function: Spark's dump, then the functions of Krishiv's own.
+fn docs() -> Result<Vec<SparkDoc>, String> {
+    let mut docs = DOCS_JSONL
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|line| {
+            serde_json::from_str(line).map_err(|e| format!("spark-function-docs.jsonl: {e}"))
+        })
+        .collect::<Result<Vec<SparkDoc>, String>>()?;
+    docs.extend(
+        krishiv_functions::registry::krishiv_function_docs()
+            .iter()
+            .filter(|d| is_krishiv_only(d.name))
+            .map(|d| SparkDoc {
+                name: d.name.to_owned(),
+                registry: "function".to_owned(),
+                group: d.group.to_owned(),
+                since: String::new(),
+                deprecated: String::new(),
+                usage: d.usage.to_owned(),
+                examples: d.examples.to_owned(),
+            }),
+    );
+    Ok(docs)
+}
+
 /// Every example of every function page as `(id, sql)`.
 ///
 /// # Errors
 /// When the vendored documentation dump is malformed.
 pub fn examples() -> Result<Vec<(String, String)>, String> {
     let mut out = Vec::new();
-    for line in DOCS_JSONL.lines().filter(|l| !l.trim().is_empty()) {
-        let doc: SparkDoc =
-            serde_json::from_str(line).map_err(|e| format!("spark-function-docs.jsonl: {e}"))?;
+    for doc in docs()? {
         for (n, (sql, _)) in parse_examples(&doc.examples).into_iter().enumerate() {
             out.push((example_id(&doc.name, n), sql));
         }
@@ -473,6 +497,18 @@ fn description_of(name: &str, desc: &str) -> String {
     }
 }
 
+/// The two rows of the details table that say what a call takes and whether it repeats.
+fn arguments_and_determinism(m: &mut String, arity: &str, deterministic: Option<bool>) {
+    let args = match arity.trim() {
+        "" => "-".to_owned(),
+        args => args.replace('|', "\\|"),
+    };
+    let _ = writeln!(m, "| Arguments | {args} |");
+    if let Some(d) = deterministic {
+        let _ = writeln!(m, "| Deterministic | {} |", if d { "yes" } else { "no" });
+    }
+}
+
 fn page(
     doc: &SparkDoc,
     reg: &Registry,
@@ -514,11 +550,16 @@ fn page(
         || "not available in Krishiv yet".to_owned(),
         |v| format!("Krishiv {v} and above"),
     );
-    let spark_line = spark.map_or_else(
-        || doc.since.clone(),
-        |s| format!("{} and later", s.since.line()),
-    );
-    let _ = write!(m, "**Applies to:** {krishiv}. Spark: {spark_line}.\n\n");
+    let own = is_krishiv_only(&doc.name);
+    if own {
+        let _ = write!(m, "**Applies to:** {krishiv}. Not in Spark.\n\n");
+    } else {
+        let spark_line = spark.map_or_else(
+            || doc.since.clone(),
+            |s| format!("{} and later", s.since.line()),
+        );
+        let _ = write!(m, "**Applies to:** {krishiv}. Spark: {spark_line}.\n\n");
+    }
     let examples = parse_examples(&doc.examples);
     if implemented && uses_time_type(&doc.name, &examples) {
         m.push_str(
@@ -579,19 +620,9 @@ fn page(
     }
     if let Some(s) = spark {
         let _ = writeln!(m, "| In Spark profiles | {} and later |", s.since.line());
-        let args = s.arity.expected().trim();
-        let _ = writeln!(
-            m,
-            "| Arguments | {} |",
-            if args.is_empty() {
-                "-".to_owned()
-            } else {
-                args.replace('|', "\\|")
-            }
-        );
-        if let Some(d) = s.deterministic {
-            let _ = writeln!(m, "| Deterministic | {} |", if d { "yes" } else { "no" });
-        }
+        arguments_and_determinism(&mut m, s.arity.expected(), s.deterministic);
+    } else if let (true, Some(d)) = (own, def) {
+        arguments_and_determinism(&mut m, d.arity.expected(), Some(d.deterministic));
     }
     m.push('\n');
     if !examples.is_empty() {
@@ -603,7 +634,7 @@ fn page(
                 let _ = writeln!(m, "> {l}");
             }
             m.push_str(&shown_result(captured.get(&id), spark_result));
-            if differs_from_spark(captured.get(&id), spark_result) {
+            if !own && differs_from_spark(captured.get(&id), spark_result) {
                 let _ = writeln!(m, "-- Spark documents: {}", spark_result.replace('\n', " "));
             }
             m.push_str("```\n\n");
@@ -687,12 +718,7 @@ pub fn render() -> Result<BTreeMap<PathBuf, String>, String> {
     let reg = builtins();
     let captured = captured_examples();
     let since = parse_since(SINCE_TSV)?;
-    let mut docs: Vec<SparkDoc> = Vec::new();
-    for line in DOCS_JSONL.lines().filter(|l| !l.trim().is_empty()) {
-        docs.push(
-            serde_json::from_str(line).map_err(|e| format!("spark-function-docs.jsonl: {e}"))?,
-        );
-    }
+    let docs = docs()?;
     let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for d in &docs {
         groups
@@ -708,7 +734,8 @@ pub fn render() -> Result<BTreeMap<PathBuf, String>, String> {
          The functions are grouped by category; each name links to its page.\n",
     );
     let mut sections: BTreeMap<&str, String> = BTreeMap::new();
-    let mut implemented = 0_usize;
+    let mut own = String::new();
+    let (mut implemented, mut spark_functions) = (0_usize, 0_usize);
     let mut missing: Vec<&str> = Vec::new();
     let mut implemented_names: BTreeSet<&str> = BTreeSet::new();
     for doc in &docs {
@@ -724,7 +751,6 @@ pub fn render() -> Result<BTreeMap<PathBuf, String>, String> {
             krishiv_functions::registry::Lookup::Found(_)
         );
         let def = def || is_syntax(&doc.name) || plan_owned(&doc.name);
-        implemented += usize::from(def);
         if def {
             implemented_names.insert(&doc.name);
         } else {
@@ -732,6 +758,17 @@ pub fn render() -> Result<BTreeMap<PathBuf, String>, String> {
         }
         let (_, desc) = split_usage(&doc.usage);
         let first = desc.lines().next().unwrap_or("").replace('|', "\\|");
+        if is_krishiv_only(&doc.name) {
+            let _ = writeln!(
+                own,
+                "| [`{}`]({}.md) | {first} |",
+                doc.name,
+                slug(&doc.name)
+            );
+            continue;
+        }
+        spark_functions += 1;
+        implemented += usize::from(def);
         let kind = reg
             .spark_function(&doc.name)
             .and_then(|s| s.kind)
@@ -765,9 +802,16 @@ pub fn render() -> Result<BTreeMap<PathBuf, String>, String> {
         index,
         "\n## Coverage\n\n{implemented} of {} functions are implemented. The {} that are not are listed in \
          [functions not implemented yet](not-implemented.md).\n",
-        docs.len(),
+        spark_functions,
         missing.len()
     );
+    if !own.is_empty() {
+        let _ = write!(
+            index,
+            "\n## Krishiv functions\n\nFunctions of Krishiv's own, which Spark does not have.\n\n\
+             | Function | Description |\n|---|---|\n{own}"
+        );
+    }
     let mut gap = String::from(
         "---\ndescription: \"Spark built-in functions that Krishiv does not implement yet.\"\n---\n\n\
          # Functions not implemented yet\n\n<!-- @generated by `cargo xtask docs-sql`; do not edit. -->\n\n",
@@ -851,10 +895,17 @@ mod tests {
         let get = |n: &str| &pages[&PathBuf::from(OUT_DIR).join(n)];
         let index = get("index.md");
         let rows = index.lines().filter(|l| l.starts_with("| [`")).count();
-        assert_eq!(
-            rows,
-            DOCS_JSONL.lines().filter(|l| !l.trim().is_empty()).count()
-        );
+        assert_eq!(rows, docs().unwrap().len());
+        for own in krishiv_functions::registry::krishiv_function_docs()
+            .iter()
+            .filter(|d| is_krishiv_only(d.name))
+        {
+            assert!(
+                index.contains(&format!("| [`{}`]", own.name)),
+                "{}",
+                own.name
+            );
+        }
         let section = |title: &str| {
             let at = index.find(&format!("\n## {title}\n")).unwrap() + 1;
             let rest = &index[at..];
@@ -989,6 +1040,22 @@ mod tests {
             );
         }
         assert_eq!(t.get("abs"), Some(&"0.2.0"));
+    }
+
+    #[test]
+    fn a_function_of_krishivs_own_has_a_page_that_names_no_spark_release() {
+        let files = render().unwrap();
+        let page = &files[&PathBuf::from(OUT_DIR).join("image_metadata.md")];
+        assert!(page.contains("**Applies to:** Krishiv 0.4.0 and above. Not in Spark.\n"));
+        assert!(page.contains("| Arguments | 1 |\n| Deterministic | yes |\n"));
+        assert!(!page.contains("In Spark profiles") && !page.contains("Spark documents"));
+        let index = &files[&PathBuf::from(OUT_DIR).join("index.md")];
+        let (spark, own) = index.split_once("## Krishiv functions").unwrap();
+        assert!(
+            own.contains("(audio_metadata.md)")
+                && own.contains("(image_metadata.md)")
+                && !spark.contains("image_metadata")
+        );
     }
 
     #[test]

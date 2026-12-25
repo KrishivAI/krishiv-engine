@@ -8,6 +8,9 @@ mod decode;
 mod memory_tests;
 mod pixels;
 mod spliced;
+mod thumbnail;
+
+pub use thumbnail::{MAX_THUMBNAIL_SIDE, ThumbnailFormat, Thumbnailer};
 
 use std::sync::{Arc, LazyLock};
 

@@ -102,6 +102,14 @@ pub(super) enum Str {
 }
 
 impl Str {
+    /// The row's string; `None` for NULL.
+    pub(super) fn get(&self, row: usize) -> Option<&str> {
+        match self {
+            Self::Array(a) => a.is_valid(row).then(|| a.value(row)),
+            Self::Scalar(v) => v.as_deref(),
+        }
+    }
+
     pub(super) fn operand(&self) -> StrOperand<'_, i32> {
         match self {
             Self::Array(a) => StrOperand::Array(a),
@@ -132,6 +140,14 @@ pub(super) enum Prim<T: ArrowPrimitiveType> {
 }
 
 impl<T: ArrowPrimitiveType> Prim<T> {
+    /// The row's value; `None` for NULL.
+    pub(super) fn get(&self, row: usize) -> Option<T::Native> {
+        match self {
+            Self::Array(a) => a.is_valid(row).then(|| a.value(row)),
+            Self::Scalar(v) => *v,
+        }
+    }
+
     pub(super) fn operand(&self) -> Operand<'_, T> {
         match self {
             Self::Array(a) => Operand::Array(a),

@@ -65,6 +65,7 @@ __all__ = [
     "atan",
     "atan2",
     "atanh",
+    "audio_metadata",
     "avg",
     "base64",
     "bin",
@@ -185,6 +186,8 @@ __all__ = [
     "hypot",
     "ifnull",
     "ilike",
+    "image_metadata",
+    "image_thumbnail",
     "initcap",
     "input_file_block_length",
     "input_file_block_start",
@@ -498,6 +501,7 @@ __all__ = [
     "vector_normalize",
     "vector_sum",
     "version",
+    "video_metadata",
     "weekday",
     "weekofyear",
     "width_bucket",
@@ -751,6 +755,11 @@ def atan2(col1: ColumnOrName | float, col2: ColumnOrName | float) -> Column:
 def atanh(col: ColumnOrName) -> Column:
     """Calls the registry function ``atanh``."""
     return _call("atanh", _named(col, "col"))
+
+
+def audio_metadata(content: ColumnOrName) -> Column:
+    """Calls the registry function ``audio_metadata``."""
+    return _call("audio_metadata", _named(content, "content"))
 
 
 def avg(col: ColumnOrName) -> Column:
@@ -1366,6 +1375,18 @@ def ifnull(col1: ColumnOrName, col2: ColumnOrName) -> Column:
 def ilike(str: ColumnOrName, pattern: ColumnOrName, escapeChar: Column | None = None) -> Column:
     """Calls the registry function ``ilike``."""
     return _call("ilike", _named(str, "str"), _named(pattern, "pattern"), *_opt(_named, escapeChar, "escapeChar"))
+
+
+def image_metadata(content: ColumnOrName) -> Column:
+    """Calls the registry function ``image_metadata``."""
+    return _call("image_metadata", _named(content, "content"))
+
+
+def image_thumbnail(content: ColumnOrName, max_side: Column | int, format: Column | str | None = None) -> Column:
+    """Calls the registry function ``image_thumbnail``."""
+    return _call(
+        "image_thumbnail", _named(content, "content"), _lit(max_side, "max_side"), *_opt(_lit, format, "format")
+    )
 
 
 def initcap(col: ColumnOrName) -> Column:
@@ -3193,6 +3214,11 @@ def vector_sum(col: ColumnOrName) -> Column:
 def version() -> Column:
     """Calls the registry function ``version``."""
     return _call("version")
+
+
+def video_metadata(content: ColumnOrName) -> Column:
+    """Calls the registry function ``video_metadata``."""
+    return _call("video_metadata", _named(content, "content"))
 
 
 def weekday(col: ColumnOrName) -> Column:

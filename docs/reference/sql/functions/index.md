@@ -726,3 +726,14 @@ The functions are grouped by category; each name links to its page.
 ## Coverage
 
 566 of 574 functions are implemented. The 8 that are not are listed in [functions not implemented yet](not-implemented.md).
+
+## Krishiv functions
+
+Functions of Krishiv's own, which Spark does not have.
+
+| Function | Description |
+|---|---|
+| [`audio_metadata`](audio_metadata.md) | Returns what the headers of the audio file `content` say, as a struct of `format`, `codec`, `duration_ms`, `sample_rate` and `channels`. No sample is decoded. A field the file does not state is NULL, and so is the whole result for a NULL, damaged or other file. |
+| [`image_metadata`](image_metadata.md) | Returns what the headers of the image file `content` say, as a struct of `format`, `width`, `height`, `bit_depth`, `has_alpha`, `orientation`, `taken_at`, `camera_make`, `camera_model`, `latitude` and `longitude`. No pixel is decoded; the last six come from the file's EXIF data. A field the file does not state is NULL, and so is the whole result for a NULL, damaged or other file. |
+| [`image_thumbnail`](image_thumbnail.md) | Returns the image file `content` scaled down so that its longer side is at most `max_side` pixels (1 to 65535), as a file of `format`: `jpeg` (the default; `jpg` is the same) or `png`. The aspect ratio is kept, the EXIF orientation is applied, and a smaller image keeps its size. Transparent parts become white in a JPEG. PNG, JPEG, GIF (its first frame), BMP, TIFF and WBMP files are read. The result is NULL for a NULL argument, a damaged or other file (WebP too) and an image of more than 67108864 pixels. |
+| [`video_metadata`](video_metadata.md) | Returns what the headers of the video file `content` say, as a struct of `format`, `codec`, `width`, `height`, `duration_ms`, `frame_rate`, `rotation` and `audio_codec`. No frame is decoded. A field the file does not state is NULL, and so is the whole result for a NULL or damaged file and a file with no video. |

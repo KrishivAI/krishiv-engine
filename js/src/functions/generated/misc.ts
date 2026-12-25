@@ -41,6 +41,13 @@ export function assertTrue(col: ColumnOrName, errMsg?: Column | string): Column 
   return s.call("assert_true", callArgs);
 }
 
+/** Spark's `audio_metadata`. */
+export function audioMetadata(content: ColumnOrName): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(content));
+  return s.call("audio_metadata", callArgs);
+}
+
 /** Spark's `bitmap_bit_position`. */
 export function bitmapBitPosition(col: ColumnOrName): Column {
   const callArgs: Column[] = [];
@@ -167,6 +174,22 @@ export function ilike(str: ColumnOrName, pattern: ColumnOrName, escapeChar?: Col
   callArgs.push(s.name(pattern));
   if (escapeChar !== undefined) callArgs.push(s.column(escapeChar));
   return s.call("ilike", callArgs);
+}
+
+/** Spark's `image_metadata`. */
+export function imageMetadata(content: ColumnOrName): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(content));
+  return s.call("image_metadata", callArgs);
+}
+
+/** Spark's `image_thumbnail`. */
+export function imageThumbnail(content: ColumnOrName, max_side: Column | number | bigint, format?: Column | string): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(content));
+  callArgs.push(s.int(max_side));
+  if (format !== undefined) callArgs.push(s.lit(format));
+  return s.call("image_thumbnail", callArgs);
 }
 
 /** Spark's `input_file_block_length`. */
@@ -583,6 +606,13 @@ export function vectorSum(col: ColumnOrName): Column {
 export function version(): Column {
   const callArgs: Column[] = [];
   return s.call("version", callArgs);
+}
+
+/** Spark's `video_metadata`. */
+export function videoMetadata(content: ColumnOrName): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(content));
+  return s.call("video_metadata", callArgs);
 }
 
 /** Spark's `xxhash64`. */

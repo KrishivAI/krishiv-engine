@@ -82,6 +82,7 @@ pub use format::{
     WrittenFile,
 };
 #[cfg(target_os = "linux")]
+pub use image_source::{MAX_THUMBNAIL_SIDE, ThumbnailFormat, Thumbnailer};
 pub use io::anchored_dir::AnchoredDir;
 #[cfg(unix)]
 pub use io::beneath::{AnchorError, BeneathStore, TreeEntry, TreeEntryKind};

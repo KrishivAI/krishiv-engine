@@ -338,6 +338,12 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_INVALID_FUNCTION_ARGUMENT" : {
+    "message" : [
+      "The value <value> of the parameter <parameter> of <functionName> is invalid: <reason>."
+    ],
+    "sqlState" : "22023"
+  },
   "KRISHIV_INVALID_SAMPLE_FRACTION" : {
     "message" : [
       "Fractions must be in [0, 1], but got <fraction>. Spark raises a bare `IllegalArgumentException` for it."

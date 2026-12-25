@@ -487,18 +487,11 @@ impl Cache {
 }
 
 fn operand(s: &Str, row: usize) -> Option<&str> {
-    match s {
-        Str::Array(a) => a.is_valid(row).then(|| a.value(row)),
-        Str::Scalar(v) => v.as_deref(),
-    }
+    s.get(row)
 }
 
 fn idx_at(p: &Option<Prim<Int32Type>>, row: usize) -> Option<i32> {
-    match p {
-        Some(Prim::Array(a)) => a.is_valid(row).then(|| a.value(row)),
-        Some(Prim::Scalar(v)) => *v,
-        None => None,
-    }
+    p.as_ref().and_then(|p| p.get(row))
 }
 
 /// Whether `compiled` matches anywhere in `text` (Java `find` from the start). A match needs no

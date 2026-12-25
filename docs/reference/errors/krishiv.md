@@ -444,6 +444,14 @@ SQLSTATE `22023`.
 The format string or its arguments are invalid: <reason>. Spark raises a Java `java.util.IllegalFormatException` here without an error class.
 ~~~
 
+## KRISHIV_INVALID_FUNCTION_ARGUMENT
+
+SQLSTATE `22023`.
+
+~~~text
+The value <value> of the parameter <parameter> of <functionName> is invalid: <reason>.
+~~~
+
 ## KRISHIV_INVALID_OPERATION_TAG
 
 SQLSTATE `22023`.

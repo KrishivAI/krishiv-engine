@@ -615,6 +615,7 @@ mod json_tuple;
 mod kll;
 mod legacy_fast;
 mod map;
+mod media;
 mod misc;
 mod number;
 mod predicate;

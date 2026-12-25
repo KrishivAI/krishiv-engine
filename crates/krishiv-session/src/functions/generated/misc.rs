@@ -74,6 +74,12 @@ pub fn assert_true(col: Column, err_msg: Option<Column>) -> Column {
     support::call("assert_true", call_args)
 }
 
+/// Spark's `audio_metadata` (`docs/reference/sql/functions/audio_metadata.md`).
+#[must_use]
+pub fn audio_metadata(content: Column) -> Column {
+    support::call("audio_metadata", vec![content])
+}
+
 /// Spark's `bitmap_bit_position` (`docs/reference/sql/functions/bitmap_bit_position.md`).
 #[must_use]
 pub fn bitmap_bit_position(col: Column) -> Column {
@@ -186,6 +192,26 @@ pub fn ilike(str: Column, pattern: Column, escape_char: Option<Column>) -> Colum
         call_args.push(value);
     }
     support::call("ilike", call_args)
+}
+
+/// Spark's `image_metadata` (`docs/reference/sql/functions/image_metadata.md`).
+#[must_use]
+pub fn image_metadata(content: Column) -> Column {
+    support::call("image_metadata", vec![content])
+}
+
+/// Spark's `image_thumbnail` (`docs/reference/sql/functions/image_thumbnail.md`).
+#[must_use]
+pub fn image_thumbnail(
+    content: Column,
+    max_side: impl IntOrColumn,
+    format: Option<Column>,
+) -> Column {
+    let mut call_args = vec![content, max_side.into_column()];
+    if let Some(value) = format {
+        call_args.push(value);
+    }
+    support::call("image_thumbnail", call_args)
 }
 
 /// Spark's `input_file_block_length` (`docs/reference/sql/functions/input_file_block_length.md`).
@@ -597,6 +623,12 @@ pub fn vector_sum(col: Column) -> Column {
 #[must_use]
 pub fn version() -> Column {
     support::call("version", vec![])
+}
+
+/// Spark's `video_metadata` (`docs/reference/sql/functions/video_metadata.md`).
+#[must_use]
+pub fn video_metadata(content: Column) -> Column {
+    support::call("video_metadata", vec![content])
 }
 
 /// Spark's `xxhash64` (`docs/reference/sql/functions/xxhash64.md`).

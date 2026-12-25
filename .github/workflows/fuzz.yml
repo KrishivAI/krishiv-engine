@@ -59,6 +59,12 @@ jobs:
             args: -max_len=262144
           - target: remap_alloc
             args: -max_len=4096
+          - target: media_image
+            args: -max_len=65536
+          - target: media_audio
+            args: -max_len=65536
+          - target: media_video
+            args: -max_len=65536
     env:
       RUSTC_WRAPPER: "" # instrumented builds are not cacheable
       TARGET: ${{ matrix.target }}

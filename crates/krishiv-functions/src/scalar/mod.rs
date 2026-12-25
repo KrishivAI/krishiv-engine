@@ -52,6 +52,7 @@ mod json_tuple;
 mod kll;
 mod map;
 mod math;
+mod media;
 mod mersenne;
 mod misc;
 mod nanos;
@@ -579,6 +580,7 @@ const FAMILIES: &[(&[&str], Binder)] = &[
     (r#struct::NAMES, r#struct::bind),
     (url::NAMES, url::bind),
     (geo::NAMES, geo::bind),
+    (media::NAMES, media::bind),
     (variant::NAMES, variant::bind),
     (csv::NAMES, csv::bind),
     (format::NAMES, format::bind),

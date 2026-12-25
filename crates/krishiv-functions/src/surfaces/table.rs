@@ -869,6 +869,14 @@ pub(super) fn rows() -> Vec<Row> {
             "split",
             "str: ColumnOrName, pattern: str | Column, limit: int | Column = -1",
         ),
+        // Krishiv's own, not in PySpark: the headers of a file's bytes.
+        Row::new("audio_metadata", "content: ColumnOrName"),
+        Row::new("image_metadata", "content: ColumnOrName"),
+        Row::new(
+            "image_thumbnail",
+            "content: ColumnOrName, max_side: Column | int, format: Column | str = None",
+        ),
+        Row::new("video_metadata", "content: ColumnOrName"),
         Row::new(
             "regexp_instr",
             "str: ColumnOrName, regexp: ColumnOrName, idx: int | Column = None",

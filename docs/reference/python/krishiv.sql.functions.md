@@ -366,6 +366,14 @@ def atanh(col: ColumnOrName) -> Column
 
 Calls the registry function `atanh`.
 
+### `audio_metadata`
+
+```python
+def audio_metadata(content: ColumnOrName) -> Column
+```
+
+Calls the registry function `audio_metadata`.
+
 ### `avg`
 
 ```python
@@ -1497,6 +1505,22 @@ def ilike(str: ColumnOrName, pattern: ColumnOrName, escapeChar: Column | None=No
 ```
 
 Calls the registry function `ilike`.
+
+### `image_metadata`
+
+```python
+def image_metadata(content: ColumnOrName) -> Column
+```
+
+Calls the registry function `image_metadata`.
+
+### `image_thumbnail`
+
+```python
+def image_thumbnail(content: ColumnOrName, max_side: Column | int, format: Column | str | None=None) -> Column
+```
+
+Calls the registry function `image_thumbnail`.
 
 ### `initcap`
 
@@ -4358,6 +4382,14 @@ def version() -> Column
 ```
 
 Calls the registry function `version`.
+
+### `video_metadata`
+
+```python
+def video_metadata(content: ColumnOrName) -> Column
+```
+
+Calls the registry function `video_metadata`.
 
 ### `weekday`
 

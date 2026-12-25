@@ -129,4 +129,25 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "media_image"
+path = "fuzz_targets/media_image.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "media_audio"
+path = "fuzz_targets/media_audio.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "media_video"
+path = "fuzz_targets/media_video.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]
