@@ -18,7 +18,7 @@ the number buckets or slots for the TupleSketch. Default is 12.
 
 **Applies to:** Krishiv 0.3.1 and above. Spark: 4.2 and later.
 
-**Note.** Krishiv plans every aggregate as a partial and a final stage, so the final stage always merges the partial sketches and cuts the result to 2^`lgNomEntries` entries. Spark cuts the result only after a merge, so over a single partition (`range(100)` with `lgNomEntries` 5) it keeps every retained entry (51 at theta 0.3564956426418521) where Krishiv keeps fewer (the sketch bytes, `tuple_sketch_estimate_*` and `tuple_sketch_theta_*` differ). Over several partitions the results are the same, `lgNomEntries` 4 included.
+**Note.** The result is cut to 2^`lgNomEntries` entries, as in Spark 4.2: the same rows give the same entries, estimate and theta. Used as a window function it is not cut, also as in Spark (`range(100)` with `lgNomEntries` 5 keeps 51 entries). Spark 4.3 does not cut an aggregation that needs no shuffle, for example over a single partition, so its estimate and theta differ there from Krishiv's.
 
 ## Syntax
 
