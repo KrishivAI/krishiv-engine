@@ -1,9 +1,63 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Session methods of the write path: target paths, qualified paths and the helpers that read the session state.
+//! Session methods of the write path (target paths, qualified paths), running work on the session's executor, and
+//! the helpers that read the session state.
 
 use super::*;
 
 impl Session {
+    /// Runs `work` on the session's executor, so that it finds the
+    /// runtime its I/O needs whatever runtime (if any) polls the caller;
+    /// dropping the returned future aborts the work.
+    pub(crate) async fn on_executor<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = Result<T, KrishivError>> + Send + 'static,
+    ) -> Result<T, KrishivError> {
+        // Boxed: the work is held once, not in both futures (`clippy::large_futures` at the callers).
+        self.on_executor_reasoned(Box::pin(work)).await.0
+    }
+
+    /// [`Self::on_executor`], also returning the reason the action was ended
+    /// with before any query of it was reserved, if it was (for the row of a
+    /// statement that ended before its query existed).
+    pub(crate) async fn on_executor_reasoned<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = Result<T, KrishivError>> + Send + 'static,
+    ) -> (Result<T, KrishivError>, Option<crate::CancelReason>) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        // Registered from here on: `cancel` and `interrupt_all` reach the
+        // action during analysis and planning too (`action.rs`).
+        let action = self.state.runtime.actions.begin_tagged(
+            self.state.number,
+            self.operation_id().map(crate::QueryId::as_str),
+            self.tagging(),
+        );
+        let reason = action.reason();
+        let work = ran::in_running_command(work);
+        let task = self.state.runtime.executor.spawn(
+            WorkloadClass::Interactive,
+            Box::pin(async move {
+                // The caller may be gone; its result is then not needed.
+                let _ = tx.send(action.run(work).await);
+            }),
+        );
+        let _abort = AbortOnDrop(task);
+        let result = match rx.await {
+            Ok(result) => result,
+            Err(_) => Err(internal("a session task ended without a result".to_owned())),
+        };
+        (result, reason.ended_with())
+    }
+
+    /// A fresh DataFrame plan id.
+    pub(crate) fn next_plan_id(&self) -> PlanId {
+        PlanId(self.state.plan_ids.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// A fresh SQL source id for a view lowering (see `sql_sources`).
+    pub(crate) fn next_source_id(&self) -> SourceId {
+        SourceId(self.state.sql_sources.fetch_add(1, Ordering::Relaxed))
+    }
+
     /// As [`Self::run`] for a query the engine runs for itself: its rows go to the engine, not to
     /// a caller, so the result caps of its resource group do not apply (`QueryEnv::internal`).
     pub(crate) async fn run_internal(
@@ -896,7 +950,7 @@ impl Session {
 }
 
 /// Aborts a task when dropped.
-pub(super) struct AbortOnDrop(pub(super) krishiv_exec::TaskHandle);
+struct AbortOnDrop(krishiv_exec::TaskHandle);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
