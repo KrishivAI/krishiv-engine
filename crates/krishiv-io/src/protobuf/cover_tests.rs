@@ -298,6 +298,11 @@ fn an_absent_proto2_field_reads_as_its_default_for_every_scalar_kind() {
     let decoder = super::Decoder::new(&set, "D", std::iter::empty()).unwrap();
     let out = decoder.decode(&[Some(&[])]).unwrap();
     let st = out.as_struct();
+    assert_eq!(st.len(), 1);
+    assert!(st.is_valid(0));
+    for (i, column) in st.columns().iter().enumerate() {
+        assert!(column.is_valid(0), "column {i} is null");
+    }
     let i32_at = |c: usize| st.column(c).as_primitive::<Int32Type>().value(0);
     let i64_at = |c: usize| st.column(c).as_primitive::<Int64Type>().value(0);
     assert!(st.column(0).as_boolean().value(0));

@@ -38,7 +38,7 @@ impl Skew {
     /// The time this host's clock counts while `real` passes.
     #[must_use]
     pub fn local(self, real: Duration) -> Duration {
-        duration(nanos(real) * self.rate() / MILLION)
+        duration(nanos(real).saturating_mul(self.rate()) / MILLION)
     }
 
     /// The time that passes until this host's clock has counted `local`,
@@ -46,7 +46,12 @@ impl Skew {
     #[must_use]
     pub fn real(self, local: Duration) -> Duration {
         let rate = self.rate();
-        duration((nanos(local) * MILLION + rate - 1) / rate)
+        duration(
+            nanos(local)
+                .saturating_mul(MILLION)
+                .saturating_add(rate - 1)
+                / rate,
+        )
     }
 
     /// The host's wall clock, as the time since the Unix epoch; `None`
@@ -65,10 +70,14 @@ fn nanos(d: Duration) -> i128 {
     i128::try_from(d.as_nanos()).unwrap_or(i128::MAX)
 }
 
-/// `nanos` as a duration, held to what a [`Duration`] of `u64` nanoseconds
-/// (584 years) covers.
+/// `nanos` as a duration, held to what a [`Duration`] covers.
 fn duration(nanos: i128) -> Duration {
-    Duration::from_nanos(u64::try_from(nanos.max(0)).unwrap_or(u64::MAX))
+    const SECOND: u128 = 1_000_000_000;
+    let nanos = nanos.max(0).unsigned_abs();
+    match (u64::try_from(nanos / SECOND), u32::try_from(nanos % SECOND)) {
+        (Ok(secs), Ok(rest)) => Duration::new(secs, rest),
+        _ => Duration::MAX,
+    }
 }
 
 /// A monotonic clock that drifts by [`Skew::drift_ppm`] from its creation
@@ -102,7 +111,11 @@ impl Clock for SkewedClock {
         let real = self
             .skew
             .real(deadline.saturating_duration_since(self.origin));
-        TokioClock.sleep_until(self.origin.checked_add(real).unwrap_or(deadline))
+        match self.origin.checked_add(real) {
+            Some(real) => TokioClock.sleep_until(real),
+            // Later than an `Instant` can say: this timer never fires.
+            None => Ok(Box::pin(std::future::pending())),
+        }
     }
 }
 
@@ -135,6 +148,26 @@ mod tests {
         assert_eq!(stopped.local(SECOND), Duration::from_micros(1));
     }
 
+    #[test]
+    fn extreme_rates_and_times_saturate() {
+        let slowest = Skew {
+            offset_ms: 0,
+            drift_ppm: i64::MIN,
+        };
+        let fastest = Skew {
+            offset_ms: 0,
+            drift_ppm: i64::MAX,
+        };
+        // One nanosecond per million: a day takes a million days, longer
+        // than `u64` nanoseconds count.
+        let day = 86_400 * SECOND;
+        assert_eq!(slowest.real(day), 1_000_000 * day);
+        assert_eq!(slowest.local(1_000_000 * day), day);
+        assert_eq!(slowest.real(Duration::MAX), Duration::MAX);
+        assert!(fastest.local(Duration::MAX) > 1_000_000 * day);
+        assert_eq!(fastest.real(Duration::ZERO), Duration::ZERO);
+    }
+
     /// Two hosts read their wall clocks after the same simulated second.
     #[test]
     fn a_skewed_host_reads_another_wall_clock() {
@@ -152,6 +185,25 @@ mod tests {
             assert_eq!(real - start, turmoil::sim_elapsed().unwrap());
             let behind = real - slow.wall().unwrap();
             assert_eq!(behind, 2 * SECOND + (real - start) / 10);
+            Ok(())
+        });
+        sim.run().unwrap();
+    }
+
+    /// A slow clock's deadline can be too far away in real time for an
+    /// `Instant`: the timer waits, it does not fall back to an unskewed one.
+    #[test]
+    fn a_slow_clocks_unreachable_timer_never_fires() {
+        let mut sim = testing::sim();
+        sim.client("c", async {
+            let slowest = SkewedClock::new(Skew {
+                offset_ms: 0,
+                drift_ppm: i64::MIN,
+            });
+            // A million times this is past what an `Instant` holds.
+            let deadline = slowest.now() + Duration::from_secs(100_000_000_000_000);
+            let timer = slowest.sleep_until(deadline).unwrap();
+            assert!(tokio::time::timeout(SECOND, timer).await.is_err());
             Ok(())
         });
         sim.run().unwrap();

@@ -171,7 +171,9 @@ fn the_same_seed_and_faults_give_the_same_run() {
         moment: Moment::After,
     }];
     let run = || outcomes(&plan, &rules, 2, Duration::from_secs(1));
-    assert_eq!(run(), run());
+    let first = run();
+    assert!(!first.2.is_empty(), "the seed gives no store fault");
+    assert_eq!(first, run());
 }
 
 /// Leader 0 dies mid-query; leader 1, which starts its own when it is told

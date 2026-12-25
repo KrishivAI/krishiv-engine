@@ -14,8 +14,51 @@ use serde_json::Value;
 
 use crate::write_modes_oracle::compare_params;
 
+/// Krishiv refuses every `STORED AS` table (`table_commands/create.rs`); the Spark run had Hive support.
+const NO_HIVE: &str =
+    "the setup fails: no Hive-format tables (NOT_SUPPORTED_COMMAND_WITHOUT_HIVE_SUPPORT)";
+/// Spark checks the clause before the replace condition; Krishiv parses it and does not act on it.
+const SCHEMA_EVOLUTION: &str =
+    "WITH SCHEMA EVOLUTION is not refused with UNSUPPORTED_INSERT_WITH_SCHEMA_EVOLUTION";
+/// Spark refuses the column list while parsing.
+const COLUMN_LIST_SWITCH: &str =
+    "spark.sql.insertIntoReplaceWhereColumnList.enabled is not acted on";
+/// The expectation is read from the Spark source, not from a run.
+const V1_TIME_TRAVEL: &str = "versionAsOf on a V1 insert target does not fail; the row is written";
+
 /// Cases whose Krishiv result differs from Spark's, with the reason; each must still differ.
-const KNOWN_GAPS: &[(&str, &str)] = &[];
+const KNOWN_GAPS: &[(&str, &str)] = &[
+    ("DML-hv-parquet-delete-alias-opts", NO_HIVE),
+    ("DML-hv-parquet-delete-nooptions", NO_HIVE),
+    ("DML-hv-parquet-delete-opts", NO_HIVE),
+    ("DML-hv-parquet-merge-both-opts", NO_HIVE),
+    ("DML-hv-parquet-merge-source-opts", NO_HIVE),
+    ("DML-hv-parquet-merge-target-opts", NO_HIVE),
+    ("DML-hv-parquet-update-alias-opts", NO_HIVE),
+    ("DML-hv-parquet-update-opts", NO_HIVE),
+    ("DML-hv-textfile-delete-alias-opts", NO_HIVE),
+    ("DML-hv-textfile-delete-nooptions", NO_HIVE),
+    ("DML-hv-textfile-delete-opts", NO_HIVE),
+    ("DML-hv-textfile-merge-both-opts", NO_HIVE),
+    ("DML-hv-textfile-merge-source-opts", NO_HIVE),
+    ("DML-hv-textfile-merge-target-opts", NO_HIVE),
+    ("DML-hv-textfile-update-alias-opts", NO_HIVE),
+    ("DML-hv-textfile-update-opts", NO_HIVE),
+    ("RW-collist-disabled", COLUMN_LIST_SWITCH),
+    ("RW-hv-parquet-basic", NO_HIVE),
+    ("RW-hv-parquet-byname", NO_HIVE),
+    ("RW-hv-parquet-collist", NO_HIVE),
+    ("RW-hv-parquet-schema-evolution", NO_HIVE),
+    ("RW-hv-parquet-true", NO_HIVE),
+    ("RW-hv-textfile-basic", NO_HIVE),
+    ("RW-hv-textfile-byname", NO_HIVE),
+    ("RW-hv-textfile-collist", NO_HIVE),
+    ("RW-hv-textfile-schema-evolution", NO_HIVE),
+    ("RW-hv-textfile-true", NO_HIVE),
+    ("RW-parquet-partitioned-schema-evolution", SCHEMA_EVOLUTION),
+    ("RW-parquet-schema-evolution", SCHEMA_EVOLUTION),
+    ("TT-v1-spark-catalog-sql", V1_TIME_TRAVEL),
+];
 
 fn fixture(name: &str) -> Value {
     let path = format!(
@@ -138,28 +181,39 @@ fn time_travel_writes_match_the_spark_source() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Every file of the two golden directories audit F-37 names has a reader, or is listed as not yet read.
+/// Every file of the golden directories audit F-37 names, and of the case files the write captures come from,
+/// has a reader, or is listed as not yet read.
 #[test]
 fn every_write_golden_has_a_reader() {
     const READ: &[&str] = &[
-        "write-semantics/dml_with_options.json",
-        "write-semantics/replace_where.json",
-        "write-semantics/save_as_table_modes.json",
-        "write-semantics/time_travel_writes.json",
-        "iceberg-oracle/summaries.json",
+        "fixtures/spark-4.3.0/write-semantics/dml_with_options.json",
+        "fixtures/spark-4.3.0/write-semantics/replace_where.json",
+        "fixtures/spark-4.3.0/write-semantics/save_as_table_modes.json",
+        "fixtures/spark-4.3.0/write-semantics/time_travel_writes.json",
+        "spark-golden/iceberg-oracle/summaries.json",
+        // Read by `insert_overwrite_directory.rs`.
+        "spark-golden/write-semantics/insert_overwrite_directory.json",
+    ];
+    // The inputs of `gen_write_semantics_goldens.py`: the tests read its captures, listed above.
+    const CASES_OF_A_CAPTURE: &[&str] = &[
+        "spark-golden/write-semantics/dml_with_options.json",
+        "spark-golden/write-semantics/replace_where.json",
+        "spark-golden/write-semantics/save_as_table_modes.json",
+        "spark-golden/write-semantics/time_travel_writes.json",
     ];
     const NOT_YET: &[&str] = &[
-        "iceberg-oracle/metadata-tables.json",
-        "iceberg-oracle/w1a-insert.json",
-        "iceberg-oracle/w1b-rowlevel.json",
-        "iceberg-oracle/w1c-dfwriter.json",
-        "iceberg-oracle/w1d-ddl.json",
-        "iceberg-oracle/w1e-commit-errors.json",
-        "iceberg-oracle/w1f-zero-row.json",
+        "spark-golden/iceberg-oracle/metadata-tables.json",
+        "spark-golden/iceberg-oracle/w1a-insert.json",
+        "spark-golden/iceberg-oracle/w1b-rowlevel.json",
+        "spark-golden/iceberg-oracle/w1c-dfwriter.json",
+        "spark-golden/iceberg-oracle/w1d-ddl.json",
+        "spark-golden/iceberg-oracle/w1e-commit-errors.json",
+        "spark-golden/iceberg-oracle/w1f-zero-row.json",
     ];
     for dir in [
         "fixtures/spark-4.3.0/write-semantics",
         "spark-golden/iceberg-oracle",
+        "spark-golden/write-semantics",
     ] {
         let path = format!("{}/../../tests/{dir}", env!("CARGO_MANIFEST_DIR"));
         for entry in std::fs::read_dir(path).unwrap() {
@@ -167,9 +221,11 @@ fn every_write_golden_has_a_reader() {
             if !name.ends_with(".json") {
                 continue;
             }
-            let file = format!("{}/{name}", dir.rsplit('/').next().unwrap());
+            let file = format!("{dir}/{name}");
             assert!(
-                READ.contains(&file.as_str()) || NOT_YET.contains(&file.as_str()),
+                [READ, NOT_YET, CASES_OF_A_CAPTURE]
+                    .iter()
+                    .any(|list| list.contains(&file.as_str())),
                 "{file}: add a reader"
             );
         }
