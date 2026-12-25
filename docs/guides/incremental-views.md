@@ -34,12 +34,12 @@ materialized view is not available yet.
   `DISTINCT` argument set.
 
 Some aggregates stay incremental but recompute the groups a change touches: a floating-point `sum` or `try_sum`,
-`avg` of any type other than DECIMAL (integers included), the variance, standard deviation, covariance, correlation,
-regression, `skewness` and `kurtosis` functions, and `first`, `last`, `any_value`, `collect_list`, `collect_set`,
+`avg` of any type other than DECIMAL (integers included), `min`, `max`, the variance, standard deviation,
+covariance, correlation, regression, `skewness` and `kurtosis` functions, and `first`, `last`, `any_value`, `collect_list`, `collect_set`,
 `array_agg`, `listagg` and `string_agg` written without `WITHIN GROUP`. `EXPLAIN INCREMENTAL` lists these under
 Operator Annotations.
 
-`min`, `max`, percentiles, sketches, user-defined aggregates, and `listagg` or `string_agg` with
+`min_by`, `max_by`, percentiles, sketches, user-defined aggregates, and `listagg` or `string_agg` with
 `WITHIN GROUP (ORDER BY ...)` are not incremental.
 
 ## Operators that need a full refresh
@@ -56,7 +56,7 @@ Operator Annotations.
 | `anti_join` | NOT IN, NOT EXISTS, EXCEPT or LEFT ANTI JOIN (anti join) | accept a full refresh |
 | `non_equi_join` | a join with no equality condition | add an equality key |
 | `cross_join` | CROSS JOIN, a join with no condition, or an uncorrelated scalar subquery | add a join key |
-| `non_linear_aggregate` | an aggregate that cannot be kept incrementally, such as min or max | use an aggregate from the incremental list |
+| `non_linear_aggregate` | an aggregate that cannot be kept incrementally, such as a percentile or a median | use an aggregate from the incremental list |
 | `multi_distinct_aggregate` | several DISTINCT argument sets in one aggregate, or DISTINCT with FILTER | keep one distinct argument set per view |
 | `limit` | LIMIT, OFFSET or TAIL with no ORDER BY | accept a full refresh |
 | `sort_limit` | ORDER BY with LIMIT, OFFSET or TAIL (top-N) | accept a full refresh |
