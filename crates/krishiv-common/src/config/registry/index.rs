@@ -502,6 +502,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         "krishiv.state.maxInstancesPerWorker",
         &STATE_MAX_INSTANCES_PER_WORKER,
     ),
+    ("krishiv.statement.resultUrl", &STATEMENT_RESULT_URL),
     (
         "krishiv.statement.streamIdleTimeout",
         &STATEMENT_STREAM_IDLE_TIMEOUT,

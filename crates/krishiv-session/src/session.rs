@@ -494,6 +494,13 @@ impl Session {
         self.state.memory.reserved()
     }
 
+    /// The version of the access policy this session runs under.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn access_policy_version(&self) -> u64 {
+        self.state.policy.version().0
+    }
+
     /// The runtime configuration. A read-only session's (ON-E1) refuses every `set` and `unset`
     /// with `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, as `SET` is refused there.
     ///

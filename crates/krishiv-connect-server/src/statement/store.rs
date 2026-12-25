@@ -78,7 +78,7 @@ fn internal(what: &str, e: &dyn std::fmt::Display) -> KrishivError {
 
 /// Whether `name` is a statement directory of a store (32 lowercase hex digits): the only entries
 /// the store removes from its root.
-fn is_statement_dir(name: &str) -> bool {
+pub(super) fn is_statement_dir(name: &str) -> bool {
     name.len() == 32
         && name
             .bytes()
@@ -156,11 +156,13 @@ impl ResultStore {
         Ok(closed)
     }
 
-    fn statement_dir(&self, id: &str) -> PathBuf {
+    /// The directory of statement `id`'s chunks.
+    pub(super) fn statement_dir(&self, id: &str) -> PathBuf {
         self.config.dir.join(id)
     }
 
-    fn chunk_path(&self, id: &str, index: usize) -> PathBuf {
+    /// The file of chunk `index` of statement `id`.
+    pub(super) fn chunk_path(&self, id: &str, index: usize) -> PathBuf {
         self.statement_dir(id).join(format!("chunk-{index}.arrows"))
     }
 
@@ -184,13 +186,29 @@ impl ResultStore {
         .into()
     }
 
-    fn release(&self, bytes: u64) {
+    /// Gives `bytes` back.
+    pub(super) fn release(&self, bytes: u64) {
         // Never below zero: a release matches an earlier reserve.
         let _ = self
             .used
             .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 Some(used.saturating_sub(bytes))
             });
+    }
+
+    /// Counts a result of `bytes` whose files are fetched later from the object store, and makes
+    /// its directory (blocking). [`Self::remove`] gives the bytes back.
+    ///
+    /// # Errors
+    /// `KRISHIV_STATEMENT_RESULT_TOO_LARGE` past the store's limit; `INTERNAL_ERROR` when the
+    /// directory cannot be made.
+    pub(crate) fn adopt(&self, id: &str, bytes: u64) -> Result<(), KrishivError> {
+        let _open = self.creating()?;
+        self.reserve(bytes)?;
+        create_private_dir(&self.statement_dir(id)).map_err(|e| {
+            self.release(bytes);
+            internal("a statement directory", &e)
+        })
     }
 
     /// A writer for statement `id`'s result with `schema` (blocking).
