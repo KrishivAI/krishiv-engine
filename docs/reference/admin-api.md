@@ -28,6 +28,7 @@ fields); a breaking change ships as `krishiv.admin.v2` next to it.
 | `GetConfig`, `SetConfigDefaults` | `GET /config`, `PATCH /config/defaults` | read the server's settings and change session defaults |
 | `RevokeCredentials`, `LiftRevocation`, `ListRevocations` | `POST /revocations`, `POST /revocations:lift`, `GET /revocations` | refuse credentials before they expire, take that back, and list what is refused ([Revoke a credential](../guides/single-node-server-security.md#revoke-a-credential)) |
 | `GetLoad` | `GET /load` | how busy the server is, for an autoscaler: queries running and queued, queue waits, spill, cache hits, what a drain would wait for, and since when there has been no work; the numbers are this server's own, not a sum over several servers; CPU time, spill and cache hits count only queries that ran with `krishiv.metrics.enabled` set (off by default) |
+| `ListStreams` | `GET /streams` | the streaming queries of this server, oldest first: state, lag, checkpoint and throughput numbers; your own, or everyone's with `Monitor`; `streamId` keeps one stream, `liveOnly` those that are starting or running; a number the stream did not report is left out, and an unknown id gives an empty list; the list is this server's own and is empty after a restart |
 
 The machine-readable definitions are `descriptor.json` (the gRPC service), `openapi.json` and `routes.json` in
 `crates/krishiv-server/admin-v1/` of the repository. The API revision that a server speaks is in its

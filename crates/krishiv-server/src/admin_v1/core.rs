@@ -15,9 +15,9 @@ use super::{
     DrainRequest, GetCapabilitiesRequest, GetConfigRequest, GetDrainStatusRequest, GetLoadRequest,
     GetReadinessRequest, GetResourceGroupConfigRequest, GetVersionRequest, KillSessionRequest,
     LiftRevocationRequest, ListQueriesRequest, ListResourceGroupsRequest, ListRevocationsRequest,
-    ListSessionsRequest, ReloadResourceGroupConfigRequest, ReplaceResourceGroupConfigRequest,
-    ResumeServingRequest, RevokeCredentialsRequest, SetConfigDefaultsRequest,
-    ValidateResourceGroupConfigRequest,
+    ListSessionsRequest, ListStreamsRequest, ReloadResourceGroupConfigRequest,
+    ReplaceResourceGroupConfigRequest, ResumeServingRequest, RevokeCredentialsRequest,
+    SetConfigDefaultsRequest, ValidateResourceGroupConfigRequest,
 };
 
 /// The RPCs that change something: they take a `request_id`, are remembered by the idempotency
@@ -258,6 +258,10 @@ impl Core {
             "GetLoad" => {
                 let r = GetLoadRequest::decode(request).map_err(bad)?;
                 Ok(api.get_load(call, r).await?.encode_to_vec())
+            }
+            "ListStreams" => {
+                let r = ListStreamsRequest::decode(request).map_err(bad)?;
+                Ok(api.list_streams(call, r).await?.encode_to_vec())
             }
             other => Err(AdminError::internal(format!("no handler for {other}"))),
         }

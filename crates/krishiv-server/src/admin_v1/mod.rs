@@ -27,6 +27,8 @@ mod session_admin_load;
 #[cfg(feature = "session")]
 mod session_admin_revocations;
 #[cfg(feature = "session")]
+mod session_admin_streams;
+#[cfg(feature = "session")]
 pub use session_admin::{DrainOps, SessionAdmin};
 
 use std::collections::BTreeMap;
@@ -62,12 +64,12 @@ pub use pb::{
     KillSessionResponse, LiftRevocationRequest, LiftRevocationResponse, ListQueriesRequest,
     ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
     ListRevocationsRequest, ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse,
-    LoadHistogram, Query, ReadinessCheck, ReloadResourceGroupConfigRequest,
-    ReloadResourceGroupConfigResponse, ReplaceResourceGroupConfigRequest,
-    ReplaceResourceGroupConfigResponse, ResourceGroup, ResumeServingRequest, ResumeServingResponse,
-    Revocation, RevokeCredentialsRequest, RevokeCredentialsResponse, Session,
-    SetConfigDefaultsRequest, SetConfigDefaultsResponse, ValidateResourceGroupConfigRequest,
-    ValidateResourceGroupConfigResponse,
+    ListStreamsRequest, ListStreamsResponse, LoadHistogram, Query, ReadinessCheck,
+    ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
+    ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResourceGroup,
+    ResumeServingRequest, ResumeServingResponse, Revocation, RevokeCredentialsRequest,
+    RevokeCredentialsResponse, Session, SetConfigDefaultsRequest, SetConfigDefaultsResponse,
+    Stream, ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
 };
 
 #[cfg(test)]
@@ -451,6 +453,15 @@ pub trait AdminApi: Send + Sync + 'static {
         _request: GetLoadRequest,
     ) -> BoxFuture<'_, AdminResult<GetLoadResponse>> {
         unsupported("GetLoad")
+    }
+
+    /// `ListStreams`: the caller's own streaming queries, or all with `Monitor`.
+    fn list_streams(
+        &self,
+        _call: &Call,
+        _request: ListStreamsRequest,
+    ) -> BoxFuture<'_, AdminResult<ListStreamsResponse>> {
+        unsupported("ListStreams")
     }
 }
 

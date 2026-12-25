@@ -609,6 +609,79 @@ pub struct GetLoadResponse {
     #[prost(message, optional, tag = "8")]
     pub idle_since: ::core::option::Option<::prost_types::Timestamp>,
 }
+/// A streaming query. A number that is unset was not measured; it is not zero.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Stream {
+    #[prost(string, tag = "1")]
+    pub stream_id: ::prost::alloc::string::String,
+    /// Unset when the query has no name.
+    #[prost(string, optional, tag = "2")]
+    pub name: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, tag = "3")]
+    pub principal: ::prost::alloc::string::String,
+    /// `starting`, `running`, `stopped` or `failed`.
+    #[prost(string, tag = "4")]
+    pub state: ::prost::alloc::string::String,
+    /// The query is starting or running on this server.
+    #[prost(bool, tag = "5")]
+    pub live: bool,
+    #[prost(message, optional, tag = "6")]
+    pub started: ::core::option::Option<::prost_types::Timestamp>,
+    #[prost(message, optional, tag = "7")]
+    pub last_progress: ::core::option::Option<::prost_types::Timestamp>,
+    /// `at_least_once` or `exactly_once`.
+    #[prost(string, tag = "8")]
+    pub delivery_guarantee: ::prost::alloc::string::String,
+    /// How far the query is behind the head of its source, in records (or bytes, per source).
+    #[prost(int64, optional, tag = "9")]
+    pub source_lag: ::core::option::Option<i64>,
+    #[prost(int64, optional, tag = "10")]
+    pub watermark_lag_ms: ::core::option::Option<i64>,
+    #[prost(double, optional, tag = "11")]
+    pub input_rows_per_sec: ::core::option::Option<f64>,
+    #[prost(int64, optional, tag = "12")]
+    pub epoch_latency_ms: ::core::option::Option<i64>,
+    #[prost(message, optional, tag = "13")]
+    pub last_checkpoint: ::core::option::Option<::prost_types::Timestamp>,
+    #[prost(int64, optional, tag = "14")]
+    pub checkpoint_duration_ms: ::core::option::Option<i64>,
+    #[prost(int64, optional, tag = "15")]
+    pub checkpoint_size_bytes: ::core::option::Option<i64>,
+    #[prost(int64, optional, tag = "16")]
+    pub checkpoint_alignment_ms: ::core::option::Option<i64>,
+    #[prost(double, optional, tag = "17")]
+    pub backpressure_ratio: ::core::option::Option<f64>,
+    #[prost(int64, optional, tag = "18")]
+    pub state_size_bytes: ::core::option::Option<i64>,
+    #[prost(int64, tag = "19")]
+    pub late_rows_dropped: i64,
+    /// Why the query failed; empty otherwise.
+    #[prost(string, tag = "20")]
+    pub error: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListStreamsRequest {
+    #[prost(int32, tag = "1")]
+    pub page_size: i32,
+    #[prost(string, tag = "2")]
+    pub page_token: ::prost::alloc::string::String,
+    /// Keeps the stream with this id. An empty answer means that this server does not know it, or that
+    /// the caller may not see it: the query may still run on another server.
+    #[prost(string, tag = "3")]
+    pub stream_id: ::prost::alloc::string::String,
+    /// Keeps the streams that are starting or running.
+    #[prost(bool, tag = "4")]
+    pub live_only: bool,
+}
+/// Oldest first. Stopped and failed streams stay listed for a while, and the server forgets them all
+/// when it restarts.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListStreamsResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub streams: ::prost::alloc::vec::Vec<Stream>,
+    #[prost(string, tag = "2")]
+    pub next_page_token: ::prost::alloc::string::String,
+}
 /// Generated server implementations.
 pub mod admin_service_server {
     #![allow(
@@ -804,6 +877,15 @@ pub mod admin_service_server {
             &self,
             request: tonic::Request<super::GetLoadRequest>,
         ) -> std::result::Result<tonic::Response<super::GetLoadResponse>, tonic::Status>;
+        /// The streaming queries of this server, the rows of `system.streams`. The caller's own streams;
+        /// with `Monitor`, everybody's.
+        async fn list_streams(
+            &self,
+            request: tonic::Request<super::ListStreamsRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListStreamsResponse>,
+            tonic::Status,
+        >;
     }
     #[derive(Debug)]
     pub struct AdminServiceServer<T> {
@@ -1884,6 +1966,51 @@ pub mod admin_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = GetLoadSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/krishiv.admin.v1.AdminService/ListStreams" => {
+                    #[allow(non_camel_case_types)]
+                    struct ListStreamsSvc<T: AdminService>(pub Arc<T>);
+                    impl<
+                        T: AdminService,
+                    > tonic::server::UnaryService<super::ListStreamsRequest>
+                    for ListStreamsSvc<T> {
+                        type Response = super::ListStreamsResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ListStreamsRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AdminService>::list_streams(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ListStreamsSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

@@ -23,10 +23,11 @@ use super::{
     KillSessionResponse, LiftRevocationRequest, LiftRevocationResponse, ListQueriesRequest,
     ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
     ListRevocationsRequest, ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse,
-    ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
-    ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResumeServingRequest,
-    ResumeServingResponse, RevokeCredentialsRequest, RevokeCredentialsResponse,
-    SetConfigDefaultsRequest, SetConfigDefaultsResponse, ValidateResourceGroupConfigRequest,
+    ListStreamsRequest, ListStreamsResponse, ReloadResourceGroupConfigRequest,
+    ReloadResourceGroupConfigResponse, ReplaceResourceGroupConfigRequest,
+    ReplaceResourceGroupConfigResponse, ResumeServingRequest, ResumeServingResponse,
+    RevokeCredentialsRequest, RevokeCredentialsResponse, SetConfigDefaultsRequest,
+    SetConfigDefaultsResponse, ValidateResourceGroupConfigRequest,
     ValidateResourceGroupConfigResponse,
 };
 use super::{GRPC_PREFIX, Privilege, routes};
@@ -225,6 +226,13 @@ impl AdminService for Service {
         request: tonic::Request<GetLoadRequest>,
     ) -> Result<tonic::Response<GetLoadResponse>, Status> {
         self.run("GetLoad", request).await
+    }
+
+    async fn list_streams(
+        &self,
+        request: tonic::Request<ListStreamsRequest>,
+    ) -> Result<tonic::Response<ListStreamsResponse>, Status> {
+        self.run("ListStreams", request).await
     }
 }
 

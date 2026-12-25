@@ -37,8 +37,8 @@ use super::{
     GetDrainStatusResponse, GetLoadRequest, GetLoadResponse, GetReadinessResponse,
     GetResourceGroupConfigRequest, GetResourceGroupConfigResponse, LiftRevocationRequest,
     LiftRevocationResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
-    ListRevocationsRequest, ListRevocationsResponse, ReadinessCheck,
-    ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
+    ListRevocationsRequest, ListRevocationsResponse, ListStreamsRequest, ListStreamsResponse,
+    ReadinessCheck, ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
     ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResumeServingRequest,
     ResumeServingResponse, RevokeCredentialsRequest, RevokeCredentialsResponse,
     SetConfigDefaultsRequest, SetConfigDefaultsResponse, ValidateResourceGroupConfigRequest,
@@ -447,6 +447,15 @@ impl AdminApi for SessionAdmin {
     ) -> BoxFuture<'_, AdminResult<GetLoadResponse>> {
         let call = call.clone();
         async move { self.do_get_load(&call) }.boxed()
+    }
+
+    fn list_streams(
+        &self,
+        call: &Call,
+        request: ListStreamsRequest,
+    ) -> BoxFuture<'_, AdminResult<ListStreamsResponse>> {
+        let call = call.clone();
+        async move { self.do_list_streams(&call, &request) }.boxed()
     }
 
     fn idempotency_scope(&self, call: &Call) -> String {

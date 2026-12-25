@@ -20,5 +20,6 @@
   {"rpc": "RevokeCredentials", "method": "POST", "path": "/revocations", "privilege": "authenticated"},
   {"rpc": "LiftRevocation", "method": "POST", "path": "/revocations:lift", "privilege": "authenticated"},
   {"rpc": "ListRevocations", "method": "GET", "path": "/revocations", "privilege": "authenticated"},
-  {"rpc": "GetLoad", "method": "GET", "path": "/load", "privilege": "authenticated"}
+  {"rpc": "GetLoad", "method": "GET", "path": "/load", "privilege": "authenticated"},
+  {"rpc": "ListStreams", "method": "GET", "path": "/streams", "privilege": "authenticated"}
 ]

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The runtime's streaming query registry (P4-T057a, ADR 0035 §4): one [`StreamInfo`] per
-//! streaming query, behind `system.streams` and the web console's Streams page (the admin REST
-//! and MCP surfaces come in a later slice).
+//! streaming query, behind `system.streams`, the web console's Streams page and `ListStreams` of the
+//! admin API (the MCP surface comes in a later slice).
 //!
 //! The streaming runtime owns the numbers: it calls [`StreamRegistry::upsert`] with the latest
 //! snapshot of a stream whenever its progress changes (an epoch ends, a checkpoint completes).

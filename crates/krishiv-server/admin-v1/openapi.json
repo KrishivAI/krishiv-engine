@@ -527,6 +527,37 @@
         },
         "type": "object"
       },
+      "ListStreamsRequest": {
+        "properties": {
+          "liveOnly": {
+            "type": "boolean"
+          },
+          "pageSize": {
+            "type": "integer"
+          },
+          "pageToken": {
+            "type": "string"
+          },
+          "streamId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ListStreamsResponse": {
+        "properties": {
+          "nextPageToken": {
+            "type": "string"
+          },
+          "streams": {
+            "items": {
+              "$ref": "#/components/schemas/Stream"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "LoadHistogram": {
         "properties": {
           "count": {
@@ -892,6 +923,82 @@
           },
           "unsetCount": {
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "Stream": {
+        "properties": {
+          "backpressureRatio": {
+            "type": "number"
+          },
+          "checkpointAlignmentMs": {
+            "format": "int64",
+            "type": "string"
+          },
+          "checkpointDurationMs": {
+            "format": "int64",
+            "type": "string"
+          },
+          "checkpointSizeBytes": {
+            "format": "int64",
+            "type": "string"
+          },
+          "deliveryGuarantee": {
+            "type": "string"
+          },
+          "epochLatencyMs": {
+            "format": "int64",
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "inputRowsPerSec": {
+            "type": "number"
+          },
+          "lastCheckpoint": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "lastProgress": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "lateRowsDropped": {
+            "format": "int64",
+            "type": "string"
+          },
+          "live": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "principal": {
+            "type": "string"
+          },
+          "sourceLag": {
+            "format": "int64",
+            "type": "string"
+          },
+          "started": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "stateSizeBytes": {
+            "format": "int64",
+            "type": "string"
+          },
+          "streamId": {
+            "type": "string"
+          },
+          "watermarkLagMs": {
+            "format": "int64",
+            "type": "string"
           }
         },
         "type": "object"
@@ -1752,6 +1859,68 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/KillSessionResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/streams": {
+      "get": {
+        "operationId": "ListStreams",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "liveOnly",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "streamId",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListStreamsResponse"
                 }
               }
             },

@@ -834,6 +834,62 @@
         }
       }
     },
+    "ListStreamsRequest": {
+      "fields": {
+        "live_only": {
+          "jsonName": "liveOnly",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "bool"
+        },
+        "page_size": {
+          "jsonName": "pageSize",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "int32"
+        },
+        "page_token": {
+          "jsonName": "pageToken",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "stream_id": {
+          "jsonName": "streamId",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "ListStreamsResponse": {
+      "fields": {
+        "next_page_token": {
+          "jsonName": "nextPageToken",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "streams": {
+          "jsonName": "streams",
+          "label": "repeated",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "message:Stream"
+        }
+      }
+    },
     "LoadHistogram": {
       "fields": {
         "count": {
@@ -1601,6 +1657,170 @@
         }
       }
     },
+    "Stream": {
+      "fields": {
+        "backpressure_ratio": {
+          "jsonName": "backpressureRatio",
+          "label": "singular",
+          "number": 17,
+          "oneof": "_backpressure_ratio",
+          "optional": true,
+          "type": "double"
+        },
+        "checkpoint_alignment_ms": {
+          "jsonName": "checkpointAlignmentMs",
+          "label": "singular",
+          "number": 16,
+          "oneof": "_checkpoint_alignment_ms",
+          "optional": true,
+          "type": "int64"
+        },
+        "checkpoint_duration_ms": {
+          "jsonName": "checkpointDurationMs",
+          "label": "singular",
+          "number": 14,
+          "oneof": "_checkpoint_duration_ms",
+          "optional": true,
+          "type": "int64"
+        },
+        "checkpoint_size_bytes": {
+          "jsonName": "checkpointSizeBytes",
+          "label": "singular",
+          "number": 15,
+          "oneof": "_checkpoint_size_bytes",
+          "optional": true,
+          "type": "int64"
+        },
+        "delivery_guarantee": {
+          "jsonName": "deliveryGuarantee",
+          "label": "singular",
+          "number": 8,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "epoch_latency_ms": {
+          "jsonName": "epochLatencyMs",
+          "label": "singular",
+          "number": 12,
+          "oneof": "_epoch_latency_ms",
+          "optional": true,
+          "type": "int64"
+        },
+        "error": {
+          "jsonName": "error",
+          "label": "singular",
+          "number": 20,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "input_rows_per_sec": {
+          "jsonName": "inputRowsPerSec",
+          "label": "singular",
+          "number": 11,
+          "oneof": "_input_rows_per_sec",
+          "optional": true,
+          "type": "double"
+        },
+        "last_checkpoint": {
+          "jsonName": "lastCheckpoint",
+          "label": "singular",
+          "number": 13,
+          "oneof": null,
+          "optional": false,
+          "type": "message:google.protobuf.Timestamp"
+        },
+        "last_progress": {
+          "jsonName": "lastProgress",
+          "label": "singular",
+          "number": 7,
+          "oneof": null,
+          "optional": false,
+          "type": "message:google.protobuf.Timestamp"
+        },
+        "late_rows_dropped": {
+          "jsonName": "lateRowsDropped",
+          "label": "singular",
+          "number": 19,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "live": {
+          "jsonName": "live",
+          "label": "singular",
+          "number": 5,
+          "oneof": null,
+          "optional": false,
+          "type": "bool"
+        },
+        "name": {
+          "jsonName": "name",
+          "label": "singular",
+          "number": 2,
+          "oneof": "_name",
+          "optional": true,
+          "type": "string"
+        },
+        "principal": {
+          "jsonName": "principal",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "source_lag": {
+          "jsonName": "sourceLag",
+          "label": "singular",
+          "number": 9,
+          "oneof": "_source_lag",
+          "optional": true,
+          "type": "int64"
+        },
+        "started": {
+          "jsonName": "started",
+          "label": "singular",
+          "number": 6,
+          "oneof": null,
+          "optional": false,
+          "type": "message:google.protobuf.Timestamp"
+        },
+        "state": {
+          "jsonName": "state",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "state_size_bytes": {
+          "jsonName": "stateSizeBytes",
+          "label": "singular",
+          "number": 18,
+          "oneof": "_state_size_bytes",
+          "optional": true,
+          "type": "int64"
+        },
+        "stream_id": {
+          "jsonName": "streamId",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "watermark_lag_ms": {
+          "jsonName": "watermarkLagMs",
+          "label": "singular",
+          "number": 10,
+          "oneof": "_watermark_lag_ms",
+          "optional": true,
+          "type": "int64"
+        }
+      }
+    },
     "ValidateResourceGroupConfigRequest": {
       "fields": {
         "document": {
@@ -1809,6 +2029,17 @@
       "privilege": "authenticated",
       "request": "ListSessionsRequest",
       "response": "ListSessionsResponse",
+      "serverStreaming": false
+    },
+    "ListStreams": {
+      "clientStreaming": false,
+      "http": {
+        "method": "GET",
+        "path": "/streams"
+      },
+      "privilege": "authenticated",
+      "request": "ListStreamsRequest",
+      "response": "ListStreamsResponse",
       "serverStreaming": false
     },
     "ReloadResourceGroupConfig": {
