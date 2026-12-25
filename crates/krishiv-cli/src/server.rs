@@ -60,7 +60,7 @@ use krishiv_session::{EngineRuntime, Session, Transport};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
-use crate::stderr_report;
+use crate::{server_telemetry, stderr_report};
 
 /// Each authenticated caller's session factory: the role matrix, joined by the `external`
 /// provider when `krishiv.access.provider` lists it (ADR 0049 §1: `external`, `roles+external`).
@@ -427,6 +427,8 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
             .and_then(|p| u16::try_from(p).ok())
             .ok_or("krishiv.connect.port is not a port number")?,
     };
+    // Declared before the tokio runtime, so that it drops after it and sends the last spans.
+    let telemetry = server_telemetry::install(&config)?;
     let tokio = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("krishiv-server")
@@ -434,7 +436,8 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let result = tokio.block_on(async {
         let runtime = builder.build().map_err(|e| e.to_string())?;
-        run_listeners(
+        let metrics = telemetry.push_metrics(&runtime)?;
+        let served = run_listeners(
             runtime,
             &config,
             startup_auth,
@@ -443,7 +446,10 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
             SocketAddr::new(host, connect_port),
             SocketAddr::new(host, args.port),
         )
-        .await
+        .await;
+        // The last push, and the last handle on the engine runtime.
+        drop(metrics);
+        served
     });
     // Every handle on the engine runtime went with the async block; dropping
     // the tokio runtime ends the tasks that were left.
