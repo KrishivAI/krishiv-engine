@@ -3,6 +3,9 @@ export { Session, SessionBuilder, Reader, Conf } from "./session.js";
 export { DataFrame, GroupedData, Column, Window, WindowSpec, col, lit, when, sum, avg, min, max, count } from "./dataframe.js";
 export type { Cols, Operand } from "./dataframe.js";
 export type { ColumnOrName } from "./functions/support.js";
+export { DataFrameWriter, DataFrameWriterV2 } from "./writer.js";
+export type { SaveMode } from "./writer.js";
+export type { OptionValue } from "./options.js";
 export { KrishivError } from "./errors.js";
 export type { Backend, ResultStream } from "./backend.js";
 export { toObjects, toRows, toColumns, toJSON, schemaToDDL, collectTable } from "./result.js";
@@ -15,6 +18,7 @@ export * from "./functions/lambda.js";
 import { Table, type Schema, type RecordBatch } from "apache-arrow";
 import type { Backend } from "./backend.js";
 import { type ObjectOptions, type Row } from "./result.js";
+import { DataFrameWriter, DataFrameWriterV2 } from "./writer.js";
 /** @internal */
 export declare const q: (name: string) => string;
 /** @internal The parts of a dotted name, split as Spark's `UnresolvedAttribute.parseAttributeName` splits it. */
@@ -182,6 +186,10 @@ export declare class DataFrame {
     createOrReplaceTempView(name: string): Promise<void>;
     createGlobalTempView(name: string): Promise<void>;
     createOrReplaceGlobalTempView(name: string): Promise<void>;
+    /** Writes the result to files or a table. */
+    get write(): DataFrameWriter;
+    /** Creates, replaces or appends to the table `table` from this query. */
+    writeTo(table: string): DataFrameWriterV2;
     private run;
     toArrow(): Promise<Table>;
     collect(options?: ObjectOptions): Promise<Row[]>;

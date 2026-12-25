@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // The rendered SQL of the hand-written methods, run on the embedded engine: values and column names.
 // Needs the addon built from crates/krishiv-node in KRISHIV_NATIVE_ENGINE (CI's npm job sets it).
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Session, Window, col, lit, sum, when, type DataFrame } from "../src/index.js";
 
@@ -29,6 +32,22 @@ describe.skipIf(!process.env["KRISHIV_NATIVE_ENGINE"])("DataFrame methods on the
       [true, false, false, "3", true, "big"],
     ]);
     expect(await rows(s.sql("SELECT CAST(NULL AS INT) AS v").select(col("v").isin().alias("n")))).toEqual([{ n: false }]);
+  });
+
+  it("writes and reads files with options, and writes tables", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "krishiv-js-io-"));
+    try {
+      await s.sql("SELECT * FROM VALUES ('a;b', 1) AS t(k, v)").write.mode("overwrite").options({ header: true, sep: ";" }).csv(dir);
+      const csv = () => s.read.option("header", true).option("sep", ";").csv(dir);
+      expect(await rows(csv().join(csv(), ["k"]).select(col("k")))).toEqual([{ k: "a;b" }]);
+      await t().write.format("parquet").saveAsTable("js_io");
+      await s.read.table("js_io").write.insertInto("js_io");
+      await s.read.table("js_io").writeTo("js_io").append();
+      expect(await s.read.table("js_io").count()).toBe(12);
+    } finally {
+      await s.sql("DROP TABLE IF EXISTS js_io").collect();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("evaluates grouping, windows and set operations", async () => {

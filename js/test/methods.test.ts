@@ -216,3 +216,61 @@ describe("refusals", () => {
     expect(df.groupBy("k").sum("s.x", "`a.b`").toSQL()).toMatch(/AS `sum\(x\)`, SUM\(`a\.b`\) AS `sum\(a\.b\)`/);
   });
 });
+
+describe("Reader options", () => {
+  const read = () => new Reader(recorder().backend);
+  it.each<[string, () => DataFrame, string]>([
+    ["one option", () => read().format("csv").option("header", true).load("/a.csv"), "SELECT * FROM csv.`/a.csv` WITH ('header'='true')"],
+    ["short form", () => read().options({ header: "true", sep: ";" }).csv("/a.csv"), "SELECT * FROM csv.`/a.csv` WITH ('header'='true', 'sep'=';')"],
+    ["last key wins", () => read().option("Sep", ",").option("sep", "|").csv("/a"), "SELECT * FROM csv.`/a` WITH ('sep'='|')"],
+    ["backslash", () => read().option("escape", "\\").csv("/a"), "SELECT * FROM csv.`/a` WITH ('escape'=r'\\')"],
+    ["quote", () => read().option("quote", "'").csv("/a"), "SELECT * FROM csv.`/a` WITH ('quote'=r\"'\")"],
+    ["path quoting", () => read().format("json").load("/a`b"), "SELECT * FROM json.`/a``b`"],
+  ])("%s", (_, df, text) => expect(df().toSQL()).toBe(text));
+
+  it("refuses what one statement cannot say", () => {
+    for (const bad of [
+      () => read().load("/a"),
+      () => read().format("csv").load(),
+      () => read().format("csv").load(["/a", "/b"]),
+      () => read().schema("a INT"),
+      () => read().option("x", `'"`).csv("/a"),
+    ]) {
+      expect(bad).toThrow(/KRISHIV_UNSUPPORTED_FEATURE/);
+    }
+    expect(() => read().option("x", "${y}").csv("/a")).toThrow(TypeError);
+  });
+});
+
+describe("writers", () => {
+  it.each<[string, (df: DataFrame) => Promise<void>, string]>([
+    ["save", (d) => d.write.mode("overwrite").option("header", true).csv("/o"), "INSERT OVERWRITE DIRECTORY '/o' USING csv OPTIONS ('header'='true') SELECT 1"],
+    ["save default source", (d) => d.write.mode("overwrite").save("/o's"), "INSERT OVERWRITE DIRECTORY r\"/o's\" USING parquet  SELECT 1"],
+    ["saveAsTable", (d) => d.write.format("json").partitionBy("a").saveAsTable("s.t"), "CREATE TABLE `s`.`t` USING json PARTITIONED BY (`a`) AS SELECT 1"],
+    ["saveAsTable ignore", (d) => d.write.mode("ignore").bucketBy(4, "a").sortBy("b").saveAsTable("t"), "CREATE TABLE IF NOT EXISTS `t` CLUSTERED BY (`a`) SORTED BY (`b`) INTO 4 BUCKETS AS SELECT 1"],
+    ["insertInto", (d) => d.write.insertInto("t"), "INSERT INTO `t` SELECT 1"],
+    ["insertInto overwrite", (d) => d.write.mode("overwrite").insertInto("t"), "INSERT OVERWRITE `t` SELECT 1"],
+    ["create", (d) => d.writeTo("t").using("parquet").tableProperty("k", "v").partitionedBy("a").create(), "CREATE TABLE `t` USING parquet PARTITIONED BY (`a`) TBLPROPERTIES ('k'='v') AS SELECT 1"],
+    ["replace", (d) => d.writeTo("t").replace(), "REPLACE TABLE `t` AS SELECT 1"],
+    ["createOrReplace", (d) => d.writeTo("t").clusterBy("a").createOrReplace(), "CREATE OR REPLACE TABLE `t` CLUSTER BY (`a`) AS SELECT 1"],
+    ["append", (d) => d.writeTo("t").append(), "INSERT INTO `t` BY NAME SELECT 1"],
+  ])("%s", async (_, write, text) => {
+    const { df, sql } = recorder();
+    await write(df);
+    expect(sql).toEqual([text]);
+  });
+
+  it.each<[string, (df: DataFrame) => Promise<void>]>([
+    ["save without a mode", (d) => d.write.parquet("/o")],
+    ["save append", (d) => d.write.mode("append").save("/o")],
+    ["save partitioned", (d) => d.write.mode("overwrite").partitionBy("a").save("/o")],
+    ["saveAsTable overwrite", (d) => d.write.mode("overwrite").saveAsTable("t")],
+    ["saveAsTable append", (d) => d.write.mode("append").saveAsTable("t")],
+    ["insertInto with options", (d) => d.write.option("a", 1).insertInto("t")],
+    ["append with options", (d) => d.writeTo("t").option("a", 1).append()],
+  ])("%s runs nothing", async (_, write) => {
+    const { df, sql } = recorder();
+    await expect(write(df)).rejects.toThrow(/KRISHIV_UNSUPPORTED_FEATURE/);
+    expect(sql).toEqual([]);
+  });
+});
