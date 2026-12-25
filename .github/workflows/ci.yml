@@ -937,9 +937,12 @@ jobs:
           workspaces: |
             tools/admin-protogen
             tools/access-protogen
+            tools/pulsar-protogen
       - run: cargo run --locked --manifest-path tools/admin-protogen/Cargo.toml -- --check
       # `krishiv.access.v1` (ADR 0049): the messages in krishiv-access-proto, the stubs in krishiv-server.
       - run: cargo run --locked --manifest-path tools/access-protogen/Cargo.toml -- --check
+      # Pulsar's own protocol file, unchanged, and the messages of krishiv-connectors-pulsar.
+      - run: cargo run --locked --manifest-path tools/pulsar-protogen/Cargo.toml -- --check
       - uses: $/.github/actions/setup-mold
       # The label is read now, from the API, as the budget gate does.
       - name: Snapshots and the additive-only check
