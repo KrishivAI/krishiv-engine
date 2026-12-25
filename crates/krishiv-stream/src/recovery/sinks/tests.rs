@@ -12,11 +12,10 @@ use object_store::path::Path;
 use object_store::{ObjectStoreExt as _, PutPayload};
 
 use super::*;
-use crate::checkpoint_file::WriterId;
 use crate::checkpoint_root::CheckpointRoot;
 use crate::context::StreamTaskContext;
 use crate::generation::{FallBack, GenerationRestore, VerifyDepth};
-use crate::log_entry::{EntryBody, EntryHeader, StartBody, entry_path};
+use crate::log_entry::{EntryBody, EntryHeader, StartBody, encode_entry, entry_path};
 use crate::manifest::tests::sample;
 use crate::recovery::replay::{ConfSource, Replay, ReplayFiles};
 use crate::recovery::{FailedStarts, FormatVersions};
@@ -41,6 +40,11 @@ struct Recorder {
     calls: Mutex<Vec<Call>>,
     /// The next commit fails.
     fail: Mutex<bool>,
+    /// It checks the writer token.
+    enforces: bool,
+    /// The writers `recover` got, and what it says it left.
+    writers: Mutex<BTreeSet<WriterId>>,
+    left: Mutex<LeftStaged>,
 }
 
 impl Recorder {
@@ -49,6 +53,9 @@ impl Recorder {
             delivery,
             calls: Mutex::new(Vec::new()),
             fail: Mutex::new(false),
+            enforces: false,
+            writers: Mutex::default(),
+            left: Mutex::default(),
         })
     }
 
@@ -64,6 +71,10 @@ fn epochs(txns: &[PreparedTxn]) -> Vec<u64> {
 impl StreamSink for Recorder {
     fn delivery(&self) -> Delivery {
         self.delivery
+    }
+
+    fn enforces_writer_token(&self) -> bool {
+        self.enforces
     }
 
     fn writer(&self, _: &StreamTaskContext) -> krishiv_exec::Result<Box<dyn StreamSinkWriter>> {
@@ -99,18 +110,17 @@ impl StreamSink for Recorder {
         &'a self,
         _: QueryId,
         _: &'a SinkId,
-        generation: u32,
-        committed_through: Option<EpochId>,
-        floor: Option<(u32, EpochId)>,
-        keep: &'a [PreparedTxn],
-    ) -> BoxFuture<'a, krishiv_exec::Result<()>> {
-        assert_eq!(generation, GEN);
+        cleanup: StagedCleanup<'a>,
+    ) -> BoxFuture<'a, krishiv_exec::Result<LeftStaged>> {
+        assert_eq!(cleanup.generation, GEN);
+        lock(&self.writers).clone_from(cleanup.writers);
         lock(&self.calls).push(Call::Recover(
-            committed_through.map(|e| e.0),
-            floor.map(|(g, e)| (g, e.0)),
-            epochs(keep),
+            cleanup.committed_through.map(|e| e.0),
+            cleanup.floor.map(|(g, e)| (g, e.0)),
+            epochs(cleanup.keep),
         ));
-        async { Ok(()) }.boxed()
+        let left = *lock(&self.left);
+        async move { Ok(left) }.boxed()
     }
 
     fn abort<'a>(
@@ -506,4 +516,62 @@ async fn after_a_rollback_the_markers_of_its_checkpoint_do_not_count() {
     // The sink is asked again; its own mark decides whether the rows are there.
     assert_eq!(sink.take(), [Call::Commit(7, vec![7], Some(2), true, true)]);
     assert_eq!(ledger.committed(), Some(EpochId(7)));
+}
+
+/// A copied root carries the `start` entries of the runs before, so their writers count too; a
+/// checkpoint entry's writer and a damaged entry's do not.
+#[tokio::test]
+async fn cleanup_gets_the_writers_that_started_in_this_root() {
+    let (store, log) = log();
+    let put = async |slot: u64, bytes: Vec<u8>| {
+        store
+            .put(
+                &Path::from(format!("q/{}", entry_path(slot))),
+                PutPayload::from(bytes),
+            )
+            .await
+            .unwrap();
+    };
+    let body = EntryBody::Start(StartBody {
+        update_id: None,
+        expected_checkpoint: None,
+    });
+    let start = |writer, generation| {
+        encode_entry(&EntryHeader::start(None, None, generation), &body, writer).unwrap()
+    };
+    let (copied, damaged) = (WriterId([1; 16]), WriterId([2; 16]));
+    put(1, start(copied, 0)).await;
+    put(2, start(W, GEN)).await;
+    put(3, start(damaged, 6)[..20].to_vec()).await;
+
+    let sink = Recorder::new(Delivery::ExactlyOnce);
+    *lock(&sink.left) = LeftStaged {
+        files: 3,
+        bytes: 4096,
+    };
+    let ledger = open(&log, &fresh(), &sink, Some(1)).await;
+    assert_eq!(ledger.left_staged_warning(), None);
+    let a = ack(1, vec![txn(1, GEN)]);
+    ledger.manifest_sinks(EpochId(1), &[&a]).unwrap();
+    ledger.commit(EpochId(1)).await.unwrap();
+
+    assert_eq!(*lock(&sink.writers), BTreeSet::from([copied, W]));
+    assert_eq!(ledger.left_staged()[&id()].files, 3);
+    let warning = ledger.left_staged_warning().unwrap();
+    assert!(warning.contains("3 files, 4096 bytes"), "{warning}");
+}
+
+/// The report names every sink of the plan, at-least-once ones too: one that does not check the
+/// token leaves the query not enforced.
+#[tokio::test]
+async fn the_start_report_has_a_flag_per_sink() {
+    let sinks = |enforces: bool| -> PlanSinks {
+        let mut sink = Recorder::new(Delivery::AtLeastOnce);
+        Arc::get_mut(&mut sink).unwrap().enforces = enforces;
+        BTreeMap::from([(id(), sink as Arc<dyn StreamSink>)])
+    };
+    let report = fresh().report(&sinks(false));
+    assert!(report.checkpoint_enforced && !report.is_enforced());
+    assert_eq!(report.sinks, BTreeMap::from([(id(), false)]));
+    assert!(fresh().report(&sinks(true)).is_enforced());
 }

@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 
 /// The id of the coordinator generation that writes a file (S0 §5.1 `writer`, design D6): a
 /// UUID v4, drawn per generation (a new start and an in-run retry each draw one).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct WriterId(pub [u8; 16]);
 
 impl WriterId {
@@ -45,7 +45,9 @@ impl WriterId {
         Self(uuid::Uuid::new_v4().into_bytes())
     }
 
-    fn hex(self) -> String {
+    /// The id as 32 hex digits, as file headers and the names of staged files carry it.
+    #[must_use]
+    pub fn hex(self) -> String {
         uuid::Uuid::from_bytes(self.0).simple().to_string()
     }
 

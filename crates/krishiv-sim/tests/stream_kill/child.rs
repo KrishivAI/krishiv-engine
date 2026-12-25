@@ -355,12 +355,13 @@ async fn resume(
 /// Runs the query in `dir` until `job.until` is committed, or until its kill point holds it.
 pub(crate) async fn run(dir: &DirPath, job: Job) {
     let store = Arc::new(KillStore::new(dir, job.trap));
+    let writer = WriterId([job.process; 16]);
     let sink = Arc::new(FileSink {
         root: dir.join("sink"),
         mode: job.mode,
+        writer,
         trap: job.trap,
     });
-    let writer = WriterId([job.process; 16]);
     let root = CheckpointRoot::new(Arc::clone(&store) as _, Path::from(ROOT));
     let log = CheckpointLog::new(root, writer);
     let options = SlateDbOptions {

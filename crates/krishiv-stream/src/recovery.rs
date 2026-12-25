@@ -32,7 +32,7 @@ pub use state::{
     CheckpointLocation, FallBackFacts, OpenState, PartitionsKept, QueryState, StateClaim,
     StatePlan, StateStart, instance_budget,
 };
-pub use token::{FormatVersions, NamedOutcome, StateFormatUpgrade, WriterClaim};
+pub use token::{FormatVersions, NamedOutcome, StartReport, StateFormatUpgrade, WriterClaim};
 
 /// From this many failed starts a start warns (S0 §5.5 r30).
 pub const FAILED_STARTS_WARNING: u32 = 10;

@@ -11,6 +11,7 @@
 
 use std::collections::BTreeSet;
 
+use futures::StreamExt as _;
 use krishiv_common::error::KrishivError;
 use krishiv_types::stream::{EpochId, SourceSplit};
 
@@ -222,6 +223,28 @@ impl CheckpointLog {
             other.get_or_insert(Above::Other { slot: s });
         }
         Ok(other)
+    }
+
+    /// The writers that have a `start` entry in this root. Those entries are never deleted and a
+    /// copied root carries them, so these are the only writers whose staged files this root may
+    /// delete. An entry that is gone or cannot be read adds none: its files are then left alone.
+    ///
+    /// # Errors
+    /// When the store fails.
+    pub async fn start_writers(&self) -> Result<BTreeSet<WriterId>, KrishivError> {
+        let slots = self.slots(None).await?;
+        let mut entries = futures::stream::iter(slots)
+            .map(|slot| async move { self.root.get(&entry_path(slot)).await })
+            .buffer_unordered(16);
+        let mut writers = BTreeSet::new();
+        while let Some(bytes) = entries.next().await {
+            if let Some(Ok(entry)) = bytes?.map(|b| decode_entry(&b))
+                && entry.kind == EntryKind::Start
+            {
+                writers.insert(entry.writer);
+            }
+        }
+        Ok(writers)
     }
 
     /// The log as a start sees it: listed from the highest hint and read down to the newest

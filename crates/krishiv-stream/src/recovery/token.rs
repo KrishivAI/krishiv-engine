@@ -7,10 +7,13 @@
 //! a start below the log's highest token is refused, and of two equal ones the later start wins.
 //! Without tokens every entry carries none, and the later start wins as before.
 
+use std::collections::BTreeMap;
+
 use krishiv_common::error::{
     ErrorClass, KrishivError, KrishivStreamWriterFencedLowerToken,
     KrishivStreamWriterFencedReplaced, KrishivStreamWriterFencedTokenRequired,
 };
+use krishiv_types::stream::SinkId;
 
 use super::start::Stop;
 use crate::checkpoint_file::{concurrent_update, refused_file};
@@ -52,6 +55,28 @@ pub struct FormatVersions {
     pub build: u16,
     /// What the checkpoint's runs wrote; none for a new checkpoint.
     pub root: Option<u16>,
+}
+
+/// What a start reports to whoever holds the writer tokens (ADR 0085). An older run is fenced off
+/// everywhere only when [`is_enforced`](Self::is_enforced).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartReport {
+    /// The checkpoint refuses an older writer: true for every checkpoint this build writes.
+    pub checkpoint_enforced: bool,
+    /// Per sink, whether its target does too ([`StreamSink::enforces_writer_token`]).
+    ///
+    /// [`StreamSink::enforces_writer_token`]: crate::sink::StreamSink::enforces_writer_token
+    pub sinks: BTreeMap<SinkId, bool>,
+    /// The state formats of this build and of the checkpoint before this start.
+    pub formats: FormatVersions,
+}
+
+impl StartReport {
+    /// Whether the checkpoint and every sink refuse an older writer.
+    #[must_use]
+    pub fn is_enforced(&self) -> bool {
+        self.checkpoint_enforced && self.sinks.values().all(|enforced| *enforced)
+    }
 }
 
 impl WriterClaim {

@@ -38,7 +38,8 @@ use krishiv_types::stream::EpochId;
 use super::FailedStarts;
 use super::background::BackgroundCheck;
 use super::replay::{ConfSource, Replay, ReplayFiles, StoredRecord, plan_replay};
-use super::token::{FormatVersions, NamedOutcome, WriterClaim};
+use super::sinks::PlanSinks;
+use super::token::{FormatVersions, NamedOutcome, StartReport, WriterClaim};
 use crate::checkpoint_file::{CheckpointFileError, concurrent_update, refused_file};
 use crate::checkpoint_log::{Above, CheckpointLog};
 use crate::generation::{
@@ -173,6 +174,19 @@ impl Started {
     #[must_use]
     pub fn depth_warning(&self) -> bool {
         self.depth > ANCESTRY_WARNING
+    }
+
+    /// What the start tells its caller about the writer token, given every sink of the plan.
+    #[must_use]
+    pub fn report(&self, sinks: &PlanSinks) -> StartReport {
+        StartReport {
+            checkpoint_enforced: true,
+            sinks: sinks
+                .iter()
+                .map(|(id, sink)| (id.clone(), sink.enforces_writer_token()))
+                .collect(),
+            formats: self.formats,
+        }
     }
 
     /// The `verify` the generation's end record carries (S0 §5.4 step 3a r29): `full` after a

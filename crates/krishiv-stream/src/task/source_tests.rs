@@ -516,6 +516,7 @@ fn task_context(partition: u32) -> StreamTaskContext {
             partition,
         },
         generation: 1,
+        writer: crate::WriterId([1; 16]),
         conf: Arc::new(BTreeMap::new()),
         key_groups: 0..128,
         released: crate::ReleasedThrough::default(),

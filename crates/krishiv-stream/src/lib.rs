@@ -41,7 +41,7 @@ pub use manifest::{MANIFEST_FORMAT_VERSION, Manifest, SinkGroup, SinkManifest};
 pub use operator::{EmitStep, EmitTrigger, StreamStateOp};
 pub use released::ReleasedThrough;
 pub use sink::{
-    Delivery, PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink, StreamSinkWriter,
-    TxnPayload,
+    Delivery, LeftStaged, PreparedTxn, StagedCleanup, StreamCommit, StreamCommitOutcome,
+    StreamSink, StreamSinkWriter, TxnPayload,
 };
 pub use source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};

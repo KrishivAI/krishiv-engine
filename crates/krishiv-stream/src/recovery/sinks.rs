@@ -9,7 +9,8 @@
 //! [`StreamSink::recover`] deletes what the runs before staged and no manifest holds. It must wait
 //! until this generation won a manifest (§5.4 step 5): until then an old coordinator that is still
 //! alive may commit that data. The first [`SinkLedger::commit`] calls it, before it commits: a
-//! live commit always follows its manifest.
+//! live commit always follows its manifest. It deletes only what writers of this root staged
+//! ([`CheckpointLog::start_writers`]); the rest is counted in [`SinkLedger::left_staged`].
 //!
 //! Not here: the transaction files under `sinks/*/txns/`, which nothing writes yet.
 
@@ -21,11 +22,14 @@ use krishiv_types::stream::{EpochId, QueryId, SinkId};
 
 use super::Started;
 use crate::ack::BarrierAck;
+use crate::checkpoint_file::WriterId;
 use crate::checkpoint_log::CheckpointLog;
 use crate::coordinator::io::Offsets;
 use crate::log_view::LogView;
 use crate::manifest::{Manifest, SinkGroup, SinkManifest};
-use crate::sink::{Delivery, PreparedTxn, StreamCommit, StreamSink, TxnPayload};
+use crate::sink::{
+    Delivery, LeftStaged, PreparedTxn, StagedCleanup, StreamCommit, StreamSink, TxnPayload,
+};
 
 /// The exactly-once sinks of a plan, by id.
 pub type PlanSinks = BTreeMap<SinkId, Arc<dyn StreamSink>>;
@@ -39,6 +43,8 @@ pub struct SinkLedger {
     sinks: PlanSinks,
     /// Step 5's arguments, taken by the first live commit.
     cleanup: Mutex<Option<Cleanup>>,
+    /// What that cleanup left because another root's writer staged it.
+    left: Mutex<BTreeMap<SinkId, LeftStaged>>,
     /// The highest epoch that had a manifest at a start that fell back.
     b_max: Option<EpochId>,
     committed: Option<EpochId>,
@@ -47,6 +53,7 @@ pub struct SinkLedger {
 
 #[derive(Debug)]
 struct Cleanup {
+    writers: BTreeSet<WriterId>,
     floor: Option<(u32, EpochId)>,
     /// Per sink, step 4's `committed_through` and the restored manifest's transactions.
     sinks: BTreeMap<SinkId, (Option<EpochId>, Vec<PreparedTxn>)>,
@@ -139,7 +146,13 @@ impl SinkLedger {
         }
 
         // Both values are taken before the first commit: they must not depend on a mark in doubt.
+        let writers = if sinks.is_empty() {
+            BTreeSet::new()
+        } else {
+            log.start_writers().await?
+        };
         let cleanup = Cleanup {
+            writers,
             floor,
             sinks: sinks
                 .keys()
@@ -164,6 +177,7 @@ impl SinkLedger {
             commit_every,
             sinks,
             cleanup: Mutex::new(Some(cleanup)),
+            left: Mutex::default(),
             b_max: fall_back.map(|f| EpochId(f.b_max)),
             committed: match (restored, fall_back) {
                 (Some(m), None) => Some(m.epoch),
@@ -271,11 +285,25 @@ impl SinkLedger {
         // start cleans.
         let cleanup = lock(&self.cleanup).take();
         let after_fall_back = self.b_max.is_some() && cleanup.is_some();
-        if let Some(Cleanup { floor, sinks }) = cleanup {
+        if let Some(Cleanup {
+            writers,
+            floor,
+            sinks,
+        }) = cleanup
+        {
             for (id, (through, keep)) in &sinks {
                 if let Some(sink) = self.sinks.get(id) {
-                    sink.recover(self.query_id, id, self.generation, *through, floor, keep)
-                        .await?;
+                    let cleanup = StagedCleanup {
+                        generation: self.generation,
+                        committed_through: *through,
+                        floor,
+                        keep,
+                        writers: &writers,
+                    };
+                    let left = sink.recover(self.query_id, id, cleanup).await?;
+                    if left.files > 0 {
+                        lock(&self.left).insert(id.clone(), left);
+                    }
                 }
             }
         }
@@ -298,6 +326,29 @@ impl SinkLedger {
             .await?;
         }
         Ok(())
+    }
+
+    /// Per sink, the staged files the first [`commit`](Self::commit) left alone because no writer
+    /// of this root staged them; empty before it. The run driver warns with
+    /// [`left_staged_warning`](Self::left_staged_warning).
+    pub fn left_staged(&self) -> BTreeMap<SinkId, LeftStaged> {
+        lock(&self.left).clone()
+    }
+
+    /// The WARN text for [`left_staged`](Self::left_staged), `None` when nothing was left.
+    pub fn left_staged_warning(&self) -> Option<String> {
+        let left = lock(&self.left);
+        let sinks: Vec<String> = left
+            .iter()
+            .map(|(id, l)| format!("sink {id}: {} files, {} bytes", l.files, l.bytes))
+            .collect();
+        (!sinks.is_empty()).then(|| {
+            format!(
+                "Staged files of writers that never started in this checkpoint location were left \
+                 in place ({}). Another checkpoint location may still need them.",
+                sinks.join("; ")
+            )
+        })
     }
 
     /// Commits group `c` on every sink that lists it and drops it from the ledger. `recovery`

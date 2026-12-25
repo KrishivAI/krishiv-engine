@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
 use krishiv_stream::{
-    Delivery, PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink, StreamSinkWriter,
-    StreamTaskContext, TxnPayload,
+    Delivery, LeftStaged, PreparedTxn, StagedCleanup, StreamCommit, StreamCommitOutcome,
+    StreamSink, StreamSinkWriter, StreamTaskContext, TxnPayload, WriterId,
 };
 use krishiv_types::stream::{EpochId, QueryId, SinkId};
 
@@ -33,6 +33,7 @@ pub(crate) enum Mode {
 pub(crate) struct FileSink {
     pub(crate) root: PathBuf,
     pub(crate) mode: Mode,
+    pub(crate) writer: WriterId,
     pub(crate) trap: Trap,
 }
 
@@ -40,12 +41,18 @@ pub(crate) fn sink_id() -> SinkId {
     SinkId::parse("files").unwrap()
 }
 
-/// The generation and the epoch in a staged file's name.
-fn staged_by(name: &str) -> (u32, u64) {
+/// The start of a staged file's name; the partition follows.
+pub(crate) fn staged_prefix(generation: u32, epoch: u64, writer: WriterId) -> String {
+    format!("g{generation}-e{epoch}-w{}-", writer.hex())
+}
+
+/// The generation, the epoch and the writer in a staged file's name.
+fn staged_by(name: &str) -> (u32, u64, &str) {
     let mut parts = name.split('-');
     let generation = parts.next().unwrap().strip_prefix('g').unwrap();
     let epoch = parts.next().unwrap().strip_prefix('e').unwrap();
-    (generation.parse().unwrap(), epoch.parse().unwrap())
+    let writer = parts.next().unwrap().strip_prefix('w').unwrap();
+    (generation.parse().unwrap(), epoch.parse().unwrap(), writer)
 }
 
 pub(crate) fn names(dir: &Path) -> Vec<String> {
@@ -58,9 +65,10 @@ pub(crate) fn names(dir: &Path) -> Vec<String> {
 }
 
 impl FileSink {
-    fn staged(&self, generation: u32, epoch: u64, partition: u32) -> PathBuf {
-        let name = format!("g{generation}-e{epoch}-p{partition}");
-        self.root.join("staged").join(name)
+    fn staged(&self, prefix: &str, partition: u32) -> PathBuf {
+        self.root
+            .join("staged")
+            .join(format!("{prefix}p{partition}"))
     }
 
     /// What a task's writer does at the barrier: `output` has one list of rows per partition.
@@ -70,9 +78,10 @@ impl FileSink {
         epoch: EpochId,
         output: &[Vec<String>],
     ) -> PreparedTxn {
+        let prefix = staged_prefix(generation, epoch.0, self.writer);
         for (partition, rows) in (0..).zip(output) {
             let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
-            fs::write(self.staged(generation, epoch.0, partition), text).unwrap();
+            fs::write(self.staged(&prefix, partition), text).unwrap();
         }
         PreparedTxn {
             sink_id: sink_id(),
@@ -80,7 +89,7 @@ impl FileSink {
             generation,
             format_version: 1,
             has_file_actions: true,
-            payload: TxnPayload::Staged(format!("g{generation}-e{}-", epoch.0).into()),
+            payload: TxnPayload::Staged(prefix.into()),
         }
     }
 
@@ -96,8 +105,11 @@ impl FileSink {
 
     fn publish(&self, txn: &PreparedTxn, c: u64) {
         let out = self.root.join("out");
+        let TxnPayload::Staged(prefix) = &txn.payload else {
+            panic!("this sink stages files");
+        };
         for partition in 0..PARTITIONS {
-            let from = self.staged(txn.generation, txn.epoch.0, partition);
+            let from = self.staged(prefix, partition);
             let name = format!("e{}-p{partition}", txn.epoch.0);
             if self.mode == Mode::NaiveAppend {
                 let copy = names(&out).len();
@@ -158,24 +170,33 @@ impl StreamSink for FileSink {
         &'a self,
         _query_id: QueryId,
         _sink_id: &'a SinkId,
-        generation: u32,
-        committed_through: Option<EpochId>,
-        floor: Option<(u32, EpochId)>,
-        keep: &'a [PreparedTxn],
-    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        cleanup: StagedCleanup<'a>,
+    ) -> BoxFuture<'a, Result<LeftStaged, KrishivError>> {
         Box::pin(async move {
             self.trap.at(Point::BeforeRecover, 0);
             let dir = self.root.join("staged");
+            let mut left = LeftStaged::default();
             for name in names(&dir) {
-                let (g, e) = staged_by(&name);
-                let protected = floor.is_some_and(|(fg, fe)| g <= fg && e <= fe.0)
-                    || keep.iter().any(|t| (t.generation, t.epoch.0) == (g, e));
-                if g < generation && Some(EpochId(e)) > committed_through && !protected {
+                let (g, e, writer) = staged_by(&name);
+                if !cleanup.writers.iter().any(|w| w.hex() == writer) {
+                    left.files += 1;
+                    left.bytes += fs::metadata(dir.join(name)).unwrap().len();
+                    continue;
+                }
+                let protected = cleanup.floor.is_some_and(|(fg, fe)| g <= fg && e <= fe.0)
+                    || cleanup
+                        .keep
+                        .iter()
+                        .any(|t| (t.generation, t.epoch.0) == (g, e));
+                if g < cleanup.generation
+                    && Some(EpochId(e)) > cleanup.committed_through
+                    && !protected
+                {
                     fs::remove_file(dir.join(name)).unwrap();
                 }
             }
             self.trap.at(Point::AfterRecover, 0);
-            Ok(())
+            Ok(left)
         })
     }
 

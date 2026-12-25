@@ -14,11 +14,12 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
 
 ## Layout (0.4 S0 skeleton 2; interfaces are internal, ADR 0026)
 - `ack.rs`: `BarrierAck`, `EventTimeStats` (S0 §2.2).
-- `context.rs`: `StreamTaskContext` (identity, generation, fixed confs, key-group range, exec `TaskContext`).
+- `context.rs`: `StreamTaskContext` (identity, generation, the run's `WriterId` that staged names carry, fixed confs, key-group range, exec `TaskContext`).
 - `operator.rs`: `StreamStateOp`, `EmitTrigger`, `EmitStep` (S0 §3.2).
 - `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1; `SplitEnd`: the unit and its split ended, S2 R3).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
-  `Delivery` (S0 §6.2).
+  `Delivery` (S0 §6.2); `StagedCleanup` (`recover` deletes staged files only of the `writers` that started in this
+  root, below the floor) and `LeftStaged` (what it left); `enforces_writer_token` (default `false`).
 - `checkpoint_file.rs` (+ `checkpoint_file/tests.rs`): the file form of every checkpoint file (header line: kind,
   format version, length, `writer`, CRC32C of the body and, last, of the header itself, so a damaged body still
   leaves a readable header); `WriterId` (design D6); a newer
@@ -28,14 +29,15 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   becomes S2's store impl (D7).
 - `checkpoint_log.rs` (+ `checkpoint_log/tests.rs`): `CheckpointLog`, the typed layer over the root (D7): log
   entries, hints (`log-hints/<n>`) and generation files created by one writer, listed and read back; `replay_files`
-  (what a replay is planned from); the D5 check against the store.
+  (what a replay is planned from), `start_writers` (the writers of the `start` entries); the D5 check against the store.
 - `log_entry.rs` (+ `log_entry/tests.rs`): `log/<n>.json`, the numbered log that replaced `manifests/<e>.json`:
   `EntryHeader` (token, generation, epoch and their maxima), `EntryBody` (`Start`, `Checkpoint`, `Fence`, `Sealed`).
   A slot is created once and never rewritten.
 - `log_view.rs` (+ `log_view/tests.rs`): `LogView`, what a listing of the log says: head, next start, checkpoint
   candidates newest first, and when the hint is not enough (`needs_whole_log`).
 - `source_log.rs` (+ `source_log/tests.rs`): `sources/<id>/<n>`, a file source's batches (`SourceLog`); dense, a taken
-  number is adopted, `options_hash` covers the options that select files. The run driver will call `check_options`.
+  number is adopted, `options_hash` covers the options that select files. The run driver will call `check_options`
+  (and `append`: no product caller yet).
 - `generation.rs` (+ `generation/tests.rs`): `generations/<g>`, `.restore`, `.end` (S0 §5.1) and the downgrade
   check of S0 §5.4 step 3 (`check_downgrade`, design D5).
 - `recovery.rs` (+ `recovery/tests.rs`): the rules a start applies before it opens state (S0 §5.4, §5.5):
@@ -43,8 +45,17 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   `recovery/start.rs` (+ `recovery/start/tests.rs`): `start`, S0 §5.4 steps 1-3a (every read-only check, then the `start` entry at
   head + 1 and a second listing, generation and its verify depth, commit-marker assert, D5 downgrade check, D3 limits, D1/D2 plan check, fall-back, `.restore`);
   the plan and state checks come from the caller (`StartChecks`). A refused start writes its own `.end`.
+  `Started::report` is the `StartReport` (which parts enforce the token, per sink).
+  `recovery/token.rs` (+ `recovery/start/tests/token.rs`): the writer token (ADR 0085): `WriterClaim` (token, update,
+  the checkpoint a named start restores), `check_head` (a lower token is `KRISHIV_STREAM_WRITER_FENCED`; of equal ones
+  the later start wins; without tokens a loser stays `CONCURRENT_STREAM_LOG_UPDATE`), `StateFormatUpgrade`,
+  `name_taken` (whether an in-run restart may pass a taken epoch-record, cut or source-log name: only while no entry
+  stands above this run's newest).
+  `recovery/operator.rs` (+ `recovery/start/tests/operator.rs`): entries written without a run: `fence`, `seal`,
+  `fence_damaged` (over a newest entry that cannot be read) and `headers`, the platform's look at the log.
   `recovery/replay.rs` (+ `recovery/replay/tests.rs`): `plan_replay`, pure: the chain of epoch records above the
-  restored checkpoint (by `prev_epoch`), the first new epoch, the confs and the watermark seed.
+  restored checkpoint (by `prev_epoch`), the first new epoch, the confs and the watermark seed; two
+  branches above an operator's fence are refused (`ReplayError::TwoBranches`), never guessed.
   `recovery/background.rs` (+ `recovery/background/tests.rs`): the background `Full` check of a `Structure` start
   under `previous` (`Started::background`, `BackgroundCheck`: the manifests held until it passes, `run` over
   `FullCheckFiles`, `VerifiedFiles` kept across in-run retries; a bad file ends as `state_read_error`, `pending`);
@@ -57,7 +68,8 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   `recovery/sinks.rs` (+ `recovery/sinks/tests.rs`): `SinkLedger`, the sink side of a start and of each commit: `open`
   is S0 §5.4 step 4 (commits the unmarked groups again with `recovered = true`, the restored manifest's open one too,
   and writes their markers; at-least-once sinks left out; a damaged marker counts as absent and is not rewritten), the
-  first live `commit` runs `StreamSink::recover` (step 5: this generation's first manifest is durable by then);
+  first live `commit` runs `StreamSink::recover` (step 5: this generation's first manifest is durable by then) and keeps
+  what the sinks left (`left_staged_warning`, for the run driver to log);
   `manifest_offsets` is `Resume.manifests` (manifests that cannot be read are left out). `Resume.committed` is the
   restored epoch after `open`.
   `recovery/slate.rs` (feature `slatedb`): `FullCheckFiles` for `SlateDbBackend`.

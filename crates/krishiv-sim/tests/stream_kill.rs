@@ -33,8 +33,9 @@ use std::time::Duration;
 
 use child::Job;
 use kill::{FINISHED, Kill, PARKED, Point, Trap};
+use krishiv_stream::WriterId;
 use query::{Kind, expected_sink};
-use sink::{Mode, names};
+use sink::{Mode, names, staged_prefix};
 
 /// How long one process may take to reach its kill point or its end.
 const PATIENCE: Duration = Duration::from_secs(120);
@@ -232,11 +233,13 @@ fn staged_files_of_a_dead_generation_are_removed() {
     let query = (Kind::Count, Mode::Correct);
     process(dir.path(), query, 1, 4, Some(at(Point::MidEpoch, 1)));
     let staged = dir.path().join("sink/staged");
-    for name in ["g0-e2-p0", "g0-e9-p1"] {
+    // The last one is of a run on another checkpoint root over the same directory: it stays.
+    let stray = |epoch, writer| staged_prefix(0, epoch, WriterId([writer; 16])) + "p0";
+    for name in [stray(2, 1), stray(9, 1), stray(9, 77)] {
         std::fs::write(staged.join(name), "stray").unwrap();
     }
     process(dir.path(), query, 2, 4, None);
-    assert_eq!(names(&staged), Vec::<String>::new());
+    assert_eq!(names(&staged), [stray(9, 77)]);
     assert_eq!(output(dir.path()), expected_sink(Kind::Count, 4));
 }
 
