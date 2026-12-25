@@ -199,6 +199,30 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
 
 - `iceberg_v0/stream_source.rs` (P4-T022, S0 §6.1) the streaming source: one split; offset `{"version":1,"snapshot_id":S,"position":N,"scan_all_files":B}`, position `u64::MAX` waiting after `S` for `stream-from-timestamp`. A snapshot is planned from its own manifests, so an expired parent does not stop it; `replace` is skipped, `delete` and `overwrite` refuse unless the skip options are set; a changed table schema refuses until the query restarts; the continuous profile is refused. Option, offset and skip rules are not yet checked against a Spark run. Tests: `stream_source_tests.rs`
 `iceberg_v0/changelog.rs` (P4-T025): the files each snapshot of a range added, removed or changed the deletes of; `changelog/rows.rs` reads them as a `Source` of weighted batches under the table's current schema, as Spark's changelog scan (a file whose deletes changed is diffed by row position; goldens of `create_changelog_view`: `tests/fixtures/iceberg-1.12.0/changelog/`, `changelog/spark_tests.rs`).
+- `iceberg_v0/dynamic/` the dynamic streaming sink (`krishiv-internal/design/0.4-iceberg-dynamic-sink.md`). Without IO:
+  `route.rs` target names to tables, `intent.rs` what a group is about to commit, `decide.rs` what a recovered group still
+  has to commit, `evolve.rs` batch schema to table schema, `defer.rs` epochs a failing table waits with. With IO:
+  `records.rs` the sink's records in storage, `clean.rs` what may be deleted, `limits.rs` catalog calls and new tables,
+  `attempt.rs` one table's commit, `group.rs` a group's tables side by side, `intent_writer.rs` intents joined into one
+  record. The task side: `writer.rs` `TaskWriter`, at most `max_open` files open; further keys are held back in memory or
+  in spill runs (`runs.rs`) and written after the open files, so a key gets one file per epoch. `files.rs` `TableFiles`,
+  the Parquet files: each key's writer comes from the section's `DataFileWriter::another`, which charges no memory
+  (`TaskWriter` charges `held`) and has its own write id, so names never collide. A finished file is deleted by its
+  `FileGuard` unless the whole task succeeds. The commit side: `staged.rs` `StagedFile`, a written file as a record
+  keeps it (partition values as single-value bytes). `table.rs` `SinkTable`, one Iceberg table behind `attempt.rs`: a
+  load keeps only the snapshots back to the newest own mark; an attempt whose outcome is known to be "not in the table"
+  deletes its manifests and list, never data files; an unknown one deletes nothing. Its "no such table" text is
+  `krishiv-catalogs`'. `tables.rs`:
+  `SinkTables`, the committer of all tables of a group. It keeps what is deferred per table, writes the
+  `deferred/` record before the group may close, lets a retry take every waiting section, writes the
+  `skipped/` record before the marker-only commit of a skipped table, and lists the waiting tables for
+  progress events. `options.rs`: `DynamicOptions`, the sink's options with their
+  defaults and checks, read before the query starts; an unknown `dynamic…` option is refused. `retry.rs`: `Retries` (when a deferred table is tried
+  again), `Retrier` (the timer's tick, the drain of `availableNow`, the last try of a graceful stop) and the progress
+  metrics of the deferred tables. `payload.rs`: `PayloadReader`, for rows that bring
+  their own schema (JSON or VARIANT payload column): limits on the schema text, rows grouped by schema, each bad row
+  returned with its reason. `dead_letter.rs`: the fixed columns of the dead letter table and its rows.
+  `spread.rs`: `Spread` and `Salter`, the salt that deals the rows of a large table over several tasks.
 
 ## Known limits (PR-25d review)
 - **Delete files re-read per built scan:** each `build` loads its own `DeleteState`, so a self-join or CTE reading a

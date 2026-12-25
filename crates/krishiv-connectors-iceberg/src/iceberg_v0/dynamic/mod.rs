@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The dynamic Iceberg sink: one streaming query that writes each row to the table it names.
+//!
+//! Only [`records`] does IO. [`route`] turns a table name from the data into a table below the
+//! configured namespace. [`evolve`] fits the row's columns to that table. [`intent`] is the
+//! durable record that the sink writes before it tries to commit to a table. [`decide`] reads a
+//! table's history against that record and says what happens to each section of prepared files,
+//! so that every row lands once in its table. [`defer`] keeps the sections of a table that cannot
+//! take them now. [`clean`] says which files of dead attempts and which old records may go.
+//! [`records`] writes, lists and deletes the sink's own records in the checkpoint folder.
+//! [`limits`] holds back calls to the catalog and new tables. [`attempt`] commits one table's
+//! sections once, [`group`] all tables of a group side by side, and [`intent_writer`] puts the
+//! intents of tables that commit together into one record. [`writer`] writes one task's rows with
+//! a limit on open files, over the Parquet files of [`files`] and the spill runs of [`runs`].
+
+pub(crate) mod attempt;
+pub(crate) mod clean;
+pub(crate) mod dead_letter;
+pub(crate) mod decide;
+pub(crate) mod defer;
+pub(crate) mod evolve;
+pub(crate) mod files;
+pub(crate) mod group;
+pub(crate) mod intent;
+pub(crate) mod intent_writer;
+pub(crate) mod limits;
+pub(crate) mod options;
+pub(crate) mod payload;
+pub(crate) mod records;
+pub(crate) mod retry;
+pub(crate) mod route;
+pub(crate) mod runs;
+pub(crate) mod spread;
+pub(crate) mod staged;
+pub(crate) mod table;
+pub(crate) mod tables;
+pub(crate) mod writer;
