@@ -224,24 +224,24 @@ fn a_v2_dataset_has_one_video_file_per_episode() {
 }
 
 #[test]
-fn a_filter_on_the_episode_opens_fewer_files() {
+fn a_filter_on_the_episode_reads_fewer_rows() {
     let base = tempfile::tempdir().unwrap();
     let root = base.path().join("ds");
     let s = Session::new().unwrap();
     dataset_v2(&s, &root);
     block_on(read(&s, &root, "frames").create_or_replace_temp_view("frames")).unwrap();
-    let opened = |marker: &str, filter: &str| -> i64 {
+    let scanned = |marker: &str, filter: &str| -> i64 {
         strings(&s, &format!("SELECT task AS {marker} FROM frames {filter}"));
-        let files = strings(
+        let rows = strings(
             &s,
             &format!(
-                "SELECT CAST(files_read AS STRING) FROM system.queries \
+                "SELECT CAST(rows_read AS STRING) FROM system.queries \
                  WHERE query_text LIKE 'SELECT task AS {marker} %'"
             ),
         );
-        files[0].parse().unwrap()
+        rows[0].parse().unwrap()
     };
-    let all = opened("every_episode", "");
-    let one = opened("one_episode", "WHERE episode_index = 1");
-    assert!(one < all, "{one} of {all} files");
+    let all = scanned("every_episode", "");
+    let one = scanned("one_episode", "WHERE episode_index = 1");
+    assert!(one < all, "{one} of {all} rows");
 }

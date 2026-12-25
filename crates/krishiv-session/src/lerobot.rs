@@ -68,7 +68,7 @@ fn invalid(message: impl Into<String>) -> KrishivError {
 }
 
 /// Whether a plan holds a `format("lerobot")` read.
-fn holds_lerobot(plan: &Arc<LogicalPlan>) -> bool {
+pub(crate) fn holds_lerobot(plan: &Arc<LogicalPlan>) -> bool {
     let mut found = matches!(&plan.node, PlanNode::Read(ReadSource::Files { format, .. }) if format.eq_ignore_ascii_case(FORMAT));
     plan.for_each_child(&mut |child| found = found || holds_lerobot(child));
     found

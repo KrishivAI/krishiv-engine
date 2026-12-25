@@ -124,10 +124,10 @@ impl PathLocator for HfPaths {
     }
 }
 
-/// KN-7: an `hf://` path that names no file is `PATH_NOT_FOUND` whatever the case of the scheme; the
-/// store has no listing, so it is never probed as a directory (here `d.parquet` is one in the store).
+/// KN-7: a missing `hf://` path is `PATH_NOT_FOUND` whatever the case of the scheme; a directory
+/// and a named file are read.
 #[test]
-fn an_hf_path_that_is_not_a_file_is_not_found_in_any_case() {
+fn a_missing_hf_path_is_not_found_in_any_case() {
     let env = Env::new(None).unwrap();
     let fx = MockFixture::default();
     let a = schema(&[("a", ArrowType::Int32)]);
@@ -138,16 +138,19 @@ fn an_hf_path_that_is_not_a_file_is_not_found_in_any_case() {
     let r = reads(&env, vec![Arc::new(MockFormat)], Arc::new(HfPaths));
     let none = BTreeMap::new();
     for path in [
-        "hf://datasets/o/n/d.parquet",
-        "HF://datasets/o/n/d.parquet",
         "hf://datasets/o/n/missing.parquet",
         "HF://datasets/o/n/missing.parquet",
     ] {
         let got = env.block_on(r.listing("mock", &paths(&[path]), &none));
         assert_eq!(class(got), (ErrorClass::PathNotFound, path.to_owned()));
     }
-    let got = env.block_on(r.listing("mock", &paths(&["HF://datasets/o/n/ok.parquet"]), &none));
-    assert!(got.is_ok());
+    for path in [
+        "hf://datasets/o/n/d.parquet",
+        "HF://datasets/o/n/ok.parquet",
+    ] {
+        let got = env.block_on(r.listing("mock", &paths(&[path]), &none));
+        assert_eq!(got.unwrap().files.len(), 1, "{path}");
+    }
 }
 
 #[test]
