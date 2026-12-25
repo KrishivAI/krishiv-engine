@@ -206,5 +206,6 @@ spark.conf.unset("krishiv.write.idempotencyKey")
 
 A write whose key is already recorded in the target table's commits succeeds and writes nothing. The key is scoped to
 the table, lasts as long as the commit that holds it, and is set per logical write: while it stays set, every later
-write to the same table with the same key writes nothing. `UPDATE`, `DELETE` and `MERGE` take the
-session's key too: a repeated statement changes nothing and reports zero rows.
+write to the same table with the same key writes nothing, the same statement or not. `UPDATE`, `DELETE` and `MERGE` take the
+session's key too: a repeated statement changes nothing. It reports zero rows, not the counts of the first run, when
+the key is found before the statement runs. The server log has an INFO line for a skipped `MERGE`.

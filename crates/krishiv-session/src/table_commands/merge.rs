@@ -403,6 +403,12 @@ impl Session {
         if let Some(key) = krishiv_exec::planner::idempotency_key_option(&key_options)
             && table.has_idempotency_key(&key).await?
         {
+            tracing::info!(
+                target: "krishiv::dml",
+                key = key.as_str(),
+                table = m.target.as_str(),
+                "MERGE skipped: the table already records its idempotency key"
+            );
             return match table.output(&RowLevelCounts::affected(0)) {
                 Some(batch) => self
                     .script_result(batch.schema(), vec![batch])
