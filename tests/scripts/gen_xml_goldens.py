@@ -36,6 +36,11 @@ VALTAG = '<r><row id="1">text<c>2</c></row><row id="2">only</row></r>'
 NSMAP = '<r xmlns:p="urn:p"><row><m><p:k>1</p:k><j p:z="3">2</j></m></row></r>'
 BAD = "<r><row><n>1</n></row><row><n>oops</n></row><row><n>3</n></row></r>"
 NULLV = "<r><row><a>NA</a><b>1</b></row><row><a>x</a><b></b></row></r>"
+WILD = (
+    "<r><row><a>1</a><u>x &amp; &lt;y</u><n><b>2</b><v q=\"2\">2</v><v>3</v></n><z/></row>"
+    "<row><a>2</a></row><row><A>3</A><deep><p>  s  </p></deep></row></r>"
+)
+SPECIAL = "<r><row><d>NaN</d></row><row><d>Infinity</d></row><row><d>-Infinity</d></row><row><d>Inf</d></row></r>"
 
 READS = [
     ("infer_default", DOC, {"rowTag": "book"}, None),
@@ -99,6 +104,28 @@ READS = [
     ("ns_map_keys_ignored", NSMAP, {"rowTag": "row", "ignoreNamespace": "true"}, "m MAP<STRING,STRING>"),
     ("ns_map_keys_kept", NSMAP, {"rowTag": "row"}, "m MAP<STRING,STRING>"),
     ("corrupt_name_is_a_field", "<r><row><_corrupt_record>1</_corrupt_record></row></r>", {"rowTag": "row"}, None),
+    ("exclude_attribute_infer", DOC, {"rowTag": "book", "excludeAttribute": "true"}, None),
+    ("exclude_attribute_schema", VALTAG, {"rowTag": "row", "excludeAttribute": "true"}, "_id INT, _VALUE STRING, c INT"),
+    ("exclude_attribute_map", NSMAP, {"rowTag": "row", "excludeAttribute": "true"}, "m MAP<STRING,STRING>"),
+    *[
+        (f"wildcard_{name}", WILD, {"rowTag": "row", **opts}, schema)
+        for name, opts, schema in [
+            ("string", {}, "a STRING, xs_any STRING"),
+            ("array", {}, "a STRING, xs_any ARRAY<STRING>"),
+            ("nested", {}, "a STRING, n STRUCT<b: STRING, xs_any: ARRAY<STRING>>"),
+            ("named", {"wildcardColName": "w"}, "a STRING, w ARRAY<STRING>, xs_any STRING"),
+            ("name_case", {}, "a STRING, XS_ANY STRING"),
+            ("int", {}, "a STRING, xs_any INT"),
+            ("spaces_kept", {"ignoreSurroundingSpaces": "false"}, "a STRING, xs_any ARRAY<STRING>"),
+        ]
+    ],
+    ("special_values_ignored", SPECIAL, {"rowTag": "row", "nanValue": "Inf", "positiveInf": "Inf"}, "d DOUBLE"),
+    (
+        "treat_empty_ignored",
+        "<r><row><a></a><b/></row></r>",
+        {"rowTag": "row", "treatEmptyValuesAsNulls": "true"},
+        "a STRING, b STRING",
+    ),
     ("root_tag_ignored_on_read", "<r><row><a>1</a></row></r>", {"rowTag": "row", "rootTag": "r a"}, "a INT"),
 ]
 
@@ -117,6 +144,16 @@ WRITES = [
     ),
     ("write_escape", "select 'a<b&c\"d' s", {"rowTag": "row"}),
     ("write_decl_off", "select 1 id", {"rowTag": "row", "declaration": ""}),
+    (
+        "write_array_element_name",
+        "select array(array(1,2), array(3)) aa, map('k', array(array(1))) m, array(1) a",
+        {"rowTag": "row", "arrayElementName": "el"},
+    ),
+    (
+        "write_special_values",
+        "select cast('NaN' as double) a, cast('Infinity' as double) b, cast('-Infinity' as double) c",
+        {"rowTag": "row", "nanValue": "n", "positiveInf": "p", "negativeInf": "m"},
+    ),
     ("write_no_rowtag", "select 1 id", {}),
     *[
         (f"write_root_{name}", "select 1 id", {"rowTag": "row", "rootTag": root})

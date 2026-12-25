@@ -1063,6 +1063,458 @@
   {
    "columns": [
     [
+     "price",
+     "string",
+     true
+    ],
+    [
+     "tags",
+     "struct<t:array<string>>",
+     true
+    ],
+    [
+     "title",
+     "string",
+     true
+    ]
+   ],
+   "input": "<?xml version=\"1.0\"?>\n<books>\n  <book id=\"1\" lang=\"en\"><title>A</title><price>10.5</price><tags><t>x</t><t>y</t></tags></book>\n  <book id=\"2\"><title>B</title><price>7</price></book>\n  <book id=\"3\" lang=\"fr\"><title>C &amp; D</title><price>n/a</price><!-- c --></book>\n</books>\n",
+   "kind": "read",
+   "name": "exclude_attribute_infer",
+   "options": {
+    "excludeAttribute": "true",
+    "rowTag": "book"
+   },
+   "rows": [
+    [
+     "10.5",
+     {
+      "t": [
+       "x",
+       "y"
+      ]
+     },
+     "A"
+    ],
+    [
+     "7",
+     null,
+     "B"
+    ],
+    [
+     "n/a",
+     null,
+     "C & D"
+    ]
+   ],
+   "schema_ddl": null
+  },
+  {
+   "columns": [
+    [
+     "_id",
+     "int",
+     true
+    ],
+    [
+     "_VALUE",
+     "string",
+     true
+    ],
+    [
+     "c",
+     "int",
+     true
+    ]
+   ],
+   "input": "<r><row id=\"1\">text<c>2</c></row><row id=\"2\">only</row></r>",
+   "kind": "read",
+   "name": "exclude_attribute_schema",
+   "options": {
+    "excludeAttribute": "true",
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     null,
+     "text",
+     "2"
+    ],
+    [
+     null,
+     "only",
+     null
+    ]
+   ],
+   "schema_ddl": "_id INT, _VALUE STRING, c INT"
+  },
+  {
+   "columns": [
+    [
+     "m",
+     "map<string,string>",
+     true
+    ]
+   ],
+   "input": "<r xmlns:p=\"urn:p\"><row><m><p:k>1</p:k><j p:z=\"3\">2</j></m></row></r>",
+   "kind": "read",
+   "name": "exclude_attribute_map",
+   "options": {
+    "excludeAttribute": "true",
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     {
+      "j": "2",
+      "p:k": "1"
+     }
+    ]
+   ],
+   "schema_ddl": "m MAP<STRING,STRING>"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "string",
+     true
+    ],
+    [
+     "xs_any",
+     "string",
+     true
+    ]
+   ],
+   "input": "<r><row><a>1</a><u>x &amp; &lt;y</u><n><b>2</b><v q=\"2\">2</v><v>3</v></n><z/></row><row><a>2</a></row><row><A>3</A><deep><p>  s  </p></deep></row></r>",
+   "kind": "read",
+   "name": "wildcard_string",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1",
+     ""
+    ],
+    [
+     "2",
+     null
+    ],
+    [
+     "3",
+     "<p>  s  </p>"
+    ]
+   ],
+   "schema_ddl": "a STRING, xs_any STRING"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "string",
+     true
+    ],
+    [
+     "xs_any",
+     "array<string>",
+     true
+    ]
+   ],
+   "input": "<r><row><a>1</a><u>x &amp; &lt;y</u><n><b>2</b><v q=\"2\">2</v><v>3</v></n><z/></row><row><a>2</a></row><row><A>3</A><deep><p>  s  </p></deep></row></r>",
+   "kind": "read",
+   "name": "wildcard_array",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1",
+     [
+      "x & <y",
+      "<b>2</b><v q=\"2\">2</v><v>3</v>",
+      ""
+     ]
+    ],
+    [
+     "2",
+     null
+    ],
+    [
+     "3",
+     [
+      "<p>  s  </p>"
+     ]
+    ]
+   ],
+   "schema_ddl": "a STRING, xs_any ARRAY<STRING>"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "string",
+     true
+    ],
+    [
+     "n",
+     "struct<b:string,xs_any:array<string>>",
+     true
+    ]
+   ],
+   "input": "<r><row><a>1</a><u>x &amp; &lt;y</u><n><b>2</b><v q=\"2\">2</v><v>3</v></n><z/></row><row><a>2</a></row><row><A>3</A><deep><p>  s  </p></deep></row></r>",
+   "kind": "read",
+   "name": "wildcard_nested",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1",
+     {
+      "b": "2",
+      "xs_any": [
+       "2",
+       "3"
+      ]
+     }
+    ],
+    [
+     "2",
+     null
+    ],
+    [
+     "3",
+     null
+    ]
+   ],
+   "schema_ddl": "a STRING, n STRUCT<b: STRING, xs_any: ARRAY<STRING>>"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "string",
+     true
+    ],
+    [
+     "w",
+     "array<string>",
+     true
+    ],
+    [
+     "xs_any",
+     "string",
+     true
+    ]
+   ],
+   "input": "<r><row><a>1</a><u>x &amp; &lt;y</u><n><b>2</b><v q=\"2\">2</v><v>3</v></n><z/></row><row><a>2</a></row><row><A>3</A><deep><p>  s  </p></deep></row></r>",
+   "kind": "read",
+   "name": "wildcard_named",
+   "options": {
+    "rowTag": "row",
+    "wildcardColName": "w"
+   },
+   "rows": [
+    [
+     "1",
+     [
+      "x & <y",
+      "<b>2</b><v q=\"2\">2</v><v>3</v>",
+      ""
+     ],
+     null
+    ],
+    [
+     "2",
+     null,
+     null
+    ],
+    [
+     "3",
+     [
+      "<p>  s  </p>"
+     ],
+     null
+    ]
+   ],
+   "schema_ddl": "a STRING, w ARRAY<STRING>, xs_any STRING"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "string",
+     true
+    ],
+    [
+     "XS_ANY",
+     "string",
+     true
+    ]
+   ],
+   "input": "<r><row><a>1</a><u>x &amp; &lt;y</u><n><b>2</b><v q=\"2\">2</v><v>3</v></n><z/></row><row><a>2</a></row><row><A>3</A><deep><p>  s  </p></deep></row></r>",
+   "kind": "read",
+   "name": "wildcard_name_case",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1",
+     null
+    ],
+    [
+     "2",
+     null
+    ],
+    [
+     "3",
+     null
+    ]
+   ],
+   "schema_ddl": "a STRING, XS_ANY STRING"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "string",
+     true
+    ],
+    [
+     "xs_any",
+     "int",
+     true
+    ]
+   ],
+   "input": "<r><row><a>1</a><u>x &amp; &lt;y</u><n><b>2</b><v q=\"2\">2</v><v>3</v></n><z/></row><row><a>2</a></row><row><A>3</A><deep><p>  s  </p></deep></row></r>",
+   "kind": "read",
+   "name": "wildcard_int",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1",
+     null
+    ],
+    [
+     "2",
+     null
+    ],
+    [
+     "3",
+     null
+    ]
+   ],
+   "schema_ddl": "a STRING, xs_any INT"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "string",
+     true
+    ],
+    [
+     "xs_any",
+     "array<string>",
+     true
+    ]
+   ],
+   "input": "<r><row><a>1</a><u>x &amp; &lt;y</u><n><b>2</b><v q=\"2\">2</v><v>3</v></n><z/></row><row><a>2</a></row><row><A>3</A><deep><p>  s  </p></deep></row></r>",
+   "kind": "read",
+   "name": "wildcard_spaces_kept",
+   "options": {
+    "ignoreSurroundingSpaces": "false",
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1",
+     [
+      "x & <y",
+      "<b>2</b><v q=\"2\">2</v><v>3</v>",
+      ""
+     ]
+    ],
+    [
+     "2",
+     null
+    ],
+    [
+     "3",
+     [
+      "<p>  s  </p>"
+     ]
+    ]
+   ],
+   "schema_ddl": "a STRING, xs_any ARRAY<STRING>"
+  },
+  {
+   "columns": [
+    [
+     "d",
+     "double",
+     true
+    ]
+   ],
+   "input": "<r><row><d>NaN</d></row><row><d>Infinity</d></row><row><d>-Infinity</d></row><row><d>Inf</d></row></r>",
+   "kind": "read",
+   "name": "special_values_ignored",
+   "options": {
+    "nanValue": "Inf",
+    "positiveInf": "Inf",
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "nan"
+    ],
+    [
+     "inf"
+    ],
+    [
+     "-inf"
+    ],
+    [
+     null
+    ]
+   ],
+   "schema_ddl": "d DOUBLE"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "string",
+     true
+    ],
+    [
+     "b",
+     "string",
+     true
+    ]
+   ],
+   "input": "<r><row><a></a><b/></row></r>",
+   "kind": "read",
+   "name": "treat_empty_ignored",
+   "options": {
+    "rowTag": "row",
+    "treatEmptyValuesAsNulls": "true"
+   },
+   "rows": [
+    [
+     "",
+     ""
+    ]
+   ],
+   "schema_ddl": "a STRING, b STRING"
+  },
+  {
+   "columns": [
+    [
      "a",
      "int",
      true
@@ -1177,6 +1629,28 @@
    },
    "output": "<ROWS>\n    <row>\n        <id>1</id>\n    </row>\n</ROWS>",
    "query": "select 1 id"
+  },
+  {
+   "kind": "write",
+   "name": "write_array_element_name",
+   "options": {
+    "arrayElementName": "el",
+    "rowTag": "row"
+   },
+   "output": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<ROWS>\n    <row>\n        <aa>\n            <el>1</el>\n            <el>2</el>\n        </aa>\n        <aa>\n            <el>3</el>\n        </aa>\n        <m>\n            <k>\n                <el>1</el>\n            </k>\n        </m>\n        <a>1</a>\n    </row>\n</ROWS>",
+   "query": "select array(array(1,2), array(3)) aa, map('k', array(array(1))) m, array(1) a"
+  },
+  {
+   "kind": "write",
+   "name": "write_special_values",
+   "options": {
+    "nanValue": "n",
+    "negativeInf": "m",
+    "positiveInf": "p",
+    "rowTag": "row"
+   },
+   "output": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<ROWS>\n    <row>\n        <a>NaN</a>\n        <b>Infinity</b>\n        <c>-Infinity</c>\n    </row>\n</ROWS>",
+   "query": "select cast('NaN' as double) a, cast('Infinity' as double) b, cast('-Infinity' as double) c"
   },
   {
    "error": {
