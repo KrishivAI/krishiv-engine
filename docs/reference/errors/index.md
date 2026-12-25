@@ -1838,6 +1838,10 @@ Krishiv raises.
 | [`KRISHIV_OBJECT_STORE_REQUEST_FAILED`](krishiv.md#krishiv_object_store_request_failed) | `58030` |
 | [`KRISHIV_OBSERVATION_REUSED`](krishiv.md#krishiv_observation_reused) | `42K0E` |
 | [`KRISHIV_OPERATION_LIMIT`](krishiv.md#krishiv_operation_limit) | `53400` |
+| [`KRISHIV_POSTGRES_CDC_FAILED`](krishiv.md#krishiv_postgres_cdc_failed) | `58000` |
+| [`KRISHIV_POSTGRES_CDC_GAP`](krishiv.md#krishiv_postgres_cdc_gap) | `55000` |
+| [`KRISHIV_POSTGRES_CDC_SCHEMA_CHANGED`](krishiv.md#krishiv_postgres_cdc_schema_changed) | `55000` |
+| [`KRISHIV_POSTGRES_CDC_TABLE_STOPPED`](krishiv.md#krishiv_postgres_cdc_table_stopped) | `55000` |
 | [`KRISHIV_PYTHON_ARTIFACT_REFUSED`](krishiv.md#krishiv_python_artifact_refused) | `22023` |
 | [`KRISHIV_PYTHON_DATA_SOURCE_LIMIT`](krishiv.md#krishiv_python_data_source_limit) | `53400` |
 | [`KRISHIV_PYTHON_UDF_EVAL_TYPE_MISMATCH`](krishiv.md#krishiv_python_udf_eval_type_mismatch) | `39000` |

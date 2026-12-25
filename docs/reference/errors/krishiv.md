@@ -737,7 +737,7 @@ The table <table> was read up to <position>, but the changes from PostgreSQL sta
 SQLSTATE `55000`.
 
 ~~~text
-The columns of the PostgreSQL table <table> changed after <position>: <columns>. Everything before was read. Start the query again with the new columns; a column whose type changed needs a new copy of the table.
+The columns of the PostgreSQL table <table> changed after <position>: <columns>. Everything before was read. Start the query again with the new columns. For a column that was dropped or renamed, say in the option columnMapping which column has its values now, or null. A column whose type changed needs a new copy of the table.
 ~~~
 
 ## KRISHIV_POSTGRES_CDC_TABLE_STOPPED
