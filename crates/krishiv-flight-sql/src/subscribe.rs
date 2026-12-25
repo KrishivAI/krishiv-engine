@@ -5,10 +5,11 @@
 //! [`Subscribe`]. The server answers with one Arrow stream of the table's commits: each data
 //! message has a [`ChangeMetadata`] in `app_metadata`. The client may send [`Ack`]s; cursors are
 //! client-side only, so the server reads and discards them. To resume, subscribe again with the
-//! last acknowledged position (at least once).
+//! last acknowledged position (at least once). The stream ends with an error when its session is
+//! closed or the caller's token expires.
 
 use std::collections::VecDeque;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use arrow_flight::encode::FlightDataEncoderBuilder;
 use arrow_flight::sql::Any;
@@ -73,6 +74,8 @@ struct Cursor {
     /// The schema last sent.
     schema: Option<SchemaRef>,
     ended: bool,
+    /// When the caller's token stops being valid, for a token that says so.
+    expires_at: Option<SystemTime>,
     /// Keeps the Flight session in use for as long as the stream lives.
     _call: CallSession,
     /// Drains the client's messages (acks); aborted when the stream is dropped.
@@ -127,6 +130,7 @@ impl FlightSqlServer {
             queue: VecDeque::new(),
             schema: None,
             ended: false,
+            expires_at: caller.credential.as_ref().map(|c| c.expires_at()),
             _call: call,
             _acks: acks,
         };
@@ -147,6 +151,8 @@ async fn next_message(mut cursor: Cursor) -> Option<(Result<FlightData, Status>,
         }
         let failed = if cursor.server.draining() {
             draining()
+        } else if cursor.expires_at.is_some_and(|t| t <= SystemTime::now()) {
+            Status::unauthenticated("the token of this subscription expired")
         } else {
             match cursor.subscription.next_commit().await {
                 Ok(Some(commit)) => match encode(commit, &mut cursor.schema).await {

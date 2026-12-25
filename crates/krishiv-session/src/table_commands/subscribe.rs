@@ -54,10 +54,12 @@ impl TableSubscription {
     /// later). Writers never wait for a subscriber.
     ///
     /// # Errors
+    /// `INVALID_HANDLE.SESSION_CLOSED` once the session is closed;
     /// `KRISHIV_INSUFFICIENT_PERMISSIONS` once `Select` is revoked;
     /// `KRISHIV_SUBSCRIPTION_EXPIRED` when the log no longer holds the next commit, or the
     /// table was rolled back or replaced; and the change feed's errors.
     pub async fn next_commit(&mut self) -> Result<Option<ChangeCommit>, KrishivError> {
+        self.session.check_open()?;
         if let Some(table) = &self.table {
             self.session
                 .authorize_privilege(table, Privilege::Select, StatementClass::Read)

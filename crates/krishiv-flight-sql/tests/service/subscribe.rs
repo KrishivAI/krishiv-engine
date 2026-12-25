@@ -97,3 +97,51 @@ async fn a_subscription_needs_authentication() {
     assert_eq!(e.code(), Code::Unauthenticated, "{e:?}");
     assert_eq!(h.flight.session_count(), 0, "no session work");
 }
+
+/// `CloseSession` ends the session's subscriptions: they deliver nothing more.
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_the_session_ends_its_subscription() {
+    let mut h = start(FlightSqlConfig::default()).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("t").display().to_string();
+    let (_, cookie) = update(&mut h, OPS, None, "SET spark.sql.ansi.enabled = true")
+        .await
+        .expect("set");
+    let cookie = cookie.expect("cookie");
+    update(
+        &mut h,
+        OPS,
+        Some(&cookie),
+        &format!("CREATE TABLE delta.`{path}` (id INT) USING delta"),
+    )
+    .await
+    .expect("create");
+    let request = authed(
+        futures::stream::iter([subscribe_to(format!("delta.`{path}`"))]),
+        OPS,
+        Some(&cookie),
+    );
+    let mut messages = h
+        .client
+        .do_exchange(request)
+        .await
+        .expect("subscribe")
+        .into_inner();
+    h.client
+        .do_action(authed(
+            Action::new("CloseSession", Vec::new()),
+            OPS,
+            Some(&cookie),
+        ))
+        .await
+        .expect("close")
+        .into_inner()
+        .try_collect::<Vec<_>>()
+        .await
+        .expect("results");
+    let e = timeout(Duration::from_secs(30), messages.message())
+        .await
+        .expect("in time")
+        .expect_err("the stream ends with an error");
+    assert!(e.message().contains("SESSION_CLOSED"), "{e:?}");
+}
