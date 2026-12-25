@@ -262,7 +262,7 @@ mod tests {
                 registry: Arc::clone(&registry),
                 options: BTreeMap::new(),
                 root: "file:///t".parse().unwrap(),
-                elsewhere: Arc::new(|_| false),
+                elsewhere: Arc::new(|_, _| false),
             };
             provider.cache_prefix(&StoreId::new(store))
         };
@@ -281,7 +281,7 @@ mod tests {
             registry: Arc::new(StoreRegistry::new(Arc::new(Config::default()))),
             options: BTreeMap::new(),
             root: "s3://b/t".parse().unwrap(),
-            elsewhere: Arc::new(|place| place == "s3://shared/x"),
+            elsewhere: Arc::new(|place, _| place == "s3://shared/x"),
         };
         for (url, allowed) in [
             ("s3://b/t/data/1.lance", true),

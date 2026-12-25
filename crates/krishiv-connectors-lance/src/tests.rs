@@ -41,7 +41,7 @@ fn context(local: impl ObjectStore) -> IoContext {
 
 /// A session for the table in `root` that may use nothing else.
 fn lance_session(ctx: &IoContext, root: &Path) -> Arc<TableSession> {
-    session_allowing(ctx, root, Arc::new(|_| false))
+    session_allowing(ctx, root, Arc::new(|_, _| false))
 }
 
 fn session_allowing(ctx: &IoContext, root: &Path, elsewhere: ElsewhereCheck) -> Arc<TableSession> {
@@ -192,7 +192,8 @@ async fn a_folder_outside_the_table_needs_permission() {
     assert!(!new.exists());
 
     let prefix = format!("file:{}/", other.path().display());
-    let allowed: ElsewhereCheck = Arc::new(move |place| format!("{place}/").starts_with(&prefix));
+    let allowed: ElsewhereCheck =
+        Arc::new(move |place, _| format!("{place}/").starts_with(&prefix));
     let session = session_allowing(&ctx, own.path(), allowed);
     let table = open(session, &url(other.path())).await.unwrap();
     assert_eq!(values(&table).await, [0, 1, 2]);
@@ -207,7 +208,7 @@ async fn only_the_tables_own_folder_is_listed_or_read() {
     }
     let at = |folder: &str| ObjectPath::from_absolute_path(base.path().join(folder)).unwrap();
     let root = url(&base.path().join("t")).parse().unwrap();
-    let places = Places::new(&root, Some(at("t")), Arc::new(|_| false));
+    let places = Places::new(&root, Some(at("t")), Arc::new(|_, _| false));
     let ctx = context(SettledLocalFileSystem::new());
     let store = IoStore::new(ctx, StoreId::new("file"), places);
 
@@ -254,7 +255,7 @@ async fn files_behind_a_link_need_permission() {
         assert!(is_refusal(&written.unwrap_err()), "{linked}");
         assert_eq!(std::fs::read_dir(&other).unwrap().count(), before);
 
-        let allowed: ElsewhereCheck = Arc::new(move |place| {
+        let allowed: ElsewhereCheck = Arc::new(move |place, _| {
             let file = Path::new(place.strip_prefix("file:").unwrap());
             file.canonicalize().is_ok_and(|f| f.starts_with(&other))
         });
@@ -280,7 +281,7 @@ async fn principals_do_not_share_cache_entries() {
         let principal = Principal::new(name, PrincipalKind::User);
         // A context of its own, so its counters start at 0.
         let ctx = context(SettledLocalFileSystem::new()).with_principal(Arc::new(principal));
-        let session = session_with(&ctx, folder.path(), Arc::new(|_| false), &caches);
+        let session = session_with(&ctx, folder.path(), Arc::new(|_, _| false), &caches);
         let table = open(session, &root).await.unwrap();
         assert_eq!(values(&table).await, [0, 1, 2]);
         bytes_read.push(IoCounters::get(&ctx.counters().bytes_read));
