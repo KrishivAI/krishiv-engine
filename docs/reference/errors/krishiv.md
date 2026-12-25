@@ -57,6 +57,30 @@ SQLSTATE `53400`.
 Cannot add the artifact <name>: <limitName> allows at most <limit> bytes. Release the session's artifacts (ReleaseSession, or spark.stop() in the client) or raise "<limitName>".
 ~~~
 
+## KRISHIV_ASSISTANT_FAILED
+
+SQLSTATE `58000`.
+
+~~~text
+The assistant could not run the question: <reason>.
+~~~
+
+## KRISHIV_ASSISTANT_SESSION_STORE
+
+SQLSTATE `58030`.
+
+~~~text
+The assistant cannot keep its sessions in <path>: <reason>. Name a directory that only you can write to, or keep the sessions in memory.
+~~~
+
+## KRISHIV_ASSISTANT_TABLE_NOT_ALLOWED
+
+SQLSTATE `42501`.
+
+~~~text
+This assistant cannot read <object>. It reads metric views and the tables it was given; list_tables shows them. If they cannot answer the question, say so.
+~~~
+
 ## KRISHIV_AUTH_IMPERSONATION_DENIED
 
 SQLSTATE `42501`.

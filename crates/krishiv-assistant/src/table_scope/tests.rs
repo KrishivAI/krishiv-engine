@@ -3,6 +3,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::EngineRuntime;
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Metadata, Subscriber};
@@ -183,16 +184,32 @@ async fn a_function_of_the_session_is_refused() {
 
 #[tokio::test]
 async fn a_function_in_the_place_of_a_dropped_built_in_is_refused() {
-    let (_dir, s, scope) = session().await;
-    let sql = "SELECT id FROM range(5)";
-    assert_eq!(class(&scope, &s, sql).await, None);
-    run(&s, "DROP TEMPORARY FUNCTION range").await;
-    run(
-        &s,
-        "CREATE TEMPORARY FUNCTION range(n INT) RETURNS TABLE (id INT) RETURN SELECT id FROM secret",
-    )
-    .await;
-    assert_eq!(class(&scope, &s, sql).await, Some(NOT_ALLOWED));
+    // Spark 4.2 and later refuse to drop a built-in function.
+    for profile in [SparkProfile::V4_0, SparkProfile::V4_1] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Session::builder()
+            .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+            .profile(profile)
+            .build()
+            .unwrap();
+        run(&s, "CREATE TABLE secret (id INT) USING parquet").await;
+        run(&s, "INSERT INTO secret VALUES (7)").await;
+        let scope = TableScope::new(&s, &[]).await.unwrap();
+        let sql = "SELECT id FROM range(5)";
+        assert_eq!(class(&scope, &s, sql).await, None, "{profile:?}");
+        run(&s, "DROP TEMPORARY FUNCTION range").await;
+        run(
+            &s,
+            "CREATE TEMPORARY FUNCTION range(n INT) RETURNS TABLE (id INT) RETURN SELECT id FROM secret",
+        )
+        .await;
+        // The query now reads `secret`: one row instead of five.
+        let rows = s.sql(sql).await.unwrap().collect().await.unwrap();
+        let rows: usize = rows.iter().map(arrow_array::RecordBatch::num_rows).sum();
+        assert_eq!(rows, 1, "{profile:?}");
+        let refused = class(&scope, &s, sql).await;
+        assert_eq!(refused, Some(NOT_ALLOWED), "{profile:?}");
+    }
 }
 
 #[tokio::test]

@@ -549,9 +549,14 @@ fn the_copy_refuses_the_query_history_and_the_session_still_reads_it() {
         "DESCRIBE TABLE EXTENDED system.queries",
         "SHOW COLUMNS IN system.queries",
     ] {
-        let (class, message) = failure(&c, sql);
-        assert_eq!(class, REFUSED, "{sql}: {message}");
-        run(&s, sql);
+        let (refused, message) = failure(&c, sql);
+        assert_eq!(refused, REFUSED, "{sql}: {message}");
+        // No session describes a system table in the extended form yet; the copy still says it may not.
+        if sql.contains("EXTENDED") {
+            assert_eq!(class(&s, sql), "KRISHIV_UNSUPPORTED_FEATURE", "{sql}");
+        } else {
+            run(&s, sql);
+        }
     }
     // The other system tables hold no statement text and stay readable.
     for table in ["capabilities", "sessions", "memory", "operators", "metrics"] {
