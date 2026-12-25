@@ -409,14 +409,6 @@ const ROWS: &[Row] = &[
                 "wheel-cp314t",
                 "the wheel does not enable `telemetry-logs` yet; `KRISHIV_LOG=json` has no effect in it",
             ),
-            (
-                "cli-release",
-                "`telemetry-logs` is not in `RELEASE_FEATURES` yet",
-            ),
-            (
-                "docker",
-                "`telemetry-logs` is not in the image's `KRISHIV_FEATURES` yet",
-            ),
             ("cargo-install", "opt-in feature `telemetry-logs`"),
             ("crate", "opt-in feature `telemetry-logs`"),
             (
