@@ -161,8 +161,8 @@ napi-derive = { version = "3.7.2", default-features = false }
 napi-build = { version = "2.7.0", default-features = false }
 hashbrown = { version = "0.17", default-features = false }
 foldhash = { version = "0.2", default-features = false }
-# Theta sketches of Iceberg Puffin NDV (P3-T024) and the T086 sketch functions; owner approved 0.6.0 pinned exactly (needs-owner, 2026-11-12). Features are additive per crate.
-datasketches = { version = "=0.6.0", default-features = false, features = ["theta"] }
+# Theta sketches of Iceberg Puffin NDV (P3-T024) and the T086 sketch functions; pinned exactly: Spark-readable bytes depend on it (owner approved 0.7 on 2026-12-09). Features are additive per crate.
+datasketches = { version = "=0.7.1", default-features = false, features = ["theta"] }
 # Digests of the md5/sha1/sha2 SQL functions (kernels); sha2 also checksums interoperability fixtures.
 md5 = { package = "md-5", version = "0.11", default-features = false }
 sha1 = { version = "0.11", default-features = false }
@@ -181,6 +181,7 @@ crossbeam-channel = { version = "0.5.17", default-features = false }
 parking_lot = { version = "0.12", default-features = false }
 bytes = { version = "1.12", default-features = false }
 futures = { version = "0.3.34", default-features = false }
+futures-core = { version = "0.3.34", default-features = false }
 roaring = { version = "0.11", default-features = false }
 smallvec = { version = "1.16", default-features = false }
 lz4_flex = { version = "0.14", default-features = false }
@@ -288,9 +289,10 @@ uuid = { version = "1.28", default-features = false }
 # 95% CI 0.976-0.997; up to 10% on single queries) and ~5% smaller than thin LTO, for a
 # longer link step. panic stays "unwind": the Python bridge catches panics at the FFI
 # boundary with `catch_unwind`.
-# Test builds keep line tables only (backtraces and panics still name file:line): full debug info made a lane's
-# test target 60-70 GB and filled the build machines' disks (2026-11-20). Coverage instruments without debug info.
-[profile.test]
+# Dev and test builds (`test` inherits `dev`) keep line tables only (backtraces and panics still name file:line): full
+# debug info made a lane's test target 60-70 GB and filled the build machines' disks (2026-11-20). Coverage instruments
+# without debug info. To inspect variables in a debugger, build with `CARGO_PROFILE_DEV_DEBUG=2`.
+[profile.dev]
 debug = "line-tables-only"
 
 # Spill files are LZ4 frames. arrow-ipc opens a new lz4_flex frame decoder for every

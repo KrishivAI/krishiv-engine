@@ -144,6 +144,7 @@ hyper-util = { version = "0.1", default-features = false, features = ["client-pr
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "xdp"] }
 mio = { version = "1", features = ["net", "os-ext"] }
 nix = { version = "0.31", features = ["time"] }
+once_cell = { version = "1" }
 rustix = { version = "1", features = ["fs", "mm", "net", "process", "stdio", "termios", "thread", "time"] }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp", "std"] }
 tower = { version = "0.5", default-features = false, features = ["retry", "timeout"] }
@@ -159,6 +160,7 @@ hyper-util = { version = "0.1", default-features = false, features = ["client-pr
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "xdp"] }
 mio = { version = "1", features = ["net", "os-ext"] }
 nix = { version = "0.31", features = ["time"] }
+once_cell = { version = "1" }
 rustix = { version = "1", features = ["fs", "mm", "net", "process", "stdio", "termios", "thread", "time"] }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp", "std"] }
 tower = { version = "0.5", default-features = false, features = ["retry", "timeout"] }
@@ -174,6 +176,7 @@ hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc
 hyper-util = { version = "0.1", default-features = false, features = ["client-proxy"] }
 mio = { version = "1", features = ["net", "os-ext"] }
 nix = { version = "0.31", features = ["fs", "time"] }
+once_cell = { version = "1" }
 rustix = { version = "1", features = ["fs", "process", "stdio", "termios", "time"] }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp", "std"] }
 tower = { version = "0.5", default-features = false, features = ["retry", "timeout"] }
@@ -185,6 +188,7 @@ libc = { version = "0.2", features = ["extra_traits"] }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "http2", "tls12"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-proxy"] }
+once_cell = { version = "1" }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp", "std"] }
 tower = { version = "0.5", default-features = false, features = ["retry", "timeout"] }
 winapi = { version = "0.3", default-features = false, features = ["cfg", "consoleapi", "evntrace", "handleapi", "impl-default", "in6addr", "inaddr", "minwinbase", "ntsecapi", "processenv", "synchapi", "winbase", "windef", "winerror", "winioctl", "winuser"] }

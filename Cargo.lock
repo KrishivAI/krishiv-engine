@@ -1762,9 +1762,9 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "datasketches"
-version = "0.6.0"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "17518a0e88b8a18c546a855d9db6455caaea7865774364bff759edf6a4731aca"
+checksum = "664a39706515e5585618f0c835cac28b5038a5025f49d242fa788118e1acc588"
 
 [[package]]
 name = "debug_unsafe"
@@ -3247,6 +3247,7 @@ dependencies = [
  "krishiv-catalogs",
  "krishiv-common",
  "krishiv-connect-server",
+ "krishiv-connector-sdk",
  "krishiv-exec",
  "krishiv-flight-sql",
  "krishiv-mcp",
@@ -3471,8 +3472,12 @@ dependencies = [
 
 [[package]]
 name = "krishiv-connector-sdk"
-version = "0.3.0"
+version = "0.0.2"
 dependencies = [
+ "arrow-array 60.2.0",
+ "arrow-schema 60.2.0",
+ "futures",
+ "futures-core",
  "krishiv-workspace-hack",
 ]
 
@@ -3588,6 +3593,7 @@ dependencies = [
  "hashbrown 0.17.1",
  "insta",
  "krishiv-common",
+ "krishiv-connector-sdk",
  "krishiv-functions",
  "krishiv-io",
  "krishiv-kernels",
@@ -3974,6 +3980,7 @@ dependencies = [
  "insta",
  "krishiv-alloc",
  "krishiv-common",
+ "krishiv-connector-sdk",
  "krishiv-connectors-delta",
  "krishiv-exec",
  "krishiv-functions",
@@ -4314,6 +4321,7 @@ dependencies = [
  "num-bigint 0.4.8",
  "num-traits",
  "object_store",
+ "once_cell",
  "ouroboros",
  "potential_utf",
  "prost",
