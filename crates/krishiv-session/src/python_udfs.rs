@@ -502,7 +502,10 @@ const ANONYMOUS_UDTF_TAG: &str = "krishiv.python_udtf";
 
 /// The encoded name of an unregistered (inline) UDTF's call: `def` at `version` (whose
 /// [`ANONYMOUS_VERSION_BIT`] must be set), the return type as Spark's JSON (empty without one).
-fn anonymous_udtf_name(def: &PythonUdtfDef, version: u32) -> Result<String, KrishivError> {
+pub(crate) fn anonymous_udtf_name(
+    def: &PythonUdtfDef,
+    version: u32,
+) -> Result<String, KrishivError> {
     if version & ANONYMOUS_VERSION_BIT == 0 || def.name.contains(ANONYMOUS_MARK) {
         return Err(InternalError {
             message: format!(
