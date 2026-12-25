@@ -21,7 +21,11 @@ use krishiv_plan::ReadSource;
 #[cfg(feature = "lance")]
 mod reads;
 #[cfg(feature = "lance")]
+mod vector_search;
+#[cfg(feature = "lance")]
 pub(crate) use reads::{LanceCache, LanceReads};
+#[cfg(feature = "lance")]
+pub(crate) use vector_search::rewrite_calls as rewrite_vector_search;
 
 /// The data source name of Lance tables.
 pub(crate) const LANCE: &str = "lance";

@@ -158,6 +158,10 @@ name = "lance_tables"
 required-features = ["lance"]
 
 [[test]]
+name = "lance_vector_search"
+required-features = ["lance"]
+
+[[test]]
 name = "lance_types"
 required-features = ["lance"]
 

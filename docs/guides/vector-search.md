@@ -67,6 +67,38 @@ This is an exact search: every row is compared, and 0.3 has no approximate-neare
 million vectors an exact scan is often fast enough, and it returns the true nearest rows. Narrow the scan with a
 `WHERE` on another column (a language, a tenant, a date) when you can; the filter runs before the distance.
 
+### `VECTOR_SEARCH`
+
+A build with the `lance` feature also has the table function of lance-spark, so a query written for it runs unchanged.
+No released package turns the feature on yet.
+
+<!-- no-run: needs a build with the `lance` feature and the reader's own table -->
+```sql
+SELECT id, title, _distance
+FROM VECTOR_SEARCH('docs', array(0.12, -0.40, 0.33), 'embedding', num_results => 10)
+ORDER BY _distance;
+```
+
+It returns the columns of the table and `_distance`, a `FLOAT`. The search is exact here too, on a table of any format.
+
+| Argument | Meaning |
+|---|---|
+| `table` | The table's name, as a string. Required. |
+| `query_vector` | `array(...)` of number literals. Required. |
+| `vector_column` | The column to compare, `vector` by default. Rows where it is `NULL` are skipped. |
+| `num_results` | How many rows, 10 by default. |
+| `distance_type` | `'l2'` (default; the squared Euclidean distance), `'cosine'` (1 - cosine similarity) or `'dot'` (1 - inner product). |
+| `filter` | A condition, as a string, on the rows found. |
+| `bypass_vector_index` | Accepted. Either value gives the exact search. |
+
+The first three can be given by position, the rest by name only.
+
+- `filter`, and a `WHERE` around the call, run after the nearest rows are picked, as in lance-spark, so fewer than
+  `num_results` rows can come back. To filter first, use the `ORDER BY ... LIMIT` form above.
+- lance-spark ignores an argument it does not know (`metric => 'cosine'` gives the `l2` rows). Krishiv refuses it with
+  `UNRECOGNIZED_PARAMETER_NAME`. It also refuses the options of an index search: `nprobes`, `refine_factor`, `ef`,
+  `prefilter` and `fast_search`.
+
 ## Average and sum vectors
 
 `vector_avg` and `vector_sum` are aggregates, so they work with `GROUP BY`. A centroid per label:

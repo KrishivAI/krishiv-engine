@@ -1471,6 +1471,8 @@ impl Session {
         crate::access::audit_read(self, env, r)?;
         #[cfg(feature = "delta")]
         let plan = &crate::delta::rewrite_table_changes(plan, &env.parser)?;
+        #[cfg(feature = "lance")]
+        let plan = &crate::lance::rewrite_vector_search(plan, &env.parser)?;
         // Temporary views over queries inline as subqueries, so the
         // analyzer sees one plan however the view was made.
         let next_source = || self.next_source_id();

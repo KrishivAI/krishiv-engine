@@ -430,6 +430,11 @@ impl Expander<'_> {
                 };
                 #[cfg(not(feature = "delta"))]
                 let definition = Arc::clone(definition);
+                #[cfg(feature = "lance")]
+                let definition = match self.stored {
+                    Some(s) => crate::lance::rewrite_vector_search(&definition, &s.parser)?,
+                    None => definition,
+                };
                 self.path.push(key);
                 // A view's definitions are its own: outer `WITH` names do not
                 // reach into it.
@@ -833,6 +838,9 @@ impl Expander<'_> {
         // Its `table_changes` calls are the reads they stand for before they are qualified.
         #[cfg(feature = "delta")]
         let text = crate::delta::rewrite_table_changes(&text, &parser)?;
+        // So are its `VECTOR_SEARCH` calls.
+        #[cfg(feature = "lance")]
+        let text = crate::lance::rewrite_vector_search(&text, &parser)?;
         let name = vec![
             CATALOG.to_owned(),
             namespace.to_owned(),
