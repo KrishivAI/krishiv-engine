@@ -57,6 +57,7 @@ mod catalog;
 pub mod catalog_decl;
 pub mod catalog_registry;
 mod char_write;
+mod check_statement;
 mod collation_defaults;
 mod column;
 mod column_stats;
@@ -157,6 +158,8 @@ pub use system::{capabilities, register_build_features, register_surface};
 pub mod agent;
 
 pub use cancel::CancelReason;
+#[doc(hidden)]
+pub use check_statement::{CheckRefused, CheckedObject, StatementCheck, StatementCheckAnswer};
 pub use column::Column;
 pub use conf::{RuntimeConf, SparkConfValue};
 pub use dataframe::{

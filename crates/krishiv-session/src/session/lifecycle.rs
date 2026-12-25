@@ -194,6 +194,7 @@ impl Session {
                 policy: parts.policy,
                 mode: parts.mode,
                 managed: parts.managed,
+                check: parts.check,
                 grants: parts.grants,
                 functions,
                 base_functions,
@@ -284,6 +285,7 @@ impl Session {
             admission: Some(Arc::clone(&state.admission)),
             mode: state.mode,
             managed: state.managed.clone(),
+            check: state.check.clone(),
         };
         // The runtime's starting configuration, validated when it was built
         // (for a private runtime, the builder's configuration).
@@ -321,6 +323,7 @@ impl Session {
             admission: Some(Arc::clone(&state.admission)),
             mode: SessionMode::ReadOnly,
             managed: None,
+            check: None,
         };
         let config = runtime.current_config();
         inherit_denials(self, Self::on_runtime(runtime, config, parts))
@@ -360,6 +363,7 @@ impl Session {
             SessionMode::Full => {
                 self.session_as(principal, policy, profile, SessionMode::Full, None)
             }
+            SessionMode::Check => self.new_check_session(principal, policy, profile),
         }
     }
 
@@ -413,6 +417,7 @@ impl Session {
             admission: Some(Arc::clone(&state.admission)),
             mode: SessionMode::NoPaths,
             managed: Some(managed),
+            check: None,
         };
         let config = runtime.current_config();
         inherit_denials(self, Self::on_runtime(runtime, config, parts))
@@ -460,6 +465,17 @@ impl Session {
         self.state.mode.restricted()
     }
 
+    /// The private session one `CheckStatement` call analyzes in (ADR 0077 §4.1): built as the server
+    /// builds a user's, but for the calling service and under the check's own `policy`.
+    pub(crate) fn new_check_session(
+        &self,
+        principal: krishiv_common::principal::Principal,
+        policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
+        profile: krishiv_plan::analyzer::SparkProfile,
+    ) -> Self {
+        self.session_as(principal, policy, profile, SessionMode::Check, None)
+    }
+
     fn session_as(
         &self,
         principal: krishiv_common::principal::Principal,
@@ -480,6 +496,7 @@ impl Session {
             grants: None,
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
+            check: (mode == SessionMode::Check).then(Arc::default),
             mode,
             managed,
         };
@@ -534,6 +551,7 @@ impl Session {
             admission: Some(Arc::clone(&state.admission)),
             mode: state.mode,
             managed: state.managed.clone(),
+            check: state.check.clone(),
         };
         let python_runtime = state
             .python_runtime

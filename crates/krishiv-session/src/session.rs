@@ -71,6 +71,7 @@ mod traits;
 #[cfg(feature = "unstable-ir")]
 pub use lifecycle::{SqlOutcome, SqlQuery};
 pub(crate) use mode::SessionMode;
+use mode::SessionParts;
 #[cfg(test)]
 mod run_task;
 
@@ -151,6 +152,8 @@ pub(crate) struct SessionState {
     pub(crate) mode: SessionMode,
     /// A no-paths session's managed table directories.
     pub(crate) managed: Option<Arc<crate::grants::ManagedDirs>>,
+    /// What the declared catalogs told a check session (ADR 0077).
+    pub(crate) check: Option<Arc<crate::catalog_registry::CheckNotes>>,
     /// The grants provider this session's `GRANT`, `REVOKE` and `SHOW GRANTS` change and read
     /// (P3-T062); `None`: those statements are refused.
     pub(crate) grants: Option<Arc<crate::grants::GrantsPolicy>>,
@@ -430,6 +433,7 @@ impl SessionBuilder {
             admission: self.admission,
             mode: SessionMode::Full,
             managed: None,
+            check: None,
         };
         let session = Session::on_runtime(runtime, config, parts);
         if let Some(source) = self.source.as_deref() {
@@ -437,19 +441,6 @@ impl SessionBuilder {
         }
         Ok(session)
     }
-}
-
-/// What a session keeps from its builder, and a child session from its
-/// parent ([`Session::new_session`]).
-struct SessionParts {
-    profile: SparkProfile,
-    principal: Arc<Principal>,
-    policy: Arc<dyn AccessPolicy>,
-    grants: Option<Arc<crate::grants::GrantsPolicy>>,
-    functions: Option<Arc<dyn FunctionRegistry>>,
-    admission: Option<Arc<dyn AdmissionController>>,
-    mode: SessionMode,
-    managed: Option<Arc<crate::grants::ManagedDirs>>,
 }
 
 impl Session {

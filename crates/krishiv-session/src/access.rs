@@ -173,7 +173,7 @@ impl Session {
     /// (the name as written), and `Manage` on the cluster for `ADMIN` ([`required_targets`]). With
     /// `skip_unplaced`, a target that cannot be placed (an `IDENTIFIER(:marker)` name of text not yet
     /// bound) is left out instead of failing.
-    fn add_targets(
+    pub(crate) fn add_targets(
         &self,
         securables: &mut Vec<SecurableUse>,
         statement: &Statement,
@@ -383,6 +383,10 @@ fn log_denial_by(
     e: &KrishivError,
     provider: Option<&'static str>,
 ) {
+    // A check asks what a statement would need: its refusals are no one's denied access.
+    if session.mode == SessionMode::Check {
+        return;
+    }
     if e.error_class() == ErrorClass::KrishivInsufficientPermissions
         && let Some((counts, surface)) = session.denials.get()
         && let Some((_, privilege)) = e
@@ -477,7 +481,7 @@ impl Session {
                 no_paths_statement(class, statement)
                     .map_err(|e| audit_read_only(&self.state, class, e))?;
             }
-            SessionMode::Full => {}
+            SessionMode::Full | SessionMode::Check => {}
         }
         self.fresh_access_stage().await;
         self.check_targets(statement, env, Some(class)).await
@@ -1831,7 +1835,7 @@ pub(crate) fn refuse_secret_options<'a>(
 /// parser's own tokens, so string literals are skipped and comments between the name and `(` are trivia, as in the
 /// parser; anything else that looks like a call counts (the check fails closed: a double-quoted `"secret"` counts
 /// whether or not `spark.sql.ansi.doubleQuotedIdentifiers` makes it a name).
-fn calls_secret(t: &str) -> bool {
+pub(crate) fn calls_secret(t: &str) -> bool {
     use krishiv_sql::lexer::{Sym, TokenKind, tokenize};
     let tokens: Vec<_> = tokenize(t)
         .into_iter()

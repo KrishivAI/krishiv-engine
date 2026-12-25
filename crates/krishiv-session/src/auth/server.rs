@@ -510,6 +510,20 @@ impl ServerAuth {
         self.audit(caller, surface, peer, Some(act_as), None, decision)
     }
 
+    /// Whether `caller` may call `CheckStatement` (ADR 0077): it acts for no one, is a service
+    /// principal that holds `check-statement`, and its entry has not expired.
+    ///
+    /// # Errors
+    /// The [`Denial`]; an audit record's reason, never the caller's answer.
+    pub fn may_check_statement(&self, caller: &Authenticated) -> Result<(), Denial> {
+        impersonation::holds(
+            &self.principals,
+            caller,
+            super::principals::PrincipalPrivilege::CheckStatement,
+            std::time::SystemTime::now(),
+        )
+    }
+
     /// `caller` (authenticated by this server, on `surface` from `peer`) presenting the signed
     /// act-as assertion `assertion` (`x-krishiv-act-as-token`, design P3-T061 §4.1, unit I3):
     /// the [`ActAs`] it names and the end user's result.

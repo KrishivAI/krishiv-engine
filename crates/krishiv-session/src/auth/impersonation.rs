@@ -343,13 +343,24 @@ pub(crate) fn may_impersonate(
     caller: &Authenticated,
     now: SystemTime,
 ) -> Result<(), Denial> {
+    holds(principals, caller, PrincipalPrivilege::Impersonate, now)
+}
+
+/// Whether `caller` itself holds `privilege` at `now`: the rules of [`may_impersonate`] for any
+/// privilege a principal holds by name.
+pub(crate) fn holds(
+    principals: &PrincipalTable,
+    caller: &Authenticated,
+    privilege: PrincipalPrivilege,
+    now: SystemTime,
+) -> Result<(), Denial> {
     let me = &caller.principal;
     if me.delegated_by.is_some() {
         return Err(Denial::Chained);
     }
     let rights = principals
         .get(&me.name)
-        .filter(|r| r.has(PrincipalPrivilege::Impersonate) && me.kind == PrincipalKind::Service)
+        .filter(|r| r.has(privilege) && me.kind == PrincipalKind::Service)
         .ok_or(Denial::NoPrivilege)?;
     if rights.expired_at(now) {
         return Err(Denial::Expired);

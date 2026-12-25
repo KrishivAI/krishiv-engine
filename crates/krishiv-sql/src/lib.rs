@@ -29,6 +29,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ast;
+mod check_rule;
 mod classify;
 mod error;
 pub mod explain_incremental;
@@ -48,6 +49,7 @@ mod summary;
 mod types;
 mod validate;
 
+pub use check_rule::{CheckRule, IncompleteReason, OwnOptions, check_rule};
 pub use classify::{
     ExplainKind, StatementClass, Target, TargetObject, classify, classify_with, explain_kind,
     immediate_statement, immediate_text, needs_cluster_manage, statement_queries,

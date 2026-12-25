@@ -111,6 +111,9 @@ pub struct RestCaller {
     /// The agent that runs the statement for the user (`Principal::actor`), for the audit record only:
     /// no cache or limit counts by it.
     pub actor: Option<String>,
+    /// Only metadata is wanted (a `CheckStatement`, ADR 0077): the request does not ask for storage
+    /// credentials.
+    pub metadata_only: bool,
 }
 
 impl RestCaller {
@@ -137,6 +140,7 @@ impl RestCaller {
             authenticated_with: authenticated_with.into(),
             act_as_user: None,
             actor: None,
+            metadata_only: false,
         }
     }
 
@@ -144,6 +148,13 @@ impl RestCaller {
     #[must_use]
     pub fn with_act_as_user(mut self, name: impl Into<String>) -> Self {
         self.act_as_user = Some(name.into());
+        self
+    }
+
+    /// The same, asking for metadata only (`on`).
+    #[must_use]
+    pub fn with_metadata_only(mut self, on: bool) -> Self {
+        self.metadata_only = on;
         self
     }
 
