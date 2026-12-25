@@ -35,3 +35,6 @@ only Pub/Sub client in the repo.
 
 ## Test
 `cargo nextest run -p krishiv-connectors-cloudfiles` · `cargo clippy -p krishiv-connectors-cloudfiles --all-targets -- -D warnings`
+
+`tests/emulators.rs` is ignored without `tests/scripts/cloudfiles_queue_emulators.sh`, which runs it against LocalStack (real S3 events
+through SQS; it does not prove that a signature is right) and Azurite (which checks signatures; the test writes the events). Nightly runs it.

@@ -426,6 +426,11 @@ jobs:
         env:
           ICEBERG_REST_IMAGE: apache/iceberg-rest-fixture@sha256:df2e9dd421928b7aab01557678ce8e2bb73064d0e253baebd72adad3439ffc2e # 1.10.0
         run: tests/scripts/iceberg_rest_fixture.sh
+      # The queues of cloudFiles.useNotifications: S3 events through SQS (LocalStack) and Azure Queue Storage (Azurite).
+      - name: cloudFiles queues against emulators
+        env:
+          LOCALSTACK_IMAGE: localstack/localstack@sha256:59373b4a27dba3ec15c4db0b7455f0cb68c8a42300e2cbbe362b440f9a131697 # 4.9.2
+        run: tests/scripts/cloudfiles_queue_emulators.sh
 
   # Unity Catalog client acceptance (UC-2) against a throw-away open-source UC server: the script names and removes
   # only its own container, and pins the image by digest.
