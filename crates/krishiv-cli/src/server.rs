@@ -27,7 +27,7 @@
 //! unresolved references): any refusal stops startup with its error. Sessions can never declare
 //! or change one.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,6 +41,7 @@ use krishiv_common::config::{
     STATEMENT_ENABLED, UI_ALLOWED_HOSTS, UI_ALLOWED_ORIGINS, UI_EMBED_HIDE_ATTRIBUTION,
     UI_EMBED_LINK_TTL, UI_ENABLED,
 };
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connect_server::cors::STATEMENT_PREFIX as STATEMENT_CORS_PREFIX;
 use krishiv_connect_server::statement::PREFIX as STATEMENT_PREFIX;
 use krishiv_connect_server::{
@@ -330,7 +331,7 @@ pub(crate) fn load_settings(conf: &[(String, String)]) -> Result<Settings, Strin
         } else {
             k.as_str()
         };
-        let warning = config.set(k, v).map_err(|e| e.to_string())?;
+        let warning = config.set(k, v).map_err(|e| with_suggestion(&e, k))?;
         // A Spark Connect setting Krishiv does not read would be ignored
         // silently: refuse it, naming the replacement where there is one.
         if warning.is_some() && k.starts_with("spark.connect.") {
@@ -435,6 +436,7 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
             .and_then(|p| u16::try_from(p).ok())
             .ok_or("krishiv.connect.port is not a port number")?,
     };
+    refuse_one_port_twice(args.port, connect_port)?;
     // Declared before the tokio runtime, so that it drops after it and sends the last spans.
     let telemetry = server_telemetry::install(&config)?;
     let tokio = tokio::runtime::Builder::new_multi_thread()
@@ -946,7 +948,8 @@ async fn run_listeners(
     } else {
         ("", "http")
     };
-    println!("krishiv server: Spark Connect on sc://{connect_bound}{sc_suffix}");
+    let connect_shown = client_address(connect_bound, authenticated && tls.is_none());
+    println!("krishiv server: Spark Connect on sc://{connect_shown}{sc_suffix}");
     #[cfg(feature = "flight-sql")]
     if flight.is_some() {
         println!("krishiv server: Arrow Flight SQL on the same port");
@@ -1254,6 +1257,41 @@ fn with_stored_history(
             );
             source
         }
+    }
+}
+
+/// The message for a key the registry refused, with the nearest known key when there is one.
+fn with_suggestion(error: &KrishivError, key: &str) -> String {
+    match crate::suggest::closest_key(key) {
+        Some(near) if error.error_class() == ErrorClass::KrishivUnknownConfig => {
+            format!("{error} Did you mean {near}?")
+        }
+        _ => error.to_string(),
+    }
+}
+
+/// The admin and Spark Connect listeners need a port each; 0 picks a free one for both.
+fn refuse_one_port_twice(admin: u16, connect: u16) -> Result<(), String> {
+    if admin != 0 && admin == connect {
+        return Err(format!(
+            "the admin port (--port) and the Spark Connect port (--connect-port) are both {admin}; \
+             give them different numbers"
+        ));
+    }
+    Ok(())
+}
+
+/// The address to print for clients. PySpark sends a token over a plain channel only to the host
+/// name `localhost`, so a loopback address is printed by that name when a token travels in the clear.
+fn client_address(bound: SocketAddr, plain_token: bool) -> String {
+    let local = [
+        IpAddr::from(Ipv4Addr::LOCALHOST),
+        IpAddr::from(Ipv6Addr::LOCALHOST),
+    ];
+    if plain_token && local.contains(&bound.ip()) {
+        format!("localhost:{}", bound.port())
+    } else {
+        bound.to_string()
     }
 }
 
@@ -1682,6 +1720,24 @@ mod tests {
         assert!(!flag(&config(&[]), &SERVER_ALLOW_CORE_DUMPS, false));
         let c = config(&[("krishiv.server.allowCoreDumps", "true")]);
         assert!(flag(&c, &SERVER_ALLOW_CORE_DUMPS, false));
+    }
+
+    #[test]
+    fn the_two_listeners_need_different_ports() {
+        let e = refuse_one_port_twice(8080, 8080).unwrap_err();
+        assert!(e.contains("--port") && e.contains("--connect-port"), "{e}");
+        refuse_one_port_twice(0, 0).unwrap();
+        refuse_one_port_twice(8080, 15002).unwrap();
+    }
+
+    #[test]
+    fn a_plain_loopback_token_server_prints_localhost() {
+        let shown = |a: &str, plain| client_address(a.parse().unwrap(), plain);
+        assert_eq!(shown("127.0.0.1:15002", true), "localhost:15002");
+        assert_eq!(shown("[::1]:15002", true), "localhost:15002");
+        assert_eq!(shown("127.0.0.1:15002", false), "127.0.0.1:15002");
+        assert_eq!(shown("127.0.0.2:15002", true), "127.0.0.2:15002");
+        assert_eq!(shown("10.0.0.5:15002", true), "10.0.0.5:15002");
     }
 
     #[test]

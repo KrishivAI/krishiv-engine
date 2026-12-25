@@ -40,8 +40,8 @@ If you configure no tokens, the server prints a random start-up token, as before
 
 ## Path confinement
 
-By default, a server lets clients read and write any path the server process can reach. Once you configure
-authentication, you can limit that to the places you name.
+A server without authentication lets clients read and write any path the server process can reach. Once you configure
+authentication, no path is open until you name it: add the directories and prefixes clients may use.
 
 | Setting | What it allows |
 |---|---|

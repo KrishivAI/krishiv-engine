@@ -29,6 +29,8 @@ mod server_telemetry;
 mod sql;
 #[cfg(feature = "server")]
 mod stderr_report;
+#[cfg(feature = "server")]
+mod suggest;
 #[cfg(feature = "ui")]
 mod ui;
 
