@@ -20,9 +20,12 @@
 use std::sync::Arc;
 
 use krishiv_common::config::{
-    Config, ConfigValue, LEGACY_VIEW_SCHEMA_BINDING_MODE, LEGACY_VIEW_SCHEMA_COMPENSATION,
+    Config, ConfigValue, ICEBERG_VIEW_SCHEMA_BINDING_MODE, LEGACY_VIEW_SCHEMA_BINDING_MODE,
+    LEGACY_VIEW_SCHEMA_COMPENSATION,
 };
-use krishiv_common::error::{CannotUpCastDatatype, IncompatibleViewSchemaChange, KrishivError};
+use krishiv_common::error::{
+    CannotUpCastDatatype, ColumnOrdinalOutOfBounds, IncompatibleViewSchemaChange, KrishivError,
+};
 use krishiv_common::names::check_column_name_duplication;
 use krishiv_plan::analyzer::{AnalyzedPlan, can_up_cast};
 use krishiv_plan::{
@@ -47,6 +50,15 @@ pub(crate) fn compensation(config: &Config) -> bool {
         .get(&LEGACY_VIEW_SCHEMA_COMPENSATION)
         .and_then(ConfigValue::as_bool)
         .unwrap_or(true)
+}
+
+/// Whether a read of a catalog's view up-casts its columns: `spark.sql.iceberg.view.schema-binding-mode` is
+/// `BINDING` (the default) and not `COMPENSATION`.
+fn catalog_view_up_casts(config: &Config) -> bool {
+    config
+        .get(&ICEBERG_VIEW_SCHEMA_BINDING_MODE)
+        .and_then(ConfigValue::as_str)
+        != Some("COMPENSATION")
 }
 
 /// The mode `CREATE VIEW` stores (Spark's `visitSchemaBinding` and `visitCreateView`): the written one, `EVOLUTION`
@@ -140,7 +152,7 @@ pub(crate) fn repeats_names(query: &[String]) -> bool {
 }
 
 /// The name a renamed view read gives the query column its `i`-th stored column is read from.
-fn read_name(i: usize) -> String {
+pub(crate) fn read_name(i: usize) -> String {
     format!("__krishiv_view_column_{i}")
 }
 
@@ -152,9 +164,9 @@ pub(crate) struct ReadRename {
     columns: Vec<String>,
 }
 
-/// The rename of `read` when its query output (`width` columns) holds the `i`-th stored column at `positions[i]`:
+/// The rename of a view read whose `query` output (`width` columns) holds the `i`-th stored column at `positions[i]`:
 /// those take the names the read's projection reads, the others names it never reads.
-fn read_rename(read: &StoredRead, positions: &[usize], width: usize) -> ReadRename {
+fn read_rename(query: &Arc<LogicalPlan>, positions: &[usize], width: usize) -> ReadRename {
     let mut columns: Vec<String> = (0..width)
         .map(|i| format!("__krishiv_view_unread_{i}"))
         .collect();
@@ -164,7 +176,7 @@ fn read_rename(read: &StoredRead, positions: &[usize], width: usize) -> ReadRena
         }
     }
     ReadRename {
-        query: Arc::clone(&read.query),
+        query: Arc::clone(query),
         columns,
     }
 }
@@ -353,6 +365,68 @@ pub(crate) struct ReadCheck {
     pub(crate) rename: Option<ReadRename>,
 }
 
+/// That `column` of a view query's output up-casts to `stored`, the view's type of it. `namespace` is where the
+/// view's text finds the session catalog's tables.
+fn check_up_cast(
+    analyzed: &AnalyzedPlan,
+    column: &BoundColumn,
+    stored: &krishiv_types::DataType,
+    namespace: &str,
+) -> Result<(), KrishivError> {
+    if can_up_cast(&column.data_type, stored) {
+        return Ok(());
+    }
+    Err(CannotUpCastDatatype {
+        expression: attribute_sql(analyzed.plan.root(), column.id, &column.name, namespace),
+        source_type: format!("\"{}\"", column.data_type.sql()),
+        target_type: format!("\"{}\"", stored.sql()),
+        details: "The type path of the target object is:\n\nYou can either add an explicit cast to \
+                  the input data or choose a higher precision type of the field in the target object"
+            .to_owned(),
+    }
+    .into())
+}
+
+/// Checks a read of a catalog's view against `analyzed`, the analysis of its query, and returns the rename that
+/// finds the view's columns: the `i`-th column of the view is the `i`-th of the query, whatever its name, and
+/// further columns of the query are not read (Iceberg's `ResolveViews`).
+///
+/// # Errors
+/// `COLUMN_ORDINAL_OUT_OF_BOUNDS` for a query with fewer columns than the view, and `CANNOT_UP_CAST_DATATYPE`
+/// when the reader's `spark.sql.iceberg.view.schema-binding-mode` is `BINDING`.
+pub(crate) fn check_catalog_read(
+    read: &crate::catalog::CatalogViewRead,
+    analyzed: &AnalyzedPlan,
+    config: &Config,
+) -> Result<ReadRename, KrishivError> {
+    let output = &analyzed.output;
+    let stored = &read.view.columns;
+    if output.len() < stored.len() {
+        return Err(ColumnOrdinalOutOfBounds {
+            attributes_length: output.len().to_string(),
+            ordinal: output.len().to_string(),
+            attributes: output
+                .iter()
+                .map(|c| krishiv_common::names::to_sql_id(&c.name))
+                .collect::<Result<Vec<_>, _>>()?
+                .join(", "),
+        }
+        .into());
+    }
+    if catalog_view_up_casts(config) {
+        for (column, stored) in output.iter().zip(stored) {
+            check_up_cast(
+                analyzed,
+                column,
+                &stored.data_type,
+                crate::store::DEFAULT_NAMESPACE,
+            )?;
+        }
+    }
+    let positions: Vec<usize> = (0..stored.len()).collect();
+    Ok(read_rename(&read.query, &positions, output.len()))
+}
+
 /// Checks `read` against `analyzed`, the analysis of its query: the errors Spark raises resolving the view's
 /// projection, for the evolution modes the entry to store if the schema changed, and for a renamed read the rename
 /// that finds each stored column by name and ordinal.
@@ -468,7 +542,7 @@ pub(crate) fn check_read(
     }
     let rename = read
         .renamed
-        .then(|| read_rename(read, &positions, output.len()));
+        .then(|| read_rename(&read.query, &positions, output.len()));
     let up_cast = match read.mode {
         Some(ViewSchemaMode::Binding) => true,
         None => !compensation,
@@ -476,17 +550,7 @@ pub(crate) fn check_read(
     };
     if up_cast {
         for (column, stored) in matched.iter().zip(&entry.columns) {
-            if !can_up_cast(&column.data_type, &stored.data_type) {
-                return Err(CannotUpCastDatatype {
-                    expression: attribute_sql(analyzed.plan.root(), column.id, &column.name, &view.namespace),
-                    source_type: format!("\"{}\"", column.data_type.sql()),
-                    target_type: format!("\"{}\"", stored.data_type.sql()),
-                    details: "The type path of the target object is:\n\nYou can either add an explicit cast to \
-                              the input data or choose a higher precision type of the field in the target object"
-                        .to_owned(),
-                }
-                .into());
-            }
+            check_up_cast(analyzed, column, &stored.data_type, &view.namespace)?;
         }
     }
     if read.mode != Some(ViewSchemaMode::TypeEvolution) {

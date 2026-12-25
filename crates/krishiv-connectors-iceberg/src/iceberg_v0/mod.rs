@@ -46,6 +46,7 @@ pub(crate) mod table;
 pub(crate) mod testing;
 pub(crate) mod types;
 pub(crate) mod validate;
+pub(crate) mod view;
 pub(crate) mod write;
 pub(crate) mod write_metrics;
 

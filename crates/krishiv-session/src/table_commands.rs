@@ -810,6 +810,9 @@ impl Session {
                 .forget_view(&view.name, env.analysis.conf.case_sensitive);
             return self.empty_frame().await;
         }
+        if let Some(done) = self.declared_drop_view(&d.name, d.if_exists, &env).await? {
+            return Ok(done);
+        }
         let name = self.table_name(&d.name, &env)?;
         self.drop_stored_view(&name, d.if_exists)?;
         self.empty_frame().await

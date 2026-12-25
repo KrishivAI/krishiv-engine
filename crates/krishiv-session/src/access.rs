@@ -751,15 +751,9 @@ impl Session {
                     securables.push(Securable::Table(lower));
                 }
             }
-            if let Some((namespace, name)) = &read.view {
-                // A stored view belongs to the session catalog, whatever catalog is current.
-                let parts = [
-                    crate::catalog::CATALOG.to_owned(),
-                    namespace.clone(),
-                    name.clone(),
-                ];
+            if let Some(parts) = &read.view {
                 let view =
-                    table_ident(catalogs, &parts).ok_or_else(|| unplaceable("an empty name"))?;
+                    table_ident(catalogs, parts).ok_or_else(|| unplaceable("an empty name"))?;
                 securables.push(Securable::View(view.clone()));
                 views.push(view);
             }

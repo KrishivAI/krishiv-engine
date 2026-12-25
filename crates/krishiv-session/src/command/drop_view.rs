@@ -32,6 +32,14 @@ impl Session {
         // `DROP VIEW <current namespace>.<name>`, which `statement_targets` cannot give a
         // statement that may name a temporary view. The name is placed first, so a current
         // namespace that holds no stored views (`system`) keeps its `SCHEMA_NOT_FOUND`.
+        if self.names_declared_view(v, env) {
+            self.authorize_statement(&stored, StatementClass::Ddl, env)
+                .await?;
+            let name = bare_name(v);
+            if let Some(done) = self.declared_drop_view(&name, v.if_exists, env).await? {
+                return Ok(done);
+            }
+        }
         self.stored_namespace_in(env)?;
         self.authorize_statement(&stored, StatementClass::Ddl, env)
             .await?;
@@ -55,7 +63,7 @@ impl Session {
     ) -> StatementClass {
         if let Statement::DropView(v) = statement
             && self.stored_drop_view(v, env).is_some()
-            && self.stored_namespace_in(env).is_ok()
+            && (self.names_declared_view(v, env) || self.stored_namespace_in(env).is_ok())
         {
             return StatementClass::Ddl;
         }
@@ -80,11 +88,22 @@ impl Session {
         }
         Some(Statement::DropPermanentView(DropPermanentView {
             if_exists: v.if_exists,
-            name: DdlName::Parts(ObjectName {
-                parts: vec![v.name.clone()],
-                span: v.name.span,
-            }),
+            name: bare_name(v),
             span: v.span,
         }))
     }
+
+    /// Whether the bare `name` of `DROP VIEW name` is looked up in a declared current catalog.
+    fn names_declared_view(&self, v: &DropView, env: &crate::session::QueryEnv) -> bool {
+        self.declared_parts(vec![v.name.value.clone()], env)
+            .is_some()
+    }
+}
+
+/// The name of `DROP VIEW name` as the qualified drop takes it.
+fn bare_name(v: &DropView) -> DdlName {
+    DdlName::Parts(ObjectName {
+        parts: vec![v.name.clone()],
+        span: v.name.span,
+    })
 }
