@@ -132,6 +132,7 @@ async fn a_commit_deletes_what_was_read_except_the_last_segment() {
     let mut rig = Rig::new();
     let (source, _alive) = open(&mut rig, &[&[&[1], &[2], &[3]]]).await;
     assert!(source.committed_is_destructive() && source.replayable());
+    assert!(source.refuses_bounded_triggers());
     let full = source.state.backlog();
     source.committed(&offsets(&[(0, 2)])).await.unwrap();
     assert_eq!(rig.files(0).await, [2, 3]);

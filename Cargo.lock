@@ -3624,6 +3624,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "krishiv-connectors-webhook"
+version = "0.3.0"
+dependencies = [
+ "aws-lc-rs",
+ "krishiv-common",
+]
+
+[[package]]
 name = "krishiv-exec"
 version = "0.3.0"
 dependencies = [

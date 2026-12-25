@@ -40,6 +40,14 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         false
     }
 
+    /// Whether the source refuses `Trigger.AvailableNow` and `Trigger.Once`. An inbox source does:
+    /// at the start of such a run its messages are still at the broker, so the query would succeed
+    /// and read nothing (design 0.4-queues §3). The query's start then fails with
+    /// `KRISHIV_UNSUPPORTED_FEATURE`. Default: no.
+    fn refuses_bounded_triggers(&self) -> bool {
+        false
+    }
+
     /// The current splits, re-listed for each epoch record.
     fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>>>;
 
