@@ -373,3 +373,22 @@ impl Session {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::clause_property;
+
+    #[test]
+    fn a_property_a_clause_sets_names_that_clause() {
+        for (key, clause) in [("provider", "USING"), ("location", "LOCATION")] {
+            let e = clause_property(key).unwrap();
+            assert_eq!(
+                e.error_class().name(),
+                "UNSUPPORTED_FEATURE.SET_TABLE_PROPERTY"
+            );
+            let text = format!("please use the {clause} clause to specify it");
+            assert!(e.to_string().contains(&text), "{e}");
+        }
+        assert!(clause_property("comment").is_none());
+    }
+}

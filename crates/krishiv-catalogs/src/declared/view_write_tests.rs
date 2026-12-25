@@ -413,6 +413,31 @@ fn a_rest_replace_is_applied_again_after_a_conflict_and_gives_up_in_the_end() {
     });
 }
 
+#[test]
+fn a_rest_write_that_fails_after_a_lost_answer_says_the_outcome_is_unknown() {
+    let (lake, server) = lake();
+    let dir = tempfile::tempdir().unwrap();
+    let io = LocalIo::new(dir.path()).unwrap();
+    let catalog = rest(&server);
+    let views = catalog.as_views().unwrap();
+    let who = CatalogCaller::server("lake");
+    runtime().block_on(async {
+        let v = ident(&["db"], "v");
+        views
+            .create_view(&who, &v, &draft("SELECT 1"), Some(inputs(&io)))
+            .await
+            .unwrap();
+        let mut faults = vec![Fault::LostBefore];
+        faults.extend([Fault::Conflict; 20]);
+        fail_next(&lake, &faults);
+        let second = draft("SELECT 2");
+        let e = views.replace_view(&who, &v, &second, Some(inputs(&io)));
+        let e = e.await.unwrap_err();
+        assert_eq!(class(&e), "KRISHIV_ICEBERG_VIEW_COMMIT_STATE_UNKNOWN");
+        assert!(e.to_string().contains("; then: "), "{e}");
+    });
+}
+
 #[cfg(feature = "sqlite")]
 mod sql {
     use super::super::sql_tests::{catalog_file, embedded};
