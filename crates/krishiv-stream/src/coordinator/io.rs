@@ -168,8 +168,10 @@ pub trait CoordinatorIo: Send + Sync {
 
     /// Tells `source` that the positions `offsets` of its splits, held by the manifest of
     /// `epoch`, are committed (S0 §6.1): called after a commit marker is durable, never before,
-    /// and again after a restart, so it must be idempotent. It is dropped when the query fails or
-    /// is cancelled meanwhile; the restart's call makes up for that.
+    /// and again after a restart, so it must be idempotent. The positions may be
+    /// lower than an earlier call's ([`StreamSource::committed`](crate::StreamSource::committed)).
+    /// It is dropped when the query fails or is cancelled meanwhile; the restart's call makes up
+    /// for that.
     ///
     /// # Errors
     /// The source's error; the query fails with it.

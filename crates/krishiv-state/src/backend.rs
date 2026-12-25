@@ -98,6 +98,9 @@ pub trait StateHandle: Send {
     /// Lets go of this handle's own snapshots of epochs up to `through`: no checkpoint names them any
     /// more. It cannot fail: what could not be removed is tried again at the next call, and the
     /// [`sweep`](StateBackend::sweep) of a later generation removes the rest.
+    ///
+    /// The epochs are the snapshots' own, so the checkpoint of epoch `e` must name the snapshot committed at
+    /// `e`: a handle commits in every epoch, also without changes, and never reports an older snapshot again.
     fn release(&mut self, through: EpochId) -> BoxFuture<'_, ()>;
 }
 

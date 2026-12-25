@@ -95,7 +95,7 @@ impl StreamTrigger {
     }
 }
 
-/// A Spark `timeConf` value in milliseconds units ([`spark_time_ms`]) that is not negative. `None`
+/// A Spark `timeConf` value in milliseconds units (`spark_time_ms`) that is not negative. `None`
 /// when it does not parse or is negative.
 #[must_use]
 pub fn spark_time(value: &str) -> Option<Duration> {
