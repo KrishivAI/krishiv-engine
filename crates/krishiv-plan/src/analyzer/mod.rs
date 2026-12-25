@@ -137,6 +137,7 @@ mod reads;
 mod recursive;
 mod repartition;
 mod resolve;
+mod resolve_scopes;
 mod search_args;
 mod setops;
 mod sqlfn;
