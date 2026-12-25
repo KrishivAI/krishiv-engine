@@ -1063,3 +1063,88 @@ fn a_parameterised_table_functions_owner_is_asked_the_columns_it_reads() {
     ok(&root, "GRANT SELECT (a, secret_col) ON pii TO user:bob");
     assert_eq!(read(&carl, "SELECT * FROM default.dvt"), ["TOPSECRET"]);
 }
+
+/// A definer view whose base column no longer up-casts fails in the body of a reader's function as it
+/// does in the reader's query: the binding's class, with no table, column or definer named. A body reads
+/// a definer view as an invoker one (P3-T062 §2.4), so a reader without the base table gets the redacted
+/// refusal there, before and after the change, and creates no such function either.
+#[test]
+fn a_definer_views_schema_binding_holds_in_a_readers_function_body() {
+    let hidden = ["vault_base", "secret_col", "`ana`"];
+    let w = World::new();
+    let (root, ana) = (w.admin(), w.user("ana"));
+    let (bob, carl) = (w.user("bob"), w.user("carl"));
+    for sql in [
+        "CREATE TABLE vault_base (secret_col INT) USING parquet",
+        "INSERT INTO vault_base VALUES (7)",
+        "GRANT SELECT ON TABLE vault_base TO user:ana",
+        "GRANT SELECT ON TABLE vault_base TO user:bob",
+        "GRANT CREATE ON SCHEMA default TO user:ana",
+        "GRANT CREATE ON SCHEMA default TO user:bob",
+        "GRANT CREATE ON SCHEMA default TO user:carl",
+    ] {
+        ok(&root, sql);
+    }
+    ok(
+        &ana,
+        "CREATE VIEW dv (c) WITH SCHEMA BINDING SQL SECURITY DEFINER AS SELECT * FROM vault_base",
+    );
+    let body = "() RETURNS BIGINT RETURN (SELECT max(c) FROM dv)";
+    ok(&ana, "GRANT SELECT ON VIEW dv TO user:bob");
+    ok(&ana, "GRANT SELECT ON VIEW dv TO user:carl");
+    ok(&bob, &format!("CREATE FUNCTION bob_max{body}"));
+    ok(&bob, &format!("CREATE TEMPORARY FUNCTION temp_max{body}"));
+    ok(&bob, "GRANT SELECT ON FUNCTION bob_max TO user:carl");
+    for create in [
+        "CREATE FUNCTION carl_max",
+        "CREATE TEMPORARY FUNCTION temp_max",
+    ] {
+        assert_redacted(&carl, &format!("{create}{body}"), &hidden);
+    }
+    let direct = "SELECT max(c) FROM dv";
+    for sql in [direct, "SELECT bob_max()", "SELECT temp_max()"] {
+        assert_eq!(read(&bob, sql), ["7"], "{sql}");
+    }
+    assert_eq!(read(&carl, direct), ["7"]);
+    // Only the base table is missing: with it, carl's call answers.
+    ok(&root, "GRANT SELECT ON TABLE vault_base TO user:carl");
+    assert_eq!(read(&carl, "SELECT bob_max()"), ["7"]);
+    ok(&root, "REVOKE SELECT ON TABLE vault_base FROM user:carl");
+    assert_redacted(&carl, "SELECT bob_max()", &hidden);
+    for sql in [
+        "DROP TABLE vault_base",
+        "CREATE TABLE vault_base (secret_col BIGINT) USING parquet",
+        "INSERT INTO vault_base VALUES (8)",
+        "GRANT SELECT ON TABLE vault_base TO user:ana",
+        "GRANT SELECT ON TABLE vault_base TO user:bob",
+    ] {
+        ok(&root, sql);
+    }
+    for (s, sql) in [
+        (&bob, direct),
+        (&bob, "SELECT bob_max()"),
+        (&bob, "SELECT temp_max()"),
+        (&carl, direct),
+    ] {
+        let e = match rows(s, sql) {
+            Err(e) => e,
+            Ok(r) => panic!("{sql}: expected the binding's failure, got {r:?}"),
+        };
+        assert_eq!(
+            e.error_class().name(),
+            "CANNOT_UP_CAST_DATATYPE",
+            "{sql}: {e}"
+        );
+        let text = e.to_string();
+        assert!(
+            text.contains(krishiv_common::secret::REDACTED),
+            "{sql}: {text}"
+        );
+        for h in hidden {
+            assert!(!text.contains(h), "{sql}: {h}: {text}");
+        }
+    }
+    assert_redacted(&carl, "SELECT bob_max()", &hidden);
+    // A query that calls neither function and reads no such view is not failed.
+    assert_eq!(read(&bob, "SELECT 1"), ["1"]);
+}

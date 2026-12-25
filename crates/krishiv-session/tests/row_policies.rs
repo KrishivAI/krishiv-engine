@@ -522,6 +522,37 @@ fn a_readers_function_reads_through_the_policy() {
     assert_eq!(ints(&run(&s, "SELECT f(10)").unwrap()), [15]);
 }
 
+/// A stored SQL function a guarded reader calls reads its tables, and the tables of a view in its
+/// body, through that reader's policy.
+#[test]
+fn a_stored_function_reads_through_the_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let later = Arc::new(Later {
+        on: AtomicBool::new(false),
+        policy: policy(Some("a > 1"), &[("b", "b * 0")]),
+    });
+    let s = session_with(
+        Arc::clone(&later) as Arc<dyn AccessPolicy>,
+        Session::builder().config("spark.sql.warehouse.dir", dir.path().to_str().unwrap()),
+    );
+    for sql in [
+        "CREATE TABLE u USING parquet AS SELECT a, b FROM t",
+        "CREATE VIEW v AS SELECT a, b FROM u",
+        "CREATE FUNCTION sum_a() RETURNS BIGINT RETURN (SELECT sum(a) FROM u)",
+        "CREATE FUNCTION sum_b() RETURNS BIGINT RETURN (SELECT sum(b) FROM u)",
+        "CREATE FUNCTION sum_view() RETURNS BIGINT RETURN (SELECT sum(a) FROM v)",
+    ] {
+        run(&s, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    let answers = |s: &Session| {
+        ["sum_a", "sum_b", "sum_view"]
+            .map(|f| ints(&run(s, &format!("SELECT {f}()")).unwrap_or_else(|e| panic!("{f}: {e}"))))
+    };
+    assert_eq!(answers(&s), [[6], [60], [6]]);
+    later.on.store(true, Ordering::SeqCst);
+    assert_eq!(answers(&s), [[5], [0], [5]]);
+}
+
 #[test]
 fn a_session_function_cannot_answer_a_function_the_policy_writes_without_parentheses() {
     let s = session(policy(Some("current_user = 'ana' AND a > 1"), &[]));
@@ -659,6 +690,50 @@ fn row_level_statements_reading_a_filtered_table_write_nothing() {
     assert_eq!(ints(&run(&s, "SELECT b FROM d").unwrap()), [0]);
     run(&s, "UPDATE d SET b = 5").unwrap();
     assert_eq!(ints(&run(&s, "SELECT b FROM d").unwrap()), [5]);
+}
+
+/// `UPDATE`, `DELETE` and `MERGE` into a guarded table are refused: they would copy rows the
+/// reader may not see, or tell through their counts that these exist. A mask or an empty policy
+/// guards as a filter does.
+#[cfg(feature = "delta")]
+#[test]
+fn a_guarded_table_is_no_target_of_a_row_level_statement() {
+    for guard in [
+        policy(Some("a > 1"), &[]),
+        policy(None, &[("b", "0")]),
+        policy(None, &[]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let later = Arc::new(Later {
+            on: AtomicBool::new(false),
+            policy: guard,
+        });
+        let s = session_with(
+            Arc::clone(&later) as Arc<dyn AccessPolicy>,
+            Session::builder().config("spark.sql.warehouse.dir", dir.path().to_str().unwrap()),
+        );
+        run(&s, "CREATE TABLE d (a INT, b INT) USING delta").unwrap();
+        run(&s, "INSERT INTO d VALUES (1, 10), (2, 20), (3, 30)").unwrap();
+        later.on.store(true, Ordering::SeqCst);
+        for sql in [
+            "UPDATE d SET b = 0",
+            "UPDATE d SET b = 0 WHERE a = 2",
+            "DELETE FROM d",
+            "DELETE FROM d WHERE a = 1",
+            "MERGE INTO d USING (SELECT 1 AS a) s ON d.a = s.a WHEN MATCHED THEN DELETE",
+            "MERGE INTO d USING (SELECT 1 AS a) s ON d.a = s.a WHEN MATCHED THEN UPDATE SET b = 0",
+            "MERGE INTO d USING (SELECT 9 AS a) s ON d.a = s.a \
+             WHEN NOT MATCHED THEN INSERT (a, b) VALUES (s.a, 0)",
+        ] {
+            assert_denied(&s, sql, "the target is guarded");
+        }
+        later.on.store(false, Ordering::SeqCst);
+        assert_eq!(ints(&run(&s, "SELECT a FROM d").unwrap()), [1, 2, 3]);
+        assert_eq!(ints(&run(&s, "SELECT b FROM d").unwrap()), [10, 20, 30]);
+        // The same statements write once nothing guards the table.
+        run(&s, "DELETE FROM d WHERE a = 1").unwrap();
+        assert_eq!(ints(&run(&s, "SELECT a FROM d").unwrap()), [2, 3]);
+    }
 }
 
 /// A materialized view of a filtered table writes nothing: the engine runs no materialized view
