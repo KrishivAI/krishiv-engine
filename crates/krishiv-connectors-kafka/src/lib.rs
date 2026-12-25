@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod options;
+mod ranges;
 mod reader;
 mod source;
 

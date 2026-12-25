@@ -79,25 +79,6 @@ fn row_limit_takes_the_smaller() {
 }
 
 #[test]
-fn cut_matches_spark_divided_partition() {
-    assert_eq!(cut(0, 10, 0), vec![(0, 10)]);
-    assert_eq!(cut(0, 10, 10), vec![(0, 10)]);
-    assert_eq!(cut(0, 10, 3), vec![(0, 2), (2, 4), (4, 7), (7, 10)]);
-    assert_eq!(cut(0, 10, 4), vec![(0, 3), (3, 6), (6, 10)]);
-    assert_eq!(cut(5, 12, 2), vec![(5, 6), (6, 8), (8, 10), (10, 12)]);
-    let pieces = cut(100, 1100, 300);
-    assert_eq!(pieces.first().map(|p| p.0), Some(100));
-    assert_eq!(pieces.last().map(|p| p.1), Some(1100));
-    assert_eq!(pieces.len(), 4);
-    // The count does not overflow: `size + max - 1` would.
-    let (max, half) = (1_i64 << 62, i64::MAX / 2);
-    assert_eq!(
-        cut(0, i64::MAX - 1, max),
-        vec![(0, half), (half, i64::MAX - 1)]
-    );
-}
-
-#[test]
 fn a_split_is_cut_into_a_bounded_number_of_units() {
     let source = |max: &str| {
         let options = [

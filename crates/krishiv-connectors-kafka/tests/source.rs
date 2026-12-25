@@ -1292,3 +1292,171 @@ async fn a_read_without_an_end_waits_behind_a_transaction_marker() {
     fill(&broker, "t", 0, 1).await;
     assert_eq!(read_records(&mut reader, 1).await, vec![2]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pattern_reads_the_topics_it_matches_now() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("other", 1);
+    let source = source(&broker, &[("subscribePattern", "log-.*")]);
+    assert_eq!(source.splits().await.expect("splits"), Vec::new());
+    broker.create_topic("log-a", 2);
+    broker.create_topic("my-log-b", 1);
+    assert_eq!(
+        source.splits().await.expect("splits"),
+        vec![split("log-a-0"), split("log-a-1"), split("my-log-b-0")]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn starting_timestamps_find_the_first_record_at_or_after_them() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 2);
+    let record = |partition, ms| {
+        Record::new("t", b"v".to_vec())
+            .partition(partition)
+            .timestamp(ms)
+    };
+    produce(
+        &broker,
+        vec![
+            record(0, 1_000),
+            record(0, 2_000),
+            record(0, 3_000),
+            record(1, 5_000),
+        ],
+    )
+    .await;
+    let start = |source: KafkaSource, name: &'static str| async move {
+        source
+            .initial_offset(split(name), true)
+            .await
+            .map(|o| decode(&o))
+    };
+    let global = |extra: &[(&str, &str)]| {
+        let mut options = vec![("subscribe", "t")];
+        options.extend(extra);
+        source(&broker, &options)
+    };
+
+    let at = [("startingTimestamp", "1500")];
+    assert_eq!(start(global(&at), "t-0").await.expect("o"), 1);
+    assert_eq!(start(global(&at), "t-1").await.expect("o"), 0);
+
+    let late = ("startingTimestamp", "4000");
+    let e = start(global(&[late]), "t-0").await.expect_err("no match");
+    assert_eq!(class(&e), ErrorClass::KrishivInvalidFormatOptionValue);
+    let expected = "No offset matched from request of topic-partition t-0 and timestamp 4000.";
+    assert!(e.message().contains(expected), "{e}");
+    let latest = ("startingOffsetsByTimestampStrategy", "latest");
+    assert_eq!(start(global(&[late, latest]), "t-0").await.expect("o"), 3);
+
+    let each = [("startingOffsetsByTimestamp", r#"{"t":{"0":3000,"1":1}}"#)];
+    assert_eq!(start(global(&each), "t-0").await.expect("o"), 2);
+    assert_eq!(start(global(&each), "t-1").await.expect("o"), 0);
+    let partial = [("startingOffsetsByTimestamp", r#"{"t":{"0":3000}}"#)];
+    let e = start(global(&partial), "t-0").await.expect_err("mismatch");
+    assert_eq!(class(&e), ErrorClass::KrishivInvalidFormatOptionValue);
+    let expected = "Partitions specified for Kafka timestamp based start offsets don't match";
+    assert!(e.message().contains(expected), "{e}");
+}
+
+/// The end of `t-0` in the batch planned from `from`.
+async fn end_of(source: &KafkaSource, from: i64, limit: &ReadLimit) -> i64 {
+    let start = BTreeMap::from([(split("t-0"), offset(from))]);
+    let until = source.latest_offset(&start, limit).await.expect("latest");
+    decode(&until[&split("t-0")])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_below_the_minimum_waits() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    fill(&broker, "t", 0, 2).await;
+    let source = source(
+        &broker,
+        &[("subscribe", "t"), ("minOffsetsPerTrigger", "3")],
+    );
+    let all = ReadLimit::All;
+    assert_eq!(end_of(&source, 0, &all).await, 2, "the first never waits");
+    fill(&broker, "t", 0, 2).await;
+    assert_eq!(end_of(&source, 2, &all).await, 2, "2 new offsets wait");
+    fill(&broker, "t", 0, 1).await;
+    assert_eq!(end_of(&source, 2, &all).await, 5, "3 new offsets go");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_waits_no_longer_than_the_delay() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    fill(&broker, "t", 0, 1).await;
+    let source = source(
+        &broker,
+        &[
+            ("subscribe", "t"),
+            ("minOffsetsPerTrigger", "100"),
+            ("maxTriggerDelay", "1ms"),
+        ],
+    );
+    assert_eq!(end_of(&source, 0, &ReadLimit::All).await, 1);
+    fill(&broker, "t", 0, 1).await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(end_of(&source, 1, &ReadLimit::All).await, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn min_partitions_cuts_the_ranges_of_an_epoch() {
+    let broker = FakeBroker::start().await.expect("broker");
+    let epoch = BTreeMap::from([
+        (split("t-0"), (offset(0), offset(1))),
+        (split("t-1"), (offset(4), offset(4))),
+        (split("t-2"), (offset(10), offset(110))),
+    ]);
+    let units = |extra: &'static [(&str, &str)]| {
+        let mut options = vec![("subscribe", "t")];
+        options.extend(extra);
+        let (source, epoch) = (source(&broker, &options), epoch.clone());
+        async move {
+            source.read_epoch_units(&epoch).await.map(|units| {
+                let unit = |bytes: &[u8]| i64::from_le_bytes(bytes.try_into().expect("an i64"));
+                units
+                    .iter()
+                    .map(|u| {
+                        let (from, to) = (unit(&u.descriptor[..8]), unit(&u.descriptor[8..]));
+                        (u.split.clone(), u.index, from, to)
+                    })
+                    .collect::<Vec<_>>()
+            })
+        }
+    };
+    assert_eq!(
+        units(&[]).await.expect("units"),
+        [(split("t-0"), 0, 0, 1), (split("t-2"), 0, 10, 110)]
+    );
+    assert_eq!(
+        units(&[("minPartitions", "3")]).await.expect("units"),
+        [
+            (split("t-0"), 0, 0, 1),
+            (split("t-2"), 0, 10, 60),
+            (split("t-2"), 1, 60, 110)
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cached_partitions_hide_new_ones_until_the_ttl() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    let with = |ttl| {
+        let options = [("subscribe", "t"), ("partition.metadata.cache.ttl.ms", ttl)];
+        source(&broker, &options)
+    };
+    let (long, short, off) = (with("600000"), with("1"), with("-1"));
+    for source in [&long, &short, &off] {
+        assert_eq!(source.splits().await.expect("splits").len(), 1);
+    }
+    assert_eq!(broker.add_partitions("t", 2), 1);
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(long.splits().await.expect("splits").len(), 1);
+    assert_eq!(short.splits().await.expect("splits").len(), 2);
+    assert_eq!(off.splits().await.expect("splits").len(), 2);
+}

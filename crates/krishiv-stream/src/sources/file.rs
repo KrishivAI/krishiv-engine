@@ -24,6 +24,7 @@ use krishiv_types::batch::Batch;
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
 
 use crate::source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
+use crate::sources::time_string_ms;
 
 const FORMAT: &str = "file";
 const SPLIT: &str = "0";
@@ -137,15 +138,9 @@ impl FileSourceOptions {
         }
         let max_file_age_ms = match get("maxFileAge") {
             None => DEFAULT_MAX_FILE_AGE_MS,
-            Some(text) => parse_duration_ms(text).ok_or_else(|| {
-                invalid(
-                    "maxFileAge",
-                    text,
-                    &format!(
-                        "Time must be specified as seconds (s), milliseconds (ms), microseconds (us), minutes (m or min), hour (h), or day (d). E.g. 50s, 100ms, or 250us.\nFailed to parse time string: {text}"
-                    ),
-                )
-            })?,
+            Some(text) => {
+                time_string_ms(text).map_err(|reason| invalid("maxFileAge", text, &reason))?
+            }
         };
         let clean_source = match get("cleanSource").map(|t| (t, t.to_ascii_lowercase())) {
             None => CleanSource::Off,
@@ -475,25 +470,6 @@ fn apply_limit(limit: &ReadLimit, files: &mut Option<u64>, bytes: &mut Option<u6
             }
         }
         ReadLimit::All | ReadLimit::MaxRows(_) => {}
-    }
-}
-
-/// Spark's `JavaUtils.timeStringAsMs`: a number with an optional unit, milliseconds by default.
-fn parse_duration_ms(text: &str) -> Option<i64> {
-    let text = text.trim().to_ascii_lowercase();
-    let split = text
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(text.len());
-    let (digits, unit) = text.split_at(split);
-    let n: i64 = digits.parse().ok()?;
-    match unit {
-        "" | "ms" => Some(n),
-        "us" => Some(n / 1000),
-        "s" => n.checked_mul(1000),
-        "m" | "min" => n.checked_mul(60_000),
-        "h" => n.checked_mul(3_600_000),
-        "d" => n.checked_mul(86_400_000),
-        _ => None,
     }
 }
 

@@ -3635,6 +3635,7 @@ dependencies = [
  "krafka",
  "krishiv-common",
  "krishiv-exec",
+ "krishiv-functions",
  "krishiv-stream",
  "krishiv-types",
  "serde_json",
