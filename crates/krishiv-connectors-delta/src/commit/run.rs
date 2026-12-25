@@ -18,7 +18,7 @@ use krishiv_common::error::{
     DeltaMaxCommitRetriesExceeded, InternalError, KrishivError, OperationCanceled,
 };
 
-use super::actions::{self, SchemaOp};
+use super::actions::{self, OnIct, SchemaOp};
 use super::committer::KrishivCommitter;
 use super::conflict::{Checker, CurrentTxn, PartitionColumn};
 use super::winner::{self, FileAction, WinningCommit};
@@ -137,7 +137,7 @@ async fn run(
     check_write(&staged.table, &read_protocol)?;
     // Krishiv's own actions are checked once here, so a refusal leaves no commit, and again on
     // each attempt's snapshot (see `attempt`).
-    let injected = actions::prepare(&snapshot, &staged)?;
+    let injected = actions::prepare(&snapshot, &staged, OnIct::Refuse)?;
     let partition_columns = partition_columns(&snapshot, &staged.table)?;
     // A file whose deletion vector is replaced is removed (and added again) as delta-spark's
     // `RemoveFile`/`AddFile` pair: the conflict checker sees it as a removed file.
@@ -424,7 +424,7 @@ pub(super) fn transaction(
 ) -> Result<Transaction, KrishivError> {
     let table = p.staged.table.as_str();
     let kernel = |err: &delta_kernel::KernelError| from_kernel(err, table);
-    let injected = actions::prepare(&snapshot, &p.staged)?;
+    let injected = actions::prepare(&snapshot, &p.staged, OnIct::Refuse)?;
     let mut builder = snapshot
         .update_table(
             p.staged.operation.kernel(),

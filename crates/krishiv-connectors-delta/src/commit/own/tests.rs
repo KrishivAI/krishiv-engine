@@ -40,6 +40,7 @@ use crate::engine::pool::LogPool;
 use crate::engine::{DeltaEngine, DeltaLimits, KrishivEngineData};
 
 mod gate;
+mod ict;
 mod outcome;
 mod store;
 
@@ -192,6 +193,7 @@ impl Env {
             let stamp = Stamp {
                 now_ms: info["timestamp"].as_i64().unwrap(),
                 previous_ict: snapshot.get_in_commit_timestamp(e).unwrap(),
+                previous_file_ms: None,
                 txn_id: info["txnId"].as_str().unwrap().to_owned(),
             };
             let own = lines(&bytes_of(build(e, &snapshot, &p, &stamp).unwrap()));
@@ -242,6 +244,7 @@ fn stamp(now_ms: i64, previous_ict: Option<i64>) -> Stamp {
     Stamp {
         now_ms,
         previous_ict,
+        previous_file_ms: None,
         txn_id: "t".to_owned(),
     }
 }
