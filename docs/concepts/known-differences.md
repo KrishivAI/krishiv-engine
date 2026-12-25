@@ -1461,18 +1461,13 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
   the string to the binary collation first: `split(s collate utf8_binary, ',')`. The error message names ICU, not
   only the operation.
 
-- **`INSERT OVERWRITE .. PARTITION (k='a')` into a Parquet table** (R1-D-5) is refused. Set
-  `spark.sql.sources.partitionOverwriteMode=dynamic` and write `insert overwrite t select ..` without the clause,
-  or use the DataFrame writer. Dynamic overwrite replaces every partition present in the input, not the one the
-  clause names, and an empty input replaces nothing (the static clause would empty `k='a'`). It matches the
-  clause only when the input holds rows for the target partition alone.
+- **`INSERT OVERWRITE .. PARTITION (k='a')` into a Parquet table** (R1-D-5) works on 0.3.2 and main, also with an empty input.
+  Dynamic overwrite (`spark.sql.sources.partitionOverwriteMode=dynamic`) replaces every partition present in the input, not only the one the clause names.
 - **When both operands of a division raise**, the error class can differ from Spark's. For
   `cast(s as int) % (a / b)` Spark reports `DIVIDE_BY_ZERO` and Krishiv `CAST_INVALID_INPUT`; for `(a/b) % cast(s as int)`
   the reverse. Both fail. A NULL divisor behaves as Spark.
-- **`first`, `last`, `any_value`, `max_by` and `min_by` over nested, variant or NULL values** are refused
-  with a clear error, so `dropDuplicates(subset)` on a DataFrame with a nested column fails. `select` the nested column out
-  before the `dropDuplicates`; the result then has no nested column, unlike Spark, which keeps every column of each
-  retained row.
+- **`first`, `last`, `any_value`, `max_by` and `min_by` over nested or NULL values** (QA3-22) work on 0.3.2 and main, and
+  `dropDuplicates(subset)` keeps every column of each retained row, as Spark does. VARIANT values were not run.
 - **`mode(col)` when several values are equally frequent.** For numbers (decimals included), strings, booleans,
   dates and timestamps Krishiv picks as Spark does in window frames, and in a `GROUP BY` of fewer than 128 groups that
   Spark runs in two phases over one input partition. The pick can differ from Spark's in these cases:
