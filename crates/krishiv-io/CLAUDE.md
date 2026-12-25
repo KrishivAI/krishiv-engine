@@ -36,6 +36,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `tests.rs`
 - `protobuf/` Spark's `from_protobuf`/`to_protobuf` outside a file
 - `options.rs` `ProtoOptions`
+- `build.rs` a descriptor set from a Spark struct
 - `schema.rs` Spark's `SchemaConverters`
 - `wire.rs` our own wire reader
 - `decode.rs` `Decoder`

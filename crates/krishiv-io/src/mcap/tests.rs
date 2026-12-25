@@ -41,6 +41,7 @@ mod memory;
 mod pushdown;
 mod typed;
 mod write;
+mod write_typed;
 
 use std::sync::Arc;
 

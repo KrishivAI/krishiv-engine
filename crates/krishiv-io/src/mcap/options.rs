@@ -103,6 +103,13 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
             doc: "Whether the messages table also has `schema_encoding` and `schema_data`, the channel's schema as stored. A write needs them for a channel with a schema.",
         },
         OptionSpec {
+            metadata_key: false,
+            ..spec(
+                "topic",
+                "The topic of every message of a typed write (rows with a `message` struct and no `topic` column).",
+            )
+        },
+        OptionSpec {
             name: "compression",
             kind: OptionKind::Enum(&["zstd", "none"]),
             default: OptionDefault::Str("zstd"),

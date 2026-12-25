@@ -40,12 +40,32 @@ const COLUMNS: &[&str] = &[
     "payload",
 ];
 
-fn refuse(what: impl std::fmt::Display) -> FormatError {
+pub(super) fn refuse(what: impl std::fmt::Display) -> FormatError {
     FormatError::Other(unsupported(format!("writing MCAP {what}")))
 }
 
 fn failed(e: &McapError) -> FormatError {
     FormatError::WriteFailed(format!("MCAP: {e}"))
+}
+
+/// Whether a column of this type holds strings; the engine's are views.
+pub(super) fn is_text(t: &DataType) -> bool {
+    matches!(t, DataType::Utf8View | DataType::Utf8 | DataType::LargeUtf8)
+}
+
+fn is_binary(t: &DataType) -> bool {
+    matches!(
+        t,
+        DataType::BinaryView | DataType::Binary | DataType::LargeBinary
+    )
+}
+
+/// Whether a column of this type can be a message time.
+pub(super) fn is_time(t: &DataType) -> bool {
+    matches!(
+        t,
+        DataType::Int64 | DataType::Timestamp(TimeUnit::Microsecond | TimeUnit::Nanosecond, _)
+    )
 }
 
 /// Checks that rows of `schema` can be written.
@@ -63,15 +83,9 @@ pub(super) fn check(schema: &Schema, o: &FormatOptions) -> FormatResult<()> {
         }
         let t = f.data_type();
         let fits = match name {
-            "topic" | "message_encoding" | "schema_name" | "schema_encoding" => {
-                *t == DataType::Utf8
-            }
-            "payload" | "schema_data" => *t == DataType::Binary,
-            "log_time" | "publish_time" => matches!(
-                t,
-                DataType::Int64
-                    | DataType::Timestamp(TimeUnit::Microsecond | TimeUnit::Nanosecond, _)
-            ),
+            "topic" | "message_encoding" | "schema_name" | "schema_encoding" => is_text(t),
+            "payload" | "schema_data" => is_binary(t),
+            "log_time" | "publish_time" => is_time(t),
             "sequence" => matches!(t, DataType::Int32 | DataType::Int64),
             _ => true,
         };
@@ -118,21 +132,31 @@ struct Channel {
 }
 
 /// The text of a row's optional string column.
-fn text(column: Option<&ArrayRef>, row: usize) -> Option<&str> {
-    column
-        .filter(|c| c.is_valid(row))
-        .map(|c| c.as_string::<i32>().value(row))
+pub(super) fn text(column: Option<&ArrayRef>, row: usize) -> Option<&str> {
+    let c = column.filter(|c| c.is_valid(row))?;
+    match c.data_type() {
+        DataType::Utf8View => c.as_string_view_opt().map(|a| a.value(row)),
+        DataType::LargeUtf8 => c.as_string_opt::<i64>().map(|a| a.value(row)),
+        _ => c.as_string_opt::<i32>().map(|a| a.value(row)),
+    }
 }
 
-/// A row's optional binary column.
+/// The bytes of a row's optional binary column.
 fn binary(column: Option<&ArrayRef>, row: usize) -> Option<&[u8]> {
-    column
-        .filter(|c| c.is_valid(row))
-        .map(|c| c.as_binary::<i32>().value(row))
+    let c = column.filter(|c| c.is_valid(row))?;
+    match c.data_type() {
+        DataType::BinaryView => c.as_binary_view_opt().map(|a| a.value(row)),
+        DataType::LargeBinary => c.as_binary_opt::<i64>().map(|a| a.value(row)),
+        _ => c.as_binary_opt::<i32>().map(|a| a.value(row)),
+    }
 }
 
 /// A row's optional time as nanoseconds since the epoch.
-fn nanos(column: Option<&ArrayRef>, name: &str, row: usize) -> FormatResult<Option<u64>> {
+pub(super) fn nanos(
+    column: Option<&ArrayRef>,
+    name: &str,
+    row: usize,
+) -> FormatResult<Option<u64>> {
     let Some(c) = column.filter(|c| c.is_valid(row)) else {
         return Ok(None);
     };
@@ -152,6 +176,31 @@ fn nanos(column: Option<&ArrayRef>, name: &str, row: usize) -> FormatResult<Opti
         .ok_or_else(|| refuse(format!("a `{name}` before 1970 or past the year 2262")))
 }
 
+/// A row's `sequence`; 0 when absent or NULL.
+pub(super) fn sequence(column: Option<&ArrayRef>, row: usize) -> FormatResult<u32> {
+    let Some(c) = column.filter(|c| c.is_valid(row)) else {
+        return Ok(0);
+    };
+    let n = if c.data_type() == &DataType::Int32 {
+        i64::from(c.as_primitive::<Int32Type>().value(row))
+    } else {
+        c.as_primitive::<Int64Type>().value(row)
+    };
+    u32::try_from(n).map_err(|_| refuse("a `sequence` outside 0 to 4294967295"))
+}
+
+/// One message and its channel.
+pub(super) struct Message<'a> {
+    pub(super) topic: &'a str,
+    pub(super) encoding: &'a str,
+    /// Name, encoding and data.
+    pub(super) schema: Option<(&'a str, &'a str, &'a [u8])>,
+    pub(super) sequence: u32,
+    pub(super) log_time: u64,
+    pub(super) publish_time: u64,
+    pub(super) payload: &'a [u8],
+}
+
 /// Writes one file of messages.
 pub(super) struct McapEncoder {
     writer: Writer<NoSeek<Sink>>,
@@ -167,6 +216,11 @@ pub(super) struct McapEncoder {
 impl McapEncoder {
     pub(super) fn new(schema: &Schema, o: &FormatOptions) -> FormatResult<Self> {
         check(schema, o)?;
+        Self::open(o)
+    }
+
+    /// An empty file, its columns already checked.
+    pub(super) fn open(o: &FormatOptions) -> FormatResult<Self> {
         let compression = (o.str("compression") != Some("none")).then_some(Compression::Zstd);
         let sink = Sink::default();
         let writer = WriteOptions::new()
@@ -236,6 +290,26 @@ impl McapEncoder {
             });
         Ok(id)
     }
+
+    /// Appends one message.
+    pub(super) fn put(&mut self, m: &Message<'_>) -> FormatResult<()> {
+        let channel_id = self.channel(m.topic, m.encoding, m.schema)?;
+        let header = MessageHeader {
+            channel_id,
+            sequence: m.sequence,
+            log_time: m.log_time,
+            publish_time: m.publish_time,
+        };
+        self.writer
+            .write_to_known_channel(&header, m.payload)
+            .map_err(|e| failed(&e))?;
+        self.open += m.payload.len() as u64;
+        if self.open > CHUNK_BYTES {
+            self.open = 0;
+        }
+        self.rows += 1;
+        Ok(())
+    }
 }
 
 impl Encoder for McapEncoder {
@@ -271,32 +345,15 @@ impl Encoder for McapEncoder {
             let log_time =
                 nanos(log_times, "log_time", row)?.ok_or_else(|| refuse(required("log_time")))?;
             let publish_time = nanos(publish_times, "publish_time", row)?.unwrap_or(log_time);
-            let sequence = match sequences.filter(|c| c.is_valid(row)) {
-                None => 0,
-                Some(c) => {
-                    let n = if c.data_type() == &DataType::Int32 {
-                        i64::from(c.as_primitive::<Int32Type>().value(row))
-                    } else {
-                        c.as_primitive::<Int64Type>().value(row)
-                    };
-                    u32::try_from(n).map_err(|_| refuse("a `sequence` outside 0 to 4294967295"))?
-                }
-            };
-            let channel_id = self.channel(topic, encoding, schema)?;
-            let header = MessageHeader {
-                channel_id,
-                sequence,
+            self.put(&Message {
+                topic,
+                encoding,
+                schema,
+                sequence: sequence(sequences, row)?,
                 log_time,
                 publish_time,
-            };
-            self.writer
-                .write_to_known_channel(&header, payload)
-                .map_err(|e| failed(&e))?;
-            self.open += payload.len() as u64;
-            if self.open > CHUNK_BYTES {
-                self.open = 0;
-            }
-            self.rows += 1;
+                payload,
+            })?;
         }
         Ok(())
     }

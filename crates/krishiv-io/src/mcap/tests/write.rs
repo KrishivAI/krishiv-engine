@@ -4,7 +4,8 @@
 
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, BinaryArray, Int64Array, RecordBatch, StringArray};
+use arrow_array::StringViewArray;
+use arrow_array::{ArrayRef, BinaryArray, BinaryViewArray, Int64Array, RecordBatch, StringArray};
 use arrow_array::{TimestampMicrosecondArray, cast::AsArray, types::Int64Type};
 use krishiv_common::error::ErrorClass;
 
@@ -14,7 +15,11 @@ use crate::format::FileFormat;
 use crate::mcap::McapFormat;
 
 /// The bytes of a file holding `batch`, written with the options `kv`.
-fn write(env: &Env, batch: &RecordBatch, kv: &[(&str, &str)]) -> Result<Vec<u8>, String> {
+pub(super) fn write(
+    env: &Env,
+    batch: &RecordBatch,
+    kv: &[(&str, &str)],
+) -> Result<Vec<u8>, String> {
     let o = env.options(kv);
     let schema = batch.schema();
     let mut w = env
@@ -78,6 +83,28 @@ fn a_read_written_again_reads_back_equal() {
             without(&read, &["channel_id"])
         );
     }
+}
+
+#[test]
+fn the_engines_view_arrays_are_written() {
+    let env = Env::new();
+    let view = |s: &str| Arc::new(StringViewArray::from(vec![s])) as ArrayRef;
+    let batch = RecordBatch::try_from_iter([
+        ("topic", view("/a")),
+        ("log_time", Arc::new(Int64Array::from(vec![7])) as ArrayRef),
+        ("message_encoding", view("json")),
+        (
+            "payload",
+            Arc::new(BinaryViewArray::from(vec![b"{}".as_slice()])) as ArrayRef,
+        ),
+    ])
+    .unwrap();
+    let bytes = write(&env, &batch, &[]).unwrap();
+    let out = env
+        .read(&env.put("out.mcap", bytes), &env.options(&[]))
+        .unwrap();
+    let payload = out.column_by_name("payload").unwrap();
+    assert_eq!(payload.as_binary::<i32>().value(0), b"{}");
 }
 
 #[test]
