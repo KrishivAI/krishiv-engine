@@ -457,8 +457,40 @@ impl EqProjection {
         deletes: &EqualityDeletes,
         batch: &RecordBatch,
     ) -> Result<RecordBatch, KrishivError> {
+        let keep = deletes.kept_rows(batch, self.ordinal)?;
+        let kept = match keep {
+            Some(k) => arrow_select::filter::filter_record_batch(batch, &BooleanArray::from(k))
+                .map_err(|e| internal(format!("dropping equality-deleted rows: {e}")))?,
+            None => batch.clone(),
+        };
+        let columns = match &self.top {
+            Some(top) => top.iter().map(|&i| Arc::clone(kept.column(i))).collect(),
+            None => krishiv_io::project_batch(&kept, &self.output)?
+                .columns()
+                .to_vec(),
+        };
+        // The projection keeps the inner fields; the schema is the one the
+        // planner was given (same fields). The row count is explicit for an
+        // output of no columns.
+        RecordBatch::try_new_with_options(
+            Arc::clone(&self.schema),
+            columns,
+            &RecordBatchOptions::new().with_row_count(Some(kept.num_rows())),
+        )
+        .map_err(|e| internal(format!("equality-deleted batch: {e}")))
+    }
+}
+
+impl EqualityDeletes {
+    /// Which rows of `batch` no equality delete of their data file deletes; `None` when none is
+    /// deleted. Column `ordinal` of `batch` holds each row's data file ([`FILE_ORDINAL`]).
+    pub(super) fn kept_rows(
+        &self,
+        batch: &RecordBatch,
+        ordinal: usize,
+    ) -> Result<Option<Vec<bool>>, KrishivError> {
         let files = batch
-            .column(self.ordinal)
+            .column(ordinal)
             .as_primitive_opt::<Int32Type>()
             .ok_or_else(|| internal("the file ordinal is not an int".to_owned()))?;
         let n = batch.num_rows();
@@ -472,7 +504,7 @@ impl EqProjection {
             }
             let sets = usize::try_from(file)
                 .ok()
-                .and_then(|i| deletes.by_file.get(i))
+                .and_then(|i| self.by_file.get(i))
                 .ok_or_else(|| internal(format!("no data file {file} in the scan")))?;
             if !sets.is_empty() {
                 let run = batch.slice(start, end - start);
@@ -506,26 +538,7 @@ impl EqProjection {
             }
             start = end;
         }
-        let kept = match keep {
-            Some(k) => arrow_select::filter::filter_record_batch(batch, &BooleanArray::from(k))
-                .map_err(|e| internal(format!("dropping equality-deleted rows: {e}")))?,
-            None => batch.clone(),
-        };
-        let columns = match &self.top {
-            Some(top) => top.iter().map(|&i| Arc::clone(kept.column(i))).collect(),
-            None => krishiv_io::project_batch(&kept, &self.output)?
-                .columns()
-                .to_vec(),
-        };
-        // The projection keeps the inner fields; the schema is the one the
-        // planner was given (same fields). The row count is explicit for an
-        // output of no columns.
-        RecordBatch::try_new_with_options(
-            Arc::clone(&self.schema),
-            columns,
-            &RecordBatchOptions::new().with_row_count(Some(kept.num_rows())),
-        )
-        .map_err(|e| internal(format!("equality-deleted batch: {e}")))
+        Ok(keep)
     }
 }
 
