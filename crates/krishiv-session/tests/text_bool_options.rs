@@ -20,21 +20,6 @@ fn lit(s: &str) -> String {
     format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
-/// Options Krishiv refuses for `entry` with `KRISHIV_UNSUPPORTED_FEATURE`
-/// when set to `true` (not implemented there; Spark formats the output with
-/// them). JSON has none left: `to_json` writes `pretty` and
-/// `writeNonAsciiCharacterAsCodePoint`. `false` and a value that is not a boolean still go as in Spark.
-fn unsupported(format: &str, option: &str, entry: &str, value: &str) -> bool {
-    let on = value.eq_ignore_ascii_case("true");
-    match format {
-        "xml" => {
-            on && entry != "schema_of_xml"
-                && matches!(option, "excludeAttribute" | "ignoreNamespace")
-        }
-        _ => false,
-    }
-}
-
 fn run(
     s: &Session,
     dir: &std::path::Path,
@@ -101,11 +86,7 @@ fn boolean_options_are_read_as_spark_reads_them() {
                         let got = run(session, dir.path(), format, entry, option, value);
                         let ok = match (want, &got) {
                             ("ok", Ok(())) => true,
-                            ("ok", Err(e)) => {
-                                unsupported(format, option, entry, value)
-                                    && e.error_class() == ErrorClass::KrishivUnsupportedFeature
-                            }
-                            (_, Ok(())) => false,
+                            (_, Ok(())) | ("ok", Err(_)) => false,
                             ("java.lang.IllegalArgumentException", Err(e)) => {
                                 e.error_class() == ErrorClass::KrishivInvalidFormatOptionValue
                             }

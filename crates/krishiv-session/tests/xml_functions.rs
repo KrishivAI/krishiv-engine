@@ -325,18 +325,39 @@ fn from_xml_modes_and_errors() {
         class_of(&s, "select to_xml(named_struct('a', 1), map('mode', 1))"),
         ErrorClass::InvalidOptionsNonStringType
     );
-    assert_eq!(
-        class_of(
-            &s,
-            "select from_xml('<p/>', 'a INT', map('excludeAttribute', 'true'))"
-        ),
-        ErrorClass::KrishivUnsupportedFeature
-    );
     // Names Spark does not know are ignored.
     assert_eq!(
         read(&s, "<p><a>1</a></p>", "a INT", "'unknownOption', 'x'"),
         r#"{"a":1}"#
     );
+}
+
+// Spark 4.2.0 run: an element of a column the query does not read is no field of
+// the file read, so the wildcard takes it.
+#[test]
+fn the_wildcard_takes_the_elements_of_pruned_columns() {
+    let s = session();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("f.xml");
+    std::fs::write(&file, "<r><ROW><a>1</a><b>2</b><c>3</c></ROW></r>").unwrap();
+    run(
+        &s,
+        &format!(
+            "create table w (a string, b string, xs_any array<string>) using xml \
+             options (rowTag 'ROW') location '{}'",
+            file.display()
+        ),
+    );
+    let rest = |query: &str| {
+        run(
+            &s,
+            &format!("select array_join(xs_any, ',') from ({query})"),
+        )
+    };
+    assert_eq!(rest("select xs_any from w"), ["1,2,3"]);
+    assert_eq!(rest("select a, xs_any from w"), ["2,3"]);
+    assert_eq!(rest("select * from w"), ["3"]);
+    assert_eq!(rest("select xs_any from w where b = '2'"), ["1,3"]);
 }
 
 #[test]

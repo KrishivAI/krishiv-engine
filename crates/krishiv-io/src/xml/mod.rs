@@ -72,15 +72,7 @@ enum Mode {
 
 /// XML source options (lower case) that Spark defines and this module does not
 /// implement.
-const UNIMPLEMENTED: &[&str] = &[
-    "treatemptyvaluesasnulls",
-    "rowvalidationxsdpath",
-    "arrayelementname",
-    "nanvalue",
-    "positiveinf",
-    "negativeinf",
-    "compression",
-];
+const UNIMPLEMENTED: &[&str] = &["rowvalidationxsdpath", "compression"];
 
 /// Options of both functions, resolved once at bind.
 struct Opts {
@@ -104,8 +96,12 @@ struct Opts {
     prefers_decimal: bool,
     /// `schema_of_xml`: field names match exactly (`spark.sql.caseSensitive`), not without regard to case.
     case_sensitive: bool,
-    /// `schema_of_xml`: ignore attributes (an element with attributes and a text is its text).
+    /// Read no attributes (to the inference, an element with attributes and a text is its text).
     exclude_attribute: bool,
+    /// The field that receives the child elements no field names.
+    wildcard_column: String,
+    /// `to_xml`: the element of an array directly inside an array.
+    array_element_name: String,
     /// `schema_of_xml`: element and attribute names lose their namespace prefix (`ns:a` is `a`).
     ignore_namespace: bool,
     /// `to_xml`: refuse element and attribute names that are not XML names.
@@ -122,6 +118,8 @@ impl Opts {
             mode: Mode::Permissive,
             attribute_prefix: "_".to_owned(),
             value_tag: "_VALUE".to_owned(),
+            wildcard_column: "xs_any".to_owned(),
+            array_element_name: "item".to_owned(),
             corrupt_column: krishiv_kernels::json::DEFAULT_CORRUPT_COLUMN.to_owned(),
             row_tag: "ROW".to_owned(),
             null_value: None,
@@ -194,8 +192,14 @@ impl Opts {
                 "timestampformat" => o.timestamp = Some(fast_or(v, "timestampFormat")?),
                 "timestampntzformat" => o.ntz = Some(pattern(v, "timestampNTZFormat")?),
                 // Accepted and ignored: they select or label input this
-                // function does not read, or change nothing it writes.
-                "declaration" | "encoding" => {}
+                // function does not read, or change nothing it writes. Spark's
+                // XML source defines the last four and reads none of them.
+                "declaration"
+                | "encoding"
+                | "nanvalue"
+                | "positiveinf"
+                | "negativeinf"
+                | "treatemptyvaluesasnulls" => {}
                 "inferschema" => o.infer_schema = option_get_bool("inferSchema", v)?,
                 // `spark.sql.caseSensitive`, which Spark passes to `XmlInferSchema` as a constructor argument.
                 "spark.sql.casesensitive" => {
@@ -204,8 +208,7 @@ impl Opts {
                 "prefersdecimal" => {
                     o.prefers_decimal = option_to_boolean("XML", "prefersDecimal", v)?;
                 }
-                // Read by the schema inference only: `from_xml` would have to skip attributes too.
-                "excludeattribute" if func == "schema_of_xml" => {
+                "excludeattribute" => {
                     o.exclude_attribute = option_get_bool("excludeAttribute", v)?;
                 }
                 // `samplingRatio` must be a number above 0 (Spark: `requirement failed: samplingRatio (x) should be greater than 0`).
@@ -219,8 +222,9 @@ impl Opts {
                     }
                 },
                 // Accepted by Spark's XML source and without effect on an inferred schema (Spark 4.2.0 run).
-                "columnnameofcorruptrecord" | "wildcardcolname" | "charset"
-                    if func == "schema_of_xml" => {}
+                "columnnameofcorruptrecord" | "charset" if func == "schema_of_xml" => {}
+                "wildcardcolname" => o.wildcard_column.clone_from(v),
+                "arrayelementname" => o.array_element_name.clone_from(v),
                 // `locale` changes how numbers are inferred (`1,5` is a decimal in `de-DE`): only the default is implemented.
                 "locale"
                     if func == "schema_of_xml"
@@ -228,23 +232,12 @@ impl Opts {
                 "columnnameofcorruptrecord" if func == "from_xml" => {
                     o.corrupt_column = v.clone();
                 }
-                "samplingratio"
-                | "columnnameofcorruptrecord"
-                | "wildcardcolname"
-                | "charset"
-                | "locale" => return Err(unsupported(func, &format!("option {k}"))),
-                // Spark reads these with `getBool` when it builds `XmlOptions`,
-                // so a value that is not a boolean fails as it does there.
-                // `false` is Spark's default and accepted; `true` is not
-                // implemented outside the schema inference and is refused.
-                "ignorenamespace" => o.ignore_namespace = option_get_bool("ignoreNamespace", v)?,
-                // `false` is Spark's default and accepted; `true` is not
-                // implemented outside the schema inference and is refused.
-                "excludeattribute" => {
-                    if option_get_bool("excludeAttribute", v)? {
-                        return Err(unsupported(func, &format!("option {k}")));
-                    }
+                "samplingratio" | "columnnameofcorruptrecord" | "charset" | "locale" => {
+                    return Err(unsupported(func, &format!("option {k}")));
                 }
+                // Spark reads this with `getBool` when it builds `XmlOptions`,
+                // so a value that is not a boolean fails as it does there.
+                "ignorenamespace" => o.ignore_namespace = option_get_bool("ignoreNamespace", v)?,
                 // Read and without effect here (one record per value; one
                 // parser), checked as Spark's `toBoolean` reads them.
                 "multiline" => {
@@ -690,7 +683,7 @@ impl Reading<'_> {
                         n.to_owned()
                     }
                 };
-                for (k, v) in &e.attrs {
+                for (k, v) in self.attributes(e) {
                     let key = format!("{}{}", self.o.attribute_prefix, bare(k));
                     out.push((key, self.leaf(vt, v, bad)?));
                 }
@@ -717,6 +710,15 @@ impl Reading<'_> {
                 Ok(V::Null)
             }
             _ => self.leaf(field, &e.text, bad),
+        }
+    }
+
+    /// The attributes read from `e`: none under `excludeAttribute`.
+    fn attributes<'e>(&self, e: &'e Elem) -> &'e [(String, String)] {
+        if self.o.exclude_attribute {
+            &[]
+        } else {
+            &e.attrs
         }
     }
 
@@ -776,7 +778,7 @@ impl Reading<'_> {
                     | DataType::LargeList(_)
             )
         };
-        for (k, v) in &e.attrs {
+        for (k, v) in self.attributes(e) {
             if let Some(i) = find(&format!("{}{}", self.o.attribute_prefix, bare(k)))
                 && scalar(&fields[i])
             {
@@ -795,8 +797,23 @@ impl Reading<'_> {
                 return Ok(V::Struct(nulls()));
             }
         }
+        // A child no field names goes to the wildcard field, when that is a string or
+        // an array of strings. The name is matched exactly. A column the query does
+        // not read is no field here, so its element goes there too, as in Spark.
+        let wildcard = fields.iter().position(|f| {
+            let item = match f.data_type() {
+                DataType::List(item) | DataType::LargeList(item) => item.data_type(),
+                other => other,
+            };
+            f.name() == &self.o.wildcard_column
+                && corrupt != Some(f.name().as_str())
+                && matches!(
+                    item,
+                    DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8
+                )
+        });
         for c in &e.children {
-            let Some(i) = find(&bare(&c.name)) else {
+            let Some(i) = find(&bare(&c.name)).or(wildcard) else {
                 continue;
             };
             match fields[i].data_type() {
@@ -1150,7 +1167,7 @@ pub(crate) fn escape(text: &str, attribute: bool, max: char) -> Result<String, K
 
 /// Refuses an element or attribute name the writer cannot write.
 fn check_name(name: &str, validate: bool, max: char) -> Result<(), KrishivError> {
-    if validate && !is_xml_name(name) {
+    if name.is_empty() || (validate && !is_xml_name(name)) {
         return Err(unsupported(
             "to_xml",
             &format!(
@@ -1285,14 +1302,15 @@ impl Writing<'_> {
                 for j in 0..items.len() {
                     if matches!(items.data_type(), DataType::List(_)) {
                         // An array inside an array: each inner array is an
-                        // element `name` holding `item` elements.
+                        // element `name` holding `arrayElementName` elements.
                         if items.is_null(j) {
                             continue;
                         }
                         self.check_name(name)?;
                         self.newline(out, depth);
                         out.push_str(&format!("<{name}>"));
-                        self.element(out, "item", &items, j, depth + 1)?;
+                        let item = &self.o.array_element_name;
+                        self.element(out, item, &items, j, depth + 1)?;
                         self.newline(out, depth);
                         out.push_str(&format!("</{name}>"));
                     } else {

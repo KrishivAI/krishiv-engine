@@ -56,7 +56,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         string("nullValue", "Text read as NULL, and written for a NULL field.");
         string("ignoreSurroundingSpaces", "Trim the values read (default true).");
         string("ignoreNamespace", "Drop namespace prefixes of names.");
-        string("excludeAttribute", "Spark's switch to read no attributes; `true` is refused on a read.");
+        string("excludeAttribute", "Read no attributes, on a read and in schema inference (default false).");
         string("prefersDecimal", "Infer decimals for numbers with a fraction.");
         string("dateFormat", "The pattern of DATE values.");
         string("timeFormat", "The pattern of TIME values.");
@@ -73,7 +73,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         crate::text::java_charsets_spec(crate::text::LEGACY_JAVA_CHARSETS_CONF);
         crate::text::compression_suffixes_spec();
         conf(CASE_SENSITIVE, OptionKind::Bool, OptionDefault::Bool(false), "spark.sql.caseSensitive", "The session's `spark.sql.caseSensitive`: a read and schema inference keep names that differ only in case apart.");
-        string("wildcardColName", "Accepted by Spark's XML source; not implemented.");
+        string("wildcardColName", "The field, a STRING (the last match) or ARRAY<STRING> (all), that receives the child elements no field read names (default `xs_any`, matched exactly).");
         string("rowValidationXSDPath", "Accepted by Spark's XML source; not implemented.");
         string("charset", "Alias of `encoding`.");
         string("encoding", "The charset of a write (UTF-8, ISO-8859-1, US-ASCII); a read follows the file's XML declaration (or a byte order mark), else this option, else UTF-8.");
@@ -84,14 +84,14 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         string("validateName", "Refuse element names that are not XML names when writing (default true).");
         string("indent", "The indent of written elements.");
         string("declaration", "Write: the text of the XML declaration (`version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"` by default); empty writes none.");
-        string("arrayElementName", "Accepted by Spark's XML source; not implemented.");
-        string("treatEmptyValuesAsNulls", "Accepted by Spark's XML source; not implemented.");
+        string("arrayElementName", "Write: the element of an array directly inside an array (default `item`).");
+        string("treatEmptyValuesAsNulls", "Accepted and without effect, as in Spark.");
         string("compression", "Write codec: none, uncompressed, bzip2, deflate, gzip, lz4 or snappy. A compressed file is read by its suffix.");
         string("codec", "Alias of `compression`.");
         string("singleVariantColumn", "Accepted by Spark's XML source; not implemented.");
-        string("nanValue", "Accepted by Spark's XML source; not implemented.");
-        string("positiveInf", "Accepted by Spark's XML source; not implemented.");
-        string("negativeInf", "Accepted by Spark's XML source; not implemented.");
+        string("nanValue", "Accepted and without effect, as in Spark.");
+        string("positiveInf", "Accepted and without effect, as in Spark.");
+        string("negativeInf", "Accepted and without effect, as in Spark.");
     }
 });
 
