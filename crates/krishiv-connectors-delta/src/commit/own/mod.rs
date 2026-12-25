@@ -37,7 +37,8 @@ mod store;
 mod tests;
 
 pub(super) use build::{Stamp, build};
-pub(super) use catalog::{Answer, CatalogCommitter, CatalogLog, RatifiedCommit, Reply};
+pub(super) use catalog::CatalogLog;
+pub use catalog::{Answer, CatalogCommitter, RatifiedCommit, Reply};
 pub(crate) use gate::kernel_refuses;
 pub(super) use gate::{check_writable, in_use};
 pub(super) use outcome::{End, Failed, OnConflict, Path, Puts};

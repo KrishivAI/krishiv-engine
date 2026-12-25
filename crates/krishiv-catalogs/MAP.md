@@ -162,6 +162,11 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `declared/hive_commit_tests.rs` (Spark 4.1 goldens `tests/fixtures/iceberg-hms/spark-4.1/`, both modes, every answer) and
   `declared/hive_write_tests.rs` (appends end to end through a declared catalog over the stateful fake). No DDL from the
   session yet (declared catalogs have no DDL surface); no `show_locks` lookup of a lost `lock` answer.
+- `src/declared/unity_commit.rs` (feature `unity-session`, unity-writes step 3) `ManagedCommitter`, the Delta connector's
+  `CatalogCommitter` for one opened `MANAGED` table over `ManagedRead::call` (`unity_scan.rs`; off the runtime's workers, runs
+  to its end when dropped). An `add` that broke off is `Unknown`, never refused; a number UC cannot hold is refused unsent.
+  `unpublished` is an error when the table is gone or has another id (dropped and created again). It never sends again:
+  the connector's `CatalogLog` does. The commit loop does not use it yet. Tests `declared/unity_commit_tests.rs`.
 - `src/declared/glue_commit.rs` (feature `glue-session`, IF-2 PR 4) `GluePointerStore`, the connector's `PointerStore` over
   `GlueCatalog`'s client (`glue/write.rs`: `GetTable` with every field, `UpdateTable`, `CreateTable`/`DeleteTable`,
   `CreateDatabase`/`DeleteDatabase`), from Iceberg 1.12.0's `GlueTableOperations`/`IcebergToGlueConverter`: `GetTable`,

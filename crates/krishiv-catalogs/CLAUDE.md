@@ -27,6 +27,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/declared/unity.rs` `UnityFactory`, the registry's `unity` factory
 - `src/declared/hive_commit.rs` `HmsPointerStore`, the connector's `PointerStore` over `HiveCatalog`'s pool
 - `src/declared/glue_commit.rs` `GluePointerStore`, the connector's `PointerStore` over `GlueCatalog`'s client
+- `src/declared/unity_commit.rs` `ManagedCommitter`, the Delta connector's `CatalogCommitter` over Unity's Delta API
 - `src/declared/hive.rs` / `glue.rs` `HiveFactory` and `GlueFactory`
 - `src/declared/unity_iceberg.rs` the `ICEBERG` tables of a declared `unity` catalog
 - `declared/unity.rs` DDL: with `option.write = true` the built catalog has a write half

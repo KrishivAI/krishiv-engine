@@ -50,6 +50,7 @@ pub(crate) mod metadata;
 )]
 mod own;
 pub(crate) use own::kernel_refuses;
+pub use own::{Answer as CatalogAnswer, CatalogCommitter, RatifiedCommit, Reply as CatalogReply};
 pub(crate) mod prepared;
 pub(crate) mod protocol;
 pub(crate) mod replace;

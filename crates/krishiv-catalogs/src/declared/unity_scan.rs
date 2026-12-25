@@ -52,25 +52,40 @@ pub(super) struct ManagedRead {
 }
 
 impl ManagedRead {
-    /// The latest version UC has accepted and the commits it has not published to the log yet.
-    async fn tail(&self, relation: &str) -> Result<CatalogTail, KrishivError> {
-        let failed = |reason: &str| -> KrishivError {
-            KrishivCatalogFailure {
-                catalog: self.catalog.clone(),
-                relation_name: relation.to_owned(),
-                reason: reason.to_owned(),
-            }
-            .into()
-        };
+    /// An error of this catalog about the table.
+    pub(super) fn failed(&self, relation: &str, reason: &str) -> KrishivError {
+        KrishivCatalogFailure {
+            catalog: self.catalog.clone(),
+            relation_name: relation.to_owned(),
+            reason: reason.to_owned(),
+        }
+        .into()
+    }
+
+    /// Runs `ask` with the client, the caller, the schema and the table's name off the runtime's workers. It runs to
+    /// its end even when the future is dropped; an error here does not say whether the request was sent.
+    pub(super) async fn call<T: Send + 'static>(
+        &self,
+        relation: &str,
+        ask: impl FnOnce(&UnityClient, &RestCaller, &str, &str) -> T + Send + 'static,
+    ) -> Result<T, KrishivError> {
         let handle = tokio::runtime::Handle::try_current()
-            .map_err(|_| unsupported("reading a Delta table outside an async runtime"))?;
+            .map_err(|_| unsupported("using a Delta table outside an async runtime"))?;
         let client = Arc::clone(&self.client);
         let (caller, schema, name) = (self.caller.clone(), self.schema.clone(), self.name.clone());
-        let table = handle
-            .spawn_blocking(move || client.load_managed_table_as(&caller, &schema, &name))
+        handle
+            .spawn_blocking(move || ask(&client, &caller, &schema, &name))
             .await
             // The panic text stays out of the user's error.
-            .map_err(|_| failed("the call did not finish"))??
+            .map_err(|_| self.failed(relation, "the call did not finish"))
+    }
+
+    /// The latest version UC has accepted and the commits it has not published to the log yet.
+    async fn tail(&self, relation: &str) -> Result<CatalogTail, KrishivError> {
+        let failed = |reason: &str| self.failed(relation, reason);
+        let table = self
+            .call(relation, UnityClient::load_managed_table_as)
+            .await??
             .ok_or_else(|| failed("the table was dropped while the query opened it"))?;
         let version = |v: i64| u64::try_from(v).map_err(|_| failed("a negative table version"));
         let commits = table
