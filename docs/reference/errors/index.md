@@ -1710,6 +1710,7 @@ Krishiv raises.
 | [`DELTA_INVALID_CDC_RANGE`](delta.md#delta_invalid_cdc_range) | `22003` |
 | [`DELTA_INVALID_CHARACTERS_IN_COLUMN_NAMES`](delta.md#delta_invalid_characters_in_column_names) | `42K05` |
 | [`DELTA_INVALID_IDEMPOTENT_WRITES_OPTIONS`](delta.md#delta_invalid_idempotent_writes_options) | `42616` |
+| [`DELTA_INVALID_INVENTORY_SCHEMA`](delta.md#delta_invalid_inventory_schema) | `42000` |
 | [`DELTA_INVALID_ISOLATION_LEVEL`](delta.md#delta_invalid_isolation_level) | `25000` |
 | [`DELTA_INVALID_PROTOCOL_VERSION`](delta.md#delta_invalid_protocol_version) | `KD004` |
 | [`DELTA_LOG_FILE_NOT_FOUND`](delta.md#delta_log_file_not_found) | `42K03` |

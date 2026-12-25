@@ -250,6 +250,14 @@ SQLSTATE `42616`.
 Invalid options for idempotent Dataframe writes: <reason>
 ~~~
 
+## DELTA_INVALID_INVENTORY_SCHEMA
+
+SQLSTATE `42000`.
+
+~~~text
+The schema for the specified INVENTORY does not contain all of the required fields. Required fields are: <expectedSchema>
+~~~
+
 ## DELTA_INVALID_ISOLATION_LEVEL
 
 SQLSTATE `25000`.
