@@ -222,6 +222,14 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
   metrics of the deferred tables. `payload.rs`: `PayloadReader`, for rows that bring
   their own schema (JSON or VARIANT payload column): limits on the schema text, rows grouped by schema, each bad row
   returned with its reason. `dead_letter.rs`: the fixed columns of the dead letter table and its rows.
+  `shares.rs`: one table's commit in another task (`dynamicCommitters` above 1): `share_of`, `Request`, `Reply`, `run`.
+  The coordinator (`SinkTables::with_shares`) keeps the locks, the deferred files and the retries. After a share without
+  a reply it reads the newest intent again before it commits or skips, and uses no floor when a record is unreadable.
+  `requests.rs`: `Combiner` joins the requests to create or change one table and has one call per table in flight;
+  `Remote` asks the coordinator's combiner (`answer`) and falls back to the catalog when that gives no success in time.
+  `Ok` says only that the table changed: load it and fit the rows again, a limited number of times.
+  `resolve.rs`: `Resolver`, a task's tables by uuid with the answers for the last 10 row types. Rows that do not fit load
+  the table, then ask the `Changer` (at most 4 times). A conflict is kept, and looked at again once per epoch.
   `spread.rs`: `Spread` and `Salter`, the salt that deals the rows of a large table over several tasks.
 
 ## Known limits (PR-25d review)

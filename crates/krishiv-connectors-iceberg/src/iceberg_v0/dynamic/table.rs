@@ -350,6 +350,10 @@ impl<S: IntentStore + Send> Table for SinkTable<'_, S> {
         }
     }
 
+    async fn number_above(&self, n: u64) {
+        self.sink.intents.above(n).await;
+    }
+
     async fn write_intent(
         &self,
         group: u64,

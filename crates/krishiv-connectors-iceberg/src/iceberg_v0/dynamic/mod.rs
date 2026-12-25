@@ -12,6 +12,8 @@
 //! sections once, [`group`] all tables of a group side by side, and [`intent_writer`] puts the
 //! intents of tables that commit together into one record. [`writer`] writes one task's rows with
 //! a limit on open files, over the Parquet files of [`files`] and the spill runs of [`runs`].
+//! [`shares`] runs table commits in other tasks. [`requests`] joins the requests to create or change one table.
+//! [`resolve`] keeps a task's tables and the way each type of row is written to them.
 
 pub(crate) mod attempt;
 pub(crate) mod clean;
@@ -27,9 +29,12 @@ pub(crate) mod limits;
 pub(crate) mod options;
 pub(crate) mod payload;
 pub(crate) mod records;
+pub(crate) mod requests;
+pub(crate) mod resolve;
 pub(crate) mod retry;
 pub(crate) mod route;
 pub(crate) mod runs;
+pub(crate) mod shares;
 pub(crate) mod spread;
 pub(crate) mod staged;
 pub(crate) mod table;

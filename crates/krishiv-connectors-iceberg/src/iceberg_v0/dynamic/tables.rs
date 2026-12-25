@@ -19,8 +19,9 @@ use super::attempt::{History, OnLost, Order, Refused, Table, TableState, commit_
 use super::decide::walk;
 use super::defer::{Deferred, Files, Lag, Skipped, join};
 use super::group::{Failure, TableCommits, TableLocks};
-use super::intent::{Landed, TableIntent};
+use super::intent::{IntentId, Landed, TableIntent};
 use super::records::{Records, RecordsError};
+use super::shares::{Request, ShareRunner};
 use super::table::records_failure;
 
 /// Where the records of deferred and skipped sections are kept.
@@ -47,6 +48,21 @@ pub(crate) trait DeferStore<F>: Sync {
         group: u64,
         record: Skipped,
     ) -> impl Future<Output = Result<(), RecordsError>> + Send;
+
+    /// The newest intent of a table's branch.
+    fn newest_intent(
+        &self,
+        uuid: &str,
+        branch: &str,
+    ) -> impl Future<Output = Result<Newest, RecordsError>> + Send;
+}
+
+/// What the records say about a table's intents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Newest {
+    pub(crate) intent: Option<(IntentId, TableIntent)>,
+    /// Whether every record could be read, so that no newer intent can be missing.
+    pub(crate) proven: bool,
 }
 
 impl<F: Serialize + DeserializeOwned + Send + Sync> DeferStore<F> for Records {
@@ -65,6 +81,18 @@ impl<F: Serialize + DeserializeOwned + Send + Sync> DeferStore<F> for Records {
 
     async fn skip(&self, uuid: &str, group: u64, record: Skipped) -> Result<(), RecordsError> {
         self.write_skipped(uuid, group, record).await.map(drop)
+    }
+
+    async fn newest_intent(&self, uuid: &str, branch: &str) -> Result<Newest, RecordsError> {
+        let intents = self.intents().await?;
+        let proven = intents.proven_floor().is_some();
+        let mut newest_first = intents.records.into_iter().rev();
+        let intent = newest_first.find_map(|(id, tables)| {
+            let mut tables = tables.into_iter();
+            let intent = tables.find(|t| t.uuid == uuid && t.branch == branch)?;
+            Some((id, intent))
+        });
+        Ok(Newest { intent, proven })
     }
 }
 
@@ -98,6 +126,8 @@ struct Behind<T: Table> {
     lag: Option<Lag>,
     /// Groups whose record is of no use but may still be on disk.
     stale: BTreeSet<u64>,
+    /// Whether a share may have written an intent that this state does not know.
+    unsure: bool,
 }
 
 impl<T: Table> Default for Behind<T> {
@@ -107,6 +137,7 @@ impl<T: Table> Default for Behind<T> {
             deferred: BTreeMap::new(),
             lag: None,
             stale: BTreeSet::new(),
+            unsure: false,
         }
     }
 }
@@ -135,6 +166,8 @@ pub(crate) struct SinkTables<'a, T: Table, D> {
     locks: TableLocks<Behind<T>>,
     /// The deferred tables by uuid, readable while a table is locked.
     waiting: Mutex<BTreeMap<String, Waiting>>,
+    /// Where the commits run; in this task when none.
+    shares: Option<&'a dyn ShareRunner<T::File>>,
 }
 
 impl<'a, T, D> SinkTables<'a, T, D>
@@ -151,7 +184,68 @@ where
             max_age,
             locks: TableLocks::default(),
             waiting: Mutex::default(),
+            shares: None,
         }
+    }
+
+    /// Lets the commits of the groups and of the retries run in other tasks.
+    pub(crate) fn with_shares(mut self, shares: &'a dyn ShareRunner<T::File>) -> Self {
+        self.shares = Some(shares);
+        self
+    }
+
+    /// After a lost share, reads what it may have written. Returns the floor for the next commit
+    /// and whether this was needed.
+    async fn catch_up(
+        &self,
+        work: &Due<T>,
+        behind: &mut Behind<T>,
+    ) -> Result<(Option<u64>, bool), RecordsError> {
+        if !behind.unsure {
+            return Ok((work.floor, false));
+        }
+        let newest = self.store.newest_intent(&work.uuid, &work.branch).await?;
+        behind.state.current = None;
+        // An intent that is known is never given up for an older one.
+        let known = behind.state.intent.as_ref().map(|(id, _)| *id);
+        if newest.intent.as_ref().map(|(id, _)| *id) > known {
+            behind.state.intent = newest.intent;
+        }
+        // Without every record, "no intent" proves nothing.
+        Ok((work.floor.filter(|_| newest.proven), true))
+    }
+
+    /// Runs a table's commit in its share.
+    async fn commit_in_share(
+        &self,
+        shares: &dyn ShareRunner<T::File>,
+        work: &Due<T>,
+        behind: &mut Behind<T>,
+        (floor, fresh): (Option<u64>, bool),
+    ) -> Result<Vec<u64>, Failure<KrishivError>> {
+        let deferred = behind.deferred.iter();
+        let request = Request {
+            name: work.name.clone(),
+            uuid: work.uuid.clone(),
+            branch: work.branch.clone(),
+            floor,
+            fresh,
+            on_lost: work.on_lost,
+            deferred: deferred.map(|(group, d)| (*group, d.clone())).collect(),
+            group: work.group.clone(),
+            intent: behind.state.intent.clone().map(Into::into),
+        };
+        // Until the reply is here: this future may be dropped at the time limit.
+        behind.unsure = true;
+        behind.state.current = None;
+        let reply = shares.run(request).await.map_err(|e| Failure::Passing {
+            denied: false,
+            error: table_failed(&work.name, &format!("the task of its commit was lost: {e}")),
+        })?;
+        let (result, intent) = reply.into_parts();
+        behind.state.intent = intent;
+        behind.unsure = false;
+        result
     }
 
     /// Takes over what an earlier run deferred, before the first commit. A table that waited too
@@ -226,6 +320,10 @@ where
         mark: u64,
         mut current: T::Loaded,
     ) -> Result<(), Failure<KrishivError>> {
+        if let Some((id, _)) = &state.intent {
+            // A share may have written it.
+            work.table.number_above(id.n).await;
+        }
         let mut attempts = 0_u32;
         loop {
             let head = current.head();
@@ -276,11 +374,23 @@ where
 
     async fn commit(&self, work: &Due<T>) -> Result<(), Failure<KrishivError>> {
         let mut behind = self.locks.lock(&work.uuid).await;
+        let (floor, caught_up) = self
+            .catch_up(work, &mut behind)
+            .await
+            .map_err(records_failure)?;
+        let fresh = work.fresh && !caught_up;
+        if let Some(shares) = self.shares {
+            let taken = self
+                .commit_in_share(shares, work, &mut behind, (floor, fresh))
+                .await?;
+            self.done(&work.uuid, &mut behind, taken).await;
+            return Ok(());
+        }
         let order = Order {
             uuid: &work.uuid,
             branch: &work.branch,
-            floor: work.floor,
-            fresh: work.fresh,
+            floor,
+            fresh,
             on_lost: work.on_lost,
         };
         // Copies: the commit may be dropped at its time limit, and the sections then still wait.
@@ -347,6 +457,9 @@ where
         let mut sections = batch.sections;
         // An earlier attempt may have landed. Its rows must not be named as left out: they would
         // be written twice after a fall-back.
+        self.catch_up(work, &mut behind)
+            .await
+            .map_err(|e| error_of(records_failure(e)))?;
         behind.state.current = None;
         let current = match work.table.load().await {
             Ok(current) => Some(current),
