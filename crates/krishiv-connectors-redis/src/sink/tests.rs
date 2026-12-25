@@ -215,10 +215,9 @@ async fn rows_that_cannot_be_entries_are_refused() {
         ),
     ];
     for (columns, wanted) in cases {
-        let error = write(&sink, &[batch(columns)])
-            .await
-            .unwrap_err()
-            .to_string();
+        let error = write(&sink, &[batch(columns)]).await.unwrap_err();
+        assert_eq!(error.error_class().name(), "KRISHIV_REDIS_CLIENT_ERROR");
+        let error = error.to_string();
         assert!(error.contains(wanted), "{error}");
     }
     assert!(fake.commands("XADD").is_empty());
