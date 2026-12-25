@@ -246,6 +246,7 @@ def test_ratchet_cli_fails_on_lost_pass_or_low_rate(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as low:
         run({}, min_rate=90.0)  # under the floor
     assert low.value.code == 1
+    run({"counts": {"skip": 3}}, min_rate=80.0)  # skips count as not passed; the floor still applies
     with pytest.raises(SystemExit) as failed:
         run({"source": "static"})  # not a run
     assert failed.value.code not in (0, None)
