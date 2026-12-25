@@ -211,14 +211,13 @@ fn a_view_made_under_another_setting_reads_once_the_setting_is_the_same() {
     let dir = tempfile::tempdir().unwrap();
     let server = FakeMetastore::start(with_views(dir.path()));
     let cases = cases();
-    for (name, key, value) in [("zone", "spark.sql.session.timeZone", "Asia/Tokyo")] {
-        let query = &cases[name]["queries"][0];
-        let s = session(&server.address, &[]);
-        let e = read(&s, &here(query)).unwrap_err().to_string();
-        assert!(e.contains(key), "{e}");
-        s.conf().set(key, value).unwrap();
-        assert_eq!(read(&s, &here(query)).unwrap(), spark(query), "{name}");
-    }
+    let (name, key, value) = ("zone", "spark.sql.session.timeZone", "Asia/Tokyo");
+    let query = &cases[name]["queries"][0];
+    let s = session(&server.address, &[]);
+    let e = read(&s, &here(query)).unwrap_err().to_string();
+    assert!(e.contains(key), "{e}");
+    s.conf().set(key, value).unwrap();
+    assert_eq!(read(&s, &here(query)).unwrap(), spark(query), "{name}");
 }
 
 /// The text of a view runs in the ANSI mode stored with it, else by the version that made it, whatever the reader's is; the
