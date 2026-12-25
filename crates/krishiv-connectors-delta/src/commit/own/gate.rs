@@ -102,7 +102,7 @@ pub(in crate::commit) fn check_writable(
 
 /// Whether the kernel refuses to write a table [`check_writable`] takes, because its protocol
 /// supports a gated feature: listed at writer version 7, implied by versions 3 to 6.
-pub(in crate::commit) fn kernel_refuses(protocol: &ReadProtocol, writer: i32) -> bool {
+pub(crate) fn kernel_refuses(protocol: &ReadProtocol, writer: i32) -> bool {
     if writer == 7 {
         let mut listed = protocol.writer_features.iter().flatten();
         listed.any(|f| GATED.contains(&f.as_str()))

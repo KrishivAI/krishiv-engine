@@ -49,6 +49,7 @@ pub(crate) mod metadata;
     )
 )]
 mod own;
+pub(crate) use own::kernel_refuses;
 pub(crate) mod prepared;
 pub(crate) mod protocol;
 pub(crate) mod replace;
