@@ -6,6 +6,8 @@
 //! sorts and grouping run under the query's own memory budget and spill. A vector travels
 //! through them as `BINARY` (little-endian `f32`s) and is a list again only in the file.
 
+mod keyword;
+
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -40,7 +42,7 @@ use parquet::arrow::ArrowWriter;
 use parquet::file::properties::{EnabledStatistics, WriterProperties};
 use sha2::{Digest as _, Sha256};
 
-use super::manifest::{Folder, Pq, StoredFile};
+use super::manifest::{Folder, Keyword, Pq, StoredFile};
 use super::options::{IndexSpec, Kind, Metric};
 use super::pq::{self, Encoder};
 use crate::dataframe::DataFrame;
@@ -92,6 +94,7 @@ pub(super) struct Built {
     pub(super) list_files: Vec<StoredFile>,
     pub(super) files: Option<StoredFile>,
     pub(super) pq: Option<Pq>,
+    pub(super) keyword: Option<Keyword>,
 }
 
 /// Unregisters the build's memory consumer on every path, a dropped future included.
@@ -171,6 +174,37 @@ impl Source<'_> {
     /// build leaves what it wrote to the caller, which removes the build's folder.
     pub(super) async fn build(&self, folder: &Folder, build: &str) -> Result<Built, KrishivError> {
         self.check_key().await?;
+        let mut built = if self.spec.has_vectors() {
+            self.vectors(folder, build).await?
+        } else {
+            Built {
+                kind: Kind::None,
+                dimension: None,
+                rows: 0,
+                lists: 0,
+                seed: SEED,
+                centroids: None,
+                list_files: Vec::new(),
+                files: None,
+                pq: None,
+                keyword: None,
+            }
+        };
+        if let Some(column) = &self.spec.keyword {
+            let keyword = self.keyword(folder, build, column).await?;
+            if !self.spec.has_vectors() {
+                built.rows = keyword.documents;
+            }
+            if built.files.is_none() {
+                built.files = Some(store(folder, build, "files", &self.files_batch()?).await?);
+            }
+            built.keyword = Some(keyword);
+        }
+        Ok(built)
+    }
+
+    /// The vector part of a build.
+    async fn vectors(&self, folder: &Folder, build: &str) -> Result<Built, KrishivError> {
         let found = self.measure().await?;
         let none = Built {
             kind: Kind::None,
@@ -182,6 +216,7 @@ impl Source<'_> {
             list_files: Vec::new(),
             files: None,
             pq: None,
+            keyword: None,
         };
         let lists = match self.spec.kind {
             Kind::None => return Ok(none),
@@ -299,6 +334,7 @@ impl Source<'_> {
         ]);
         let out = Arc::clone(&schema);
         let frame = self.mapped(
+            &self.spec.column,
             &[
                 ("dim", DataType::Integer),
                 ("scored", DataType::Boolean),
@@ -479,6 +515,7 @@ impl Source<'_> {
         let schema = placed("hash", ArrowType::Int64);
         let out = Arc::clone(&schema);
         Ok(self.mapped(
+            &self.spec.column,
             &placed_columns("hash", DataType::Long),
             schema,
             Arc::new(move |batch| {
@@ -506,6 +543,7 @@ impl Source<'_> {
         let schema = placed("list", ArrowType::Int32);
         let out = Arc::clone(&schema);
         let frame = self.mapped(
+            &self.spec.column,
             &placed_columns("list", DataType::Integer),
             schema,
             Arc::new(move |batch| {
@@ -539,9 +577,15 @@ impl Source<'_> {
         Ok(frame.order_by([col("list"), col("file"), col("pos")]))
     }
 
-    /// The indexed column of every row with its place, through `map`.
-    fn mapped(&self, columns: &[(&str, DataType)], schema: SchemaRef, map: BatchMap) -> DataFrame {
-        let read = [ROW_FILE_COLUMN, ROW_POSITION_COLUMN, &self.spec.column]
+    /// The column `column` of every row with its place, through `map`.
+    fn mapped(
+        &self,
+        column: &str,
+        columns: &[(&str, DataType)],
+        schema: SchemaRef,
+        map: BatchMap,
+    ) -> DataFrame {
+        let read = [ROW_FILE_COLUMN, ROW_POSITION_COLUMN, column]
             .map(ColumnPath::new)
             .to_vec();
         let columns = columns

@@ -14,6 +14,7 @@ mod pq;
 mod property;
 mod search;
 mod show;
+mod words;
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -30,7 +31,7 @@ use krishiv_sql::ast::{AiIndex, AiIndexCommand, DdlName};
 use krishiv_types::DataType;
 
 use self::build::Source;
-use self::manifest::{Folder, Loaded, Manifest, Pointer};
+use self::manifest::{Folder, Keyword, Loaded, Manifest, Pointer};
 use self::options::IndexSpec;
 use self::property::{Held, On, Op, unsupported_table};
 use crate::dataframe::DataFrame;
@@ -131,14 +132,14 @@ fn position(columns: &[TableColumn], name: &str, case_sensitive: bool) -> Result
     })
 }
 
-/// The present name of the column `built` was made over.
-fn present_name<'a>(built: &'a Manifest, files: &'a DataFiles) -> &'a str {
+/// The present name of the column with the id `id`, `name` when the index was built.
+fn present_name<'a>(id: &str, name: &'a str, files: &'a DataFiles) -> &'a str {
     // Without ids in the table the id is the name.
     files
         .columns
         .iter()
-        .find(|(_, id)| *id == built.column_id)
-        .map_or(built.column.as_str(), |(name, _)| name.as_str())
+        .find(|(_, i)| i == id)
+        .map_or(name, |(name, _)| name.as_str())
 }
 
 /// Whether the folder may be deleted with its index: it is this table's, or was never published.
@@ -325,6 +326,7 @@ impl Session {
         let spec = IndexSpec {
             name: pointer.name.clone(),
             column: old.column.clone(),
+            keyword: old.keyword.as_ref().map(|k| k.column.clone()),
             key: old.key.clone(),
             kind: old.requested,
             metric: old.metric,
@@ -464,33 +466,71 @@ impl Session {
             .collect();
 
         let case_sensitive = probe.env.analysis.conf.case_sensitive;
-        let at = match wanted {
-            Wanted::Named => position(&columns, &spec.column, case_sensitive)?,
-            Wanted::Built(old) => position(&columns, present_name(old, &files), true)?,
-        };
-        let column = &columns[at];
-        let vectors =
-            matches!(&column.data_type, DataType::Array(a) if *a.element_type() == DataType::Float);
-        if !vectors {
+        let unsupported = |column: &TableColumn| -> KrishivError {
             let Names { index, table } = Names::new(&spec.name, on);
-            return Err(KrishivAiIndexUnsupportedColumn {
+            KrishivAiIndexUnsupportedColumn {
                 index,
                 table,
                 column: ident(&column.name),
                 r#type: column.data_type.simple_string(),
             }
-            .into());
-        }
-        spec.column.clone_from(&column.name);
+            .into()
+        };
+        let has_vectors = spec.has_vectors();
+        let keyword = match &spec.keyword {
+            None => None,
+            Some(name) => {
+                let built = match wanted {
+                    Wanted::Named => None,
+                    Wanted::Built(old) => old.keyword.as_ref(),
+                };
+                let at = match built {
+                    None => position(&columns, name, case_sensitive)?,
+                    Some(k) => position(
+                        &columns,
+                        present_name(&k.column_id, &k.column, &files),
+                        true,
+                    )?,
+                };
+                if columns[at].data_type != DataType::String {
+                    return Err(unsupported(&columns[at]));
+                }
+                Some(columns[at].name.clone())
+            }
+        };
+        let column = match &keyword {
+            Some(text) if !has_vectors => text.clone(),
+            _ => {
+                let at = match wanted {
+                    Wanted::Named => position(&columns, &spec.column, case_sensitive)?,
+                    Wanted::Built(old) => position(
+                        &columns,
+                        present_name(&old.column_id, &old.column, &files),
+                        true,
+                    )?,
+                };
+                let vectors = matches!(
+                    &columns[at].data_type,
+                    DataType::Array(a) if *a.element_type() == DataType::Float
+                );
+                if !vectors {
+                    return Err(unsupported(&columns[at]));
+                }
+                columns[at].name.clone()
+            }
+        };
+        spec.column = column;
+        spec.keyword = keyword;
         for key in &mut spec.key {
             let at = position(&columns, key, case_sensitive)?;
             key.clone_from(&columns[at].name);
         }
-        let column_id = files
-            .columns
-            .iter()
-            .find(|(name, _)| *name == spec.column)
-            .map_or_else(|| spec.column.clone(), |(_, id)| id.clone());
+        let id_of = |column: &str| {
+            let found = files.columns.iter().find(|(name, _)| name == column);
+            found.map_or_else(|| column.to_owned(), |(_, id)| id.clone())
+        };
+        let column_id = id_of(&spec.column);
+        let keyword_id = spec.keyword.as_deref().map(id_of);
         let version = files.version.clone();
         for (name, data_type) in [
             (ROW_FILE_COLUMN, DataType::Binary),
@@ -535,6 +575,10 @@ impl Session {
             list_files: built.list_files,
             files: built.files,
             pq: built.pq,
+            keyword: built
+                .keyword
+                .zip(keyword_id)
+                .map(|(k, column_id)| Keyword { column_id, ..k }),
         })
     }
 

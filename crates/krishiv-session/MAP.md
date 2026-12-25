@@ -93,7 +93,10 @@ query; `IdentityKey::limit_key` is the principal without groups, for per-princip
   count), spilling sort, one row group per list. `pq.rs` (ai-index-2) the product quantizer of `ivf_pq`: `subspaces` (parts of
   at most 4 numbers), `Encoder` (the build: `codebook.parquet` and one `codes-<n>.parquet` per list file, of residuals to
   the list's centroid), `Codes`/`Estimator` (the search); only a manifest that names `ivf_pq` is format 2, so older readers
-  still read `ivf_flat` builds. `show.rs` `SHOW AI INDEXES`. The folder is never under the table's own location:
+  still read `ivf_flat` builds. `build/keyword.rs` the text
+  column of `keyword 'bm25'`: one sorting pass writes `postings-<n>.parquet` (word, file, position, count, length) and
+  `terms.parquet` (each word, its number of texts and where its postings start); also format 2. `words.rs` the versioned rule
+  that cuts a text into words. `show.rs` `SHOW AI INDEXES`. The folder is never under the table's own location:
   `remove_orphan_files` and `VACUUM` would delete it.
   `search.rs` the read side: `open_vector_indexes` (from `session/planning.rs`, before planning) opens the index of every
   approximate search and hands the planner a `krishiv_exec::vector_search::VectorIndex`. A file of the read version is

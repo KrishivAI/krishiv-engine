@@ -258,6 +258,115 @@ fn an_index_of_codes_is_created_shown_refreshed_and_dropped() {
     assert!(w.folders().is_empty());
 }
 
+/// The rows of a file of the newest build of `folder`, sorted by `order`.
+fn stored(s: &Session, folder: &Path, columns: &str, name: &str, order: &str) -> Vec<String> {
+    let (_, m) = manifest(folder);
+    let file = &m["keyword"][name];
+    let file = if file.is_array() { &file[0] } else { file };
+    let path = folder.join(file["path"].as_str().unwrap());
+    ok(
+        s,
+        &format!(
+            "SELECT {columns} FROM parquet.`{}` ORDER BY {order}",
+            path.display()
+        ),
+    )
+}
+
+#[test]
+fn a_keyword_index_over_text_only_holds_each_word_with_its_texts() {
+    let w = World::new();
+    let s = w.open();
+    ok(&s, "CREATE TABLE d (id INT, body STRING) USING delta");
+    ok(
+        &s,
+        "INSERT INTO d VALUES (1, 'The cat, the CAT!'), (2, NULL), (3, ''), (4, 'a cat')",
+    );
+    ok(&s, "CREATE AI INDEX i ON d (body) OPTIONS (keyword 'bm25')");
+    let folder = w.folder();
+    let (_, m) = manifest(&folder);
+    let k = &m["keyword"];
+    // NULL is no text; the empty text is one without words.
+    assert_eq!((&k["documents"], &k["tokens"]), (&3.into(), &6.into()));
+    assert_eq!(k["column"], "body");
+    assert_eq!(m["min_reader"], 2);
+    let mut files = names(&folder.join(&builds(&folder)[0]));
+    files.sort();
+    assert_eq!(files.len(), 3, "{files:?}");
+    for (file, part) in files.iter().zip(["files", "postings-0", "terms"]) {
+        assert!(file.starts_with(part), "{files:?}");
+    }
+    assert_eq!(
+        stored(
+            &s,
+            &folder,
+            "term_id, term, df, postings_file, row_group, row",
+            "terms",
+            "term_id"
+        ),
+        ["0|a|1|0|0|0", "1|cat|2|0|0|1", "2|the|1|0|0|3"]
+    );
+    assert_eq!(
+        stored(&s, &folder, "term_id, tf, len", "postings", "term_id, tf"),
+        ["0|1|2", "1|1|2", "1|2|4", "2|2|4"]
+    );
+    let shown = ok(&s, "SHOW AI INDEXES ON d");
+    let row: Vec<&str> = shown[0].split('|').collect();
+    assert_eq!((row[2], row[3], row[6]), ("body", "none", "3"));
+    assert_ne!(row[4], "cosine", "an index without vectors has no metric");
+    assert_eq!(row[row.len() - 2], "body");
+
+    ok(&s, "INSERT INTO d VALUES (5, 'dog')");
+    ok(&s, "REFRESH AI INDEX i ON d");
+    let (_, m) = manifest(&folder);
+    assert_eq!(m["keyword"]["documents"], 4);
+    assert_eq!(m["keyword"]["tokens"], 7);
+    ok(&s, "DROP AI INDEX i ON d");
+    assert!(w.folders().is_empty());
+}
+
+#[test]
+fn an_index_has_vectors_and_words_side_by_side() {
+    let w = World::new();
+    let s = w.open();
+    table(&s, "t", 20);
+    ok(
+        &s,
+        "CREATE AI INDEX i ON t (v, TAG) OPTIONS (index_type 'ivf_flat', keyword 'bm25')",
+    );
+    let folder = w.folder();
+    let (_, m) = manifest(&folder);
+    assert_eq!((&m["column"], &m["rows"]), (&"v".into(), &20.into()));
+    assert_eq!(m["keyword"]["column"], "tag");
+    assert_eq!(
+        stored(&s, &folder, "term, df", "terms", "term"),
+        ["secret0|10", "secret1|10"]
+    );
+    let shown = ok(&s, "SHOW AI INDEXES ON t");
+    let row: Vec<&str> = shown[0].split('|').collect();
+    assert_eq!((row[2], row[3], row[4]), ("v", "ivf_flat", "cosine"));
+    assert_eq!(row[row.len() - 2], "tag");
+    let near = "SELECT id FROM vector_search(TABLE t, 'v', array(1.0, 0.0), top_k => 3)";
+    assert_eq!(ok(&s, near).len(), 3);
+}
+
+#[test]
+fn a_keyword_index_of_a_table_without_words_has_no_postings() {
+    let w = World::new();
+    let s = w.open();
+    ok(&s, "CREATE TABLE d (body STRING) USING delta");
+    ok(&s, "CREATE AI INDEX i ON d (body) OPTIONS (keyword 'bm25')");
+    let folder = w.folder();
+    let (_, m) = manifest(&folder);
+    assert_eq!(m["keyword"]["postings"], serde_json::json!([]));
+    assert_eq!(m["keyword"]["documents"], 0);
+    ok(&s, "INSERT INTO d VALUES (' - '), (NULL)");
+    ok(&s, "REFRESH AI INDEX i ON d");
+    let (_, m) = manifest(&folder);
+    assert_eq!(m["keyword"]["postings"], serde_json::json!([]));
+    assert_eq!(m["keyword"]["documents"], 1);
+}
+
 #[test]
 fn a_refresh_does_not_commit_to_the_table() {
     let w = World::new();
@@ -378,9 +487,21 @@ fn columns_and_tables_an_index_cannot_have_are_refused() {
     }
     refused(
         &s,
-        "CREATE AI INDEX i ON t (v) OPTIONS (keyword 'bm25')",
+        "CREATE AI INDEX i ON t (v) OPTIONS (keyword 'tfidf')",
         ErrorClass::KrishivAiIndexUnsupportedOption,
     );
+    for c in ["v", "id", "v, id", "tag, v", "tag, tag"] {
+        let class = if c == "tag, tag" {
+            ErrorClass::KrishivAiIndexUnsupportedOption
+        } else {
+            ErrorClass::KrishivAiIndexUnsupportedColumn
+        };
+        refused(
+            &s,
+            &format!("CREATE AI INDEX i ON t ({c}) OPTIONS (keyword 'bm25')"),
+            class,
+        );
+    }
     ok(&s, "INSERT INTO t VALUES (9, 'x', array(CAST(1 AS FLOAT)))");
     refused(
         &s,

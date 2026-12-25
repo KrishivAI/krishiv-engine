@@ -106,7 +106,7 @@
       },
       "UNSUPPORTED_COLUMN" : {
         "message" : [
-          "the column <column> has the type <type>. An index is built over one ARRAY of FLOAT column."
+          "the column <column> has the type <type>. An index is built over an ARRAY of FLOAT column, a STRING column for keyword search, or both."
         ]
       },
       "UNSUPPORTED_OPTION" : {

@@ -7,6 +7,7 @@
 //!   log/00000000000000000001.json     one manifest per build, the highest number is current
 //!   build-<uuid>/{centroids,lists-<n>,files}.parquet
 //!   build-<uuid>/{codebook,codes-<n>}.parquet      of an `ivf_pq` build
+//!   build-<uuid>/{terms,postings-<n>}.parquet      of a build with a text column
 //! ```
 //!
 //! A manifest is created with a conditional put, so of two refreshes that started from the same
@@ -20,6 +21,7 @@ use futures::{StreamExt as _, TryStreamExt as _};
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::files::{PathLocator, native_path};
 use krishiv_io::{IoContext, PutIfAbsent, StoreId};
+use krishiv_kernels::bm25::Bm25Params;
 use object_store::path::Path;
 use serde_json::{Map, Value, json};
 
@@ -27,7 +29,8 @@ use super::options::{Kind, Metric};
 
 /// The version of the pointer, and of a manifest every reader understands.
 pub(super) const FORMAT: u64 = 1;
-/// The version of a manifest that names `ivf_pq`, and the oldest reader that knows it.
+/// The version of a manifest that names `ivf_pq` or a text column, and the oldest reader that
+/// knows them.
 const FORMAT_PQ: u64 = 2;
 /// The newest `min_reader` this build understands.
 pub(super) const READER: u64 = 2;
@@ -150,10 +153,74 @@ impl Pq {
     }
 }
 
+/// The keyword part of a build with a text column.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Keyword {
+    /// The text column's name when it was built, and the id its table's format gives it.
+    pub(super) column: String,
+    pub(super) column_id: String,
+    /// BM25's two parameters.
+    pub(super) k1: f64,
+    pub(super) b: f64,
+    /// The version of the rule that cuts a text into words.
+    pub(super) tokenizer: u32,
+    /// The texts it covers, NULLs left out, and the words of all of them.
+    pub(super) documents: u64,
+    pub(super) tokens: u64,
+    pub(super) terms: StoredFile,
+    /// None when no text has a word.
+    pub(super) postings: Vec<StoredFile>,
+}
+
+impl Keyword {
+    fn to_json(&self) -> Value {
+        json!({
+            "column": self.column,
+            "column_id": self.column_id,
+            "k1": self.k1,
+            "b": self.b,
+            "tokenizer": self.tokenizer,
+            "documents": self.documents,
+            "tokens": self.tokens,
+            "terms": self.terms.to_json(),
+            "postings": self.postings.iter().map(StoredFile::to_json).collect::<Vec<_>>(),
+        })
+    }
+
+    fn of(value: &Value) -> Result<Self, String> {
+        let real = |name: &str| {
+            value
+                .get(name)
+                .and_then(Value::as_f64)
+                .ok_or_else(|| format!("'{name}' is missing or not a number"))
+        };
+        let (k1, b) = (real("k1")?, real("b")?);
+        if Bm25Params::new(k1, b).is_none() {
+            return Err(format!("'k1' is {k1} and 'b' is {b}"));
+        }
+        Ok(Self {
+            column: text(value, "column")?,
+            column_id: text(value, "column_id")?,
+            k1,
+            b,
+            tokenizer: small(value, "tokenizer")?,
+            documents: number(value, "documents")?,
+            tokens: number(value, "tokens")?,
+            terms: given(value, "terms")
+                .ok_or_else(|| "'terms' is missing".to_owned())
+                .and_then(StoredFile::of)?,
+            postings: array(value, "postings")?
+                .iter()
+                .map(StoredFile::of)
+                .collect::<Result<_, _>>()?,
+        })
+    }
+}
+
 /// One build of an index.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Manifest {
-    /// The indexed column's name when it was built, and the id its table's format gives it.
+    /// The indexed column's name (the text column's when it has no vectors) when it was built, and the id its table's format gives it.
     pub(super) column: String,
     pub(super) column_id: String,
     pub(super) key: Vec<String>,
@@ -167,7 +234,7 @@ pub(super) struct Manifest {
     pub(super) table_uuid: String,
     /// The table version it was built from.
     pub(super) version: String,
-    /// The vectors it covers.
+    /// The vectors it covers, or the texts of an index without vectors.
     pub(super) rows: u64,
     pub(super) lists: u32,
     pub(super) seed: u64,
@@ -179,10 +246,12 @@ pub(super) struct Manifest {
     pub(super) files: Option<StoredFile>,
     /// Given for an `ivf_pq` build.
     pub(super) pq: Option<Pq>,
+    /// Given for a build with a text column.
+    pub(super) keyword: Option<Keyword>,
 }
 
 /// A manifest as read.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Loaded {
     Ready(Box<Manifest>),
     /// Written for readers from version `required` on.
@@ -232,16 +301,20 @@ fn kind(value: &Value, name: &str) -> Result<Kind, String> {
 }
 
 impl Manifest {
+    /// Whether `column` holds vectors.
+    pub(super) fn has_vectors(&self) -> bool {
+        self.keyword
+            .as_ref()
+            .is_none_or(|k| k.column != self.column)
+    }
+
     pub(super) fn to_text(&self) -> String {
         let file = |f: &Option<StoredFile>| f.as_ref().map_or(Value::Null, StoredFile::to_json);
         let mut out = Map::new();
         let mut put = |name: &str, value: Value| out.insert(name.to_owned(), value);
         // Older engines go on reading every build that says nothing they do not know.
-        let format = if [self.kind, self.requested].contains(&Kind::IvfPq) {
-            FORMAT_PQ
-        } else {
-            FORMAT
-        };
+        let newer = self.keyword.is_some() || [self.kind, self.requested].contains(&Kind::IvfPq);
+        let format = if newer { FORMAT_PQ } else { FORMAT };
         put("format", format.into());
         put("min_reader", format.into());
         put("index_type", self.kind.name().into());
@@ -266,6 +339,9 @@ impl Manifest {
         put("files", file(&self.files));
         if let Some(pq) = &self.pq {
             put("pq", pq.to_json());
+        }
+        if let Some(keyword) = &self.keyword {
+            put("keyword", keyword.to_json());
         }
         Value::Object(out).to_string()
     }
@@ -327,6 +403,7 @@ impl Manifest {
                 .collect::<Result<_, _>>()?,
             files: file("files")?,
             pq: given(value, "pq").map(Pq::of).transpose()?,
+            keyword: given(value, "keyword").map(Keyword::of).transpose()?,
         })
     }
 }
@@ -557,6 +634,7 @@ pub(super) fn sample(build: &str) -> Manifest {
         list_files: vec![file("lists-0.parquet")],
         files: Some(file("files.parquet")),
         pq: None,
+        keyword: None,
     }
 }
 
@@ -602,6 +680,59 @@ mod tests {
             codebook: file("codebook.parquet"),
             code_files: vec![file("codes-0.parquet")],
         }
+    }
+
+    fn sample_keyword(build: &str) -> Keyword {
+        let file = |name: &str| StoredFile {
+            path: format!("{build}/{name}.parquet"),
+            size: 7,
+            sha256: "ab".to_owned(),
+        };
+        Keyword {
+            column: "body".to_owned(),
+            column_id: "4".to_owned(),
+            k1: 1.2,
+            b: 0.75,
+            tokenizer: 1,
+            documents: 3,
+            tokens: 12,
+            terms: file("terms"),
+            postings: vec![file("postings-0")],
+        }
+    }
+
+    #[test]
+    fn a_keyword_part_reads_back_and_needs_the_newer_reader() {
+        let mut manifest = Manifest {
+            keyword: Some(sample_keyword("build-1")),
+            ..sample("build-1")
+        };
+        assert!(manifest.has_vectors());
+        let text = manifest.to_text();
+        assert_eq!(
+            Manifest::parse(text.as_bytes()),
+            Loaded::Ready(Box::new(manifest.clone()))
+        );
+        let written: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(written["min_reader"], json!(2));
+        for (name, bad) in [
+            ("k1", json!(-1.0)),
+            ("b", json!(1.5)),
+            ("tokenizer", Value::Null),
+            ("documents", json!("3")),
+            ("terms", Value::Null),
+            (
+                "postings",
+                json!([{"path": "../x", "size": 1, "sha256": ""}]),
+            ),
+        ] {
+            let mut broken = written.clone();
+            broken["keyword"][name] = bad;
+            let read = Manifest::parse(broken.to_string().as_bytes());
+            assert!(matches!(read, Loaded::Damaged(_)), "{name}: {read:?}");
+        }
+        manifest.column = "body".to_owned();
+        assert!(!manifest.has_vectors());
     }
 
     #[test]
