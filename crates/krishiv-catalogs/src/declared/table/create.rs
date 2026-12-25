@@ -85,6 +85,19 @@ pub(super) fn request(info: &TableInfo) -> Result<Value, KrishivError> {
     Ok(body)
 }
 
+/// [`request`] for a staged create: the catalog answers the metadata the table would have and
+/// holds nothing until the first commit.
+///
+/// # Errors
+/// [`request`]'s.
+pub(super) fn staged_request(info: &TableInfo) -> Result<Value, KrishivError> {
+    let mut body = request(info)?;
+    if let Some(object) = body.as_object_mut() {
+        object.insert("stage-create".to_owned(), json!(true));
+    }
+    Ok(body)
+}
+
 /// The table properties: `provider` is Spark's `USING`, which Iceberg reads as the file format.
 fn properties(info: &TableInfo) -> Result<BTreeMap<String, String>, KrishivError> {
     let mut properties = info.properties.clone();

@@ -13,12 +13,12 @@ use krishiv_common::error::{
 use krishiv_plan::analyzer::{
     BoxFuture, CreateMode, NamespaceChange, NamespaceInfo, TableIdent, TableInfo,
 };
-use krishiv_session::catalog_registry::{CallerWrite, CatalogCaller};
+use krishiv_session::catalog_registry::{CallerWrite, CatalogCaller, LoadedDeclared};
 
 use super::{RestCatalog, SharedCache, create, unsupported};
 use crate::declared::vended::VendedCache;
 use crate::declared::{quoted, rest_caller};
-use crate::iceberg_rest::Ddl;
+use crate::iceberg_rest::{Ddl, Staged};
 
 /// Drops what a change makes stale when it is dropped. It moves into the blocking call, so it
 /// runs after the request returns, also when the statement's future was dropped while the
@@ -233,6 +233,47 @@ impl CallerWrite for RestCatalog {
                 .into()),
             }
         })
+    }
+
+    fn stage_create_table<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        info: TableInfo,
+        mode: CreateMode,
+    ) -> Option<BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>>> {
+        Some(Box::pin(async move {
+            let who = rest_caller(caller);
+            let id = &info.ident;
+            let (namespace, table) = (id.namespace.clone(), id.name.clone());
+            let body = match create::staged_request(&info) {
+                Ok(body) => body,
+                // As `create_table`: an existing table is left alone whatever the statement asks.
+                Err(error) if mode == CreateMode::IgnoreIfExists => {
+                    let found = self
+                        .blocking(move |c| c.load_table_as(&who, &namespace, &table))
+                        .await?;
+                    return found.map_or(Err(error), |_| Ok(None));
+                }
+                Err(error) => return Err(error),
+            };
+            let answer = self
+                .blocking(move |c| c.stage_create_table_as(&who, &namespace, &table, &body))
+                .await?;
+            match answer {
+                Staged::Table(found) => self
+                    .staged_table(caller, &id.namespace, &id.name, *found)
+                    .map(Some),
+                Staged::Exists if mode == CreateMode::IgnoreIfExists => Ok(None),
+                Staged::Exists => Err(TableOrViewAlreadyExists {
+                    relation_name: format!("{}.{}", schema_name(&id.namespace), quoted(&id.name)),
+                }
+                .into()),
+                Staged::Missing => Err(SchemaNotFound {
+                    schema_name: schema_name(&id.namespace),
+                }
+                .into()),
+            }
+        }))
     }
 
     fn drop_table<'a>(

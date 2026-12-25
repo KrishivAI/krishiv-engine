@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The namespace and table DDL calls of the Iceberg REST protocol: `createNamespace`,
-//! `updateProperties`, `dropNamespace`, `createTable` and `dropTable`.
+//! `updateProperties`, `dropNamespace`, `createTable` (also staged) and `dropTable`.
 
 use krishiv_common::error::KrishivError;
 use krishiv_common::secret::wipe_bytes;
@@ -12,7 +12,7 @@ use super::{
     relation,
 };
 use crate::iceberg_rest::transport::Request;
-use crate::iceberg_rest::types;
+use crate::iceberg_rest::types::{self, LoadedTable};
 
 /// What the catalog answered to a DDL call it did not fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +25,17 @@ pub(crate) enum Ddl {
     Exists,
     /// The namespace to drop still holds something.
     NotEmpty,
+}
+
+/// What the catalog answered to a staged `createTable`.
+#[derive(Debug)]
+pub(crate) enum Staged {
+    /// The metadata the table would have; nothing is in the catalog yet.
+    Table(Box<LoadedTable>),
+    /// The namespace is not there.
+    Missing,
+    /// The table is there already.
+    Exists,
 }
 
 impl RestClient {
@@ -98,6 +109,50 @@ impl RestClient {
         )
     }
 
+    /// `createTable` with `"stage-create": true` in `body`: the catalog answers the table it would
+    /// make (and its credentials), and the first commit creates it. The same delegation header,
+    /// location rules and refusals as `loadTable`.
+    pub(crate) fn stage_create_table_as(
+        &self,
+        caller: &RestCaller,
+        namespace: &[String],
+        table: &str,
+        body: &serde_json::Value,
+    ) -> Result<Staged, KrishivError> {
+        let max_depth = self.config.limits.max_depth;
+        let staged = self.send(
+            caller,
+            namespace,
+            Some(table),
+            Some(body.to_string().as_bytes()),
+            self.delegation_headers(),
+            |c, server| {
+                let ns = namespace_path(namespace, &server.separator);
+                c.url(server, &["namespaces", &ns, "tables"])
+            },
+            |status, body| {
+                if status == 200 {
+                    let loaded =
+                        types::parse_limited(body, max_depth).and_then(LoadedTable::from_json)?;
+                    return Ok(Staged::Table(Box::new(loaded)));
+                }
+                match answer(status, body)? {
+                    Ddl::Missing => Ok(Staged::Missing),
+                    Ddl::Exists => Ok(Staged::Exists),
+                    Ddl::Done | Ddl::NotEmpty => Err(RestError::Status {
+                        status,
+                        kind: None,
+                        message: None,
+                    }),
+                }
+            },
+        )?;
+        if let Staged::Table(loaded) = &staged {
+            self.check_answer(&relation(namespace, Some(table)), loaded)?;
+        }
+        Ok(staged)
+    }
+
     /// `DELETE /v1/{prefix}/namespaces/{ns}/tables/{table}`, with `purgeRequested` when `purge`.
     pub(crate) fn drop_table_as(
         &self,
@@ -127,10 +182,28 @@ impl RestClient {
         body: Option<&[u8]>,
         url: impl FnOnce(&Self, &Server) -> Result<Url, RestError>,
     ) -> Result<Ddl, KrishivError> {
+        self.send(caller, namespace, table, body, Vec::new(), url, answer)
+    }
+
+    /// [`ddl`](Self::ddl) with more headers, read by `read`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one request; each argument is one part of it"
+    )]
+    fn send<T>(
+        &self,
+        caller: &RestCaller,
+        namespace: &[String],
+        table: Option<&str>,
+        body: Option<&[u8]>,
+        more_headers: Vec<(&'static str, String)>,
+        url: impl FnOnce(&Self, &Server) -> Result<Url, RestError>,
+        read: impl Fn(u16, &[u8]) -> Result<T, RestError>,
+    ) -> Result<T, KrishivError> {
         let deadline = self.deadline();
         let server = self.server(caller, deadline)?;
         let what = relation(namespace, table);
-        let run = || -> Result<Ddl, RestError> {
+        let run = || -> Result<T, RestError> {
             check_namespace(namespace, table)?;
             let url = url(self, &server)?;
             let headers = self.act_as(caller)?;
@@ -142,6 +215,7 @@ impl RestClient {
                 request.delete = body.is_none();
                 request.json = body.map(<[u8]>::to_vec);
                 request.headers.extend(headers.clone());
+                request.headers.extend(more_headers.clone());
                 request.bearer.clone_from(&bearer);
                 let mut response = self.http.call(request, deadline)?;
                 if response.status == 401
@@ -155,7 +229,7 @@ impl RestClient {
                     retried = true;
                     continue;
                 }
-                let result = answer(response.status, &response.body);
+                let result = read(response.status, &response.body);
                 wipe_bytes(&mut response.body);
                 return result;
             }

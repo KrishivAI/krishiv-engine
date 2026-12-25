@@ -78,6 +78,9 @@ TABLE`. `CREATE TABLE` takes columns, `COMMENT`, `TBLPROPERTIES`, `LOCATION`, `P
 EXISTS`; partition transforms, column comments and column defaults are refused. `DROP SCHEMA` drops only an empty
 schema, with or without `CASCADE`, as Iceberg's Spark catalog does.
 
+`CREATE TABLE ... AS SELECT` stages the table, writes the query's rows and creates the table with them in one commit,
+so a failed query leaves no table.
+
 ## Declare a catalog
 
 A catalog is declared by settings. In server mode they are startup settings; an embedded session sets them on its

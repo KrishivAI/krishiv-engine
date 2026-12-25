@@ -15,7 +15,7 @@ impl Session {
         original: &str,
         ids: &[krishiv_sql::ast::Span],
     ) -> Result<DataFrame, KrishivError> {
-        if let Some(done) = self.declared_create_table(t, original).await? {
+        if let Some(done) = self.declared_create_table(t, original, ids).await? {
             return Ok(done);
         }
         let env = self.query_env();

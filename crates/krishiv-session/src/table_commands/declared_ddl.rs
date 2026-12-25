@@ -4,13 +4,14 @@
 //! catalog is current, for a table), and the catalog's write half ([`CatalogWrite`]) makes the
 //! change under the session's principal. A catalog without `option.write` refuses by name.
 //!
-//! Not here, refused by name: `CREATE OR REPLACE`, a CTAS, `CREATE TABLE LIKE`, `ALTER TABLE`
+//! Not here, refused by name: `CREATE OR REPLACE`, `CREATE TABLE LIKE`, `ALTER TABLE`
 //! and `RENAME` (the catalog refuses them), `TEMPORARY`, and the clauses a catalog table cannot hold.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
+use krishiv_exec::planner::WriteMode;
 use krishiv_plan::analyzer::{
     Catalog, CreateMode, NamespaceChange, NamespaceInfo, TableColumn, TableIdent,
 };
@@ -137,12 +138,16 @@ impl Session {
         Ok(Some(self.empty_frame().await?))
     }
 
-    /// `CREATE TABLE` (columns, `USING`, `LOCATION`, `COMMENT`) in a declared catalog; `None`
-    /// when the name is no declared catalog's.
+    /// `CREATE TABLE` (columns or `AS SELECT`, `USING`, `LOCATION`, `COMMENT`) in a declared
+    /// catalog; `None` when the name is no declared catalog's.
+    ///
+    /// `AS SELECT` stages the table, writes the query's rows and commits once, so the catalog
+    /// never holds it without them.
     pub(crate) async fn declared_create_table(
         &self,
         t: &CreateTable,
         original: &str,
+        ids: &[krishiv_sql::ast::Span],
     ) -> Result<Option<DataFrame>, KrishivError> {
         let env = self.query_env();
         let Some(parts) = self.declared_write_parts(&t.name, &env)? else {
@@ -162,11 +167,6 @@ impl Session {
         }
         if t.temporary {
             return Err(unsupported("CREATE TEMPORARY TABLE"));
-        }
-        if t.as_query.is_some() {
-            return Err(unsupported(
-                "CREATE TABLE ... AS SELECT in a declared catalog",
-            ));
         }
         if t.bucket.is_some() {
             return Err(unsupported(
@@ -208,8 +208,30 @@ impl Session {
                 "CREATE TABLE USING delta in a declared catalog (the Delta log is not written yet)",
             ));
         }
+        // The query of `AS SELECT` is analyzed before the catalog is asked about the table, as
+        // Spark does; its columns are all nullable (`query.schema.asNullable`).
+        let (described, analysis) = match &t.as_query {
+            Some(query) => {
+                let plan = krishiv_sql::lower_identified(
+                    query,
+                    self.next_source_id(),
+                    self.parser_options().case_sensitive,
+                    ids,
+                )
+                .map_err(|e| e.error)?;
+                let analysis = DataFrame::new(self.clone(), Arc::clone(plan.root()))
+                    .action_analysis()
+                    .await?;
+                crate::char_write::refuse_indeterminate_schema(&analysis.analyzed)?;
+                let described = crate::char_write::output_columns(&analysis.analyzed, Some(true));
+                let names: Vec<String> = described.iter().map(|c| c.name.clone()).collect();
+                crate::partitions::check_duplicates(&names, env.analysis.conf.case_sensitive)?;
+                (described, Some(analysis))
+            }
+            None => (self.columns_of(t, original)?, None),
+        };
         let mut columns: Vec<TableColumn> = Vec::new();
-        for c in self.columns_of(t, original)? {
+        for c in described {
             if c.default.is_some() || c.comment.is_some() {
                 return Err(unsupported(
                     "column DEFAULT and COMMENT in a declared catalog",
@@ -245,7 +267,15 @@ impl Session {
         } else {
             CreateMode::ErrorIfExists
         };
-        write.create_table(info, mode).await?;
+        let Some(analysis) = analysis else {
+            write.create_table(info, mode).await?;
+            return Ok(Some(self.empty_frame().await?));
+        };
+        // The staged table is loaded by the analysis that is planned, where the writer looks.
+        if let Some(meta) = analysis.env.catalog.stage_declared(info, mode).await? {
+            self.run_declared_write(&analysis, &meta, WriteMode::Append, BTreeMap::new())
+                .await?;
+        }
         Ok(Some(self.empty_frame().await?))
     }
 

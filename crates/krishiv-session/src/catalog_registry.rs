@@ -387,6 +387,19 @@ pub trait CallerWrite: Send + Sync {
         mode: CreateMode,
     ) -> BoxFuture<'a, Result<bool, KrishivError>>;
 
+    /// The first half of `CREATE TABLE ... AS SELECT`: the table of `info` described but not yet
+    /// visible, whose first commit creates it; `Ok(None)` when it exists and `mode` ignores that.
+    /// `None` when the catalog cannot stage a table, as by default: the statement is then refused.
+    fn stage_create_table<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        info: TableInfo,
+        mode: CreateMode,
+    ) -> Option<BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>>> {
+        let _ = (caller, info, mode);
+        None
+    }
+
     /// As [`CatalogWrite::drop_table`], for `caller`.
     fn drop_table<'a>(
         &'a self,
@@ -1561,6 +1574,40 @@ impl DeclaredView {
             self.principal.as_deref(),
             self.inbound.as_ref(),
         )
+    }
+
+    /// Stages the table `info` names, for a `CREATE TABLE ... AS SELECT`: the catalog holds it
+    /// only once the query's write commits, and this query loads it as its write target. `None`
+    /// when it exists and `mode` leaves it.
+    ///
+    /// # Errors
+    /// `UNSUPPORTED_FEATURE` when the catalog cannot stage a table; the catalog's failures.
+    pub(crate) async fn stage_create(
+        &self,
+        info: TableInfo,
+        mode: CreateMode,
+    ) -> Result<Option<TableMeta>, KrishivError> {
+        let name = info.ident.catalog.clone();
+        let refused = || -> KrishivError {
+            krishiv_common::error::UnsupportedFeatureCatalogOperation {
+                catalog_name: format!("`{name}`"),
+                operation: "CREATE TABLE ... AS SELECT".to_owned(),
+            }
+            .into()
+        };
+        let (catalog, caller) = self.built(&name).ok_or_else(refused)??;
+        let stage = catalog
+            .as_write()
+            .and_then(|w| w.stage_create_table(&caller, info, mode))
+            .ok_or_else(refused)?;
+        let Some(loaded) = stage.await? else {
+            return Ok(None);
+        };
+        if let Some(table) = loaded.table {
+            self.loads
+                .record((loaded.meta.ident.parts(), loaded.meta.version), table);
+        }
+        Ok(Some(loaded.meta))
     }
 
     /// The canonical name of the visible catalog `name` (any letter case).

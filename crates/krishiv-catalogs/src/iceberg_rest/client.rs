@@ -55,7 +55,7 @@ use crate::location::{LocationPolicy, check_location, check_scheme};
 #[path = "client_ddl.rs"]
 mod ddl;
 #[cfg(feature = "session")]
-pub(crate) use ddl::Ddl;
+pub(crate) use ddl::{Ddl, Staged};
 
 /// The endpoint `loadCredentials` is advertised as.
 const LOAD_CREDENTIALS: &str = "GET /v1/{prefix}/namespaces/{namespace}/tables/{table}/credentials";
@@ -786,11 +786,17 @@ impl RestClient {
         let Some(loaded) = run().map_err(self.fail(&what))? else {
             return Ok(None);
         };
+        self.check_answer(&what, &loaded)?;
+        Ok(Some(loaded))
+    }
+
+    /// What a loaded or staged table may not ask for.
+    fn check_answer(&self, what: &str, loaded: &LoadedTable) -> Result<(), KrishivError> {
         // Krishiv's own text (the analyzer shows it, unlike a provider's failure).
         let unsupported = |feature: &str| -> KrishivError {
             KrishivCatalogTableUnsupported {
                 catalog: quoted(&self.name),
-                relation_name: what.clone(),
+                relation_name: what.to_owned(),
                 feature: feature.to_owned(),
             }
             .into()
@@ -805,11 +811,9 @@ impl RestClient {
         {
             return Err(unsupported("Iceberg REST server-side scan planning"));
         }
-        self.check_locations(&what, &loaded)?;
-        Ok(Some(loaded))
+        self.check_locations(what, loaded)
     }
 
-    /// `X-Iceberg-Access-Delegation` as `loadTable` and a commit send it.
     /// `x-krishiv-act-as-user` naming `caller`'s end user (percent-encoded, as Krishiv's Connect listener reads
     /// it) when the catalog acts for its users (`option.actAsUser`); nothing otherwise.
     ///
