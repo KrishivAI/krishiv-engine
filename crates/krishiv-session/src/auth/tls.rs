@@ -32,7 +32,7 @@ use rustls::{
 };
 
 use super::mtls::{ClientCertificates, MtlsConfig};
-use super::secret_ref::{invalid, read_private_file, read_public_file};
+use super::secret_ref::{invalid, read_key_file, read_public_file};
 use super::tls_config::{CERT_KEY, KEY_KEY, MIN_VERSION_KEY, TlsConfig};
 
 /// The longest certificate chain or CA file read.
@@ -302,7 +302,7 @@ fn load_key(
     if chain.is_empty() {
         return Err(invalid(CERT_KEY, &shown(cert_file), "holds no certificate"));
     }
-    let key_pem = read_private_file(KEY_KEY, key_file, MAX_KEY_FILE_BYTES)?;
+    let key_pem = read_key_file(KEY_KEY, key_file, MAX_KEY_FILE_BYTES)?;
     let key = PrivateKeyDer::from_pem_slice(key_pem.expose_secret().as_bytes())
         .map_err(|_| invalid(KEY_KEY, &shown(key_file), "not a PEM private key"))?;
     CertifiedKey::from_der(chain, key, provider).map_err(|e| {

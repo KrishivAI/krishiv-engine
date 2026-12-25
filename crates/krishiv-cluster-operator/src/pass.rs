@@ -5,7 +5,7 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
 use kube::ResourceExt;
 use kube::api::DynamicObject;
 
-use crate::cluster::{ApiError, Cluster};
+use crate::cluster::{ApiError, Cluster, Notice};
 use crate::crd::KrishivCluster;
 use crate::decide::{Next, Seen, Step, decide, refused};
 use crate::objects::{desired, nodes_name, pod_name};
@@ -68,22 +68,38 @@ pub async fn run(
             Step::DeletePod { name, read } => api.delete_pod(name, read).await,
         };
         match answer {
-            Ok(()) => tracing::info!(cluster = name, "{}", describe(step)),
+            Ok(()) => {
+                tracing::info!(cluster = name, "{}", describe(step));
+                let notice = Notice {
+                    warning: false,
+                    reason: reason(step),
+                    message: describe(step),
+                };
+                notify(api, &cluster, &notice, now).await;
+            }
             // Somebody else wrote first: read again.
             Err(e) if e.code() == Some(409) => decision.again = Next::Soon,
             // The user sees why. The same write would be refused again, so it waits for the resync; a 500 (an
-            // admission webhook that does not answer, for example) may pass, so it is tried again.
+            // admission webhook that does not answer, for example) may pass, so its first one is tried again soon.
             Err(ApiError::Status { code, message }) if matches!(code, 400 | 403 | 422 | 500) => {
-                if code == 500 {
-                    decision.again = Next::Soon;
-                }
                 tracing::warn!(
                     cluster = name,
                     code,
                     "{} refused: {message}",
                     describe(step)
                 );
-                refused(&mut decision.status, &cluster, now, message);
+                refused(&mut decision.status, &cluster, now, message.clone());
+                if cluster.status.as_ref() != Some(&decision.status) {
+                    if code == 500 {
+                        decision.again = Next::Soon;
+                    }
+                    let notice = Notice {
+                        warning: true,
+                        reason: "WriteRefused",
+                        message: format!("cannot {}: {message}", describe(step)),
+                    };
+                    notify(api, &cluster, &notice, now).await;
+                }
                 break;
             }
             Err(e) => return Err(e.into()),
@@ -98,6 +114,22 @@ pub async fn run(
         }
     }
     Ok(decision.again)
+}
+
+/// Writes an Event. The status says all that matters, so a pass goes on without one.
+async fn notify(api: &impl Cluster, cluster: &KrishivCluster, notice: &Notice, now: &Time) {
+    if let Err(e) = api.notify(cluster, notice, now).await {
+        tracing::warn!(cluster = cluster.name_any(), "no event written: {e}");
+    }
+}
+
+/// The reason of the Event for a step that was carried out.
+fn reason(step: &Step) -> &'static str {
+    match step {
+        Step::CreateService(_) | Step::CreateStatefulSet(_) => "Created",
+        Step::ReplaceService(_) | Step::ReplaceStatefulSet(_) => "Updated",
+        Step::DeletePod { .. } => "PodReplaced",
+    }
 }
 
 fn describe(step: &Step) -> String {
@@ -131,6 +163,7 @@ mod tests {
         seen: Seen,
         set_answer: Option<ApiError>,
         writes: RefCell<Vec<String>>,
+        notices: RefCell<Vec<Notice>>,
         status: RefCell<Option<KrishivClusterStatus>>,
     }
 
@@ -191,6 +224,16 @@ mod tests {
             *self.status.borrow_mut() = Some(status.clone());
             Ok(())
         }
+        // Refused: a pass must not depend on it.
+        async fn notify(
+            &self,
+            _: &KrishivCluster,
+            notice: &Notice,
+            _: &Time,
+        ) -> Result<(), ApiError> {
+            self.notices.borrow_mut().push(notice.clone());
+            self::status(403).map_or(Ok(()), Err)
+        }
     }
 
     fn raw(cluster: &KrishivCluster) -> DynamicObject {
@@ -214,6 +257,9 @@ mod tests {
         let writes = ["create a-nodes", "create a", "create set a"];
         assert_eq!(*fake.writes.borrow(), writes);
         assert!(fake.status.borrow().is_some());
+        let notices = fake.notices.take();
+        assert_eq!(notices.len(), 3);
+        assert!(notices.iter().all(|n| n.reason == "Created" && !n.warning));
 
         let fake = Fake {
             seen: settled(&cluster, up()),
@@ -256,8 +302,16 @@ mod tests {
         assert_eq!(pass(&fake, &cluster()).await.unwrap(), Next::Soon);
         let fake = answered(status(500));
         assert_eq!(pass(&fake, &cluster()).await.unwrap(), Next::Soon);
-        let shown = fake.status.take().unwrap().conditions;
-        assert!(shown.iter().any(|c| c.reason == "WriteRefused"));
+        let shown = fake.status.take().unwrap();
+        assert!(shown.conditions.iter().any(|c| c.reason == "WriteRefused"));
+        let warned = |fake: &Fake| fake.notices.borrow().iter().filter(|n| n.warning).count();
+        assert_eq!(warned(&fake), 1);
+        // The same answer again is neither told again nor tried again before the resync.
+        let mut told = cluster();
+        told.status = Some(shown);
+        let fake = answered(status(500));
+        assert_eq!(pass(&fake, &told).await.unwrap(), Next::Later);
+        assert_eq!(warned(&fake), 0);
         let fake = answered(status(503));
         assert!(matches!(
             pass(&fake, &cluster()).await,

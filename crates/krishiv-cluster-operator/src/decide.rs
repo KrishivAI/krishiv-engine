@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use k8s_openapi::api::apps::v1::StatefulSet;
+use k8s_openapi::api::apps::v1::{StatefulSet, StatefulSetSpec};
 use k8s_openapi::api::core::v1::{ContainerState, ContainerStatus, Pod, Service};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition, ObjectMeta, Time};
 use kube::ResourceExt;
@@ -129,7 +129,7 @@ pub fn decide(
             "sc://{name}.{namespace}.svc:{CONNECT_PORT}/;use_ssl=true"
         )),
         coordinators: pod.map(|p| coordinator(cluster, p)).into_iter().collect(),
-        last_end: last_end(cluster, pod),
+        last_end: last_end(cluster, seen.pod.as_ref(), conflict.is_some()),
         conditions: Vec::new(),
     };
     let upgrading = match &conflict {
@@ -137,7 +137,7 @@ pub fn decide(
         Some(_) => (false, "AsExpected".to_owned(), String::new()),
     };
     let refused = desired.as_ref().err();
-    let refused = refused.map(|e| ("InvalidSpec".to_owned(), e.to_string()));
+    let refused = refused.map(|e| (e.reason().to_owned(), e.to_string()));
     let ready = ready(cluster, pod, conflict.as_ref(), refused.as_ref());
     set(&mut status, cluster, now, READY, ready);
     set(&mut status, cluster, now, UPGRADING, upgrading);
@@ -230,11 +230,9 @@ fn writes(desired: &Desired, seen: &Seen) -> Vec<Step> {
         }
     }
     let want = &desired.stateful_set;
-    let replicas = |s: &StatefulSet| s.spec.as_ref().and_then(|s| s.replicas);
     match &seen.stateful_set {
         None => steps.push(Step::CreateStatefulSet(Box::new(want.clone()))),
-        // `kubectl scale` changes the replicas and not the hash.
-        Some(have) if !same(&want.metadata, &have.metadata) || replicas(want) != replicas(have) => {
+        Some(have) if !same(&want.metadata, &have.metadata) || edited(want, have) => {
             steps.push(Step::ReplaceStatefulSet(Box::new(StatefulSet {
                 metadata: merged(&want.metadata, &have.metadata),
                 spec: want.spec.clone(),
@@ -244,6 +242,29 @@ fn writes(desired: &Desired, seen: &Seen) -> Vec<Step> {
         Some(_) => {}
     }
     steps
+}
+
+/// Whether someone changed the set in a way that stops the server or loses data. The hash is of what the operator wants,
+/// so it does not show an edit: `kubectl scale`, a volume that goes with the set, or an update that stops a pod with no
+/// regard to its server. A field the API server does not know comes back empty and is not an edit.
+fn edited(want: &StatefulSet, have: &StatefulSet) -> bool {
+    let (Some(want), Some(have)) = (want.spec.as_ref(), have.spec.as_ref()) else {
+        return true;
+    };
+    let update = |s: &StatefulSetSpec| s.update_strategy.as_ref().and_then(|u| u.type_.clone());
+    let deleted = |s: &StatefulSetSpec| {
+        let policy = s.persistent_volume_claim_retention_policy.as_ref();
+        policy.and_then(|p| p.when_deleted.clone())
+    };
+    let scaled = |s: &StatefulSetSpec| {
+        let policy = s.persistent_volume_claim_retention_policy.as_ref();
+        policy.and_then(|p| p.when_scaled.clone())
+    };
+    let differs = |want: Option<String>, have: Option<String>| have.is_some() && want != have;
+    want.replicas != have.replicas
+        || differs(update(want), update(have))
+        || differs(deleted(want), deleted(have))
+        || differs(scaled(want), scaled(have))
 }
 
 /// Deletes a pod of an earlier template if it may go now. `seen` holds the StatefulSet with the wanted template. The
@@ -336,8 +357,13 @@ fn ready_at(cluster: &KrishivCluster, process: &str) -> Option<Time> {
     ended.ready_at.clone()
 }
 
-/// The last end the pod shows, else the one shown before: a new pod knows nothing of the one it replaced.
-fn last_end(cluster: &KrishivCluster, pod: Option<&Pod>) -> Option<ServerEnd> {
+/// The last end the pod shows, else that of a run that went away with its pod, else the one shown before: a new pod
+/// knows nothing of the one it replaced. Under a conflict the pod says nothing about this cluster.
+fn last_end(cluster: &KrishivCluster, pod: Option<&Pod>, conflict: bool) -> Option<ServerEnd> {
+    let before = || cluster.status.as_ref()?.last_end.clone();
+    if conflict {
+        return before();
+    }
     let seen = pod.and_then(|pod| {
         let server = server(pod)?;
         let ended = |state: Option<&ContainerState>| state?.terminated.clone();
@@ -351,12 +377,32 @@ fn last_end(cluster: &KrishivCluster, pod: Option<&Pod>) -> Option<ServerEnd> {
             started_at: end.started_at,
             ready_at: ready_at(cluster, &process),
             finished_at: end.finished_at,
-            exit_code: end.exit_code,
+            exit_code: Some(end.exit_code),
             reason: end.reason,
             process,
         })
     });
-    seen.or_else(|| cluster.status.as_ref()?.last_end.clone())
+    seen.or_else(|| lost_run(cluster, pod)).or_else(before)
+}
+
+/// The end of the run in the status written before when its pod is gone and nobody saw how it ended, for example with
+/// its node. Only the pod's UID tells: in the same pod the run may still go on.
+fn lost_run(cluster: &KrishivCluster, pod: Option<&Pod>) -> Option<ServerEnd> {
+    let old = cluster.status.as_ref()?;
+    let process = old.coordinators.iter().find_map(|c| c.process.clone())?;
+    let (uid, _) = process.split_once('/')?;
+    let known = old.last_end.as_ref().is_some_and(|e| e.process == process);
+    if known || pod.is_some_and(|p| p.metadata.uid.as_deref() == Some(uid)) {
+        return None;
+    }
+    Some(ServerEnd {
+        started_at: None,
+        ready_at: ready_at(cluster, &process),
+        finished_at: None,
+        exit_code: None,
+        reason: None,
+        process,
+    })
 }
 
 /// Whether the pod is ready and stays.
@@ -394,14 +440,31 @@ fn ready(
     if let Some((reason, message)) = refused {
         return state(false, reason, message.clone());
     }
-    let secret = &cluster.spec.auth_secret;
+    let gated = pod.and_then(|p| condition(p, "PodScheduled"));
+    if gated.is_some_and(|c| c.reason.as_deref() == Some("SchedulingGated")) {
+        let message =
+            "the pod waits in a queue: a scheduling gate, such as that of Kueue, holds it";
+        return state(false, "Queued", message.to_owned());
+    }
     let message = format!(
-        "waiting for the pod {}; it does not start without the key {} in the Secret {}",
+        "waiting for the pod {}; it does not start before these exist: {}",
         pod_name(&cluster.name_any()),
-        secret.key,
-        secret.name
+        needs(cluster).join(", ")
     );
     state(false, "Starting", message)
+}
+
+/// The Secrets and the ConfigMap that the pod mounts or reads, for a message.
+fn needs(cluster: &KrishivCluster) -> Vec<String> {
+    let spec = &cluster.spec;
+    let secret = |name: &String| format!("the Secret {name}");
+    let auth = spec.auth_secret.iter();
+    let auth = auth.map(|s| format!("the key {} in the Secret {}", s.key, s.name));
+    let secrets = spec.trust_secret.iter().chain(&spec.member_token_secret);
+    let settings = spec.settings_config_map.iter();
+    auth.chain(secrets.chain(&spec.environment_secrets).map(secret))
+        .chain(settings.map(|name| format!("the ConfigMap {name}")))
+        .collect()
 }
 
 /// Whether the pod is not the wanted one, and what happens to it: the same answer that [`replace_pod`] acts on.
@@ -480,6 +543,7 @@ fn set(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use k8s_openapi::api::apps::v1::StatefulSetPersistentVolumeClaimRetentionPolicy;
     use k8s_openapi::jiff::Timestamp;
     use serde_json::{Value, json};
 
@@ -612,6 +676,31 @@ pub(crate) mod tests {
         let set = seen.stateful_set.as_mut().unwrap();
         set.spec.as_mut().unwrap().replicas = Some(3);
         assert_eq!(run(&cluster, &seen).steps.len(), 1);
+    }
+
+    #[test]
+    fn an_edit_that_risks_the_volume_or_the_server_is_undone() {
+        type Edit = fn(&mut StatefulSetSpec);
+        fn policy(s: &mut StatefulSetSpec) -> &mut StatefulSetPersistentVolumeClaimRetentionPolicy {
+            s.persistent_volume_claim_retention_policy.as_mut().unwrap()
+        }
+        let edits: [(Edit, usize); 5] = [
+            (
+                |s| s.update_strategy.as_mut().unwrap().type_ = Some("RollingUpdate".to_owned()),
+                1,
+            ),
+            (|s| policy(s).when_deleted = Some("Delete".to_owned()), 1),
+            (|s| policy(s).when_scaled = Some("Delete".to_owned()), 1),
+            // An API server that does not know the field: writing it again would never end.
+            (|s| s.persistent_volume_claim_retention_policy = None, 0),
+            (|_| (), 0),
+        ];
+        for (i, (edit, steps)) in edits.into_iter().enumerate() {
+            let cluster = cluster();
+            let mut seen = settled(&cluster, up());
+            edit(seen.stateful_set.as_mut().unwrap().spec.as_mut().unwrap());
+            assert_eq!(run(&cluster, &seen).steps.len(), steps, "edit {i}");
+        }
     }
 
     #[test]
@@ -769,7 +858,7 @@ pub(crate) mod tests {
             started_at: time("2026-12-23T10:00:00Z"),
             ready_at: time("2026-12-23T10:01:00Z"),
             finished_at: time("2026-12-23T11:02:00Z"),
-            exit_code: 137,
+            exit_code: Some(137),
             reason: Some("OOMKilled".to_owned()),
         };
         let mut ended = first.clone();
@@ -787,9 +876,43 @@ pub(crate) mod tests {
         assert_eq!(shown.coordinators[0].ready_at, None);
         assert_eq!(shown.last_end.as_ref(), Some(&end));
 
+        // The next run goes away with its pod, and nobody saw its end.
+        let lost = |process: &str, ready_at| ServerEnd {
+            process: process.to_owned(),
+            started_at: None,
+            ready_at,
+            finished_at: None,
+            exit_code: None,
+            reason: None,
+        };
+        let end = lost("uid-1/3", None);
+        assert_eq!(pass(None, "").last_end.as_ref(), Some(&end));
         // Without a pod, and with a new one that has no end of its own, it stays.
         assert_eq!(pass(None, "").last_end.as_ref(), Some(&end));
-        assert_eq!(pass(Some(up()), "uid-2").last_end, Some(end));
+        let mut second = up();
+        second["conditions"] = ready("True", "2026-12-23T12:00:00Z");
+        let shown = pass(Some(second.clone()), "uid-2");
+        assert_eq!(shown.last_end.as_ref(), Some(&end));
+
+        // Another pod took its place between two passes.
+        let shown = pass(Some(second), "uid-3");
+        let end = lost(
+            shown.last_end.as_ref().map_or("", |e| &e.process),
+            time("2026-12-23T12:00:00Z"),
+        );
+        assert!(end.process.starts_with("uid-2/"));
+        assert_eq!(shown.last_end, Some(end));
+    }
+
+    #[test]
+    fn a_pod_behind_a_scheduling_gate_is_queued() {
+        let cluster = cluster();
+        let gated = json!({"conditions": [
+            {"type": "PodScheduled", "status": "False", "reason": "SchedulingGated", "message": "gated"},
+        ]});
+        let status = run(&cluster, &settled(&cluster, gated)).status;
+        assert_eq!(shown(&status, READY), ("False", "Queued"));
+        assert_eq!(shown(&status, DEGRADED), ("False", "AsExpected"));
     }
 
     #[test]

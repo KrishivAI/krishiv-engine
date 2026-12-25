@@ -9,11 +9,11 @@ use k8s_openapi::api::apps::v1::{
     StatefulSetUpdateStrategy,
 };
 use k8s_openapi::api::core::v1::{
-    Capabilities, Container, ContainerPort, EmptyDirVolumeSource, EnvFromSource, EnvVar,
-    HTTPGetAction, KeyToPath, PersistentVolumeClaim, PersistentVolumeClaimSpec, PodSecurityContext,
-    PodSpec, PodTemplateSpec, Probe, ResourceRequirements, SeccompProfile, SecretEnvSource,
-    SecretVolumeSource, SecurityContext, Service, ServicePort, ServiceSpec, Volume, VolumeMount,
-    VolumeResourceRequirements,
+    Capabilities, ConfigMapVolumeSource, Container, ContainerPort, EmptyDirVolumeSource,
+    EnvFromSource, EnvVar, HTTPGetAction, KeyToPath, PersistentVolumeClaim,
+    PersistentVolumeClaimSpec, PodSecurityContext, PodSpec, PodTemplateSpec, Probe,
+    ResourceRequirements, SeccompProfile, SecretEnvSource, SecretVolumeSource, SecurityContext,
+    Service, ServicePort, ServiceSpec, Volume, VolumeMount, VolumeResourceRequirements,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta, OwnerReference};
@@ -22,8 +22,8 @@ use kube::Resource;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::crd::{KrishivCluster, KrishivClusterSpec, Storage};
-use crate::settings::Settings;
+use crate::crd::{KrishivCluster, KrishivClusterSpec, Storage, WhenDeleted};
+use crate::settings::{Allowed, Settings, Version};
 
 /// The value of the `app.kubernetes.io/managed-by` label.
 pub const MANAGER: &str = "krishiv-cluster-operator";
@@ -68,6 +68,13 @@ const DATA_FOLDER: &str = "data";
 const HOME: &str = "/var/lib/krishiv";
 const TLS_DIR: &str = "/var/lib/krishiv/tls";
 const TOKEN_DIR: &str = "/run/krishiv/auth";
+const TRUST_DIR: &str = "/run/krishiv/trust";
+const MEMBER_TOKEN_DIR: &str = "/run/krishiv/member-token";
+const SETTINGS_DIR: &str = "/etc/krishiv/settings";
+/// The key of the settings `ConfigMap` that holds the settings themselves.
+const SETTINGS_KEY: &str = "engine.conf";
+/// The folders under which queries may use local files. The image sets it, except when the certificate is an argument.
+const LOCAL_ROOTS: &str = "krishiv.io.local.allowedRoots";
 pub(crate) const SHUTDOWN_TIMEOUT: &str = "krishiv.server.shutdownTimeout";
 /// What the names of the authentication settings start with.
 pub(crate) const AUTH: &str = "krishiv.auth.";
@@ -91,9 +98,35 @@ pub enum SpecError {
         "`{0}` in spec.settings is not a setting name: it must start with `krishiv.` or `spark.` and hold no `=`"
     )]
     NotASetting(String),
+    /// An image the install does not allow.
+    #[error("the image `{0}` is not one that this operator may run")]
+    Image(String),
+    /// A version the install does not allow.
+    #[error(
+        "the version `{0}` is older than {1}, the oldest that this operator may run, or is not X.Y.Z"
+    )]
+    Version(String, Version),
+    /// A Secret or `ConfigMap` of another name than the cluster's.
+    #[error(
+        "`{0}` cannot be named: this operator allows only Secrets and ConfigMaps named `{1}-` and one more part without a hyphen"
+    )]
+    Name(String, String),
     /// An object that was not read from the API server.
     #[error("the object has no name or uid")]
     NoIdentity,
+}
+
+impl SpecError {
+    /// The reason for the conditions of the cluster.
+    #[must_use]
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::Reserved(_) | Self::NotASetting(_) | Self::NoIdentity => "InvalidSpec",
+            Self::Image(_) => "ImageNotAllowed",
+            Self::Version(..) => "VersionNotSupported",
+            Self::Name(..) => "NameNotAllowed",
+        }
+    }
 }
 
 /// What should exist for one cluster.
@@ -129,13 +162,14 @@ pub fn pod_name(cluster: &str) -> String {
 /// The objects of `cluster`, as this operator makes them.
 ///
 /// # Errors
-/// A setting is refused, or the object has no identity.
+/// The install refuses a setting, the image, the version or a name, or the object has no identity.
 pub fn desired(cluster: &KrishivCluster, settings: &Settings) -> Result<Desired, SpecError> {
     check_settings(&cluster.spec.settings, settings)?;
     let owner = cluster
         .controller_owner_ref(&())
         .ok_or(SpecError::NoIdentity)?;
     let name = owner.name.clone();
+    check_install(&cluster.spec, &name, settings)?;
     let selector = BTreeMap::from([
         (NAME_LABEL.to_owned(), CONTAINER.to_owned()),
         (INSTANCE_LABEL.to_owned(), name.clone()),
@@ -157,7 +191,8 @@ pub fn desired(cluster: &KrishivCluster, settings: &Settings) -> Result<Desired,
     let mut template = template(
         &cluster.spec,
         with_copied(&copied, &coordinator),
-        &settings.image_repository,
+        settings,
+        &service_names(&name, cluster.metadata.namespace.as_deref()),
     );
     // Taken before the two hashes are added, so that neither is part of it.
     let template_hash = hash(&template);
@@ -173,6 +208,10 @@ pub fn desired(cluster: &KrishivCluster, settings: &Settings) -> Result<Desired,
         ..service(&selector)
     };
     let client = service(&selector);
+    let when_deleted = match cluster.spec.storage.as_ref().map(|s| s.when_deleted) {
+        Some(WhenDeleted::Delete) => "Delete",
+        Some(WhenDeleted::Retain) | None => "Retain",
+    };
     let set = StatefulSetSpec {
         // One coordinator for each set, whatever their number.
         replicas: Some(i32::from(!cluster.spec.suspend)),
@@ -192,7 +231,7 @@ pub fn desired(cluster: &KrishivCluster, settings: &Settings) -> Result<Desired,
         }),
         persistent_volume_claim_retention_policy: Some(
             StatefulSetPersistentVolumeClaimRetentionPolicy {
-                when_deleted: Some("Retain".to_owned()),
+                when_deleted: Some(when_deleted.to_owned()),
                 when_scaled: Some("Retain".to_owned()),
             },
         ),
@@ -239,6 +278,55 @@ fn check_settings(given: &BTreeMap<String, String>, settings: &Settings) -> Resu
         }
     }
     Ok(())
+}
+
+/// Checks what the install decides: images, versions and the names of Secrets and `ConfigMap`s.
+fn check_install(
+    spec: &KrishivClusterSpec,
+    cluster: &str,
+    settings: &Settings,
+) -> Result<(), SpecError> {
+    if let Some(image) = spec.image.as_ref().filter(|i| !settings.allows_image(i)) {
+        return Err(SpecError::Image(image.clone()));
+    }
+    if let Some(lowest) = settings.lowest_version
+        && !settings.allows_version(&spec.version)
+    {
+        return Err(SpecError::Version(spec.version.clone(), lowest));
+    }
+    let names = spec
+        .auth_secret
+        .iter()
+        .map(|secret| &secret.name)
+        .chain(&spec.trust_secret)
+        .chain(&spec.member_token_secret)
+        .chain(&spec.settings_config_map)
+        .chain(&spec.environment_secrets);
+    for name in names {
+        if !settings.allows_name(cluster, name) {
+            return Err(SpecError::Name(name.clone(), cluster.to_owned()));
+        }
+    }
+    Ok(())
+}
+
+/// The names clients and the operator reach the pod under, for the certificate the server makes itself.
+fn service_names(cluster: &str, namespace: Option<&str>) -> String {
+    let namespace = namespace.unwrap_or("default");
+    let nodes = nodes_name(cluster);
+    let pod = pod_name(cluster);
+    [cluster.to_owned(), format!("{pod}.{nodes}")]
+        .iter()
+        .flat_map(|name| {
+            [
+                name.clone(),
+                format!("{name}.{namespace}"),
+                format!("{name}.{namespace}.svc"),
+                format!("{name}.{namespace}.svc.cluster.local"),
+            ]
+        })
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 struct Meta {
@@ -291,6 +379,10 @@ fn spec_hash(spec: &KrishivClusterSpec) -> String {
         coordinators: 1,
         suspend: false,
         suspend_reason: None,
+        storage: spec.storage.clone().map(|storage| Storage {
+            when_deleted: WhenDeleted::Retain,
+            ..storage
+        }),
         ..spec.clone()
     })
 }
@@ -345,7 +437,8 @@ fn claim(storage: &Storage, selector: &BTreeMap<String, String>) -> PersistentVo
 fn template(
     spec: &KrishivClusterSpec,
     labels: BTreeMap<String, String>,
-    image_repository: &str,
+    settings: &Settings,
+    names: &str,
 ) -> PodTemplateSpec {
     let drain = spec.drain_grace_seconds;
     let version = BTreeMap::from([(VERSION_ANNOTATION.to_owned(), spec.version.clone())]);
@@ -356,7 +449,7 @@ fn template(
             ..ObjectMeta::default()
         }),
         spec: Some(PodSpec {
-            containers: vec![container(spec, image_repository)],
+            containers: vec![container(spec, settings, names)],
             volumes: Some(volumes(spec)),
             security_context: Some(PodSecurityContext {
                 run_as_non_root: Some(true),
@@ -378,23 +471,88 @@ fn template(
     }
 }
 
-fn container(spec: &KrishivClusterSpec, image_repository: &str) -> Container {
-    let image = spec.image.clone();
+/// The arguments of the server.
+fn arguments(spec: &KrishivClusterSpec) -> Vec<String> {
     let mut args = vec![
         "server".to_owned(),
         "--conf".to_owned(),
         format!("{SHUTDOWN_TIMEOUT}={}s", spec.drain_grace_seconds),
     ];
-    for (key, value) in &spec.settings {
+    let mut set = |key: &str, value: &str| {
         args.extend(["--conf".to_owned(), format!("{key}={value}")]);
+    };
+    if spec.auth_secret.is_none() && spec.trust_secret.is_some() {
+        // With a certificate among its arguments the image adds no token, no certificate and no folder for local files.
+        // The server itself then refuses to start unless the settings name another way to sign in.
+        set(
+            "krishiv.server.tls.certFile",
+            &format!("{TRUST_DIR}/cert.pem"),
+        );
+        set(
+            "krishiv.server.tls.keyFile",
+            &format!("{TRUST_DIR}/key.pem"),
+        );
+        if !spec.settings.contains_key(LOCAL_ROOTS) {
+            set(LOCAL_ROOTS, "/data");
+        }
     }
-    // `$(NAME)` in an argument is replaced by Kubernetes; `$$` is a plain `$`.
-    let args = args.into_iter().map(|a| a.replace('$', "$$")).collect();
+    for (key, value) in &spec.settings {
+        set(key, value);
+    }
+    args.iter().map(|a| plain(a)).collect()
+}
+
+/// `$(NAME)` in an argument or a variable is replaced by Kubernetes; `$$` is a plain `$`.
+fn plain(text: &str) -> String {
+    text.replace('$', "$$")
+}
+
+/// The variables the image's entry point reads.
+fn variables(spec: &KrishivClusterSpec, settings: &Settings, names: &str) -> Vec<EnvVar> {
     let env = |name: &str, value: &str| EnvVar {
         name: name.to_owned(),
-        value: Some(value.to_owned()),
+        value: Some(plain(value)),
         value_from: None,
     };
+    let mut all = Vec::new();
+    if spec.auth_secret.is_some() {
+        all.push(env(
+            "KRISHIV_AUTH_TOKEN_FILE",
+            &format!("{TOKEN_DIR}/token"),
+        ));
+    }
+    all.push(env("KRISHIV_TLS_DIR", TLS_DIR));
+    if spec.trust_secret.is_none() {
+        all.push(env("KRISHIV_TLS_NAMES", names));
+    } else if spec.auth_secret.is_some() {
+        all.push(env("KRISHIV_TLS_CERT", &format!("{TRUST_DIR}/cert.pem")));
+        all.push(env("KRISHIV_TLS_KEY", &format!("{TRUST_DIR}/key.pem")));
+    }
+    let from_file = spec.settings_config_map.is_some();
+    if spec.auth_secret.is_some()
+        && (from_file || spec.settings.keys().any(|key| key.starts_with(AUTH)))
+    {
+        all.push(env(KEEP_SECURITY, "true"));
+    }
+    if from_file || !spec.environment_secrets.is_empty() {
+        // Set even when empty: a variable from `environmentSecrets` must not name a file or widen what is allowed.
+        let file = format!("{SETTINGS_DIR}/{SETTINGS_KEY}");
+        let allowed: Vec<String> = settings
+            .allowed_settings
+            .iter()
+            .map(Allowed::to_string)
+            .collect();
+        all.push(env(
+            "KRISHIV_SETTINGS_FILE",
+            if from_file { &file } else { "" },
+        ));
+        all.push(env("KRISHIV_SETTINGS_ALLOWED", &allowed.join("\n")));
+    }
+    all
+}
+
+fn container(spec: &KrishivClusterSpec, settings: &Settings, names: &str) -> Container {
+    let image = spec.image.clone();
     let env_from = spec.environment_secrets.iter().map(|name| EnvFromSource {
         secret_ref: Some(SecretEnvSource {
             name: name.clone(),
@@ -420,18 +578,35 @@ fn container(spec: &KrishivClusterSpec, image_repository: &str) -> Container {
     if let Some(disk) = &spec.resources.ephemeral_storage {
         amounts.insert("ephemeral-storage".to_owned(), Quantity(disk.clone()));
     }
-    let mut variables = vec![
-        env("KRISHIV_AUTH_TOKEN_FILE", &format!("{TOKEN_DIR}/token")),
-        env("KRISHIV_TLS_DIR", TLS_DIR),
+    let mut mounts = vec![
+        VolumeMount {
+            sub_path: Some(DATA_FOLDER.to_owned()),
+            ..mount("data", "/data", false)
+        },
+        mount("home", HOME, false),
+        mount("tls", TLS_DIR, false),
+        mount("tmp", "/tmp", false),
     ];
-    if spec.settings.keys().any(|key| key.starts_with(AUTH)) {
-        variables.push(env(KEEP_SECURITY, "true"));
-    }
+    // Whole folders: Kubernetes never renews a file that is mounted by `subPath`.
+    let given = [
+        (spec.auth_secret.is_some(), "auth", TOKEN_DIR),
+        (spec.trust_secret.is_some(), "trust", TRUST_DIR),
+        (
+            spec.member_token_secret.is_some(),
+            "member-token",
+            MEMBER_TOKEN_DIR,
+        ),
+        (spec.settings_config_map.is_some(), "settings", SETTINGS_DIR),
+    ];
+    let given = given.iter().filter(|(is_given, ..)| *is_given);
+    mounts.extend(given.map(|(_, name, path)| mount(name, path, true)));
     Container {
         name: CONTAINER.to_owned(),
-        image: Some(image.unwrap_or_else(|| format!("{image_repository}:{}", spec.version))),
-        args: Some(args),
-        env: Some(variables),
+        image: Some(
+            image.unwrap_or_else(|| format!("{}:{}", settings.image_repository, spec.version)),
+        ),
+        args: Some(arguments(spec)),
+        env: Some(variables(spec, settings, names)),
         env_from: (!spec.environment_secrets.is_empty()).then(|| env_from.collect()),
         ports: Some(vec![
             port("connect", CONNECT_PORT),
@@ -442,16 +617,7 @@ fn container(spec: &KrishivClusterSpec, image_repository: &str) -> Container {
             limits: Some(amounts),
             ..ResourceRequirements::default()
         }),
-        volume_mounts: Some(vec![
-            VolumeMount {
-                sub_path: Some(DATA_FOLDER.to_owned()),
-                ..mount("data", "/data", false)
-            },
-            mount("home", HOME, false),
-            mount("tls", TLS_DIR, false),
-            mount("tmp", "/tmp", false),
-            mount("auth", TOKEN_DIR, true),
-        ]),
+        volume_mounts: Some(mounts),
         // Up to 5 minutes to start, then 30 seconds without an answer restart it.
         startup_probe: Some(probe("/healthz", 2, 150)),
         liveness_probe: Some(probe("/healthz", 10, 3)),
@@ -499,21 +665,41 @@ fn volumes(spec: &KrishivClusterSpec) -> Vec<Volume> {
         // The generated key and the copied token never reach a disk.
         empty("tls", Some("Memory")),
         empty("tmp", None),
-        Volume {
-            name: "auth".to_owned(),
-            secret: Some(SecretVolumeSource {
-                secret_name: Some(spec.auth_secret.name.clone()),
-                items: Some(vec![KeyToPath {
-                    key: spec.auth_secret.key.clone(),
-                    path: "token".to_owned(),
-                    mode: None,
-                }]),
-                default_mode: Some(0o440),
-                optional: None,
+    ];
+    let secret = |volume: &str, name: &str, items: Option<Vec<KeyToPath>>| Volume {
+        name: volume.to_owned(),
+        secret: Some(SecretVolumeSource {
+            secret_name: Some(name.to_owned()),
+            items,
+            default_mode: Some(0o440),
+            optional: None,
+        }),
+        ..Volume::default()
+    };
+    if let Some(auth) = &spec.auth_secret {
+        let token = KeyToPath {
+            key: auth.key.clone(),
+            path: "token".to_owned(),
+            mode: None,
+        };
+        all.push(secret("auth", &auth.name, Some(vec![token])));
+    }
+    if let Some(name) = &spec.trust_secret {
+        all.push(secret("trust", name, None));
+    }
+    if let Some(name) = &spec.member_token_secret {
+        all.push(secret("member-token", name, None));
+    }
+    if let Some(name) = &spec.settings_config_map {
+        all.push(Volume {
+            name: "settings".to_owned(),
+            config_map: Some(ConfigMapVolumeSource {
+                name: name.clone(),
+                ..ConfigMapVolumeSource::default()
             }),
             ..Volume::default()
-        },
-    ];
+        });
+    }
     if spec.storage.is_none() {
         all.push(empty("data", None));
     }
@@ -762,5 +948,199 @@ pub(crate) mod tests {
         );
         assert_ne!(first.template_hash, second.template_hash);
         assert_eq!(first.spec_hash, second.spec_hash);
+    }
+
+    /// A cluster with `fields` added to the spec of [`cluster`]; `null` removes one.
+    fn cluster_with(fields: &serde_json::Value) -> KrishivCluster {
+        let mut json = serde_json::to_value(cluster()).unwrap();
+        let spec = json["spec"].as_object_mut().unwrap();
+        for (key, value) in fields.as_object().unwrap() {
+            if value.is_null() {
+                spec.remove(key);
+            } else {
+                spec.insert(key.clone(), value.clone());
+            }
+        }
+        serde_json::from_value(json).unwrap()
+    }
+
+    fn pod_of(cluster: &KrishivCluster, settings: &Settings) -> PodSpec {
+        let set = desired(cluster, settings).unwrap().stateful_set;
+        set.spec.unwrap().template.spec.unwrap()
+    }
+
+    fn variable(container: &Container, name: &str) -> Option<String> {
+        let mut all = container.env.iter().flatten();
+        all.find(|v| v.name == name).and_then(|v| v.value.clone())
+    }
+
+    #[test]
+    fn a_trust_secret_replaces_the_token_and_the_own_certificate() {
+        let cluster = cluster_with(&serde_json::json!({
+            "authSecret": null, "trustSecret": "a-trust", "memberTokenSecret": "a-tok"
+        }));
+        let pod = pod_of(&cluster, &settings());
+        let volumes = pod.volumes.unwrap();
+        assert!(volumes.iter().all(|v| v.name != "auth"));
+        for (volume, name) in [("trust", "a-trust"), ("member-token", "a-tok")] {
+            let volume = volumes.iter().find(|v| v.name == volume).unwrap();
+            let secret = volume.secret.as_ref().unwrap();
+            assert_eq!(secret.secret_name.as_deref(), Some(name));
+            assert_eq!((secret.default_mode, &secret.items), (Some(0o440), &None));
+        }
+        let container = &pod.containers[0];
+        let mounts = container.volume_mounts.as_ref().unwrap();
+        for name in ["trust", "member-token"] {
+            let mount = mounts.iter().find(|m| m.name == name).unwrap();
+            assert_eq!((mount.read_only, &mount.sub_path), (Some(true), &None));
+        }
+        let args = container.args.as_ref().unwrap();
+        for arg in [
+            "krishiv.server.tls.certFile=/run/krishiv/trust/cert.pem",
+            "krishiv.server.tls.keyFile=/run/krishiv/trust/key.pem",
+            "krishiv.io.local.allowedRoots=/data",
+        ] {
+            assert!(args.iter().any(|a| a == arg), "{arg}");
+        }
+        for name in [
+            "KRISHIV_AUTH_TOKEN_FILE",
+            "KRISHIV_TLS_CERT",
+            "KRISHIV_TLS_NAMES",
+            KEEP_SECURITY,
+        ] {
+            assert_eq!(variable(container, name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_trust_secret_beside_a_token_is_the_servers_certificate() {
+        let cluster = cluster_with(&serde_json::json!({"trustSecret": "a-trust"}));
+        let pod = pod_of(&cluster, &settings());
+        let container = &pod.containers[0];
+        assert_eq!(
+            variable(container, "KRISHIV_TLS_CERT").as_deref(),
+            Some("/run/krishiv/trust/cert.pem")
+        );
+        assert!(variable(container, "KRISHIV_AUTH_TOKEN_FILE").is_some());
+        let args = container.args.as_ref().unwrap();
+        assert!(args.iter().all(|a| !a.contains("krishiv.server.tls.")));
+    }
+
+    #[test]
+    fn a_settings_file_is_read_under_the_rules_of_the_install() {
+        let cluster = cluster_with(&serde_json::json!({"settingsConfigMap": "a-cfg"}));
+        let settings = Settings {
+            allowed_settings: vec![
+                Allowed::parse("krishiv.auth.clientCa").unwrap(),
+                Allowed::parse("krishiv.auth.roles.*").unwrap(),
+            ],
+            ..settings()
+        };
+        let pod = pod_of(&cluster, &settings);
+        let container = &pod.containers[0];
+        assert_eq!(
+            variable(container, "KRISHIV_SETTINGS_FILE").as_deref(),
+            Some("/etc/krishiv/settings/engine.conf")
+        );
+        assert_eq!(
+            variable(container, "KRISHIV_SETTINGS_ALLOWED").as_deref(),
+            Some("krishiv.auth.clientCa\nkrishiv.auth.roles.*")
+        );
+        assert_eq!(variable(container, KEEP_SECURITY).as_deref(), Some("true"));
+    }
+
+    #[test]
+    fn a_secret_of_variables_cannot_name_a_settings_file() {
+        let cluster = cluster_with(&serde_json::json!({"environmentSecrets": ["a-env"]}));
+        let pod = pod_of(&cluster, &settings());
+        for name in ["KRISHIV_SETTINGS_FILE", "KRISHIV_SETTINGS_ALLOWED"] {
+            assert_eq!(variable(&pod.containers[0], name).as_deref(), Some(""));
+        }
+    }
+
+    #[test]
+    fn a_volume_goes_with_its_cluster_only_when_asked() {
+        let policy = |cluster: &KrishivCluster| {
+            let desired = desired(cluster, &settings()).unwrap();
+            let set = desired.stateful_set.spec.unwrap();
+            let policy = set.persistent_volume_claim_retention_policy.unwrap();
+            assert_eq!(policy.when_scaled.as_deref(), Some("Retain"));
+            (policy.when_deleted.unwrap(), desired.spec_hash)
+        };
+        let (kept, hash) = policy(&cluster());
+        let gone = cluster_with(
+            &serde_json::json!({"storage": {"size": "10Gi", "whenDeleted": "Delete"}}),
+        );
+        assert_eq!(kept, "Retain");
+        assert_eq!(policy(&gone), ("Delete".to_owned(), hash));
+    }
+
+    #[test]
+    fn the_install_limits_images_versions_and_names() {
+        let limited = Settings {
+            image_prefixes: vec!["example.com/".to_owned()],
+            lowest_version: Some(Version::parse("0.4.0").unwrap()),
+            bind_names: true,
+            ..settings()
+        };
+        let name = cluster().metadata.name.unwrap();
+        let own = serde_json::json!({"name": format!("{name}-token")});
+        let reason = |fields: serde_json::Value| {
+            let mut fields = fields;
+            if fields.get("authSecret").is_none() {
+                fields["authSecret"] = own.clone();
+            }
+            desired(&cluster_with(&fields), &limited)
+                .err()
+                .map(|e| e.reason())
+        };
+        assert_eq!(reason(serde_json::json!({})), None);
+        assert_eq!(
+            reason(serde_json::json!({"image": "example.com/k:1"})),
+            None
+        );
+        for (fields, expected) in [
+            (
+                serde_json::json!({"image": "example.org/k:1"}),
+                "ImageNotAllowed",
+            ),
+            (
+                serde_json::json!({"version": "0.3.9"}),
+                "VersionNotSupported",
+            ),
+            (
+                serde_json::json!({"authSecret": {"name": "other"}}),
+                "NameNotAllowed",
+            ),
+            (
+                serde_json::json!({"trustSecret": "other"}),
+                "NameNotAllowed",
+            ),
+            (
+                serde_json::json!({"memberTokenSecret": "other"}),
+                "NameNotAllowed",
+            ),
+            (
+                serde_json::json!({"settingsConfigMap": "other"}),
+                "NameNotAllowed",
+            ),
+            (
+                serde_json::json!({"environmentSecrets": ["other"]}),
+                "NameNotAllowed",
+            ),
+        ] {
+            assert_eq!(reason(fields.clone()), Some(expected), "{fields}");
+        }
+    }
+
+    #[test]
+    fn the_own_certificate_names_the_services() {
+        let pod = pod_of(&cluster(), &settings());
+        let names = variable(&pod.containers[0], "KRISHIV_TLS_NAMES").unwrap();
+        let cluster = cluster().metadata;
+        let (name, namespace) = (cluster.name.unwrap(), cluster.namespace.unwrap());
+        let names: Vec<&str> = names.split(',').collect();
+        assert!(names.contains(&format!("{name}.{namespace}.svc").as_str()));
+        assert!(names.contains(&format!("{name}-0.{name}-nodes.{namespace}.svc").as_str()));
     }
 }

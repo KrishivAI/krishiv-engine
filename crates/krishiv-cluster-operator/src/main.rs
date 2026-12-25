@@ -9,7 +9,9 @@ use std::process::ExitCode;
 use krishiv_cluster_operator::kube_cluster::{self, KubeCluster};
 use krishiv_cluster_operator::lease::{Election, LEASE_NAME};
 use krishiv_cluster_operator::run::run;
-use krishiv_cluster_operator::settings::{Allowed, ClusterLabel, Settings, copied_label};
+use krishiv_cluster_operator::settings::{
+    Allowed, ClusterLabel, Settings, Version, copied_label, image_prefix,
+};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::{Duration, timeout};
 
@@ -21,6 +23,10 @@ usage: krishiv-cluster-operator [OPTION]...
   --allow-setting SETTING  let spec.settings give an authentication setting: NAME, PREFIX.* or NAME=VALUE, under
                            krishiv.auth. but not krishiv.auth.tokens. (can be repeated; default: none)
   --copy-label KEY         copy this label of a cluster to its Services, StatefulSet and pod (can be repeated)
+  --allow-image PREFIX     let spec.image start with this; it ends at a part of the name (can be repeated; default:
+                           every image). The image repository is always allowed
+  --lowest-version X.Y.Z   refuse a cluster with an older spec.version (default: none)
+  --bind-names             refuse a cluster that names a Secret or ConfigMap not called <cluster>-<word>
   --cluster-label KEY=VALUE  run only the clusters with this label (default: every cluster of the namespace)
   --lease NAME             the Lease to work under (default: krishiv-cluster-operator); operators with different
                            Leases must run different clusters, so another name needs --cluster-label
@@ -64,6 +70,9 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
             "--image-repository" => settings.image_repository = value()?,
             "--allow-setting" => settings.allowed_settings.push(Allowed::parse(&value()?)?),
             "--copy-label" => settings.copied_labels.push(copied_label(&value()?)?),
+            "--allow-image" => settings.image_prefixes.push(image_prefix(&value()?)?),
+            "--lowest-version" => settings.lowest_version = Some(Version::parse(&value()?)?),
+            "--bind-names" => settings.bind_names = true,
             "--cluster-label" => settings.cluster_label = Some(ClusterLabel::parse(&value()?)?),
             "--lease" => options.lease = value()?,
             _ => return Err(format!("unknown argument {flag}")),
@@ -176,6 +185,11 @@ mod tests {
             "krishiv.ai/org",
             "--copy-label",
             "krishiv.ai/member",
+            "--allow-image",
+            "example.com/krishiv",
+            "--lowest-version",
+            "0.4.0",
+            "--bind-names",
             "--cluster-label",
             "krishiv.ai/install=a",
             "--lease",
@@ -186,6 +200,10 @@ mod tests {
         let settings = all.settings;
         assert!(settings.allows("krishiv.auth.mtls.x", "y"));
         assert!(settings.allows("krishiv.auth.clientCertificates", "optional"));
+        assert!(settings.allows_image("example.com/krishiv:1"));
+        assert!(!settings.allows_image("example.com/other:1"));
+        assert!(!settings.allows_version("0.3.9"));
+        assert!(settings.bind_names);
         assert_eq!(
             settings.copied_labels,
             ["krishiv.ai/org", "krishiv.ai/member"]
@@ -198,5 +216,6 @@ mod tests {
         assert!(parse(&["--lease", "a"]).is_err());
         assert!(parse(&["--allow-setting", "krishiv.auth.*"]).is_err());
         assert!(parse(&["--cluster-label", "a"]).is_err());
+        assert!(parse(&["--lowest-version", "0.4"]).is_err());
     }
 }

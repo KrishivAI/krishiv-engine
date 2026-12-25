@@ -96,7 +96,7 @@
     "kind": "StatefulSet",
     "metadata": {
       "annotations": {
-        "cluster.krishiv.ai/hash": "45716b87ce06260b"
+        "cluster.krishiv.ai/hash": "1f1e64b94ed210db"
       },
       "labels": {
         "app.kubernetes.io/component": "coordinator",
@@ -137,7 +137,7 @@
         "metadata": {
           "annotations": {
             "cluster.krishiv.ai/spec-hash": "7149872dbe428c68",
-            "cluster.krishiv.ai/template-hash": "c9a09ac16e777f1c",
+            "cluster.krishiv.ai/template-hash": "52a7f805cfc707d9",
             "cluster.krishiv.ai/version": "0.4.0"
           },
           "labels": {
@@ -167,6 +167,18 @@
                 {
                   "name": "KRISHIV_TLS_DIR",
                   "value": "/var/lib/krishiv/tls"
+                },
+                {
+                  "name": "KRISHIV_TLS_NAMES",
+                  "value": "a,a.team,a.team.svc,a.team.svc.cluster.local,a-0.a-nodes,a-0.a-nodes.team,a-0.a-nodes.team.svc,a-0.a-nodes.team.svc.cluster.local"
+                },
+                {
+                  "name": "KRISHIV_SETTINGS_FILE",
+                  "value": ""
+                },
+                {
+                  "name": "KRISHIV_SETTINGS_ALLOWED",
+                  "value": ""
                 }
               ],
               "envFrom": [

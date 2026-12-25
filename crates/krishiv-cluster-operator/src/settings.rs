@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What whoever installs the operator decides for every cluster it runs: where the server images are, which
-//! authentication settings a cluster may give, which labels are copied, and which clusters are the operator's.
+//! What whoever installs the operator decides for every cluster it runs: which images and versions may run, which
+//! authentication settings a cluster may give, which Secrets it may name, which labels are copied, and which clusters
+//! are the operator's.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use kube::ResourceExt;
 
@@ -26,9 +28,53 @@ pub struct Settings {
     pub copied_labels: Vec<String>,
     /// The label a cluster needs to be this operator's. Every cluster of the namespace is, without it.
     pub cluster_label: Option<ClusterLabel>,
+    /// What `spec.image` may start with. Empty allows every image.
+    pub image_prefixes: Vec<String>,
+    /// The oldest version a cluster may run.
+    pub lowest_version: Option<Version>,
+    /// Whether a cluster may name only Secrets and `ConfigMap`s that carry its own name.
+    pub bind_names: bool,
 }
 
 impl Settings {
+    /// Whether a cluster may run `image`. The operator's own repository is always allowed. A prefix ends where a part
+    /// of the reference ends, so `example.com/krishiv` does not allow `example.com/krishiv-other`.
+    #[must_use]
+    pub fn allows_image(&self, image: &str) -> bool {
+        let own = image
+            .strip_prefix(&self.image_repository)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '@']));
+        let covers = |prefix: &String| {
+            image.strip_prefix(prefix).is_some_and(|rest| {
+                prefix.ends_with('/') || rest.is_empty() || rest.starts_with(['/', ':', '@'])
+            })
+        };
+        self.image_prefixes.is_empty() || own || self.image_prefixes.iter().any(covers)
+    }
+
+    /// Whether a cluster may run `version`. With a lowest version, one that is not `X.Y.Z` or `X.Y.Z-SUFFIX` is
+    /// refused, and one with a suffix is older than the same numbers without it.
+    #[must_use]
+    pub fn allows_version(&self, version: &str) -> bool {
+        self.lowest_version.is_none_or(|lowest| {
+            let (numbers, suffix) = version
+                .split_once('-')
+                .map_or((version, false), |(numbers, _)| (numbers, true));
+            Version::parse(numbers)
+                .is_ok_and(|given| given > lowest || (given == lowest && !suffix))
+        })
+    }
+
+    /// Whether `cluster` may name the Secret or `ConfigMap` `name`. With `bind_names` that is `<cluster>-<rest>`, where
+    /// the rest holds no hyphen: otherwise the cluster `a` could name what belongs to the cluster `a-b`.
+    #[must_use]
+    pub fn allows_name(&self, cluster: &str, name: &str) -> bool {
+        let rest = name
+            .strip_prefix(cluster)
+            .and_then(|rest| rest.strip_prefix('-'));
+        !self.bind_names || rest.is_some_and(|rest| !rest.is_empty() && !rest.contains('-'))
+    }
+
     /// Whether a cluster may set `key` to `value`, although the setting is reserved.
     #[must_use]
     pub fn allows(&self, key: &str, value: &str) -> bool {
@@ -53,6 +99,45 @@ impl Settings {
             .as_ref()
             .is_none_or(|own| labels.get(&own.key) == Some(&own.value))
     }
+}
+
+/// A version of the server without a suffix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version(u64, u64, u64);
+
+impl Version {
+    /// Reads `X.Y.Z`.
+    ///
+    /// # Errors
+    /// It is not three numbers with dots between them.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let number = |part: &str| {
+            let digits = part.bytes().all(|b| b.is_ascii_digit());
+            part.parse::<u64>().ok().filter(|_| digits)
+        };
+        let parts: Option<Vec<u64>> = text.split('.').map(number).collect();
+        match parts.as_deref() {
+            Some([major, minor, patch]) => Ok(Self(*major, *minor, *patch)),
+            _ => Err(format!("{text:?} is not a version X.Y.Z")),
+        }
+    }
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{}", self.0, self.1, self.2)
+    }
+}
+
+/// Reads the start of an image reference.
+///
+/// # Errors
+/// It is empty or holds a space.
+pub fn image_prefix(text: &str) -> Result<String, String> {
+    if text.is_empty() || text.contains(char::is_whitespace) {
+        return Err(format!("{text:?} is not the start of an image reference"));
+    }
+    Ok(text.to_owned())
 }
 
 /// An authentication setting, or a group of them, that a cluster may give.
@@ -102,6 +187,17 @@ impl Allowed {
             Form::Name(name) => key == name,
             Form::Prefix(prefix) => key.len() > prefix.len() && key.starts_with(prefix),
             Form::Value(name, only) => key == name && value == only,
+        }
+    }
+}
+
+/// Prints what [`Allowed::parse`] reads.
+impl fmt::Display for Allowed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            Form::Name(name) => f.write_str(name),
+            Form::Prefix(prefix) => write!(f, "{prefix}*"),
+            Form::Value(name, only) => write!(f, "{name}={only}"),
         }
     }
 }
@@ -253,6 +349,86 @@ mod tests {
         // Each would be another selector.
         for refused in ["a", "a=", "=b", "a=b,c=d", "a!=b", "a==b"] {
             assert!(ClusterLabel::parse(refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn an_allowed_setting_prints_as_it_was_written() {
+        for text in [
+            "krishiv.auth.clientCa",
+            "krishiv.auth.roles.*",
+            "krishiv.auth.clientCertificates=optional",
+        ] {
+            assert_eq!(Allowed::parse(text).unwrap().to_string(), text);
+        }
+    }
+
+    #[test]
+    fn an_image_prefix_ends_where_a_part_of_the_reference_ends() {
+        let any = Settings::default();
+        assert!(any.allows_image("example.com/any:1"));
+        let some = Settings {
+            image_repository: "ghcr.io/krishivai/krishiv".to_owned(),
+            image_prefixes: vec!["example.com/krishiv".to_owned(), "example.org/".to_owned()],
+            ..Settings::default()
+        };
+        for image in [
+            "ghcr.io/krishivai/krishiv:0.4.0",
+            "example.com/krishiv",
+            "example.com/krishiv:0.4.0",
+            "example.com/krishiv@sha256:00",
+            "example.com/krishiv/full:0.4.0",
+            "example.org/any:1",
+        ] {
+            assert!(some.allows_image(image), "{image}");
+        }
+        for image in [
+            "ghcr.io/krishivai/krishiv-other:0.4.0",
+            "ghcr.io/krishivai/krishiv/other:0.4.0",
+            "example.com/krishiv-other:0.4.0",
+            "example.com.evil.test/krishiv",
+            "docker.io/example.org/any",
+        ] {
+            assert!(!some.allows_image(image), "{image}");
+        }
+    }
+
+    #[test]
+    fn a_version_below_the_lowest_is_refused() {
+        assert!(Settings::default().allows_version("nightly"));
+        let settings = Settings {
+            lowest_version: Some(Version::parse("0.4.10").unwrap()),
+            ..Settings::default()
+        };
+        for version in ["0.4.10", "0.4.11", "0.4.11-rc.1", "0.10.0", "1.0.0"] {
+            assert!(settings.allows_version(version), "{version}");
+        }
+        for version in [
+            "0.4.9",
+            "0.4.10-rc.1",
+            "0.3.99",
+            "nightly",
+            "0.5",
+            "0.5.0.1",
+        ] {
+            assert!(!settings.allows_version(version), "{version}");
+        }
+        for text in ["", "1.2", "1.2.x", "1.2.+3", "1.2.3-rc.1"] {
+            assert!(Version::parse(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_bound_name_belongs_to_one_cluster() {
+        assert!(Settings::default().allows_name("a", "anything"));
+        let bound = Settings {
+            bind_names: true,
+            ..Settings::default()
+        };
+        assert!(bound.allows_name("a", "a-token"));
+        assert!(bound.allows_name("a-b", "a-b-token"));
+        for name in ["a", "a-", "ab-token", "token", "a-b-token"] {
+            assert!(!bound.allows_name("a", name), "{name}");
         }
     }
 }

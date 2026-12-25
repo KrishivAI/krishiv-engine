@@ -27,6 +27,9 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, watch, delete]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create]
   # A create cannot be limited to a name.
   - apiGroups: [coordination.k8s.io]
     resources: [leases]

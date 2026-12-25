@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 /// The revision of the definition. Raise it with every change of the types here: the chart never replaces a newer
 /// definition with an older one, and the operator does not start on an older one than its own.
-pub const CRD_REVISION: u32 = 3;
+pub const CRD_REVISION: u32 = 4;
 
 /// The annotation that carries [`CRD_REVISION`].
 pub const REVISION_ANNOTATION: &str = "krishiv.ai/crd-revision";
@@ -40,6 +40,8 @@ pub const REVISION_ANNOTATION: &str = "krishiv.ai/crd-revision";
     validation = Rule::new("!self.metadata.name.matches('-n(odes|[0-9]+)$')")
         .message("the name must not end in '-nodes' or in '-n' and a number: other clusters use such names for their objects"),
     validation = Rule::new("has(self.spec.storage) == has(oldSelf.spec.storage)").message("storage cannot be changed"),
+    validation = Rule::new("has(self.spec.authSecret) || has(self.spec.trustSecret)")
+        .message("authSecret or trustSecret must be given: without both no client could be authenticated"),
     printcolumn = r#"{"name":"Ready","type":"string","jsonPath":".status.conditions[?(@.type=='Ready')].status"}"#,
     printcolumn = r#"{"name":"Reason","type":"string","jsonPath":".status.conditions[?(@.type=='Ready')].reason"}"#,
     printcolumn = r#"{"name":"Version","type":"string","jsonPath":".status.coordinators[0].version"}"#,
@@ -68,14 +70,27 @@ pub struct KrishivClusterSpec {
     pub embedded_worker: bool,
     /// The CPU, memory and node disk of each coordinator pod.
     pub resources: Resources,
-    /// The volume of each coordinator, mounted at `/data`. It cannot be changed, added or removed, and it is kept when the
-    /// cluster is deleted. Without it `/data` is on the node's disk and its content is lost with the pod: on every
+    /// The volume of each coordinator, mounted at `/data`. It cannot be added or removed, and only its `whenDeleted` can
+    /// be changed. Without it `/data` is on the node's disk and its content is lost with the pod: on every
     /// upgrade, suspend and move to another node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[x_kube(validation = Rule::new("self == oldSelf").message("storage cannot be changed"))]
+    #[x_kube(validation = Rule::new("self.size == oldSelf.size && has(self.className) == has(oldSelf.className) && (!has(self.className) || self.className == oldSelf.className)").message("the size and class of storage cannot be changed"))]
     pub storage: Option<Storage>,
-    /// The Secret with the administrator's token.
-    pub auth_secret: SecretKey,
+    /// The Secret with the administrator's token. Without it no bearer token opens the server, and `trustSecret` and the
+    /// settings say who may.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_secret: Option<SecretKey>,
+    /// A Secret with the server's certificate `cert.pem` and its key `key.pem`, used instead of a certificate that the
+    /// server makes for itself. All its keys are files in `/run/krishiv/trust`, for settings that name one, such as
+    /// `client-ca.pem`. The server takes a renewed certificate, key and client CA within minutes and is not restarted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 253))]
+    pub trust_secret: Option<String>,
+    /// A Secret whose keys are files in `/run/krishiv/member-token`, for the setting
+    /// `krishiv.platform.accessCheck.tokenFile`. A renewed token is read without a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 253))]
+    pub member_token_secret: Option<String>,
     /// Stop the server and keep its volume.
     #[serde(default)]
     pub suspend: bool,
@@ -93,6 +108,12 @@ pub struct KrishivClusterSpec {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(extend("maxProperties" = 256))]
     pub settings: BTreeMap<String, String>,
+    /// A ConfigMap whose keys are files in `/etc/krishiv/settings`. Its key `engine.conf` is required: one `NAME=VALUE`
+    /// on each line, under the rules of `settings`, which win over it. It is read when the server starts; a change of it
+    /// restarts nothing. Another key, such as `resource-groups.json`, is there for a setting that names its file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 253))]
+    pub settings_config_map: Option<String>,
     /// Secrets whose keys become environment variables of the server, for example object store credentials.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 16), inner(length(min = 1, max = 253)))]
@@ -131,6 +152,29 @@ pub struct Storage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 253))]
     pub class_name: Option<String>,
+    /// What happens to the volume when the cluster is deleted. A suspended cluster keeps it in either case.
+    #[serde(default, skip_serializing_if = "WhenDeleted::is_retain")]
+    pub when_deleted: WhenDeleted,
+}
+
+/// What happens to a volume when its cluster is deleted.
+#[derive(
+    schemars::JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq,
+)]
+pub enum WhenDeleted {
+    /// It is kept, and a new cluster with the same name gets it.
+    #[default]
+    Retain,
+    /// It is deleted with everything in it.
+    Delete,
+}
+
+impl WhenDeleted {
+    /// Whether this is the default. By reference, as serde calls it.
+    #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde's signature")]
+    const fn is_retain(&self) -> bool {
+        matches!(self, Self::Retain)
+    }
 }
 
 /// One key of a Secret in the cluster's namespace. The operator names it to the pod and never reads it.
@@ -180,12 +224,14 @@ pub struct KrishivClusterStatus {
     #[serde(default)]
     pub coordinators: Vec<CoordinatorStatus>,
     /// The last end of a server that the operator saw. It stays when the server starts again, in the same pod or in a
-    /// new one, and while the cluster is suspended. An end is not seen if its pod is gone before the operator reads it,
-    /// for example with its node: compare `process`.
+    /// new one, and while the cluster is suspended. If the pod was gone before the operator could read how the server
+    /// ended, for example with its node, it has no `exitCode`. Several ends between two looks of the operator leave only
+    /// the last one: compare `process`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_end: Option<ServerEnd>,
-    /// `Ready`, `Upgrading` and `Degraded`. The reason `InvalidSpec` with an `observedGeneration` equal to
-    /// `metadata.generation` is final: it changes only when the spec does.
+    /// `Ready`, `Upgrading` and `Degraded`. The reasons `InvalidSpec`, `ImageNotAllowed`, `VersionNotSupported` and
+    /// `NameNotAllowed` with an `observedGeneration` equal to `metadata.generation` are final: they change only when the
+    /// spec or the options of the operator do.
     #[serde(default)]
     pub conditions: Vec<Condition>,
 }
@@ -229,8 +275,9 @@ pub struct ServerEnd {
     /// When it ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<Time>,
-    /// The exit code: 0 after a drain that finished.
-    pub exit_code: i32,
+    /// The exit code: 0 after a drain that finished. Absent if the pod was gone before the operator could read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
     /// The reason Kubernetes gives, such as `Completed`, `Error` or `OOMKilled`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -279,6 +326,14 @@ mod tests {
         );
     }
 
+    /// The operator's chart refuses an older definition by the revision in its `Chart.yaml`.
+    #[test]
+    fn the_operator_chart_needs_this_revision() {
+        let chart = include_str!("../../../charts/krishiv-cluster-operator/Chart.yaml");
+        let line = format!("  {REVISION_ANNOTATION}: \"{CRD_REVISION}\"");
+        assert!(chart.lines().any(|l| l == line), "want {line:?} in {chart}");
+    }
+
     #[test]
     fn the_revision_is_read_back() {
         let mut crd = definition();
@@ -296,7 +351,8 @@ mod tests {
             "authSecret": {"name": "token"},
         }))
         .unwrap();
-        assert_eq!(spec.auth_secret.key, "token");
+        assert_eq!(spec.auth_secret.unwrap().key, "token");
+        assert_eq!(spec.storage.unwrap().when_deleted, WhenDeleted::Retain);
         assert_eq!(spec.drain_grace_seconds, 300);
         assert_eq!((spec.coordinators, spec.embedded_worker), (1, true));
         assert!(!spec.suspend);

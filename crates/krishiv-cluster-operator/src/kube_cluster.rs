@@ -7,15 +7,16 @@ use std::time::Duration;
 
 use k8s_openapi::api::apps::v1::StatefulSet;
 use k8s_openapi::api::coordination::v1::Lease;
-use k8s_openapi::api::core::v1::{Pod, Service};
+use k8s_openapi::api::core::v1::{Event, EventSource, Pod, Service};
 use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, Time};
 use kube::api::{
     ApiResource, DeleteParams, DynamicObject, ListParams, ObjectList, PostParams, Preconditions,
 };
 use kube::core::object::HasStatus;
-use kube::{Api, Client, Config, CustomResourceExt, ResourceExt};
+use kube::{Api, Client, Config, CustomResourceExt, Resource, ResourceExt};
 
-use crate::cluster::{ApiError, Cluster};
+use crate::cluster::{ApiError, Cluster, Notice};
 use crate::crd::{CRD_REVISION, KrishivCluster, KrishivClusterStatus, revision};
 use crate::lease::Leases;
 use crate::replace::ReadPod;
@@ -58,6 +59,32 @@ pub async fn check_definition(client: Client) -> Result<(), String> {
     }
 }
 
+/// The most characters of an Event's message: the API server refuses one of more than 1,024 bytes.
+const MESSAGE: usize = 250;
+
+/// The Event that says `notice` about `object`.
+fn event(object: &KrishivCluster, notice: &Notice, now: &Time) -> Event {
+    Event {
+        metadata: ObjectMeta {
+            generate_name: Some(format!("{}.", object.name_any())),
+            namespace: object.namespace(),
+            ..ObjectMeta::default()
+        },
+        involved_object: object.object_ref(&()),
+        type_: Some(if notice.warning { "Warning" } else { "Normal" }.to_owned()),
+        reason: Some(notice.reason.to_owned()),
+        message: Some(notice.message.chars().take(MESSAGE).collect()),
+        source: Some(EventSource {
+            component: Some("krishiv-cluster-operator".to_owned()),
+            host: None,
+        }),
+        first_timestamp: Some(now.clone()),
+        last_timestamp: Some(now.clone()),
+        count: Some(1),
+        ..Event::default()
+    }
+}
+
 /// The APIs of one namespace.
 #[derive(Clone)]
 pub struct KubeCluster {
@@ -68,6 +95,7 @@ pub struct KubeCluster {
     /// The pods.
     pub pods: Api<Pod>,
     services: Api<Service>,
+    events: Api<Event>,
     leases: Api<Lease>,
     lease: String,
     clusters: Api<KrishivCluster>,
@@ -89,6 +117,7 @@ impl KubeCluster {
             stateful_sets: Api::namespaced(client.clone(), namespace),
             pods: Api::namespaced(client.clone(), namespace),
             services: Api::namespaced(client.clone(), namespace),
+            events: Api::namespaced(client.clone(), namespace),
             leases: Api::namespaced(client.clone(), namespace),
             lease: lease.to_owned(),
             clusters: Api::namespaced(client, namespace),
@@ -199,6 +228,18 @@ impl Cluster for KubeCluster {
         .await
         .map(drop)
     }
+
+    async fn notify(
+        &self,
+        object: &KrishivCluster,
+        notice: &Notice,
+        now: &Time,
+    ) -> Result<(), ApiError> {
+        let event = event(object, notice, now);
+        call(self.events.create(&PostParams::default(), &event))
+            .await
+            .map(drop)
+    }
 }
 
 impl Leases for KubeCluster {
@@ -234,6 +275,25 @@ mod tests {
     use super::*;
     use crate::crd::{REVISION_ANNOTATION, definition};
     use crate::lease::LEASE_NAME;
+
+    #[test]
+    fn an_event_names_its_cluster_and_its_message_is_bounded() {
+        let mut cluster = crate::objects::tests::cluster();
+        cluster.metadata.uid = Some("u1".to_owned());
+        let notice = Notice {
+            warning: true,
+            reason: "WriteRefused",
+            message: "\u{1F980}".repeat(2000),
+        };
+        let event = event(&cluster, &notice, &crate::decide::tests::at(5));
+        let about = &event.involved_object;
+        assert_eq!(about.kind.as_deref(), Some("KrishivCluster"));
+        assert_eq!(about.name, cluster.metadata.name);
+        assert_eq!(about.uid.as_deref(), Some("u1"));
+        assert_eq!(event.metadata.namespace, cluster.metadata.namespace);
+        assert_eq!(event.type_.as_deref(), Some("Warning"));
+        assert!(event.message.unwrap().len() <= 1024);
+    }
 
     /// A server that answers every request with `status` and `body`, and counts the `POST`s.
     fn server(status: &'static str, body: String) -> (Config, Arc<AtomicUsize>) {

@@ -26,6 +26,14 @@ serverImageRepository: ghcr.io/krishivai/krishiv
 allowedSettings: []
 # Keys of labels copied from a KrishivCluster to its pod and its Services.
 copiedLabels: []
+# What a cluster's `image` may start with, such as `registry.example.com/krishiv`; an entry ends at a part of the name.
+# Empty allows every image. `serverImageRepository` is always allowed.
+allowedImages: []
+# Refuse a cluster with an older `version`, such as 0.4.0. Empty allows every version.
+lowestVersion: ""
+# Refuse a cluster that names a Secret or ConfigMap not called `<cluster>-<word>`. Set it where the people who may write
+# a KrishivCluster may not read every Secret of the namespace.
+bindNames: false
 
 # One works at a time, by a Lease. A second one takes over sooner when a node is lost.
 replicas: 1

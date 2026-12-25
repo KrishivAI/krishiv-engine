@@ -6,6 +6,7 @@ use std::future::Future;
 
 use k8s_openapi::api::apps::v1::StatefulSet;
 use k8s_openapi::api::core::v1::{Pod, Service};
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
 use kube::api::DynamicObject;
 
 use crate::crd::{KrishivCluster, KrishivClusterStatus};
@@ -36,6 +37,17 @@ impl ApiError {
             Self::Lost(_) => None,
         }
     }
+}
+
+/// What `kubectl describe` shows under a cluster: something the operator did or could not do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// Whether it is a warning.
+    pub warning: bool,
+    /// One word for it, in `CamelCase`.
+    pub reason: &'static str,
+    /// What happened.
+    pub message: String,
 }
 
 /// The calls on the operator's one namespace. Every read is from the API server, never from a cache, and every call is
@@ -69,5 +81,12 @@ pub trait Cluster {
         &self,
         object: &KrishivCluster,
         status: &KrishivClusterStatus,
+    ) -> impl Future<Output = Result<(), ApiError>>;
+    /// Writes an Event about `object`. Kubernetes deletes it after a while; nothing is decided on it.
+    fn notify(
+        &self,
+        object: &KrishivCluster,
+        notice: &Notice,
+        now: &Time,
     ) -> impl Future<Output = Result<(), ApiError>>;
 }

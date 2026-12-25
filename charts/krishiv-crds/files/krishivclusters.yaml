@@ -4,7 +4,7 @@
   "metadata": {
     "annotations": {
       "helm.sh/resource-policy": "keep",
-      "krishiv.ai/crd-revision": "3"
+      "krishiv.ai/crd-revision": "4"
     },
     "name": "krishivclusters.cluster.krishiv.ai"
   },
@@ -49,7 +49,8 @@
                 "description": "One Krishiv cluster. In this version it is one server pod, coordinator and worker in one process.",
                 "properties": {
                   "authSecret": {
-                    "description": "The Secret with the administrator's token.",
+                    "description": "The Secret with the administrator's token. Without it no bearer token opens the server, and `trustSecret` and the\nsettings say who may.",
+                    "nullable": true,
                     "properties": {
                       "key": {
                         "default": "token",
@@ -114,6 +115,13 @@
                     "nullable": true,
                     "type": "string"
                   },
+                  "memberTokenSecret": {
+                    "description": "A Secret whose keys are files in `/run/krishiv/member-token`, for the setting\n`krishiv.platform.accessCheck.tokenFile`. A renewed token is read without a restart.",
+                    "maxLength": 253,
+                    "minLength": 1,
+                    "nullable": true,
+                    "type": "string"
+                  },
                   "resources": {
                     "description": "The CPU, memory and node disk of each coordinator pod.",
                     "properties": {
@@ -166,8 +174,15 @@
                     "maxProperties": 256,
                     "type": "object"
                   },
+                  "settingsConfigMap": {
+                    "description": "A ConfigMap whose keys are files in `/etc/krishiv/settings`. Its key `engine.conf` is required: one `NAME=VALUE`\non each line, under the rules of `settings`, which win over it. It is read when the server starts; a change of it\nrestarts nothing. Another key, such as `resource-groups.json`, is there for a setting that names its file.",
+                    "maxLength": 253,
+                    "minLength": 1,
+                    "nullable": true,
+                    "type": "string"
+                  },
                   "storage": {
-                    "description": "The volume of each coordinator, mounted at `/data`. It cannot be changed, added or removed, and it is kept when the\ncluster is deleted. Without it `/data` is on the node's disk and its content is lost with the pod: on every\nupgrade, suspend and move to another node.",
+                    "description": "The volume of each coordinator, mounted at `/data`. It cannot be added or removed, and only its `whenDeleted` can\nbe changed. Without it `/data` is on the node's disk and its content is lost with the pod: on every\nupgrade, suspend and move to another node.",
                     "nullable": true,
                     "properties": {
                       "className": {
@@ -187,6 +202,14 @@
                             "rule": "isQuantity(self) && quantity(self).isGreaterThan(quantity('0'))"
                           }
                         ]
+                      },
+                      "whenDeleted": {
+                        "description": "What happens to the volume when the cluster is deleted. A suspended cluster keeps it in either case.",
+                        "enum": [
+                          "Retain",
+                          "Delete"
+                        ],
+                        "type": "string"
                       }
                     },
                     "required": [
@@ -195,8 +218,8 @@
                     "type": "object",
                     "x-kubernetes-validations": [
                       {
-                        "message": "storage cannot be changed",
-                        "rule": "self == oldSelf"
+                        "message": "the size and class of storage cannot be changed",
+                        "rule": "self.size == oldSelf.size && has(self.className) == has(oldSelf.className) && (!has(self.className) || self.className == oldSelf.className)"
                       }
                     ]
                   },
@@ -212,6 +235,13 @@
                     "pattern": "^[A-Z][A-Za-z0-9]*$",
                     "type": "string"
                   },
+                  "trustSecret": {
+                    "description": "A Secret with the server's certificate `cert.pem` and its key `key.pem`, used instead of a certificate that the\nserver makes for itself. All its keys are files in `/run/krishiv/trust`, for settings that name one, such as\n`client-ca.pem`. The server takes a renewed certificate, key and client CA within minutes and is not restarted.",
+                    "maxLength": 253,
+                    "minLength": 1,
+                    "nullable": true,
+                    "type": "string"
+                  },
                   "version": {
                     "description": "The Krishiv version to run. It is also the image tag, unless `image` is set.",
                     "maxLength": 63,
@@ -220,7 +250,6 @@
                   }
                 },
                 "required": [
-                  "authSecret",
                   "resources",
                   "version"
                 ],
@@ -237,7 +266,7 @@
                   },
                   "conditions": {
                     "default": [],
-                    "description": "`Ready`, `Upgrading` and `Degraded`. The reason `InvalidSpec` with an `observedGeneration` equal to\n`metadata.generation` is final: it changes only when the spec does.",
+                    "description": "`Ready`, `Upgrading` and `Degraded`. The reasons `InvalidSpec`, `ImageNotAllowed`, `VersionNotSupported` and\n`NameNotAllowed` with an `observedGeneration` equal to `metadata.generation` are final: they change only when the\nspec or the options of the operator do.",
                     "items": {
                       "description": "Condition contains details for one aspect of the current state of this API Resource.",
                       "properties": {
@@ -334,12 +363,13 @@
                     "type": "string"
                   },
                   "lastEnd": {
-                    "description": "The last end of a server that the operator saw. It stays when the server starts again, in the same pod or in a\nnew one, and while the cluster is suspended. An end is not seen if its pod is gone before the operator reads it,\nfor example with its node: compare `process`.",
+                    "description": "The last end of a server that the operator saw. It stays when the server starts again, in the same pod or in a\nnew one, and while the cluster is suspended. If the pod was gone before the operator could read how the server\nended, for example with its node, it has no `exitCode`. Several ends between two looks of the operator leave only\nthe last one: compare `process`.",
                     "nullable": true,
                     "properties": {
                       "exitCode": {
-                        "description": "The exit code: 0 after a drain that finished.",
+                        "description": "The exit code: 0 after a drain that finished. Absent if the pod was gone before the operator could read it.",
                         "format": "int32",
+                        "nullable": true,
                         "type": "integer"
                       },
                       "finishedAt": {
@@ -371,7 +401,6 @@
                       }
                     },
                     "required": [
-                      "exitCode",
                       "process"
                     ],
                     "type": "object"
@@ -403,6 +432,10 @@
               {
                 "message": "storage cannot be changed",
                 "rule": "has(self.spec.storage) == has(oldSelf.spec.storage)"
+              },
+              {
+                "message": "authSecret or trustSecret must be given: without both no client could be authenticated",
+                "rule": "has(self.spec.authSecret) || has(self.spec.trustSecret)"
               }
             ]
           }

@@ -9,7 +9,8 @@
 # and openssl. It installs cluster-wide objects and never removes them, so it takes only the cluster CI makes for it:
 # `kind create cluster --name operator`, context `kind-operator`.
 #
-# Not covered here: the default image (`--image-repository` with `version`), a refused write, `status.endpoint`.
+# Not covered here: the default image (`--image-repository` with `version`), a refused write, `status.endpoint`,
+# `trustSecret` and `memberTokenSecret`.
 set -euo pipefail
 context=${1:-}
 [ "$context" = kind-operator ] || { echo "usage: $0 kind-operator (a kind cluster made for this test)" >&2; exit 2; }
@@ -83,6 +84,8 @@ if sys.argv[1] == "write":
     spark.range(1000).write.parquet("/data/kept")
 rows = spark.read.parquet("/data/kept").selectExpr("sum(id) AS s").collect()
 assert rows[0]["s"] == 499500, rows
+partitions = spark.conf.get("spark.sql.shuffle.partitions")
+assert partitions == "7", partitions
 spark.stop()
 PY
   disconnect
@@ -151,11 +154,23 @@ helm template second "$root/charts/krishiv-cluster-operator" -n krishiv "${secon
   --set allowedSettings='{krishiv.auth.roles.*,krishiv.auth.clientCertificates=optional}' >"$work/second.yaml"
 k apply --dry-run=server -f "$work/second.yaml" >/dev/null || fail "the chart of a second operator is not valid"
 helm --kube-context "$context" -n krishiv install krishiv-cluster-operator "$root/charts/krishiv-cluster-operator" \
-  --set image.repository=krishiv-cluster-operator,image.tag=kind,image.pullPolicy=Never
+  --set image.repository=krishiv-cluster-operator,image.tag=kind,image.pullPolicy=Never,allowedImages='{krishiv}'
 k rollout status deployment/krishiv-cluster-operator --timeout=120s
+crd=(kubectl --context "$context" annotate --overwrite crd/krishivclusters.cluster.krishiv.ai)
+revision=$(kubectl --context "$context" get crd/krishivclusters.cluster.krishiv.ai \
+  -o 'jsonpath={.metadata.annotations.krishiv\.ai/crd-revision}')
+"${crd[@]}" krishiv.ai/crd-revision=1
+if helm --kube-context "$context" -n krishiv upgrade krishiv-cluster-operator "$root/charts/krishiv-cluster-operator" \
+  --reuse-values 2>"$work/err"; then
+  fail "the chart accepted an older definition"
+fi
+grep -q "upgrade the krishiv-crds chart first" "$work/err" || { cat "$work/err"; fail "another refusal than expected"; }
+"${crd[@]}" "krishiv.ai/crd-revision=$revision"
 token=$(openssl rand -hex 24)
 printf '%s' "$token" >"$work/token"
 k create secret generic analytics-token --from-file=token="$work/token"
+printf '# From the test.\nspark.sql.shuffle.partitions=7\n' >"$work/engine.conf"
+k create configmap analytics-settings --from-file=engine.conf="$work/engine.conf"
 
 cat >"$work/cluster.yaml" <<'YAML'
 apiVersion: cluster.krishiv.ai/v1alpha1
@@ -168,6 +183,7 @@ spec:
   resources: { cpu: "1", memory: 2Gi }
   storage: { size: 1Gi }
   authSecret: { name: analytics-token }
+  settingsConfigMap: { name: analytics-settings }
   drainGraceSeconds: 5
 YAML
 
@@ -192,6 +208,10 @@ k patch krishivcluster analytics --type merge -p '{"spec":{"settings":{"krishiv.
 reason analytics Degraded InvalidSpec
 k patch krishivcluster analytics --type merge -p '{"spec":{"settings":null}}'
 reason analytics Degraded AsExpected
+k patch krishivcluster analytics --type merge -p '{"spec":{"image":"elsewhere/krishiv:kind"}}'
+reason analytics Degraded InvalidSpec
+k patch krishivcluster analytics --type merge -p '{"spec":{"image":"krishiv:kind"}}'
+reason analytics Degraded AsExpected
 [ "$(k get pod analytics-0 -o 'jsonpath={.metadata.uid}')" = "$pod" ] || fail "a refused setting replaced the pod"
 
 echo "== another operator =="
@@ -214,6 +234,8 @@ echo "== resize =="
 k patch krishivcluster analytics --type merge \
   -p '{"spec":{"resources":{"memory":"2304Mi"},"drainGraceSeconds":120}}'
 replaced "$pod" kind
+[ -n "$(k get events --field-selector involvedObject.kind=KrishivCluster,reason=PodReplaced -o name)" ] \
+  || fail "no Event tells that the pod was replaced"
 memory=$(k get pod analytics-0 -o 'jsonpath={.spec.containers[0].resources.limits.memory}')
 [ "$memory" = 2304Mi ] || fail "the new pod has the memory limit '$memory'"
 query read
