@@ -513,3 +513,43 @@ fn a_table_without_snapshots_starts_before_the_first() {
         assert_eq!(cut(&f, &start, &ReadLimit::All), start);
     }
 }
+
+#[test]
+fn the_source_is_one_replayable_split_whose_commit_deletes_nothing() {
+    let f = open("basic", IcebergStreamOptions::default());
+    assert_eq!(f.source.id(), SourceId(1));
+    assert!(!f.source.schema().fields().is_empty());
+    assert!(f.source.replayable());
+    assert!(!f.source.committed_is_destructive());
+    assert!(format!("{:?}", f.source).starts_with("IcebergStreamSource"));
+    assert_eq!(f.rt.block_on(f.source.splits()).unwrap(), vec![split()]);
+    let offsets = BTreeMap::from([(split(), initial(&f))]);
+    f.rt.block_on(f.source.committed(&offsets)).unwrap();
+    let other = SplitId::new("1");
+    let refused = f.rt.block_on(f.source.initial_offset(other, true));
+    assert!(refused.unwrap_err().to_string().contains("no split 1"));
+    let combined = f.source.combine_positions(split(), &[]);
+    assert!(
+        combined
+            .unwrap_err()
+            .to_string()
+            .contains("continuous profile")
+    );
+}
+
+#[test]
+fn a_reader_position_moves_past_its_file_when_it_ends() {
+    let f = open("basic", IcebergStreamOptions::default());
+    let start = initial(&f);
+    let unit =
+        f.rt.block_on(f.source.read_units(split(), start.clone(), None))
+            .unwrap()
+            .remove(0);
+    f.rt.block_on(async {
+        let mut reader = f.source.reader(unit).await.unwrap();
+        let before = decode(&reader.position());
+        assert_eq!(before.snapshot_id, decode(&start).snapshot_id);
+        while !matches!(reader.next().await.unwrap(), SplitEvent::End) {}
+        assert_eq!(decode(&reader.position()).position, before.position + 1);
+    });
+}
