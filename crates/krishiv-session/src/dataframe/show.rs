@@ -6,6 +6,8 @@
 //! to string otherwise, a binary as `[01 02]`), at most `num_rows + 1` rows are collected, and the
 //! table is laid out here.
 
+mod entities;
+
 use std::fmt::Write as _;
 
 use arrow_array::{Array, BinaryArray, LargeBinaryArray, StringArray};
@@ -448,12 +450,20 @@ fn table(
     sb
 }
 
-/// `StringEscapeUtils.escapeHtml4` for the characters that matter in text and attributes.
+/// `StringEscapeUtils.escapeHtml4`.
 fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match entities::name(c) {
+            Some(name) => {
+                out.push('&');
+                out.push_str(name);
+                out.push(';');
+            }
+            None => out.push(c),
+        }
+    }
+    out
 }
 
 /// `Dataset.htmlString`.

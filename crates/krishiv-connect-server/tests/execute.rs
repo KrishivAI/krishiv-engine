@@ -2384,21 +2384,26 @@ async fn a_temp_view_made_by_spark_sql_can_be_read() {
 
 /// The `show_string` text a ROOT `ShowString` answers for `input`.
 async fn shown(input: pb::Relation, num_rows: i32, truncate: i32, vertical: bool) -> String {
-    let run = start().await;
-    let show = relation(RelType::ShowString(Box::new(pb::ShowString {
+    let show = RelType::ShowString(Box::new(pb::ShowString {
         input: Some(Box::new(input)),
         num_rows,
         truncate,
         vertical,
-    })));
-    let responses = collect(&run.channel, request(root(show)))
+    }));
+    shown_as(show, "show_string").await
+}
+
+/// The one string a ROOT `show` relation answers, in the column `name`.
+async fn shown_as(show: RelType, name: &str) -> String {
+    let run = start().await;
+    let responses = collect(&run.channel, request(root(relation(show))))
         .await
-        .expect("show_string");
+        .expect(name);
     let b = batches(&responses);
     assert_eq!(b.len(), 1, "one batch");
     let read = read_ipc(&b[0].data);
     assert_eq!(read[0].num_rows(), 1);
-    assert_eq!(read[0].schema().field(0).name(), "show_string");
+    assert_eq!(read[0].schema().field(0).name(), name);
     read[0]
         .column(0)
         .as_any()
@@ -2460,7 +2465,7 @@ async fn show_string_prints_spatial_values_as_spark_does() {
     }
 }
 
-/// Every case of the Spark 4.3.0 `show_string` fixture (`tests/scripts/gen_show_string_goldens.py`, a real
+/// Every case of the Spark 4.3.0 `show_string` / `html_string` fixture (`tests/scripts/gen_show_string_goldens.py`, a real
 /// Spark run) answers the same text.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn show_string_matches_the_spark_430_fixture() {
@@ -2476,13 +2481,20 @@ async fn show_string_matches_the_spark_430_fixture() {
             // The fixture lists no refusals today; an oracle error is a regenerated-fixture surprise.
             panic!("fixture case without an expected text (oracle error?): {case}");
         };
-        let got = shown(
-            sql(case["sql"].as_str().expect("sql")),
-            i32::try_from(case["num_rows"].as_i64().expect("n")).expect("i32"),
-            i32::try_from(case["truncate"].as_i64().expect("t")).expect("i32"),
-            case["vertical"].as_bool().expect("v"),
-        )
-        .await;
+        let query = sql(case["sql"].as_str().expect("sql"));
+        let num_rows = i32::try_from(case["num_rows"].as_i64().expect("n")).expect("i32");
+        let truncate = i32::try_from(case["truncate"].as_i64().expect("t")).expect("i32");
+        let got = if case["html"] == true {
+            let html = RelType::HtmlString(Box::new(pb::HtmlString {
+                input: Some(Box::new(query)),
+                num_rows,
+                truncate,
+            }));
+            shown_as(html, "html_string").await
+        } else {
+            let vertical = case["vertical"].as_bool().expect("v");
+            shown(query, num_rows, truncate, vertical).await
+        };
         if got != expected {
             failures.push(format!(
                 "{}:\n--- spark\n{expected}\n--- krishiv\n{got}",
