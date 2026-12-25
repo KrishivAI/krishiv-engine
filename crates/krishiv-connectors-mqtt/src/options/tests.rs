@@ -44,7 +44,8 @@ fn a_source_needs_only_a_url_and_topics() {
     assert_eq!(options.limits.max_delay, Duration::from_millis(500));
     assert_eq!(options.limits.max_backlog_bytes, 1 << 30);
     assert_eq!(options.connection.version, Version::V5);
-    assert!(options.connection.tls.is_none());
+    let tls = options.connection.tls.unwrap();
+    assert!(tls.ca.is_none() && tls.identity.is_none());
 }
 
 #[test]

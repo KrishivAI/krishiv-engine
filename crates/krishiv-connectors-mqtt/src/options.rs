@@ -12,7 +12,7 @@ use krishiv_exec::Result;
 use krishiv_stream::inbox::receive::InboxLimits;
 
 use crate::client::Settings;
-use crate::connect::{Login, Tls, service_url};
+use crate::connect::{Login, Tls, holds_certificates, service_url};
 use crate::error::MqttError;
 use crate::packet::{Qos, Version};
 
@@ -279,6 +279,13 @@ fn connection<'a>(get: &impl Fn(&str) -> Option<&'a str>) -> Result<Settings> {
     const FILES: [&str; 3] = ["tlsCaCertificate", "tlsClientCertificate", "tlsClientKey"];
     if !tls && let Some(name) = FILES.into_iter().find(|name| get(name).is_some()) {
         return Err(invalid(name, REDACTED, "`tls` is `false`"));
+    }
+    // Said here, not at the first connection.
+    for name in ["tlsCaCertificate", "tlsClientCertificate"] {
+        if get(name).is_some_and(|pem| !holds_certificates(pem)) {
+            let reason = "it must be the text of PEM certificates, not the name of a file";
+            return Err(invalid(name, REDACTED, reason));
+        }
     }
     let identity = match (get("tlsClientCertificate"), get("tlsClientKey")) {
         (Some(certificate), Some(key)) => Some((certificate.to_owned(), SecretString::new(key))),
