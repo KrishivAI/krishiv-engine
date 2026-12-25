@@ -197,6 +197,30 @@ impl LanceReads {
         Ok(table)
     }
 
+    /// The stream of the table `source` names. Its schema is the table's now.
+    ///
+    /// # Errors
+    /// As [`Self::open`], and an option of the stream that is not valid.
+    #[cfg(feature = "streaming")]
+    pub(crate) async fn stream_source(
+        &self,
+        id: krishiv_types::stream::SourceId,
+        source: &ReadSource,
+    ) -> Result<krishiv_connectors_lance::LanceStreamSource, KrishivError> {
+        let root = self.wanted(source)?.root;
+        let ReadSource::Files { options, .. } = source else {
+            return Err(internal("a Lance read that is not a read of files"));
+        };
+        let location = self.location(options, root)?;
+        let start = krishiv_connectors_lance::LanceStreamOptions::parse(options)?;
+        // On the I/O runtime and boxed for the reasons given in `open`.
+        let open = async move {
+            krishiv_connectors_lance::LanceStreamSource::open(id, location, start).await
+        }
+        .boxed();
+        crate::catalog::run_on(&self.inputs.runtime, open).await
+    }
+
     /// The table folder `root`, reached with `options`.
     fn location(
         &self,

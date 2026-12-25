@@ -4,7 +4,7 @@ description: "Read and write Lance tables: options, time travel, row changes, hi
 
 # Lance
 
-**Source: yes. Sink: yes.** Batch only. **Artifacts:** none yet. Build Krishiv from source with the Cargo feature `lance`; a build without
+**Source: yes. Sink: yes.** Batch reads and writes, and `readStream`. **Artifacts:** none yet. Build Krishiv from source with the Cargo feature `lance`; a build without
 it refuses a Lance table with `DATA_SOURCE_NOT_FOUND`.
 
 <!-- no-run: needs a build with the Cargo feature lance -->
@@ -26,7 +26,8 @@ spark.sql("SELECT id FROM lance.`/data/people.lance` VERSION AS OF 1").show()
 | `partitionBy` | refused: Lance has no partitions |
 | A schema on a read (`.schema(...)`) | refused; the columns come from the table |
 | `OPTIMIZE`, `VACUUM` | no |
-| `readStream`, `writeStream` | no |
+| `readStream` | yes, with the Cargo feature `streaming` ([below](#streaming-reads)) |
+| `writeStream` | no; write each batch with `foreachBatch` |
 
 ## Save modes
 
@@ -40,10 +41,19 @@ otherwise, as lance-spark does. Both match columns by name. `overwrite` keeps th
 | `version`, `tag`, `branch` | read | what to read; at most one of them. A write refuses them |
 | `versionAsOf`, `timestampAsOf` | read | time travel, as the SQL clauses |
 | `batch_size` | read | rows per batch read from the files |
+| `startingVersion` | `readStream` | the first version whose rows are read, or `latest` for new versions only. Without it the stream starts with all rows of the table |
+| `skipChangeCommits` | `readStream` | `true` skips versions that delete, update or overwrite rows. Default `false`: such a version ends the query |
 | `krishiv.write.idempotencyKey` | write | a write whose key the table already records writes nothing and succeeds. Two writes with one key that run at the same time are not detected |
 
 The session setting `krishiv.lance.metadataCache.maxBytes` bounds the cache of manifests and file footers
 ([configuration reference](../reference/config/index.md)).
+
+## Streaming reads
+
+`readStream` with `format("lance")` reads the rows of the table, then those each new version of the main branch appends. The table is
+opened at `load`, so it must exist, and its columns stay as they were then. `version`, `tag`, `branch`, `versionAsOf`,
+`timestampAsOf` and a user schema are refused. A version that deletes, updates or overwrites rows ends the query with
+`UNSUPPORTED_FEATURE.TABLE_OPERATION`, unless `skipChangeCommits` is `true`.
 
 ## Time travel
 

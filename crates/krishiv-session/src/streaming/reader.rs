@@ -34,7 +34,8 @@ impl DataStreamReader {
         }
     }
 
-    /// The source: `rate`, `rate-micro-batch` or a file format, ignoring case (default `parquet`).
+    /// The source: `rate`, `rate-micro-batch`, a file format, or `lance` with the feature `lance`, ignoring case
+    /// (default `parquet`).
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
@@ -100,7 +101,8 @@ impl DataStreamReader {
         Ok(self.schema(schema))
     }
 
-    /// The stream as a frame, with a file source's folder in the option `path`.
+    /// The stream as a frame, with a file source's folder or a Lance table in the option `path`. A Lance table is
+    /// opened here, for its columns, and the call waits for that.
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
@@ -142,6 +144,8 @@ impl DataStreamReader {
             let source =
                 ReadSource::files(name, vec![path], self.options).with_schema(schema.clone());
             (source, schema)
+        } else if crate::lance::handles(&name) {
+            self.lance()?
         } else {
             return Err(super::unsupported(format!("reading a stream of `{name}`")));
         };
@@ -155,6 +159,59 @@ impl DataStreamReader {
             })
             .collect();
         Ok(stream(self.session, StreamScan { source, output }))
+    }
+
+    /// The Lance table at the option `path`, with the columns it has now.
+    #[cfg(feature = "lance")]
+    fn lance(&mut self) -> Result<(ReadSource, StructType), KrishivError> {
+        /// Options that pick one version, which a stream does not read.
+        const ONE_VERSION: [&str; 5] = ["version", "tag", "branch", "versionAsOf", "timestampAsOf"];
+        let Some(path) = option(&self.options, "path").cloned() else {
+            return Err(LegacyErrorTemp2047 {}.into());
+        };
+        if self.schema.is_some() {
+            return Err(super::unsupported(
+                "a user schema on a stream of a Lance table".to_owned(),
+            ));
+        }
+        if let Some(key) = ONE_VERSION
+            .iter()
+            .find(|key| option(&self.options, key).is_some())
+        {
+            return Err(super::unsupported(format!(
+                "the option `{key}` on a stream of a Lance table (use `startingVersion`)"
+            )));
+        }
+        krishiv_connectors_lance::LanceStreamOptions::parse(&self.options)?;
+        self.options.retain(|k, _| !k.eq_ignore_ascii_case("path"));
+        let source = ReadSource::files(
+            crate::lance::LANCE,
+            vec![path],
+            std::mem::take(&mut self.options),
+        );
+        // A batch read of the table: the policy is asked for the path before the table is opened.
+        let plan = LogicalPlan::new(PlanNode::Read(source.clone()));
+        let batch = crate::DataFrame::new(self.session.clone(), Arc::new(plan));
+        let columns = self
+            .session
+            .wait_on_executor(async move { batch.analysis().await })?
+            .analyzed
+            .plan
+            .root()
+            .resolved_output()
+            .ok_or_else(|| crate::session::internal("a Lance table was not analyzed".to_owned()))?;
+        let schema = StructType::new(
+            columns
+                .iter()
+                .map(|c| StructField::new(c.name.as_str(), c.data_type.clone(), c.nullable)),
+        );
+        Ok((source, schema))
+    }
+
+    /// Never reached: without the feature `lance` is not a known source.
+    #[cfg(not(feature = "lance"))]
+    fn lance(&mut self) -> Result<(ReadSource, StructType), KrishivError> {
+        Err(super::unsupported("reading a stream of `lance`".to_owned()))
     }
 
     /// The columns of a file stream: the user's, nullable; `value STRING` for `text` without them.

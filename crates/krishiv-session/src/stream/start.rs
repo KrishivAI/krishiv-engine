@@ -8,9 +8,15 @@ use std::sync::{Arc, OnceLock};
 use arrow_schema::SchemaRef;
 use krishiv_common::error::KrishivError;
 use krishiv_common::secret::OptionValue;
+#[cfg(feature = "lance")]
+use krishiv_connectors_lance::LanceStreamSource;
+#[cfg(feature = "lance")]
+use krishiv_exec::physical::PhysNode;
 use krishiv_exec::physical::StreamSourcePlan;
 use krishiv_plan::ReadSource;
 use krishiv_plan::analyzer::{OutputMode, SecurableUse, authorize};
+#[cfg(feature = "lance")]
+use krishiv_stream::StreamSource as _;
 use krishiv_stream::coordinator::drive::SourceFacts;
 use krishiv_stream::lower::{SourceBinding, lower};
 use krishiv_stream::sinks::console::ConsoleSink;
@@ -85,8 +91,16 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     let _ = reads.set(analysis.analyzed.securables.clone());
 
     let plan = session.physical_stream(&analysis.analyzed, &analysis.env)?;
+    #[cfg(feature = "lance")]
+    let lance = lance_source(plan.root(), &analysis.env).await?;
     let mut facts = None;
     let lowered = lower(&plan, &session.stream_worker(&analysis.env), |scan| {
+        #[cfg(feature = "lance")]
+        let (binding, found) = match lance {
+            Some(opened) => lance_binding(scan, opened)?,
+            None => source(scan)?,
+        };
+        #[cfg(not(feature = "lance"))]
         let (binding, found) = source(scan)?;
         facts = Some(found);
         Ok(binding)
@@ -154,6 +168,65 @@ fn recheck(df: &DataFrame, reads: &Arc<OnceLock<Vec<SecurableUse>>>) -> Recheck 
             Ok(())
         })
     })
+}
+
+/// The opened source of a plan over a Lance table; `None` for a plan over any other source.
+/// Opened before the plan is lowered, which cannot wait.
+#[cfg(feature = "lance")]
+async fn lance_source(
+    root: &PhysNode,
+    env: &crate::session::QueryEnv,
+) -> Result<Option<LanceStreamSource>, KrishivError> {
+    let mut nodes = vec![root];
+    while let Some(node) = nodes.pop() {
+        if let PhysNode::StreamSource(scan) = node
+            && crate::lance::is_lance(&scan.source)
+        {
+            let opened = env.catalog.lance();
+            return opened
+                .stream_source(SourceId(0), &scan.source)
+                .await
+                .map(Some);
+        }
+        nodes.extend(node.children());
+    }
+    Ok(None)
+}
+
+/// Binds the columns of `scan`, read when the frame was made, to those `source` has now.
+#[cfg(feature = "lance")]
+fn lance_binding(
+    scan: &StreamSourcePlan,
+    source: LanceStreamSource,
+) -> Result<(SourceBinding, SourceFacts), KrishivError> {
+    let now = crate::table_root::fields_columns(&source.schema())?;
+    let columns = scan
+        .output
+        .iter()
+        .map(|c| {
+            now.iter()
+                .position(|n| *n.name == *c.name && n.data_type == c.data_type)
+                .ok_or_else(|| {
+                    crate::table_root::unsupported(&format!(
+                        "a stream of a Lance table whose column `{}` changed after `load`; \
+                         load it again",
+                        c.name
+                    ))
+                })
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((
+        SourceBinding {
+            source: Arc::new(source),
+            columns,
+        },
+        SourceFacts {
+            id: SourceId(0),
+            name: crate::lance::LANCE.to_owned(),
+            supports_available_now: false,
+            read_limit: None,
+        },
+    ))
 }
 
 /// The running source of a scan. A source this build cannot run is refused by its name.

@@ -180,6 +180,10 @@ name = "lance_types"
 required-features = ["lance"]
 
 [[test]]
+name = "lance_streams"
+required-features = ["lance", "streaming"]
+
+[[test]]
 name = "lance_writes"
 required-features = ["lance"]
 

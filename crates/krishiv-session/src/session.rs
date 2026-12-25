@@ -1157,6 +1157,29 @@ impl Session {
         self.on_executor_reasoned(Box::pin(work)).await.0
     }
 
+    /// [`Self::on_executor`] for a caller that cannot await. It waits on a thread of its own: the
+    /// calling thread may already be polling a future, which must not wait for another one.
+    #[cfg(all(feature = "lance", feature = "streaming"))]
+    pub(crate) fn wait_on_executor<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = Result<T, KrishivError>> + Send + 'static,
+    ) -> Result<T, KrishivError> {
+        // What the calling task carries, which the waiting thread does not have.
+        let work = ran::in_running_command(work);
+        std::thread::scope(|threads| {
+            std::thread::Builder::new()
+                .name("krishiv-wait".to_owned())
+                .spawn_scoped(threads, || {
+                    futures::executor::block_on(self.on_executor(work))
+                })
+                .map_err(|e| internal(format!("no thread to wait for a session task: {e}")))?
+                .join()
+                .unwrap_or_else(|_| {
+                    Err(internal("a session task ended without a result".to_owned()))
+                })
+        })
+    }
+
     /// [`Self::on_executor`], also returning the reason the action was ended
     /// with before any query of it was reserved, if it was (for the row of a
     /// statement that ended before its query existed).
