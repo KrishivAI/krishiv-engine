@@ -3744,6 +3744,7 @@ dependencies = [
  "codspeed-criterion-compat",
  "krishiv-common",
  "krishiv-types",
+ "libc",
  "loom",
  "proptest",
  "rustix",
