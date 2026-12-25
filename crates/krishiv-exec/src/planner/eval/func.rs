@@ -238,6 +238,23 @@ fn folds_to_null(ir: &Expr) -> bool {
     }
 }
 
+/// The one value of `arg`, an argument of a call whose `args` are all constants; `None` when some
+/// are not, or when the call is `lazy` (see [`EvalEnv::lazy`](super::EvalEnv::lazy)).
+fn constant_value(
+    args: &[Arc<dyn PhysExpr>],
+    arg: &Arc<dyn PhysExpr>,
+    lazy: bool,
+) -> Result<Option<ArrayRef>> {
+    if lazy || !args.iter().all(|a| a.is_constant()) {
+        return Ok(None);
+    }
+    let no_rows = RecordBatch::new_empty(Arc::new(arrow_schema::Schema::empty()));
+    Ok(match arg.eval(&no_rows, 0)? {
+        Value::Scalar(v) if v.len() == 1 => Some(v),
+        _ => None,
+    })
+}
+
 pub(super) fn compile(
     name: &str,
     f: &ResolvedFunction,
@@ -277,16 +294,24 @@ pub(super) fn compile(
         );
     }
     let args = wide_args(args);
+    // The binding of these checks a constant charset, which Spark reports over no rows too: any
+    // constant is a literal to it, and none is where the call may never run.
+    let folds = matches!(name, "encode" | "decode");
     let bind_args = f
         .args
         .iter()
         .zip(&args)
-        .map(|(ir, compiled)| match &ir.node {
-            ExprNode::Literal(l) => wide_literal(l).map(BindArg::Literal),
-            _ => Ok(BindArg::Column {
-                ty: client_arrow_type(compiled.data_type()),
-                nullable: compiled.nullable(),
-            }),
+        .map(|(ir, compiled)| {
+            if folds && let Some(value) = constant_value(&args, compiled, input.env.lazy)? {
+                return Ok(BindArg::Literal(value));
+            }
+            match &ir.node {
+                ExprNode::Literal(l) if !folds => wide_literal(l).map(BindArg::Literal),
+                _ => Ok(BindArg::Column {
+                    ty: client_arrow_type(compiled.data_type()),
+                    nullable: compiled.nullable(),
+                }),
+            }
         })
         .collect::<Result<Vec<_>>>()?;
     let canonical = f.data_type.to_arrow();
