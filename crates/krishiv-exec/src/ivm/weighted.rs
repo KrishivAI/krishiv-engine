@@ -146,9 +146,28 @@ impl WeightedSet {
         if weight == 0 {
             return Ok(());
         }
+        let mut encoded = Vec::new();
+        encode_row(rows, row, &mut encoded).map_err(|e| internal(e.to_string()))?;
+        self.add_encoded(delta, norm, &encoded, weight)
+    }
+
+    /// [`add`](Self::add) for a row that is already `RowValue v1`.
+    ///
+    /// # Errors
+    /// `KRISHIV_IVM_STATE_KEY_TOO_LARGE` and `KRISHIV_IVM_WEIGHT_OVERFLOW`, as `add`.
+    pub(super) fn add_encoded(
+        &self,
+        delta: &mut PreparedDelta,
+        norm: Vec<u8>,
+        row: &[u8],
+        weight: i64,
+    ) -> Result<()> {
+        if weight == 0 {
+            return Ok(());
+        }
         let prefix = norm.len();
         let mut full = norm;
-        encode_row(rows, row, &mut full).map_err(|e| internal(e.to_string()))?;
+        full.extend_from_slice(row);
         check_state_key_len(full.len(), self.operator_id, &self.state_name)?;
         let entry = delta.entries.entry(full).or_insert((prefix, 0));
         entry.1 = entry
@@ -233,5 +252,27 @@ impl WeightedSet {
         self.entries
             .range::<[u8], _>((Bound::Included(norm_key), end.as_ref().map(Vec::as_slice)))
             .map(move |(k, &w)| (k.get(norm_key.len()..).unwrap_or(&[]), w))
+    }
+
+    /// The stored weight of one full state key.
+    pub(super) fn weight(&self, key: &[u8]) -> Option<i64> {
+        self.entries.get(key).copied()
+    }
+
+    /// The entries whose full state key is at least `from` and below `to` (`None`: to the end), in key order.
+    /// Empty when `to` is not above `from`.
+    pub(super) fn range<'a>(
+        &'a self,
+        from: &[u8],
+        to: Option<&[u8]>,
+    ) -> impl DoubleEndedIterator<Item = (&'a [u8], i64)> + 'a {
+        // `BTreeMap::range` panics on a start above its end.
+        let end = match to {
+            Some(to) => Bound::Excluded(to.max(from)),
+            None => Bound::Unbounded,
+        };
+        self.entries
+            .range::<[u8], _>((Bound::Included(from), end))
+            .map(|(k, &w)| (k.as_slice(), w))
     }
 }

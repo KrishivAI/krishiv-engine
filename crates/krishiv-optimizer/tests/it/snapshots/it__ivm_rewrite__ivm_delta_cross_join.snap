@@ -1,0 +1,7 @@
+---
+source: crates/krishiv-optimizer/tests/it/ivm_rewrite.rs
+expression: "SELECT t.a, u.d FROM t CROSS JOIN u"
+---
+DeltaThetaJoin #1: Join Inner
+:- DeltaScan #2 (-, -]: Scan spark_catalog.default.t [a#0]
++- DeltaScan #3 (-, -]: Scan spark_catalog.default.u [d#4]

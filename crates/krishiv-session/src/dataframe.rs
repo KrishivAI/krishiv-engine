@@ -264,6 +264,8 @@ pub struct DataFrame {
     /// row-level command's find query, a script's intermediate result): its rows never reach a
     /// caller, so a resource group's result caps do not apply ([`Self::internal`]).
     internal: bool,
+    /// Whether the frame recomputes a materialized view ([`Self::refreshing`]).
+    refreshing: bool,
 }
 
 impl fmt::Debug for DataFrame {
@@ -295,6 +297,7 @@ impl DataFrame {
             statement_spans: false,
             keep: Vec::new(),
             internal: false,
+            refreshing: false,
         }
     }
 
@@ -306,6 +309,19 @@ impl DataFrame {
     pub(crate) fn internal(mut self) -> Self {
         self.internal = true;
         self
+    }
+
+    /// This frame as the recompute of a materialized view: the rows a limit keeps among tied ones
+    /// are those a refresh from changes keeps ([`Session::physical_refresh`]), and no cached
+    /// relation or result, which may hold another choice, is read or filled.
+    pub(crate) fn refreshing(mut self) -> Self {
+        self.refreshing = true;
+        self
+    }
+
+    /// Whether [`Self::refreshing`] was called on this frame or the one it derives from.
+    pub(crate) fn is_refreshing(&self) -> bool {
+        self.refreshing
     }
 
     /// Whether [`Self::internal`] was called on this frame or the one it derives from.
@@ -353,6 +369,7 @@ impl DataFrame {
             statement_spans: false,
             keep: self.keep.clone(),
             internal: self.internal,
+            refreshing: self.refreshing,
         }
     }
 
@@ -1283,13 +1300,17 @@ impl DataFrame {
         a: &Arc<Analysis>,
         reads: bool,
     ) -> Result<(crate::session::Planned, CacheFill), KrishivError> {
-        self.session.register_pending_caches().await;
-        self.session.fill_registered_subtrees(&a.analyzed).await;
+        if !self.refreshing {
+            self.session.register_pending_caches().await;
+            self.session.fill_registered_subtrees(&a.analyzed).await;
+        }
         let key = crate::cache::key_of(a.analyzed.plan.root(), &a.analyzed);
         let hit = self.session.state.cache.lookup(&key).is_some();
         let mut lease = SnapshotLease::default();
-        let planned = match self.cache_substituted(a) {
-            Ok((owned, held)) => {
+        let substituted = (!self.refreshing).then(|| self.cache_substituted(a));
+        let planned = match substituted {
+            None => self.session.physical_refresh(&a.analyzed, &a.env).await,
+            Some(Ok((owned, held))) => {
                 lease = held;
                 let analyzed = owned.as_ref().unwrap_or(&a.analyzed);
                 if reads {
@@ -1298,7 +1319,7 @@ impl DataFrame {
                     self.session.physical(analyzed, &a.env).await
                 }
             }
-            Err(error) => Err(error),
+            Some(Err(error)) => Err(error),
         };
         let physical = match planned {
             Ok((_, physical)) => physical,
@@ -1316,7 +1337,7 @@ impl DataFrame {
         };
         // A second run of the analysis plans into the same warnings: the first ones stay.
         let _ = a.ran.set(physical.warnings().to_vec());
-        let claim = if hit {
+        let claim = if hit || self.refreshing {
             None
         } else {
             self.session.state.cache.claim_fill(&key)

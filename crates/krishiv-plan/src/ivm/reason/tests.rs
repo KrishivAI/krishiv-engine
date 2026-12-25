@@ -409,8 +409,10 @@ fn words_of_names_this_build_does_not_know() {
 fn the_advice_for_an_aggregate_names_no_aggregate_that_recomputes_fully() {
     let op = NonIncrementalOp::NonLinearAggregate;
     let text = op.plain_text();
-    assert!(text.contains("a percentile or a median"), "{text}");
-    assert!(!text.contains("min or max"), "{text}");
+    assert!(text.contains("a user-defined aggregate"), "{text}");
+    for incremental in ["min or max", "percentile", "median"] {
+        assert!(!text.contains(incremental), "{text}");
+    }
     assert_ne!(
         op.plain_text(),
         RecomputeCause::NonLinearAggregate.plain_text()
@@ -442,5 +444,9 @@ fn the_words_for_an_aggregate_cause_are_pinned() {
     assert_eq!(
         RecomputeCause::NonLinearAggregate.plain_text(),
         "the aggregate cannot subtract a removed row"
+    );
+    assert_eq!(
+        RecomputeCause::WindowPartition.plain_text(),
+        "a changed row can move the window function's value on every row of its partition"
     );
 }

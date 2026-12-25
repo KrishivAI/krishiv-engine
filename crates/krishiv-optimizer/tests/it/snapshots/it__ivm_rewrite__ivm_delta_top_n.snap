@@ -1,0 +1,6 @@
+---
+source: crates/krishiv-optimizer/tests/it/ivm_rewrite.rs
+expression: "SELECT a, c FROM t ORDER BY c DESC LIMIT 3 OFFSET 2"
+---
+TopN #1 offset=2 limit=3: Sort [c#2 DESC NULLS LAST, a#0 ASC NULLS FIRST], true
++- DeltaScan #2 (-, -]: Scan spark_catalog.default.t [a#0, c#2]

@@ -1,0 +1,10 @@
+---
+source: crates/krishiv-optimizer/tests/it/ivm_rewrite.rs
+expression: "SELECT a, b FROM t WHERE a > (SELECT max(a) FROM u)"
+---
+Linear #1: Project [a#0, b#1]
++- Linear #2: Filter (a#0 > max(a)#5)
+   +- DeltaThetaJoin #3: Join Cross
+      :- DeltaScan #4 (-, -]: Scan spark_catalog.default.t [a#0, b#1]
+      +- RecomputeGroups #5 (non_linear_aggregate): Aggregate [], [max(a#3) AS max(a)#5]
+         +- DeltaScan #6 (-, -]: Scan spark_catalog.default.u [a#3]

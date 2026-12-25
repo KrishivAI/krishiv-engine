@@ -89,23 +89,32 @@ impl NonIncrementalOp {
             ),
             Self::NonEquiJoin => ("a join with no equality condition", "add an equality key"),
             Self::CrossJoin => (
-                "CROSS JOIN, a join with no condition, or an uncorrelated scalar subquery",
-                "add a join key",
+                "a scalar subquery that is not an aggregate without GROUP BY",
+                "aggregate the subquery, for example with max(...)",
             ),
             Self::NonLinearAggregate => (
-                "an aggregate that cannot be kept incrementally, such as a percentile or a median",
+                "an aggregate with no incremental rule, such as a user-defined aggregate",
                 "use an aggregate from the incremental list",
             ),
             Self::MultiDistinctAggregate => (
-                "several DISTINCT argument sets in one aggregate, or DISTINCT with FILTER",
-                "keep one distinct argument set per view",
+                "several DISTINCT argument sets in one aggregate (no longer reported)",
+                ACCEPT,
             ),
             Self::Limit => ("LIMIT, OFFSET or TAIL with no ORDER BY", ACCEPT),
-            Self::SortLimit => ("ORDER BY with LIMIT, OFFSET or TAIL (top-N)", ACCEPT),
-            Self::Window => ("a window function", ACCEPT),
-            Self::AsOfJoin => ("ASOF JOIN", ACCEPT),
-            Self::NearestByJoin => ("NEAREST BY join", ACCEPT),
-            Self::RecursiveCte => ("a recursive CTE", ACCEPT),
+            Self::SortLimit => (
+                "ORDER BY with TAIL, with a LIMIT or OFFSET that is not a literal, or over a column without a total order",
+                ACCEPT,
+            ),
+            Self::Window => ("a window function (no longer reported)", ACCEPT),
+            Self::AsOfJoin => (
+                "an as-of join that is nearest or within a tolerance, or compares two types",
+                ACCEPT,
+            ),
+            Self::NearestByJoin => ("NEAREST BY join (no longer reported)", ACCEPT),
+            Self::RecursiveCte => (
+                "a recursive CTE with a limit, or whose recursive term reads the previous round other than row by row and through inner or cross joins",
+                ACCEPT,
+            ),
             Self::PythonUdtf => (
                 "a Python table function, or mapInPandas, mapInArrow, applyInPandas or cogroup",
                 ACCEPT,
@@ -181,6 +190,9 @@ impl RecomputeCause {
                 "the aggregate's result depends on the order of its input"
             }
             Self::NonLinearAggregate => "the aggregate cannot subtract a removed row",
+            Self::WindowPartition => {
+                "a changed row can move the window function's value on every row of its partition"
+            }
         }
     }
 }

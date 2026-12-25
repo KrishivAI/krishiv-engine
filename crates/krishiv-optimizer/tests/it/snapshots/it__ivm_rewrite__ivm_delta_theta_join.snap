@@ -1,0 +1,8 @@
+---
+source: crates/krishiv-optimizer/tests/it/ivm_rewrite.rs
+expression: "SELECT t.a, u.d FROM t JOIN u ON t.a < u.a"
+---
+Linear #1: Project [a#0, d#4]
++- DeltaThetaJoin #2: Join Inner, (a#0 < a#3)
+   :- DeltaScan #3 (-, -]: Scan spark_catalog.default.t [a#0]
+   +- DeltaScan #4 (-, -]: Scan spark_catalog.default.u [a#3, d#4]

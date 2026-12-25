@@ -75,6 +75,9 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/ivm/weighted.rs` the weighted multiset under the per-row IVM states
 - `src/ivm/arrangement.rs` the join arrangement `DeltaJoinOp` wraps
 - `src/ivm/recompute.rs` `RecomputeGroupsOp`'s state
+- `src/ivm/partitions.rs` `RecomputePartitions`: the same recompute with several output rows per key (windows)
+- `src/ivm/ordered.rs` the ordered states: `TopN` (`ORDER BY` under a `LIMIT`), `AsOf` (as-of joins) and `ThetaJoin` (joins with no equality), over one key layout in sort order
+- `src/ivm/fixpoint.rs` a recursive CTE's change level by level (`LoopState`), and `LoopJoin`, the join state inside its recursive term
 - `src/ivm/distinct.rs` `DistinctOp`'s state: `distinct` = `norm(key) ‖ RowValue(key, every float normalized)` → weight
 - `src/ivm/serve_index.rs` `ServeIndexOp`'s state: `norm(pk)` → the full output row
 - `src/rows/norm_key.rs` `norm v1`: the IVM state key's lookup prefix in Krishiv's own prefix-free

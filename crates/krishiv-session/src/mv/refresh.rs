@@ -290,7 +290,7 @@ impl Session {
         }
         // Before the query resolves any source, so the data time is never newer than the rows.
         let before = Before::new(now_us(), &self.runtime().mvs.store.list()?);
-        let df = self.mv_frame(&entry.definition.query).await?;
+        let df = self.mv_frame(&entry.definition.query).await?.refreshing();
         let analysis = df.analysis().await?;
         self.authorize_shown_definer_reads(&analysis.analyzed)
             .await?;

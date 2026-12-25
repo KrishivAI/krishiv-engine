@@ -335,3 +335,41 @@ fn a_refresh_after_a_source_overwrite_holds_only_the_new_rows() {
     assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
     assert_eq!(values(), [7]);
 }
+
+/// The rows tied on `a` that a view's limit keeps are the first by its other columns, whatever order the table holds
+/// them in and whatever a cached run of the same query kept.
+#[test]
+fn a_limit_keeps_the_same_tied_rows_whatever_their_order() {
+    for (values, cached) in [
+        ("(1, 9), (1, 3), (1, 7), (1, 2)", false),
+        ("(1, 2), (1, 7), (1, 3), (1, 9)", false),
+        ("(1, 9), (1, 7), (1, 3), (1, 2)", true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let session = Session::new().unwrap();
+        let source = format!("delta.`{}`", dir.path().join("source").display());
+        sql(
+            &session,
+            &format!("CREATE TABLE {source} (a INT, b INT) USING delta"),
+        )
+        .unwrap();
+        sql(&session, &format!("INSERT INTO {source} VALUES {values}")).unwrap();
+        let query = format!("SELECT a, b FROM {source} ORDER BY a LIMIT 2");
+        if cached {
+            block_on(async { session.sql(&query).await?.cache().collect().await }).unwrap();
+        }
+        let table = dir.path().join("mv");
+        let definition = definition(&session, &query, "auto");
+        block_on(session.create_materialized_view(&["v".to_owned()], definition, &table)).unwrap();
+        let kept = format!("SELECT b FROM delta.`{}` ORDER BY b", table.display());
+        let kept: Vec<i32> = sql(&session, &kept)
+            .unwrap()
+            .iter()
+            .flat_map(|batch| {
+                let column = batch.column(0);
+                column.as_primitive::<Int32Type>().values().to_vec()
+            })
+            .collect();
+        assert_eq!(kept, [2, 3], "{values}, cached: {cached}");
+    }
+}

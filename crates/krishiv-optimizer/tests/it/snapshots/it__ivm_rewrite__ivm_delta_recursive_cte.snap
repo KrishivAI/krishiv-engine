@@ -1,0 +1,20 @@
+---
+source: crates/krishiv-optimizer/tests/it/ivm_rewrite.rs
+expression: WITH RECURSIVE r(x) AS (SELECT a FROM t UNION ALL SELECT CAST(u.d AS INT) FROM r JOIN u ON r.x = u.a) SELECT * FROM r
+---
+Linear #1: Project [x#30 AS x#10]
++- Linear #2: Shift +21
+   +- Linear #3: Project [a#0 AS x#9]
+      +- DeltaLoop #4: UnionLoop 0, [a#0]
+         :- DeltaScan #5 (-, -]: Scan spark_catalog.default.t [a#0]
+         +- Linear #6: Project [CAST(d#7 AS INT) AS d#8]
+            +- DeltaJoin #7: Join Inner, (x#5 == a#6)
+               :- Arrange #8 [x#5]: Project [x#20 AS x#5]
+               :  +- Linear #9: Project [x#20 AS x#5]
+               :     +- Linear #10: Shift +16
+               :        +- Linear #11: Project [a#3 AS x#4]
+               :           +- Linear #12: Filter isnotnull(a#3)
+               :              +- LoopDelta #13: UnionLoopRef 0, [a#3]
+               +- Arrange #14 [a#6]: Filter isnotnull(a#6)
+                  +- Linear #15: Filter isnotnull(a#6)
+                     +- DeltaScan #16 (-, -]: Scan spark_catalog.default.u [a#6, d#7]
