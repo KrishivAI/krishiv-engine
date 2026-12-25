@@ -38,8 +38,8 @@ past it, time travel to an instant whose files were cleaned, and on table versio
 As in Spark, an incremental read merges only what was written in its window. An update with a lower ordering value than an older row is
 returned, although a snapshot does not show it.
 
-Time travel to the last write before a compaction that has not finished, on table version 6, shows that write. Spark 4.1 with Hudi 1.2.1 left it out
-in the one table we compared.
+On table version 6, Spark with Hudi 1.2.1 takes the time a commit finished from the modification time of its file. If such a table was copied without
+its file times while a compaction was unfinished, time travel in Spark can leave out writes from before that compaction. Krishiv shows them.
 
 ## How merge-on-read tables are read
 

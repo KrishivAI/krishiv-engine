@@ -13,8 +13,10 @@ process twice has `"no_answer": true`, which says nothing about its rows. The se
 """
 
 import json
+import os
 import sys
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
 try:
@@ -70,6 +72,21 @@ def tables_of(root: Path) -> list[Path]:
     return sorted(d.parent for d in root.rglob(".hoodie") if ".hoodie" not in d.parent.parts)
 
 
+def restore_times(table: Path) -> None:
+    """Give a version 6 table's timeline files the times of their instants.
+
+    Hudi takes a version 6 instant's completion time from its file's modification time, which unpacking sets to
+    now: a log file then counts as written after a compaction planned later, and time travel leaves it out.
+    """
+    if "hoodie.table.version=6\n" not in (table / ".hoodie/hoodie.properties").read_text():
+        return
+    for f in (table / ".hoodie").iterdir():
+        instant = f.name.partition(".")[0]
+        if f.is_file() and len(instant) == 17 and instant.isdigit():
+            at = datetime.strptime(f"{instant}000+0000", "%Y%m%d%H%M%S%f%z").timestamp()
+            os.utime(f, (at, at))
+
+
 def saved(answers: Path) -> list[dict]:
     """The lines of an answers file: a read that started, or its answer."""
     if not answers.exists():
@@ -93,6 +110,7 @@ def record(root: Path, answers: Path, shard: int, shards: int) -> None:
 
         for table in tables_of(root)[shard::shards]:
             name = str(table.relative_to(root))
+            restore_times(table)
             for read, options in enumerate(queries(table)):
                 key = {"table": name, "read": read}
                 if (name, read) in done:

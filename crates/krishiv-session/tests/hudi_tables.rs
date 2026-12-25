@@ -119,22 +119,9 @@ fn refused(table: &str) -> bool {
 }
 
 /// Whether `got` is the answer we give, knowingly, where Spark's differs (`docs/connectors/hudi.md`).
-fn differs(table: &str, options: &[(&str, &str)], got: &Result<Vec<String>, KrishivError>) -> bool {
-    let to = |instant: &str| {
-        let ends = ["as.of.instant", "hoodie.datasource.read.end.instanttime"];
-        options
-            .iter()
-            .any(|(k, v)| ends.contains(k) && *v == instant)
-    };
-    match got {
-        // Spark fails with a ClassCastException for the HFile log block.
-        Ok(rows) if table == "table_hfile_log_block" => !rows.is_empty(),
-        // Spark leaves out the update of the very instant asked for; it shows it for the next one.
-        Ok(rows) if table == "table_pending_compaction_v6" => {
-            to("20261107230652758") && rows.iter().any(|r| r.contains("20261107230652758"))
-        }
-        _ => false,
-    }
+fn differs(table: &str, got: &Result<Vec<String>, KrishivError>) -> bool {
+    // Spark fails with a ClassCastException for the HFile log block.
+    table == "table_hfile_log_block" && got.as_ref().is_ok_and(|rows| !rows.is_empty())
 }
 
 /// The other reads: every recorded query of every table.
@@ -159,7 +146,7 @@ fn queries_of_every_table_give_the_rows_spark_gives() {
                 unanswered += 1;
                 continue;
             }
-            if differs(name, &options, &got) {
+            if differs(name, &got) {
                 known += 1;
                 continue;
             }
