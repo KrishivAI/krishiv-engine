@@ -1,0 +1,744 @@
+// SPDX-License-Identifier: Apache-2.0
+//! SlateDB backend tests of its own (the shared conformance suite is in `tests/`).
+
+use std::fmt;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use futures::stream::BoxStream;
+use krishiv_common::error::ErrorClass;
+use krishiv_types::stream::{EpochId, QueryId};
+use object_store::memory::InMemory;
+use object_store::path::Path;
+
+use super::*;
+use crate::key::encode_key;
+use crate::snapshot::{KeyGroup, StateOperatorId};
+
+fn ns() -> StateNamespace {
+    StateNamespace {
+        query: QueryId(1),
+        operator: StateOperatorId(3),
+        name: Arc::from("agg"),
+    }
+}
+
+fn key(g: u32, k: &str) -> Bytes {
+    encode_key(
+        KeyGroup::new(g).unwrap_or_else(|| unreachable!()),
+        k.as_bytes(),
+    )
+}
+
+fn backend() -> SlateDbBackend {
+    SlateDbBackend::new(
+        Arc::new(InMemory::new()),
+        Path::from("q1"),
+        &SlateDbOptions::default(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn flushed_writes_are_invisible_until_commit_and_restore_sees_the_epoch() {
+    let b = backend();
+    let ns = ns();
+    let mut h = b
+        .open(&ns, 0..16, None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let a = key(1, "a");
+    h.put(a.clone(), Bytes::from_static(b"1"));
+    h.flush().await.unwrap_or_else(|e| panic!("{e}"));
+    let got = h
+        .multi_get(&[KeyRef(&a)], EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(got, vec![None]);
+    let s1 = h
+        .commit_epoch(EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    h.put(a.clone(), Bytes::from_static(b"2"));
+    h.flush().await.unwrap_or_else(|e| panic!("{e}"));
+    let got = h
+        .multi_get(&[KeyRef(&a)], EpochId(2))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(got, vec![Some(Bytes::from_static(b"1"))]);
+    let _s2 = h
+        .commit_epoch(EpochId(2))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let got = h
+        .multi_get(&[KeyRef(&a)], EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(got, vec![Some(Bytes::from_static(b"1"))]);
+    let r = b
+        .open(&ns, 0..16, Some(&s1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let got = r
+        .multi_get(&[KeyRef(&a)], EpochId(5))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(got, vec![Some(Bytes::from_static(b"1"))]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delete_range_and_narrower_restore() {
+    let b = backend();
+    let ns = ns();
+    let mut h = b
+        .open(&ns, 0..16, None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    for (g, k) in [(1, "a"), (1, "b"), (2, "c"), (9, "d")] {
+        h.put(key(g, k), Bytes::from_static(b"v"));
+    }
+    h.delete_range(KeyRef(&key(1, "b")), KeyRef(&key(2, "d")));
+    let s = h
+        .commit_epoch(EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let rows: Vec<_> = h
+        .scan_range(KeyRef(&key(0, "")), KeyRef(&key(16, "")), EpochId(1))
+        .try_collect()
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let keys: Vec<_> = rows.into_iter().map(|(k, _)| k).collect();
+    assert_eq!(keys, vec![key(1, "a"), key(9, "d")]);
+    let r = b
+        .open(&ns, 8..16, Some(&s))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let rows: Vec<_> = r
+        .scan_range(KeyRef(&key(0, "")), KeyRef(&key(16, "")), EpochId(1))
+        .try_collect()
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(rows.len(), 1);
+    let mut bad = s.clone();
+    bad.checksum ^= 1;
+    assert!(b.open(&ns, 0..16, Some(&bad)).await.is_err());
+
+    // D5: the checksum covers the version. A version flipped in place is damage (a fall-back),
+    // a newer version with its checksum intact is the hard version error.
+    let class = |snap: StateSnapshot| {
+        let b = &b;
+        let ns = &ns;
+        async move {
+            match b.open(ns, 0..16, Some(&snap)).await {
+                Ok(_) => panic!("opened a snapshot of format {}", snap.format_version),
+                Err(e) => e.error_class(),
+            }
+        }
+    };
+    let mut flipped = s.clone();
+    flipped.format_version = SLATEDB_FORMAT_VERSION + 1;
+    assert_eq!(
+        class(flipped).await,
+        ErrorClass::CannotLoadStateStoreUncategorized
+    );
+    let newer = StateSnapshot::new(
+        ns.clone(),
+        s.groups.clone(),
+        &s.backend,
+        SLATEDB_FORMAT_VERSION + 1,
+        &s.handle,
+    );
+    assert_eq!(
+        class(newer).await,
+        ErrorClass::CannotLoadStateStoreUnexpectedVersion
+    );
+    // An older version with its checksum intact came from no real build (format 1 is the first):
+    // damage, not the version error.
+    let older = StateSnapshot::new(
+        ns.clone(),
+        s.groups.clone(),
+        &s.backend,
+        SLATEDB_FORMAT_VERSION - 1,
+        &s.handle,
+    );
+    assert_eq!(
+        class(older).await,
+        ErrorClass::CannotLoadStateStoreUncategorized
+    );
+}
+
+/// The error a fenced writer reports: a second SlateDB writer on the same instance (which Krishiv never
+/// opens; nothing relies on the fence, design §2 item 4) makes the handle's next commit fail with
+/// `CANNOT_WRITE_STATE_STORE`, the cause says it was fenced, and the handle stays broken; the last
+/// committed snapshot still restores. The isolation that Krishiv does rely on is the next test's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fenced_writer_names_the_fence_and_stays_broken() {
+    let b = backend();
+    let ns = ns();
+    let mut h = b
+        .open(&ns, 0..16, None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let a = key(1, "a");
+    h.put(a.clone(), Bytes::from_static(b"1"));
+    let s1 = h
+        .commit_epoch(EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let rel = SlateHandle::decode(&s1.handle)
+        .unwrap_or_else(|| panic!("handle"))
+        .path;
+    let rel = Path::parse(&rel).unwrap_or_else(|e| panic!("{e}"));
+    let newer = b.open_writer(&rel).await.unwrap_or_else(|e| panic!("{e}"));
+    h.put(a.clone(), Bytes::from_static(b"2"));
+    let err = h
+        .commit_epoch(EpochId(2))
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("fenced commit succeeded"));
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::CannotWriteStateStoreCannotCommit
+    );
+    assert!(
+        err.causes().any(|c| c.message().contains("fenced")),
+        "cause names the fence: {err:?}"
+    );
+    h.put(a.clone(), Bytes::from_static(b"3"));
+    assert!(
+        h.commit_epoch(EpochId(3)).await.is_err(),
+        "the handle stays broken"
+    );
+    drop(newer.close().await);
+    let r = b
+        .open(&ns, 0..16, Some(&s1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let got = r
+        .multi_get(&[KeyRef(&a)], EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(got, vec![Some(Bytes::from_static(b"1"))]);
+}
+
+/// Small L0 files and a compactor and collector that run every 50 ms and delete at once: the old
+/// writer's compaction and garbage collection get every chance to remove what a clone reads.
+fn small_and_busy(s: &mut Settings) {
+    use ::slatedb::config::{
+        CompactorOptions, GarbageCollectorDirectoryOptions, GarbageCollectorOptions,
+    };
+    let now = GarbageCollectorDirectoryOptions {
+        interval: Some(std::time::Duration::from_millis(50)),
+        min_age: std::time::Duration::ZERO,
+        dry_run: false,
+    };
+    s.l0_sst_size_bytes = 1024;
+    s.compactor_options = Some(CompactorOptions {
+        poll_interval: std::time::Duration::from_millis(50),
+        ..CompactorOptions::default()
+    });
+    s.garbage_collector_options = Some(GarbageCollectorOptions {
+        manifest_options: Some(now),
+        compacted_options: Some(now),
+        ..GarbageCollectorOptions::default()
+    });
+}
+
+async fn rows(h: &dyn StateHandle, at: EpochId) -> Vec<(Bytes, Bytes)> {
+    h.scan_range(KeyRef(&key(0, "")), KeyRef(&key(16, "")), at)
+        .try_collect()
+        .await
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The isolation test that replaces "two writers on one instance" (design §2 item 4, §5 "Added in
+/// r2"): an old writer that keeps writing, overwriting, deleting and compacting after a clone was
+/// taken does not change the clone's reads, and a clone taken from the same snapshot at the end
+/// reads the same. Holds because the old task writes only into its own instance and the clone reads
+/// only files its checkpoint pins.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_writer_compacting_after_a_clone_does_not_change_the_clones_reads() {
+    let store = Arc::new(InMemory::new());
+    let b = SlateDbBackend::new(
+        Arc::clone(&store) as Arc<dyn ObjectStore>,
+        Path::from("q1"),
+        &SlateDbOptions::default(),
+    )
+    .with_tuning(small_and_busy);
+    let ns = ns();
+    let mut h = b
+        .open(&ns, 0..16, None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let value = |e: u64, i: u32| Bytes::from(format!("e{e}-{i}-{}", "x".repeat(48)));
+    let mut model = std::collections::BTreeMap::new();
+    for i in 0..256_u32 {
+        let k = key(i % 16, &format!("k{i:03}"));
+        h.put(k.clone(), value(1, i));
+        model.insert(k, value(1, i));
+    }
+    let s1 = h
+        .commit_epoch(EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let model: Vec<_> = model.into_iter().collect();
+    let r = b
+        .open(&ns, 0..16, Some(&s1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(rows(&*r, EpochId(1)).await, model);
+
+    let instance = SlateHandle::decode(&s1.handle)
+        .unwrap_or_else(|| panic!("handle"))
+        .path;
+    let instance = b.full(&Path::parse(&instance).unwrap_or_else(|e| panic!("{e}")));
+    let admin = Admin::builder(instance, Arc::clone(&store) as Arc<dyn ObjectStore>).build();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut epoch = 1;
+    let mut compacted = false;
+    while epoch < 12 || !compacted {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the old writer never compacted (epoch {epoch})"
+        );
+        epoch += 1;
+        for i in 0..256_u32 {
+            let k = key(i % 16, &format!("k{i:03}"));
+            match (u64::from(i) + epoch) % 4 {
+                0 => h.delete(k),
+                _ => h.put(k, value(epoch, i)),
+            }
+        }
+        let g = u32::try_from(epoch % 16).unwrap_or(0);
+        h.delete_range(KeyRef(&key(g, "")), KeyRef(&key(g + 1, "")));
+        h.commit_epoch(EpochId(epoch))
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(rows(&*r, EpochId(1)).await, model, "after epoch {epoch}");
+        compacted = admin
+            .read_manifest(None)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"))
+            .is_some_and(|m| !m.compacted().is_empty());
+        if compacted && epoch >= 12 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // One more collection at once, then read again: nothing the clone reads may be gone.
+    admin
+        .run_gc_once(::slatedb::config::GarbageCollectorOptions {
+            manifest_options: Some(::slatedb::config::GarbageCollectorDirectoryOptions {
+                interval: None,
+                min_age: std::time::Duration::ZERO,
+                dry_run: false,
+            }),
+            compacted_options: Some(::slatedb::config::GarbageCollectorDirectoryOptions {
+                interval: None,
+                min_age: std::time::Duration::ZERO,
+                dry_run: false,
+            }),
+            ..::slatedb::config::GarbageCollectorOptions::default()
+        })
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(rows(&*r, EpochId(1)).await, model, "after the collection");
+    let r2 = b
+        .open(&ns, 0..16, Some(&s1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        rows(&*r2, EpochId(1)).await,
+        model,
+        "a clone taken at the end"
+    );
+}
+
+/// An object store whose writes wait while `held` is set.
+#[derive(Debug)]
+struct HoldStore {
+    inner: InMemory,
+    held: tokio::sync::watch::Sender<bool>,
+}
+
+impl fmt::Display for HoldStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HoldStore")
+    }
+}
+
+impl HoldStore {
+    async fn wait(&self) {
+        let mut rx = self.held.subscribe();
+        drop(rx.wait_for(|held| !held).await);
+    }
+}
+
+#[async_trait::async_trait]
+impl ObjectStore for HoldStore {
+    async fn put_opts(
+        &self,
+        location: &Path,
+        payload: object_store::PutPayload,
+        opts: object_store::PutOptions,
+    ) -> object_store::Result<object_store::PutResult> {
+        self.wait().await;
+        self.inner.put_opts(location, payload, opts).await
+    }
+
+    async fn put_multipart_opts(
+        &self,
+        location: &Path,
+        opts: object_store::PutMultipartOptions,
+    ) -> object_store::Result<Box<dyn object_store::MultipartUpload>> {
+        self.wait().await;
+        self.inner.put_multipart_opts(location, opts).await
+    }
+
+    async fn get_opts(
+        &self,
+        location: &Path,
+        options: object_store::GetOptions,
+    ) -> object_store::Result<object_store::GetResult> {
+        self.inner.get_opts(location, options).await
+    }
+
+    fn delete_stream(
+        &self,
+        locations: BoxStream<'static, object_store::Result<Path>>,
+    ) -> BoxStream<'static, object_store::Result<Path>> {
+        self.inner.delete_stream(locations)
+    }
+
+    fn list(
+        &self,
+        prefix: Option<&Path>,
+    ) -> BoxStream<'static, object_store::Result<object_store::ObjectMeta>> {
+        self.inner.list(prefix)
+    }
+
+    async fn list_with_delimiter(
+        &self,
+        prefix: Option<&Path>,
+    ) -> object_store::Result<object_store::ListResult> {
+        self.inner.list_with_delimiter(prefix).await
+    }
+
+    async fn copy_opts(
+        &self,
+        from: &Path,
+        to: &Path,
+        options: object_store::CopyOptions,
+    ) -> object_store::Result<()> {
+        self.wait().await;
+        self.inner.copy_opts(from, to, options).await
+    }
+}
+
+/// The durability test (S0 §5.1 invariant; named in the PR for S7's review): `commit_epoch` does not
+/// resolve while the object store holds back writes, and resolves once they go through.
+#[tokio::test(flavor = "multi_thread")]
+async fn commit_waits_until_its_objects_are_durable() {
+    let (held, _) = tokio::sync::watch::channel(false);
+    let store = Arc::new(HoldStore {
+        inner: InMemory::new(),
+        held,
+    });
+    let b = SlateDbBackend::new(
+        Arc::clone(&store) as Arc<dyn ObjectStore>,
+        Path::from("q1"),
+        &SlateDbOptions::default(),
+    );
+    let ns = ns();
+    let mut h = b
+        .open(&ns, 0..16, None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    h.put(key(1, "a"), Bytes::from_static(b"1"));
+    store.held.send_replace(true);
+    let commit = tokio::spawn(async move {
+        let r = h.commit_epoch(EpochId(1)).await;
+        (h, r)
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(
+        !commit.is_finished(),
+        "commit resolved while its writes were held"
+    );
+    store.held.send_replace(false);
+    let (h, r) = commit.await.unwrap_or_else(|e| panic!("{e}"));
+    let s1 = r.unwrap_or_else(|e| panic!("{e}"));
+    // A kill right after `commit_epoch` returned, for an epoch smaller than one memtable: `h` is
+    // never closed, and a new backend (its own block cache, so no cached block hides a missing
+    // object) restores the snapshot from the store alone.
+    let fresh = SlateDbBackend::new(
+        Arc::clone(&store) as Arc<dyn ObjectStore>,
+        Path::from("q1"),
+        &SlateDbOptions::default(),
+    );
+    let r = fresh
+        .open(&ns, 0..16, Some(&s1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let a = key(1, "a");
+    let got = r
+        .multi_get(&[KeyRef(&a)], EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(got, vec![Some(Bytes::from_static(b"1"))]);
+    drop(h);
+}
+
+#[test]
+fn depth_is_capped_by_the_instances_still_read() {
+    assert_eq!(capped_depth(0, 0), 0);
+    assert_eq!(capped_depth(7, 0), 0, "no other instance read");
+    assert_eq!(capped_depth(33, 2), 2, "cold state in one old instance");
+    assert_eq!(
+        capped_depth(10, 80),
+        10,
+        "a rescale from 80 sources at depth 9"
+    );
+    assert_eq!(capped_depth(5, 5), 5, "a fast-restart chain still grows");
+    assert_eq!(capped_depth(u16::MAX, usize::MAX), u16::MAX);
+}
+
+/// `small_and_busy`, and a size-tiered compactor that merges two similar runs but never a run four
+/// times larger than the smallest: the large first run stays where it is.
+fn merges_small_runs(s: &mut Settings) {
+    small_and_busy(s);
+    if let Some(c) = s.compactor_options.as_mut() {
+        c.scheduler_options = [
+            ("min_compaction_sources", "2"),
+            ("max_compaction_sources", "8"),
+            ("include_size_threshold", "4.0"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+    }
+}
+
+/// Fails a wait-for-compaction loop only when the compactor stops making progress: the
+/// manifest's compacted runs and the parent files it still reads have not changed for
+/// [`Stall::LIMIT`]. A deadline on the whole wait failed on a loaded machine where compaction was
+/// slow but moving (the pre-push hook running 15,700 tests at load 31).
+struct Stall {
+    last: String,
+    since: tokio::time::Instant,
+}
+
+impl Stall {
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+    fn new() -> Self {
+        Self {
+            last: String::new(),
+            since: tokio::time::Instant::now(),
+        }
+    }
+
+    /// Records the compactor's visible state; panics with `what` once it has not changed for
+    /// [`Self::LIMIT`].
+    fn check(&mut self, m: &::slatedb::VersionedManifest, what: &str) {
+        let now = format!("{:?} {:?}", m.compacted(), m.external_dbs());
+        if now != self.last {
+            self.last = now;
+            self.since = tokio::time::Instant::now();
+        }
+        assert!(
+            self.since.elapsed() < Self::LIMIT,
+            "{what}: no compaction progress for {:?}",
+            Self::LIMIT
+        );
+    }
+}
+
+/// Design D3, r5 finding 1: a query whose cold state sits in its first instance, never compacted,
+/// restarts ten times; each instance's compaction rewrites its parent's small files into its own.
+/// The depth stays at the number of instances still read (2 or less), not one more per restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
+    let store = Arc::new(InMemory::new());
+    let b = SlateDbBackend::new(
+        Arc::clone(&store) as Arc<dyn ObjectStore>,
+        Path::from("q1"),
+        &SlateDbOptions::default(),
+    )
+    .with_tuning(merges_small_runs);
+    let ns = ns();
+    let manifest = |snap: StateSnapshot| {
+        let store = Arc::clone(&store);
+        let b = &b;
+        async move {
+            let rel = SlateHandle::decode(&snap.handle)
+                .unwrap_or_else(|| panic!("handle"))
+                .path;
+            let path = b.full(&Path::parse(&rel).unwrap_or_else(|e| panic!("{e}")));
+            Admin::builder(path, store as Arc<dyn ObjectStore>)
+                .build()
+                .read_manifest(None)
+                .await
+                .unwrap_or_else(|e| panic!("{e}"))
+                .unwrap_or_else(|| panic!("no manifest"))
+        }
+    };
+    let mut h = b
+        .open(&ns, 0..16, None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    // Four commits, so four L0 files for the compactor to merge into a run.
+    for part in 0..4_u32 {
+        for i in part * 512..(part + 1) * 512 {
+            h.put(key(0, &format!("cold{i:05}")), Bytes::from("c".repeat(64)));
+        }
+        h.commit_epoch(EpochId(u64::from(part) + 1))
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    // The cold state sits in compacted runs of the first instance, none in L0, before the first
+    // restart. SlateDB's size-tiered scheduler compacts L0 files only two or more at a time, all
+    // it sees at once: a compaction that started before the last commit landed leaves that
+    // commit's file alone in L0, where it stays. No other write happens in this loop, so one L0
+    // file is a state no running compaction changes; then a commit of a few warm rows (key group 1)
+    // gives it a partner, and the next compaction takes both.
+    let mut stall = Stall::new();
+    let mut epoch = 5;
+    let mut first = h
+        .commit_epoch(EpochId(epoch))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    loop {
+        let m = manifest(first.clone()).await;
+        if m.l0().is_empty() && !m.compacted().is_empty() {
+            break;
+        }
+        stall.check(
+            &m,
+            &format!(
+                "the cold state never left L0 ({} L0 files, {} runs)",
+                m.l0().len(),
+                m.compacted().len()
+            ),
+        );
+        if m.l0().len() == 1 {
+            epoch += 1;
+            for i in 0..8_u32 {
+                h.put(
+                    key(1, &format!("warm{epoch}-{i}")),
+                    Bytes::from("w".repeat(64)),
+                );
+            }
+            first = h
+                .commit_epoch(EpochId(epoch))
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    epoch += 1;
+    let mut snap = h
+        .commit_epoch(EpochId(epoch))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    drop(h);
+    for restart in 1..=10_u32 {
+        let mut h = b
+            .open(&ns, 0..16, Some(&snap))
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut stall = Stall::new();
+        // The manifest is read after the commit, so a compaction that lands in between shows fewer
+        // instances than the snapshot was taken over (and rightly recorded). `seen` is therefore the
+        // bound for the next commit: its flush writes the manifest by compare-and-swap, so it starts
+        // from this manifest or a later one, and compaction only ever removes a parent's files.
+        let mut seen = usize::MAX;
+        loop {
+            epoch += 1;
+            for i in 0..8_u32 {
+                h.put(
+                    key(1 + i % 15, &format!("r{restart}-{i}")),
+                    Bytes::from("w".repeat(64)),
+                );
+            }
+            snap = h
+                .commit_epoch(EpochId(epoch))
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+            let depth = SlateDbBackend::ancestry_depth(&snap).unwrap_or_else(|| panic!("depth"));
+            assert!(
+                usize::from(depth) <= seen,
+                "restart {restart}: depth {depth}, but the commit before it left {seen} instances"
+            );
+            if seen <= 2 {
+                break;
+            }
+            let m = manifest(snap.clone()).await;
+            seen = m
+                .external_dbs()
+                .iter()
+                .filter(|e| !e.sst_ids.is_empty())
+                .count();
+            stall.check(
+                &m,
+                &format!("restart {restart}: the parent's files were never compacted away"),
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let depth = SlateDbBackend::ancestry_depth(&snap).unwrap_or_else(|| panic!("depth"));
+        assert!(depth <= 2, "restart {restart}: depth {depth}");
+        assert_eq!(
+            rows(&*h, EpochId(epoch))
+                .await
+                .iter()
+                .filter(|(k, _)| k.starts_with(&key(0, "")))
+                .count(),
+            2048,
+            "restart {restart}: the cold state is still read"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn misuse_is_refused_and_the_handle_reports_its_buffer() {
+    let b = backend();
+    let shown = format!("{b:?}");
+    assert!(shown.starts_with("SlateDbBackend"), "{shown}");
+    assert!(shown.contains("q1"), "{shown}");
+    let ns = ns();
+    let bad = b.open(&ns, 0..KEY_GROUPS + 1, None).await.err();
+    assert!(
+        bad.as_ref()
+            .is_some_and(|e| e.to_string().contains("invalid key-group range")),
+        "{bad:?}"
+    );
+    let mut h = b
+        .open(&ns, 0..16, None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(h.buffered_bytes(), 0);
+    h.put(key(1, "a"), Bytes::from_static(b"1"));
+    assert!(h.buffered_bytes() > 0);
+    let s1 = h
+        .commit_epoch(EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(h.buffered_bytes(), 0);
+    let outside = key(20, "z");
+    let read = h.multi_get(&[KeyRef(&outside)], EpochId(1)).await.err();
+    assert!(
+        read.as_ref()
+            .is_some_and(|e| e.to_string().contains("outside key groups")),
+        "{read:?}"
+    );
+    let again = h.commit_epoch(EpochId(1)).await.err();
+    assert!(
+        again
+            .as_ref()
+            .is_some_and(|e| e.to_string().contains("after epoch 1")),
+        "{again:?}"
+    );
+    assert!(SlateDbBackend::ancestry_depth(&s1).is_some());
+    let mut other = s1.clone();
+    other.backend = Arc::from("memory");
+    assert_eq!(SlateDbBackend::ancestry_depth(&other), None);
+}

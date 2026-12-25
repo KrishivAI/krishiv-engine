@@ -63,7 +63,11 @@ fn quote_identifier(name: &str) -> String {
 }
 
 /// Spark's `toSQLId` of a table's `quotedString` (`spark_catalog`.`ns`.`name`).
-fn table_sql_id(t: &CatalogTable) -> String {
+pub(crate) fn table_sql_id(t: &CatalogTable) -> String {
+    // The folder of a file-backed temporary view (`table_commands::view_insert`) is in no catalog.
+    if t.namespace.is_empty() {
+        return quote_identifier(&t.name);
+    }
     format!(
         "{}.{}.{}",
         quote_identifier(crate::catalog::CATALOG),
@@ -695,7 +699,12 @@ impl Session {
         )?;
         // Each partition is registered at its directory: the same check `ADD PARTITION` makes of a location.
         for dir in &dirs {
-            self.authorize_dir(&table.location.join(dir)).await?;
+            crate::grants::engine_dir(
+                table.managed,
+                &table.location,
+                self.authorize_dir(&table.location.join(dir)),
+            )
+            .await?;
         }
         self.register_partitions(&name, &dirs, true);
         self.empty_frame().await
@@ -1089,8 +1098,15 @@ impl Session {
         }
         // The files leave the source directory and land in the target.
         // The move acts on the canonical paths checked, and is verified after it (`move_checked_dir`).
-        let checked_source = self.authorize_dir_for(&source, Privilege::Modify).await?;
-        let checked_target = self.authorize_dir(&target).await?;
+        let checked_source = crate::grants::engine_dir(
+            table.managed,
+            &table.location,
+            self.authorize_dir_for(&source, Privilege::Modify),
+        )
+        .await?;
+        let checked_target =
+            crate::grants::engine_dir(table.managed, &table.location, self.authorize_dir(&target))
+                .await?;
         // The log moves first, then the directory: a lost race or a failed commit changes nothing, and a crash in
         // between leaves the log one rename ahead of the files, which a rerun of the statement completes (the
         // log then lists nothing below the old directory). A failed move puts the log back.
@@ -1332,8 +1348,12 @@ impl Session {
         }
         // The files of each dropped partition are deleted.
         for p in &gone {
-            self.authorize_dir_for(&p.location, Privilege::Modify)
-                .await?;
+            crate::grants::engine_dir(
+                table.managed,
+                &table.location,
+                self.authorize_dir_for(&p.location, Privilege::Modify),
+            )
+            .await?;
         }
         let moves: Vec<(PathBuf, Option<PathBuf>)> =
             gone.iter().map(|p| (p.location.clone(), None)).collect();
@@ -1447,8 +1467,12 @@ impl Session {
                     p.location.display()
                 )));
             }
-            self.authorize_dir_for(&p.location, Privilege::Modify)
-                .await?;
+            crate::grants::engine_dir(
+                table.managed,
+                &table.location,
+                self.authorize_dir_for(&p.location, Privilege::Modify),
+            )
+            .await?;
         }
         // The policy was awaited: a table dropped and created again meanwhile keeps its files.
         self.fresh_entry(table, name)?;
@@ -1543,6 +1567,9 @@ impl Session {
         let mut changed = (**table).clone();
         let mut added: Vec<CatalogPartition> = Vec::new();
         let mut existing: Vec<Vec<(String, String)>> = Vec::new();
+        // Whether each added partition's location was written (`LOCATION '…'`): that path stays a path
+        // somebody wrote, also when it points inside the table; the default one is the engine's own.
+        let mut written_location: Vec<bool> = Vec::new();
         for part in parts {
             let written = self.written_spec(&part.spec, original).await?;
             let spec = exact_spec(table, &normalize_spec(table, &written, case_sensitive)?)?;
@@ -1559,6 +1586,7 @@ impl Session {
                 existing.push(spec);
                 continue;
             }
+            written_location.push(part.location.is_some());
             added.push(CatalogPartition {
                 spec: ordered(table, &spec),
                 location,
@@ -1580,8 +1608,18 @@ impl Session {
         }
         // Every check first, then the directories: a failure removes the ones this command created.
         let mut checked = Vec::with_capacity(added.len());
-        for p in &added {
-            checked.push(self.authorize_dir(&p.location).await?);
+        for (p, written) in added.iter().zip(&written_location) {
+            let dir = if *written {
+                self.authorize_dir(&p.location).await?
+            } else {
+                crate::grants::engine_dir(
+                    table.managed,
+                    &table.location,
+                    self.authorize_dir(&p.location),
+                )
+                .await?
+            };
+            checked.push(dir);
         }
         // The directories made are the canonical ones checked, each verified after the mkdir.
         let mut created: Vec<&Path> = Vec::new();

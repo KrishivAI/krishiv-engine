@@ -156,6 +156,7 @@ fn options_print_as_typed_values() {
     .chain([("token".to_owned(), OptionValue::reference("prod", "kafka"))])
     .collect();
     let plan = LogicalPlan::new(PlanNode::Read(ReadSource::Files {
+        time_travel: None,
         format: "csv".to_owned(),
         paths: vec![OptionValue::from_user("path", "/d")],
         options,

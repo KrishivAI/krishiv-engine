@@ -380,6 +380,7 @@ pub krishiv_session::auth::Surface::Admin
 pub krishiv_session::auth::Surface::Connect
 pub krishiv_session::auth::Surface::FlightSql
 pub krishiv_session::auth::Surface::Metrics
+pub krishiv_session::auth::Surface::Statement
 pub krishiv_session::auth::Surface::Ui
 impl krishiv_session::auth::Surface
 pub const krishiv_session::auth::Surface::ALL: [Self; 5]
@@ -458,6 +459,7 @@ impl core::marker::StructuralPartialEq for krishiv_session::auth::AuthConfig
 #[non_exhaustive] pub struct krishiv_session::auth::Authenticated
 pub krishiv_session::auth::Authenticated::credential: core::option::Option<krishiv_session::auth::InboundCredential>
 pub krishiv_session::auth::Authenticated::method: krishiv_session::auth::Method
+pub krishiv_session::auth::Authenticated::no_paths: bool
 pub krishiv_session::auth::Authenticated::principal: krishiv_common::principal::Principal
 pub krishiv_session::auth::Authenticated::read_only: bool
 pub krishiv_session::auth::Authenticated::role: core::option::Option<krishiv_session::auth::Role>
@@ -465,6 +467,7 @@ pub krishiv_session::auth::Authenticated::token_id: core::option::Option<alloc::
 impl krishiv_session::auth::Authenticated
 pub fn krishiv_session::auth::Authenticated::new(krishiv_common::principal::Principal, core::option::Option<krishiv_session::auth::Role>, krishiv_session::auth::Method) -> Self
 pub fn krishiv_session::auth::Authenticated::with_credential(self, core::option::Option<krishiv_session::auth::InboundCredential>) -> Self
+pub fn krishiv_session::auth::Authenticated::with_no_paths(self, bool) -> Self
 pub fn krishiv_session::auth::Authenticated::with_read_only(self, bool) -> Self
 pub fn krishiv_session::auth::Authenticated::with_token_id(self, core::option::Option<alloc::string::String>) -> Self
 impl core::clone::Clone for krishiv_session::auth::Authenticated
@@ -814,6 +817,7 @@ pub fn krishiv_session::auth::basic_header(&str) -> krishiv_session::auth::Basic
 pub fn krishiv_session::auth::bearer_token(&str) -> core::option::Option<&str>
 pub fn krishiv_session::auth::check_listener(core::net::socket_addr::SocketAddr, &krishiv_session::auth::AuthConfig, &krishiv_session::auth::TlsConfig) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub fn krishiv_session::auth::is_auth_key(&str) -> bool
+pub fn krishiv_session::auth::is_name(&str) -> bool
 pub mod krishiv_session::catalog_decl
 pub enum krishiv_session::catalog_decl::CatalogAuth
 pub krishiv_session::catalog_decl::CatalogAuth::ClientCredentials
@@ -973,6 +977,7 @@ impl core::fmt::Debug for krishiv_session::catalog_registry::CatalogCaller
 pub fn krishiv_session::catalog_registry::CatalogCaller::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub struct krishiv_session::catalog_registry::CatalogDeps
 pub krishiv_session::catalog_registry::CatalogDeps::egress: alloc::sync::Arc<krishiv_store::egress::EgressPolicy>
+pub krishiv_session::catalog_registry::CatalogDeps::local_roots: alloc::vec::Vec<std::path::PathBuf>
 pub krishiv_session::catalog_registry::CatalogDeps::max_distinct_exchanges_per_minute: usize
 pub krishiv_session::catalog_registry::CatalogDeps::max_exchanges_per_minute: usize
 pub krishiv_session::catalog_registry::CatalogDeps::max_response_bytes: u64
@@ -981,6 +986,7 @@ pub krishiv_session::catalog_registry::CatalogDeps::proxy: core::option::Option<
 pub krishiv_session::catalog_registry::CatalogDeps::request_timeout: core::time::Duration
 impl krishiv_session::catalog_registry::CatalogDeps
 pub fn krishiv_session::catalog_registry::CatalogDeps::new(krishiv_session::catalog_decl::DeclMode, alloc::sync::Arc<krishiv_store::egress::EgressPolicy>) -> Self
+pub fn krishiv_session::catalog_registry::CatalogDeps::with_local_roots(self, alloc::vec::Vec<std::path::PathBuf>) -> Self
 pub fn krishiv_session::catalog_registry::CatalogDeps::with_proxy(self, core::option::Option<alloc::string::String>) -> Self
 impl core::clone::Clone for krishiv_session::catalog_registry::CatalogDeps
 pub fn krishiv_session::catalog_registry::CatalogDeps::clone(&self) -> krishiv_session::catalog_registry::CatalogDeps
@@ -1005,9 +1011,11 @@ pub fn krishiv_session::catalog_registry::CatalogSetup::setting(self, impl core:
 impl core::fmt::Debug for krishiv_session::catalog_registry::CatalogSetup
 pub fn krishiv_session::catalog_registry::CatalogSetup::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub struct krishiv_session::catalog_registry::IdentityKey
+pub krishiv_session::catalog_registry::IdentityKey::actor: core::option::Option<alloc::string::String>
 pub krishiv_session::catalog_registry::IdentityKey::catalog: alloc::string::String
 pub krishiv_session::catalog_registry::IdentityKey::delegated_by: core::option::Option<alloc::string::String>
 pub krishiv_session::catalog_registry::IdentityKey::limit_key: core::option::Option<alloc::string::String>
+pub krishiv_session::catalog_registry::IdentityKey::name: core::option::Option<alloc::string::String>
 pub krishiv_session::catalog_registry::IdentityKey::principal_id: core::option::Option<alloc::string::String>
 pub krishiv_session::catalog_registry::IdentityKey::tenant: core::option::Option<alloc::string::String>
 impl krishiv_session::catalog_registry::IdentityKey
@@ -1060,38 +1068,54 @@ pub struct krishiv_session::catalog_registry::ServerIdentity(pub alloc::sync::Ar
 impl core::fmt::Debug for krishiv_session::catalog_registry::ServerIdentity
 pub fn krishiv_session::catalog_registry::ServerIdentity::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl krishiv_session::catalog_registry::CallerCatalog for krishiv_session::catalog_registry::ServerIdentity
+pub fn krishiv_session::catalog_registry::ServerIdentity::as_soft_delete(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerSoftDelete>
 pub fn krishiv_session::catalog_registry::ServerIdentity::epoch(&self) -> u64
 pub fn krishiv_session::catalog_registry::ServerIdentity::invalidate(&self, &krishiv_session::catalog_registry::CatalogCaller, &krishiv_plan::analyzer::catalog::TableIdent)
 pub fn krishiv_session::catalog_registry::ServerIdentity::list_namespaces<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::vec::Vec<alloc::string::String>>>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::list_tables<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::string::String>>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::load_declared<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::load_declared_with<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm, core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::load_procedure<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_session::catalog_registry::ScanInputs, &'a str) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::sync::Arc<dyn krishiv_plan::procedure::Procedure>>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::load_table<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_plan::analyzer::catalog::TableMeta>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::refresh<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
+impl krishiv_session::catalog_registry::CallerSoftDelete for krishiv_session::catalog_registry::ServerIdentity
+pub fn krishiv_session::catalog_registry::ServerIdentity::list_dropped<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_plan::analyzer::catalog_soft_delete::DroppedKind, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<alloc::vec::Vec<krishiv_plan::analyzer::catalog_soft_delete::DroppedObject>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::undrop<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_plan::analyzer::catalog_soft_delete::DroppedKind, &'a [alloc::string::String], core::option::Option<&'a str>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<(), krishiv_common::error::KrishivError>>
 pub trait krishiv_session::catalog_registry::CallerCatalog: core::fmt::Debug + core::marker::Send + core::marker::Sync
+pub fn krishiv_session::catalog_registry::CallerCatalog::as_soft_delete(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerSoftDelete>
 pub fn krishiv_session::catalog_registry::CallerCatalog::epoch(&self) -> u64
 pub fn krishiv_session::catalog_registry::CallerCatalog::invalidate(&self, &krishiv_session::catalog_registry::CatalogCaller, &krishiv_plan::analyzer::catalog::TableIdent)
 pub fn krishiv_session::catalog_registry::CallerCatalog::list_namespaces<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::vec::Vec<alloc::string::String>>>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::CallerCatalog::list_tables<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::string::String>>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::CallerCatalog::load_declared<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::CallerCatalog::load_declared_with<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm, core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::CallerCatalog::load_procedure<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_session::catalog_registry::ScanInputs, &'a str) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::sync::Arc<dyn krishiv_plan::procedure::Procedure>>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::CallerCatalog::load_table<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_plan::analyzer::catalog::TableMeta>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::CallerCatalog::refresh<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
 impl krishiv_session::catalog_registry::CallerCatalog for krishiv_session::catalog_registry::ServerIdentity
+pub fn krishiv_session::catalog_registry::ServerIdentity::as_soft_delete(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerSoftDelete>
 pub fn krishiv_session::catalog_registry::ServerIdentity::epoch(&self) -> u64
 pub fn krishiv_session::catalog_registry::ServerIdentity::invalidate(&self, &krishiv_session::catalog_registry::CatalogCaller, &krishiv_plan::analyzer::catalog::TableIdent)
 pub fn krishiv_session::catalog_registry::ServerIdentity::list_namespaces<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::vec::Vec<alloc::string::String>>>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::list_tables<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::string::String>>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::load_declared<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::load_declared_with<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm, core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::load_procedure<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_session::catalog_registry::ScanInputs, &'a str) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::sync::Arc<dyn krishiv_plan::procedure::Procedure>>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::load_table<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_plan::analyzer::catalog::TableMeta>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::refresh<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
+pub trait krishiv_session::catalog_registry::CallerSoftDelete: core::marker::Send + core::marker::Sync
+pub fn krishiv_session::catalog_registry::CallerSoftDelete::list_dropped<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_plan::analyzer::catalog_soft_delete::DroppedKind, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<alloc::vec::Vec<krishiv_plan::analyzer::catalog_soft_delete::DroppedObject>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::CallerSoftDelete::undrop<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_plan::analyzer::catalog_soft_delete::DroppedKind, &'a [alloc::string::String], core::option::Option<&'a str>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<(), krishiv_common::error::KrishivError>>
+impl krishiv_session::catalog_registry::CallerSoftDelete for krishiv_session::catalog_registry::ServerIdentity
+pub fn krishiv_session::catalog_registry::ServerIdentity::list_dropped<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_plan::analyzer::catalog_soft_delete::DroppedKind, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<alloc::vec::Vec<krishiv_plan::analyzer::catalog_soft_delete::DroppedObject>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::undrop<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_plan::analyzer::catalog_soft_delete::DroppedKind, &'a [alloc::string::String], core::option::Option<&'a str>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<(), krishiv_common::error::KrishivError>>
 pub trait krishiv_session::catalog_registry::CatalogFactory: core::fmt::Debug + core::marker::Send + core::marker::Sync
 pub fn krishiv_session::catalog_registry::CatalogFactory::build(&self, &krishiv_session::catalog_decl::CatalogDecl, &krishiv_session::catalog_registry::CatalogDeps) -> core::result::Result<alloc::sync::Arc<dyn krishiv_session::catalog_registry::CallerCatalog>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::catalog_registry::CatalogFactory::kind(&self) -> krishiv_session::catalog_decl::CatalogType
 pub fn krishiv_session::catalog_registry::CatalogFactory::validate(&self, &krishiv_session::catalog_decl::CatalogDecl, &krishiv_session::catalog_registry::CatalogDeps) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub trait krishiv_session::catalog_registry::DeclaredTable: core::fmt::Debug + core::marker::Send + core::marker::Sync
 pub fn krishiv_session::catalog_registry::DeclaredTable::open(alloc::sync::Arc<Self>, krishiv_session::catalog_registry::ScanInputs) -> krishiv_plan::analyzer::catalog::BoxFuture<'static, core::result::Result<alloc::sync::Arc<dyn krishiv_exec::planner::table::TableProvider>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::DeclaredTable::open_for_write(alloc::sync::Arc<Self>, krishiv_session::catalog_registry::ScanInputs) -> krishiv_plan::analyzer::catalog::BoxFuture<'static, core::result::Result<alloc::sync::Arc<dyn krishiv_exec::planner::table::TableProvider>, krishiv_common::error::KrishivError>>
 pub mod krishiv_session::egress
 pub fn krishiv_session::egress::egress_policy(&krishiv_common::config::Config, impl core::ops::function::Fn(&str) -> core::option::Option<alloc::string::String>) -> core::result::Result<alloc::sync::Arc<krishiv_store::egress::EgressPolicy>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::egress::egress_proxy(&krishiv_common::config::Config) -> core::option::Option<alloc::string::String>
@@ -1221,6 +1245,7 @@ impl core::fmt::Debug for krishiv_session::events::QueryEvent
 pub fn krishiv_session::events::QueryEvent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::events::QueryEvent
 #[non_exhaustive] pub struct krishiv_session::events::QueryRef
+pub krishiv_session::events::QueryRef::actor: core::option::Option<alloc::string::String>
 pub krishiv_session::events::QueryRef::attempt: core::option::Option<u32>
 pub krishiv_session::events::QueryRef::compute_id: alloc::string::String
 pub krishiv_session::events::QueryRef::delegated_by: core::option::Option<alloc::string::String>
@@ -1253,6 +1278,7 @@ pub fn krishiv_session::events::SchemaVersion::fmt(&self, &mut core::fmt::Format
 impl core::marker::Copy for krishiv_session::events::SchemaVersion
 impl core::marker::StructuralPartialEq for krishiv_session::events::SchemaVersion
 #[non_exhaustive] pub struct krishiv_session::events::UsageRecord
+pub krishiv_session::events::UsageRecord::actor: core::option::Option<alloc::string::String>
 pub krishiv_session::events::UsageRecord::bytes_scanned: core::option::Option<i64>
 pub krishiv_session::events::UsageRecord::bytes_written: core::option::Option<i64>
 pub krishiv_session::events::UsageRecord::compute_id: alloc::string::String
@@ -1321,6 +1347,20 @@ pub fn krishiv_session::events::JsonLinesSink::flush(&self)
 pub fn krishiv_session::events::JsonLinesSink::lost(&self) -> u64
 pub fn krishiv_session::events::JsonLinesSink::name(&self) -> &str
 pub mod krishiv_session::functions
+pub trait krishiv_session::functions::BoolOrColumn: krishiv_session::functions::args::sealed::Sealed
+pub fn krishiv_session::functions::BoolOrColumn::into_column(self) -> krishiv_session::Column
+impl krishiv_session::functions::BoolOrColumn for bool
+pub fn bool::into_column(self) -> krishiv_session::Column
+impl krishiv_session::functions::BoolOrColumn for krishiv_session::Column
+pub fn krishiv_session::Column::into_column(self) -> krishiv_session::Column
+pub trait krishiv_session::functions::IntOrColumn: krishiv_session::functions::args::sealed::Sealed
+pub fn krishiv_session::functions::IntOrColumn::into_column(self) -> krishiv_session::Column
+impl krishiv_session::functions::IntOrColumn for i32
+pub fn i32::into_column(self) -> krishiv_session::Column
+impl krishiv_session::functions::IntOrColumn for i64
+pub fn i64::into_column(self) -> krishiv_session::Column
+impl krishiv_session::functions::IntOrColumn for krishiv_session::Column
+pub fn krishiv_session::Column::into_column(self) -> krishiv_session::Column
 pub trait krishiv_session::functions::IntoLiteral
 pub fn krishiv_session::functions::IntoLiteral::into_literal(self) -> krishiv_plan::literal::Literal
 impl krishiv_session::functions::IntoLiteral for &str
@@ -1343,23 +1383,536 @@ impl krishiv_session::functions::IntoLiteral for i8
 pub fn i8::into_literal(self) -> krishiv_plan::literal::Literal
 impl krishiv_session::functions::IntoLiteral for krishiv_plan::literal::Literal
 pub fn krishiv_plan::literal::Literal::into_literal(self) -> krishiv_plan::literal::Literal
+pub trait krishiv_session::functions::NumberOrColumn: krishiv_session::functions::args::sealed::Sealed
+pub fn krishiv_session::functions::NumberOrColumn::into_column(self) -> krishiv_session::Column
+impl krishiv_session::functions::NumberOrColumn for f64
+pub fn f64::into_column(self) -> krishiv_session::Column
+impl krishiv_session::functions::NumberOrColumn for i32
+pub fn i32::into_column(self) -> krishiv_session::Column
+impl krishiv_session::functions::NumberOrColumn for i64
+pub fn i64::into_column(self) -> krishiv_session::Column
+impl krishiv_session::functions::NumberOrColumn for krishiv_session::Column
+pub fn krishiv_session::Column::into_column(self) -> krishiv_session::Column
+pub fn krishiv_session::functions::abs(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::acos(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::acosh(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::add_months(krishiv_session::Column, impl krishiv_session::functions::IntOrColumn) -> krishiv_session::Column
+pub fn krishiv_session::functions::aes_decrypt(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::aes_encrypt(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::aggregate(krishiv_session::Column, krishiv_session::Column, impl core::ops::function::FnOnce(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::aggregate_finish(krishiv_session::Column, krishiv_session::Column, impl core::ops::function::FnOnce(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column, impl core::ops::function::FnOnce(krishiv_session::Column) -> krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::any_value(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::approx_count_distinct(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::approx_percentile(krishiv_session::Column, impl krishiv_session::functions::NumberOrColumn, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::array(impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::array_agg(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::array_append(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::array_compact(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::array_contains(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::array_distinct(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::array_except(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::array_insert(krishiv_session::Column, impl krishiv_session::functions::IntOrColumn, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::array_intersect(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::array_join(krishiv_session::Column, &str, core::option::Option<&str>) -> krishiv_session::Column
+pub fn krishiv_session::functions::array_max(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::array_min(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::array_position(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::array_prepend(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::array_remove(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::array_repeat(krishiv_session::Column, impl krishiv_session::functions::IntOrColumn) -> krishiv_session::Column
+pub fn krishiv_session::functions::array_size(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::array_sort(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::array_sort_by(krishiv_session::Column, impl core::ops::function::FnOnce(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::array_union(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::arrays_overlap(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::arrays_zip(impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::ascii(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::asin(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::asinh(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::assert_true(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::atan(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::atan2(impl krishiv_session::functions::NumberOrColumn, impl krishiv_session::functions::NumberOrColumn) -> krishiv_session::Column
+pub fn krishiv_session::functions::atanh(krishiv_session::Column) -> krishiv_session::Column
 pub fn krishiv_session::functions::avg(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::base64(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::bin(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::bit_and(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::bit_count(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::bit_get(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::bit_length(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::bit_or(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::bit_xor(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::bitmap_and_agg(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::bitmap_bit_position(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::bitmap_bucket_number(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::bitmap_construct_agg(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::bitmap_count(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::bitmap_or_agg(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::bitwise_not(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::bool_and(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::bool_or(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::bround(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::btrim(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
 pub fn krishiv_session::functions::call_function(&str, impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column
 pub fn krishiv_session::functions::call_udf(&str, impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::cardinality(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::cbrt(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::ceil(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::ceiling(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::char(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::char_length(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::character_length(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::chr(krishiv_session::Column) -> krishiv_session::Column
 pub fn krishiv_session::functions::coalesce(impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column
 pub fn krishiv_session::functions::col(&str) -> krishiv_session::Column
+pub fn krishiv_session::functions::collation(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::collect_list(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::collect_set(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::collect_union(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::concat_ws(&str, impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::contains(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::conv(krishiv_session::Column, i64, i64) -> krishiv_session::Column
+pub fn krishiv_session::functions::convert_timezone(core::option::Option<krishiv_session::Column>, krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::corr(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::cos(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::cosh(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::cot(krishiv_session::Column) -> krishiv_session::Column
 pub fn krishiv_session::functions::count(krishiv_session::Column) -> krishiv_session::Column
 pub fn krishiv_session::functions::count_distinct(impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::count_if(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::count_min_sketch(krishiv_session::Column, impl krishiv_session::functions::NumberOrColumn, impl krishiv_session::functions::NumberOrColumn, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
 pub fn krishiv_session::functions::count_star() -> krishiv_session::Column
+pub fn krishiv_session::functions::counter_diff(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::covar_pop(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::covar_samp(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::crc32(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::create_map(impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::csc(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::cume_dist() -> krishiv_session::Column
+pub fn krishiv_session::functions::curdate() -> krishiv_session::Column
+pub fn krishiv_session::functions::current_catalog() -> krishiv_session::Column
+pub fn krishiv_session::functions::current_database() -> krishiv_session::Column
+pub fn krishiv_session::functions::current_date() -> krishiv_session::Column
+pub fn krishiv_session::functions::current_path() -> krishiv_session::Column
+pub fn krishiv_session::functions::current_schema() -> krishiv_session::Column
+pub fn krishiv_session::functions::current_time(core::option::Option<i64>) -> krishiv_session::Column
+pub fn krishiv_session::functions::current_timestamp() -> krishiv_session::Column
+pub fn krishiv_session::functions::current_timezone() -> krishiv_session::Column
+pub fn krishiv_session::functions::current_user() -> krishiv_session::Column
+pub fn krishiv_session::functions::date_add(krishiv_session::Column, impl krishiv_session::functions::IntOrColumn) -> krishiv_session::Column
+pub fn krishiv_session::functions::date_diff(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::date_format(krishiv_session::Column, &str) -> krishiv_session::Column
+pub fn krishiv_session::functions::date_from_unix_date(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::date_part(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::date_sub(krishiv_session::Column, impl krishiv_session::functions::IntOrColumn) -> krishiv_session::Column
+pub fn krishiv_session::functions::date_trunc(&str, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::dateadd(krishiv_session::Column, impl krishiv_session::functions::IntOrColumn) -> krishiv_session::Column
+pub fn krishiv_session::functions::datediff(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::datepart(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::day(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::dayname(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::dayofmonth(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::dayofweek(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::dayofyear(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::decode(krishiv_session::Column, &str) -> krishiv_session::Column
+pub fn krishiv_session::functions::degrees(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::dense_rank() -> krishiv_session::Column
+pub fn krishiv_session::functions::e() -> krishiv_session::Column
+pub fn krishiv_session::functions::element_at(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::elt(impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::encode(krishiv_session::Column, &str) -> krishiv_session::Column
+pub fn krishiv_session::functions::endswith(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::equal_null(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::every(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::exists(krishiv_session::Column, impl core::ops::function::FnOnce(krishiv_session::Column) -> krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::exp(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::explode(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::explode_outer(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::expm1(krishiv_session::Column) -> krishiv_session::Column
 pub fn krishiv_session::functions::expr(&str) -> core::result::Result<krishiv_session::Column, krishiv_common::error::KrishivError>
+pub fn krishiv_session::functions::extract(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::factorial(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::filter(krishiv_session::Column, impl core::ops::function::FnOnce(krishiv_session::Column) -> krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::filter_indexed(krishiv_session::Column, impl core::ops::function::FnOnce(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::find_in_set(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::first(krishiv_session::Column, core::option::Option<bool>) -> krishiv_session::Column
+pub fn krishiv_session::functions::first_value(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::flatten(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::floor(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::forall(krishiv_session::Column, impl core::ops::function::FnOnce(krishiv_session::Column) -> krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::format_number(krishiv_session::Column, i64) -> krishiv_session::Column
+pub fn krishiv_session::functions::format_string(&str, impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::from_base32(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::from_csv(krishiv_session::Column, krishiv_session::Column, core::option::Option<&[(&str, &str)]>) -> krishiv_session::Column
+pub fn krishiv_session::functions::from_json(krishiv_session::Column, krishiv_session::Column, core::option::Option<&[(&str, &str)]>) -> krishiv_session::Column
+pub fn krishiv_session::functions::from_unixtime(krishiv_session::Column, core::option::Option<&str>) -> krishiv_session::Column
+pub fn krishiv_session::functions::from_utc_timestamp(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::from_xml(krishiv_session::Column, krishiv_session::Column, core::option::Option<&[(&str, &str)]>) -> krishiv_session::Column
+pub fn krishiv_session::functions::get(krishiv_session::Column, impl krishiv_session::functions::IntOrColumn) -> krishiv_session::Column
+pub fn krishiv_session::functions::get_json_object(krishiv_session::Column, &str) -> krishiv_session::Column
+pub fn krishiv_session::functions::getbit(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::greatest(impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::grouping(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::grouping_id(impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::hash(impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::hex(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::histogram_numeric(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::hll_sketch_agg(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::hll_sketch_estimate(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::hll_union(krishiv_session::Column, krishiv_session::Column, core::option::Option<bool>) -> krishiv_session::Column
+pub fn krishiv_session::functions::hll_union_agg(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::hmac(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::hour(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::hypot(impl krishiv_session::functions::NumberOrColumn, impl krishiv_session::functions::NumberOrColumn) -> krishiv_session::Column
+pub fn krishiv_session::functions::ifnull(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::ilike(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::initcap(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::inline(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::inline_outer(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::input_file_block_length() -> krishiv_session::Column
+pub fn krishiv_session::functions::input_file_block_start() -> krishiv_session::Column
+pub fn krishiv_session::functions::input_file_name() -> krishiv_session::Column
+pub fn krishiv_session::functions::instr(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::is_valid_utf8(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::is_valid_variant(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::is_variant_null(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::isnan(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::isnotnull(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::isnull(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::jaro_winkler_similarity(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::json_array_length(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::json_object_keys(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::json_tuple(krishiv_session::Column, &[&str]) -> krishiv_session::Column
+pub fn krishiv_session::functions::kll_merge_agg_bigint(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::kll_merge_agg_double(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::kll_merge_agg_float(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::kll_sketch_agg_bigint(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::kll_sketch_agg_double(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::kll_sketch_agg_float(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::kll_sketch_get_n_bigint(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::kll_sketch_get_n_double(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::kll_sketch_get_n_float(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::kll_sketch_get_quantile_bigint(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::kll_sketch_get_quantile_double(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::kll_sketch_get_quantile_float(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::kll_sketch_get_rank_bigint(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::kll_sketch_get_rank_double(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::kll_sketch_get_rank_float(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::kll_sketch_merge_bigint(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::kll_sketch_merge_double(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::kll_sketch_merge_float(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::kll_sketch_to_string_bigint(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::kll_sketch_to_string_double(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::kll_sketch_to_string_float(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::kurtosis(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::lag(krishiv_session::Column, core::option::Option<i64>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
 pub fn krishiv_session::functions::lambda<S: core::convert::Into<alloc::string::String>>(impl core::iter::traits::collect::IntoIterator<Item = S>, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::last(krishiv_session::Column, core::option::Option<bool>) -> krishiv_session::Column
+pub fn krishiv_session::functions::last_day(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::last_value(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::lcase(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::lead(krishiv_session::Column, core::option::Option<i64>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::least(impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::left(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::length(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::levenshtein(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::like(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::listagg(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
 pub fn krishiv_session::functions::lit(impl krishiv_session::functions::IntoLiteral) -> krishiv_session::Column
 pub fn krishiv_session::functions::lit_null() -> krishiv_session::Column
+pub fn krishiv_session::functions::ln(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::localtimestamp() -> krishiv_session::Column
+pub fn krishiv_session::functions::locate(&str, krishiv_session::Column, core::option::Option<i64>) -> krishiv_session::Column
+pub fn krishiv_session::functions::log10(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::log1p(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::log2(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::lower(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::lpad(krishiv_session::Column, impl krishiv_session::functions::IntOrColumn, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::ltrim(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::make_date(krishiv_session::Column, krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::make_dt_interval(core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::make_interval(core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::make_time(krishiv_session::Column, krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::make_timestamp(krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::make_timestamp_ltz(krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::make_timestamp_ntz(krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::make_valid_utf8(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::make_ym_interval(core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::map_concat(impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::map_contains_key(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::map_entries(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::map_filter(krishiv_session::Column, impl core::ops::function::FnOnce(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::map_from_arrays(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::map_from_entries(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::map_keys(krishiv_session::Column) -> krishiv_session::Column
 pub fn krishiv_session::functions::map_literal(alloc::vec::Vec<(alloc::string::String, alloc::string::String)>) -> krishiv_session::Column
+pub fn krishiv_session::functions::map_values(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::map_zip_with(krishiv_session::Column, krishiv_session::Column, impl core::ops::function::FnOnce(krishiv_session::Column, krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::mask(krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
 pub fn krishiv_session::functions::max(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::max_by(krishiv_session::Column, krishiv_session::Column, core::option::Option<i64>) -> krishiv_session::Column
+pub fn krishiv_session::functions::md5(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::mean(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::median(krishiv_session::Column) -> krishiv_session::Column
 pub fn krishiv_session::functions::min(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::min_by(krishiv_session::Column, krishiv_session::Column, core::option::Option<i64>) -> krishiv_session::Column
+pub fn krishiv_session::functions::minute(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::mode(krishiv_session::Column, core::option::Option<bool>) -> krishiv_session::Column
+pub fn krishiv_session::functions::monotonically_increasing_id() -> krishiv_session::Column
+pub fn krishiv_session::functions::month(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::monthname(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::months_between(krishiv_session::Column, krishiv_session::Column, core::option::Option<bool>) -> krishiv_session::Column
+pub fn krishiv_session::functions::named_struct(impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::nanvl(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::negate(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::negative(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::next_day(krishiv_session::Column, &str) -> krishiv_session::Column
+pub fn krishiv_session::functions::now() -> krishiv_session::Column
+pub fn krishiv_session::functions::nth_value(krishiv_session::Column, i64, core::option::Option<bool>) -> krishiv_session::Column
+pub fn krishiv_session::functions::ntile(i64) -> krishiv_session::Column
+pub fn krishiv_session::functions::nullif(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::nullifzero(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::nvl(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::nvl2(krishiv_session::Column, krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::octet_length(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::overlay(krishiv_session::Column, krishiv_session::Column, impl krishiv_session::functions::IntOrColumn, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::parse_json(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::parse_url(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::percent_rank() -> krishiv_session::Column
+pub fn krishiv_session::functions::percentile(krishiv_session::Column, impl krishiv_session::functions::NumberOrColumn, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::percentile_approx(krishiv_session::Column, impl krishiv_session::functions::NumberOrColumn, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::pi() -> krishiv_session::Column
+pub fn krishiv_session::functions::pmod(impl krishiv_session::functions::NumberOrColumn, impl krishiv_session::functions::NumberOrColumn) -> krishiv_session::Column
+pub fn krishiv_session::functions::posexplode(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::posexplode_outer(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::position(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::positive(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::pow(impl krishiv_session::functions::NumberOrColumn, impl krishiv_session::functions::NumberOrColumn) -> krishiv_session::Column
+pub fn krishiv_session::functions::power(impl krishiv_session::functions::NumberOrColumn, impl krishiv_session::functions::NumberOrColumn) -> krishiv_session::Column
+pub fn krishiv_session::functions::printf(krishiv_session::Column, impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column
 pub fn krishiv_session::functions::python_udf_call(&krishiv_session::PythonUdfDef, u32, impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> core::result::Result<krishiv_session::Column, krishiv_common::error::KrishivError>
+pub fn krishiv_session::functions::quarter(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::quote(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::radians(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::raise_error(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::rand(core::option::Option<i64>) -> krishiv_session::Column
+pub fn krishiv_session::functions::randn(core::option::Option<i64>) -> krishiv_session::Column
+pub fn krishiv_session::functions::random(core::option::Option<i64>) -> krishiv_session::Column
+pub fn krishiv_session::functions::randstr(impl krishiv_session::functions::IntOrColumn, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::rank() -> krishiv_session::Column
+pub fn krishiv_session::functions::reduce(krishiv_session::Column, krishiv_session::Column, impl core::ops::function::FnOnce(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::reduce_finish(krishiv_session::Column, krishiv_session::Column, impl core::ops::function::FnOnce(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column, impl core::ops::function::FnOnce(krishiv_session::Column) -> krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::regexp(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::regexp_count(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::regexp_extract(krishiv_session::Column, &str, i64) -> krishiv_session::Column
+pub fn krishiv_session::functions::regexp_extract_all(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::regexp_instr(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::regexp_like(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::regexp_replace(krishiv_session::Column, krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::regexp_substr(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::regr_avgx(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::regr_avgy(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::regr_count(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::regr_intercept(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::regr_r2(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::regr_slope(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::regr_sxx(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::regr_sxy(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::regr_syy(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::repeat(krishiv_session::Column, impl krishiv_session::functions::IntOrColumn) -> krishiv_session::Column
+pub fn krishiv_session::functions::replace(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::reverse(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::right(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::rint(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::rlike(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::round(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::row_number() -> krishiv_session::Column
+pub fn krishiv_session::functions::rpad(krishiv_session::Column, impl krishiv_session::functions::IntOrColumn, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::rtrim(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::schema_of_csv(krishiv_session::Column, core::option::Option<&[(&str, &str)]>) -> krishiv_session::Column
+pub fn krishiv_session::functions::schema_of_json(krishiv_session::Column, core::option::Option<&[(&str, &str)]>) -> krishiv_session::Column
+pub fn krishiv_session::functions::schema_of_variant(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::schema_of_xml(krishiv_session::Column, core::option::Option<&[(&str, &str)]>) -> krishiv_session::Column
+pub fn krishiv_session::functions::sec(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::second(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::sequence(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::session_user() -> krishiv_session::Column
+pub fn krishiv_session::functions::sha(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::sha1(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::sha2(krishiv_session::Column, i64) -> krishiv_session::Column
+pub fn krishiv_session::functions::shiftleft(krishiv_session::Column, i64) -> krishiv_session::Column
+pub fn krishiv_session::functions::shiftright(krishiv_session::Column, i64) -> krishiv_session::Column
+pub fn krishiv_session::functions::shiftrightunsigned(krishiv_session::Column, i64) -> krishiv_session::Column
+pub fn krishiv_session::functions::shuffle(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::sign(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::signum(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::sin(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::sinh(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::size(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::skewness(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::slice(krishiv_session::Column, impl krishiv_session::functions::IntOrColumn, impl krishiv_session::functions::IntOrColumn) -> krishiv_session::Column
+pub fn krishiv_session::functions::some(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::sort_array(krishiv_session::Column, core::option::Option<bool>) -> krishiv_session::Column
+pub fn krishiv_session::functions::soundex(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::spark_partition_id() -> krishiv_session::Column
+pub fn krishiv_session::functions::split(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::split_part(krishiv_session::Column, krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::sqrt(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::st_asbinary(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::st_geogfromwkb(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::st_geomfromwkb(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::st_setsrid(krishiv_session::Column, impl krishiv_session::functions::IntOrColumn) -> krishiv_session::Column
+pub fn krishiv_session::functions::st_srid(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::startswith(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::std(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::stddev(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::stddev_pop(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::stddev_samp(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::str_to_map(krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::string_agg(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::struct_(impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::substr(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::substring(krishiv_session::Column, impl krishiv_session::functions::IntOrColumn, impl krishiv_session::functions::IntOrColumn) -> krishiv_session::Column
+pub fn krishiv_session::functions::substring_index(krishiv_session::Column, &str, i64) -> krishiv_session::Column
 pub fn krishiv_session::functions::sum(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::tan(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::tanh(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::theta_difference(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::theta_intersection(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::theta_intersection_agg(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::theta_sketch_agg(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::theta_sketch_estimate(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::theta_union(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::theta_union_agg(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::time_bucket(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::time_diff(krishiv_session::Column, krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::time_from_micros(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::time_from_millis(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::time_from_seconds(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::time_to_micros(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::time_to_millis(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::time_to_seconds(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::time_trunc(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::timestamp_add(&str, krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::timestamp_diff(&str, krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::timestamp_micros(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::timestamp_millis(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::timestamp_nanos(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::timestamp_seconds(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::to_base32(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::to_binary(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::to_char(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::to_csv(krishiv_session::Column, core::option::Option<&[(&str, &str)]>) -> krishiv_session::Column
+pub fn krishiv_session::functions::to_date(krishiv_session::Column, core::option::Option<&str>) -> krishiv_session::Column
+pub fn krishiv_session::functions::to_json(krishiv_session::Column, core::option::Option<&[(&str, &str)]>) -> krishiv_session::Column
+pub fn krishiv_session::functions::to_number(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::to_time(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::to_timestamp(krishiv_session::Column, core::option::Option<&str>) -> krishiv_session::Column
+pub fn krishiv_session::functions::to_timestamp_ltz(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::to_timestamp_ntz(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::to_unix_timestamp(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::to_utc_timestamp(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::to_varchar(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::to_variant_object(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::to_xml(krishiv_session::Column, core::option::Option<&[(&str, &str)]>) -> krishiv_session::Column
+pub fn krishiv_session::functions::transform(krishiv_session::Column, impl core::ops::function::FnOnce(krishiv_session::Column) -> krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::transform_indexed(krishiv_session::Column, impl core::ops::function::FnOnce(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::transform_keys(krishiv_session::Column, impl core::ops::function::FnOnce(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::transform_values(krishiv_session::Column, impl core::ops::function::FnOnce(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::translate(krishiv_session::Column, &str, &str) -> krishiv_session::Column
+pub fn krishiv_session::functions::trim(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::trunc(krishiv_session::Column, &str) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_add(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_aes_decrypt(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_avg(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_divide(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_element_at(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_make_interval(core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_make_timestamp(krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_make_timestamp_ltz(krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_make_timestamp_ntz(krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_mod(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_multiply(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_parse_json(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_parse_url(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_subtract(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_sum(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_to_binary(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_to_date(krishiv_session::Column, core::option::Option<&str>) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_to_number(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_to_time(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_to_timestamp(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_url_decode(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_validate_utf8(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_variant_array_append(krishiv_session::Column, krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_variant_get(krishiv_session::Column, krishiv_session::Column, &str) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_variant_insert(krishiv_session::Column, krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_variant_set(krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, core::option::Option<bool>) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_difference_double(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_difference_integer(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_difference_theta_double(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_difference_theta_integer(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_intersection_agg_double(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_intersection_agg_integer(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_intersection_double(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_intersection_integer(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_intersection_theta_double(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_intersection_theta_integer(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_sketch_agg_double(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_sketch_agg_integer(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_sketch_estimate_double(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_sketch_estimate_integer(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_sketch_summary_double(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_sketch_summary_integer(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_sketch_theta_double(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_sketch_theta_integer(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_union_agg_double(krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_union_agg_integer(krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_union_double(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_union_integer(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_union_theta_double(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::tuple_union_theta_integer(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::typeof_(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::ucase(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::unbase64(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::unhex(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::uniform(impl krishiv_session::functions::NumberOrColumn, impl krishiv_session::functions::NumberOrColumn, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::unix_date(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::unix_micros(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::unix_millis(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::unix_nanos(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::unix_seconds(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::upper(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::url_decode(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::url_encode(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::user() -> krishiv_session::Column
+pub fn krishiv_session::functions::uuid(core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::validate_utf8(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::var_pop(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::var_samp(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::variance(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::variant_array_append(krishiv_session::Column, krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::variant_delete(krishiv_session::Column, &[&str]) -> krishiv_session::Column
+pub fn krishiv_session::functions::variant_get(krishiv_session::Column, krishiv_session::Column, &str) -> krishiv_session::Column
+pub fn krishiv_session::functions::variant_insert(krishiv_session::Column, krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::variant_set(krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, core::option::Option<bool>) -> krishiv_session::Column
+pub fn krishiv_session::functions::variant_strip_nulls(krishiv_session::Column, core::option::Option<bool>) -> krishiv_session::Column
+pub fn krishiv_session::functions::vector_avg(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::vector_cosine_similarity(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::vector_inner_product(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::vector_l2_distance(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::vector_norm(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::vector_normalize(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::vector_sum(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::version() -> krishiv_session::Column
+pub fn krishiv_session::functions::weekday(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::weekofyear(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::when(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::width_bucket(krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, impl krishiv_session::functions::IntOrColumn) -> krishiv_session::Column
+pub fn krishiv_session::functions::xxhash64(impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::year(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::zeroifnull(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::zip_with(krishiv_session::Column, krishiv_session::Column, impl core::ops::function::FnOnce(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column) -> krishiv_session::Column
 pub mod krishiv_session::grants
 #[non_exhaustive] pub enum krishiv_session::grants::AccessProvider
 pub krishiv_session::grants::AccessProvider::External
@@ -1456,6 +2009,283 @@ impl krishiv_session::grants::GrantStore for krishiv_session::grants::FileGrantS
 impl krishiv_session::grants::GrantStore for krishiv_session::grants::MemoryGrantStore
 pub fn krishiv_session::grants::access_provider(&krishiv_common::config::Config, bool) -> core::result::Result<krishiv_session::grants::AccessProvider, krishiv_common::error::KrishivError>
 pub fn krishiv_session::grants::access_providers(&krishiv_common::config::Config, bool) -> core::result::Result<alloc::vec::Vec<krishiv_session::grants::AccessProvider>, krishiv_common::error::KrishivError>
+pub mod krishiv_session::pipelines
+#[non_exhaustive] pub enum krishiv_session::pipelines::Decision
+pub krishiv_session::pipelines::Decision::FullRefresh
+pub krishiv_session::pipelines::Decision::Keep
+impl core::clone::Clone for krishiv_session::pipelines::Decision
+pub fn krishiv_session::pipelines::Decision::clone(&self) -> krishiv_session::pipelines::Decision
+impl core::cmp::Eq for krishiv_session::pipelines::Decision
+impl core::cmp::PartialEq for krishiv_session::pipelines::Decision
+pub fn krishiv_session::pipelines::Decision::eq(&self, &krishiv_session::pipelines::Decision) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::Decision
+pub fn krishiv_session::pipelines::Decision::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::pipelines::Decision
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::Decision
+#[non_exhaustive] pub enum krishiv_session::pipelines::Definition
+pub krishiv_session::pipelines::Definition::Connect
+pub krishiv_session::pipelines::Definition::Connect::relation: alloc::vec::Vec<u8>
+pub krishiv_session::pipelines::Definition::Connect::spark_version: alloc::string::String
+pub krishiv_session::pipelines::Definition::Sql(alloc::string::String)
+impl core::clone::Clone for krishiv_session::pipelines::Definition
+pub fn krishiv_session::pipelines::Definition::clone(&self) -> krishiv_session::pipelines::Definition
+impl core::cmp::Eq for krishiv_session::pipelines::Definition
+impl core::cmp::PartialEq for krishiv_session::pipelines::Definition
+pub fn krishiv_session::pipelines::Definition::eq(&self, &krishiv_session::pipelines::Definition) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::Definition
+pub fn krishiv_session::pipelines::Definition::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::Definition
+#[non_exhaustive] pub enum krishiv_session::pipelines::Effect
+pub krishiv_session::pipelines::Effect::Full
+pub krishiv_session::pipelines::Effect::Initial
+pub krishiv_session::pipelines::Effect::Keep
+pub krishiv_session::pipelines::Effect::None
+impl core::clone::Clone for krishiv_session::pipelines::Effect
+pub fn krishiv_session::pipelines::Effect::clone(&self) -> krishiv_session::pipelines::Effect
+impl core::cmp::Eq for krishiv_session::pipelines::Effect
+impl core::cmp::PartialEq for krishiv_session::pipelines::Effect
+pub fn krishiv_session::pipelines::Effect::eq(&self, &krishiv_session::pipelines::Effect) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::Effect
+pub fn krishiv_session::pipelines::Effect::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::pipelines::Effect
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::Effect
+#[non_exhaustive] pub enum krishiv_session::pipelines::MemberClass
+pub krishiv_session::pipelines::MemberClass::Added
+pub krishiv_session::pipelines::MemberClass::DefinitionChanged
+pub krishiv_session::pipelines::MemberClass::FormatChanged
+pub krishiv_session::pipelines::MemberClass::KeyChanged
+pub krishiv_session::pipelines::MemberClass::OptionsChanged
+pub krishiv_session::pipelines::MemberClass::Removed
+pub krishiv_session::pipelines::MemberClass::Unchanged
+impl core::clone::Clone for krishiv_session::pipelines::MemberClass
+pub fn krishiv_session::pipelines::MemberClass::clone(&self) -> krishiv_session::pipelines::MemberClass
+impl core::cmp::Eq for krishiv_session::pipelines::MemberClass
+impl core::cmp::PartialEq for krishiv_session::pipelines::MemberClass
+pub fn krishiv_session::pipelines::MemberClass::eq(&self, &krishiv_session::pipelines::MemberClass) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::MemberClass
+pub fn krishiv_session::pipelines::MemberClass::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::pipelines::MemberClass
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::MemberClass
+#[non_exhaustive] pub enum krishiv_session::pipelines::MemberKind
+pub krishiv_session::pipelines::MemberKind::MaterializedView
+pub krishiv_session::pipelines::MemberKind::Sink
+pub krishiv_session::pipelines::MemberKind::StreamingTable
+pub krishiv_session::pipelines::MemberKind::TemporaryView
+impl core::clone::Clone for krishiv_session::pipelines::MemberKind
+pub fn krishiv_session::pipelines::MemberKind::clone(&self) -> krishiv_session::pipelines::MemberKind
+impl core::cmp::Eq for krishiv_session::pipelines::MemberKind
+impl core::cmp::PartialEq for krishiv_session::pipelines::MemberKind
+pub fn krishiv_session::pipelines::MemberKind::eq(&self, &krishiv_session::pipelines::MemberKind) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::MemberKind
+pub fn krishiv_session::pipelines::MemberKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::pipelines::MemberKind
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::MemberKind
+#[non_exhaustive] pub enum krishiv_session::pipelines::PipelineKey
+pub krishiv_session::pipelines::PipelineKey::Name(alloc::string::String)
+pub krishiv_session::pipelines::PipelineKey::Storage(alloc::string::String)
+impl core::clone::Clone for krishiv_session::pipelines::PipelineKey
+pub fn krishiv_session::pipelines::PipelineKey::clone(&self) -> krishiv_session::pipelines::PipelineKey
+impl core::cmp::Eq for krishiv_session::pipelines::PipelineKey
+impl core::cmp::PartialEq for krishiv_session::pipelines::PipelineKey
+pub fn krishiv_session::pipelines::PipelineKey::eq(&self, &krishiv_session::pipelines::PipelineKey) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::PipelineKey
+pub fn krishiv_session::pipelines::PipelineKey::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::PipelineKey
+#[non_exhaustive] pub enum krishiv_session::pipelines::RunStatus
+pub krishiv_session::pipelines::RunStatus::Cancelled
+pub krishiv_session::pipelines::RunStatus::Failed
+pub krishiv_session::pipelines::RunStatus::Queued
+pub krishiv_session::pipelines::RunStatus::Running
+pub krishiv_session::pipelines::RunStatus::Succeeded
+impl core::clone::Clone for krishiv_session::pipelines::RunStatus
+pub fn krishiv_session::pipelines::RunStatus::clone(&self) -> krishiv_session::pipelines::RunStatus
+impl core::cmp::Eq for krishiv_session::pipelines::RunStatus
+impl core::cmp::PartialEq for krishiv_session::pipelines::RunStatus
+pub fn krishiv_session::pipelines::RunStatus::eq(&self, &krishiv_session::pipelines::RunStatus) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::RunStatus
+pub fn krishiv_session::pipelines::RunStatus::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::pipelines::RunStatus
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::RunStatus
+#[non_exhaustive] pub enum krishiv_session::pipelines::Surface
+pub krishiv_session::pipelines::Surface::Api
+pub krishiv_session::pipelines::Surface::Sdp
+pub krishiv_session::pipelines::Surface::Sql
+impl core::clone::Clone for krishiv_session::pipelines::Surface
+pub fn krishiv_session::pipelines::Surface::clone(&self) -> krishiv_session::pipelines::Surface
+impl core::cmp::Eq for krishiv_session::pipelines::Surface
+impl core::cmp::PartialEq for krishiv_session::pipelines::Surface
+pub fn krishiv_session::pipelines::Surface::eq(&self, &krishiv_session::pipelines::Surface) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::Surface
+pub fn krishiv_session::pipelines::Surface::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::pipelines::Surface
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::Surface
+#[non_exhaustive] pub struct krishiv_session::pipelines::AnalysisInputs
+pub krishiv_session::pipelines::AnalysisInputs::conf: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+pub krishiv_session::pipelines::AnalysisInputs::default_catalog: core::option::Option<alloc::string::String>
+pub krishiv_session::pipelines::AnalysisInputs::default_database: core::option::Option<alloc::string::String>
+impl core::clone::Clone for krishiv_session::pipelines::AnalysisInputs
+pub fn krishiv_session::pipelines::AnalysisInputs::clone(&self) -> krishiv_session::pipelines::AnalysisInputs
+impl core::cmp::Eq for krishiv_session::pipelines::AnalysisInputs
+impl core::cmp::PartialEq for krishiv_session::pipelines::AnalysisInputs
+pub fn krishiv_session::pipelines::AnalysisInputs::eq(&self, &krishiv_session::pipelines::AnalysisInputs) -> bool
+impl core::default::Default for krishiv_session::pipelines::AnalysisInputs
+pub fn krishiv_session::pipelines::AnalysisInputs::default() -> krishiv_session::pipelines::AnalysisInputs
+impl core::fmt::Debug for krishiv_session::pipelines::AnalysisInputs
+pub fn krishiv_session::pipelines::AnalysisInputs::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::AnalysisInputs
+#[non_exhaustive] pub struct krishiv_session::pipelines::DeployPlan
+pub krishiv_session::pipelines::DeployPlan::members: alloc::vec::Vec<krishiv_session::pipelines::MemberPlan>
+pub krishiv_session::pipelines::DeployPlan::pipeline_id: core::option::Option<alloc::string::String>
+pub krishiv_session::pipelines::DeployPlan::version: core::option::Option<u64>
+impl core::clone::Clone for krishiv_session::pipelines::DeployPlan
+pub fn krishiv_session::pipelines::DeployPlan::clone(&self) -> krishiv_session::pipelines::DeployPlan
+impl core::cmp::Eq for krishiv_session::pipelines::DeployPlan
+impl core::cmp::PartialEq for krishiv_session::pipelines::DeployPlan
+pub fn krishiv_session::pipelines::DeployPlan::eq(&self, &krishiv_session::pipelines::DeployPlan) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::DeployPlan
+pub fn krishiv_session::pipelines::DeployPlan::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::DeployPlan
+#[non_exhaustive] pub struct krishiv_session::pipelines::DeployRequest
+pub krishiv_session::pipelines::DeployRequest::adopt: bool
+pub krishiv_session::pipelines::DeployRequest::analysis: krishiv_session::pipelines::AnalysisInputs
+pub krishiv_session::pipelines::DeployRequest::caller: krishiv_common::principal::Principal
+pub krishiv_session::pipelines::DeployRequest::decisions: alloc::collections::btree::map::BTreeMap<krishiv_session::pipelines::DatasetName, krishiv_session::pipelines::Decision>
+pub krishiv_session::pipelines::DeployRequest::display_name: core::option::Option<alloc::string::String>
+pub krishiv_session::pipelines::DeployRequest::dry_run: bool
+pub krishiv_session::pipelines::DeployRequest::force: bool
+pub krishiv_session::pipelines::DeployRequest::graph: krishiv_session::pipelines::PipelineGraph
+pub krishiv_session::pipelines::DeployRequest::key: krishiv_session::pipelines::PipelineKey
+pub krishiv_session::pipelines::DeployRequest::surface: krishiv_session::pipelines::Surface
+impl krishiv_session::pipelines::DeployRequest
+pub fn krishiv_session::pipelines::DeployRequest::new(krishiv_session::pipelines::PipelineKey, krishiv_session::pipelines::Surface, krishiv_session::pipelines::PipelineGraph, krishiv_common::principal::Principal) -> Self
+impl core::clone::Clone for krishiv_session::pipelines::DeployRequest
+pub fn krishiv_session::pipelines::DeployRequest::clone(&self) -> krishiv_session::pipelines::DeployRequest
+impl core::fmt::Debug for krishiv_session::pipelines::DeployRequest
+pub fn krishiv_session::pipelines::DeployRequest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub struct krishiv_session::pipelines::FlowSpec
+pub krishiv_session::pipelines::FlowSpec::analysis: core::option::Option<krishiv_session::pipelines::AnalysisInputs>
+pub krishiv_session::pipelines::FlowSpec::location: core::option::Option<krishiv_session::pipelines::SourceLocation>
+pub krishiv_session::pipelines::FlowSpec::name: krishiv_session::pipelines::DatasetName
+pub krishiv_session::pipelines::FlowSpec::once: bool
+pub krishiv_session::pipelines::FlowSpec::source: krishiv_session::pipelines::Definition
+impl krishiv_session::pipelines::FlowSpec
+pub fn krishiv_session::pipelines::FlowSpec::new(krishiv_session::pipelines::DatasetName, krishiv_session::pipelines::Definition) -> Self
+impl core::clone::Clone for krishiv_session::pipelines::FlowSpec
+pub fn krishiv_session::pipelines::FlowSpec::clone(&self) -> krishiv_session::pipelines::FlowSpec
+impl core::cmp::Eq for krishiv_session::pipelines::FlowSpec
+impl core::cmp::PartialEq for krishiv_session::pipelines::FlowSpec
+pub fn krishiv_session::pipelines::FlowSpec::eq(&self, &krishiv_session::pipelines::FlowSpec) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::FlowSpec
+pub fn krishiv_session::pipelines::FlowSpec::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::FlowSpec
+#[non_exhaustive] pub struct krishiv_session::pipelines::MemberPlan
+pub krishiv_session::pipelines::MemberPlan::class: krishiv_session::pipelines::MemberClass
+pub krishiv_session::pipelines::MemberPlan::decision: core::option::Option<krishiv_session::pipelines::Decision>
+pub krishiv_session::pipelines::MemberPlan::effect: krishiv_session::pipelines::Effect
+pub krishiv_session::pipelines::MemberPlan::lints: alloc::vec::Vec<alloc::string::String>
+pub krishiv_session::pipelines::MemberPlan::name: krishiv_session::pipelines::DatasetName
+pub krishiv_session::pipelines::MemberPlan::refresh_reasons: alloc::vec::Vec<alloc::string::String>
+pub krishiv_session::pipelines::MemberPlan::schema: core::option::Option<krishiv_types::nested::StructType>
+impl core::clone::Clone for krishiv_session::pipelines::MemberPlan
+pub fn krishiv_session::pipelines::MemberPlan::clone(&self) -> krishiv_session::pipelines::MemberPlan
+impl core::cmp::Eq for krishiv_session::pipelines::MemberPlan
+impl core::cmp::PartialEq for krishiv_session::pipelines::MemberPlan
+pub fn krishiv_session::pipelines::MemberPlan::eq(&self, &krishiv_session::pipelines::MemberPlan) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::MemberPlan
+pub fn krishiv_session::pipelines::MemberPlan::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::MemberPlan
+#[non_exhaustive] pub struct krishiv_session::pipelines::MemberSpec
+pub krishiv_session::pipelines::MemberSpec::analysis: core::option::Option<krishiv_session::pipelines::AnalysisInputs>
+pub krishiv_session::pipelines::MemberSpec::clustering_columns: alloc::vec::Vec<alloc::string::String>
+pub krishiv_session::pipelines::MemberSpec::comment: core::option::Option<alloc::string::String>
+pub krishiv_session::pipelines::MemberSpec::flows: alloc::vec::Vec<krishiv_session::pipelines::FlowSpec>
+pub krishiv_session::pipelines::MemberSpec::format: core::option::Option<alloc::string::String>
+pub krishiv_session::pipelines::MemberSpec::kind: krishiv_session::pipelines::MemberKind
+pub krishiv_session::pipelines::MemberSpec::location: core::option::Option<krishiv_session::pipelines::SourceLocation>
+pub krishiv_session::pipelines::MemberSpec::name: krishiv_session::pipelines::DatasetName
+pub krishiv_session::pipelines::MemberSpec::partition_columns: alloc::vec::Vec<alloc::string::String>
+pub krishiv_session::pipelines::MemberSpec::primary_key: alloc::vec::Vec<alloc::string::String>
+pub krishiv_session::pipelines::MemberSpec::schedule: core::option::Option<alloc::string::String>
+pub krishiv_session::pipelines::MemberSpec::schema: core::option::Option<krishiv_types::nested::StructType>
+pub krishiv_session::pipelines::MemberSpec::sink_options: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+pub krishiv_session::pipelines::MemberSpec::source: core::option::Option<krishiv_session::pipelines::Definition>
+pub krishiv_session::pipelines::MemberSpec::table_properties: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+impl krishiv_session::pipelines::MemberSpec
+pub fn krishiv_session::pipelines::MemberSpec::new(krishiv_session::pipelines::DatasetName, krishiv_session::pipelines::MemberKind) -> Self
+impl core::clone::Clone for krishiv_session::pipelines::MemberSpec
+pub fn krishiv_session::pipelines::MemberSpec::clone(&self) -> krishiv_session::pipelines::MemberSpec
+impl core::cmp::Eq for krishiv_session::pipelines::MemberSpec
+impl core::cmp::PartialEq for krishiv_session::pipelines::MemberSpec
+pub fn krishiv_session::pipelines::MemberSpec::eq(&self, &krishiv_session::pipelines::MemberSpec) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::MemberSpec
+pub fn krishiv_session::pipelines::MemberSpec::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::MemberSpec
+#[non_exhaustive] pub struct krishiv_session::pipelines::PipelineGraph
+pub krishiv_session::pipelines::PipelineGraph::members: alloc::vec::Vec<krishiv_session::pipelines::MemberSpec>
+impl core::clone::Clone for krishiv_session::pipelines::PipelineGraph
+pub fn krishiv_session::pipelines::PipelineGraph::clone(&self) -> krishiv_session::pipelines::PipelineGraph
+impl core::cmp::Eq for krishiv_session::pipelines::PipelineGraph
+impl core::cmp::PartialEq for krishiv_session::pipelines::PipelineGraph
+pub fn krishiv_session::pipelines::PipelineGraph::eq(&self, &krishiv_session::pipelines::PipelineGraph) -> bool
+impl core::default::Default for krishiv_session::pipelines::PipelineGraph
+pub fn krishiv_session::pipelines::PipelineGraph::default() -> krishiv_session::pipelines::PipelineGraph
+impl core::fmt::Debug for krishiv_session::pipelines::PipelineGraph
+pub fn krishiv_session::pipelines::PipelineGraph::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::PipelineGraph
+#[non_exhaustive] pub struct krishiv_session::pipelines::PipelineRun
+pub krishiv_session::pipelines::PipelineRun::run_id: alloc::string::String
+pub krishiv_session::pipelines::PipelineRun::status: krishiv_session::pipelines::RunStatus
+impl core::clone::Clone for krishiv_session::pipelines::PipelineRun
+pub fn krishiv_session::pipelines::PipelineRun::clone(&self) -> krishiv_session::pipelines::PipelineRun
+impl core::cmp::Eq for krishiv_session::pipelines::PipelineRun
+impl core::cmp::PartialEq for krishiv_session::pipelines::PipelineRun
+pub fn krishiv_session::pipelines::PipelineRun::eq(&self, &krishiv_session::pipelines::PipelineRun) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::PipelineRun
+pub fn krishiv_session::pipelines::PipelineRun::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::PipelineRun
+pub struct krishiv_session::pipelines::Pipelines<'s>
+impl krishiv_session::pipelines::Pipelines<'_>
+pub async fn krishiv_session::pipelines::Pipelines<'_>::deploy(&self, krishiv_session::pipelines::DeployRequest) -> core::result::Result<krishiv_session::pipelines::DeployPlan, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::pipelines::Pipelines<'_>::run(&self, krishiv_session::pipelines::RunRequest, &mut (dyn core::ops::function::FnMut(krishiv_session::pipelines::RunEvent) + core::marker::Send)) -> core::result::Result<krishiv_session::pipelines::PipelineRun, krishiv_common::error::KrishivError>
+impl<'s> core::fmt::Debug for krishiv_session::pipelines::Pipelines<'s>
+pub fn krishiv_session::pipelines::Pipelines<'s>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub struct krishiv_session::pipelines::RunEvent
+pub krishiv_session::pipelines::RunEvent::member: core::option::Option<krishiv_session::pipelines::DatasetName>
+pub krishiv_session::pipelines::RunEvent::message: alloc::string::String
+impl core::clone::Clone for krishiv_session::pipelines::RunEvent
+pub fn krishiv_session::pipelines::RunEvent::clone(&self) -> krishiv_session::pipelines::RunEvent
+impl core::cmp::Eq for krishiv_session::pipelines::RunEvent
+impl core::cmp::PartialEq for krishiv_session::pipelines::RunEvent
+pub fn krishiv_session::pipelines::RunEvent::eq(&self, &krishiv_session::pipelines::RunEvent) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::RunEvent
+pub fn krishiv_session::pipelines::RunEvent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::RunEvent
+#[non_exhaustive] pub struct krishiv_session::pipelines::RunRequest
+pub krishiv_session::pipelines::RunRequest::caller: krishiv_common::principal::Principal
+pub krishiv_session::pipelines::RunRequest::full_refresh_all: bool
+pub krishiv_session::pipelines::RunRequest::full_refresh_selection: alloc::vec::Vec<krishiv_session::pipelines::DatasetName>
+pub krishiv_session::pipelines::RunRequest::key: krishiv_session::pipelines::PipelineKey
+pub krishiv_session::pipelines::RunRequest::refresh_selection: alloc::vec::Vec<krishiv_session::pipelines::DatasetName>
+impl krishiv_session::pipelines::RunRequest
+pub fn krishiv_session::pipelines::RunRequest::new(krishiv_session::pipelines::PipelineKey, krishiv_common::principal::Principal) -> Self
+impl core::clone::Clone for krishiv_session::pipelines::RunRequest
+pub fn krishiv_session::pipelines::RunRequest::clone(&self) -> krishiv_session::pipelines::RunRequest
+impl core::fmt::Debug for krishiv_session::pipelines::RunRequest
+pub fn krishiv_session::pipelines::RunRequest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub struct krishiv_session::pipelines::SourceLocation
+pub krishiv_session::pipelines::SourceLocation::file: core::option::Option<alloc::string::String>
+pub krishiv_session::pipelines::SourceLocation::line: core::option::Option<u32>
+impl core::clone::Clone for krishiv_session::pipelines::SourceLocation
+pub fn krishiv_session::pipelines::SourceLocation::clone(&self) -> krishiv_session::pipelines::SourceLocation
+impl core::cmp::Eq for krishiv_session::pipelines::SourceLocation
+impl core::cmp::PartialEq for krishiv_session::pipelines::SourceLocation
+pub fn krishiv_session::pipelines::SourceLocation::eq(&self, &krishiv_session::pipelines::SourceLocation) -> bool
+impl core::default::Default for krishiv_session::pipelines::SourceLocation
+pub fn krishiv_session::pipelines::SourceLocation::default() -> krishiv_session::pipelines::SourceLocation
+impl core::fmt::Debug for krishiv_session::pipelines::SourceLocation
+pub fn krishiv_session::pipelines::SourceLocation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::SourceLocation
+pub type krishiv_session::pipelines::DatasetName = alloc::vec::Vec<alloc::string::String>
 pub mod krishiv_session::resource_groups
 pub struct krishiv_session::resource_groups::GroupRow
 impl core::clone::Clone for krishiv_session::resource_groups::GroupRow
@@ -1512,6 +2342,7 @@ pub fn krishiv_session::spark_catalog::Catalog<'_>::qualified(&str, &str) -> all
 pub async fn krishiv_session::spark_catalog::Catalog<'_>::truncate_table(&self, &str) -> core::result::Result<(), krishiv_common::error::KrishivError>
 impl krishiv_session::spark_catalog::Catalog<'_>
 pub async fn krishiv_session::spark_catalog::Catalog<'_>::cache_table(&self, &str) -> core::result::Result<(), krishiv_common::error::KrishivError>
+pub async fn krishiv_session::spark_catalog::Catalog<'_>::cache_table_at(&self, &str, krishiv_session::StorageLevel) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::spark_catalog::Catalog<'_>::check_cache_target(&self, &str) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub async fn krishiv_session::spark_catalog::Catalog<'_>::clear_cache(&self) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub async fn krishiv_session::spark_catalog::Catalog<'_>::create_table(&self, &str, core::option::Option<&str>, core::option::Option<&str>, core::option::Option<&str>, &[(&str, &str)]) -> core::result::Result<(), krishiv_common::error::KrishivError>
@@ -1631,6 +2462,8 @@ pub krishiv_session::CancelReason::Admin
 pub krishiv_session::CancelReason::ClientGone
 pub krishiv_session::CancelReason::Drain
 pub krishiv_session::CancelReason::Quota
+pub krishiv_session::CancelReason::ResultLimit
+pub krishiv_session::CancelReason::ScanLimit
 pub krishiv_session::CancelReason::Timeout
 pub krishiv_session::CancelReason::User
 impl krishiv_session::CancelReason
@@ -1661,6 +2494,20 @@ impl core::fmt::Debug for krishiv_session::ConfigSource
 pub fn krishiv_session::ConfigSource::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for krishiv_session::ConfigSource
 impl core::marker::StructuralPartialEq for krishiv_session::ConfigSource
+#[non_exhaustive] pub enum krishiv_session::DeliveryGuarantee
+pub krishiv_session::DeliveryGuarantee::AtLeastOnce
+pub krishiv_session::DeliveryGuarantee::ExactlyOnce
+impl krishiv_session::DeliveryGuarantee
+pub fn krishiv_session::DeliveryGuarantee::as_str(self) -> &'static str
+impl core::clone::Clone for krishiv_session::DeliveryGuarantee
+pub fn krishiv_session::DeliveryGuarantee::clone(&self) -> krishiv_session::DeliveryGuarantee
+impl core::cmp::Eq for krishiv_session::DeliveryGuarantee
+impl core::cmp::PartialEq for krishiv_session::DeliveryGuarantee
+pub fn krishiv_session::DeliveryGuarantee::eq(&self, &krishiv_session::DeliveryGuarantee) -> bool
+impl core::fmt::Debug for krishiv_session::DeliveryGuarantee
+pub fn krishiv_session::DeliveryGuarantee::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::DeliveryGuarantee
+impl core::marker::StructuralPartialEq for krishiv_session::DeliveryGuarantee
 #[non_exhaustive] pub enum krishiv_session::ExplainMode
 pub krishiv_session::ExplainMode::Codegen
 pub krishiv_session::ExplainMode::Cost
@@ -1694,6 +2541,31 @@ impl core::fmt::Debug for krishiv_session::GraphFormat
 pub fn krishiv_session::GraphFormat::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for krishiv_session::GraphFormat
 impl core::marker::StructuralPartialEq for krishiv_session::GraphFormat
+pub enum krishiv_session::IfTableExists
+pub krishiv_session::IfTableExists::Append
+pub krishiv_session::IfTableExists::Fail
+pub krishiv_session::IfTableExists::Replace
+impl core::clone::Clone for krishiv_session::IfTableExists
+pub fn krishiv_session::IfTableExists::clone(&self) -> krishiv_session::IfTableExists
+impl core::cmp::Eq for krishiv_session::IfTableExists
+impl core::cmp::PartialEq for krishiv_session::IfTableExists
+pub fn krishiv_session::IfTableExists::eq(&self, &krishiv_session::IfTableExists) -> bool
+impl core::fmt::Debug for krishiv_session::IfTableExists
+pub fn krishiv_session::IfTableExists::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::IfTableExists
+impl core::marker::StructuralPartialEq for krishiv_session::IfTableExists
+pub enum krishiv_session::IfTableMissing
+pub krishiv_session::IfTableMissing::Create
+pub krishiv_session::IfTableMissing::Fail
+impl core::clone::Clone for krishiv_session::IfTableMissing
+pub fn krishiv_session::IfTableMissing::clone(&self) -> krishiv_session::IfTableMissing
+impl core::cmp::Eq for krishiv_session::IfTableMissing
+impl core::cmp::PartialEq for krishiv_session::IfTableMissing
+pub fn krishiv_session::IfTableMissing::eq(&self, &krishiv_session::IfTableMissing) -> bool
+impl core::fmt::Debug for krishiv_session::IfTableMissing
+pub fn krishiv_session::IfTableMissing::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::IfTableMissing
+impl core::marker::StructuralPartialEq for krishiv_session::IfTableMissing
 #[non_exhaustive] pub enum krishiv_session::JoinType
 pub krishiv_session::JoinType::FullOuter
 pub krishiv_session::JoinType::Inner
@@ -1710,6 +2582,18 @@ impl core::fmt::Debug for krishiv_session::JoinType
 pub fn krishiv_session::JoinType::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for krishiv_session::JoinType
 impl core::marker::StructuralPartialEq for krishiv_session::JoinType
+pub enum krishiv_session::SourceLoad
+pub krishiv_session::SourceLoad::Counter(u64)
+pub krishiv_session::SourceLoad::Plan(i64)
+impl core::clone::Clone for krishiv_session::SourceLoad
+pub fn krishiv_session::SourceLoad::clone(&self) -> krishiv_session::SourceLoad
+impl core::cmp::Eq for krishiv_session::SourceLoad
+impl core::cmp::PartialEq for krishiv_session::SourceLoad
+pub fn krishiv_session::SourceLoad::eq(&self, &krishiv_session::SourceLoad) -> bool
+impl core::fmt::Debug for krishiv_session::SourceLoad
+pub fn krishiv_session::SourceLoad::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::SourceLoad
+impl core::marker::StructuralPartialEq for krishiv_session::SourceLoad
 pub enum krishiv_session::SparkConfValue
 pub krishiv_session::SparkConfValue::Invalid
 pub krishiv_session::SparkConfValue::Invalid::conf_name: alloc::string::String
@@ -1729,11 +2613,29 @@ pub fn krishiv_session::SparkConfValue::eq(&self, &krishiv_session::SparkConfVal
 impl core::fmt::Debug for krishiv_session::SparkConfValue
 pub fn krishiv_session::SparkConfValue::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::SparkConfValue
+#[non_exhaustive] pub enum krishiv_session::StreamState
+pub krishiv_session::StreamState::Failed
+pub krishiv_session::StreamState::Running
+pub krishiv_session::StreamState::Starting
+pub krishiv_session::StreamState::Stopped
+impl krishiv_session::StreamState
+pub fn krishiv_session::StreamState::as_str(self) -> &'static str
+pub fn krishiv_session::StreamState::is_live(self) -> bool
+impl core::clone::Clone for krishiv_session::StreamState
+pub fn krishiv_session::StreamState::clone(&self) -> krishiv_session::StreamState
+impl core::cmp::Eq for krishiv_session::StreamState
+impl core::cmp::PartialEq for krishiv_session::StreamState
+pub fn krishiv_session::StreamState::eq(&self, &krishiv_session::StreamState) -> bool
+impl core::fmt::Debug for krishiv_session::StreamState
+pub fn krishiv_session::StreamState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::StreamState
+impl core::marker::StructuralPartialEq for krishiv_session::StreamState
 #[non_exhaustive] pub enum krishiv_session::Transport
 pub krishiv_session::Transport::Connect
 pub krishiv_session::Transport::Embedded
 pub krishiv_session::Transport::FlightSql
 pub krishiv_session::Transport::Mcp
+pub krishiv_session::Transport::Statement
 pub krishiv_session::Transport::Ui
 impl core::clone::Clone for krishiv_session::Transport
 pub fn krishiv_session::Transport::clone(&self) -> krishiv_session::Transport
@@ -1755,6 +2657,7 @@ pub krishiv_session::Analysis::partial: bool
 pub krishiv_session::Analysis::warnings: alloc::collections::btree::set::BTreeSet<krishiv_session::AnalysisWarning>
 impl krishiv_session::Analysis
 pub fn krishiv_session::Analysis::check_read_only(&self) -> core::result::Result<(), krishiv_common::error::KrishivError>
+impl krishiv_session::Analysis
 pub fn krishiv_session::Analysis::to_json(&self) -> alloc::string::String
 impl core::clone::Clone for krishiv_session::Analysis
 pub fn krishiv_session::Analysis::clone(&self) -> krishiv_session::Analysis
@@ -1784,28 +2687,45 @@ pub fn krishiv_session::Column::alias(self, &str) -> Self
 pub fn krishiv_session::Column::alias_all(self, alloc::vec::Vec<alloc::string::String>) -> Self
 pub fn krishiv_session::Column::and(self, impl core::convert::Into<Self>) -> Self
 pub fn krishiv_session::Column::asc(self) -> Self
+pub fn krishiv_session::Column::asc_nulls_first(self) -> Self
 pub fn krishiv_session::Column::asc_nulls_last(self) -> Self
+pub fn krishiv_session::Column::astype(self, krishiv_types::data_type::DataType) -> Self
 pub fn krishiv_session::Column::between(self, impl core::convert::Into<Self>, impl core::convert::Into<Self>) -> Self
+pub fn krishiv_session::Column::bitwise_and(self, impl core::convert::Into<Self>) -> Self
+pub fn krishiv_session::Column::bitwise_or(self, impl core::convert::Into<Self>) -> Self
+pub fn krishiv_session::Column::bitwise_xor(self, impl core::convert::Into<Self>) -> Self
 pub fn krishiv_session::Column::cast(self, krishiv_types::data_type::DataType) -> Self
+pub fn krishiv_session::Column::contains(self, Self) -> Self
 pub fn krishiv_session::Column::desc(self) -> Self
 pub fn krishiv_session::Column::desc_nulls_first(self) -> Self
+pub fn krishiv_session::Column::desc_nulls_last(self) -> Self
 pub fn krishiv_session::Column::drop_fields(self, alloc::vec::Vec<alloc::string::String>) -> Self
+pub fn krishiv_session::Column::endswith(self, Self) -> Self
 pub fn krishiv_session::Column::eq(self, impl core::convert::Into<Self>) -> Self
 pub fn krishiv_session::Column::eq_null_safe(self, impl core::convert::Into<Self>) -> Self
 pub fn krishiv_session::Column::get_field(self, &str) -> Self
+pub fn krishiv_session::Column::get_item(self, Self) -> Self
 pub fn krishiv_session::Column::gt(self, impl core::convert::Into<Self>) -> Self
 pub fn krishiv_session::Column::gt_eq(self, impl core::convert::Into<Self>) -> Self
+pub fn krishiv_session::Column::ilike(self, &str) -> Self
 pub fn krishiv_session::Column::is_in(self, impl core::iter::traits::collect::IntoIterator<Item = Self>) -> Self
+pub fn krishiv_session::Column::is_nan(self) -> Self
 pub fn krishiv_session::Column::is_not_null(self) -> Self
 pub fn krishiv_session::Column::is_null(self) -> Self
 pub fn krishiv_session::Column::like(self, &str) -> Self
 pub fn krishiv_session::Column::lt(self, impl core::convert::Into<Self>) -> Self
 pub fn krishiv_session::Column::lt_eq(self, impl core::convert::Into<Self>) -> Self
+pub fn krishiv_session::Column::name(self, &str) -> Self
 pub fn krishiv_session::Column::not_eq(self, impl core::convert::Into<Self>) -> Self
 pub fn krishiv_session::Column::or(self, impl core::convert::Into<Self>) -> Self
+pub fn krishiv_session::Column::rlike(self, &str) -> Self
+pub fn krishiv_session::Column::startswith(self, Self) -> Self
+pub fn krishiv_session::Column::substr(self, Self, Self) -> Self
 pub fn krishiv_session::Column::try_cast(self, krishiv_types::data_type::DataType) -> Self
+pub fn krishiv_session::Column::when(self, Self, Self) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 pub fn krishiv_session::Column::with_field(self, &str, Self) -> Self
 impl krishiv_session::Column
+pub fn krishiv_session::Column::otherwise(self, Self) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 pub fn krishiv_session::Column::over(self, krishiv_session::WindowSpec) -> Self
 impl core::clone::Clone for krishiv_session::Column
 pub fn krishiv_session::Column::clone(&self) -> krishiv_session::Column
@@ -1837,6 +2757,12 @@ pub fn krishiv_session::Column::neg(self) -> krishiv_session::Column
 impl core::ops::bit::Not for krishiv_session::Column
 pub type krishiv_session::Column::Output = krishiv_session::Column
 pub fn krishiv_session::Column::not(self) -> krishiv_session::Column
+impl krishiv_session::functions::BoolOrColumn for krishiv_session::Column
+pub fn krishiv_session::Column::into_column(self) -> krishiv_session::Column
+impl krishiv_session::functions::IntOrColumn for krishiv_session::Column
+pub fn krishiv_session::Column::into_column(self) -> krishiv_session::Column
+impl krishiv_session::functions::NumberOrColumn for krishiv_session::Column
+pub fn krishiv_session::Column::into_column(self) -> krishiv_session::Column
 impl<T: core::convert::Into<krishiv_session::Column>> core::ops::arith::Add<T> for krishiv_session::Column
 pub type krishiv_session::Column::Output = krishiv_session::Column
 pub fn krishiv_session::Column::add(self, T) -> krishiv_session::Column
@@ -1876,6 +2802,10 @@ pub fn krishiv_session::DataFrame::col(&self, &str) -> krishiv_session::Column
 pub async fn krishiv_session::DataFrame::collect(&self) -> core::result::Result<alloc::vec::Vec<arrow_array::record_batch::RecordBatch>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::DataFrame::cross_join(&self, &Self) -> Self
 pub fn krishiv_session::DataFrame::cube(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::Into<krishiv_session::Column>>) -> krishiv_session::GroupedData
+pub async fn krishiv_session::DataFrame::corr(&self, col1: &str, col2: &str) -> core::result::Result<f64, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrame::cov(&self, col1: &str, col2: &str) -> core::result::Result<f64, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrame::crosstab(&self, &str, &str) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrame::describe(&self, &[&str]) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::execute_stream(&self) -> core::result::Result<krishiv_session::RecordBatchStream, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::explain(&self, krishiv_session::ExplainMode) -> core::result::Result<alloc::string::String, krishiv_common::error::KrishivError>
 pub fn krishiv_session::DataFrame::filter(&self, krishiv_session::Column) -> Self
@@ -1891,9 +2821,14 @@ pub fn krishiv_session::DataFrame::persist(&self, krishiv_session::StorageLevel)
 pub fn krishiv_session::DataFrame::rollup(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::Into<krishiv_session::Column>>) -> krishiv_session::GroupedData
 pub fn krishiv_session::DataFrame::sample(&self, bool, f64, i64) -> Self
 pub async fn krishiv_session::DataFrame::schema(&self) -> core::result::Result<arrow_schema::schema::SchemaRef, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrame::schema_tree_string(&self) -> core::result::Result<alloc::string::String, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrame::show(&self) -> core::result::Result<(), krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrame::show_string(&self, usize, usize, bool) -> core::result::Result<alloc::string::String, krishiv_common::error::KrishivError>
+pub fn krishiv_session::DataFrame::sample_by(&self, column: &krishiv_session::Column, fractions: impl core::iter::traits::collect::IntoIterator<Item = (krishiv_session::Column, f64)>, seed: core::option::Option<i64>) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 pub fn krishiv_session::DataFrame::select(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::Into<krishiv_session::Column>>) -> Self
 pub fn krishiv_session::DataFrame::select_expr(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::storage_level(&self) -> core::result::Result<krishiv_session::StorageLevel, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrame::summary(&self, &[&str]) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::unpersist(&self) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 pub fn krishiv_session::DataFrame::unpivot(&self, impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>, impl core::iter::traits::collect::IntoIterator<Item = (alloc::string::String, krishiv_session::Column)>, &str, &str) -> Self
 pub async fn krishiv_session::DataFrame::warnings(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, krishiv_common::error::KrishivError>
@@ -1924,6 +2859,27 @@ pub async fn krishiv_session::DataFrame::explain_analyze_verbose(&self) -> core:
 pub async fn krishiv_session::DataFrame::explain_analyze_with(&self, krishiv_session::GraphFormat) -> core::result::Result<alloc::string::String, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::explain_verbose(&self) -> core::result::Result<krishiv_session::ExplainVerbose, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::explain_verbose_with(&self, krishiv_session::GraphFormat) -> core::result::Result<alloc::string::String, krishiv_common::error::KrishivError>
+impl krishiv_session::DataFrame
+pub async fn krishiv_session::DataFrame::columns(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrame::print_schema(&self) -> core::result::Result<(), krishiv_common::error::KrishivError>
+pub fn krishiv_session::DataFrame::drop(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> Self
+pub fn krishiv_session::DataFrame::drop_duplicates(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> Self
+pub fn krishiv_session::DataFrame::dropna(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>, core::option::Option<u32>) -> Self
+pub async fn krishiv_session::DataFrame::dtypes(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String)>, krishiv_common::error::KrishivError>
+pub fn krishiv_session::DataFrame::fillna(&self, krishiv_session::Column, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> Self
+pub async fn krishiv_session::DataFrame::first(&self) -> core::result::Result<core::option::Option<arrow_array::record_batch::RecordBatch>, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrame::head(&self, i32) -> core::result::Result<alloc::vec::Vec<arrow_array::record_batch::RecordBatch>, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrame::is_empty(&self) -> core::result::Result<bool, krishiv_common::error::KrishivError>
+pub fn krishiv_session::DataFrame::melt(&self, impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>, impl core::iter::traits::collect::IntoIterator<Item = (alloc::string::String, krishiv_session::Column)>, &str, &str) -> Self
+pub fn krishiv_session::DataFrame::replace(&self, impl core::iter::traits::collect::IntoIterator<Item = (krishiv_session::Column, krishiv_session::Column)>, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> Self
+pub fn krishiv_session::DataFrame::spark_session(&self) -> &krishiv_session::Session
+pub async fn krishiv_session::DataFrame::tail(&self, i32) -> core::result::Result<alloc::vec::Vec<arrow_array::record_batch::RecordBatch>, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrame::take(&self, i32) -> core::result::Result<alloc::vec::Vec<arrow_array::record_batch::RecordBatch>, krishiv_common::error::KrishivError>
+pub fn krishiv_session::DataFrame::transform(&self, impl core::ops::function::FnOnce(&Self) -> Self) -> Self
+pub fn krishiv_session::DataFrame::union_all(&self, &Self) -> Self
+pub fn krishiv_session::DataFrame::with_column_renamed(&self, &str, &str) -> Self
+pub fn krishiv_session::DataFrame::with_columns<'a>(&self, impl core::iter::traits::collect::IntoIterator<Item = (&'a str, krishiv_session::Column)>) -> Self
+pub fn krishiv_session::DataFrame::with_columns_renamed<'a>(&self, impl core::iter::traits::collect::IntoIterator<Item = (&'a str, &'a str)>) -> Self
 impl krishiv_session::DataFrame
 pub async fn krishiv_session::DataFrame::count(&self) -> core::result::Result<u64, krishiv_common::error::KrishivError>
 impl krishiv_session::DataFrame
@@ -1960,12 +2916,18 @@ impl core::fmt::Debug for krishiv_session::DataFrame
 pub fn krishiv_session::DataFrame::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct krishiv_session::DataFrameReader
 impl krishiv_session::DataFrameReader
+pub fn krishiv_session::DataFrameReader::csv<S: core::convert::AsRef<str>>(self, impl core::iter::traits::collect::IntoIterator<Item = S>) -> krishiv_session::DataFrame
 pub fn krishiv_session::DataFrameReader::format(self, &str) -> Self
+pub fn krishiv_session::DataFrameReader::json<S: core::convert::AsRef<str>>(self, impl core::iter::traits::collect::IntoIterator<Item = S>) -> krishiv_session::DataFrame
 pub fn krishiv_session::DataFrameReader::load<S: core::convert::AsRef<str>>(self, impl core::iter::traits::collect::IntoIterator<Item = S>) -> krishiv_session::DataFrame
 pub fn krishiv_session::DataFrameReader::option(self, &str, &str) -> Self
+pub fn krishiv_session::DataFrameReader::options<'a>(self, impl core::iter::traits::collect::IntoIterator<Item = (&'a str, &'a str)>) -> Self
 pub fn krishiv_session::DataFrameReader::parquet<S: core::convert::AsRef<str>>(self, impl core::iter::traits::collect::IntoIterator<Item = S>) -> krishiv_session::DataFrame
 pub fn krishiv_session::DataFrameReader::schema(self, krishiv_types::nested::StructType) -> Self
 pub fn krishiv_session::DataFrameReader::schema_ddl(self, &str) -> core::result::Result<Self, krishiv_common::error::KrishivError>
+pub fn krishiv_session::DataFrameReader::table(self, &str) -> krishiv_session::DataFrame
+pub fn krishiv_session::DataFrameReader::text<S: core::convert::AsRef<str>>(self, impl core::iter::traits::collect::IntoIterator<Item = S>) -> krishiv_session::DataFrame
+pub fn krishiv_session::DataFrameReader::xml<S: core::convert::AsRef<str>>(self, impl core::iter::traits::collect::IntoIterator<Item = S>) -> krishiv_session::DataFrame
 impl core::clone::Clone for krishiv_session::DataFrameReader
 pub fn krishiv_session::DataFrameReader::clone(&self) -> krishiv_session::DataFrameReader
 impl core::fmt::Debug for krishiv_session::DataFrameReader
@@ -1986,6 +2948,7 @@ pub async fn krishiv_session::DataFrameWriter::save(self, &str) -> core::result:
 pub async fn krishiv_session::DataFrameWriter::save_as_table(self, &str) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub fn krishiv_session::DataFrameWriter::sort_by(self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> Self
 pub async fn krishiv_session::DataFrameWriter::text(self, &str) -> core::result::Result<(), krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrameWriter::xml(self, &str) -> core::result::Result<(), krishiv_common::error::KrishivError>
 impl core::clone::Clone for krishiv_session::DataFrameWriter
 pub fn krishiv_session::DataFrameWriter::clone(&self) -> krishiv_session::DataFrameWriter
 impl core::fmt::Debug for krishiv_session::DataFrameWriter
@@ -2038,6 +3001,7 @@ pub fn krishiv_session::EngineRuntime::config_listing(&self, core::option::Optio
 impl krishiv_session::EngineRuntime
 pub fn krishiv_session::EngineRuntime::query_infos(&self) -> alloc::vec::Vec<krishiv_session::QueryInfo>
 pub fn krishiv_session::EngineRuntime::session_infos(&self) -> alloc::vec::Vec<krishiv_session::SessionInfo>
+pub fn krishiv_session::EngineRuntime::streams(&self) -> &alloc::sync::Arc<krishiv_session::StreamRegistry>
 impl krishiv_session::EngineRuntime
 pub fn krishiv_session::EngineRuntime::reload_resource_group_document(&self) -> core::result::Result<krishiv_session::ResourceGroupDocument, krishiv_common::error::KrishivError>
 pub fn krishiv_session::EngineRuntime::replace_resource_group_document(&self, &str, &str) -> core::result::Result<krishiv_session::ResourceGroupDocument, krishiv_common::error::KrishivError>
@@ -2092,11 +3056,33 @@ pub fn krishiv_session::GroupedData::agg(&self, impl core::iter::traits::collect
 impl krishiv_session::GroupedData
 pub fn krishiv_session::GroupedData::apply_in_python(&self, &krishiv_session::PythonUdfDef, u32) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
 impl krishiv_session::GroupedData
+pub async fn krishiv_session::GroupedData::avg(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
+pub fn krishiv_session::GroupedData::count(&self) -> krishiv_session::DataFrame
+pub async fn krishiv_session::GroupedData::max(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::GroupedData::mean(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::GroupedData::min(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::GroupedData::sum(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
+impl krishiv_session::GroupedData
 pub fn krishiv_session::GroupedData::pivot(&self, krishiv_session::Column, impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> Self
 impl core::clone::Clone for krishiv_session::GroupedData
 pub fn krishiv_session::GroupedData::clone(&self) -> krishiv_session::GroupedData
 impl core::fmt::Debug for krishiv_session::GroupedData
 pub fn krishiv_session::GroupedData::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct krishiv_session::IngestTarget
+pub krishiv_session::IngestTarget::catalog: core::option::Option<alloc::string::String>
+pub krishiv_session::IngestTarget::if_exists: krishiv_session::IfTableExists
+pub krishiv_session::IngestTarget::if_missing: krishiv_session::IfTableMissing
+pub krishiv_session::IngestTarget::schema: core::option::Option<alloc::string::String>
+pub krishiv_session::IngestTarget::table: alloc::string::String
+pub krishiv_session::IngestTarget::temporary: bool
+impl core::clone::Clone for krishiv_session::IngestTarget
+pub fn krishiv_session::IngestTarget::clone(&self) -> krishiv_session::IngestTarget
+impl core::cmp::Eq for krishiv_session::IngestTarget
+impl core::cmp::PartialEq for krishiv_session::IngestTarget
+pub fn krishiv_session::IngestTarget::eq(&self, &krishiv_session::IngestTarget) -> bool
+impl core::fmt::Debug for krishiv_session::IngestTarget
+pub fn krishiv_session::IngestTarget::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::IngestTarget
 pub struct krishiv_session::IntersectionPolicy
 impl krishiv_session::IntersectionPolicy
 pub fn krishiv_session::IntersectionPolicy::members(&self) -> &[alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>]
@@ -2190,6 +3176,18 @@ pub krishiv_session::PlannedRead::pushed: alloc::vec::Vec<bool>
 pub krishiv_session::PlannedRead::read: krishiv_session::BatchSource
 impl core::fmt::Debug for krishiv_session::PlannedRead
 pub fn krishiv_session::PlannedRead::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct krishiv_session::PythonSourceIdentity<'a>
+pub krishiv_session::PythonSourceIdentity::class_digest: &'a [u8]
+pub krishiv_session::PythonSourceIdentity::options: &'a [(alloc::string::String, alloc::string::String)]
+pub krishiv_session::PythonSourceIdentity::registration: &'a str
+pub krishiv_session::PythonSourceIdentity::user_schema: core::option::Option<&'a str>
+impl krishiv_session::PythonSourceIdentity<'_>
+pub fn krishiv_session::PythonSourceIdentity<'_>::table_name(&self, krishiv_session::SourceLoad) -> alloc::string::String
+impl<'a> core::clone::Clone for krishiv_session::PythonSourceIdentity<'a>
+pub fn krishiv_session::PythonSourceIdentity<'a>::clone(&self) -> krishiv_session::PythonSourceIdentity<'a>
+impl<'a> core::fmt::Debug for krishiv_session::PythonSourceIdentity<'a>
+pub fn krishiv_session::PythonSourceIdentity<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Copy for krishiv_session::PythonSourceIdentity<'a>
 pub struct krishiv_session::PythonUdfDef
 pub krishiv_session::PythonUdfDef::deterministic: bool
 pub krishiv_session::PythonUdfDef::eval_type: krishiv_plan::function::PythonEvalType
@@ -2439,7 +3437,11 @@ pub fn krishiv_session::Session::id(&self) -> &str
 pub fn krishiv_session::Session::interrupt_all(&self) -> alloc::vec::Vec<krishiv_session::QueryId>
 pub fn krishiv_session::Session::interrupt_tag(&self, &str) -> alloc::vec::Vec<krishiv_session::QueryId>
 pub fn krishiv_session::Session::is_closed(&self) -> bool
+pub fn krishiv_session::Session::is_no_paths(&self) -> bool
 pub fn krishiv_session::Session::is_read_only(&self) -> bool
+pub fn krishiv_session::Session::is_restricted(&self) -> bool
+pub fn krishiv_session::Session::new_no_paths_session_as_with_profile(&self, krishiv_common::principal::Principal, alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>, krishiv_functions::signature::SparkProfile) -> Self
+pub fn krishiv_session::Session::new_no_paths_session_with_profile(&self, krishiv_functions::signature::SparkProfile) -> Self
 pub fn krishiv_session::Session::new_read_only_session_as_with_profile(&self, krishiv_common::principal::Principal, alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>, krishiv_functions::signature::SparkProfile) -> Self
 pub fn krishiv_session::Session::new_read_only_session_with_profile(&self, krishiv_functions::signature::SparkProfile) -> Self
 pub fn krishiv_session::Session::new_session(&self) -> Self
@@ -2459,6 +3461,11 @@ impl krishiv_session::Session
 pub const fn krishiv_session::Session::catalog(&self) -> krishiv_session::spark_catalog::Catalog<'_>
 impl krishiv_session::Session
 pub async fn krishiv_session::Session::estimate_sql(&self, &str) -> core::result::Result<core::option::Option<krishiv_session::Estimate>, krishiv_common::error::KrishivError>
+impl krishiv_session::Session
+pub async fn krishiv_session::Session::ingest(&self, krishiv_session::IngestTarget, arrow_schema::schema::SchemaRef, impl futures_core::stream::Stream<Item = core::result::Result<arrow_array::record_batch::RecordBatch, krishiv_common::error::KrishivError>> + core::marker::Send + 'static) -> core::result::Result<u64, krishiv_common::error::KrishivError>
+impl krishiv_session::Session
+pub fn krishiv_session::Session::pipelines(&self) -> krishiv_session::pipelines::Pipelines<'_>
+pub fn krishiv_session::Session::put_source_provider(&self, &str, &str, arrow_schema::schema::SchemaRef, krishiv_session::BatchSource, core::option::Option<alloc::sync::Arc<dyn krishiv_session::SourcePlanner>>) -> core::result::Result<krishiv_session::SourceGuard, krishiv_common::error::KrishivError>
 impl krishiv_session::Session
 pub fn krishiv_session::Session::python_udtf_frame(&self, &krishiv_session::PythonUdtfDef, u32, alloc::vec::Vec<krishiv_session::Column>) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
 pub fn krishiv_session::Session::register_python_udf(&self, krishiv_session::PythonUdfDef) -> krishiv_session::PythonUdfEntry
@@ -2508,6 +3515,7 @@ pub fn krishiv_session::SessionFunctions::resolve_udf(&self, &str, u32) -> core:
 pub fn krishiv_session::SessionFunctions::spark_deterministic(&self, &str) -> core::option::Option<bool>
 pub fn krishiv_session::SessionFunctions::version(&self) -> u64
 pub struct krishiv_session::SessionInfo
+pub krishiv_session::SessionInfo::actor: core::option::Option<alloc::string::String>
 pub krishiv_session::SessionInfo::client_type: core::option::Option<alloc::string::String>
 pub krishiv_session::SessionInfo::close_reason: core::option::Option<alloc::string::String>
 pub krishiv_session::SessionInfo::closed_ms: core::option::Option<i64>
@@ -2531,6 +3539,11 @@ pub fn krishiv_session::SessionInfo::eq(&self, &krishiv_session::SessionInfo) ->
 impl core::fmt::Debug for krishiv_session::SessionInfo
 pub fn krishiv_session::SessionInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::SessionInfo
+pub struct krishiv_session::SourceGuard
+impl core::fmt::Debug for krishiv_session::SourceGuard
+pub fn krishiv_session::SourceGuard::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::ops::drop::Drop for krishiv_session::SourceGuard
+pub fn krishiv_session::SourceGuard::drop(&mut self)
 pub struct krishiv_session::StageWatch(_)
 impl krishiv_session::StageWatch
 pub fn krishiv_session::StageWatch::ended(&self) -> bool
@@ -2604,6 +3617,44 @@ pub fn krishiv_session::StoredProfile::eq(&self, &krishiv_session::StoredProfile
 impl core::fmt::Debug for krishiv_session::StoredProfile
 pub fn krishiv_session::StoredProfile::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::StoredProfile
+#[non_exhaustive] pub struct krishiv_session::StreamInfo
+pub krishiv_session::StreamInfo::backpressure_ratio: core::option::Option<f64>
+pub krishiv_session::StreamInfo::checkpoint_alignment_ms: core::option::Option<i64>
+pub krishiv_session::StreamInfo::checkpoint_duration_ms: core::option::Option<i64>
+pub krishiv_session::StreamInfo::checkpoint_size_bytes: core::option::Option<i64>
+pub krishiv_session::StreamInfo::delivery_guarantee: krishiv_session::DeliveryGuarantee
+pub krishiv_session::StreamInfo::epoch_latency_ms: core::option::Option<i64>
+pub krishiv_session::StreamInfo::error: core::option::Option<alloc::string::String>
+pub krishiv_session::StreamInfo::input_rows_per_sec: core::option::Option<f64>
+pub krishiv_session::StreamInfo::last_checkpoint_ms: core::option::Option<i64>
+pub krishiv_session::StreamInfo::last_progress_ms: core::option::Option<i64>
+pub krishiv_session::StreamInfo::late_rows_dropped: i64
+pub krishiv_session::StreamInfo::name: core::option::Option<alloc::string::String>
+pub krishiv_session::StreamInfo::principal: alloc::string::String
+pub krishiv_session::StreamInfo::source_lag: core::option::Option<i64>
+pub krishiv_session::StreamInfo::started_ms: i64
+pub krishiv_session::StreamInfo::state: krishiv_session::StreamState
+pub krishiv_session::StreamInfo::state_size_bytes: core::option::Option<i64>
+pub krishiv_session::StreamInfo::stream_id: alloc::string::String
+pub krishiv_session::StreamInfo::watermark_lag_ms: core::option::Option<i64>
+impl krishiv_session::StreamInfo
+pub fn krishiv_session::StreamInfo::is_owned_by(&self, &krishiv_common::principal::Principal) -> bool
+pub fn krishiv_session::StreamInfo::new(impl core::convert::Into<alloc::string::String>, &krishiv_common::principal::Principal, i64, krishiv_session::DeliveryGuarantee) -> Self
+impl core::clone::Clone for krishiv_session::StreamInfo
+pub fn krishiv_session::StreamInfo::clone(&self) -> krishiv_session::StreamInfo
+impl core::cmp::PartialEq for krishiv_session::StreamInfo
+pub fn krishiv_session::StreamInfo::eq(&self, &krishiv_session::StreamInfo) -> bool
+impl core::fmt::Debug for krishiv_session::StreamInfo
+pub fn krishiv_session::StreamInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::StreamInfo
+pub struct krishiv_session::StreamRegistry
+impl krishiv_session::StreamRegistry
+pub fn krishiv_session::StreamRegistry::snapshot(&self) -> alloc::vec::Vec<krishiv_session::StreamInfo>
+pub fn krishiv_session::StreamRegistry::upsert(&self, krishiv_session::StreamInfo)
+impl core::default::Default for krishiv_session::StreamRegistry
+pub fn krishiv_session::StreamRegistry::default() -> krishiv_session::StreamRegistry
+impl core::fmt::Debug for krishiv_session::StreamRegistry
+pub fn krishiv_session::StreamRegistry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct krishiv_session::SystemOnlyPolicy
 impl krishiv_session::SystemOnlyPolicy
 pub fn krishiv_session::SystemOnlyPolicy::new(alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>) -> Self
@@ -2628,11 +3679,14 @@ pub fn krishiv_session::Unlimited::queued_group(&self, &krishiv_session::QueryRe
 pub fn krishiv_session::Unlimited::uses_estimate(&self) -> bool
 pub struct krishiv_session::WindowSpec
 impl krishiv_session::WindowSpec
+pub const fn krishiv_session::WindowSpec::current_row() -> i64
 pub fn krishiv_session::WindowSpec::new() -> Self
 pub fn krishiv_session::WindowSpec::order_by(self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::Into<krishiv_session::Column>>) -> Self
 pub fn krishiv_session::WindowSpec::partition_by(self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::Into<krishiv_session::Column>>) -> Self
 pub fn krishiv_session::WindowSpec::range_between(self, i64, i64) -> Self
 pub fn krishiv_session::WindowSpec::rows_between(self, i64, i64) -> Self
+pub const fn krishiv_session::WindowSpec::unbounded_following() -> i64
+pub const fn krishiv_session::WindowSpec::unbounded_preceding() -> i64
 impl core::clone::Clone for krishiv_session::WindowSpec
 pub fn krishiv_session::WindowSpec::clone(&self) -> krishiv_session::WindowSpec
 impl core::cmp::Eq for krishiv_session::WindowSpec

@@ -237,6 +237,13 @@ pub trait FileMetadata: Any + Send + Sync + fmt::Debug {
         let _ = index;
         None
     }
+    /// The whole file, when reading the metadata already fetched all of it
+    /// (a file no larger than the footer's tail read): a scan takes its
+    /// ranges from these bytes instead of the store. Counted in
+    /// [`Self::heap_size`].
+    fn whole_file(&self) -> Option<&bytes::Bytes> {
+        None
+    }
 }
 
 /// Whether files of a format can be read in byte ranges.
@@ -280,6 +287,13 @@ pub struct Capabilities {
     pub page_checksums: bool,
     /// Whether [`FileFormat::writer`] is implemented.
     pub write: bool,
+    /// Whether the decoder honours [`ScanRequest::variant_requests`]
+    /// (design 0.4-VS1 §3). The planner pushes variant extractions only
+    /// into formats that do.
+    pub variant_requests: bool,
+    /// Whether [`FileFormat::infer_schema`] answers without reading a file, so
+    /// a read that lists no files still has a schema (`binaryFile`).
+    pub fixed_schema: bool,
     /// Whether a row can be read by its position, and how much is read for
     /// it. The row index is then positional: its value doesn't depend on
     /// how much of the file was read before, so a split may be cut finer.
@@ -313,6 +327,8 @@ impl Capabilities {
             page_pruning: false,
             page_checksums: false,
             write: false,
+            variant_requests: false,
+            fixed_schema: false,
             random_access: None,
             suffixes: CompressionSuffixes::default(),
         }
@@ -453,6 +469,15 @@ pub trait Decoder: Send {
         0
     }
 
+    /// Whether the bytes the decoder asks for become the buffers of the
+    /// batch it returns, at a size no unit estimate bounds (a whole file).
+    /// The framework then reserves them before the fetch, fails when they do
+    /// not fit instead of over-committing, and keeps them reserved until it
+    /// is asked for the next batch. Default: no.
+    fn holds_batches(&self) -> bool {
+        false
+    }
+
     /// Counters so far.
     fn metrics(&self) -> ScanUnitMetrics;
 
@@ -500,6 +525,12 @@ pub trait Encoder: Send {
     /// [`FormatError`] if encoding fails.
     fn flush(&mut self) -> FormatResult<()> {
         Ok(())
+    }
+
+    /// Whether rows are held back to infer the file's layout from them, so
+    /// that a [`flush`](Self::flush) now would infer it from fewer rows.
+    fn sampling(&self) -> bool {
+        false
     }
 
     /// Encoded bytes ready to upload, in file order.

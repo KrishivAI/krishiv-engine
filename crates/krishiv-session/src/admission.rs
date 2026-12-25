@@ -47,6 +47,38 @@ pub struct QueryRequest {
     pub estimate: Option<Estimate>,
 }
 
+/// Per-query limits an admission controller fixes (a resource group's `perQuery*Limit` keys).
+/// The query runs with the smaller of each and the session's own setting, so a session can
+/// lower a limit but never raise it. `None` is no limit from the controller.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct QueryLimits {
+    /// Longest run (`perQueryExecutionTimeLimit`), beside `krishiv.query.maxExecutionTime`.
+    pub(crate) max_execution_time: Option<std::time::Duration>,
+    /// Most bytes read from storage (`perQueryScanLimit`), beside `krishiv.query.maxScanBytes`.
+    pub(crate) max_scan_bytes: Option<u64>,
+    /// Most rows the query returns (`perQueryResultRowsLimit`).
+    pub(crate) max_result_rows: Option<u64>,
+    /// Most bytes the query returns, by the Arrow size of its batches (`perQueryResultBytesLimit`).
+    pub(crate) max_result_bytes: Option<u64>,
+}
+
+impl QueryLimits {
+    /// Each limit this one leaves unset taken from `inherited` (a parent group's).
+    pub(crate) fn or(self, inherited: Self) -> Self {
+        Self {
+            max_execution_time: self.max_execution_time.or(inherited.max_execution_time),
+            max_scan_bytes: self.max_scan_bytes.or(inherited.max_scan_bytes),
+            max_result_rows: self.max_result_rows.or(inherited.max_result_rows),
+            max_result_bytes: self.max_result_bytes.or(inherited.max_result_bytes),
+        }
+    }
+
+    /// Whether the query's result is capped.
+    pub(crate) fn caps_result(&self) -> bool {
+        self.max_result_rows.is_some() || self.max_result_bytes.is_some()
+    }
+}
+
 /// Permission to run one query: a slot, and optionally a memory budget for
 /// it. The slot is given back when the permit is dropped, which the session
 /// does when the query's stream ends, fails or is dropped.
@@ -62,6 +94,7 @@ pub struct Permit {
     /// return freed memory (`krishiv_exec::idle`). Set by the session, never
     /// by a controller; placeholders and controller-built permits hold none.
     run: Option<krishiv_exec::QueryRun>,
+    limits: QueryLimits,
 }
 
 impl Permit {
@@ -74,6 +107,7 @@ impl Permit {
             priority: None,
             class: None,
             run: None,
+            limits: QueryLimits::default(),
         }
     }
 
@@ -87,6 +121,7 @@ impl Permit {
             priority: None,
             class: None,
             run: None,
+            limits: QueryLimits::default(),
         }
     }
 
@@ -140,6 +175,25 @@ impl Permit {
     #[must_use]
     pub fn slot<T: 'static>(&self) -> Option<&T> {
         self.slot.as_deref().and_then(|s| s.downcast_ref::<T>())
+    }
+
+    /// The per-query limits the controller fixes for this query (a resource group's).
+    pub(crate) fn with_limits(mut self, limits: QueryLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// The per-query limits the controller fixed; none by default.
+    pub(crate) fn limits(&self) -> QueryLimits {
+        self.limits
+    }
+
+    /// The same permit without the result caps: a query whose result goes to a command, not a
+    /// client (a write, a `MERGE`'s find query), returns no rows to cap.
+    pub(crate) fn without_result_caps(mut self) -> Self {
+        self.limits.max_result_rows = None;
+        self.limits.max_result_bytes = None;
+        self
     }
 
     /// This permit counting its query as running until it drops.

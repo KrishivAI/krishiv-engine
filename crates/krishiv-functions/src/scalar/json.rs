@@ -175,7 +175,7 @@ fn schema_of(args: &[BindArg], _opts: &BindOptions) -> Result<Binding, KrishivEr
     }
     // Inference reads no date pattern unless asked (`inferTimestamp`), and
     // then the corrected one, as Spark's inference does.
-    let options = read_options(options, false)?;
+    let options = read_options(options, false, false)?;
     let drop = options.drop_field_if_all_null;
     Ok(Binding::new(ArrowDataType::Utf8, move |x: &Inputs<'_>| {
         let inferred = infer_json(&x.strings(0)?, &options)?;
@@ -297,7 +297,7 @@ fn from(args: &[BindArg], opts: &BindOptions) -> Result<Binding, KrishivError> {
     }
     let declared = read_schema(schema)?.as_nullable();
     let target = krishiv_types::arrow::client_arrow_type(&declared.to_arrow());
-    let options = read_options(options, opts.legacy_time_parser)?;
+    let options = read_options(options, opts.legacy_time_parser, opts.exception_time_parser)?;
     if matches!(
         options.mode,
         krishiv_kernels::json::ParseMode::DropMalformed
@@ -366,7 +366,7 @@ fn to(args: &[BindArg], opts: &BindOptions) -> Result<Binding, KrishivError> {
     ) {
         return Err(bad_types("to_json", args));
     }
-    let mut options = read_options_with(options, opts.legacy_time_parser, true)?;
+    let mut options = read_options_with(options, opts.legacy_time_parser, false, true)?;
     if options.timestamp_output.is_none() {
         // Unset outside LEGACY: the session's default (`commonTimestampFormat`).
         options.timestamp_output = Some(krishiv_kernels::datetime_pattern::DateTimePattern::new(
@@ -398,20 +398,28 @@ fn read_schema(arg: &BindArg) -> Result<DataType, KrishivError> {
         .map_err(|e| internal(format!("a JSON schema the analyzer accepted: {e}")))
 }
 
-/// The options argument's compiled form (absent is the defaults).
-fn read_options(arg: Option<&BindArg>, legacy: bool) -> Result<JsonOptions, KrishivError> {
-    read_options_with(arg, legacy, false)
+/// The options argument's compiled form (absent is the defaults), checked under
+/// `timeParserPolicy=EXCEPTION` when `exception` ([`JsonOptions::with_exception_check`]).
+fn read_options(
+    arg: Option<&BindArg>,
+    legacy: bool,
+    exception: bool,
+) -> Result<JsonOptions, KrishivError> {
+    read_options_with(arg, legacy, exception, false)
 }
 
 /// [`read_options`], compiled for `to_json` when `writing` (formatting patterns only).
 fn read_options_with(
     arg: Option<&BindArg>,
     legacy: bool,
+    exception: bool,
     writing: bool,
 ) -> Result<JsonOptions, KrishivError> {
     let build = |map: &BTreeMap<String, String>| {
         if writing {
             JsonOptions::from_map_for_write(map, legacy)
+        } else if exception {
+            JsonOptions::from_map_with(map, legacy).map(|o| o.with_exception_check(map))
         } else {
             JsonOptions::from_map_with(map, legacy)
         }

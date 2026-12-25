@@ -2,8 +2,8 @@
 import pyspark.sql.functions as F
 
 # F.nope('x')
-df = df.select(F.xpath_int("a"), F.col("b"))
-df = spark.sql("SELECT cosh(a) FROM t16")
-df = df.select(F.xpath_string("a"), F.col("b"))
-df = spark.sql("SELECT st_srid(a) FROM t16")
-df = df.select(F.try_add("a"), F.col("b"))
+df = spark.sql("SELECT python_worker_logs(a) FROM t16")
+df = spark.sql("SELECT conv(a) FROM t16")
+df = df.select(F.java_method("a"), F.col("b"))
+df = df.select(F.hour("a"), F.col("b"))
+df = spark.sql("SELECT second(a) FROM t16")

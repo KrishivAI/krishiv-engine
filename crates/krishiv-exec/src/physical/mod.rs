@@ -43,9 +43,12 @@
 //!   that runs a fragment (design P2-T171, I5). On one worker each exchange
 //!   is lowered into the operators around it ([`instantiate`]).
 
+mod children;
 pub(crate) mod data;
+mod data_impls;
 mod instantiate;
 pub mod splits;
+mod stream;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -57,14 +60,16 @@ use krishiv_common::secret::OptionValue;
 use krishiv_io::{ColumnPath, FilterId, KeyFilterOptions};
 use krishiv_kernels::hash::routing;
 use krishiv_plan::{AttrId, Expr, Scan};
+use krishiv_types::stream::EdgeId;
 
-use data::plan_data;
 pub use data::{PlanData, assert_plan_data};
 #[cfg(test)]
 mod shared_tests;
 
+mod plan_walks;
 mod union_columns;
-pub(crate) use union_columns::same_columns;
+use plan_walks::{check_shared_reads, next_exchange_id};
+pub(crate) use union_columns::{same_columns, union_mismatch};
 
 #[cfg(test)]
 pub(crate) use instantiate::node_ids;
@@ -83,12 +88,19 @@ pub use splits::{
     ScanSplits, SplitFileRef, assign_batch_splits, assign_file_splits, deal_ranges, files_of,
     partitions_of, plan_file_partitions,
 };
+pub use stream::{
+    DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan,
+    StreamDistinctPlan,
+};
 
 use crate::aggregate::{AggregateExpr, AggregateOutput};
 use crate::error::Result;
 use crate::join::JoinType;
 use crate::operators::{FetchSlot, RowStageSettings, SortKey};
-use crate::planner::{ExplainNode, RowLevelOperation, RowLevelWrite, WriteMode, WriteRequest};
+use crate::planner::{
+    ExplainNode, Isolation, ReadContext, ReadFiles, RowLevelOperation, RowLevelWrite, TableBase,
+    TableVersion, WriteMode, WriteRequest,
+};
 use crate::window::{GroupLimitPlan, WindowPlan};
 
 /// A scan of a plan, numbered by the planner.
@@ -284,6 +296,30 @@ pub struct ExchangePlan {
     pub schema: Option<SchemaRef>,
 }
 
+/// A stream exchange (0.4 S0 §1.3, S1): `input`'s rows sent, as they
+/// come, to the tasks of the next stream stage over a
+/// [`StreamChannel`](crate::exchange::stream::StreamChannel) edge, with the
+/// epoch's barriers and watermarks to every task. Rows go to the task that
+/// owns their key group ([`HashScheme::KeyGroupV1`] over `keys`), so one
+/// key group has one writer; with no keys every row goes to the owner of
+/// the empty key's group ([`route`](crate::exchange::stream::route)).
+///
+/// Only a stream plan holds one: batch instantiation refuses it with an
+/// internal error (S0 §1.4, "one physical plan type").
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamExchangePlan {
+    /// The edge of the stream job graph this exchange writes.
+    pub edge: EdgeId,
+    /// The input.
+    pub input: Box<PhysNode>,
+    /// The key columns of `input`, in hash order; empty for a global
+    /// aggregate's input.
+    pub keys: Vec<usize>,
+    /// The columns of its input, as the planner typed them: what a
+    /// fragmenter gives the [`PhysNode::StreamExchangeSource`] in its place.
+    pub schema: SchemaRef,
+}
+
 /// A runtime filter an exchange collects from the rows it writes, in place
 /// of the join whose build those rows feed (see [`ExchangePlan::filters`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -349,6 +385,9 @@ pub struct ExprEnv {
     /// functions use the `SimpleDateFormat` parser. A plan that sets it
     /// needs the `legacy_time_parser` codec feature.
     pub legacy_time_parser: bool,
+    /// `spark.sql.legacy.timeParserPolicy = EXCEPTION`: `from_json`, `from_csv` and `from_xml`
+    /// fail on a datetime text only the legacy parser reads (codec feature `exception_time_parser`).
+    pub exception_time_parser: bool,
     /// `spark.sql.files.supportSecondOffsetFormat = false` (`krishiv.io.text.secondOffsets`, off
     /// under the 3.5 profile): the default `timestampFormat` of `to_json`, `to_csv` and `to_xml`
     /// drops the seconds of a zone offset. A plan that leaves it off and calls one of them needs
@@ -720,6 +759,22 @@ pub enum PhysNode {
         /// The exchange's columns.
         schema: SchemaRef,
     },
+    /// Moves a stream's rows between tasks (see [`StreamExchangePlan`]).
+    StreamExchange(StreamExchangePlan),
+    /// The rows a stream task receives on `edge` from every task of the
+    /// stage before it: a leaf of a stream plan fragment, where the
+    /// fragmenter cut the plan at a [`PhysNode::StreamExchange`]. Which
+    /// senders a task reads is task data, as for
+    /// [`PhysNode::ExchangeSource`].
+    StreamExchangeSource {
+        /// The edge read.
+        edge: EdgeId,
+        /// The key columns the rows were routed by (their key groups are
+        /// this task's), as the exchange's `keys`.
+        keys: Vec<usize>,
+        /// The exchange's columns.
+        schema: SchemaRef,
+    },
     /// The rows of a shared plan, under the reader's attribute ids.
     SharedRead {
         /// The plan read.
@@ -755,6 +810,16 @@ pub enum PhysNode {
         /// The attribute id of each of its output columns here.
         layout: Vec<AttrId>,
     },
+    /// A source's change feed between two versions (`ivm_v1`).
+    StreamDeltaScan(Box<StreamDeltaScanPlan>),
+    /// The n-way delta join on one key tuple (`ivm_v1`).
+    StreamDeltaJoin(StreamDeltaJoinPlan),
+    /// An incremental aggregate of invertible accumulators (`ivm_v1`).
+    StreamIncAggregate(StreamAggregatePlan),
+    /// Weight counts per distinct row (`ivm_v1`).
+    StreamDistinct(StreamDistinctPlan),
+    /// An aggregate recomputed per touched group from its stored input (`ivm_v1`).
+    StreamRecomputeGroups(StreamAggregatePlan),
 }
 
 /// The bounds on a [`PhysNode::UnionLoop`], decided at planning from the
@@ -834,6 +899,11 @@ pub struct ScanRuntimeFilter {
     pub column: ColumnPath,
     /// The type of the join key it is collected from.
     pub key_type: DataType,
+    /// Whether it is Spark's dynamic partition pruning filter (VS-1 note
+    /// §4 item 2): under a raising read prefix the scan prunes partitions
+    /// by it only when set (`RuntimeFilters::mark_spark_dpp`). Codec
+    /// feature `spark_dpp_filter`.
+    pub spark_dpp: bool,
 }
 
 /// A runtime filter as the join that collects it sees it.
@@ -915,6 +985,10 @@ pub struct AggregatePlan {
     pub distinct: Vec<bool>,
     /// Final results or partial states.
     pub output: AggregateOutput,
+    /// [`AggregateSpec::unsorted_map_keys_from`](crate::aggregate::AggregateSpec):
+    /// set on the phases of a `DISTINCT` aggregate whose arguments hold a map
+    /// and are grouped by; `None` sorts every key's maps.
+    pub unsorted_map_keys_from: Option<usize>,
     /// One output row per key over the whole input (a merged partial
     /// aggregate, design F-C2b): set by the planner on the plan that emits
     /// the merged rows. Only a [`HashAggregate`](crate::aggregate::HashAggregate)
@@ -1157,58 +1231,6 @@ impl WritePlan {
     }
 }
 
-plan_data!(tuple ScanId(id));
-use crate::operators::{BoundScanId, DecidedScan};
-plan_data!(tuple BoundScanId(id));
-plan_data!(struct DecidedScan { id, pushed });
-plan_data!(tuple SubqueryId(id));
-plan_data!(tuple ExchangeId(id));
-plan_data!(tuple SharedId(id));
-plan_data!(struct SharedPlan { id, plan, explain, deterministic, ordered });
-plan_data!(
-    enum ValueId {
-        Filter(id),
-        Subquery(id),
-        Broadcast(id),
-    }
-);
-plan_data!(struct Version { epoch });
-plan_data!(
-    enum HashScheme {
-        Unpinned,
-        KeyGroupV1,
-    }
-);
-plan_data!(enum Partitioning {
-    Hash { keys, scheme },
-    Single,
-    Broadcast,
-    RoundRobin,
-    Range { keys },
-});
-plan_data!(struct ExchangePlan { id, input, partitioning, filters, schema });
-plan_data!(struct ExchangeFilterPlan { id, column, key_type, options, null_safe });
-plan_data!(
-    enum JoinDistribution {
-        Broadcast,
-        Partitioned,
-    }
-);
-plan_data!(struct ExprEnv {
-    ansi,
-    legacy_statistical_aggregate,
-    zone,
-    zone_name,
-    query_start_micros,
-    user,
-    map_key_dedup_last_win,
-    legacy_java_charsets,
-    legacy_coding_error_action,
-    legacy_time_parser,
-    no_second_offsets,
-    binary_output_style,
-    spark_version
-});
 /// What a [`PhysNode::TableWrite`] asks of its table.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TableWriteRequest {
@@ -1237,246 +1259,22 @@ impl TableWriteRequest {
             Self::RowLevel(r) => &r.table_name,
         }
     }
-}
 
-plan_data!(
-    enum TableWriteRequest {
-        Write(w),
-        RowLevel(r),
-    }
-);
-plan_data!(
-    enum WriteMode {
-        Append,
-        Truncate,
-        OverwriteByFilter(filter),
-        OverwriteDynamic,
-    }
-);
-plan_data!(struct WriteRequest { mode, table_name, input_schema, options, write_id });
-plan_data!(
-    enum RowLevelOperation {
-        Delete,
-        Update,
-        Merge,
-    }
-);
-plan_data!(struct RowLevelWrite { op, table_name, input_schema, touched, read_filter, options, write_id });
-
-plan_data!(enum PhysNode {
-    Scan(scan),
-    OneRow,
-    Range(range),
-    Filter { input, layout, predicate, subqueries },
-    Project { input, layout, items, nullable, subqueries },
-    Limit { input, offset, limit },
-    Tail { input, limit },
-    CollectMetrics { input, name, measure, instance, limit },
-    ReplicateRows { input, layout, count, subqueries },
-    Sample { input, lower, upper, seed },
-    PythonEval { input, layout, calls },
-    PythonMap { input, udf },
-    PythonGroupMap { input, keys, udf },
-    PythonCoGroupMap { input, keys, side, udf },
-    PythonUdtf { input, udf, call },
-    PythonAggregate { input, layout, keys, key_values, calls, window },
-    Generate { input, layout, kind, outer, arg, subqueries },
-    Expand { input, layout, projections, nullable, subqueries },
-    Sort { input, keys },
-    LateFetch { input, scan, file_col, row_col, output },
-    TopN { input, keys, limit, bound },
-    Window { input, window },
-    WindowGroupLimit { input, limit },
-    Aggregate { input, aggregate },
-    HashJoin(join),
-    SortMergeJoin(join),
-    NestedLoopJoin(join),
-    Union { inputs },
-    WriteFiles { input, write },
-    TableWrite { input, table, request },
-    Exchange(exchange),
-    ExchangeSource { id, partitioning, schema },
-    SharedRead { id, layout },
-    UnionLoop { id, anchor, recursive, layout, nullable, limits },
-    LoopRef { id, layout },
-});
-plan_data!(struct PythonCallPlan { call, output });
-plan_data!(struct PythonRelationPlan { udf, sides, output });
-plan_data!(struct PythonFrameSide { columns, names, types });
-plan_data!(struct PythonOutputColumn { name, data_type, nullable });
-plan_data!(struct PythonUdtfPlan { arg_names, table, carried, analyzed });
-plan_data!(struct PythonUdtfTable { position, columns, names, partition_child_indexes });
-plan_data!(struct LoopLimits { level, rows, pushed_limit });
-plan_data!(struct WritePlan {
-    format,
-    options,
-    store,
-    dir,
-    job_uuid,
-    max_records_per_file,
-    target_file_bytes,
-    partition_by,
-    column_types,
-    bucket
-});
-plan_data!(struct BucketWrite { column, sort_by });
-plan_data!(struct ScanNode { id, scan, projection, filter, runtime_filters, row_stage, row_id, decided });
-plan_data!(
-    enum FetchSlot {
-        Input(index),
-        Fetched(index),
-    }
-);
-plan_data!(struct RangeNode { start, end, step, num_slices, output });
-plan_data!(struct ScanFilter { layout, predicate, exact });
-plan_data!(struct ScanRuntimeFilter { id, column, key_type });
-plan_data!(struct JoinFilterPlan { id, key, options, column });
-plan_data!(enum ProjectItemPlan { Column { index, name }, Expr { name, expr }, NullOf { index, name } });
-plan_data!(
-    enum SubqueryValueKind {
-        Scalar,
-        Exists,
-    }
-);
-plan_data!(struct SubqueryPlan { id, kind, data_type, plan });
-plan_data!(struct AggregatePlan { group_by, aggregates, distinct, output, unique_keys, sorted_key });
-plan_data!(struct Residual { layout, conjuncts });
-plan_data!(struct HashJoinPlan {
-    probe, build, join_type, probe_keys, build_keys, null_safe, residual, single_match,
-    distinct_build, runtime_filters, distribution, select
-});
-plan_data!(struct ProbeSelect { filter, row_stage, columns });
-plan_data!(struct ProbeFilter { layout, predicate });
-plan_data!(struct ProbeColumn { index, name });
-plan_data!(struct ProbeRowStage { scan, columns });
-plan_data!(struct ProbeFilterColumn { id, column });
-plan_data!(struct SortMergeJoinPlan {
-    probe, build, join_type, probe_keys, build_keys, null_safe, residual, single_match, as_of
-});
-plan_data!(struct NestedLoopPlan { probe, build, join_type, residual });
-plan_data!(struct PhysicalPlan { root, shared, schema, explain, warnings, env, guarded });
-
-impl PhysNode {
-    /// The plans this node reads: its inputs, then the subqueries it runs
-    /// first.
-    pub fn children(&self) -> Vec<&PhysNode> {
-        match self {
-            Self::Scan(_)
-            | Self::OneRow
-            | Self::Range(_)
-            | Self::SharedRead { .. }
-            | Self::ExchangeSource { .. }
-            | Self::LoopRef { .. } => Vec::new(),
-            Self::Filter {
-                input, subqueries, ..
-            }
-            | Self::Project {
-                input, subqueries, ..
-            }
-            | Self::Expand {
-                input, subqueries, ..
-            }
-            | Self::ReplicateRows {
-                input, subqueries, ..
-            }
-            | Self::Generate {
-                input, subqueries, ..
-            } => std::iter::once(input.as_ref())
-                .chain(subqueries.iter().map(|s| &s.plan))
-                .collect(),
-            Self::Limit { input, .. }
-            | Self::Tail { input, .. }
-            | Self::Sample { input, .. }
-            | Self::Sort { input, .. }
-            | Self::TopN { input, .. }
-            | Self::LateFetch { input, .. }
-            | Self::Window { input, .. }
-            | Self::WindowGroupLimit { input, .. }
-            | Self::Aggregate { input, .. }
-            | Self::PythonEval { input, .. }
-            | Self::CollectMetrics { input, .. }
-            | Self::PythonMap { input, .. }
-            | Self::PythonGroupMap { input, .. }
-            | Self::PythonCoGroupMap { input, .. }
-            | Self::PythonUdtf { input, .. }
-            | Self::PythonAggregate { input, .. }
-            | Self::WriteFiles { input, .. }
-            | Self::TableWrite { input, .. } => vec![input.as_ref()],
-            Self::Exchange(e) => vec![e.input.as_ref()],
-            Self::HashJoin(j) => vec![j.probe.as_ref(), j.build.as_ref()],
-            Self::SortMergeJoin(j) => vec![j.probe.as_ref(), j.build.as_ref()],
-            Self::NestedLoopJoin(j) => vec![j.probe.as_ref(), j.build.as_ref()],
-            Self::Union { inputs } => inputs.iter().collect(),
-            Self::UnionLoop {
-                anchor, recursive, ..
-            } => vec![anchor.as_ref(), recursive.as_ref()],
-        }
-    }
-
-    /// The plan of an observation's metrics (`CollectMetrics`): plain data
-    /// that is not a child (it reads no relation), listed for the codec and
-    /// the feature scan.
+    /// The table as the planner pinned it.
     #[must_use]
-    #[doc(hidden)]
-    pub fn measure(&self) -> Option<&PhysNode> {
+    pub fn base(&self) -> &TableBase {
         match self {
-            Self::CollectMetrics { measure, .. } => Some(measure),
-            _ => None,
+            Self::Write(w) => &w.base,
+            Self::RowLevel(r) => &r.base,
         }
     }
 
-    /// [`Self::children`], mutable.
-    pub fn children_mut(&mut self) -> Vec<&mut PhysNode> {
+    /// What the statement read from its own target.
+    #[must_use]
+    pub fn read(&self) -> Option<&ReadContext> {
         match self {
-            Self::Scan(_)
-            | Self::OneRow
-            | Self::Range(_)
-            | Self::SharedRead { .. }
-            | Self::ExchangeSource { .. }
-            | Self::LoopRef { .. } => Vec::new(),
-            Self::Filter {
-                input, subqueries, ..
-            }
-            | Self::Project {
-                input, subqueries, ..
-            }
-            | Self::Expand {
-                input, subqueries, ..
-            }
-            | Self::ReplicateRows {
-                input, subqueries, ..
-            }
-            | Self::Generate {
-                input, subqueries, ..
-            } => std::iter::once(input.as_mut())
-                .chain(subqueries.iter_mut().map(|s| &mut s.plan))
-                .collect(),
-            Self::Limit { input, .. }
-            | Self::Tail { input, .. }
-            | Self::Sample { input, .. }
-            | Self::Sort { input, .. }
-            | Self::TopN { input, .. }
-            | Self::LateFetch { input, .. }
-            | Self::Window { input, .. }
-            | Self::WindowGroupLimit { input, .. }
-            | Self::Aggregate { input, .. }
-            | Self::PythonEval { input, .. }
-            | Self::CollectMetrics { input, .. }
-            | Self::PythonMap { input, .. }
-            | Self::PythonGroupMap { input, .. }
-            | Self::PythonCoGroupMap { input, .. }
-            | Self::PythonUdtf { input, .. }
-            | Self::PythonAggregate { input, .. }
-            | Self::WriteFiles { input, .. }
-            | Self::TableWrite { input, .. } => vec![input.as_mut()],
-            Self::Exchange(e) => vec![e.input.as_mut()],
-            Self::HashJoin(j) => vec![j.probe.as_mut(), j.build.as_mut()],
-            Self::SortMergeJoin(j) => vec![j.probe.as_mut(), j.build.as_mut()],
-            Self::NestedLoopJoin(j) => vec![j.probe.as_mut(), j.build.as_mut()],
-            Self::Union { inputs } => inputs.iter_mut().collect(),
-            Self::UnionLoop {
-                anchor, recursive, ..
-            } => vec![anchor.as_mut(), recursive.as_mut()],
+            Self::Write(w) => w.read.as_ref(),
+            Self::RowLevel(r) => r.read.as_ref(),
         }
     }
 }
@@ -1906,23 +1704,6 @@ impl fmt::Display for PhysicalPlan {
     }
 }
 
-/// An exchange id no exchange of `root` or `shared` uses.
-fn next_exchange_id(root: &PhysNode, shared: &[SharedPlan]) -> ExchangeId {
-    let mut next = 0_u64;
-    let mut stack: Vec<&PhysNode> = std::iter::once(root)
-        .chain(shared.iter().map(|s| &s.plan))
-        .collect();
-    while let Some(n) = stack.pop() {
-        match n {
-            PhysNode::Exchange(e) => next = next.max(e.id.0.saturating_add(1)),
-            PhysNode::ExchangeSource { id, .. } => next = next.max(id.0.saturating_add(1)),
-            _ => {}
-        }
-        stack.extend(n.children());
-    }
-    ExchangeId(next)
-}
-
 /// The node [`PhysicalPlan::explain_all`] prints above a plan with shared
 /// plans.
 pub(crate) const WITH_SHARED: &str = "WithShared";
@@ -1931,21 +1712,4 @@ pub(crate) const SHARED_PLAN: &str = "SharedPlan";
 
 fn shared_explain(id: SharedId, body: ExplainNode) -> ExplainNode {
     ExplainNode::new(SHARED_PLAN, format!("#{}", id.0), vec![body])
-}
-
-/// Every [`PhysNode::SharedRead`] under `node` reads a plan in `known`.
-fn check_shared_reads(node: &PhysNode, known: &std::collections::HashSet<SharedId>) -> Result<()> {
-    let mut stack = vec![node];
-    while let Some(n) = stack.pop() {
-        if let PhysNode::SharedRead { id, .. } = n
-            && !known.contains(id)
-        {
-            return Err(crate::error::internal(format!(
-                "a read of shared plan {}, which is not listed before it",
-                id.0
-            )));
-        }
-        stack.extend(n.children());
-    }
-    Ok(())
 }

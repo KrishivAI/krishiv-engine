@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What a relation reads: [`ReadSource`] (an unresolved read), [`Scan`] (a resolved one) and
-//! [`TableVersion`]. Split out of `plan.rs` to keep it under 2,000 lines.
+//! What a relation reads: [`ReadSource`] (an unresolved read), [`Scan`] (a resolved one),
+//! [`TableVersion`] and a read's time travel ([`TimeTravel`], [`TableVersionSpec`]). Split out of
+//! `plan.rs` to keep it under 2,000 lines.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use krishiv_common::secret::OptionValue;
 
-use crate::BoundColumn;
+use crate::{BoundColumn, Expr};
 
 /// What an unresolved read reads.
 ///
@@ -22,6 +24,9 @@ pub enum ReadSource {
         name: Vec<String>,
         /// Data source options.
         options: BTreeMap<String, OptionValue>,
+        /// The time-travel clause (`VERSION AS OF 1`, `@v1`, ...); `None` reads the current
+        /// version. Build with [`ReadSource::table`] and [`ReadSource::with_time_travel`].
+        time_travel: Option<TimeTravel>,
     },
     /// Files of a format (`spark.read.parquet(path)`).
     #[non_exhaustive]
@@ -40,14 +45,64 @@ pub enum ReadSource {
         /// infers it from the files. Build with [`ReadSource::files`] and
         /// [`ReadSource::with_schema`].
         schema: Option<krishiv_types::StructType>,
+        /// The time-travel clause of a path read (`` parquet.`p` VERSION AS OF 1 ``);
+        /// see [`ReadSource::with_time_travel`].
+        time_travel: Option<TimeTravel>,
     },
     /// Arrow data held in the session's relation store (Spark's
     /// `LocalRelation`). Built only from a lease; the analyzer resolves it
     /// to a [`Scan`] with the Arrow schema's columns.
     Local(crate::LocalRelation),
+    /// A table read through a connector registered with the experimental
+    /// connector SDK (`krishiv-connector-sdk`, `krishiv.experimental.connectorSdk`).
+    /// Local only in 0.4: the plan codec refuses it
+    /// (`KRISHIV_CONNECTOR_UNAVAILABLE`).
+    #[non_exhaustive]
+    Connector {
+        /// The name the connector was registered under (lower case).
+        name: String,
+        /// Options handed to the connector, typed like a file read's.
+        options: BTreeMap<String, OptionValue>,
+        /// The schema the user declared; `None` lets the connector report it.
+        user_schema: Option<krishiv_types::StructType>,
+    },
 }
 
 impl ReadSource {
+    /// A read of the table, view or CTE `name` with `options`, of its current version.
+    #[must_use]
+    pub fn table(name: Vec<String>, options: BTreeMap<String, OptionValue>) -> Self {
+        Self::Table {
+            name,
+            options,
+            time_travel: None,
+        }
+    }
+
+    /// The time-travel clause of this read, if it has one.
+    #[must_use]
+    pub fn time_travel(&self) -> Option<&TimeTravel> {
+        match self {
+            Self::Table { time_travel, .. } | Self::Files { time_travel, .. } => {
+                time_travel.as_ref()
+            }
+            Self::Local(_) | Self::Connector { .. } => None,
+        }
+    }
+
+    /// This read with the time-travel clause `travel`; a local relation or connector read is
+    /// returned unchanged (it has no versions, and no syntax gives it a clause).
+    #[must_use]
+    pub fn with_time_travel(mut self, travel: TimeTravel) -> Self {
+        match &mut self {
+            Self::Table { time_travel, .. } | Self::Files { time_travel, .. } => {
+                *time_travel = Some(travel);
+            }
+            Self::Local(_) | Self::Connector { .. } => {}
+        }
+        self
+    }
+
     /// A read of files of `format` at `paths` whose schema is inferred.
     #[must_use]
     pub fn files(
@@ -60,27 +115,31 @@ impl ReadSource {
             paths,
             options,
             schema: None,
+            time_travel: None,
+        }
+    }
+
+    /// A read through the connector registered as `name`, with its schema
+    /// left to the connector.
+    #[must_use]
+    pub fn connector(name: impl Into<String>, options: BTreeMap<String, OptionValue>) -> Self {
+        Self::Connector {
+            name: name.into(),
+            options,
+            user_schema: None,
         }
     }
 
     /// This read with the user-declared `schema`; a table read is returned
     /// unchanged (Spark's `NamedTable` has no schema).
     #[must_use]
-    pub fn with_schema(self, schema: krishiv_types::StructType) -> Self {
-        match self {
-            Self::Files {
-                format,
-                paths,
-                options,
-                ..
-            } => Self::Files {
-                format,
-                paths,
-                options,
-                schema: Some(schema),
-            },
-            other @ (Self::Table { .. } | Self::Local(_)) => other,
+    pub fn with_schema(mut self, schema: krishiv_types::StructType) -> Self {
+        match &mut self {
+            Self::Files { schema: s, .. } => *s = Some(schema),
+            Self::Connector { user_schema, .. } => *user_schema = Some(schema),
+            Self::Table { .. } | Self::Local(_) => {}
         }
+        self
     }
 }
 
@@ -94,6 +153,11 @@ pub struct Scan {
     /// The table version pinned for the whole query (ADR 0037); `None` for
     /// sources without versions.
     pub version: Option<TableVersion>,
+    /// The variant extractions pushed into this read (design 0.4-VS1 §3):
+    /// each named variant column is returned as the struct of its fields
+    /// ([`krishiv_io::VariantRequest::output_type`]) instead of the variant.
+    /// Empty unless the variant-pushdown rule rewrote the scan.
+    pub variant_requests: Vec<krishiv_io::VariantRequest>,
 }
 
 /// Field-metadata key the analyzer puts on every field of the generated
@@ -153,3 +217,92 @@ impl Scan {
 /// A table version: an Iceberg snapshot id or a Delta table version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TableVersion(pub i64);
+
+/// A read's time-travel clause: `VERSION AS OF v`, `TIMESTAMP AS OF e` or the `@` suffix, or the
+/// `versionAsOf` / `timestampAsOf` read options (Spark's `TimeTravelSpec`). No table reads an older
+/// version yet: the session refuses a read that has one (`UNSUPPORTED_FEATURE.TIME_TRAVEL`) where
+/// the relation resolves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TimeTravel {
+    /// A version or a timestamp already evaluated.
+    Spec(TableVersionSpec),
+    /// `TIMESTAMP AS OF expr` before analysis evaluates it ([`TimeTravel::evaluated`]). After
+    /// analysis, a clause analysis did not evaluate: either one Spark refuses
+    /// (`INVALID_TIME_TRAVEL_TIMESTAMP_EXPR.*`) or a valid one the folder cannot evaluate yet (a
+    /// clock function such as `current_timestamp()`, an expression reading a named session zone).
+    /// Never read it as invalid.
+    Timestamp(Arc<Expr>),
+    /// A clause the SQL lowering cannot represent as an expression (a timestamp expression
+    /// with a construct it does not lower); it is refused like any other.
+    Unlowered,
+}
+
+impl TimeTravel {
+    /// The spec once a timestamp's expression is evaluated: `micros` is its value (cast to a
+    /// timestamp with ANSI off in the session zone), `None` while it is not.
+    #[must_use]
+    pub fn evaluated(&self, micros: Option<i64>) -> Self {
+        match (self, micros) {
+            (Self::Timestamp(_), Some(m)) => Self::Spec(TableVersionSpec::TimestampMicros(m)),
+            _ => self.clone(),
+        }
+    }
+}
+
+/// The version a read travels to (Spark's DSv2 `loadTable(ident, version)` and
+/// `loadTable(ident, timestamp)`; design `0.4-iceberg-branches-tags` §2.1).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TableVersionSpec {
+    /// `VERSION AS OF`: an integer literal arrives as its text, a string as written; the
+    /// catalog decides what it means (a snapshot id, a ref name, a Delta version).
+    Version(String),
+    /// `TIMESTAMP AS OF`: microseconds since the epoch, UTC.
+    TimestampMicros(i64),
+}
+
+impl TableVersionSpec {
+    /// What Spark's `versionAsOf` / `timestampAsOf` read options choose (keys compared
+    /// case-insensitively, as Spark's `CaseInsensitiveStringMap`), with `timestamp` turning the
+    /// option's text into micros (a cast with ANSI off in the session zone; `None` when the text
+    /// is no timestamp). Both set is [`TimeTravelOption::Both`] (Spark's `TimeTravelSpec.create`
+    /// refuses it). `None` without either option.
+    #[must_use]
+    pub fn from_reader_options(
+        options: &BTreeMap<String, OptionValue>,
+        timestamp: impl FnOnce(&str) -> Option<i64>,
+    ) -> Option<TimeTravelOption> {
+        let find = |key: &str| {
+            options
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| v)
+        };
+        let text = |v: &OptionValue| v.as_plain().unwrap_or_default().to_owned();
+        match (find("versionAsOf"), find("timestampAsOf")) {
+            (None, None) => None,
+            (Some(_), Some(_)) => Some(TimeTravelOption::Both),
+            (Some(v), None) => Some(TimeTravelOption::Spec(Self::Version(text(v)))),
+            (None, Some(t)) => {
+                let t = text(t);
+                Some(match timestamp(&t) {
+                    Some(micros) => TimeTravelOption::Spec(Self::TimestampMicros(micros)),
+                    None => TimeTravelOption::InvalidTimestamp(t),
+                })
+            }
+        }
+    }
+}
+
+/// What the time-travel read options choose ([`TableVersionSpec::from_reader_options`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TimeTravelOption {
+    /// A version or timestamp.
+    Spec(TableVersionSpec),
+    /// `timestampAsOf` text that is no timestamp.
+    InvalidTimestamp(String),
+    /// Both options set.
+    Both,
+}

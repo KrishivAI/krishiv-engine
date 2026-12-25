@@ -45,6 +45,7 @@ mod mtls;
 mod oidc;
 mod oidc_config;
 mod principals;
+mod program;
 mod roles;
 mod secret_ref;
 mod server;
@@ -83,12 +84,14 @@ pub use config::{AuthConfig, RoleLists, ThrottleConfig, TokenSpec, is_auth_key};
 pub use credential::{CredentialKind, ExchangeClaims, InboundCredential};
 pub use denials::{DeniedCount, DeniedCounts};
 pub use der::{CertNames, DerError};
-pub use impersonation::{ActAs, ActAsHint, Denial, ImpersonationConfig};
+pub use impersonation::{ActAs, ActAsHint, Denial, ImpersonationConfig, is_name};
 pub use jose::Alg;
 pub use mtls::{ClientCertificates, MtlsConfig, PrincipalFrom};
 pub use oidc_config::OidcConfig;
 pub use principals::{ImpersonationTarget, PrincipalPrivilege, PrincipalRights, PrincipalTable};
+pub use program::{ConfirmedProgram, ProgramRoles};
 pub use roles::RolePolicy;
+pub(crate) use roles::SYSTEM_UDF;
 pub use secret_ref::SecretRef;
 pub use server::{FailureCount, ImpersonationCount, ServerAuth};
 pub use throttle::FailureThrottle;
@@ -148,6 +151,8 @@ pub enum Surface {
     Ui,
     /// The Arrow Flight SQL service (on the Spark Connect listener).
     FlightSql,
+    /// The SQL statement API (`/api/sql/v1/`, on the Spark Connect listener).
+    Statement,
 }
 
 impl Surface {
@@ -171,11 +176,12 @@ impl Surface {
             crate::Transport::Connect => Some(Self::Connect),
             crate::Transport::FlightSql => Some(Self::FlightSql),
             crate::Transport::Ui => Some(Self::Ui),
+            crate::Transport::Statement => Some(Self::Statement),
             crate::Transport::Embedded | crate::Transport::Mcp => None,
         }
     }
 
-    /// The label value: `connect`, `admin`, `metrics`, `ui` or `flight-sql`.
+    /// The label value: `connect`, `admin`, `metrics`, `ui`, `flight-sql` or `statement`.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -184,6 +190,7 @@ impl Surface {
             Self::Metrics => "metrics",
             Self::Ui => "ui",
             Self::FlightSql => "flight-sql",
+            Self::Statement => "statement",
         }
     }
 }
@@ -343,6 +350,12 @@ pub struct Authenticated {
     /// in [`crate::access::ReadOnlyPolicy`] for the session's life. A caller may always ask for
     /// less than its role allows.
     pub read_only: bool,
+    /// Whether the caller asked for a session that runs reads, writes and DDL under its grants but
+    /// uses no path and no client code (WR-1). A read-only request wins over it.
+    pub no_paths: bool,
+    /// The program behind a certificate of a confirmed role. It has no role of its own and may only open sessions
+    /// that the platform's access check confirms.
+    pub program: Option<ConfirmedProgram>,
 }
 
 impl Authenticated {
@@ -356,13 +369,29 @@ impl Authenticated {
             token_id: None,
             credential: None,
             read_only: false,
+            no_paths: false,
+            program: None,
         }
+    }
+
+    /// The same caller, as the confirmed program `program`.
+    #[must_use]
+    pub fn with_program(mut self, program: ConfirmedProgram) -> Self {
+        self.program = Some(program);
+        self
     }
 
     /// This result asking for a read-only session when `read_only` is true.
     #[must_use]
     pub fn with_read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
+        self
+    }
+
+    /// This result asking for a no-paths session when `no_paths` is true (WR-1).
+    #[must_use]
+    pub fn with_no_paths(mut self, no_paths: bool) -> Self {
+        self.no_paths = no_paths;
         self
     }
 

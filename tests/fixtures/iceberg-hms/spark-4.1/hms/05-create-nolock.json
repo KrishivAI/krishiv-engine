@@ -1,0 +1,33 @@
+{
+ "owner": "krishiv",
+ "parameters": {
+  "EXTERNAL": "TRUE",
+  "current-schema": "{\"type\":\"struct\",\"schema-id\":0,\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":false,\"type\":\"int\"}]}",
+  "engine.hive.lock-enabled": "false",
+  "metadata_location": "file:/warehouse/db1.db/u/metadata/00000-c1f81774-c999-4eaf-a075-855444952f39.metadata.json",
+  "owner": "krishiv",
+  "snapshot-count": "0",
+  "table_type": "ICEBERG",
+  "transient_lastDdlTime": "1796871886",
+  "uuid": "5d5872e1-6b96-4625-ba9c-1b33b08b36c9",
+  "write.parquet.compression-codec": "zstd"
+ },
+ "partitionKeys": [],
+ "sd": {
+  "cols": [
+   [
+    "id",
+    "int",
+    null
+   ]
+  ],
+  "compressed": false,
+  "inputFormat": "org.apache.hadoop.mapred.FileInputFormat",
+  "location": "file:/warehouse/db1.db/u",
+  "numBuckets": 0,
+  "outputFormat": "org.apache.hadoop.mapred.FileOutputFormat",
+  "serdeLib": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+  "serdeParams": {}
+ },
+ "tableType": "EXTERNAL_TABLE"
+}

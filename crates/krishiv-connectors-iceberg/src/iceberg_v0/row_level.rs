@@ -57,10 +57,15 @@ use krishiv_exec::planner::{
 };
 use krishiv_exec::{ScanPushdown, Sink};
 
+use krishiv_io::PushdownExpr;
+
 use super::filter::{DeleteKey, Removals};
 use super::provider::IcebergTableProvider;
+use super::scan::{partition_specs, schema_fields};
 use super::sink::{IcebergWriteSink, Overwrite};
 use super::validate::{Checks, Isolation, Validation};
+use crate::plan::metrics::WriterMetrics;
+use crate::plan::strict::{Pred, RowFilter};
 
 /// `write.delete.isolation-level` (Java's `TableProperties.DELETE_ISOLATION_LEVEL`).
 pub(crate) const DELETE_ISOLATION_LEVEL: &str = "write.delete.isolation-level";
@@ -211,9 +216,25 @@ impl RowLevelTable for IcebergRowLevel {
         self.cow_sink(request, target, false)
     }
 
+    fn rewrite_order(
+        &self,
+        table: &str,
+        strategy: Option<&str>,
+        sort_order: Option<&str>,
+    ) -> krishiv_exec::Result<krishiv_exec::planner::RewriteOrder> {
+        let target = self.provider.write_target().ok_or_else(|| {
+            KrishivError::from(krishiv_common::error::InternalError {
+                message: "a rewritten Iceberg table without a write target".to_owned(),
+            })
+        })?;
+        super::maintenance::sort_order::resolve(&target.base, table, strategy, sort_order)
+    }
+
     fn plan_rewrite(
         &self,
         options: &std::collections::BTreeMap<String, String>,
+        order: &krishiv_exec::planner::RewriteOrder,
+        filter: Option<&PushdownExpr>,
     ) -> krishiv_exec::Result<Vec<krishiv_exec::planner::RewriteGroup>> {
         use super::maintenance::{rewrite_options::RewriteOptions, rewrite_plan};
         let target = self.provider.write_target().ok_or_else(|| {
@@ -221,6 +242,15 @@ impl RowLevelTable for IcebergRowLevel {
                 message: "a rewritten Iceberg table without a write target".to_owned(),
             })
         })?;
+        if let Some(filter) = filter {
+            let fields = schema_fields(target.base.current_schema());
+            if let Some(part) = Pred::from_spark(filter).unsupported(&fields) {
+                return Err(krishiv_common::error::KrishivIcebergProcedureArgument {
+                    message: format!("Cannot convert Spark filter to Iceberg expression: {part}"),
+                }
+                .into());
+            }
+        }
         // Java answers a table without a snapshot before it reads any option.
         if target.base.current_snapshot_id().is_none() {
             return Ok(Vec::new());
@@ -230,7 +260,7 @@ impl RowLevelTable for IcebergRowLevel {
             .properties()
             .get(super::write::TARGET_FILE_SIZE)
             .map(String::as_str);
-        let opts = RewriteOptions::parse(options, table_target, &|id| {
+        let opts = RewriteOptions::parse(options, order.sort, table_target, &|id| {
             target.base.partition_spec_by_id(id).is_some()
         })?;
         // The rewrite writes with the current spec; another one is not silently ignored.
@@ -245,7 +275,7 @@ impl RowLevelTable for IcebergRowLevel {
         }
         let (candidates, keys): (Vec<_>, Vec<_>) = self
             .provider
-            .rewrite_candidates(target.base.default_partition_spec_id())?
+            .rewrite_candidates(target.base.default_partition_spec_id(), filter)?
             .into_iter()
             .unzip();
         let by_path: std::collections::HashMap<String, Vec<u8>> = candidates
@@ -253,10 +283,21 @@ impl RowLevelTable for IcebergRowLevel {
             .map(|c| c.path.clone())
             .zip(keys)
             .collect();
+        // Only a sorted rewrite is clustered: an unsorted group is written as it is read.
+        let cluster = if order.keys.is_empty() {
+            Vec::new()
+        } else {
+            super::maintenance::sort_order::partition_keys(&target.base)?
+        };
         Ok(rewrite_plan::plan(candidates, &opts)
             .groups
             .into_iter()
             .map(|g| krishiv_exec::planner::RewriteGroup {
+                cluster: if g.files.iter().all(|f| f.default_spec) {
+                    Vec::new()
+                } else {
+                    cluster.clone()
+                },
                 input_bytes: g.input_bytes(),
                 write_max_file_size: g.write_max_file_size,
                 expected_output_files: g.expected_output_files,
@@ -277,7 +318,7 @@ impl RowLevelTable for IcebergRowLevel {
         })?;
         Ok(self
             .provider
-            .rewrite_candidates(target.base.default_partition_spec_id())?
+            .rewrite_candidates(target.base.default_partition_spec_id(), None)?
             .len())
     }
 
@@ -291,6 +332,92 @@ impl RowLevelTable for IcebergRowLevel {
             })
         })?);
         self.cow_sink(request, target, true)
+    }
+
+    /// Whether the table takes a metadata-only `DELETE` (see `can_delete_where`).
+    fn supports_delete_where(&self) -> bool {
+        true
+    }
+
+    /// Spark's `SparkTable.canDeleteWhere` (iceberg-spark 1.12.0,
+    /// `SparkTable.java:196-260`): every part of `filter` converts and every
+    /// live data file of the pinned snapshot the filter may select is taken
+    /// whole ([`RowFilter::deletes_whole`]). A table not opened at its
+    /// current version (time travel) says no.
+    fn can_delete_where(&self, filter: &PushdownExpr) -> krishiv_exec::Result<bool> {
+        let Some(target) = self.provider.write_target() else {
+            return Ok(false);
+        };
+        let schema = target.base.current_schema();
+        let fields = schema_fields(schema);
+        let pred = Pred::from_spark(filter);
+        if pred.unsupported(&fields).is_some() {
+            return Ok(false);
+        }
+        let specs = partition_specs(&target.base, schema);
+        let metrics = WriterMetrics::from_properties(
+            target
+                .base
+                .properties()
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str())),
+            &fields,
+        );
+        let rows = RowFilter::new(pred, &fields, &specs).with_metrics(&metrics);
+        Ok(self.provider.pinned_files().all(|f| rows.deletes_whole(f)))
+    }
+
+    /// Spark's `SparkTable.deleteWhere` (`SparkTable.java:262-291`): a
+    /// `DeleteFiles` by `filter` (`newDelete().deleteFromRowFilter`) with no
+    /// validation, operation `delete`; its removals are decided on the head
+    /// of every attempt (`filter.rs`), a file matched in part being a commit
+    /// conflict; an always-false filter commits nothing.
+    fn delete_where(
+        &self,
+        request: &RowLevelWrite,
+        filter: &PushdownExpr,
+    ) -> krishiv_exec::Result<Arc<dyn Sink>> {
+        let target = Arc::clone(self.provider.write_target().ok_or_else(|| {
+            KrishivError::from(KrishivUnsupportedFeature {
+                feature: format!(
+                    "a metadata-only DELETE of the Iceberg table {} at a past version",
+                    request.table_name
+                ),
+            })
+        })?);
+        let fields = schema_fields(target.base.current_schema());
+        let pred = Pred::from_spark(filter);
+        if let Some(part) = pred.unsupported(&fields) {
+            return Err(KrishivUnsupportedFeature {
+                feature: format!(
+                    "a metadata-only DELETE of the Iceberg table {} by the filter {pred}: it \
+                     holds {part}",
+                    request.table_name
+                ),
+            }
+            .into());
+        }
+        let overwrite = Overwrite {
+            removals: Removals {
+                row_filter: Some(filter.clone()),
+                streaming_delete: true,
+                ..Removals::default()
+            },
+            validation: Validation {
+                max_intervening: target.max_intervening,
+                ..Validation::none()
+            },
+            lineage: false,
+        };
+        let sink = IcebergWriteSink::try_rewrite(
+            target,
+            &request.input_schema,
+            &request.table_name,
+            request.write_id.clone(),
+            overwrite,
+        )?
+        .with_idempotency_key(request.idempotency_key());
+        Ok(Arc::new(sink))
     }
 }
 
@@ -367,6 +494,14 @@ impl IcebergRowLevel {
                 .and_then(|v| v.parse::<u64>().ok())
         {
             sink = sink.with_target_file_bytes(bytes);
+        }
+        if rewrite
+            && let Some(id) = request
+                .options
+                .get(krishiv_exec::planner::REWRITE_SORT_ORDER_OPTION)
+                .and_then(|v| v.parse::<i32>().ok())
+        {
+            sink = sink.with_sort_order_id(id);
         }
         Ok(Arc::new(sink))
     }

@@ -112,7 +112,7 @@ The default is the full gate. `--fast` is the quick loop (no coverage, budgets o
   90% gate to the changed lines. Tests in dependent crates also cover lines in CI: if only those cover your lines, add
   `--coverage-dependents` (slower), or better, a test in the crate itself.
 - `policy` runs everything CI's policy job runs: SPDX, source guard, registry coverage, large files, DCO, the
-  AI-attribution ban (your commits; the PR title and body are checked in CI) and the PR size cap, plus `workflow-lint`.
+  AI-attribution ban (your commits; the PR title and body are checked in CI), plus `workflow-lint`.
 - Python: `python-quality` (ruff check, ruff format, ty) and `python-tests` (bench) run when their directories change;
   `python-wheel-tests` builds the extension with `maturin develop` into a throwaway venv and runs `python/tests` when
   `python/` changed or `krishiv-python` depends on a touched crate (needs `uv` and network).
@@ -210,9 +210,7 @@ CI fails on commits without a `Signed-off-by` line (`cargo xtask dco`).
 
 ## Pull requests
 
-- Keep a PR under 10,000 counted changed lines. Test code counts at half weight; lock files,
-  snapshots, goldens, test fixtures and vendored data are excluded. Group related work into one PR with one commit per task. A maintainer can apply the
-  `size-approved` label to allow a larger one.
+- There is no PR size cap and no size label. Group related work into one PR with one commit per task.
 - Use [Conventional Commits](https://www.conventionalcommits.org/) for commit messages (`feat:`, `fix:`, `chore:`).
 - Fill in the [pull request template](.github/pull_request_template.md), including the tests you ran.
 - Source files start with an `SPDX-License-Identifier: Apache-2.0` header (`cargo xtask spdx`).
@@ -227,27 +225,45 @@ CI fails on commits without a `Signed-off-by` line (`cargo xtask dco`).
 
 ## CI tiers
 
-CI runs in three tiers, so a pull request gets its answer in about 20 minutes:
+CI runs in four tiers, so a pull request gets its answer in about 25 minutes:
 
-- **Pull request:** the fast gates (format, clippy, lint, deny, machete, layering, protos, policy, docs,
-  Python quality) and the tests of the crates you changed plus every crate that depends on them
-  (`cargo xtask coverage-scope --tests`), with diff coverage of the added lines. A change that can affect every
-  crate (the root `Cargo.toml` or `Cargo.lock`, toolchain or lint configuration, `.cargo/`, protos, `.config/`,
-  shared test data, `ci.yml`, any file under `bench/queries/`) runs the whole workspace, beside a crate's own change
-  too, and a change under `bench/src/` runs the `krishiv-cli` tests (`check_compat` reads the harness); other `bench/`
-  paths run no Rust job. The Miri jobs run on a change under `crates/krishiv-kernels/`, `crates/krishiv-python/`,
-  `crates/krishiv-arrow-bridge/` or `crates/krishiv-common/`, or to the root `Cargo.toml`, `Cargo.lock`,
-  `rust-toolchain.toml` or `ci.yml` (path gates in `ci.yml`); the AVX2 UTF-8 job runs for `crates/krishiv-kernels/`
-  and those four root files only. No other crate has a Miri job, so a pull request elsewhere gets no Miri run even if
-  it changes `unsafe` code; a change to the Python package or bindings builds one smoke wheel (abi3, CPython 3.11)
-  and runs the Python tests; a change to the benchmarked paths runs CodSpeed. The build-time and size budgets
-  are measured on the pull request; wheel sizes are measured on `main` every night.
-- **Merge queue:** the whole workspace test suite, the two main wheels (abi3 and free-threaded 3.14t), clippy,
-  docs and layering, so `main` stays green.
+- **Pull request:** the fast gates (format, clippy, lint, deny, machete, layering, protos, policy, docs, Python
+  quality, which also lints the workflow helpers in `.github/scripts/`) and the tests of the crates you changed plus
+  every crate that depends on them (`cargo xtask coverage-scope --tests`), with diff coverage of the added lines. A
+  change that can affect every crate (the root `Cargo.toml` or `Cargo.lock`, toolchain or lint configuration,
+  `.cargo/`, protos, `.config/`, shared test data, `ci.yml`, the actions under `.github/actions/` and the test-stage
+  helper `.github/scripts/stage-args.py`, any file under `bench/queries/`) runs the whole workspace, beside a crate's
+  own change too, and a change under `bench/src/` runs the `krishiv-cli` tests (`check_compat` reads the harness);
+  other `bench/` paths run no Rust job. The Miri jobs run on a change under `crates/krishiv-kernels/`,
+  `crates/krishiv-python/`, `crates/krishiv-arrow-bridge/` or `crates/krishiv-common/`, or to the root `Cargo.toml`,
+  `Cargo.lock`, `rust-toolchain.toml` or `ci.yml` (path gates in `ci.yml`); the AVX2 UTF-8 job runs for
+  `crates/krishiv-kernels/` and those four root files only. No other crate has a Miri job, so a pull request elsewhere
+  gets no Miri run even if it changes `unsafe` code; a change to the Python package or bindings (or any file under
+  `bench/queries/`, which the Python tests read) builds one smoke wheel (abi3, CPython 3.11) and runs the Python
+  tests; a pull request labelled `perf` runs CodSpeed on the benchmarked paths. The UI job runs only for `ui/` and
+  the committed UI assets, the proto checks only for the protos, their generators and the crates holding the
+  generated code, and the npm package's job only for `js/` or a Rust change that reaches `crates/krishiv-node`.
+  Diff coverage, the feature-gated test runs and doctests (`test-extra`) and the build-time and size budgets run in
+  the merge queue, not on the pull request: there their required checks (`diff-coverage`, `test`, `budgets`) pass at
+  once. To run them on the pull request, add the `run-full-ci` label and re-run CI. Wheel sizes are measured on
+  `main` every night.
+- **Merge queue:** the whole workspace test suite with `test-extra`, diff coverage of the queued change, the
+  build-time and size budgets (the `budget-approved` and `unsafe-reviewed` labels apply as on the pull request), the
+  two main wheels (abi3 and free-threaded 3.14t) when the wheels can change, clippy, docs and layering, so `main`
+  stays green. A failing gate takes the pull request out of the queue.
+- **Each push to `main`:** CodeQL for every language (`codeql.yml`), CodSpeed, the full wheel matrix and the
+  publish dry run (`main-push.yml`).
 - **Nightly and release branches:** each feature checked on its own (`hack`, `cargo hack check --each-feature`),
   MSRV, all Miri jobs, fuzz builds, every wheel target, `--all-features`, the golden profiles, the PySpark suites,
   compatibility runs and the release dry run. A failed nightly is fixed in one `ci/nightly-fixes-<date>` pull
   request, and a release needs a green nightly on its branch.
+
+Four light jobs of `ci.yml` (`text-lint`, `fmt`, `machete`, `layering`) run on a Celesto CI runner on pull requests
+from a branch of this repository (a trial). The merge queue, pull requests from a fork, nightly and release runs keep
+GitHub-hosted runners. To switch the four jobs back, for example when the Celesto credit is used up,
+set the repository variable `KRISHIV_CELESTO` to `off` (Settings > Secrets and variables > Actions > Variables) and
+re-run CI; there is no automatic fallback, so without credit these jobs stay queued. Delete the variable to use Celesto
+again.
 
 Full coverage with the Codecov upload runs once a day on `main` only (`coverage-main.yml`, or a manual dispatch on
 `main`); release branches do not get it.

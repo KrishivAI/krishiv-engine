@@ -61,6 +61,7 @@ DEEP_LINKS = (
     "queries",
     "history",
     "sessions",
+    "streams",
     "workload",
     "advisor",
     "resources",
@@ -119,6 +120,46 @@ SESSION_B = "01932a40-2b00-7b01-8001-5e55100000b2"
 SESSION_C = "01932a40-2b00-7b01-8001-5e55100000c3"
 SESSION_XSS = "01932a40-2b00-7b01-8001-5e55100000d4"
 MINUTE = 60_000_000
+
+
+def fresh_streams() -> list[dict]:
+    """The streams of a server (`system.streams`) as `/api/internal/streams` orders them: the running ones
+    first, each part newest first; times count back from now."""
+    now = int(time.time() * 1_000_000)
+    return [
+        {
+            "stream_id": "st-orders-0001",
+            "name": "orders",
+            "principal": "ann",
+            "state": "running",
+            "started_at": now - 40 * MINUTE,
+            "last_progress_at": now - 3_000_000,
+            "delivery_guarantee": "exactly_once",
+            "source_lag": 1200,
+            "watermark_lag_ms": 350,
+            "input_rows_per_sec": 5400.5,
+            "epoch_latency_ms": 80,
+            "last_checkpoint_at": now - 2 * MINUTE,
+            "checkpoint_duration_ms": 40,
+            "checkpoint_size_bytes": 2048,
+            "checkpoint_alignment_ms": 5,
+            "backpressure_ratio": 0.62,
+            "state_size_bytes": 4_194_304,
+            "late_rows_dropped": 3,
+            "error": None,
+        },
+        {
+            "stream_id": "st-clicks-0002",
+            "name": None,
+            "principal": "bob",
+            "state": "failed",
+            "started_at": now - 90 * MINUTE,
+            "last_progress_at": None,
+            "delivery_guarantee": "at_least_once",
+            "late_rows_dropped": 0,
+            "error": "source unreachable",
+        },
+    ]
 
 
 def fresh_sessions() -> list[dict]:
@@ -525,6 +566,8 @@ def route(
     # have none of those pages.
     if path == "/api/internal/sessions" and mode == "server":
         return {"sessions": sessions or [], "truncated": False}
+    if path == "/api/internal/streams" and mode == "server":
+        return {"streams": fresh_streams(), "truncated": False}
     if path == "/api/internal/groups" and mode == "server":
         return {"groups": groups or []}
     if path == "/api/internal/advice" and mode == "server":

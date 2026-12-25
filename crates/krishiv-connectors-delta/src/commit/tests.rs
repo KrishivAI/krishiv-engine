@@ -60,9 +60,14 @@ impl Env {
     }
 
     fn with_limits(limits: DeltaLimits) -> Self {
+        Self::of(&fixture(), limits)
+    }
+
+    /// A copy of the oracle table at `table`.
+    fn of(table: &Path, limits: DeltaLimits) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("t");
-        copy_dir(&fixture(), &dir);
+        copy_dir(table, &dir);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -298,6 +303,8 @@ fn staged(write_id: &str, adds: Vec<RecordBatch>, read_set: ReadSet) -> StagedCo
         dv_descriptors: std::collections::HashMap::new(),
         read_set,
         user_metadata: None,
+        sink: None,
+        actions: crate::commit::actions::TableActions::default(),
     }
 }
 
@@ -1164,3 +1171,217 @@ fn retry_limits_come_from_the_config() {
     assert_eq!(l.timeout, std::time::Duration::from_secs(5));
     assert_eq!(l.backoff_min, RetryLimits::default().backoff_min);
 }
+
+mod writer;
+
+#[test]
+fn vacuum_start_and_end_commit_with_no_actions() {
+    use crate::vacuum::{StartInfo, end, start};
+    let env = Env::new();
+    let s = env.snapshot();
+    let info = StartInfo {
+        retention_check: true,
+        default_retention_ms: 604_800_000,
+        specified_retention_ms: None,
+        files_to_delete: 0,
+        size_to_delete: 0,
+    };
+    let c = env.commit(&s, start("t", "v1", &info)).unwrap();
+    assert_eq!(c.version, 2);
+    // A concurrent append between the two: both are blind, neither conflicts.
+    let s2 = env.snapshot();
+    env.commit(
+        &s2,
+        staged(
+            "w1",
+            vec![add("x/1.parquet", Some("x"))],
+            ReadSet::default(),
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        env.commit(&s2, end("t", "v1", Some((3, 4))))
+            .unwrap()
+            .version,
+        4
+    );
+    let s4 = env.snapshot();
+    assert_eq!(env.commit(&s4, end("t", "v2", None)).unwrap().version, 5);
+    let info = |v| {
+        let log = env.log(v);
+        assert_eq!(log.len(), 1, "only commitInfo at version {v}");
+        log[0]["commitInfo"].clone()
+    };
+    let st = info(2);
+    assert_eq!(st["operation"], "VACUUM START");
+    assert_eq!(st["operationParameters"]["retentionCheckEnabled"], "true");
+    assert_eq!(
+        st["operationParameters"]["defaultRetentionMillis"],
+        "604800000"
+    );
+    assert!(
+        st["operationParameters"]
+            .get("specifiedRetentionMillis")
+            .is_none()
+    );
+    assert_eq!(st["operationMetrics"]["numFilesToDelete"], "0");
+    assert_eq!(st["operationMetrics"]["sizeOfDataToDelete"], "0");
+    let done = info(4);
+    assert_eq!(done["operation"], "VACUUM END");
+    assert_eq!(done["operationParameters"]["status"], "COMPLETED");
+    assert_eq!(done["operationMetrics"]["numDeletedFiles"], "3");
+    assert_eq!(done["operationMetrics"]["numVacuumedDirectories"], "4");
+    let failed = info(5);
+    assert_eq!(failed["operationParameters"]["status"], "FAILED");
+    assert!(failed.get("operationMetrics").is_none());
+}
+
+/// A metadata-only commit of the table at `snapshot`: its own metaData with `description` set.
+fn describe(snapshot: &SnapshotRef, description: &str) -> metadata::MetadataCommit {
+    let mut body = serde_json::to_value(snapshot.table_configuration().metadata()).unwrap();
+    body.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+    body["description"] = json!(description);
+    let mut parameters = serde_json::Map::new();
+    parameters.insert("properties".to_owned(), json!("{\"comment\":\"x\"}"));
+    metadata::MetadataCommit {
+        table: "delta.`t`".to_owned(),
+        operation: "SET TBLPROPERTIES".to_owned(),
+        parameters,
+        metadata: body,
+        protocol: None,
+        user_metadata: Some("um".to_owned()),
+    }
+}
+
+#[test]
+fn a_metadata_commit_writes_the_commit_info_and_the_metadata() {
+    let env = Env::new();
+    let s = env.snapshot();
+    let c = env
+        .rt
+        .block_on(metadata::commit_metadata(
+            &env.engine,
+            &s,
+            describe(&s, "a table"),
+            fast(),
+        ))
+        .unwrap();
+    assert_eq!((c.version, c.attempts), (2, 1));
+    let log = env.log(2);
+    let info = log.iter().find_map(|a| a.get("commitInfo")).unwrap();
+    assert_eq!(info["operation"], "SET TBLPROPERTIES");
+    assert_eq!(
+        info["operationParameters"]["properties"],
+        "{\"comment\":\"x\"}"
+    );
+    assert_eq!(info["readVersion"], 1);
+    assert_eq!(info["isBlindAppend"], true);
+    assert_eq!(info["isolationLevel"], "Serializable");
+    assert_eq!(info["userMetadata"], "um");
+    assert!(info["tags"][WRITE_ID_TAG].is_string());
+    let meta = log.iter().find_map(|a| a.get("metaData")).unwrap();
+    assert_eq!(meta["description"], "a table");
+    assert_eq!(meta["partitionColumns"], json!(["p", "n", "d", "ts"]));
+    // The kernel reads it back.
+    let after = env.snapshot();
+    assert_eq!(after.version(), 2);
+    assert_eq!(
+        after.table_configuration().metadata().description(),
+        Some("a table")
+    );
+}
+
+#[test]
+fn a_metadata_commit_is_made_again_after_a_data_winner() {
+    let env = Env::new();
+    let s = env.snapshot();
+    env.write_commit(2, &other_append("w/1.parquet", "x"));
+    let c = env
+        .rt
+        .block_on(metadata::commit_metadata(
+            &env.engine,
+            &s,
+            describe(&s, "a table"),
+            fast(),
+        ))
+        .unwrap();
+    assert_eq!(c.version, 3);
+    let log = env.log(3);
+    let info = log.iter().find_map(|a| a.get("commitInfo")).unwrap();
+    assert_eq!(info["readVersion"], 2);
+    assert!(
+        log.iter()
+            .any(|a| a["metaData"]["description"] == "a table")
+    );
+}
+
+#[test]
+fn a_metadata_commit_fails_after_a_metadata_or_protocol_winner() {
+    let commit_info = json!({"commitInfo": {"operation": "SET TBLPROPERTIES", "timestamp": 1}});
+    let env = Env::new();
+    let s = env.snapshot();
+    env.write_commit(
+        2,
+        &[
+            commit_info.clone(),
+            metadata_partitioned_by(&["p", "n", "d", "ts"]),
+        ],
+    );
+    let e = env
+        .rt
+        .block_on(metadata::commit_metadata(
+            &env.engine,
+            &s,
+            describe(&s, "a table"),
+            fast(),
+        ))
+        .unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::DeltaMetadataChanged, "{e}");
+    assert_eq!(env.latest(), 2, "nothing was written");
+
+    let env = Env::new();
+    let s = env.snapshot();
+    env.write_commit(
+        2,
+        &[
+            commit_info,
+            json!({"protocol": {"minReaderVersion": 1, "minWriterVersion": 1}}),
+        ],
+    );
+    let e = env
+        .rt
+        .block_on(metadata::commit_metadata(
+            &env.engine,
+            &s,
+            describe(&s, "a table"),
+            fast(),
+        ))
+        .unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::DeltaProtocolChanged, "{e}");
+}
+
+#[test]
+fn a_metadata_commit_the_reader_would_refuse_is_never_written() {
+    let env = Env::with_limits(DeltaLimits {
+        max_metadata_bytes: 4000,
+        ..DeltaLimits::default()
+    });
+    let s = env.snapshot();
+    let e = env
+        .rt
+        .block_on(metadata::commit_metadata(
+            &env.engine,
+            &s,
+            describe(&s, &"x".repeat(4000)),
+            fast(),
+        ))
+        .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivCatalogLimitExceeded,
+        "{e}"
+    );
+    assert_eq!(env.latest(), 1, "nothing was written");
+}
+
+mod sink;

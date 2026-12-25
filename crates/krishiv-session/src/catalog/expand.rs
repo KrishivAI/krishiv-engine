@@ -148,7 +148,7 @@ fn view_read(
 }
 
 impl Expander<'_> {
-    /// Refuses the time travel clause where the relation it rides on resolves to something Spark cannot travel:
+    /// Refuses the time travel clause, or the time travel read options, where the relation it rides on resolves to something Spark cannot travel:
     /// a `WITH` definition and a temporary view (named as written), and a path (`format`.`path`). A table and a
     /// permanent view are refused where they resolve (`expand_stored`, and the read check for a table).
     fn refuse_time_travel_here(
@@ -163,26 +163,36 @@ impl Expander<'_> {
             ReadSource::Files {
                 format,
                 paths,
-                options,
+                time_travel: Some(_),
                 ..
-            } if options.contains_key(krishiv_plan::TIME_TRAVEL_OPTION) => {
+            } => {
                 let path = paths
                     .first()
                     .and_then(|p| p.as_plain())
                     .unwrap_or("<redacted>");
                 format!("{}.{}", quote(format), quote(path))
             }
-            ReadSource::Table { name, options }
-                if options.contains_key(krishiv_plan::TIME_TRAVEL_OPTION) =>
-            {
+            ReadSource::Table {
+                name,
+                time_travel,
+                options,
+            } => {
+                // The clause and the options refuse the same relations, with the options' own errors.
+                let refusal = |relation_id: String| match time_travel {
+                    Some(_) => Some(
+                        krishiv_common::error::UnsupportedFeatureTimeTravel { relation_id }.into(),
+                    ),
+                    None => super::declared::option_travel_refusal(options, || relation_id)
+                        .or_else(|| super::declared::option_feed_refusal(options)),
+                };
+                if refusal(String::new()).is_none() {
+                    return Ok(());
+                }
                 // A temporary relation named `session.v`, whatever `WITH` defines.
                 if let Some(view) = self.session_view_name(name)
                     && self.catalog.exists(view, self.case_sensitive)
                 {
-                    return Err(krishiv_common::error::UnsupportedFeatureTimeTravel {
-                        relation_id: quote(view),
-                    }
-                    .into());
+                    return refusal(quote(view)).map_or(Ok(()), Err);
                 }
                 let bare = match name.as_slice() {
                     [bare] => bare,
@@ -194,10 +204,8 @@ impl Expander<'_> {
                         {
                             return Ok(());
                         }
-                        return Err(krishiv_common::error::UnsupportedFeatureTimeTravel {
-                            relation_id: format!("{}.{}", quote(GLOBAL_NAMESPACE), quote(view)),
-                        }
-                        .into());
+                        return refusal(format!("{}.{}", quote(GLOBAL_NAMESPACE), quote(view)))
+                            .map_or(Ok(()), Err);
                     }
                     _ => return Ok(()),
                 };
@@ -206,10 +214,14 @@ impl Expander<'_> {
                     .any(|c| same_name(c, bare, self.case_sensitive));
                 let temporary =
                     self.view_namespace.is_none() && self.catalog.exists(bare, self.case_sensitive);
-                if !cte && !temporary {
+                // A `WITH` definition refuses the clause and a change feed range; other
+                // options on one are not a travel.
+                let dropped = time_travel.is_none()
+                    && super::declared::option_feed_refusal(options).is_none();
+                if (!cte && !temporary) || (cte && dropped) {
                     return Ok(());
                 }
-                quote(bare)
+                return refusal(quote(bare)).map_or(Ok(()), Err);
             }
             _ => return Ok(()),
         };
@@ -301,10 +313,12 @@ impl Expander<'_> {
             }
             return Ok(plan);
         }
-        // Only this walk writes the temporary-table part: a read that arrives holding it is no table.
+        // Only the session writes these parts: a read that arrives holding one is no table.
         if let PlanNode::Read(ReadSource::Table { name, .. }) = &plan.node
             && name.iter().any(|p| {
-                p == krishiv_plan::TEMPORARY_TABLE_PART || p == krishiv_plan::VIEW_CATALOG_PART
+                p == krishiv_plan::TEMPORARY_TABLE_PART
+                    || p == krishiv_plan::SHADOWING_TEMPORARY_NAMESPACE
+                    || p == krishiv_plan::VIEW_CATALOG_PART
             })
         {
             return Err(TableOrViewNotFound {
@@ -325,7 +339,11 @@ impl Expander<'_> {
         }
         // Inside a stored view a bare table name is the view's own namespace's, never a temporary view.
         if let Some(namespace) = &self.view_namespace
-            && let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node
+            && let PlanNode::Read(ReadSource::Table {
+                time_travel,
+                name,
+                options,
+            }) = &plan.node
             && let [bare] = name.as_slice()
             && !scope
                 .iter()
@@ -348,6 +366,7 @@ impl Expander<'_> {
                 })
                 .unwrap_or_else(|| namespace.clone());
             let qualified = ReadSource::Table {
+                time_travel: time_travel.clone(),
                 name: self.view_read_name(namespace, bare.clone()),
                 options: options.clone(),
             };
@@ -355,8 +374,13 @@ impl Expander<'_> {
                 Arc::new(LogicalPlan::new(PlanNode::Read(qualified)).with_origin(plan.origin));
             return self.expand_stored(plan, scope);
         }
-        if let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node
-            && options.is_empty()
+        // A view is inlined whatever options its reference carries: Spark's `resolveTempView` drops them
+        // (the time travel ones were refused above).
+        if let PlanNode::Read(ReadSource::Table {
+            time_travel: _,
+            name,
+            options: _,
+        }) = &plan.node
         {
             // A bare name (not shadowed by a `WITH` definition) is a temporary view; `global_temp.name`
             // is a global one, and `session.name` one of the session, before a database `session`.
@@ -396,7 +420,13 @@ impl Expander<'_> {
                 // Debug-quoted parts keep the part boundaries: `a.b` (one part) and `a`.`b` differ.
                 let key = format!(
                     "{:?}",
-                    name.iter().map(|p| p.to_lowercase()).collect::<Vec<_>>()
+                    name.iter()
+                        .map(|p| if self.case_sensitive {
+                            p.clone()
+                        } else {
+                            p.to_lowercase()
+                        })
+                        .collect::<Vec<_>>()
                 );
                 if self.path.contains(&key) {
                     return Err(InternalError {
@@ -404,11 +434,18 @@ impl Expander<'_> {
                     }
                     .into());
                 }
+                #[cfg(feature = "delta")]
+                let definition = match self.stored {
+                    Some(s) => crate::delta::rewrite_table_changes(definition, &s.parser)?,
+                    None => Arc::clone(definition),
+                };
+                #[cfg(not(feature = "delta"))]
+                let definition = Arc::clone(definition);
                 self.path.push(key);
                 // A view's definitions are its own: outer `WITH` names do not
                 // reach into it.
                 let outer = std::mem::replace(&mut self.binding, binding.clone());
-                let input = self.go(Arc::clone(definition), &mut Vec::new());
+                let input = self.go(definition, &mut Vec::new());
                 self.binding = outer;
                 self.path.pop();
                 let input = input?;
@@ -439,15 +476,21 @@ impl Expander<'_> {
         }
         // A temporary table that is no view is read by its bare name. Where a `WITH` definition of
         // that name would capture it, the analyzer is told it is the temporary table.
-        if let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node
+        if let PlanNode::Read(ReadSource::Table {
+            time_travel: _,
+            name,
+            options,
+        }) = &plan.node
             && let Some(view) = self.session_view_name(name)
             && self.catalog.exists(view, self.case_sensitive)
         {
+            // `refuse_time_travel_here` above refused a clause on a temporary relation, so there is none to carry.
             if scope
                 .iter()
                 .any(|c| same_name(c, view, self.case_sensitive))
             {
                 let temporary = ReadSource::Table {
+                    time_travel: None,
                     name: vec![
                         krishiv_plan::TEMPORARY_TABLE_PART.to_owned(),
                         view.to_owned(),
@@ -459,6 +502,7 @@ impl Expander<'_> {
                 ));
             }
             let bare = ReadSource::Table {
+                time_travel: None,
                 name: vec![view.to_owned()],
                 options: options.clone(),
             };
@@ -490,7 +534,12 @@ impl Expander<'_> {
         let Some(binding) = self.binding.clone() else {
             return Ok(None);
         };
-        let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node else {
+        let PlanNode::Read(ReadSource::Table {
+            name,
+            options,
+            time_travel,
+        }) = &plan.node
+        else {
             return Ok(None);
         };
         let [bare] = name.as_slice() else {
@@ -501,6 +550,7 @@ impl Expander<'_> {
                 let read = ReadSource::Table {
                     name,
                     options: options.clone(),
+                    time_travel: time_travel.clone(),
                 };
                 Arc::new(LogicalPlan::new(PlanNode::Read(read)).with_origin(plan.origin))
             };
@@ -523,8 +573,12 @@ impl Expander<'_> {
         }
         if let Some(catalog) = binding.declared_catalog() {
             let read = ReadSource::Table {
-                name: vec![catalog.to_owned(), binding.namespace.clone(), bare.clone()],
+                name: std::iter::once(catalog.to_owned())
+                    .chain(binding.declared_namespace.iter().cloned())
+                    .chain(std::iter::once(bare.clone()))
+                    .collect(),
                 options: options.clone(),
+                time_travel: time_travel.clone(),
             };
             let read = Arc::new(LogicalPlan::new(PlanNode::Read(read)).with_origin(plan.origin));
             return self.expand_stored(read, scope).map(Some);
@@ -606,18 +660,17 @@ impl Expander<'_> {
             return Ok(plan);
         };
         let plan = self.anchored(plan);
-        let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node else {
+        let PlanNode::Read(ReadSource::Table {
+            name,
+            options,
+            time_travel,
+        }) = &plan.node
+        else {
             return Ok(plan);
         };
-        let travel = options.contains_key(krishiv_plan::TIME_TRAVEL_OPTION);
-        // Other options beside the clause still reach the refusal of a view with it (Spark reports the clause).
-        if (!travel
-            && options
-                .keys()
-                .any(|k| k != krishiv_plan::TIME_TRAVEL_OPTION))
-            || scope
-                .iter()
-                .any(|c| name.len() == 1 && same_name(c, &name[0], self.case_sensitive))
+        if scope
+            .iter()
+            .any(|c| name.len() == 1 && same_name(c, &name[0], self.case_sensitive))
         {
             return Ok(plan);
         }
@@ -688,23 +741,31 @@ impl Expander<'_> {
         let Some((entry, view)) = entry.as_ref().and_then(|e| Some((e, e.view.as_ref()?))) else {
             return Ok(plan);
         };
-        if travel {
+        let relation_id = || {
+            format!(
+                "{}.{}.{}",
+                quote(CATALOG),
+                quote(&entry.namespace),
+                quote(&entry.name)
+            )
+        };
+        let refused = match time_travel {
+            Some(_) => Some(
+                krishiv_common::error::UnsupportedFeatureTimeTravel {
+                    relation_id: relation_id(),
+                }
+                .into(),
+            ),
+            None => super::declared::option_travel_refusal(options, relation_id)
+                .or_else(|| super::declared::option_feed_refusal(options)),
+        };
+        if let Some(error) = refused {
             // Spark's `failTimeTravel` names the view in full. Raised once the reads are authorized
             // (as a failure inside the view's text is), so a caller who may not read the view is
             // denied exactly as for a missing one: no existence oracle.
             if self.deferred.is_none() {
                 self.deferred_in_definer = !self.in_definer.is_empty() || view.definer.is_some();
-                self.deferred = Some(
-                    krishiv_common::error::UnsupportedFeatureTimeTravel {
-                        relation_id: format!(
-                            "{}.{}.{}",
-                            quote(CATALOG),
-                            quote(&entry.namespace),
-                            quote(&entry.name)
-                        ),
-                    }
-                    .into(),
-                );
+                self.deferred = Some(error);
             }
             return Ok(plan);
         }
@@ -785,6 +846,9 @@ impl Expander<'_> {
             stored.cte_precedence,
             self.case_sensitive,
         )?;
+        // Its `table_changes` calls are the reads they stand for before they are qualified.
+        #[cfg(feature = "delta")]
+        let text = crate::delta::rewrite_table_changes(&text, &parser)?;
         let name = vec![
             CATALOG.to_owned(),
             namespace.to_owned(),
@@ -884,6 +948,10 @@ impl Expander<'_> {
                 LogicalPlan::new(PlanNode::Project { input, exprs }).with_origin(plan.origin),
             );
         }
+        // Spark qualifies a permanent view's columns `spark_catalog.<namespace>.<view>` (it shows in a
+        // lateral join's `outer(..)` name), so the alias is those three parts (see `ALIAS_PART_SEP`).
+        let sep = ALIAS_PART_SEP;
+        let table = format!("spark_catalog{sep}{namespace}{sep}{table}");
         self.views.push(view_read(
             name,
             &table,

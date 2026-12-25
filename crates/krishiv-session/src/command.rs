@@ -38,9 +38,9 @@ use krishiv_plan::{
 };
 use krishiv_sql::ast::{
     Cache, CacheKind, ColumnDef, ColumnName, CreateFunction, CreateView, DataTypeSpec, DdlName,
-    DeclareVariable, DropVariable, Expr, ExprKind, FunctionBodyKind, FunctionReturnsKind, Ident,
-    ObjectName, Refresh, RefreshKind, Reset, Set, SetKind, SetVariable, SetVariableKind, Span,
-    SqlDataAccess, TimeZone,
+    DeclareVariable, DropVariable, FunctionBodyKind, FunctionReturnsKind, Ident, ObjectName,
+    Refresh, RefreshKind, Reset, Set, SetKind, SetVariable, SetVariableKind, Span, SqlDataAccess,
+    TimeZone,
 };
 use krishiv_types::DataType;
 
@@ -49,7 +49,7 @@ use self::default_row::{default_row_query, row_query_has_embedded_default};
 use crate::analyze::command_schema as cols;
 pub(crate) use crate::arrow_values::{arrow_field_value, arrow_value, declared_value};
 use crate::catalog::{TempTable, ViewBinding};
-use crate::catalog::{is_reserved_view_name, reserved_temp_view_name};
+use crate::catalog::{is_unwritable_view_name, reserved_temp_view_name};
 use crate::column::Column;
 use crate::conf::{RuntimeConf, shown};
 use crate::dataframe::DataFrame;
@@ -159,11 +159,18 @@ impl Session {
                     }
                     .into());
                 }
-                self.authorize_set_key(key).await?;
+                // `SET hivevar:name = v` stores `name`, which `${name}` reads
+                // (Spark's `SetCommand.VariableName`); the row shows the key
+                // as written. `hiveconf:` and other prefixes stay in the key.
+                let stored = key
+                    .strip_prefix("hivevar:")
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(key);
+                self.authorize_set_key(stored).await?;
                 // The assignment sets through the session configuration,
                 // so validation and error classes are its own; the row
                 // shows the value as written, as in Spark.
-                self.conf().set(key, value)?;
+                self.conf().set(stored, value)?;
                 self.string_frame(
                     cols::SET,
                     vec![vec![Some(key.clone()), Some(value.clone())]],
@@ -273,7 +280,7 @@ impl Session {
         } else {
             quote(&v.name.value)
         };
-        if is_reserved_view_name(&v.name.value) {
+        if is_unwritable_view_name(&v.name.value) {
             return Err(reserved_temp_view_name(&v.name.value));
         }
         if v.or_replace && v.if_not_exists {
@@ -402,7 +409,7 @@ impl Session {
         )
         .bound(binding);
         if v.or_replace {
-            self.state.catalog.put(&key, table);
+            self.state.catalog.put(&key, table, case_sensitive);
         } else if !self.state.catalog.put_new(&key, table, case_sensitive) {
             // Another statement created the name while this one analyzed its query.
             return Err(TempTableOrViewAlreadyExists {
@@ -410,7 +417,7 @@ impl Session {
             }
             .into());
         }
-        self.state.cache.forget_table(&v.name.value);
+        self.state.cache.forget_view(&v.name.value, case_sensitive);
         self.empty_frame().await
     }
 
@@ -576,21 +583,18 @@ impl Session {
                 let frame = self
                     .table(&quoted_name(&parts))
                     .persist_as(level, Some(&label));
-                let filled = if *lazy {
-                    frame.is_cached().await.map(drop)
-                } else {
-                    // Spark plans the relation itself: a metric-view read no aggregate rewrote fails
-                    // there (the count's own aggregate would rewrite it).
-                    match frame.analysis().await {
-                        Ok(a) => {
-                            match krishiv_plan::analyzer::refuse_unplannable(a.analyzed.plan.root())
-                            {
-                                Ok(()) => frame.count().await.map(drop),
-                                Err(e) => Err(e),
-                            }
+                // Spark plans the relation itself, `LAZY` too (`cacheQuery` builds the in-memory
+                // relation's physical plan at registration): a metric-view read no aggregate
+                // rewrote fails there (the count's own aggregate would rewrite it).
+                let filled = match frame.analysis().await {
+                    Ok(a) => {
+                        match krishiv_plan::analyzer::refuse_unplannable(a.analyzed.plan.root()) {
+                            Ok(()) if *lazy => frame.is_cached().await.map(drop),
+                            Ok(()) => frame.clone().internal().count().await.map(drop),
+                            Err(e) => Err(e),
                         }
-                        Err(e) => Err(e),
                     }
+                    Err(e) => Err(e),
                 };
                 if let Err(error) = filled {
                     // A failed `CACHE TABLE` leaves nothing cached, nor the view `AS query` made.
@@ -654,6 +658,9 @@ impl Session {
                 if let DdlName::Parts(name) = name {
                     self.refresh_function(name).await?;
                 }
+            }
+            RefreshKind::MaterializedView { .. } => {
+                return Err(unsupported("REFRESH MATERIALIZED VIEW"));
             }
             RefreshKind::Path { .. } => {
                 self.refresh_files();
@@ -1839,7 +1846,7 @@ impl Session {
         // The query is listed under the command it is evaluated for, when there is one.
         let run = async {
             let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
-            let mut stream = self.run(&physical, &analysis.env).await?;
+            let mut stream = self.run_internal(&physical, &analysis.env).await?;
             let mut out = Vec::new();
             while let Some(batch) = stream.next().await {
                 out.push(batch?);
@@ -1952,48 +1959,19 @@ fn map_variable_error(
         _ => error.with_query_context(at(expr_span)),
     }
 }
+
 /// Whether `e` is exactly the bare `DEFAULT` keyword (through
 /// parentheses): `SET var = DEFAULT` reads the variable's default.
 pub(crate) use krishiv_sql::is_bare_default;
 
-/// Whether any node of the top-level expression tree `e` (windows
-/// included) matches `pred`. Subquery plans are not crossed: a `Query` is
-/// not an [`Expr`], so a `DEFAULT` inside one still resolves as a column
-/// there, and a subquery inside one is not the top-level subquery these
-/// checks look for.
-fn expr_any(e: &Expr, pred: &dyn Fn(&Expr) -> bool) -> bool {
-    let mut stack = vec![e];
-    while let Some(node) = stack.pop() {
-        if pred(node) {
-            return true;
-        }
-        node.for_each_child(&mut |child| stack.push(child));
-    }
-    false
-}
-
-/// Whether the top-level expression tree holds a bare `DEFAULT` that is
-/// not the whole value: there it cannot read a default, as in Spark.
-pub(crate) fn contains_default(e: &Expr) -> bool {
-    expr_any(e, &is_bare_default)
-}
-
-/// Whether the top-level expression tree holds a subquery: a default
-/// cannot hold one, as in Spark.
-pub(crate) fn contains_subquery(e: &Expr) -> bool {
-    expr_any(e, &|node| {
-        matches!(
-            node.kind,
-            ExprKind::Exists(_) | ExprKind::Subquery(_) | ExprKind::InSubquery { .. }
-        )
-    })
-}
-
 mod cache_level;
 mod default_row;
 mod drop_view;
+mod expr_scan;
 mod frames;
 mod persisted_function;
+
+pub(crate) use expr_scan::{contains_default, contains_subquery};
 
 #[cfg(test)]
 mod tests;

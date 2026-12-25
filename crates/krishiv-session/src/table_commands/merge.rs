@@ -48,8 +48,9 @@
 //! refused), Spark's own `MERGE_CARDINALITY_VIOLATION` rule (a table with
 //! [`CardinalityRule::SparkMergeCardinality`] is refused until its oracle exists),
 //! `spark.sql.caseSensitive = true` (refused), nested assignment keys and column defaults for an
-//! omitted `INSERT` column (`NULL` is written).
+//! omitted `INSERT` column (its default, else `NULL`, is written).
 
+use krishiv_common::error::ErrorClass;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -58,11 +59,13 @@ use arrow_array::types::Int64Type;
 use arrow_array::{Array, RecordBatch};
 use arrow_schema::DataType as ArrowType;
 use futures::StreamExt;
-use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    KrishivError, KrishivUnsupportedFeature, UnsupportedFeatureTableOperation,
+};
 use krishiv_exec::physical::{PhysNode, TableWriteRequest};
 use krishiv_exec::planner::{
-    CardinalityRule, MERGE_ON_READ_OPTION, ROW_WRITE_COLUMN, RowLevelCounts, RowLevelOperation,
-    RowLevelWrite, TableProviderResolver as _,
+    CardinalityRule, MERGE_ON_READ_OPTION, ROW_WRITE_COLUMN, ReadContext, ReadFiles,
+    RowLevelCounts, RowLevelOperation, RowLevelWrite, TableProviderResolver as _,
 };
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
 use krishiv_plan::analyzer::TableColumn;
@@ -245,15 +248,19 @@ impl Session {
         &self,
         m: &MergeStatement,
     ) -> Result<Option<DataFrame>, KrishivError> {
-        let plain = self.with_locals(Vec::new());
+        // The target is opened as a write target, so its files are written with a write key.
+        let plain = self.for_rewrite();
         let Ok(probe) = plain
             .analyze_variable_query(&format!("SELECT * FROM {}", m.target))
             .await
         else {
             return Ok(None);
         };
-        let Ok((_, physical)) = plain.physical(&probe.analyzed, &probe.env).await else {
-            return Ok(None);
+        let physical = match plain.physical(&probe.analyzed, &probe.env).await {
+            Ok((_, physical)) => physical,
+            // A catalog that refuses the write is the statement's error, not a missing ability.
+            Err(e) if e.error_class() == ErrorClass::KrishivCatalogFailure => return Err(e),
+            Err(_) => return Ok(None),
         };
         let Some(scan) = first_scan(physical.root()) else {
             return Ok(None);
@@ -390,7 +397,7 @@ impl Session {
             // counts `numSourceRows` in the same pass (`incrSourceRowCountExpr`).
             None if insert_only => None,
             // Only the metric needs it.
-            None => Some(held.frame.count().await?),
+            None => Some(held.frame.clone().internal().count().await?),
         };
         let materialize_ms = if held.kind == super::merge_source::SourceKind::Spilled {
             materialize_started.elapsed().as_millis()
@@ -491,7 +498,7 @@ impl Session {
             ]);
             // Folded a batch at a time: the summary (a row per file and action) is not held.
             let mut fold = FoundFold::new(resolved.len());
-            let mut stream = per_file.execute_stream().await?;
+            let mut stream = per_file.internal().execute_stream().await?;
             while let Some(batch) = stream.next().await {
                 fold.add(&batch?)?;
             }
@@ -643,8 +650,9 @@ impl Session {
             m.target.clone(),
             Arc::clone(physical.schema()),
             found.touched.clone(),
-            read_filter,
-        );
+            read_filter.clone(),
+        )
+        .with_read(Some(ReadContext::new(read_filter, ReadFiles::Unknown)));
         request.write_id = Some(crate::session::job_uuid());
         let count_of = |pick: &dyn Fn(&Resolved) -> bool| -> u64 {
             resolved
@@ -703,9 +711,10 @@ impl Session {
             std::mem::take(&mut request.options),
             &analysis.env.config,
         );
-        let plan = physical.into_table_write(target, TableWriteRequest::RowLevel(request));
+        let plan =
+            physical.map(|p| p.into_table_write(target, TableWriteRequest::RowLevel(request)));
         let written = async {
-            let mut stream = self.run(&plan, &analysis.env).await?;
+            let mut stream = self.run_internal(&plan, &analysis.env).await?;
             while let Some(batch) = stream.next().await {
                 batch?;
             }
@@ -947,6 +956,37 @@ impl Session {
             .row_level_target_checked(&m.target, "MERGE INTO TABLE", &env, &changes, original)
             .await?;
         let (name, quoted) = target.clone();
+        // `DEFAULT` in a clause: delta-spark 4.4.1 on Spark 4.2.0 fails there with an
+        // `INTERNAL_ERROR` (its `DELTA_MERGE_UNRESOLVED_EXPRESSION` is missing from Spark's
+        // registry, `DEFAULTS.json` `update_and_merge`), so Krishiv refuses it by name rather than
+        // guess what it would write. The refusal covers every MERGE target, not only Delta
+        // (a `DEFAULT` there wrote NULL before). An `INSERT` column list that leaves a column out still takes
+        // the column's default.
+        let defaulted = m.clauses.iter().any(|c| match &c.action {
+            MergeAction::Update(assignments) => assignments
+                .iter()
+                .any(|a| crate::command::is_bare_default(&a.value)),
+            MergeAction::Insert(MergeInsert::Values { values, .. }) => {
+                values.iter().any(crate::command::is_bare_default)
+            }
+            _ => false,
+        });
+        if defaulted {
+            return Err(UnsupportedFeatureTableOperation {
+                table_name: quoted,
+                operation: "MERGE INTO TABLE with DEFAULT in a clause".to_owned(),
+            }
+            .into());
+        }
+        // The target's columns and defaults as its log has them now (a path target has no entry).
+        let target_columns = self
+            .target_columns(
+                &name,
+                &quoted,
+                self.declared_write_parts(&m.target, &env)?,
+                &env,
+            )
+            .await?;
         let slice = |span: krishiv_sql::ast::Span| {
             original
                 .get(span.start..span.end)
@@ -1045,8 +1085,8 @@ impl Session {
                 MergeAction::Insert(MergeInsert::Star) => ClauseAction::InsertStar,
                 MergeAction::Insert(MergeInsert::Values {
                     columns, values, ..
-                }) => ClauseAction::Insert(
-                    columns
+                }) => {
+                    let mut assignments: Vec<Assignment> = columns
                         .iter()
                         .zip(values)
                         .map(|(c, v)| {
@@ -1057,8 +1097,26 @@ impl Session {
                                 value: (!crate::command::is_bare_default(v)).then(|| slice(v.span)),
                             }
                         })
-                        .collect(),
-                ),
+                        .collect();
+                    // A column the clause leaves out takes its default (Spark's
+                    // `ResolveDefaultColumns` on the `INSERT` action; `DEFAULTS.json`
+                    // `update_and_merge`), else `NULL`.
+                    if let Some(columns) = &target_columns {
+                        for c in columns {
+                            let written = assignments
+                                .iter()
+                                .any(|a| !a.nested && a.column.eq_ignore_ascii_case(&c.name));
+                            if let (false, Some(d)) = (written, &c.default) {
+                                assignments.push(Assignment {
+                                    nested: false,
+                                    column: c.name.clone(),
+                                    value: Some(format!("CAST(({d}) AS {})", c.data_type.sql())),
+                                });
+                            }
+                        }
+                    }
+                    ClauseAction::Insert(assignments)
+                }
                 _ => return Err(internal("a MERGE action of an unknown form".to_owned())),
             };
             clauses.push(MergeClause {
@@ -1090,7 +1148,14 @@ impl Session {
             return Ok(done);
         }
         // No MERGE-capable row-level table: the refusal path, on the target already checked.
-        self.exec_row_level_change_on(target, None, "MERGE INTO TABLE", &changes, original)
-            .await
+        self.exec_row_level_change_on(
+            &m.target,
+            target,
+            None,
+            "MERGE INTO TABLE",
+            &changes,
+            original,
+        )
+        .await
     }
 }

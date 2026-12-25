@@ -2,6 +2,8 @@
 //! Lowering the select list, GROUP BY and the FROM clause: relations, joins, PIVOT, UNPIVOT and sampling.
 
 use super::*;
+use crate::ast::{TemporalClause, TemporalKind};
+use krishiv_plan::{TableVersionSpec, TimeTravel};
 
 impl Lowerer {
     pub(super) fn select_list(&mut self, s: &Select, input: LogicalPlan) -> R<LogicalPlan> {
@@ -85,6 +87,7 @@ impl Lowerer {
                     input: arc(plan),
                     grouping,
                     aggregates: items,
+                    unsorted_map_keys_from: None,
                 },
                 s.span,
             );
@@ -765,6 +768,23 @@ impl Lowerer {
         })
     }
 
+    /// A table reference's time-travel clause, typed: a version as its text (an integer
+    /// literal stringified, as Spark's `TimeTravelSpec`), a timestamp as its lowered
+    /// expression, which analysis evaluates. A timestamp expression the lowering cannot
+    /// represent stays [`TimeTravel::Unlowered`]: the read is refused all the same.
+    fn time_travel(&mut self, t: &TemporalClause) -> TimeTravel {
+        match (t.kind, &t.value.kind) {
+            (
+                TemporalKind::Version,
+                ExprKind::Literal(Literal::Number { text, .. } | Literal::String(text)),
+            ) => TimeTravel::Spec(TableVersionSpec::Version(text.clone())),
+            _ => match self.expr(&t.value) {
+                Ok(e) => TimeTravel::Timestamp(arc(e)),
+                Err(_) => TimeTravel::Unlowered,
+            },
+        }
+    }
+
     /// The relation of `tf`, before its sample and alias.
     pub(super) fn factor_relation(&mut self, tf: &TableFactor) -> R<LogicalPlan> {
         let plan = match &tf.kind {
@@ -774,18 +794,10 @@ impl Lowerer {
                 options,
             } => {
                 let mut opts = BTreeMap::new();
-                if let Some(t) = temporal {
-                    // No table reads an older version yet. Spark raises the error where the
-                    // relation resolves (a missing table is `TABLE_OR_VIEW_NOT_FOUND` first), so
-                    // the clause rides on the read for the session to refuse then.
-                    opts.insert(
-                        krishiv_plan::TIME_TRAVEL_OPTION.to_owned(),
-                        OptionValue::from_user(
-                            krishiv_plan::TIME_TRAVEL_OPTION,
-                            format!("{:?}", t.kind),
-                        ),
-                    );
-                }
+                // No table reads an older version yet. Spark raises the error where the
+                // relation resolves (a missing table is `TABLE_OR_VIEW_NOT_FOUND` first), so
+                // the clause rides on the read for the session to refuse then.
+                let travel = temporal.as_ref().map(|t| self.time_travel(t));
                 for o in options {
                     let key: Vec<&str> = o.key.parts.iter().map(|p| p.value.as_str()).collect();
                     let key = key.join(".");
@@ -808,10 +820,11 @@ impl Lowerer {
                         vec![OptionValue::from_user("path", path.value.clone())],
                         opts,
                     ),
-                    _ => ReadSource::Table {
-                        name: parts,
-                        options: opts,
-                    },
+                    _ => ReadSource::table(parts, opts),
+                };
+                let source = match travel {
+                    Some(t) => source.with_time_travel(t),
+                    None => source,
                 };
                 self.node(PlanNode::Read(source), name.span)
             }
@@ -863,6 +876,7 @@ impl Lowerer {
                 name,
                 dynamic_name,
                 args,
+                builtin,
             } => {
                 if dynamic_name.is_some() {
                     return Err(unsupported("table-valued functions", tf.span));
@@ -870,6 +884,13 @@ impl Lowerer {
                 if name.parts.len() > 3 {
                     return Err(unsupported("table-valued functions", tf.span));
                 }
+                // The name a generator is known by: unqualified, or (Spark 4.2 on)
+                // qualified `builtin` / `system.builtin`.
+                let generator_name = match &name.parts[..] {
+                    [bare] => Some(bare),
+                    [.., bare] if *builtin => Some(bare),
+                    _ => None,
+                };
                 // A named argument (`f(x => 1)`) travels as an `Alias`; the
                 // analyzer binds it for a SQL-bodied function and refuses it
                 // for any other table function. A `TABLE(...)` argument is a
@@ -882,14 +903,14 @@ impl Lowerer {
                             crate::ast::ExprKind::TableArgument(t) => {
                                 // Only an unqualified generator (not `stack`) has the
                                 // one parameter name; a Python table function names its own.
-                                if name.parts.len() == 1
-                                    && !name.parts[0].value.eq_ignore_ascii_case("stack")
+                                if let Some(g) = generator_name
+                                    && !g.value.eq_ignore_ascii_case("stack")
                                     && krishiv_plan::GeneratorKind::of_name(
-                                        &name.parts[0].value.to_ascii_lowercase(),
+                                        &g.value.to_ascii_lowercase(),
                                     )
                                     .is_some()
                                 {
-                                    Self::check_generator_param(&name.parts[0], a)?;
+                                    Self::check_generator_param(g, a)?;
                                 }
                                 arc(self.table_argument(t, a.expr.span)?)
                             }
@@ -909,16 +930,18 @@ impl Lowerer {
                     .collect::<R<Vec<_>>>()?;
                 // A generator as a table: `FROM explode(array(1, 2))`
                 // generates from one empty row.
-                let lname = name.parts[0].value.to_ascii_lowercase();
-                let (kind, outer) = match lname.as_str() {
-                    "stack" => (Some(krishiv_plan::GeneratorKind::Inline), false),
-                    other => krishiv_plan::GeneratorKind::of_name(other)
+                let lname = generator_name.map(|g| g.value.to_ascii_lowercase());
+                let (kind, outer) = match lname.as_deref() {
+                    None => (None, false),
+                    Some("stack") => (Some(krishiv_plan::GeneratorKind::Inline), false),
+                    Some(other) => krishiv_plan::GeneratorKind::of_name(other)
                         .map_or((None, false), |(k, o)| (Some(k), o)),
                 };
                 // `FROM json_tuple(..)` stays a table function: the analyzer
                 // runs it as the select list `SELECT json_tuple(..)` over one
                 // row, and its alias-count error differs from a subquery's.
-                if let (Some(kind), 1) = (kind, name.parts.len()) {
+                if let (Some(kind), Some(gname)) = (kind, generator_name) {
+                    let lname = gname.value.to_ascii_lowercase();
                     // A `TABLE(...)` argument reaches the analyzer, which
                     // types it and refuses it as Spark does.
                     // `stack` checks its arguments in `generator_arg` first (no names, at least two).
@@ -930,9 +953,9 @@ impl Lowerer {
                                 ExprNode::Alias { expr, .. } => Arc::clone(expr),
                                 _ => Arc::clone(&lowered[0]),
                             },
-                            _ => self.generator_arg(&name.parts[0], args, tf.span)?,
+                            _ => self.generator_arg(gname, args, tf.span)?,
                         },
-                        _ => self.generator_arg(&name.parts[0], args, tf.span)?,
+                        _ => self.generator_arg(gname, args, tf.span)?,
                     };
                     let one_row = self.node(PlanNode::OneRowRelation, tf.span);
                     self.node(

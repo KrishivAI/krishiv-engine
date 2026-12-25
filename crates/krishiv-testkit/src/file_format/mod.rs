@@ -49,6 +49,7 @@ pub mod drive;
 pub mod json;
 pub mod mock;
 pub mod parquet;
+pub mod xml;
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -128,6 +129,11 @@ pub trait FormatFixture: Send + Sync {
     /// Whether the format preserves field ids for [`FieldMapping::FieldId`]
     /// (Avro has no field ids, so the field-id check does not apply to it).
     fn supports_field_ids(&self) -> bool {
+        true
+    }
+    /// Whether the format holds U+0000 in a string (XML 1.0 cannot): the
+    /// generated strings carry `\t` in its place when not.
+    fn holds_nul(&self) -> bool {
         true
     }
     /// How scans and writes run: the framework's loops ([`drive::Direct`],
@@ -484,9 +490,9 @@ pub fn round_trip(fx: &dyn FormatFixture) -> SuiteResult {
         .collect();
     let schema = Arc::new(Schema::new(fields));
     let batches = vec![
-        data::batch(&schema, 1700, 1)?,
-        data::batch(&schema, 0, 2)?,
-        data::batch(&schema, 900, 3)?,
+        data::batch_for(fx, &schema, 1700, 1)?,
+        data::batch_for(fx, &schema, 0, 2)?,
+        data::batch_for(fx, &schema, 900, 3)?,
     ];
     let file = env.write(fx, "rt/all", &schema, &batches, &fx.unit_rows(500))?;
     let got = env
@@ -585,7 +591,7 @@ pub fn projection(fx: &dyn FormatFixture) -> SuiteResult {
             .map(|f| f.as_ref().clone())
             .collect::<Vec<_>>(),
     ));
-    let input = data::batch(&schema, 1200, 9)?;
+    let input = data::batch_for(fx, &schema, 1200, 9)?;
     let file = env.write(
         fx,
         "proj/f",
@@ -670,9 +676,14 @@ fn pruning_schema() -> SchemaRef {
     ]))
 }
 
-fn sorted_batch(schema: &SchemaRef, rows: usize, seed: u64) -> SuiteResult<RecordBatch> {
+fn sorted_batch(
+    fx: &dyn FormatFixture,
+    schema: &SchemaRef,
+    rows: usize,
+    seed: u64,
+) -> SuiteResult<RecordBatch> {
     // Sorted on `i` so units have narrow ranges and pruning has work to do.
-    let b = data::batch(schema, rows, seed)?;
+    let b = data::batch_for(fx, schema, rows, seed)?;
     let idx = arrow_ord_sort(b.column(0))?;
     let cols = b
         .columns()
@@ -704,7 +715,7 @@ fn arrow_ord_sort(a: &arrow_array::ArrayRef) -> SuiteResult<arrow_array::UInt32A
 pub fn pruning_soundness(fx: &dyn FormatFixture) -> SuiteResult {
     let env = Env::new(None)?;
     let schema = pruning_schema();
-    let input = sorted_batch(&schema, 3000, 5)?;
+    let input = sorted_batch(fx, &schema, 3000, 5)?;
     let mut variants = vec![("plain".to_owned(), fx.unit_rows(100))];
     for (name, mut opts) in fx.statistics_edge_cases() {
         opts.extend(fx.unit_rows(100));
@@ -840,7 +851,7 @@ fn nan_behind_float_bounds(env: &Env, fx: &dyn FormatFixture) -> SuiteResult {
 pub fn selection_and_row_index(fx: &dyn FormatFixture) -> SuiteResult {
     let env = Env::new(None)?;
     let schema = pruning_schema();
-    let input = data::batch(&schema, 1000, 11)?;
+    let input = data::batch_for(fx, &schema, 1000, 11)?;
     let file = env.write(
         fx,
         "sel/f",
@@ -906,7 +917,7 @@ pub fn selection_and_row_index(fx: &dyn FormatFixture) -> SuiteResult {
 pub fn split_invariance(fx: &dyn FormatFixture) -> SuiteResult {
     let env = Env::new(None)?;
     let schema = pruning_schema();
-    let input = data::batch(&schema, 4000, 13)?;
+    let input = data::batch_for(fx, &schema, 4000, 13)?;
     let file = env.write(
         fx,
         "split/f",
@@ -971,7 +982,7 @@ pub fn schema_evolution(fx: &dyn FormatFixture) -> SuiteResult {
         Field::new("Name", DataType::Utf8View, true).with_metadata(id_meta("2")),
         Field::new("st", st, true),
     ]));
-    let input = data::batch(&file_schema, 300, 21)?;
+    let input = data::batch_for(fx, &file_schema, 300, 21)?;
     let file = env.write(
         fx,
         "evo/f",
@@ -1081,7 +1092,13 @@ pub fn schema_evolution(fx: &dyn FormatFixture) -> SuiteResult {
         Field::new("a", DataType::Int32, true),
         Field::new("A", DataType::Int32, true),
     ]));
-    let dfile = env.write(fx, "evo/dup", &dup, &[data::batch(&dup, 10, 1)?], &[])?;
+    let dfile = env.write(
+        fx,
+        "evo/dup",
+        &dup,
+        &[data::batch_for(fx, &dup, 10, 1)?],
+        &[],
+    )?;
     let req = ScanRequest::all(Arc::new(Schema::new(vec![Field::new(
         "a",
         DataType::Int32,
@@ -1110,9 +1127,18 @@ fn id_meta(id: &str) -> std::collections::HashMap<String, String> {
 /// # Errors
 /// A panic, an untyped error, or wrong ignore semantics.
 pub fn corrupt_inputs(fx: &dyn FormatFixture) -> SuiteResult {
-    let env = Env::new(None)?;
+    // A footer read smaller than the file, so a scan reads data after the
+    // footer and a change between the two is seen (a Parquet file inside the
+    // footer's tail read is served whole from those bytes, as listed).
+    let env = Env::with_config(
+        None,
+        IoConfig {
+            footer_read_bytes: 1024,
+            ..IoConfig::default()
+        },
+    )?;
     let schema = pruning_schema();
-    let input = data::batch(&schema, 800, 31)?;
+    let input = data::batch_for(fx, &schema, 800, 31)?;
     let file = env.write(
         fx,
         "bad/good",

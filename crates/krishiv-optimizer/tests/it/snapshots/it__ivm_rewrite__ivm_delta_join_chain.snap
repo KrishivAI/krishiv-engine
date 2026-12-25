@@ -1,0 +1,16 @@
+---
+source: crates/krishiv-optimizer/tests/it/ivm_rewrite.rs
+expression: SELECT * FROM orders JOIN customer ON o_custkey = c_custkey JOIN nation ON c_nationkey = n_nationkey
+---
+DeltaJoin #1: Join Inner, (o_custkey#1 == c_custkey#9)
+:- Arrange #2 [o_custkey#1]: Filter isnotnull(o_custkey#1)
+:  +- Linear #3: Filter isnotnull(o_custkey#1)
+:     +- DeltaScan #4 (-, -]: Scan spark_catalog.default.orders [o_orderkey#0, o_custkey#1, o_orderstatus#2, o_totalprice#3, o_orderdate#4, o_orderpriority#5, o_clerk#6, o_shippriority#7, o_comment#8]
++- Arrange #5 [c_custkey#9]: Join Inner, (c_nationkey#12 == n_nationkey#17)
+   +- DeltaJoin #6: Join Inner, (c_nationkey#12 == n_nationkey#17)
+      :- Arrange #7 [c_nationkey#12]: Filter (isnotnull(c_custkey#9) and isnotnull(c_nationkey#12))
+      :  +- Linear #8: Filter (isnotnull(c_custkey#9) and isnotnull(c_nationkey#12))
+      :     +- DeltaScan #9 (-, -]: Scan spark_catalog.default.customer [c_custkey#9, c_name#10, c_address#11, c_nationkey#12, c_phone#13, c_acctbal#14, c_mktsegment#15, c_comment#16]
+      +- Arrange #10 [n_nationkey#17]: Filter isnotnull(n_nationkey#17)
+         +- Linear #11: Filter isnotnull(n_nationkey#17)
+            +- DeltaScan #12 (-, -]: Scan spark_catalog.default.nation [n_nationkey#17, n_name#18, n_regionkey#19, n_comment#20]

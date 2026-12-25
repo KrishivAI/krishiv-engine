@@ -18,6 +18,9 @@
 //! A task refused memory ends its job holding its table and waits:
 //! - while other tasks run, it is retried each time one of them ends, and
 //!   no new task starts while one waits;
+//! - a new task starts beside running ones only where its input is expected
+//!   to fit with theirs ([`super::admission`]), so tasks do not stall
+//!   half-merged on each other's memory and split without need;
 //! - once none runs (it is alone), a waiting task that still does not fit
 //!   is *split*: its table and the input it has not merged are
 //!   re-partitioned by the next hash bits into tasks of the next level (up
@@ -69,6 +72,7 @@ use krishiv_memory::{Reservation, SpillError, SpillFile, SpillReader, SpillWrite
 use krishiv_types::batch::Batch;
 
 use super::super::table::Table;
+use super::admission::Admission;
 use super::{
     Final, Global, HEADROOM, HashAggregate, Output, Run, Spiller, bump, chunks, out_chunk, regrow,
     reserve_to, tasks_of,
@@ -94,6 +98,12 @@ struct DiskTask {
     reservation: Reservation,
     /// Input files not opened yet, the next one last.
     files: Vec<SpillFile>,
+    /// The bytes of all its input files, and of those read so far (of the
+    /// open file, the share of its batches read).
+    input: u64,
+    read: u64,
+    /// The bytes one batch of the open file stands for.
+    batch_bytes: u64,
     reader: Option<SpillReader>,
     /// The open file's largest read (frame and decoded batch).
     read_need: usize,
@@ -106,6 +116,8 @@ struct DiskTask {
     io: usize,
     /// Bytes the task was refused (0 when it runs).
     need: usize,
+    /// The most bytes it reserved for its table (its I/O part left out).
+    held: usize,
     /// Tests: a gate passed once the input is merged, before the output
     /// file is opened.
     #[cfg(test)]
@@ -143,6 +155,9 @@ impl DiskTask {
             max_level,
             table,
             reservation,
+            input: files.iter().map(SpillFile::bytes).sum(),
+            read: 0,
+            batch_bytes: 0,
             files,
             reader: None,
             read_need: 0,
@@ -150,6 +165,7 @@ impl DiskTask {
             emit: None,
             io: HEADROOM,
             need: 0,
+            held: 0,
             #[cfg(test)]
             merged_gate: None,
         }
@@ -165,6 +181,12 @@ impl DiskTask {
     /// which frees its table.
     fn merged(&self) -> bool {
         self.files.is_empty() && self.reader.is_none() && self.pending.is_none()
+    }
+
+    /// Tells `a` that the task ended, with what it holds for what it read
+    /// (a batch read but not applied counts as read: one of many).
+    fn ended(&self, a: &mut Admission) {
+        a.end(self.input, self.read, self.held, self.merged());
     }
 
     /// Grants a waiting task the bytes it was refused, if the pool has
@@ -195,11 +217,16 @@ impl DiskTask {
                     },
                 };
                 let p = self.table.prepare(&batch, true)?;
-                let want = self.table.projected(&p)? + self.io.max(self.table.transient(&p));
+                let io = self.io.max(self.table.transient(&p));
+                let want = self.table.projected(&p)? + io;
                 if let Err(missing) = reserve_to(&mut self.reservation, want) {
                     self.pending = Some(batch);
                     return Ok(Outcome::Stalled(missing));
                 }
+                // The table's share, after this batch (`projected`), without
+                // the I/O part: that does not grow with the input, and
+                // `roomy` counts it for each task (review P3 1).
+                self.held = self.held.max(self.reservation.size().saturating_sub(io));
                 self.table.apply(&p)?;
             }
             if self.table.len() == 0 {
@@ -227,6 +254,7 @@ impl DiskTask {
                     return Ok(Read::End);
                 };
                 self.read_need = f.max_read_reservation();
+                self.batch_bytes = f.bytes() / f.num_batches().max(1);
                 self.reader = Some(f.reader(s.consumer.reservation())?);
             }
             let Some(reader) = self.reader.as_mut() else {
@@ -236,7 +264,10 @@ impl DiskTask {
             let next = reader.next().transpose();
             regrow(&mut self.reservation, lent);
             match next {
-                Ok(Some(b)) => return Ok(Read::Batch(b)),
+                Ok(Some(b)) => {
+                    self.read = self.read.saturating_add(self.batch_bytes);
+                    return Ok(Read::Batch(b));
+                }
                 // That file is read: the next one.
                 Ok(None) => self.reader = None,
                 Err(SpillError::Memory(_)) => {
@@ -272,9 +303,9 @@ impl DiskTask {
             match r {
                 Ok(()) => *written += 1,
                 Err(SpillError::Memory(_)) => {
-                    // About what the write reserves: its encoding scratch
-                    // and buffer.
-                    let need = 3 * SpillWriter::frame_bytes(&b) + (64 << 10);
+                    // What the write reserves: its view copy, encoding
+                    // scratch and buffer.
+                    let need = w.write_bytes(&b);
                     *io = (*io).max(need);
                     // The unfinished file goes (a writer dropped unfinished
                     // discards it): the task holds only its merged table
@@ -482,6 +513,7 @@ impl HashAggregate {
         let mut waiting: VecDeque<DiskTask> = VecDeque::new();
         let mut running: Running<'_> = FuturesUnordered::new();
         let mut splitting = false;
+        let mut admission = Admission::default();
         loop {
             ctx.query().check_cancelled()?;
             let asked = lock(&g.inner).spill_asked;
@@ -495,6 +527,7 @@ impl HashAggregate {
                         continue;
                     }
                     if let Some(t) = waiting.remove(i) {
+                        admission.start(t.input);
                         running.push(self.launch(ctx, s, t));
                     }
                 }
@@ -503,10 +536,16 @@ impl HashAggregate {
                 // with every other one waiting can only split, and a split
                 // needs scratch beyond its own headroom, which the other
                 // tasks' tables must not have taken. Under a small limit the
-                // phase stays serial, as it was.
+                // phase stays serial, as it was. Once a task ended, its size
+                // tells whether the next one fits too ([`Admission`]).
                 while running.len() < limit
                     && waiting.is_empty()
-                    && (running.is_empty() || roomy(ctx, running.len()))
+                    && (running.is_empty()
+                        || (roomy(ctx, running.len())
+                            && queue.front().is_none_or(|(_, _, files)| {
+                                let input = files.iter().map(SpillFile::bytes).sum();
+                                admission.fits(input, room(ctx))
+                            })))
                 {
                     let Some((key, level, files)) = queue.pop_front() else {
                         break;
@@ -521,6 +560,7 @@ impl HashAggregate {
                         ctx.consumer().reservation(),
                         files,
                     );
+                    admission.start(t.input);
                     running.push(self.launch(ctx, s, t));
                 }
                 self.counters
@@ -541,6 +581,7 @@ impl HashAggregate {
                     {
                         #[cfg(test)]
                         bump(&self.counters.disk_merged_runs, 1);
+                        admission.start(t.input);
                         running.push(self.launch(ctx, s, t));
                     }
                 }
@@ -568,6 +609,7 @@ impl HashAggregate {
                         lock(&g.inner).spill_asked = false;
                         grown.map_err(KrishivError::from)?;
                         t.need = 0;
+                        admission.start(t.input);
                         running.push(self.launch(ctx, s, t));
                     }
                 } else if queue.is_empty() {
@@ -584,12 +626,14 @@ impl HashAggregate {
             };
             match ended? {
                 Ended::Task(t, Outcome::Done(file)) => {
+                    t.ended(&mut admission);
                     if let Some(f) = file {
                         files.push((t.key.clone(), f));
                     }
                 }
                 Ended::Task(t, Outcome::Stalled(need)) => {
                     let mut t = *t;
+                    t.ended(&mut admission);
                     t.need = need;
                     if !running.is_empty() {
                         bump(&self.counters.disk_stalls, 1);
@@ -707,6 +751,16 @@ fn roomy(ctx: &TaskContext, running: usize) -> bool {
             .saturating_sub(pool.reserved())
             .saturating_sub(running.saturating_mul(4 * HEADROOM));
         free >= (limit / 8).max(4 * HEADROOM)
+    })
+}
+
+/// The bytes the query's pool leaves to this consumer, what it holds now
+/// included (everything without a limit).
+fn room(ctx: &TaskContext) -> usize {
+    let pool = ctx.query().pool();
+    pool.effective_limit().map_or(usize::MAX, |limit| {
+        let held = ctx.consumer().consumer().held();
+        limit.saturating_sub(pool.reserved().saturating_sub(held))
     })
 }
 

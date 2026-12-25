@@ -28,21 +28,30 @@
 #![forbid(unsafe_code)]
 
 pub mod avro;
+mod binary_file;
+pub mod calendar_switch;
 mod commit;
 pub mod commit_log;
 mod constants;
 pub mod csv;
 mod error;
+pub mod excel;
 mod format;
 pub mod io;
 pub mod json;
 mod local_path;
 mod name_mapping;
 mod options;
+#[expect(
+    dead_code,
+    reason = "F7 port: the ORC reader is wired into FileFormat in the next commit"
+)]
+mod orc;
 pub mod parquet;
 pub mod protobuf;
 mod registry;
 
+mod held_reads;
 pub mod key_bounds;
 pub mod partition;
 mod request;
@@ -57,11 +66,14 @@ mod take;
 pub mod text;
 pub mod text_format;
 mod write;
+pub mod xml;
+pub mod xml_format;
 
 pub use avro::AvroFormat;
 pub use commit::{DirectoryWrite, SUCCESS_MARKER, SaveMode};
 pub use csv::CsvFormat;
 pub use error::{FormatError, FormatResult, Result, check_declared_schema};
+pub use excel::ExcelFormat;
 pub use format::{
     AsyncDecoder, Capabilities, Decoder, Encoder, FileFormat, FileMetadata, Granularity,
     MetadataNeeds, PushReadAt, ReadAt, ScanUnit, ScanUnitMetrics, Splittable, Step, UnitPlan,
@@ -70,17 +82,18 @@ pub use format::{
 #[cfg(target_os = "linux")]
 pub use io::anchored_dir::AnchoredDir;
 #[cfg(unix)]
-pub use io::beneath::{AnchorError, BeneathStore};
+pub use io::beneath::{AnchorError, BeneathStore, TreeEntry, TreeEntryKind};
 pub use io::local_dirs::LocalDirsAsMissing;
 #[cfg(unix)]
 pub use io::local_listing::SettledLocalFileSystem;
 pub use io::{
     BlockCacheStats, ByteRange, CacheKey, CacheScope, CacheStats, DistinctSample, DistinctSamples,
-    FileRef, Held, InferKey, InferredSchemas, IoConfig, IoContext, IoCounters, IoScheduler,
-    KeyFact, KeyFactKey, KeyFacts, LATENCY_BUCKETS, LatencyHistogram, ObjectScheme, OpenedStore,
-    ParsedUrl, PinnedStore, PutIfAbsent, QueryIoMemory, SampleKey, SecretResolver, StoreId,
-    StorePolicy, StoreRegistry, StoreSettings, Tail, VersionToken, infer_schema_cached,
-    is_server_scoped_option, parse_object_url, query_registry, register, register_with_options,
+    FileRef, Held, HeldUntilBound, InferKey, InferredSchemas, IoConfig, IoContext, IoCounters,
+    IoScheduler, KeyFact, KeyFactKey, KeyFacts, LATENCY_BUCKETS, LatencyHistogram, MetadataPins,
+    ObjectScheme, OnExceeded, OpenedStore, ParsedUrl, PinnedStore, PutIfAbsent, QueryIoMemory,
+    ReadBudget, SampleKey, SecretResolver, StoreId, StorePolicy, StoreRegistry, StoreSettings,
+    Tail, VersionToken, infer_schema_cached, is_server_scoped_option, parse_object_url,
+    query_registry, register, register_with_options,
 };
 pub use json::JsonFormat;
 /// Whether this build has the cloud store builders, from `krishiv-store`.
@@ -103,6 +116,7 @@ pub use registry::{FormatRegistry, SPARK_FILE_SOURCES, is_spark_file_source};
 pub use take::{RowFile, TakeRequest, TakeStream, take};
 
 pub use constants::{FileConstants, scalar_column};
+pub use held_reads::HeldReads;
 pub use name_mapping::{MappedField, NameMapping};
 pub use partition::{
     DEFAULT_PARTITION, check_partition_column,
@@ -117,14 +131,15 @@ pub use partition::{
 pub use request::{
     CmpOp, Collation, ColumnPath, FieldMapping, MembershipFilter, MetadataCols, PushdownExpr,
     ROW_INDEX_COLUMN, RowFilterPolicy, RowLevel, RowSelection, ScalarValue, ScanRequest,
-    WithoutFieldIds, project_batch, project_schema,
+    VARIANT_PLACEHOLDER_FIELD, VariantField, VariantFieldKind, VariantRequest, WithoutFieldIds,
+    project_batch, project_schema,
 };
 pub use runtime_filter::{
     DisabledReason, FilterCounts, FilterForm, FilterId, FilterSnapshot, KeyFilter,
     KeyFilterBuilder, KeyFilterOptions, Published, RangeSide, RowHash, RuntimeFilter, ScanFilter,
 };
 pub use scan::{ReadStats, ScanOptions, ScanStream};
-pub use scan_gate::ScanGate;
+pub use scan_gate::{ScanGate, ScanTurn};
 pub use schema_map::{FIELD_ID_KEY, SchemaMapper, has_field_ids};
 pub use shown_path::{scan_path, uri_path};
 pub use stats::{ColumnStatistics, FileStatistics, Precision, TriState, prune};
@@ -133,6 +148,7 @@ pub use write::{
     FileWriter, WriteOptions, WrittenFileInfo, bucket_id_of_file_name, effective_job_uuid,
     spark_bucketed_file_name, spark_file_name,
 };
+pub use xml_format::XmlFormat;
 
 #[cfg(test)]
 mod tests;

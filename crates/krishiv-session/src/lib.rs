@@ -93,14 +93,23 @@ mod observation;
 pub mod otlp;
 #[cfg(feature = "unstable-ir")]
 pub mod parameter_types;
+/// The renderer behind [`DataFrame::show`], for Spark Connect's `show_string` and `html_string`.
+#[cfg(feature = "unstable-ir")]
+#[doc(hidden)]
+pub mod show {
+    pub use crate::dataframe::show::{ShowOptions, render};
+}
 mod partition_advice;
 mod partition_keys;
 mod partitions;
+pub mod pipelines;
 mod plan_round_trip;
 mod profile;
 mod profile_history;
+mod undrop;
 pub use profile_history::{StoredProfile, read_history as read_profile_history};
 mod information_schema;
+mod python_sources;
 mod python_udfs;
 mod query_fold;
 mod recursion;
@@ -113,9 +122,12 @@ mod session;
 mod sessions;
 pub mod spark_catalog;
 mod sql_functions;
+#[cfg(feature = "unstable-ir")]
+mod sql_over;
 mod sql_path;
 mod store;
 mod store_catalog;
+mod streams;
 mod system;
 mod system_catalogs;
 mod system_groups;
@@ -139,6 +151,7 @@ pub use admission::{AdmissionController, Permit, QueryRequest, Unlimited};
 pub use analyze::{Analysis, AnalysisWarning, OutputColumn};
 pub use config_defaults::{ConfigListing, ConfigSource};
 pub use sessions::Transport;
+pub use streams::{DeliveryGuarantee, StreamInfo, StreamRegistry, StreamState};
 pub use system::{capabilities, register_build_features, register_surface};
 
 pub mod agent;
@@ -172,6 +185,7 @@ pub use krishiv_udf_sdk::{
 pub use memory_table::{BatchSource, PlannedRead, SourcePlanner};
 pub use observation::Observation;
 pub use profile::{ExplainVerbose, OptimizerStep, VERBOSE_FORMAT, VERBOSE_VERSION};
+pub use python_sources::{PythonSourceIdentity, SourceGuard, SourceLoad};
 #[cfg(feature = "unstable-ir")]
 pub use python_udfs::PersistedFunctions;
 pub use python_udfs::{
@@ -185,6 +199,7 @@ pub use runtime::{EngineRuntime, EngineRuntimeBuilder};
 pub use session::{RecordBatchStream, Session, SessionBuilder};
 #[cfg(feature = "unstable-ir")]
 pub use session::{SqlOutcome, SqlQuery};
+pub use table_commands::ingest::{IfTableExists, IfTableMissing, IngestTarget};
 /// Native Rust scalar UDFs: the [`ScalarUdf`] trait and its boundary types,
 /// for [`Session::register_udf`].
 pub use udfs::SessionFunctions;

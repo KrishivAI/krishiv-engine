@@ -143,6 +143,10 @@ pub struct ScanPushdowns {
     /// `P3-sortagg-morsel-runs.md` §2). Scans that cannot prove bounds
     /// leave the cell unfilled, which reads as no proof.
     pub sorted_bounds: Option<super::SortedBoundsTarget>,
+    /// Variant extractions (design 0.4-VS1 §3): each named variant column
+    /// is returned as the struct of its fields. Only for a scan that
+    /// [`supports_variant_requests`](ScanPushdown::supports_variant_requests).
+    pub variant_requests: Vec<krishiv_io::VariantRequest>,
 }
 
 /// The rows of one file [`ScanPushdown::take`] reads.
@@ -158,6 +162,8 @@ pub struct TakeRows {
     pub mem: Reservation,
     /// The query's decode budget.
     pub gate: Arc<ScanGate>,
+    /// The query's read budget (`krishiv.query.maxScanBytes`): the take's reads charge it.
+    pub reads: Option<Arc<krishiv_io::ReadBudget>>,
 }
 
 /// What a planner can push into a scan. Implemented by scan factories: the
@@ -178,8 +184,20 @@ pub trait ScanPushdown: Send + Sync {
         let _ = referenced;
         false
     }
+    /// Whether `column` is a partition column of the table: a value per
+    /// file, so a runtime filter on it can skip whole files (Spark's dynamic
+    /// partition pruning targets only such columns). The default is false.
+    fn is_partition_column(&self, column: &ColumnPath) -> bool {
+        let _ = column;
+        false
+    }
     /// Whether [`ScanPushdowns::selection`] is honoured.
     fn supports_selection(&self) -> bool {
+        false
+    }
+    /// Whether [`ScanPushdowns::variant_requests`] is honoured. The
+    /// default is false: the scan would return the variant itself.
+    fn supports_variant_requests(&self) -> bool {
         false
     }
     /// The source reading `pushdowns`.
@@ -299,6 +317,50 @@ pub struct MemoryScan {
     /// Something that lives as long as the batches do (a memory reservation); shared by every scan
     /// derived from this one.
     guard: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    /// Its name in metrics: `MemoryScan`, or what [`Self::named`] gave it.
+    name: &'static str,
+    /// The bytes a source read to make these batches (a Python data source), charged to the read
+    /// budget of each query that scans them (`krishiv.query.maxScanBytes`); shared by every scan
+    /// derived from this one. `None` for an in-memory table, which reads nothing from storage.
+    read_charge: Option<Arc<ReadCharge>>,
+}
+
+/// The bytes a [`MemoryScan`]'s batches cost to read, and the budgets already charged for them, so
+/// a query whose plan scans them from several nodes pays once.
+struct ReadCharge {
+    bytes: u64,
+    charged: std::sync::Mutex<Vec<std::sync::Weak<krishiv_io::ReadBudget>>>,
+}
+
+impl fmt::Debug for ReadCharge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReadCharge")
+            .field("bytes", &self.bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ReadCharge {
+    /// Charges `budget` the bytes unless it has been charged already.
+    fn charge(&self, budget: &Arc<krishiv_io::ReadBudget>) {
+        {
+            // A poisoned list only means a panic elsewhere; charging again is the safe side.
+            let mut charged = self
+                .charged
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            charged.retain(|w| w.strong_count() > 0);
+            if charged
+                .iter()
+                .any(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(budget)))
+            {
+                return;
+            }
+            charged.push(Arc::downgrade(budget));
+        }
+        // Outside the lock: the charge may cancel the query.
+        budget.charge(self.bytes);
+    }
 }
 
 pub(super) struct ScanGlobal {
@@ -360,7 +422,17 @@ impl MemoryScan {
             rows_read: AtomicU64::new(0),
             runtime: super::RuntimeFilters::default(),
             guard: None,
+            name: "MemoryScan",
+            read_charge: None,
         })
+    }
+
+    /// This scan, under `name` in metrics: a source of rows that are no table's, whose name must not
+    /// end in `Scan` (the query totals count the rows of every source named so).
+    #[must_use]
+    pub(crate) fn named(mut self, name: &'static str) -> Self {
+        self.name = name;
+        self
     }
 
     /// This scan, keeping `guard` alive for as long as it (or a scan derived from it) lives: the
@@ -368,6 +440,18 @@ impl MemoryScan {
     #[must_use]
     pub fn with_guard(mut self, guard: Arc<dyn std::any::Any + Send + Sync>) -> Self {
         self.guard = Some(guard);
+        self
+    }
+
+    /// This scan, whose batches a source read `bytes` to make (a Python data source): each query
+    /// scanning them is charged those bytes once, against `krishiv.query.maxScanBytes`, when its
+    /// first scan of them starts. An in-memory table's scan is never charged.
+    #[must_use]
+    pub fn with_read_bytes(mut self, bytes: u64) -> Self {
+        self.read_charge = Some(Arc::new(ReadCharge {
+            bytes,
+            charged: std::sync::Mutex::new(Vec::new()),
+        }));
         self
     }
 
@@ -394,6 +478,8 @@ impl MemoryScan {
             rows_read: AtomicU64::new(0),
             runtime: pushdowns.dynamic,
             guard: self.guard.clone(),
+            name: self.name,
+            read_charge: self.read_charge.clone(),
         })
     }
 
@@ -576,6 +662,9 @@ impl ScanPushdown for MemoryScan {
             rows_read: AtomicU64::new(0),
             runtime: self.runtime.clone(),
             guard: None,
+            name: self.name,
+            // Batches given here, not read from the scan's source.
+            read_charge: None,
         }))
     }
 
@@ -590,7 +679,7 @@ impl ScanPushdown for MemoryScan {
 
 impl Source for MemoryScan {
     fn name(&self) -> &'static str {
-        "MemoryScan"
+        self.name
     }
 
     fn schema(&self) -> SchemaRef {
@@ -598,6 +687,9 @@ impl Source for MemoryScan {
     }
 
     fn global_state(&self, ctx: &TaskContext) -> Result<GlobalState> {
+        if let (Some(charge), Some(budget)) = (&self.read_charge, ctx.query().read_budget()) {
+            charge.charge(budget);
+        }
         let config = ctx.query().config();
         let morsel_rows = config.morsel_rows.max(1);
         let mut morsels = Vec::new();

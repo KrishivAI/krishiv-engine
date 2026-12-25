@@ -34,6 +34,10 @@ guards, made by the maintainer.
   `release-plz update` (Conventional Commits; edits a local checkout only) and
   are edited by hand.
 - The first release has not been published anywhere.
+- One crate has its own version: the experimental `krishiv-connector-sdk` (`0.0.x`, no semver promise). The release
+  workflow reads each crate's version from `cargo metadata`. A change under `crates/krishiv-connector-sdk/src` raises
+  its version and the `=` pins in `krishiv-exec`, `krishiv-session` and the other dependents (`release-check` fails on
+  a pin that names another version), or the next release builds them against the old crates.io copy.
 
 ## Dry runs (safe, run in CI)
 
@@ -136,7 +140,9 @@ only). It attaches `krishiv-linux-x86_64`, `krishiv-compat-linux-x86_64`, `krish
 (plus `krishiv-macos-x86_64` and `krishiv-windows-x86_64.exe` when their jobs passed), one `.sha256` per binary,
 `SHA256SUMS`, the CycloneDX SBOMs and the two installers `install.sh` and `install.ps1` (krishiv.ai/install.sh redirects to
 `releases/latest/download/install.sh`; `install-release.yml` runs the uploaded copy), and checks the build-provenance attestation of every file before uploading
-(`gh attestation verify <file> --repo KrishivAI/krishiv-engine`). musl CLI binaries are not built yet.
+(`gh attestation verify <file> --repo KrishivAI/krishiv-engine`, with the signer `scripts/install.sh` demands: its `SIGNER_ID` regex, or the older `SIGNER` workflow, read from the installer itself). musl CLI binaries are not built yet.
+
+**Rehearsal (T-3, checklist step 3c):** `gh workflow run publish-release-assets.yml --ref vX.Y.Z-rcN -f rehearsal=true`. It builds, attests and verifies as above, then uploads to a *draft* release (created if missing; refused when the release is already public) and skips the public install test. Afterwards delete the draft: `gh release delete vX.Y.Z-rcN --yes` (never `--cleanup-tag`). A real dispatch refuses a draft release and names that command. Extra assets on the release (attached by hand, or by an earlier run) are listed as a warning; a missing one fails the job.
 
 ## Release integrity
 
@@ -156,9 +162,11 @@ only). It attaches `krishiv-linux-x86_64`, `krishiv-compat-linux-x86_64`, `krish
   them, and `cargo xtask release-check` checks that each workflow writes them. Attach the binaries' notices to the
   GitHub Release with the binaries.
 - **PyPI:** trusted publishing over OIDC, no token (`publish-pypi.yml`, `publish-testpypi.yml`).
-- **crates.io:** still a scoped token in the `crates-io` environment. crates.io supports trusted publishing
-  (`rust-lang/crates-io-auth-action`); moving to it means registering the workflow on each crate and editing the
-  publish guard, so it is a reviewed change by the maintainer after 0.2.0, not part of the dry run.
+- **crates.io:** trusted publishing from 0.4 (owner decision 2026-12-14): `publish-crates.yml` trades its OIDC token for a
+  30-minute crates.io token (`rust-lang/crates-io-auth-action`); the owner registers the workflow and the `crates-io`
+  environment as trusted publisher on every crate first. The `crates-io` secret `CARGO_REGISTRY_TOKEN` stays only as the
+  fallback for a new crate's first publish and is deleted after 0.4 publishes this way. After a new crate's first upload, the owner registers the workflow and the `crates-io` environment as its trusted publisher before the next release; until then the next run's OIDC token is refused for that crate and the job stops. A run that outlasts the token
+  stops; dispatch it again and it resumes.
 - **Signed tags:** the owner creates the release tag signed, `git tag -s v0.2.0 -m "krishiv 0.2.0"`, and checks it with
   `git verify-tag v0.2.0` before pushing it. Agents never tag.
 
@@ -248,6 +256,22 @@ so nothing is set by hand at the cut.
   `coverage-report-release-X.Y.Z` for a release branch). Only main uploads to Codecov.
 - **cargo-deny**: `release-branch-daily.yml` (05:17 UTC) runs `cargo deny check` on each open release branch. Main's
   deny runs in the nightly.
+- **Code-scanning gate and digest**: the same workflow runs `.github/scripts/code-scanning-gate.sh` on the
+  repository's open code-scanning alerts and comments the digest (each alert, its level, its waiver) on the issue
+  `code-scanning digest: <newest open release branch>`, for the release captain. It fails on any open high or
+  critical alert, and on a medium one without an entry (alert number, reason, review date) in
+  `.github/code-scanning-mediums.json`; an entry past its review date counts as missing. High and critical alerts
+  are fixed, or dismissed on GitHub with a written reason; they are never waived in the file. The gate reads the
+  default branch's alerts (the call has no `ref`; OSV-Scanner and Scorecard upload for main only), so an alert
+  fixed on main closes while the release branch may still carry the vulnerable lock or workflow: a fix must be
+  merged back or cherry-picked into each open release branch, and at T-3 the release captain checks that it is
+  (`git log release/X.Y.Z` for the fix's commit). Only RustSec advisories are checked on the branch itself (its
+  daily `cargo deny`); npm, uv and workflow findings are not. **At T-3** the gate
+  must pass (part of the T-3 rehearsal): dispatch `release-branch-daily.yml` on main, or run it locally:
+  ```text
+  gh api --paginate "repos/KrishivAI/krishiv-engine/code-scanning/alerts?state=open" --jq '.[]' |
+    bash .github/scripts/code-scanning-gate.sh
+  ```
 - **Failures** of a scheduled run open (or comment on) one issue per branch: `coverage floors failed on <branch>`
   or `cargo deny failed on <branch>`. The body says whether a floor fell or the run broke first. A floor that fell
   gets a test row the same day. Add tests; never lower the floor. A deny failure on a release branch is fixed by
@@ -292,6 +316,7 @@ databaseId,startedAt,updatedAt,conclusion > before.json` before it merges and th
 PR gate). Then, in order (each step after the check is the owner's):
 
 1. `cargo xtask release-bump X.Y.Z` moves the workspace version and every exact internal pin (`--check` writes nothing and fails when the root version or any internal path pin is not at X.Y.Z; a re-run repairs a half-done bump), then `cargo update --workspace` refreshes the lockfile. `cargo xtask release-check X.Y.Z` is all `ok`.
+   Release PR: `KRISHIV_WRITE_RELEASED_NAMES=X.Y.Z cargo test -p krishiv-functions released_names` rewrites `crates/krishiv-functions/src/surfaces/released-names.json`; `release-check` fails when it differs from the generated builders.
 2. After step 1, with its changes committed (the version and the lockfile are part of every crate id the profile is keyed by, so a profile trained before them applies to nothing; training on an uncommitted tree records the previous commit with `+dirty`, which does not name the source trained), on an x86-64 Linux machine with `rustup component add llvm-tools`, `zstd` and the bench harness (`uv`), regenerate the PGO profile: `cargo xtask pgo train` (SF1 TPC-H and TPC-DS and ClickBench from `$KRISHIV_DATA/clickbench/`, under the three kernel targets; it refuses unless every query ran) and commit `pgo/krishiv-x86_64.profdata.zst` and `pgo/krishiv-x86_64.provenance.toml` in the release PR. Training builds `krishiv-cli` (with the release features) and the bench runner in one cargo invocation for `--target x86_64-unknown-linux-gnu`, so the CLI's crates get the ids of the CLI built alone that way. The x86-64-v3 and compat CLI binaries in `binaries.yml` and the amd64 image in `docker/Dockerfile` build that way with the flags `cargo xtask pgo use` prints (`-Cprofile-use=` and `-C llvm-args=-pgso=false`) and then fail unless their crate ids are the profile's (`cargo xtask pgo check-ids`; a mismatched build would get no profile data and no warning; a pull request that does not touch `pgo/` or `xtask/src/pgo.rs` only warns); the bench runner builds with `cargo xtask pgo runner`. An old profile of the same version only costs speed (rustc builds the changed functions unprofiled). The wheels, aarch64 and macOS builds have no profile yet (maturin builds `krishiv-python`, whose crates have other ids; none is trained for the other targets). No dependency, version or feature change may merge between training and the "Release artifacts" run (step 4): it changes crate ids, and the profiled builds then fail at `check-ids`.
 3. `cargo xtask changelog assemble X.Y.Z`, review the section, merge the release PR.
 3a. Package pages (at T-3, before the tag): `cargo xtask package-pages` writes "What's new in X.Y" from the release's Highlights (`docs/releases/X.Y.Z.md`) into `python/PYPI.md`, `crates/krishiv/README.md` and `crates/krishiv-cli/README.md`; commit it and merge it into `main` through a PR. `cargo xtask package-pages --check` and `source-guard` fail on a stale page or on "Spark alternative". Check the PyPI, crates.io, npm and GHCR pages read right.
@@ -300,7 +325,8 @@ PR gate). Then, in order (each step after the check is the owner's):
 there is time to fix it. On the release branch: dispatch "Release artifacts" (`release.yml`; it publishes nothing);
 the owner tags `vX.Y.Z-rc1` and runs "Publish to TestPyPI" on it, then installs `X.Y.Zrc1` in a clean venv; run
 `.github/scripts/publish-dry-run.sh` (the crates.io `--dry-run`); dispatch `publish-js.yml` (it builds and
-smoke-tests the npm tarballs); deploy the site to staging. Anything that fails is fixed before the day before the
+smoke-tests the npm tarballs); dispatch `publish-release-assets.yml` on the rc tag with `-f rehearsal=true` (draft release, signer
+checked against `install.sh`; delete the draft afterwards); deploy the site to staging. Anything that fails is fixed before the day before the
 release (T-1). A later candidate takes the next number.
 
 4. Run "Release artifacts" (`release.yml`) on main; check `SHA256SUMS` and `gh attestation verify <file> --repo KrishivAI/krishiv-engine`. On the same commit, dispatch `docker.yml` (`gh workflow run docker.yml --ref main`): a dispatched run checks the PGO profile strictly, and its amd64 image must pass with no `is not the PGO profile's` line, since `publish-docker.yml` (also strict) runs only after the tag is pushed.

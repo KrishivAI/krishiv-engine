@@ -192,15 +192,15 @@ pub fn render_batches(
     let total: usize = batches.iter().map(RecordBatch::num_rows).sum();
     match opts.stop {
         Some(AgentStop::Cancelled) => {
-            return stopped(schema, batches, opts, AgentStatus::StoppedCancelled);
+            return stopped(schema, batches, total, opts, AgentStatus::StoppedCancelled);
         }
         Some(AgentStop::TimeCap) => {
-            return stopped(schema, batches, opts, AgentStatus::StoppedTimeCap);
+            return stopped(schema, batches, total, opts, AgentStatus::StoppedTimeCap);
         }
         None => {}
     }
     if total > opts.limits.max_rows {
-        return stopped(schema, batches, opts, AgentStatus::StoppedRowCap);
+        return stopped(schema, batches, total, opts, AgentStatus::StoppedRowCap);
     }
     // One pass: display rows stay cut to the cell cap (bounded), while the
     // hash folds each row's UNCUT encoding in without keeping it.
@@ -268,12 +268,90 @@ pub fn render_batches(
     }
 }
 
+/// Renders a read that a cap or a cancel stopped, of which `batches` kept the first rows and
+/// `seen` counts every row read (`≥ seen` in the footer). [`render_batches`] with
+/// [`AgentRender::stop`] set, when the caller counted rows it did not keep.
+pub fn render_stopped_counted(
+    schema: &Schema,
+    batches: &[RecordBatch],
+    seen: usize,
+    opts: &AgentRender<'_>,
+) -> AgentResult {
+    let kept: usize = batches.iter().map(RecordBatch::num_rows).sum();
+    let status = match opts.stop {
+        Some(AgentStop::Cancelled) => AgentStatus::StoppedCancelled,
+        Some(AgentStop::TimeCap) => AgentStatus::StoppedTimeCap,
+        None => AgentStatus::StoppedRowCap,
+    };
+    stopped(schema, batches, seen.max(kept), opts, status)
+}
+
+/// Renders a result that was read to its end but of which only the first
+/// and last rows were kept: `head` holds the first rows, `tail` the last
+/// ones (together at most `max_rows`) and `total` is the exact row count.
+/// The status is [`AgentStatus::Truncated`] with the rows that fit
+/// `max_bytes`; no hash (the rows in between were dropped).
+pub fn render_counted(
+    schema: &Schema,
+    head: &[RecordBatch],
+    tail: &[RecordBatch],
+    total: usize,
+    opts: &AgentRender<'_>,
+) -> AgentResult {
+    let types = column_types(schema);
+    let names: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
+    let header = header_lines(&names, &types, opts.limits.max_cell_chars);
+    let render = |batches: &[RecordBatch]| -> Vec<_> {
+        batches
+            .iter()
+            .flat_map(|b| {
+                (0..b.num_rows())
+                    .map(|r| render_row(&uncut_row(b, r, opts.zone), opts.limits.max_cell_chars))
+            })
+            .collect()
+    };
+    let mut rows = render(head);
+    let mut head_rows = rows.len();
+    rows.extend(render(tail));
+    let mut tail_rows = rows.len() - head_rows;
+    if !body_fits(&header, &rows, opts.limits.max_bytes) {
+        let keep = largest_head_tail(&header, &rows, opts.limits.max_bytes)
+            .min(head_rows)
+            .min(tail_rows);
+        rows.drain(keep..rows.len() - keep);
+        (head_rows, tail_rows) = (keep, keep);
+    }
+    let shown = rows.len();
+    let status = AgentStatus::Truncated {
+        head: head_rows,
+        tail: tail_rows,
+    };
+    let footer = Footer {
+        shown,
+        total,
+        exact: true,
+        status,
+        hash: None,
+        elapsed_ms: opts.elapsed_ms,
+        query_id: opts.query_id,
+    };
+    AgentResult {
+        text: assemble(opts, &header, &rows, &footer),
+        status,
+        shown,
+        total,
+        exact: true,
+        hash: None,
+    }
+}
+
 /// Renders the first `max_rows` rows that fit `max_bytes` with a stopped
 /// status and a `≥ rows read` lower-bound footer; no hash (the whole result
 /// was not read).
 fn stopped(
     schema: &Schema,
     batches: &[RecordBatch],
+    total: usize,
     opts: &AgentRender<'_>,
     status: AgentStatus,
 ) -> AgentResult {
@@ -309,7 +387,6 @@ fn stopped(
     }
     rows.truncate(fit);
     let shown = rows.len();
-    let total = batches.iter().map(RecordBatch::num_rows).sum();
     let footer = Footer {
         shown,
         total,

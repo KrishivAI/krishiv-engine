@@ -76,6 +76,7 @@ mod analytics;
 mod bind;
 mod builtins;
 mod catalog;
+mod catalog_soft_delete;
 mod catalog_write;
 mod char_varchar;
 mod coerce;
@@ -89,6 +90,18 @@ mod time_window;
 /// in UTC): for errors raised outside the analyzer.
 pub(crate) fn pretty_sql(e: &crate::Expr) -> String {
     exprs::pretty(e, None)
+}
+
+/// Whether `t` is, or nests at any depth, a map (Spark does not order one; its entry order is
+/// part of the value unless a rule sorts it).
+pub(crate) fn holds_map(t: &krishiv_types::DataType) -> bool {
+    use krishiv_types::DataType;
+    match t {
+        DataType::Map(_) => true,
+        DataType::Array(a) => holds_map(a.element_type()),
+        DataType::Struct(s) => s.fields().iter().any(|f| holds_map(f.data_type())),
+        _ => false,
+    }
 }
 
 /// Whether `name` is an AES function, in any letter case: the key is the
@@ -131,9 +144,11 @@ mod subquery_legacy;
 mod subquery_lift;
 mod subquery_shapes;
 mod suggest;
+pub use suggest::proposal as suggest_columns;
 pub mod table_functions;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+mod time_travel;
 mod unexecutable;
 mod unpivot;
 mod up_cast;
@@ -160,20 +175,21 @@ pub use access::{
     allowed, authorize, authorize_quietly, authorize_reported, authorize_secret_refs,
     insufficient_permissions, namespace_parts, secret_scopes, table_ident,
 };
-pub(crate) use bind::is_builtin_qualifier;
+pub(crate) use bind::names_builtin;
 pub use builtins::BuiltinFunctions;
 pub use catalog::{
     AccessDecision, AccessPolicy, AllowAll, ArgType, Arity, BoxFuture, BuiltinTableFunctions,
-    CallTypes, Catalog, CatalogResolver, Constant, DenyAll, FileMetadata, FileSchemaResolver,
-    FunctionEntry, FunctionLookup, FunctionRegistry, InputBuilder, InputType, Inputs,
-    MemoryCatalog, NameForm, Operator, PolicyVersion, Principal, PrincipalKind, Privilege,
+    CallTypes, Catalog, CatalogResolver, ConnectorResolver, Constant, DenyAll, FileMetadata,
+    FileSchemaResolver, FunctionEntry, FunctionLookup, FunctionRegistry, InputBuilder, InputType,
+    Inputs, MemoryCatalog, NameForm, Operator, PolicyVersion, Principal, PrincipalKind, Privilege,
     ResultType, RowColumnPolicy, Securable, SourceKind, SqlFrontend, TableColumn,
     TableFunctionKind, TableFunctionLookup, TableFunctionRegistry, TableIdent, TableKind,
     TableMeta,
 };
+pub use catalog_soft_delete::{CatalogSoftDelete, DroppedKind, DroppedObject};
 pub use catalog_write::{CatalogWrite, CreateMode, NamespaceInfo, TableInfo};
 pub use char_varchar::DeclaredType;
-pub use coerce::cast_always_refused;
+pub use coerce::{cast_always_refused, cast_may_yield_null};
 pub use input_file::bind_input_files;
 pub use metric_view::{is_unplannable, refuse_unplannable};
 pub use sqlfn::{SqlFunction, SqlParam};
@@ -181,6 +197,7 @@ pub use table_change::{
     AlterInput, AlterRules, AlteredTable, CatalogCapabilities, ColumnPosition, NamespaceChange,
     TableChange, TypeWidening, apply_changes,
 };
+pub use time_travel::timestamp_micros;
 pub use up_cast::can_up_cast;
 pub use variables::{LocalFrame, SessionVariable, VariableSnapshot, VariableValue, variable_name};
 pub use view_ctes::{inline_view_ctes, unscoped_read};
@@ -416,6 +433,10 @@ pub struct ResolutionConf {
     /// `spark.sql.function.concatBinaryAsString`: `concat` of binaries
     /// returns a string.
     pub concat_binary_as_string: bool,
+    /// `spark.sql.legacy.allowHashOnMapType`: `hash` and `xxhash64` accept
+    /// an argument holding a map (otherwise
+    /// `DATATYPE_MISMATCH.HASH_MAP_TYPE`).
+    pub allow_hash_on_map: bool,
     /// `spark.sql.optimizer.decorrelateExistsSubqueryLegacyIncorrectCountHandling.enabled`:
     /// `EXISTS` / `IN` over a correlated global aggregate decorrelate as
     /// Spark's legacy rule does, grouping by the correlated columns (no
@@ -476,6 +497,11 @@ pub struct ResolutionConf {
     /// `spark.sql.optimizer.optimizeOneRowRelationSubquery`: a lateral subquery that is a
     /// Python table function over arguments may be nondeterministic beside any outer side.
     pub optimize_one_row_subquery: bool,
+    /// `spark.sql.optimizer.insertMapSortInDistinctAggregates.enabled`
+    /// (Spark 4.3, default on): a `DISTINCT` aggregate compares map
+    /// arguments with their entries sorted. Off, or under a profile before
+    /// 4.3, they keep their entry order.
+    pub insert_map_sort_in_distinct: bool,
 }
 
 impl Default for ResolutionConf {
@@ -506,6 +532,7 @@ impl Default for ResolutionConf {
             legacy_interval: false,
             legacy_null_in_empty_list: false,
             concat_binary_as_string: false,
+            allow_hash_on_map: false,
             legacy_exists_in_count: false,
             legacy_scalar_count: false,
             scalar_single_join: true,
@@ -520,13 +547,14 @@ impl Default for ResolutionConf {
             default_collation: krishiv_types::Collation::UTF8_BINARY,
             prioritize_ordinal_in_sort: true,
             optimize_one_row_subquery: true,
+            insert_map_sort_in_distinct: true,
         }
     }
 }
 
 impl ResolutionConf {
     /// The session configs [`Self::from_conf`] reads: the only ones.
-    pub const KEYS: [&'static str; 37] = [
+    pub const KEYS: [&'static str; 39] = [
         "spark.sql.caseSensitive",
         "spark.sql.ansi.enabled",
         "spark.sql.groupByAliases",
@@ -564,6 +592,8 @@ impl ResolutionConf {
         "spark.sql.timestampNanosTypes.enabled",
         "spark.sql.prioritizeOrdinalResolutionInSort.enabled",
         "spark.sql.optimizer.optimizeOneRowRelationSubquery",
+        "spark.sql.optimizer.insertMapSortInDistinctAggregates.enabled",
+        "spark.sql.legacy.allowHashOnMapType",
     ];
 
     /// The flags from session configs; `conf` returns a config's value if
@@ -643,6 +673,9 @@ impl ResolutionConf {
                 .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
             optimize_one_row_subquery: conf(Self::KEYS[36])
                 .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
+            insert_map_sort_in_distinct: conf(Self::KEYS[37])
+                .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
+            allow_hash_on_map: on(Self::KEYS[38]),
         }
     }
 
@@ -707,6 +740,9 @@ pub struct AnalysisContext {
     /// [`FileSchemaResolver`]); without it such reads are
     /// `KRISHIV_UNSUPPORTED_FEATURE`.
     pub files: Option<Arc<dyn FileSchemaResolver>>,
+    /// Connectors registered with the session (see [`ConnectorResolver`]); without it a
+    /// connector read is `KRISHIV_UNSUPPORTED_FEATURE`.
+    pub connectors: Option<Arc<dyn ConnectorResolver>>,
     /// The session variables the query resolves, taken once per query
     /// (see [`VariableSnapshot`]).
     pub variables: Arc<VariableSnapshot>,
@@ -828,6 +864,8 @@ impl ContextFingerprint {
             c.timestamp_nanos_types,
             c.prioritize_ordinal_in_sort,
             c.optimize_one_row_subquery,
+            c.insert_map_sort_in_distinct,
+            c.allow_hash_on_map,
         ];
         num(
             &mut b,

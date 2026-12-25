@@ -24,6 +24,7 @@ pip install "krishiv[pyarrow]" pytest
 
 One session for the whole run, in `conftest.py`:
 
+<!-- no-run: a conftest.py file: needs pytest -->
 ```python
 import pytest
 import krishiv
@@ -61,6 +62,7 @@ def revenue_by_region(spark, view="orders"):
 A temporary view is the test's input table. The fixture creates it and drops it again, so tests do not see each
 other's data (`test_pipeline.py`):
 
+<!-- no-run: imports the reader's own pipeline module -->
 ```python
 import pytest
 

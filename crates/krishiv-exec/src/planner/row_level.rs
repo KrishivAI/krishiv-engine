@@ -20,6 +20,7 @@ use krishiv_io::{ColumnPath, FilterId};
 use krishiv_plan::Expr;
 use krishiv_types::batch::Batch;
 
+use super::table_base::{ReadContext, TableBase, TableVersion};
 use crate::context::TaskContext;
 use crate::error::Result;
 use crate::operator::{GlobalState, LocalState, Sink, Source};
@@ -143,10 +144,17 @@ pub struct RowLevelWrite {
     pub options: BTreeMap<String, String>,
     /// The idempotency key of the commit.
     pub write_id: Option<String>,
+    /// The table as the planner pinned it, with the isolation level read at planning
+    /// (commit protocol §4).
+    pub base: TableBase,
+    /// What the statement read from its own target at the base; `None`: no scan of the
+    /// target, so no conflict validation.
+    pub read: Option<ReadContext>,
 }
 
 impl RowLevelWrite {
-    /// A rewrite of `touched` in `table_name` by `op`, with no options and no write id.
+    /// A rewrite of `touched` in `table_name` by `op`, with no options, no write id, an
+    /// [`TableVersion::Absent`] base (set by [`Self::with_base`]) and no read context.
     #[must_use]
     pub fn new(
         op: RowLevelOperation,
@@ -163,7 +171,23 @@ impl RowLevelWrite {
             read_filter,
             options: BTreeMap::new(),
             write_id: None,
+            base: TableBase::new(TableVersion::Absent),
+            read: None,
         }
+    }
+
+    /// This rewrite against `base`.
+    #[must_use]
+    pub fn with_base(mut self, base: TableBase) -> Self {
+        self.base = base;
+        self
+    }
+
+    /// This rewrite with what the statement read of its target.
+    #[must_use]
+    pub fn with_read(mut self, read: Option<ReadContext>) -> Self {
+        self.read = read;
+        self
     }
 }
 
@@ -236,6 +260,20 @@ impl RowLevelWrite {
         });
         super::pushdown::translate(filter, &columns)
     }
+
+    /// [`Self::read_filter`] as the typed predicate a metadata-only `DELETE`
+    /// ([`RowLevelTable::delete_where`], marked by [`DELETE_WHERE_OPTION`]) removes by, keeping
+    /// **exactly** the rows it keeps: `None` when any part of it does not translate (the
+    /// statement then rewrites). No filter is a `DELETE` of every row (`true`).
+    #[must_use]
+    pub fn delete_where_filter(&self) -> Option<krishiv_io::PushdownExpr> {
+        let Some(filter) = self.read_filter.as_ref() else {
+            return Some(krishiv_io::PushdownExpr::Constant(true));
+        };
+        let mut columns = Vec::new();
+        bound_columns(filter, &mut columns);
+        super::pushdown::translate_exact(filter, &columns)
+    }
 }
 
 /// The resolved columns of `e`'s function tree, each once.
@@ -252,6 +290,7 @@ pub(super) fn bound_columns(e: &Expr, out: &mut Vec<krishiv_plan::BoundColumn>) 
                 bound_columns(a, out);
             }
         }
+        ExprNode::Cast { expr, .. } => bound_columns(expr, out),
         _ => {}
     }
 }
@@ -259,12 +298,69 @@ pub(super) fn bound_columns(e: &Expr, out: &mut Vec<krishiv_plan::BoundColumn>) 
 /// The `RowLevelWrite` option carrying a compaction group's output file size ceiling in bytes.
 pub const REWRITE_WRITE_MAX_OPTION: &str = "__krishiv_rewrite_write_max_file_size";
 
+/// The `RowLevelWrite` option marking a metadata-only `DELETE` (Spark's
+/// `SupportsDeleteV2.deleteWhere`, chosen at planning by
+/// [`RowLevelTable::can_delete_where`]): the write goes to the table's
+/// [`RowLevelTable::delete_where`] with [`RowLevelWrite::delete_where_filter`], and its input
+/// has no rows.
+pub const DELETE_WHERE_OPTION: &str = "__krishiv_delete_where";
+
 /// The `RowLevelWrite` option marking a `rewrite_data_files` group: the write goes to the table's
 /// [`RowLevelTable::group_rewriter`], not its statement rewriter.
 pub const REWRITE_GROUP_OPTION: &str = "__krishiv_rewrite_group";
 
+/// The `RowLevelWrite` option carrying the id of the table sort order a compaction group's rows
+/// come sorted by (absent or `0`: no order of the table).
+pub const REWRITE_SORT_ORDER_OPTION: &str = "__krishiv_rewrite_sort_order_id";
+
+/// A table's own transform of a column, sorted by (Iceberg's `bucket(4, id)`): the rewrite adds
+/// its values to the rows it reads, sorts by them and drops them before the write.
+pub trait RewriteTransform: Send + Sync + fmt::Debug {
+    /// The type of the values.
+    fn data_type(&self) -> krishiv_types::DataType;
+
+    /// The values for the rows of `column`, the key's top-level column; null for a null source.
+    ///
+    /// # Errors
+    /// A value the transform cannot take.
+    fn apply(&self, column: &arrow_array::ArrayRef) -> Result<arrow_array::ArrayRef>;
+}
+
+/// One key of a rewrite's sort.
+#[derive(Debug, Clone)]
+pub struct RewriteKey {
+    /// The source column, by its names from the top-level column down.
+    pub column: Vec<String>,
+    /// The transform of it, `None` for the column itself.
+    pub transform: Option<Arc<dyn RewriteTransform>>,
+    /// Whether the key is sorted downwards.
+    pub descending: bool,
+    /// Whether nulls come first.
+    pub nulls_first: bool,
+}
+
+/// How a `rewrite_data_files` call orders the rows it writes.
+#[derive(Debug, Clone, Default)]
+pub struct RewriteOrder {
+    /// Whether the call's strategy is `sort` (its options differ from bin-packing's).
+    pub sort: bool,
+    /// The id of the table sort order the keys are, `0` when they are none of the table's.
+    pub sort_order_id: i32,
+    /// The keys, first to last; empty for rows written as they are read.
+    pub keys: Vec<RewriteKey>,
+}
+
+/// The typed form of a resolved `filter` keeping exactly the rows it keeps, over the columns it
+/// names; `None` when any part of it has none.
+#[must_use]
+pub fn exact_pushdown(filter: &Expr) -> Option<krishiv_io::PushdownExpr> {
+    let mut columns = Vec::new();
+    bound_columns(filter, &mut columns);
+    super::pushdown::translate_exact(filter, &columns)
+}
+
 /// One file group of a `rewrite_data_files` plan.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct RewriteGroup {
     /// The group's files (values of `_krishiv_row_file`, for [`RowLevelTable::scan_files`]).
     pub files: Vec<Vec<u8>>,
@@ -274,6 +370,9 @@ pub struct RewriteGroup {
     pub write_max_file_size: i64,
     /// How many files the group is expected to write.
     pub expected_output_files: usize,
+    /// Keys to sort by before the call's own when its order has any: the partition the rows are
+    /// written to, for a group whose files are of another partition spec.
+    pub cluster: Vec<RewriteKey>,
 }
 
 /// One table, at the version a row-level statement read, that the statement can change.
@@ -323,14 +422,39 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
         .into())
     }
 
-    /// The file groups a `rewrite_data_files` call with `options` compacts, planned over the
-    /// table's snapshot (nothing is read or written).
+    /// The order a `rewrite_data_files` call with these `strategy` and `sort_order` arguments
+    /// writes in; `table` is the table's full name, for messages.
     ///
     /// # Errors
-    /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for a bad option; `UNSUPPORTED_FEATURE` unless the
-    /// table overrides it.
-    fn plan_rewrite(&self, options: &BTreeMap<String, String>) -> Result<Vec<RewriteGroup>> {
-        let _ = options;
+    /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for an argument the table refuses;
+    /// `UNSUPPORTED_FEATURE` unless the table overrides it.
+    fn rewrite_order(
+        &self,
+        table: &str,
+        strategy: Option<&str>,
+        sort_order: Option<&str>,
+    ) -> Result<RewriteOrder> {
+        let _ = (table, strategy, sort_order);
+        Err(krishiv_common::error::KrishivUnsupportedFeature {
+            feature: "rewriting data files of this table".to_owned(),
+        }
+        .into())
+    }
+
+    /// The file groups a `rewrite_data_files` call with `options` compacts in `order`, planned
+    /// over the table's snapshot (nothing is read or written). With a `filter`, only files that
+    /// may hold a row it keeps are planned; their other rows are rewritten with them.
+    ///
+    /// # Errors
+    /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for a bad option or a filter the table cannot
+    /// evaluate; `UNSUPPORTED_FEATURE` unless the table overrides it.
+    fn plan_rewrite(
+        &self,
+        options: &BTreeMap<String, String>,
+        order: &RewriteOrder,
+        filter: Option<&krishiv_io::PushdownExpr>,
+    ) -> Result<Vec<RewriteGroup>> {
+        let _ = (options, order, filter);
         Err(krishiv_common::error::KrishivUnsupportedFeature {
             feature: "rewriting data files of this table".to_owned(),
         }
@@ -365,6 +489,48 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
     fn merge_on_read(&self, condition: Option<&Expr>, qualifier: Option<&str>) -> bool {
         let _ = (condition, qualifier);
         false
+    }
+
+    /// Whether this table ever takes a metadata-only `DELETE`. A table that says `false` (the
+    /// default) is never asked [`can_delete_where`](Self::can_delete_where), so a `DELETE` of it
+    /// pays no second analysis or load.
+    fn supports_delete_where(&self) -> bool {
+        false
+    }
+
+    /// Whether a `DELETE` whose condition is `filter` (translated exactly, Spark semantics) can
+    /// be committed from metadata alone, removing whole files of the pinned snapshot without
+    /// reading a row (Spark's `SupportsDeleteV2.canDeleteWhere`, asked at planning). A filter
+    /// the table cannot take whole answers `false`, so the statement rewrites instead. The
+    /// default is `false`.
+    ///
+    /// # Errors
+    /// Errors reading the pinned snapshot's file list.
+    fn can_delete_where(&self, filter: &krishiv_io::PushdownExpr) -> Result<bool> {
+        let _ = filter;
+        Ok(false)
+    }
+
+    /// The sink of a metadata-only `DELETE` of the rows matching `filter` (Spark's
+    /// `SupportsDeleteV2.deleteWhere`), chosen when [`can_delete_where`](Self::can_delete_where)
+    /// said yes. The sink takes no rows; its finalize commits with `request.write_id` as the
+    /// idempotency key (`request.touched` is empty and `request.base` names the base). Each
+    /// commit attempt decides the removed files on the table's head, so a file a concurrent
+    /// commit added is removed too when the filter selects it whole, and the commit fails as a
+    /// conflict when the filter matches it only in part.
+    ///
+    /// # Errors
+    /// `UNSUPPORTED_FEATURE` unless the table overrides it.
+    fn delete_where(
+        &self,
+        request: &RowLevelWrite,
+        filter: &krishiv_io::PushdownExpr,
+    ) -> Result<Arc<dyn Sink>> {
+        let _ = (request, filter);
+        Err(krishiv_common::error::KrishivUnsupportedFeature {
+            feature: "a metadata-only DELETE of this table".to_owned(),
+        }
+        .into())
     }
 
     /// The statement's result rows from its counts; `None` gives an empty result, as Spark does
@@ -579,6 +745,10 @@ impl Source for Reordered {
 
     fn runtime_filters(&self) -> Vec<FilterId> {
         self.inner.runtime_filters()
+    }
+
+    fn unmark_spark_dpp(&self, id: FilterId) {
+        self.inner.unmark_spark_dpp(id);
     }
 
     fn extra_metrics(&self) -> crate::metrics::ExtraMetrics {
@@ -912,5 +1082,88 @@ mod tests {
         // The rewrite's marker column follows the row id columns.
         assert_ne!(ROW_WRITE_COLUMN, ROW_FILE_COLUMN);
         assert!(MERGE_ON_READ_OPTION.starts_with("__krishiv_"));
+    }
+
+    #[test]
+    fn a_table_without_metadata_deletes_rewrites_instead() {
+        use krishiv_common::error::ErrorClass;
+        let table = Caps(RowLevelCapabilities::copy_on_write(
+            CardinalityRule::SparkMergeCardinality,
+        ));
+        let filter = krishiv_io::PushdownExpr::IsNull(ColumnPath::new("a"));
+        // Spark's default `canDeleteWhere` answer: the statement rewrites.
+        assert!(!table.can_delete_where(&filter).expect("no error"));
+        let request = RowLevelWrite::new(
+            RowLevelOperation::Delete,
+            "t",
+            table_schema(),
+            Vec::new(),
+            None,
+        );
+        let err = table
+            .delete_where(&request, &filter)
+            .err()
+            .expect("refused");
+        assert_eq!(err.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    }
+
+    #[test]
+    fn a_metadata_only_delete_takes_the_read_filter_only_when_it_translates_exactly() {
+        use krishiv_plan::{
+            AttrId, BoundColumn, Builtin, ExprNode, FunctionId, FunctionKind, ResolvedExpr,
+            ResolvedFunction,
+        };
+        let a = BoundColumn {
+            id: AttrId(1),
+            name: "a".to_owned(),
+            data_type: krishiv_types::DataType::Integer,
+            nullable: true,
+        };
+        let call = |b: Builtin, args: Vec<Expr>| {
+            Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+                ResolvedFunction {
+                    id: FunctionId::Builtin(b),
+                    kind: FunctionKind::Scalar,
+                    args: args.into_iter().map(Arc::new).collect(),
+                    distinct: false,
+                    filter: None,
+                    within_group: Vec::new(),
+                    data_type: krishiv_types::DataType::Boolean,
+                    nullable: true,
+                    deterministic: true,
+                },
+            )))
+        };
+        let column = || Expr::new(ExprNode::Resolved(ResolvedExpr::Column(a.clone())));
+        let request = |filter: Option<Expr>| {
+            RowLevelWrite::new(
+                RowLevelOperation::Delete,
+                "t",
+                table_schema(),
+                Vec::new(),
+                filter.map(Arc::new),
+            )
+        };
+        // No condition: every row goes.
+        assert_eq!(
+            request(None).delete_where_filter(),
+            Some(krishiv_io::PushdownExpr::Constant(true))
+        );
+        let is_null = call(Builtin::IsNull, vec![column()]);
+        assert_eq!(
+            request(Some(is_null.clone())).delete_where_filter(),
+            Some(krishiv_io::PushdownExpr::IsNull(ColumnPath::new("a")))
+        );
+        // `a IS NULL AND (NOT a) IS NULL`: the second conjunct does not translate. The conflict
+        // check may keep the superset `a IS NULL`; a delete by it would remove too many rows.
+        let partly = request(Some(call(
+            Builtin::And,
+            vec![
+                is_null,
+                call(Builtin::IsNull, vec![call(Builtin::Not, vec![column()])]),
+            ],
+        )));
+        assert!(partly.read_filter_pushdown().is_some());
+        assert_eq!(partly.delete_where_filter(), None);
     }
 }

@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    ListToolsResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerConfig,
-    Tool, ToolAnnotations,
+    ListToolsResult, PaginatedRequestParams, ProgressNotificationParam, ProtocolVersion,
+    ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
 };
 use rmcp::service::{RequestContext, RoleServer, RunningService, ServerInitializeError};
 use rmcp::{ErrorData as McpError, ServerHandler, ServiceExt};
@@ -161,27 +161,48 @@ impl ServerHandler for KrishivMcpServer {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let name = request.name.as_ref();
         let Some(tools) = self.tools.as_ref().filter(|_| name != TOOL_SERVER_STATUS) else {
             return dispatch_tool(name);
         };
         let args = request.arguments.unwrap_or_default();
-        let answer = tools.call(name, &args).await;
+        let token = context
+            .meta
+            .get_progress_token()
+            .filter(|_| crate::progress::TOOLS.contains(&name));
+        let answer = match token {
+            None => Box::pin(tools.call(name, &args)).await,
+            Some(token) => {
+                let peer = context.peer;
+                crate::progress::report(Box::pin(tools.call(name, &args)), |progress, message| {
+                    let param = ProgressNotificationParam::new(token.clone(), progress)
+                        .with_message(message);
+                    let peer = peer.clone();
+                    // A client that has gone away is not the query's error.
+                    async move {
+                        let _ = peer.notify_progress(param).await;
+                    }
+                })
+                .await
+            }
+        };
         let content = vec![ContentBlock::text(answer.text)];
-        Ok(if answer.is_error {
+        let mut result = if answer.is_error {
             CallToolResult::error(content)
         } else {
             CallToolResult::success(content)
-        }
-        .into())
+        };
+        result.structured_content = answer.structured;
+        Ok(result.into())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use rmcp::model::{ClientCapabilities, ErrorCode, InitializeRequestParams};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
     use crate::protocol::HANDSHAKE_VERSION;
 
@@ -307,5 +328,90 @@ mod tests {
                 "readOnly": true,
             })
         );
+    }
+
+    /// Sends `line` and reads lines until the response to `id`, returning everything read.
+    async fn exchange(
+        stream: &mut tokio::io::BufReader<tokio::io::DuplexStream>,
+        message: serde_json::Value,
+        id: u64,
+    ) -> Vec<serde_json::Value> {
+        stream
+            .get_mut()
+            .write_all(format!("{message}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut read = Vec::new();
+        loop {
+            let mut line = String::new();
+            assert!(stream.read_line(&mut line).await.unwrap() > 0, "closed");
+            let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let done = value["id"] == id;
+            read.push(value);
+            if done {
+                return read;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_query_sends_progress_before_its_result() {
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let server = KrishivMcpServer::with_tools(McpConfig::new(dir.path()));
+        let tools = Arc::clone(server.tools.as_ref().unwrap());
+        let (near, far) = tokio::io::duplex(1 << 16);
+        let serving = tokio::spawn(async move {
+            server
+                .serve(tokio::io::split(far))
+                .await
+                .unwrap()
+                .waiting()
+                .await
+        });
+        let mut client = tokio::io::BufReader::new(near);
+        let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "t", "version": "0"}}});
+        exchange(&mut client, init, 1).await;
+        client
+            .get_mut()
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+            .await
+            .unwrap();
+
+        // The query waits for its turn for longer than two seconds.
+        let slot = tools.occupy().await.unwrap();
+        let call = |id: u64, meta: serde_json::Value| {
+            json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {
+                "name": "run_query", "arguments": {"sql": "SELECT 1"}, "_meta": meta}})
+        };
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_millis(2_200)).await;
+            drop(slot);
+        };
+        let ((), read) = tokio::join!(
+            release,
+            exchange(&mut client, call(2, json!({"progressToken": "p"})), 2)
+        );
+        let (result, notes) = read.split_last().unwrap();
+        assert_eq!(result["result"]["isError"], false, "{result}");
+        assert!(notes.len() >= 2, "{read:?}");
+        let progress: Vec<f64> = notes
+            .iter()
+            .map(|n| {
+                assert_eq!(n["method"], "notifications/progress");
+                assert_eq!(n["params"]["progressToken"], "p");
+                assert!(n["params"].get("total").is_none());
+                n["params"]["progress"].as_f64().unwrap()
+            })
+            .collect();
+        assert!(progress.windows(2).all(|w| w[0] < w[1]), "{progress:?}");
+
+        // Without a token nothing but the result comes back.
+        assert_eq!(exchange(&mut client, call(3, json!({})), 3).await.len(), 1);
+        drop(client);
+        serving.await.unwrap().unwrap();
     }
 }

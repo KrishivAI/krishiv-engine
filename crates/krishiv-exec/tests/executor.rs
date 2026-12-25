@@ -941,8 +941,8 @@ async fn a_memory_abort_wakes_a_parked_driver() {
 }
 
 /// Grows its reservation by every input's size; `NeedMemory` when the pool
-/// refuses; spills everything when asked.
-struct Greedy;
+/// refuses; spills everything when asked, taking the given time to write it.
+struct Greedy(Duration);
 
 impl Operator for Greedy {
     fn schema(&self) -> SchemaRef {
@@ -989,7 +989,13 @@ impl Operator for Greedy {
         let freed = r.size();
         r.shrink(freed);
         signal.set_spillable_bytes(0);
-        Box::pin(async move { Ok(freed) })
+        let write = self.0;
+        Box::pin(async move {
+            if !write.is_zero() {
+                tokio::time::sleep(write).await;
+            }
+            Ok(freed)
+        })
     }
 }
 
@@ -1004,7 +1010,7 @@ async fn need_memory_self_spills_and_retries() {
     let (_, scan) = scan(100 * DEFAULT_BATCH_SIZE as u64); // ~3 MiB through each
     let buffer = Buffer::new(true, None);
     let plan = Arc::new(Break(
-        pipe(scan, Arc::new(Greedy)),
+        pipe(scan, Arc::new(Greedy(Duration::ZERO))),
         Arc::clone(&buffer),
         false,
     ));
@@ -1024,6 +1030,41 @@ async fn need_memory_self_spills_and_retries() {
         "never double-reserved"
     );
     assert!(!buffer.spilled_at().is_empty());
+    assert_released(&root);
+}
+
+/// A driver's own spill writes, run while it waits for memory, count as
+/// the operator's spill time, not as waiting for memory.
+#[tokio::test(start_paused = true)]
+async fn a_self_spill_counts_as_spill_time_not_memory_wait() {
+    let runner = QueryRunner::new(TokioExecutor::deterministic(1).unwrap());
+    let root = root(MIB);
+    let q = query(&root, 1, ExecConfig::default());
+    let (_, scan) = scan(100 * DEFAULT_BATCH_SIZE as u64);
+    let write = Duration::from_millis(50);
+    let plan = Arc::new(Break(
+        pipe(scan, Arc::new(Greedy(write))),
+        Buffer::new(true, None),
+        false,
+    ));
+    let out = run(&runner, plan, &q).await.unwrap();
+    assert_eq!(rows(&out), 100 * DEFAULT_BATCH_SIZE);
+    let m = q.metrics();
+    let greedy = &m
+        .operators
+        .values()
+        .find(|e| e.name.ends_with("Greedy"))
+        .unwrap()
+        .metrics;
+    let spills = u32::try_from(greedy.spills).unwrap();
+    assert!(spills > 0);
+    assert!(greedy.spill_time >= write * spills, "{greedy:?}");
+    // The paused clock moves only through the spill writes, so what is
+    // left of every wait (the sink's, whose `NeedMemory` made Greedy
+    // spill) is no time at all.
+    for e in m.operators.values() {
+        assert_eq!(e.metrics.blocked_on_memory, Duration::ZERO, "{}", e.name);
+    }
     assert_released(&root);
 }
 
@@ -1889,6 +1930,53 @@ async fn small_batches_are_joined_before_operators_and_sinks_that_allow_it() {
             // the 50 at its end.
             assert_eq!(seen, [1000, 50], "case {id}");
             assert_eq!(sunk, 2, "case {id}");
+        } else {
+            assert_eq!(seen, vec![10; 105], "case {id}");
+            assert_eq!(sunk, 105, "case {id}");
+        }
+        assert_released(&root);
+    }
+}
+
+/// A sink that says no at the start but allows joining later
+/// (`Sink::coalesce_input_now`, a sorted-runs aggregate's driver that left
+/// the run path): from the batch after it says yes, the driver joins the
+/// small batches before the sink and the operators that ask; not under
+/// `krishiv.exec.coalesceInput=false`.
+#[tokio::test]
+async fn a_sink_that_allows_joining_later_gets_joined_batches_from_then_on() {
+    let runner = QueryRunner::new(executor(2));
+    let root = root(1 << 30);
+    for (id, key) in [(1, true), (2, false)] {
+        let q = query(
+            &root,
+            id,
+            ExecConfig {
+                batch_size: 1000,
+                morsel_rows: 1 << 20,
+                coalesce_input: key,
+                ..ExecConfig::default()
+            },
+        );
+        let (_, scan) = scan(105_000);
+        let sizes = Arc::new(Sizes(std::sync::Mutex::new(Vec::new())));
+        let filtered = pipe(scan, Filter::new(|v| v % 100 == 0));
+        let plan_input = pipe(filtered, Arc::clone(&sizes) as Arc<dyn Operator>);
+        let buffer = Buffer::new(false, None);
+        buffer.joins_after.store(20, Ordering::Relaxed);
+        let plan = Arc::new(Break(plan_input, Arc::clone(&buffer), true));
+        let out = run(&runner, plan, &q).await.unwrap();
+        let expected: Vec<i64> = (0..105_000).step_by(100).collect();
+        assert_eq!(values(&out), expected, "case {id}");
+        let seen = sizes.0.lock().unwrap().clone();
+        let sunk = buffer.sunk.load(Ordering::Relaxed);
+        if key {
+            // 20 batches alone; the other 85 (850 rows, under the batch
+            // size) are held and go on before `finish`.
+            let mut want = vec![10; 20];
+            want.push(850);
+            assert_eq!(seen, want, "case {id}");
+            assert_eq!(sunk, 21, "case {id}");
         } else {
             assert_eq!(seen, vec![10; 105], "case {id}");
             assert_eq!(sunk, 105, "case {id}");

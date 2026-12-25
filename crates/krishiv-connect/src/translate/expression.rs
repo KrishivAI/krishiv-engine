@@ -150,7 +150,7 @@ impl Translator<'_> {
                 // `parser.parseExpression` at translation). Spans index no registered source, as
                 // for the DataFrame API.
                 let parsed = krishiv_sql::parse_and_lower_named_expression(
-                    &x.expression,
+                    &self.conf.variables.apply(&x.expression)?,
                     &self.conf.parser,
                     krishiv_plan::SourceId(u32::MAX),
                 )
@@ -350,7 +350,7 @@ impl Translator<'_> {
         &mut self,
         f: &crate::proto::v4_3::CommonInlineUserDefinedFunction,
     ) -> Result<ExprNode> {
-        let udf = super::python_udf(f)?;
+        let udf = super::python_udf(f, &self.conf.parser)?;
         let mut args = Vec::with_capacity(f.arguments.len());
         for a in &f.arguments {
             args.push(self.expression(a)?);

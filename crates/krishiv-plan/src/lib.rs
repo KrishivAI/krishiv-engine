@@ -140,7 +140,9 @@ mod dag;
 mod display;
 mod encode;
 mod expr;
+mod fingerprint;
 pub mod function;
+pub mod ivm;
 mod literal;
 mod local;
 mod origin;
@@ -167,6 +169,12 @@ pub const NEAREST_BY_ID_COLUMN: &str = "__nearest_qid__";
 /// session writes it during view expansion and refuses a read that already holds it.
 pub const TEMPORARY_TABLE_PART: &str = "\u{1}krishiv_temporary";
 
+/// The namespace a catalog names a temporary table in, in an analyzed plan, when a stored table
+/// has the same name: the two would otherwise be one name to a scan and to the relation cache.
+/// SQL does not spell it, and the session refuses a read that already holds it: a temporary table
+/// resolves for an unqualified name only.
+pub const SHADOWING_TEMPORARY_NAMESPACE: &str = "\u{1}krishiv_shadowing";
+
 /// The first part of a four-part table name `[this, catalog, format, path]`: a temporary view's text
 /// wrote `format.path`, and the session put the view's catalog before it. The analyzer binds the
 /// table `catalog.format.path`, and where the catalog has none reads `format.path` as written, as files
@@ -190,11 +198,6 @@ pub(crate) fn written_parts(name: &[String]) -> &[String] {
     }
 }
 
-/// The option key under which a table reference's time-travel clause (`VERSION AS OF`, `@v1`, ...)
-/// rides on its read: no table reads an older version yet, so the session refuses it when the
-/// relation resolves.
-pub const TIME_TRAVEL_OPTION: &str = "__krishiv.timeTravel";
-
 pub use barrier::PolicyRef;
 pub use cache::{CacheKey, normalized_plan_hash, normalized_subtree_hash, semantic_plan_hash};
 pub use display::Annotated;
@@ -207,6 +210,7 @@ pub use expr::{
     SortOrder, Star, SubqueryKind, TableArgSpec, TypedLiteralKind, WindowExpr, WindowFrame,
     WindowSpec, WindowSpecRef,
 };
+pub use fingerprint::{FINGERPRINT_VERSION, PlanFingerprint, key_fingerprint, plan_fingerprint};
 pub use function::{
     Builtin, FunctionId, FunctionKind, PythonEvalType, PythonUdfKind, PythonUdfRef, QuantifiedLike,
 };
@@ -221,6 +225,9 @@ pub use select_generators::{select_with_generators, with_column_generator};
 pub const UNNEST_FUNCTION: &str = "__krishiv_unnest";
 /// As [`UNNEST_FUNCTION`], for `UNNEST(arrays) WITH ORDINALITY`.
 pub const UNNEST_ORDINALITY_FUNCTION: &str = "__krishiv_unnest_ordinality";
+/// The name prefix of the temporary table behind a local Arrow DataFrame (Python's
+/// `createDataFrame`). Its columns take no qualifier, so no message names the table.
+pub const ARROW_TABLE_PREFIX: &str = "__krishiv_arrow_";
 /// The qualifier prefix of the columns a select-list generator adds: an
 /// unqualified `*` skips them (the generator's own star reads them).
 pub const GENERATE_QUALIFIER_PREFIX: &str = "__krishiv_generate_";
@@ -255,7 +262,8 @@ pub use plan::{
     ALIAS_PART_SEP, AsOfDirection, AsOfMatch, ColumnNamesOp, Cte, CteRef, GeneratorKind, Grouping,
     IR_VERSION, JoinCondition, JoinKind, JoinStrategy, LogicalPlan, MetricColumn, PivotValue, Plan,
     PlanNode, ReadSource, SampleBounds, Scan, SetOperation, SqlArgs, TABLE_FUNCTION_NAME_SEP,
-    TableArg, TableVersion, UnpivotColumnSet, generator_arg, without_generated_marker,
+    TableArg, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption, UnpivotColumnSet,
+    generator_arg, without_generated_marker,
 };
 pub use python::{
     check_python_aggregates, check_python_relation_determinism, is_python_udaf,

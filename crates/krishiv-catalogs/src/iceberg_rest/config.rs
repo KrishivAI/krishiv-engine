@@ -18,48 +18,7 @@ pub const ONELAKE_URI: &str = "https://onelake.table.fabric.microsoft.com/iceber
 /// The OAuth2 scope the Java client asks for when none is configured (`OAuth2Properties.CATALOG_SCOPE`).
 pub const DEFAULT_SCOPE: &str = "catalog";
 
-/// How a request is authenticated. Secrets are [`SecretString`]s from the declaration on.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub enum RestAuth {
-    /// No `Authorization` header (a local test catalog).
-    None,
-    /// A static bearer token, sent as it is on every request (OneLake: an Entra ID token for
-    /// `https://storage.azure.com/`).
-    Token(SecretString),
-    /// The OAuth2 client-credentials grant: the client id and secret go in the form body, as the Java client sends
-    /// them (`OAuth2Util.clientCredentialsRequest`), to `token_endpoint`; the token is reused until shortly before
-    /// it expires, or until the catalog answers 401.
-    ClientCredentials {
-        /// The client id; `None` sends only the secret (the Java `credential` form without `id:`).
-        client_id: Option<String>,
-        /// The client secret.
-        client_secret: SecretString,
-        /// The token endpoint. `None` is the catalog's own `v1/oauth/tokens` (deprecated in the spec; set
-        /// `oauth2-server-uri` when the IdP is elsewhere).
-        token_endpoint: Option<Url>,
-        /// The scope; `None` is [`DEFAULT_SCOPE`].
-        scope: Option<String>,
-        /// Extra form fields the IdP needs (`audience`, `resource`).
-        extra: Vec<(String, String)>,
-    },
-    /// The end user's identity (T067 §3.3): the caller's own token (`forward`) or an RFC 8693 exchange of it at
-    /// `token_endpoint`, never the server's identity.
-    Delegated {
-        /// Send the caller's token unchanged (only when its audience names `audience`).
-        forward: bool,
-        /// The catalog's audience.
-        audience: String,
-        /// The token endpoint of the exchange (required unless `forward`).
-        token_endpoint: Option<Url>,
-        /// The `scope` of the exchange (and of the actor's client-credentials token).
-        scope: Option<String>,
-        /// The actor's client id and secret (`actorToken = client-credentials`); `None` sends no actor token.
-        actor: Option<(String, SecretString)>,
-        /// The exchange limits.
-        limits: super::delegated::DelegationLimits,
-    },
-}
+pub use crate::auth::tokens::{RestAuth, TokenSource};
 
 /// The limits of one client (design P3-lakehouse §5.6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,6 +95,10 @@ pub struct RestConfig {
     pub allow_http: bool,
     /// The limits.
     pub limits: RestLimits,
+    /// Name the call's end user in `x-krishiv-act-as-user` on every request (`option.actAsUser`; a
+    /// catalog that takes the server's own token and decides by the user it acts for). A call without an end user
+    /// is refused before anything is sent.
+    pub act_as_user: bool,
     /// The egress policy connector every request goes out on (design P3-T067 §5.2): the server's policy scoped to
     /// this catalog's declared hosts, no redirects. `None` is a connector under no rule (embedded use, tests), still
     /// with no redirect followed and no ambient proxy.
@@ -164,6 +127,7 @@ impl RestConfig {
             vended_credentials: false,
             allow_http: false,
             limits: RestLimits::default(),
+            act_as_user: false,
             egress: None,
         })
     }
@@ -209,7 +173,7 @@ impl RestConfig {
     /// `KRISHIV_UNSUPPORTED_FEATURE` for an S3 Tables catalog (decision 15) or `http://` without `allow_http`;
     /// `KRISHIV_INVALID_CONFIG_VALUE` for a malformed URI or token endpoint.
     pub fn validate(&self) -> Result<(), KrishivError> {
-        check_url(&self.uri, self.allow_http, "uri")?;
+        check_url(&self.uri, self.allow_http, "uri", false)?;
         self.limits.validate()?;
         if is_s3_tables(&self.uri, self.warehouse.as_deref()) {
             return Err(unsupported("Iceberg S3 Tables catalog"));
@@ -218,13 +182,13 @@ impl RestConfig {
             RestAuth::ClientCredentials {
                 token_endpoint: Some(endpoint),
                 ..
-            } => check_url(endpoint, self.allow_http, "oauth2-server-uri")?,
+            } => check_url(endpoint, self.allow_http, "oauth2-server-uri", true)?,
             RestAuth::Delegated {
                 forward,
                 token_endpoint,
                 ..
             } => match token_endpoint {
-                Some(endpoint) => check_url(endpoint, self.allow_http, "tokenEndpoint")?,
+                Some(endpoint) => check_url(endpoint, self.allow_http, "tokenEndpoint", true)?,
                 None if !forward => {
                     return Err(invalid(
                         "tokenEndpoint",
@@ -264,7 +228,13 @@ fn invalid(key: &str, reason: &str) -> KrishivError {
     .into()
 }
 
-fn check_url(url: &Url, allow_http: bool, what: &str) -> Result<(), KrishivError> {
+/// `allow_query`: an OAuth token endpoint may carry a query (RFC 6749 section 3.2); the catalog base URI may not.
+fn check_url(
+    url: &Url,
+    allow_http: bool,
+    what: &str,
+    allow_query: bool,
+) -> Result<(), KrishivError> {
     match url.scheme() {
         "https" => {}
         "http" if allow_http => {}
@@ -281,8 +251,13 @@ fn check_url(url: &Url, allow_http: bool, what: &str) -> Result<(), KrishivError
     if !url.username().is_empty() || url.password().is_some() {
         return Err(invalid(what, "it carries credentials"));
     }
-    if url.query().is_some() || url.fragment().is_some() {
-        return Err(invalid(what, "it carries a query or fragment"));
+    if url.fragment().is_some() || (!allow_query && url.query().is_some()) {
+        let reason = if allow_query {
+            "it carries a fragment"
+        } else {
+            "it carries a query or fragment"
+        };
+        return Err(invalid(what, reason));
     }
     Ok(())
 }
@@ -338,6 +313,31 @@ mod tests {
             extra: Vec::new(),
         };
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn a_token_endpoint_may_carry_a_query_but_not_a_fragment_credentials_or_plain_http() {
+        let with_endpoint = |endpoint: &str| {
+            let mut c = RestConfig::new("https://h").unwrap();
+            c.auth = RestAuth::ClientCredentials {
+                client_id: Some("id".into()),
+                client_secret: SecretString::new("s"),
+                token_endpoint: Some(Url::parse(endpoint).unwrap()),
+                scope: None,
+                extra: Vec::new(),
+            };
+            c
+        };
+        with_endpoint("https://idp/token?tenant=a")
+            .validate()
+            .unwrap();
+        for bad in [
+            "https://idp/token?tenant=a#frag",
+            "https://user:pw@idp/token?tenant=a",
+            "http://idp/token?tenant=a",
+        ] {
+            assert!(with_endpoint(bad).validate().is_err(), "{bad}");
+        }
     }
 
     #[test]

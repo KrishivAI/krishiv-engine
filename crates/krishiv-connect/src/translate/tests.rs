@@ -125,31 +125,6 @@ fn commands_are_refused_with_their_case_name() {
     );
 }
 
-/// A client that waits on an unknown plan node cannot say what is missing: both UDTF messages are
-/// refused by name (R1-D-11, SV-4).
-#[test]
-fn python_table_functions_are_refused_as_unsupported() {
-    let command = pb::Command {
-        command_type: Some(pb::command::CommandType::RegisterTableFunction(
-            Box::default(),
-        )),
-    };
-    let relation = pb::Relation {
-        common: None,
-        rel_type: Some(pb::relation::RelType::CommonInlineUserDefinedTableFunction(
-            Default::default(),
-        )),
-    };
-    for e in [
-        command_not_supported(&command),
-        fails(translate_command(&command)),
-        fails(translate_relation(&relation, &conf())),
-    ] {
-        assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
-        assert!(e.message().contains("UDTF"), "{}", e.message());
-    }
-}
-
 #[test]
 fn relations_and_expressions_translate_from_bytes() {
     let r = filter_chain(2);
@@ -394,4 +369,44 @@ fn a_sql_command_translates_as_the_sql_relation_of_a_query() {
         e.error_class(),
         ErrorClass::ConnectInvalidPlanSqlCommandExpectsSqlOrWithRelations
     );
+}
+
+#[test]
+fn variables_are_equal_only_when_they_are_the_same_substitution() {
+    let upper = Variables::new(|text: &str| Ok(text.to_uppercase()));
+    assert_eq!(upper, upper.clone());
+    assert_ne!(upper, Variables::new(|text: &str| Ok(text.to_uppercase())));
+    assert_ne!(upper, Variables::default());
+    assert_eq!(Variables::default(), Variables::default());
+    assert_eq!(format!("{upper:?}"), "Variables(true)");
+    assert_eq!(format!("{:?}", Variables::default()), "Variables(false)");
+}
+
+#[test]
+fn variables_can_leave_the_text_of_a_sql_relation_as_written() {
+    let sql = pb::Relation {
+        common: None,
+        rel_type: Some(pb::relation::RelType::Sql(pb::Sql {
+            query: "SELECT '${x}'".to_owned(),
+            ..Default::default()
+        })),
+    };
+    let query = |variables: Variables| {
+        let conf = TranslateConf {
+            variables,
+            ..TranslateConf::default()
+        };
+        let plan = translate_relation(&sql, &conf).expect("translates");
+        match &plan.root().node {
+            PlanNode::Sql { query, .. } => query.clone(),
+            other => panic!("not a SQL relation: {other:?}"),
+        }
+    };
+    let upper = Variables::new(|text: &str| Ok(text.to_uppercase()));
+    assert_eq!(query(upper.clone()), "SELECT '${X}'");
+    let kept = upper.clone().keeping_sql_text();
+    assert_eq!(query(kept.clone()), "SELECT '${x}'");
+    // The two are different substitutions, whatever function they hold.
+    assert_ne!(upper, kept);
+    assert_eq!(kept, kept.clone());
 }

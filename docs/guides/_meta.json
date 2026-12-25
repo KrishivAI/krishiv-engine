@@ -7,6 +7,7 @@
   "javascript-streaming-and-sessions": "JavaScript: streaming results and session lifetime",
   "embedded-connect": "Connect stock PySpark to an in-process server",
   "run-sql-from-the-command-line": "Run SQL from the command line",
+  "statement-api": "The SQL statement API over HTTP",
   "tokio-console": "Task diagnostics with tokio-console",
   "data-sources": "Data sources (moved)",
   "notebooks-and-datasets": "Notebooks and sample data",
@@ -21,9 +22,14 @@
   "lakehouse-tables": "Iceberg and Delta tables, and catalogs",
   "access-control": "Access control",
   "flight-sql": "Arrow Flight SQL",
+  "mcp": "Query your data from an AI agent (MCP)",
+  "bi-tools": "BI and SQL tools: DBeaver and Apache Superset",
+  "dbt": "Use dbt with Krishiv",
+  "prefect": "Use Prefect with Krishiv",
   "metric-views": "Metric views",
   "time-types": "The TIME type",
   "python-data-sources": "Python data sources",
+  "metadata-answers": "Counts and bounds from table metadata",
   "delta-dml": "Changing rows in a Delta table",
   "asof-join": "As-of joins",
   "query-events": "Query events",
@@ -32,5 +38,6 @@
   "python-table-functions": "Python table functions",
   "upgrading-from-0.2": "Upgrading from 0.2",
   "run-krishiv-in-docker": "Run Krishiv in Docker",
-  "local-lakehouse-docker-compose": "Local lakehouse with docker compose"
+  "local-lakehouse-docker-compose": "Local lakehouse with docker compose",
+  "incremental-views": "Incremental materialized views"
 }

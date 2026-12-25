@@ -411,6 +411,7 @@ fn profile_reports_the_phases_and_matches_run() {
         "\"spill_files\":0",
         "\"spill_bytes\":0",
         "\"blocked_memory_seconds\":",
+        "\"spill_seconds\":",
         "\"drivers\":",
         "\"batches_in\":",
         "\"batches_out\":",
@@ -882,7 +883,17 @@ fn load_runs_heavy_loops_and_an_open_loop_and_reports_store_latency() {
     )
     .unwrap();
     let q = encode_path(sql.to_str().unwrap());
-    let r = runner(&dir);
+    // A footer read smaller than the file, so each scan has reads to time (a file inside the footer's
+    // tail read is served from those bytes).
+    let r = Runner::new(&RunnerConfig {
+        data: dir.path().to_str().unwrap().to_owned(),
+        threads: 2,
+        io_threads: None,
+        memory_limit: "1g".to_owned(),
+        tables: Vec::new(),
+        conf: vec![("krishiv.io.footerReadBytes".to_owned(), "1024".to_owned())],
+    })
+    .unwrap();
     let reply = r.handle_line(&format!("LOAD {q} 2 {q} 10 0.5")).unwrap();
     let json = reply
         .strip_prefix("OK ")

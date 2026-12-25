@@ -247,7 +247,7 @@ fn a_finished_query_leaves_a_profile_that_reads_back() {
     let q = &stored[0];
     assert_eq!(q.state, "finished");
     assert!(q.sql.as_deref().unwrap().contains("range"));
-    assert_eq!((q.profile_version, q.profile_minor), (1, 8));
+    assert_eq!((q.profile_version, q.profile_minor), (1, 9));
     let profile = QueryProfile::from_json(&q.profile).unwrap();
     assert!(!profile.metrics.operators.is_empty());
     // Minor 8 (MODES-2): the stored profile has the planning time of the query's row.
@@ -1042,6 +1042,7 @@ fn stored_keeps_hints_only_for_a_finished_entry() {
                 legacy_java_charsets: false,
                 legacy_coding_error_action: false,
                 legacy_time_parser: false,
+                exception_time_parser: false,
                 no_second_offsets: false,
                 binary_output_style: None,
                 spark_version: None,

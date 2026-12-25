@@ -54,6 +54,7 @@ impl Planner<'_> {
         input: Planned,
         grouping: &Grouping,
         outputs: &[Arc<Expr>],
+        unsorted_map_keys_from: Option<usize>,
     ) -> Result<Planned> {
         let Grouping::GroupBy(keys) = grouping else {
             return Err(unsupported("ROLLUP, CUBE and GROUPING SETS"));
@@ -141,7 +142,10 @@ impl Planner<'_> {
                 .collect::<Vec<_>>()
                 .join(", ")
         );
+        // The logical aggregate's boundary (the distinct rewrite's first
+        // aggregate before 4.3): keys map onto `columns[..k]` in order.
         let single = AggregatePlan {
+            unsorted_map_keys_from,
             group_by: columns[..k].to_vec(),
             aggregates,
             distinct,
@@ -152,6 +156,11 @@ impl Planner<'_> {
         // Sort aggregation (design `P3-sortagg-morsel-runs.md` §1): a
         // candidate only; the scan proves its key ranges at run time.
         let sorted_key = self.sorted_runs_candidate(&input, &single);
+        // The mark goes on the final aggregate only: when the two phases are
+        // fused, that is the breaker whose `sorted_*` metrics say whether the
+        // scan proved its ranges (unfused, the partial's sink prints them;
+        // a partial phase ignores the key, §5).
+        let partial_detail = detail.clone();
         if sorted_key.is_some() {
             detail.push_str(&format!(", sorted runs candidate: {}", list(&keys[..1])));
         }
@@ -176,9 +185,12 @@ impl Planner<'_> {
                 ..single
             };
             let plan = crate::physical::final_of(&partial)?;
-            let partial = self.partial_node(input, partial, "PartialHashAggregate", &detail)?;
+            let partial =
+                self.partial_node(input, partial, "PartialHashAggregate", &partial_detail)?;
             (self.require(partial, required)?, plan)
-        } else if let Some([first, merge, last]) = crate::physical::distinct_phases(&single) {
+        } else if let Some([first, merge, last]) =
+            crate::physical::distinct_phases(&single, single.unsorted_map_keys_from.is_some())
+        {
             // Spark's plan for a distinct aggregate: the partial phase groups
             // by the keys and the distinct arguments, the exchange hashes the
             // keys, and after it a partial merge removes the pairs several
@@ -217,6 +229,7 @@ impl Planner<'_> {
             spec,
             &plan.distinct,
             crate::aggregate::distinct_count_at_merge(None),
+            plan.unsorted_map_keys_from.is_some(),
         )?;
         let mut layout: Vec<AttrId> = plan.group_by.iter().map(|c| input.layout[*c]).collect();
         layout.extend(calls.iter().map(|c| c.id));
@@ -321,6 +334,7 @@ impl Planner<'_> {
             spec,
             &plan.distinct,
             crate::aggregate::distinct_count_at_merge(None),
+            plan.unsorted_map_keys_from.is_some(),
         )?;
         let k = plan.group_by.len();
         let mut layout: Vec<AttrId> = plan.group_by.iter().map(|c| input.layout[*c]).collect();
@@ -413,6 +427,7 @@ impl Planner<'_> {
         // them.
         let single_phase = merged && input.placement.satisfies(clustered);
         let plan = AggregatePlan {
+            unsorted_map_keys_from: None,
             group_by: columns[..k].to_vec(),
             distinct: vec![false; aggregates.len()],
             aggregates,
@@ -429,6 +444,7 @@ impl Planner<'_> {
             spec,
             &plan.distinct,
             crate::aggregate::distinct_count_at_merge(None),
+            plan.unsorted_map_keys_from.is_some(),
         )?;
         // The optimizer typed the states without the executor's help.
         let produced = schema.fields().iter().skip(k).map(|f| f.data_type());
@@ -607,6 +623,11 @@ pub(super) fn check_constants(f: &ResolvedFunction) -> Result<()> {
         krishiv_functions::sketch::theta::check_lg_nom(i32::try_from(v).unwrap_or(i32::MAX), name)?;
     }
     if matches!(f.id, FunctionId::Registry { .. })
+        && matches!(f.id.name(), "approx_top_k" | "approx_top_k_accumulate")
+    {
+        top_k_sizes(f)?;
+    }
+    if matches!(f.id, FunctionId::Registry { .. })
         && f.id.name() == "count_min_sketch"
         && let (Some(eps), Some(confidence)) = (
             f.args.get(1).and_then(|a| double_literal(a)),
@@ -619,6 +640,96 @@ pub(super) fn check_constants(f: &ResolvedFunction) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// An `INT` literal: `Some(Some(v))`, `Some(None)` for a NULL, `None` for anything else.
+fn int_or_null(e: &Expr) -> Option<Option<i32>> {
+    match &e.node {
+        ExprNode::Literal(Literal::Integer(v)) => Some(Some(*v)),
+        ExprNode::Literal(Literal::Null(_)) => Some(None),
+        // The implicit cast of a `BIGINT` size: NULL when it overflows outside ANSI ([`size_cast_overflow`] raises
+        // the ANSI overflow first).
+        ExprNode::Cast {
+            expr,
+            to: krishiv_types::DataType::Integer,
+            ..
+        } => match &expr.node {
+            ExprNode::Literal(Literal::Long(v)) => Some(i32::try_from(*v).ok()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `CAST_OVERFLOW` of a size argument that is an ANSI cast of a `BIGINT` literal past `INT` (Spark raises it when
+/// it evaluates the size).
+fn size_cast_overflow(e: &Expr) -> Result<()> {
+    if let ExprNode::Cast {
+        expr,
+        to: krishiv_types::DataType::Integer,
+        mode: krishiv_plan::CastMode::Ansi | krishiv_plan::CastMode::Default,
+    } = &e.node
+        && let ExprNode::Literal(Literal::Long(v)) = &expr.node
+        && i32::try_from(*v).is_err()
+    {
+        return Err(krishiv_common::error::CastOverflow {
+            value: format!("{v}L"),
+            source_type: "\"BIGINT\"".to_owned(),
+            target_type: "\"INT\"".to_owned(),
+        }
+        .into());
+    }
+    Ok(())
+}
+
+/// The `k` (`approx_top_k` only) and `maxItemsTracked` of an `approx_top_k` or `approx_top_k_accumulate` call (the
+/// analyzer wrote the omitted ones), checked as Spark checks them when it builds the first buffer: `checkK`
+/// (`APPROX_TOP_K_NULL_ARG`, `APPROX_TOP_K_NON_POSITIVE_ARG`), then `checkMaxItemsTracked` (`APPROX_TOP_K_NULL_ARG`,
+/// `..._EXCEEDS_LIMIT`, `APPROX_TOP_K_NON_POSITIVE_ARG`, `..._LESS_THAN_K`). `Ok(None)` for a size that is not a
+/// literal (the analyzer refused it).
+fn top_k_sizes(f: &ResolvedFunction) -> Result<Option<(Option<i32>, i32)>> {
+    use krishiv_functions::registry::approx_top_k::{check_max_items_tracked, non_positive};
+    let null = |arg: &str| -> krishiv_common::error::KrishivError {
+        krishiv_common::error::ApproxTopKNullArg {
+            arg_name: format!("`{arg}`"),
+        }
+        .into()
+    };
+    let agg = f.id.name() == "approx_top_k";
+    for size in f.args.iter().skip(1) {
+        size_cast_overflow(size)?;
+    }
+    let k = if agg {
+        let Some(k) = f.args.get(1).and_then(|e| int_or_null(e)) else {
+            return Ok(None);
+        };
+        let k = k.ok_or_else(|| null("k"))?;
+        if k <= 0 {
+            return Err(non_positive("k", i64::from(k)));
+        }
+        Some(k)
+    } else {
+        None
+    };
+    let Some(max) = f
+        .args
+        .get(if agg { 2 } else { 1 })
+        .and_then(|e| int_or_null(e))
+    else {
+        return Ok(None);
+    };
+    let max = max.ok_or_else(|| null("maxItemsTracked"))?;
+    check_max_items_tracked(i64::from(max))?;
+    if let Some(k) = k
+        && max < k
+    {
+        return Err(krishiv_common::error::ApproxTopKMaxItemsTrackedLessThanK {
+            max_items_tracked: max.to_string(),
+            k: k.to_string(),
+        }
+        .into());
+    }
+    Ok(Some((k, max)))
 }
 
 /// The value of a `double` literal.
@@ -826,6 +937,32 @@ pub(super) fn lower(f: &ResolvedFunction) -> Option<Lowered> {
                 AggregateFunction::KllMergeAgg {
                     ty: kll_type(f.id.name())?,
                     k: kll_k(f)?,
+                },
+                vec![Arc::clone(&f.args[0])],
+            )
+        }
+        "approx_top_k" if f.args.len() == 3 => {
+            let (Some(k), max) = top_k_sizes(f).ok()?? else {
+                return None;
+            };
+            (
+                AggregateFunction::ApproxTopK { k, max },
+                vec![Arc::clone(&f.args[0])],
+            )
+        }
+        "approx_top_k_accumulate" if f.args.len() == 2 => {
+            let (_, max) = top_k_sizes(f).ok()??;
+            (
+                AggregateFunction::ApproxTopKAccumulate { max },
+                vec![Arc::clone(&f.args[0])],
+            )
+        }
+        "approx_top_k_combine" if f.args.len() == 2 => {
+            let max = int_or_null(&f.args[1])??;
+            (
+                AggregateFunction::ApproxTopKCombine {
+                    max: (max != krishiv_functions::registry::approx_top_k::VOID_MAX_ITEMS_TRACKED)
+                        .then_some(max),
                 },
                 vec![Arc::clone(&f.args[0])],
             )

@@ -128,7 +128,7 @@ fn the_order_holds_under_deterministic_order() {
 
 /// `plan` run under a `limit`-byte pool with a spill directory: its rows
 /// (one string per row, in output order) and the spill files written.
-fn run_spilling(plan: Runnable, limit: usize) -> (Vec<String>, u64) {
+pub(super) fn run_spilling(plan: Runnable, limit: usize) -> (Vec<String>, u64) {
     let dir = tempfile::tempdir().unwrap();
     let scope = SpillManager::open(&SpillConfig {
         dir: dir.path().join("spill"),
@@ -141,7 +141,19 @@ fn run_spilling(plan: Runnable, limit: usize) -> (Vec<String>, u64) {
         limit: Some(limit),
         ..MemoryConfig::default()
     });
-    let (out, query) = super::run_in(&plan.with_spill(scope), &root);
+    // Four compute threads, whatever the machine: an order-keeping map or aggregate runs a lane per
+    // worker, each holding its own batches, so with the default (every core) a fixed `limit` is
+    // split 24 ways on a big host and the arbitrator aborts the query before the first spill.
+    // Every test that spills through this helper runs on it. The per-core split is engine
+    // behaviour this pin hides, not one the tests accept.
+    let executor = krishiv_exec::ExecutorConfig {
+        compute_threads: 4,
+        io_threads: 1,
+        blocking_threads: 2,
+        io_blocking_threads: 2,
+        release_when_idle: true,
+    };
+    let (out, query) = super::run_on(&plan.with_spill(scope), &root, &executor);
     let out = out.unwrap();
     let files = query
         .metrics()

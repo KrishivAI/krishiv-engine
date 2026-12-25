@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use krishiv_common::error::{
     KrishivCatalogFailure, KrishivUnsupportedFeature, NamedParametersNotSupported,
-    RequiresSinglePartNamespace, TableOrViewNotFound, UnresolvedRoutine,
+    NotAScalarFunction, RequiresSinglePartNamespace, TableOrViewNotFound, UnresolvedRoutine,
     UnsupportedDatasourceForDirectQuery,
 };
 use krishiv_common::redact::RedactedSql;
@@ -55,6 +55,14 @@ pub(super) struct BoundFiles {
     pub(super) columns: Vec<TableColumn>,
 }
 
+/// A read through a connector and the columns it reported (IE-11d).
+#[derive(Debug)]
+pub(super) struct BoundConnector {
+    /// The read as the plan states it.
+    pub(super) source: ReadSource,
+    pub(super) columns: Vec<TableColumn>,
+}
+
 /// What Bind found: the input of Resolve besides the plan and context.
 #[derive(Debug, Default)]
 pub(super) struct Bindings {
@@ -62,6 +70,8 @@ pub(super) struct Bindings {
     pub(super) tables: HashMap<Vec<String>, BoundTable>,
     /// Reads by path, each once.
     pub(super) files: Vec<BoundFiles>,
+    /// Reads through a connector, each once.
+    pub(super) connectors: Vec<BoundConnector>,
     /// Whether the plan reads files by path.
     pub(super) reads_files: bool,
     /// The protobuf descriptor files the plan names, by path as written: their bytes, read after the access check, or why they
@@ -239,6 +249,8 @@ enum Found<'a> {
     ),
     /// A read by path.
     Files(&'a ReadSource, Origin),
+    /// A read through a connector.
+    Connector(&'a ReadSource, Origin),
     /// An already-resolved scan of files.
     FileScan(&'a ReadSource, &'a [BoundColumn], Origin),
     /// The scopes of the secret references in a table read's options (E12).
@@ -284,7 +296,11 @@ fn visit<'a>(
     match node {
         Node::Plan(p) => {
             match &p.node {
-                PlanNode::Read(ReadSource::Table { name, options }) => {
+                PlanNode::Read(ReadSource::Table {
+                    time_travel: _,
+                    name,
+                    options,
+                }) => {
                     let scopes = super::access::secret_scopes(options.values());
                     if !scopes.is_empty() {
                         found.push(Found::Secrets(scopes, p.origin));
@@ -300,12 +316,19 @@ fn visit<'a>(
                 PlanNode::Read(source @ ReadSource::Files { .. }) => {
                     found.push(Found::Files(source, p.origin));
                 }
+                PlanNode::Read(source @ ReadSource::Connector { .. }) => {
+                    found.push(Found::Connector(source, p.origin));
+                }
                 // `Read(Local)` falls to the wildcard below on purpose:
                 // content-addressed data in the session's store has nothing
                 // to load and no securable to check.
                 // A plan resolved elsewhere is checked like a fresh one.
                 PlanNode::Scan(s) => match &s.source {
-                    ReadSource::Table { name, options } => {
+                    ReadSource::Table {
+                        time_travel: _,
+                        name,
+                        options,
+                    } => {
                         let scopes = super::access::secret_scopes(options.values());
                         if !scopes.is_empty() {
                             found.push(Found::Secrets(scopes, p.origin));
@@ -317,6 +340,18 @@ fn visit<'a>(
                     }
                     source @ ReadSource::Files { .. } => {
                         found.push(Found::FileScan(source, &s.output, p.origin));
+                    }
+                    // A connector scan (a stored view's plan) is checked like a fresh read:
+                    // a secret needs `USAGE` on its scope and a server-scoped option `Manage`, on
+                    // every analysis. Its columns stay as resolved.
+                    ReadSource::Connector { options, .. } => {
+                        let scopes = super::access::secret_scopes(options.values());
+                        if !scopes.is_empty() {
+                            found.push(Found::Secrets(scopes, p.origin));
+                        }
+                        if server_scoped(options) {
+                            found.push(Found::StoreOptions(p.origin));
+                        }
                     }
                     ReadSource::Local(_) => {}
                 },
@@ -349,7 +384,7 @@ fn visit<'a>(
                         match node {
                             Node::Plan(q) => next.push((Node::Plan(q), Arc::clone(env))),
                             Node::Expr(e) => {
-                                if let Some(path) = descriptors::descriptor_path(e) {
+                                if let Some(path) = descriptors::descriptor_path(e, ctx.profile) {
                                     found.push(Found::Descriptor(path, e.origin));
                                 }
                                 walk::children(Node::Expr(e), &mut stack);
@@ -367,7 +402,7 @@ fn visit<'a>(
             if let ExprNode::Function(f) = &e.node {
                 check_function(ctx, f, e.origin)?;
             }
-            if let Some(path) = descriptors::descriptor_path(e) {
+            if let Some(path) = descriptors::descriptor_path(e, ctx.profile) {
                 found.push(Found::Descriptor(path, e.origin));
             }
             if let ExprNode::Subquery { plan, .. } = &e.node {
@@ -555,7 +590,7 @@ pub(super) fn sql_call(
     ctx: &AnalysisContext,
     f: &crate::FunctionCall,
 ) -> Option<Arc<super::SqlFunction>> {
-    if !is_registry_call(&f.name) || is_builtin_qualifier(&f.qualifier) {
+    if !is_registry_call(&f.name) || is_builtin_qualifier(&f.qualifier, ctx.profile) {
         return None;
     }
     let parts = if f.qualifier.is_empty() {
@@ -595,9 +630,17 @@ pub(super) fn check_function_namespace(
 ) -> Result<(), AnalysisError> {
     if f.qualifier.len() < 2
         || is_session_qualifier(&f.qualifier)
-        || is_builtin_qualifier(&f.qualifier)
+        || is_builtin_qualifier(&f.qualifier, ctx.profile)
     {
         return Ok(());
+    }
+    // Before 4.2 `system.builtin` names no catalog (Krishiv's own `system` catalog
+    // included): the name falls to the current catalog as a two-part namespace (Spark 3.5.7,
+    // 4.0.0 and 4.1.0 runs), as `system.builtin.f` of no built-in does from 4.2 on.
+    if names_builtin(&f.qualifier) {
+        let mut parts = f.qualifier.clone();
+        parts.push(f.name.clone());
+        return Err(builtin_miss(ctx, &parts, &search_path(ctx), origin));
     }
     let mut named = f.qualifier.clone();
     named.push(f.name.clone());
@@ -639,10 +682,15 @@ fn check_function(
     // A function stored in a namespace of the session's catalog is named by
     // its qualifier.
     // Spark 3.5 has neither the `builtin` nor the `session` namespace: there such a qualifier is
-    // a name like any other (a Spark 3.5.9 run).
-    let system_qualifier = is_session_qualifier(&f.qualifier) || is_builtin_qualifier(&f.qualifier);
+    // a name like any other (a Spark 3.5.9 run). `builtin` qualifies built-ins from 4.2 only
+    // (`is_builtin_qualifier`); on 4.0 and 4.1 it is an ordinary namespace.
+    let system_qualifier = is_session_qualifier(&f.qualifier) || names_builtin(&f.qualifier);
     let pre_4_0 = ctx.profile < SparkProfile::V4_0;
-    if !f.qualifier.is_empty() && (pre_4_0 || !system_qualifier) {
+    if !f.qualifier.is_empty()
+        && (pre_4_0
+            || !(is_session_qualifier(&f.qualifier)
+                || is_builtin_qualifier(&f.qualifier, ctx.profile)))
+    {
         let mut named = f.qualifier.clone();
         named.push(f.name.clone());
         if matches!(
@@ -659,7 +707,7 @@ fn check_function(
         return Err(unresolved_as_written(ctx, f, origin));
     }
     check_function_namespace(ctx, f, origin)?;
-    let (parts, builtin) = qualified_parts(f, &search_path(ctx), origin)?;
+    let (parts, builtin) = qualified_parts(f, ctx.profile, &search_path(ctx), origin)?;
     // A session-qualified call resolves through the full parts (UDFs only).
     if is_session_qualifier(&f.qualifier) {
         let named = f.arg_names.iter().any(Option::is_some);
@@ -723,14 +771,17 @@ fn check_function(
         )
     };
     // A builtin-qualified call (`builtin.f`, `system.builtin.f`) reaches
-    // built-ins only: a session UDF of the same name stays unresolved.
-    let unresolved = matches!(&registry, Some(FunctionLookup::NotFound) | None)
-        || (builtin.is_some()
-            && matches!(
-                &registry,
-                Some(FunctionLookup::Found(entry))
-                    if matches!(entry.id, crate::FunctionId::Udf { .. })
-            ));
+    // built-ins only: a session function of the same name (a Rust or Python
+    // UDF, a temporary SQL function) stays unresolved.
+    let session_function = matches!(
+        &registry,
+        Some(FunctionLookup::Found(entry))
+            if matches!(
+                entry.id,
+                crate::FunctionId::Udf { .. } | crate::FunctionId::PythonUdf { .. }
+            )
+    ) || matches!(&registry, Some(FunctionLookup::Sql(_)));
+    let unresolved = matches!(&registry, Some(FunctionLookup::NotFound) | None);
     // On Spark 3.5 the built-in `percentile_cont` / `percentile_disc` exist only as the
     // bare `WITHIN GROUP` grammar form: a plain or qualified call is a routine its catalog
     // lacks (a session function of that name still answers).
@@ -740,9 +791,38 @@ fn check_function(
             &registry,
             Some(FunctionLookup::Found(entry)) if matches!(entry.id, crate::FunctionId::Registry { .. })
         );
+    // A built-in Spark registers as a table function only is, wherever an
+    // expression is, `NOT_A_SCALAR_FUNCTION` from 4.2 (`LookupFunctions`) and
+    // `UNRESOLVED_ROUTINE` before, ahead of its arguments; a session function
+    // of the name wins (Spark 3.5.7, 4.0.1, 4.1.0 and 4.2.0 runs).
+    if !builtin_op && !grouping && !session_function && is_table_function_only(name) {
+        if ctx.profile < SparkProfile::V4_2 {
+            return Err(AnalysisError::new(
+                UnresolvedRoutine {
+                    routine_name: quoted(&parts),
+                    search_path: search_path(ctx),
+                },
+                origin,
+            ));
+        }
+        let mut written = f.qualifier.clone();
+        written.push(f.name.clone());
+        return Err(AnalysisError::new(
+            NotAScalarFunction {
+                function_name: quoted(&written),
+            },
+            origin,
+        ));
+    }
     // Unknown functions fail before any named-argument check (Spark never
     // reaches a builder for them).
-    if !builtin_op && !grouping && (unresolved || grammar_only) {
+    if !builtin_op
+        && !grouping
+        && (unresolved || (builtin.is_some() && session_function) || grammar_only)
+    {
+        if builtin.is_some() {
+            return Err(builtin_miss(ctx, &parts, &search_path(ctx), origin));
+        }
         return Err(AnalysisError::new(
             UnresolvedRoutine {
                 routine_name: quoted(&parts),
@@ -852,12 +932,63 @@ fn unresolved_as_written(
 }
 
 /// Whether `qualifier` names the built-in catalog (`builtin` or
-/// `system.builtin`, case-insensitively): such a call reaches built-ins
-/// only.
-pub(crate) fn is_builtin_qualifier(qualifier: &[String]) -> bool {
+/// `system.builtin`, case-insensitively) under `profile`: such a call reaches
+/// built-ins only. The qualified forms are Spark 4.2's; before it (3.5.7,
+/// 4.0.0, 4.1.0 runs) `builtin` is a namespace like any other, so `builtin.abs`
+/// is an unresolved routine and `system.builtin.abs` a two-part namespace of
+/// the session catalog (`REQUIRES_SINGLE_PART_NAMESPACE`).
+pub(crate) fn is_builtin_qualifier(qualifier: &[String], profile: super::SparkProfile) -> bool {
+    profile >= super::SparkProfile::V4_2 && names_builtin(qualifier)
+}
+
+/// Whether `qualifier` is spelled `builtin` or `system.builtin`
+/// (case-insensitively), whatever the profile: for shape checks made where no
+/// profile is known, or only on 4.2+ constructs, whose call is resolved (and
+/// refused before 4.2) later.
+pub(crate) fn names_builtin(qualifier: &[String]) -> bool {
     matches!(qualifier, [q] if q.eq_ignore_ascii_case("builtin"))
         || matches!(qualifier, [s, b]
         if s.eq_ignore_ascii_case("system") && b.eq_ignore_ascii_case("builtin"))
+}
+
+/// The error of a builtin-qualified call (`builtin.f`, `system.builtin.f`)
+/// no built-in answers, a session function of that name included (Spark
+/// 3.5.7, 4.1.0, 4.2.0 and 4.3.0 runs): `builtin.f` is an unresolved routine;
+/// `system.builtin.f` falls to the current catalog (`system` names no function
+/// catalog there) as a two-part namespace, so in the session catalog it is
+/// `REQUIRES_SINGLE_PART_NAMESPACE`. Before 4.2 Spark's parameter is the
+/// namespace alone (`system`.`builtin`, Spark 3.5.7, 4.0.0 and 4.1.0 runs); from
+/// 4.2 it is the whole identifier, the function included (Spark 4.2.0 run).
+pub(super) fn builtin_miss(
+    ctx: &AnalysisContext,
+    parts: &[String],
+    search_path: &str,
+    origin: Origin,
+) -> AnalysisError {
+    if parts.len() == 3
+        && let Some(catalog) = ctx.catalogs.catalog(ctx.catalogs.current_catalog())
+        && catalog.single_part_namespace()
+    {
+        let named = if ctx.profile < SparkProfile::V4_2 {
+            &parts[..2]
+        } else {
+            parts
+        };
+        return AnalysisError::new(
+            RequiresSinglePartNamespace {
+                session_catalog: catalog.name().to_owned(),
+                identifier: quoted(named),
+            },
+            origin,
+        );
+    }
+    AnalysisError::new(
+        UnresolvedRoutine {
+            routine_name: quoted(parts),
+            search_path: search_path.to_owned(),
+        },
+        origin,
+    )
 }
 
 /// Whether `qualifier` names a session UDF catalog (`session` or
@@ -874,6 +1005,7 @@ pub(super) fn is_session_qualifier(qualifier: &[String]) -> bool {
 /// carries no builtin name; any other qualifier is `UNRESOLVED_ROUTINE`.
 pub(super) fn qualified_parts(
     f: &crate::FunctionCall,
+    profile: super::SparkProfile,
     search_path: &str,
     origin: Origin,
 ) -> Result<(Vec<String>, Option<String>), AnalysisError> {
@@ -885,7 +1017,7 @@ pub(super) fn qualified_parts(
     if is_session_qualifier(&f.qualifier) {
         return Ok((parts, None));
     }
-    if !is_builtin_qualifier(&f.qualifier) {
+    if !is_builtin_qualifier(&f.qualifier, profile) {
         return Err(AnalysisError::new(
             UnresolvedRoutine {
                 routine_name: quoted(&parts),
@@ -964,7 +1096,10 @@ fn lower_sql_guarded(
 }
 
 /// Where name `parts` live: the catalog and the identity to load.
-fn locate(ctx: &AnalysisContext, parts: &[String]) -> Option<(Arc<dyn Catalog>, TableIdent)> {
+pub(super) fn locate(
+    ctx: &AnalysisContext,
+    parts: &[String],
+) -> Option<(Arc<dyn Catalog>, TableIdent)> {
     let (last, init) = parts.split_last()?;
     let named = (parts.len() > 1)
         .then(|| ctx.catalogs.catalog(&parts[0]))
@@ -996,6 +1131,18 @@ fn form(parts: &[String], case_sensitive: bool, temporary_only: bool) -> NameFor
         qualified: parts.len() > 1,
         temporary_only,
     }
+}
+
+/// The name a table is authorized under. A catalog names a temporary table that shadows a stored
+/// one in the [`crate::SHADOWING_TEMPORARY_NAMESPACE`] to tell their scans apart; rules are
+/// written for the name a user knows, in the session catalog's `default` namespace.
+fn securable_ident(ident: &TableIdent) -> TableIdent {
+    let mut ident = ident.clone();
+    if ident.catalog == "spark_catalog" && ident.namespace == [crate::SHADOWING_TEMPORARY_NAMESPACE]
+    {
+        ident.namespace = vec!["default".to_owned()];
+    }
+    ident
 }
 
 /// `ident` as a catalog resolving case-insensitively sees it.
@@ -1157,6 +1304,10 @@ async fn load(
     let mut validated: HashMap<&[String], Vec<Seen<'_>>> = HashMap::new();
     for f in found {
         let (name, version, columns, origin, scan) = match f {
+            Found::Connector(source, origin) => {
+                bind_connector(ctx, b, &mut checked, source, origin).await?;
+                continue;
+            }
             Found::Files(source, origin) => {
                 if origin.sql.is_some()
                     && let ReadSource::Files { format, paths, .. } = source
@@ -1294,7 +1445,7 @@ async fn load(
             // Asked as written, and folded the way a case-insensitive catalog
             // folds, so no spelling of a name dodges a rule on another (the
             // catalog's own identifier is asked below once the table is loaded).
-            for first in [ident.clone(), fold(&ident, cs)] {
+            for first in [securable_ident(&ident), securable_ident(&fold(&ident, cs))] {
                 authorize(ctx, b, &mut checked, Securable::Table(first), origin).await?;
             }
             let failed = |e: krishiv_common::error::KrishivError| {
@@ -1358,8 +1509,8 @@ async fn load(
             continue;
         };
         let securable = match meta.kind {
-            TableKind::Table => Securable::Table(meta.ident.clone()),
-            TableKind::View => Securable::View(meta.ident.clone()),
+            TableKind::Table => Securable::Table(securable_ident(&meta.ident)),
+            TableKind::View => Securable::View(securable_ident(&meta.ident)),
         };
         let securable = authorize(ctx, b, &mut checked, securable, origin).await?;
         if let Some(v) = meta.version {
@@ -1501,6 +1652,7 @@ async fn bind_files(
     }
     let (
         ReadSource::Files {
+            time_travel,
             format,
             paths,
             options,
@@ -1564,6 +1716,7 @@ async fn bind_files(
     b.files.push(BoundFiles {
         source: source.clone(),
         read: ReadSource::Files {
+            time_travel: time_travel.clone(),
             format: format.to_lowercase(),
             paths: qualified,
             options: options.clone(),
@@ -1572,4 +1725,60 @@ async fn bind_files(
         columns,
     });
     Ok(b.files.len() - 1)
+}
+
+/// Asks the connector registry for the columns of a read through a connector, once per read
+/// (the analyzer never names a connector's data to the policy: the session's resolver checks
+/// the experimental key). A secret in the options needs `USAGE` on its scope first.
+async fn bind_connector(
+    ctx: &AnalysisContext,
+    b: &mut Bindings,
+    checked: &mut Vec<(Securable, usize)>,
+    source: &ReadSource,
+    origin: Origin,
+) -> Result<(), AnalysisError> {
+    b.reads_files = true;
+    if b.connectors.iter().any(|c| c.source == *source) {
+        return Ok(());
+    }
+    let (
+        ReadSource::Connector {
+            name,
+            options,
+            user_schema,
+        },
+        Some(connectors),
+    ) = (source, &ctx.connectors)
+    else {
+        return Err(unsupported("reading through a connector", origin));
+    };
+    let scopes = super::access::secret_scopes(options.values());
+    authorize_usage(ctx, b, checked, &scopes, origin).await?;
+    if server_scoped(options) {
+        authorize_store_options(ctx, b, checked, origin).await?;
+    }
+    let columns = connectors
+        .schema(name, options, user_schema.as_ref())
+        .await
+        .map_err(|e| AnalysisError::new(e, origin))?;
+    b.connectors.push(BoundConnector {
+        source: source.clone(),
+        columns,
+    });
+    Ok(())
+}
+
+/// Whether `name` is a built-in Spark 4.2 registers as a table function only
+/// (its `TableFunctionRegistry` alone; function matrix `registry: table_function`).
+pub(crate) fn is_table_function_only(name: &str) -> bool {
+    [
+        "collations",
+        "python_worker_logs",
+        "range",
+        "sql_keywords",
+        "variant_explode",
+        "variant_explode_outer",
+    ]
+    .iter()
+    .any(|n| n.eq_ignore_ascii_case(name))
 }

@@ -370,6 +370,18 @@ pub fn append(
     provider: &dyn krishiv_exec::planner::TableProvider,
     rows: &[(i64, &str)],
 ) -> Result<(), KrishivError> {
+    append_with(provider, rows, None)
+}
+
+/// [`append`] with `write_id` on the request (a Delta writer needs one).
+///
+/// # Errors
+/// The write's or the commit's failure.
+pub fn append_with(
+    provider: &dyn krishiv_exec::planner::TableProvider,
+    rows: &[(i64, &str)],
+    write_id: Option<&str>,
+) -> Result<(), KrishivError> {
     use arrow_array::StringViewArray;
     use futures::StreamExt;
     use krishiv_exec::planner::{WriteMode, WriteRequest};
@@ -387,7 +399,8 @@ pub fn append(
     };
     let batch = RecordBatch::try_new(Arc::clone(&schema), vec![ids, names])
         .map_err(|e| internal(format!("a batch: {e}")))?;
-    let request = WriteRequest::new(WriteMode::Append, "`db`.`t`", Arc::clone(&schema));
+    let mut request = WriteRequest::new(WriteMode::Append, "`db`.`t`", Arc::clone(&schema));
+    request.write_id = write_id.map(str::to_owned);
     let sink = provider.writer(&request)?;
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -479,4 +492,70 @@ impl krishiv_exec::Source for Nothing {
     {
         Box::pin(std::future::ready(Ok(None)))
     }
+}
+
+/// A live data file of a table's current snapshot.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct LiveFile {
+    /// Where it is (`file://...`).
+    pub location: String,
+    /// The table sort order its manifest entry claims, `0` for none.
+    pub sort_order_id: i32,
+    /// Its first column, an `int`, in file order.
+    pub rows: Vec<Option<i32>>,
+}
+
+/// The live data files of the local table whose metadata document is `metadata`, with the first
+/// column of each (deletes are not applied).
+///
+/// # Errors
+/// A document, manifest or data file that does not read, or a first column that is no `int`.
+pub fn live_files(metadata: &serde_json::Value) -> Result<Vec<LiveFile>, KrishivError> {
+    use arrow_array::cast::AsArray;
+    use arrow_array::types::Int32Type;
+    let metadata: iceberg::spec::TableMetadata = serde_json::from_value(metadata.clone())
+        .map_err(|e| internal(format!("the metadata: {e}")))?;
+    let Some(snapshot) = metadata.current_snapshot() else {
+        return Ok(Vec::new());
+    };
+    let read = |url: &str| {
+        std::fs::read(krishiv_exec::files::native_path(url))
+            .map_err(|e| internal(format!("{url}: {e}")))
+    };
+    let list = iceberg::spec::ManifestList::parse_with_version(
+        &read(snapshot.manifest_list())?,
+        metadata.format_version(),
+    )
+    .map_err(from_iceberg)?;
+    let mut out = Vec::new();
+    for file in list.entries() {
+        let manifest = iceberg::spec::Manifest::parse_avro(&read(&file.manifest_path)?)
+            .map_err(from_iceberg)?;
+        for entry in manifest.entries().iter().filter(|e| {
+            e.is_alive() && e.data_file().content_type() == iceberg::spec::DataContentType::Data
+        }) {
+            let location = entry.data_file().file_path().to_owned();
+            let batches = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(
+                bytes::Bytes::from(read(&location)?),
+            )
+            .and_then(parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::build)
+            .map_err(|e| internal(format!("{location}: {e}")))?;
+            let mut rows = Vec::new();
+            for batch in batches {
+                let batch = batch.map_err(|e| internal(format!("{location}: {e}")))?;
+                let ids = batch
+                    .column(0)
+                    .as_primitive_opt::<Int32Type>()
+                    .ok_or_else(|| internal(format!("{location}: the first column is no int")))?;
+                rows.extend(ids.iter());
+            }
+            out.push(LiveFile {
+                location,
+                sort_order_id: entry.data_file().sort_order_id().unwrap_or(0),
+                rows,
+            });
+        }
+    }
+    Ok(out)
 }

@@ -17,12 +17,12 @@ process. Results are Arrow record batches ([`arrow`]). Errors are
 
 # Cargo features
 
-`kafka`, `iceberg`, `cdc`, `connect`, `flight-sql`, `mcp`, `python`, `wasm-udf`,
-`celeborn` and `mimalloc` are reserved names: they enable no code in this crate
-yet (features are additive, so they can gain code later without breaking
-anyone who names them). The ones that do something are `delta`, `cloud`,
-`collations-icu` (on by default), `ui`, `unstable-ir`, `tokio-console`, `telemetry-logs` and
-`telemetry-otlp`; `full` turns on the reserved names and the optional backends together.
+Every feature links something. `iceberg` (`catalogs`: declared `iceberg-rest` catalogs), `connect`
+(`connect`: Spark Connect server), `flight-sql` (`flight_sql`, implies `connect`) and `mcp` (`mcp`) re-export
+the crate of that name, which keeps its own semver. The others are `delta`, `cloud`, `collations-icu` (on by
+default), `ui`, `unstable-ir`, `tokio-console`, `telemetry-logs` and `telemetry-otlp`; `full` turns on the
+optional backends together. The 0.3 names `kafka`, `cdc`, `python`, `celeborn`, `mimalloc` and `wasm-udf` did nothing and are
+gone: a `Cargo.toml` that names one fails with "feature not found".
 
 ```
 fn example() -> Result<(), krishiv::Error> {
@@ -405,4 +405,13 @@ Spark SQL data types, for [`Column::cast`].
 
 ```rust
 pub use krishiv_types::DataType;
+```
+
+### Re-export `krishiv_connector_sdk`
+
+The connector SDK (experimental, `krishiv.experimental.connectorSdk`): write a source or sink in Rust and
+register it with [`Session::with_connector`].
+
+```rust
+pub use krishiv_connector_sdk as connector;
 ```

@@ -3,6 +3,7 @@ krishiv-arrow-bridge
 krishiv-types
 krishiv-kernels
 krishiv-udf-sdk
+krishiv-connector-sdk
 krishiv-udf-sandbox
 krishiv-memory
 krishiv-store
@@ -24,7 +25,7 @@ krishiv-flight-sql
 krishiv-ui-assets
 krishiv-access-proto
 krishiv-server
+krishiv-mcp
 krishiv
 krishiv-alloc
-krishiv-mcp
 krishiv-cli

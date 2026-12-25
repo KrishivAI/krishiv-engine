@@ -192,7 +192,9 @@ fn declared_catalog_resolves_through_its_factory() {
 fn a_temporary_view_binds_the_declared_catalog_it_was_created_in() {
     let rt = runtime(DeclMode::Server, &LAKE);
     let s = session_as(&rt, None, Role::Admin);
-    run(&s, "USE lake").unwrap();
+    // `USE lake` alone names no namespace (Spark 4.1 with Iceberg shows `''`): `bare` is
+    // `lake.default.bare` under `USE lake.default`.
+    run(&s, "USE lake.default").unwrap();
     run(
         &s,
         "CREATE TEMPORARY VIEW lv AS SELECT x, upper('a') AS u FROM bare",
@@ -209,10 +211,12 @@ fn a_temporary_view_resolves_a_two_part_name_in_its_creation_catalog() {
     let rt = runtime(DeclMode::Server, &LAKE);
     let s = session_as(&rt, None, Role::Admin);
     run(&s, "CREATE TABLE default.n (y INT) USING parquet").unwrap();
+    run(&s, "INSERT INTO default.n VALUES (7)").unwrap();
     run(&s, "CREATE TEMPORARY VIEW here AS SELECT * FROM default.n").unwrap();
     run(&s, "USE lake").unwrap();
     run(&s, "CREATE TEMPORARY VIEW there AS SELECT * FROM db.t").unwrap();
     assert_eq!(schema_of(&s, "SELECT * FROM here").unwrap(), ["y"]);
+    assert_eq!(strings(&s, "SELECT CAST(y AS STRING) FROM here", 0), ["7"]);
     run(&s, "USE spark_catalog").unwrap();
     assert_eq!(schema_of(&s, "SELECT * FROM there").unwrap(), ["x"]);
     assert_eq!(schema_of(&s, "SELECT * FROM here").unwrap(), ["y"]);
@@ -408,12 +412,9 @@ fn the_catalog_api_never_lists_embedded_namespaces_as_a_declared_catalogs() {
             "{name}"
         );
     }
-    assert_eq!(
-        class(block_on(async {
-            s.sql("USE NAMESPACE a.b").await?.collect().await
-        })),
-        unsupported
-    );
+    // `USE NAMESPACE a.b` names `lake`.`a`.`b`, which a catalog listing no namespaces takes.
+    block_on(async { s.sql("USE NAMESPACE a.b").await?.collect().await }).unwrap();
+    assert_eq!(c.current_database(), "a.b");
     for name in ["default", "lake.db"] {
         assert_eq!(class(block_on(c.get_database(name))), unsupported, "{name}");
         assert_eq!(
@@ -480,11 +481,6 @@ fn sql_namespace_commands_never_answer_for_a_declared_catalog() {
         "CREATE NAMESPACE n1",
         "DROP NAMESPACE n0",
         "ALTER NAMESPACE default SET DBPROPERTIES ('k' = 'v')",
-        "USE NAMESPACE default",
-        "USE default",
-        "USE NAMESPACE a.b",
-        "USE SCHEMA spark_catalog.default",
-        "USE nocat.b",
         "CREATE TABLE t2 (a INT) USING parquet",
         "CREATE TABLE default.t3 (a INT) USING parquet",
         "CREATE VIEW v1 AS SELECT 1 AS a",
@@ -641,8 +637,9 @@ fn queries_under_a_declared_catalog_never_read_embedded_views_or_functions() {
         assert!(text.contains("`lake`"), "{sql}: {text}");
     }
     assert_eq!(schema_of(&s, "SELECT * FROM db.t").unwrap(), ["x"]);
-    // No write statement reaches a declared catalog's table in 0.3 (docs/guides/lakehouse-tables.md says so): it is
-    // refused naming the catalog (SK3 E5), whatever its `option.write`, and nothing of the embedded catalog changes.
+    // This catalog's tables cannot be written (docs/guides/lakehouse-tables.md): an insert is refused naming the
+    // catalog (SK3 E5), a row-level statement with Spark's refusal of a table without the capability, and nothing
+    // of the embedded catalog changes.
     for (sql, expected) in [
         (
             "INSERT INTO lake.db.t VALUES (1)",
@@ -654,12 +651,15 @@ fn queries_under_a_declared_catalog_never_read_embedded_views_or_functions() {
         ),
         (
             "DELETE FROM lake.db.t WHERE x = 1",
-            "KRISHIV_UNSUPPORTED_FEATURE",
+            "UNSUPPORTED_FEATURE.TABLE_OPERATION",
         ),
-        ("UPDATE lake.db.t SET x = 2", "KRISHIV_UNSUPPORTED_FEATURE"),
+        (
+            "UPDATE lake.db.t SET x = 2",
+            "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+        ),
         (
             "MERGE INTO lake.db.t USING default.e ON x = a WHEN MATCHED THEN DELETE",
-            "KRISHIV_UNSUPPORTED_FEATURE",
+            "UNSUPPORTED_FEATURE.TABLE_OPERATION",
         ),
     ] {
         // `error` panics when the statement succeeds; the class says which refusal it is.

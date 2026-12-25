@@ -223,6 +223,11 @@ fn json(text: &str) -> serde_json::Value {
 
 const DELTA_JSON: &str = include_str!("../../vendored/delta-error-classes.json");
 
+/// Whether `name` is a delta-spark class (`build.rs` `is_delta`).
+fn is_delta(name: &str) -> bool {
+    name.starts_with("DELTA_") || name.starts_with("WRONG_COLUMN_DEFAULTS_FOR_DELTA_")
+}
+
 /// P3-T021: the registry holds exactly the classes of the vendored Delta subset
 /// (delta-spark 4.4.1), each with that file's SQLSTATE and template (a sub-class
 /// joins its parent's text with a space, as for Spark's classes; a parent with
@@ -263,7 +268,7 @@ fn delta_classes_equal_the_vendored_subset() {
     }
     let got: Vec<&ErrorClass> = ErrorClass::ALL
         .iter()
-        .filter(|c| c.name().starts_with("DELTA_"))
+        .filter(|c| is_delta(c.name()))
         .collect();
     assert_eq!(got.len(), want.len());
     for (name, state, template) in &want {
@@ -383,7 +388,7 @@ fn registry_is_the_union_of_spark_4_2_1_and_4_3_0() {
     let union: BTreeSet<&String> = v42.keys().chain(v43.keys()).collect();
     let spark: BTreeSet<String> = ErrorClass::ALL
         .iter()
-        .filter(|c| !c.name().starts_with("KRISHIV_") && !c.name().starts_with("DELTA_"))
+        .filter(|c| !c.name().starts_with("KRISHIV_") && !is_delta(c.name()))
         .map(|c| c.name().to_owned())
         .collect();
     assert_eq!(spark.iter().collect::<BTreeSet<_>>(), union);
@@ -409,7 +414,7 @@ fn per_release_templates_match_the_vendored_registries() {
     let v43 = release_leaves(&json(SPARK_4_3_JSON));
     for c in ErrorClass::ALL
         .iter()
-        .filter(|c| !c.name().starts_with("KRISHIV_") && !c.name().starts_with("DELTA_"))
+        .filter(|c| !c.name().starts_with("KRISHIV_") && !is_delta(c.name()))
     {
         let name = c.name().to_owned();
         let t42 = v42.get(&name).map(|(_, t)| t.as_str());
@@ -651,6 +656,50 @@ fn for_client_redacts_operator_classes() {
     );
     // The full form still has the detail.
     assert!(e.to_string().contains("/var/spill/tenant-7/x"));
+}
+
+#[test]
+fn a_reproduced_spark_internal_error_is_marked_and_shown_to_its_user() {
+    let plain = KrishivError::from(InternalError {
+        message: "key not found: ExprId(7,metric-view)".into(),
+    });
+    assert!(!plain.is_spark_internal_reproduced());
+    assert_eq!(plain.audience(), Audience::Operator);
+    assert!(!plain.for_client().to_string().contains("key not found"));
+
+    let marked = plain.clone().reproducing_spark_internal();
+    assert!(marked.is_spark_internal_reproduced());
+    assert_eq!(marked.error_class(), ErrorClass::InternalError);
+    assert_eq!(marked.sql_state(), Some("XX000"));
+    assert_eq!(marked.to_string(), plain.to_string());
+    assert_eq!(marked.audience(), Audience::User);
+    // Clients get Spark's text, and the mark stays on every form a server or the session makes.
+    let client = marked.for_client();
+    assert_eq!(client.error().to_string(), plain.to_string());
+    assert!(client.error().is_spark_internal_reproduced());
+    let context = ErrorQueryContext {
+        context_type: ErrorContextType::Sql,
+        fragment: String::new(),
+        start: 0,
+        stop: 0,
+        object_type: String::new(),
+        object_name: String::new(),
+        call_site: String::new(),
+        summary: String::new(),
+    };
+    for kept in [
+        marked.redacted(),
+        marked.clone().with_redacted_parameters(),
+        marked
+            .clone()
+            .with_query_context(context)
+            .without_query_contexts(),
+        marked.clone().with_cause(plain.clone()),
+        marked.clone().in_release(SparkRelease::V4_3),
+    ] {
+        assert!(kept.is_spark_internal_reproduced(), "{kept:?}");
+    }
+    assert_ne!(marked, plain);
 }
 
 #[test]

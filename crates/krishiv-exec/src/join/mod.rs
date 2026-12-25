@@ -178,7 +178,7 @@ mod nested;
 mod probe;
 mod table;
 
-pub(crate) use grace::{SPILL_SCRATCH, write_sliced};
+pub(crate) use grace::{SPILL_SCRATCH, write_in_slices, write_sliced};
 
 use std::fmt;
 use std::sync::Arc;
@@ -941,30 +941,24 @@ fn record(schema: &SchemaRef, columns: Vec<ArrayRef>, rows: usize) -> Result<Rec
         .map_err(|e| internal(e.to_string()))
 }
 
-/// `batch` with its top-level string and binary view columns compacted
-/// (`gc`): a view array taken from a scan's batch shares the decoded page
-/// buffers, so a few rows kept in memory would keep (and be charged for)
-/// whole pages. For rows held until they spill.
+/// `batch` with its string and binary views compacted, also inside structs,
+/// lists and maps ([`crate::views::compact_views`]): a view array taken from
+/// a scan's batch shares the decoded page buffers, so a few rows kept in
+/// memory would keep (and be charged for) whole pages. For rows held until
+/// they spill.
 pub(crate) fn compact_views(batch: Batch) -> Result<Batch> {
-    use arrow_array::cast::AsArray;
     let data = batch.data();
-    let views = |c: &ArrayRef| {
-        matches!(
-            c.data_type(),
-            arrow_schema::DataType::Utf8View | arrow_schema::DataType::BinaryView
-        )
-    };
-    if !data.columns().iter().any(views) {
+    if !data
+        .columns()
+        .iter()
+        .any(|c| crate::views::has_views(c.data_type()))
+    {
         return Ok(batch);
     }
     let columns: Vec<ArrayRef> = data
         .columns()
         .iter()
-        .map(|c| match c.data_type() {
-            arrow_schema::DataType::Utf8View => Arc::new(c.as_string_view().gc()) as ArrayRef,
-            arrow_schema::DataType::BinaryView => Arc::new(c.as_binary_view().gc()) as ArrayRef,
-            _ => Arc::clone(c),
-        })
+        .map(|c| crate::views::compact_views(Arc::clone(c)))
         .collect();
     let compacted = RecordBatch::try_new_with_options(
         data.schema(),

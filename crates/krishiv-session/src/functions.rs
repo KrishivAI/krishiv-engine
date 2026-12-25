@@ -6,6 +6,16 @@ use krishiv_plan::{Expr, ExprNode, Literal, Star};
 
 use crate::Column;
 
+mod args;
+#[cfg(test)]
+mod conformance;
+mod generated;
+mod lambda;
+
+pub use args::{BoolOrColumn, IntOrColumn, NumberOrColumn};
+pub use generated::*;
+pub use lambda::*;
+
 /// The column named `name` (`a`, `t.a`, `` `a.b` ``, `*`, `t.*`).
 ///
 /// ```
@@ -100,6 +110,19 @@ pub fn lambda<S: Into<String>>(params: impl IntoIterator<Item = S>, body: Column
         params.into_iter().map(Into::into).collect(),
         body.expr,
     ))
+}
+
+/// Starts a `CASE WHEN`: `value` where `condition` is true, as PySpark's `functions.when`.
+/// More branches come from [`Column::when`], the default from [`Column::otherwise`].
+///
+/// ```
+/// use krishiv_session::functions::{col, lit, when};
+/// let size = when(col("a").gt(lit(10)), lit("big")).otherwise(lit("small"))?;
+/// # Ok::<(), krishiv_common::error::KrishivError>(())
+/// ```
+#[must_use]
+pub fn when(condition: Column, value: Column) -> Column {
+    Column::function("when", vec![condition, value], false)
 }
 
 /// The untyped `NULL` literal (`lit(None)` in PySpark; Spark's `void` type).

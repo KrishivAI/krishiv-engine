@@ -11,6 +11,20 @@ use krishiv_plan::{Expr, ExprNode, LogicalPlan, PlanNode, ReadSource, Scan};
 use super::QueryCatalog;
 use crate::store::CatalogStore as _;
 
+/// Whether the analyzed `plan`, its subqueries and views included, scans more than once.
+pub(crate) fn scans_more_than_once(plan: &LogicalPlan) -> bool {
+    let mut scans = Vec::new();
+    collect_scans(plan, &mut scans);
+    scans.len() > 1
+}
+
+/// What each scan of the analyzed `plan`, its subqueries and views included, reads.
+pub(crate) fn scan_sources(plan: &LogicalPlan) -> Vec<&ReadSource> {
+    let mut scans = Vec::new();
+    collect_scans(plan, &mut scans);
+    scans.into_iter().map(|scan| &scan.source).collect()
+}
+
 /// Whether the analyzed `plan` reads the permanent table `namespace.name` (directly, or through a view or a
 /// subquery): `INSERT OVERWRITE` of a table that is also read would delete what it reads.
 pub(crate) fn reads_stored_table(
@@ -183,13 +197,18 @@ impl super::Expander<'_> {
     pub(super) fn anchored(&self, plan: Arc<LogicalPlan>) -> Arc<LogicalPlan> {
         if self.view_namespace.is_some()
             && self.outside_session()
-            && let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node
+            && let PlanNode::Read(ReadSource::Table {
+                time_travel,
+                name,
+                options,
+            }) = &plan.node
             && let [namespace, table] = name.as_slice()
             && !crate::system::is_system(namespace)
             && !namespace.eq_ignore_ascii_case(crate::catalog::GLOBAL_NAMESPACE)
         {
             let name = vec![super::CATALOG.to_owned(), namespace.clone(), table.clone()];
             let read = ReadSource::Table {
+                time_travel: time_travel.clone(),
                 name,
                 options: options.clone(),
             };
@@ -223,7 +242,18 @@ impl super::SessionCatalog {
             .position
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            (catalog.to_owned(), namespace.to_owned());
+            (catalog.to_owned(), namespace.to_owned(), Vec::new());
+        self.epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    /// `USE catalog.namespace` for the declared catalog `catalog` (canonical name), in one step:
+    /// `namespace` is that catalog's own, any number of parts.
+    pub(crate) fn use_declared_position(&self, catalog: &str, namespace: Vec<String>) {
+        *self
+            .position
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            (catalog.to_owned(), String::new(), namespace);
         self.epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
 }
@@ -272,7 +302,12 @@ impl super::Expander<'_> {
     /// the name is a system table.
     pub(super) fn system_table_in_path(&self, plan: &Arc<LogicalPlan>) -> Option<Arc<LogicalPlan>> {
         let path = self.view_path.as_deref()?;
-        let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node else {
+        let PlanNode::Read(ReadSource::Table {
+            time_travel,
+            name,
+            options,
+        }) = &plan.node
+        else {
             return None;
         };
         let [bare] = name.as_slice() else {
@@ -290,6 +325,7 @@ impl super::Expander<'_> {
             return None;
         }
         let read = ReadSource::Table {
+            time_travel: time_travel.clone(),
             name: qualified,
             options: options.clone(),
         };

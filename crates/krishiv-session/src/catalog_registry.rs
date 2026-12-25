@@ -42,7 +42,11 @@ use krishiv_exec::planner::TableProvider;
 use krishiv_io::IoContext;
 use krishiv_io::egress::EgressPolicy;
 use krishiv_plan::TableVersion;
-use krishiv_plan::analyzer::{BoxFuture, Catalog, NameForm, Securable, TableIdent, TableMeta};
+use krishiv_plan::analyzer::{
+    BoxFuture, Catalog, CatalogCapabilities, CatalogSoftDelete, CatalogWrite, CreateMode,
+    DroppedKind, DroppedObject, NameForm, NamespaceChange, NamespaceInfo, Securable, TableChange,
+    TableIdent, TableInfo, TableMeta,
+};
 
 use crate::auth::{InboundCredential, Method};
 use crate::catalog_decl::{
@@ -50,7 +54,8 @@ use crate::catalog_decl::{
     DeclMode, Delegation,
 };
 
-/// Who a declared catalog answers: for a `delegated` catalog the catalog,
+/// Who a declared catalog answers: for a `delegated` catalog, and for an `auth = token` catalog with
+/// `option.actAsUser` (which gets the principal's key and name, never a user token), the catalog,
 /// the principal id ([`Principal::id`]: kind, tenant, name, groups), its tenant and the service
 /// acting for it; for every other mode the catalog alone (every caller is the server). No token,
 /// token hash or scope is part of it: a refreshed token of the same identity keeps its caches.
@@ -68,6 +73,12 @@ pub struct IdentityKey {
     /// The principal without its groups (kind, tenant, name, `delegated_by`): what per-principal
     /// limits count by, so a caller cannot get a fresh budget by varying its groups.
     pub limit_key: Option<String>,
+    /// `Principal::name` (already part of `principal_id`): the end user a catalog with
+    /// `option.actAsUser` names; `None` for the server identity.
+    pub name: Option<String>,
+    /// `Principal::actor`: the agent that runs the statement for the principal. For audit records;
+    /// a cache keyed by an identity leaves it out.
+    pub actor: Option<String>,
 }
 
 impl IdentityKey {
@@ -80,6 +91,8 @@ impl IdentityKey {
             tenant: None,
             delegated_by: None,
             limit_key: None,
+            name: None,
+            actor: None,
         }
     }
 
@@ -98,6 +111,8 @@ impl IdentityKey {
             tenant: principal.tenant.clone(),
             delegated_by: principal.delegated_by.clone(),
             limit_key: Some(format!("{} by {by}", bare.id())),
+            name: Some(principal.name.clone()),
+            actor: principal.actor.clone(),
         }
     }
 }
@@ -277,6 +292,19 @@ pub trait DeclaredTable: fmt::Debug + Send + Sync {
         self: Arc<Self>,
         inputs: ScanInputs,
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>>;
+
+    /// The table's provider as the target of a write (Spark's `loadTable(ident, writePrivileges)`):
+    /// a catalog that grants storage access per operation asks for write access here, never in
+    /// [`open`](Self::open), whose provider may then refuse writes. The default opens it as a scan does.
+    ///
+    /// # Errors
+    /// As [`open`](Self::open), and a refusal to write the table.
+    fn open_for_write(
+        self: Arc<Self>,
+        inputs: ScanInputs,
+    ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
+        self.open(inputs)
+    }
 }
 
 /// What [`CallerCatalog::load_declared`] found: the analyzer's metadata and, when the catalog
@@ -298,8 +326,77 @@ impl LoadedDeclared {
     }
 }
 
+/// The soft-delete half of a declared catalog (`UNDROP`, `SHOW .. DROPPED`), with the caller of
+/// each call: [`CatalogSoftDelete`] for a catalog whose answers depend on who asks.
+pub trait CallerSoftDelete: Send + Sync {
+    /// As [`CatalogSoftDelete::list_dropped`], for `caller`.
+    fn list_dropped<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        kind: DroppedKind,
+        scope: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>>;
+
+    /// As [`CatalogSoftDelete::undrop`], for `caller`.
+    fn undrop<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        kind: DroppedKind,
+        name: &'a [String],
+        id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>>;
+}
+
+/// The write half of a declared catalog (UC-8), with the caller of each call: the part of
+/// [`CatalogWrite`] a caller-aware catalog offers. `alter_*` and `rename_table` are not here: the
+/// declared catalog refuses them by name.
+pub trait CallerWrite: Send + Sync {
+    /// As [`CatalogWrite::create_namespace`], for `caller`.
+    fn create_namespace<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        namespace: &'a [String],
+        info: NamespaceInfo,
+    ) -> BoxFuture<'a, Result<(), KrishivError>>;
+
+    /// As [`CatalogWrite::drop_namespace`], for `caller`.
+    fn drop_namespace<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        namespace: &'a [String],
+        cascade: bool,
+    ) -> BoxFuture<'a, Result<(), KrishivError>>;
+
+    /// As [`CatalogWrite::create_table`], for `caller`.
+    fn create_table<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        info: TableInfo,
+        mode: CreateMode,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>>;
+
+    /// As [`CatalogWrite::drop_table`], for `caller`.
+    fn drop_table<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        purge: bool,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>>;
+}
+
 /// A built declared catalog: the analyzer's `Catalog` with the caller of each call (§3.2).
 pub trait CallerCatalog: fmt::Debug + Send + Sync {
+    /// The write half, when the catalog has one (a declared Unity catalog with `option.write`).
+    /// The default is read-only.
+    fn as_write(&self) -> Option<&dyn CallerWrite> {
+        None
+    }
+
+    /// The soft-delete half, when the catalog keeps dropped objects. The default keeps none.
+    fn as_soft_delete(&self) -> Option<&dyn CallerSoftDelete> {
+        None
+    }
+
     /// As `Catalog::epoch`.
     fn epoch(&self) -> u64 {
         0
@@ -329,6 +426,22 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
                 .await?
                 .map(|meta| LoadedDeclared::new(meta, None)))
         })
+    }
+
+    /// [`Self::load_declared`] inside a query, with what the query's scans read with (`None` outside
+    /// one: a listing, a `spark.catalog` lookup). A catalog whose table schema lives in a file the
+    /// catalog only names (an Iceberg table of a metastore) reads it here with `inputs`, so the
+    /// analyzer gets the file's columns. The default ignores `inputs`.
+    fn load_declared_with<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        version: Option<TableVersion>,
+        form: NameForm,
+        inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
+        let _ = inputs;
+        self.load_declared(caller, id, version, form)
     }
 
     /// The procedure `name` (lower-case) of the catalog's `system` namespace for `caller`
@@ -426,9 +539,54 @@ impl fmt::Debug for ServerIdentity {
     }
 }
 
+impl ServerIdentity {
+    /// The refusal of a soft-delete call on a catalog that keeps nothing (the session's guard on
+    /// `as_soft_delete` makes it unreachable today; it stays an error, not a silent success).
+    fn unsupported(&self, statement: &str) -> KrishivError {
+        krishiv_common::error::KrishivCatalogSoftDeleteUnsupported {
+            statement: statement.to_owned(),
+            catalog: self.0.name().to_owned(),
+        }
+        .into()
+    }
+}
+
+impl CallerSoftDelete for ServerIdentity {
+    fn list_dropped<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        kind: DroppedKind,
+        scope: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>> {
+        match self.0.as_soft_delete() {
+            Some(sd) => sd.list_dropped(kind, scope),
+            None => Box::pin(std::future::ready(Err(self.unsupported("SHOW DROPPED")))),
+        }
+    }
+
+    fn undrop<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        kind: DroppedKind,
+        name: &'a [String],
+        id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        match self.0.as_soft_delete() {
+            Some(sd) => sd.undrop(kind, name, id),
+            None => Box::pin(std::future::ready(Err(self.unsupported("UNDROP")))),
+        }
+    }
+}
+
 impl CallerCatalog for ServerIdentity {
     fn epoch(&self) -> u64 {
         self.0.epoch()
+    }
+
+    fn as_soft_delete(&self) -> Option<&dyn CallerSoftDelete> {
+        self.0
+            .as_soft_delete()
+            .map(|_| self as &dyn CallerSoftDelete)
     }
 
     fn load_table<'a>(
@@ -507,6 +665,11 @@ pub struct CatalogDeps {
     pub max_exchanges_per_minute: usize,
     /// `krishiv.catalog.delegation.maxDistinctExchangesPerMinute`.
     pub max_distinct_exchanges_per_minute: usize,
+    /// In server mode, `krishiv.io.local.allowedRoots`, canonical: the local directories under
+    /// which a declared catalog with `storage = allowed-prefixes` may name `file://` locations.
+    /// Empty in embedded mode, when unset, or when a root is invalid (the runtime refuses that
+    /// at startup): a remote catalog's `file://` location is then refused.
+    pub local_roots: Vec<std::path::PathBuf>,
 }
 
 impl fmt::Debug for CatalogDeps {
@@ -522,6 +685,7 @@ impl fmt::Debug for CatalogDeps {
                 "max_distinct_exchanges_per_minute",
                 &self.max_distinct_exchanges_per_minute,
             )
+            .field("local_roots", &self.local_roots.len())
             .finish()
     }
 }
@@ -541,7 +705,15 @@ impl CatalogDeps {
             max_response_bytes: 256 << 20,
             max_exchanges_per_minute: 60,
             max_distinct_exchanges_per_minute: 20,
+            local_roots: Vec::new(),
         }
+    }
+
+    /// The same with `roots` as the server's canonical local roots ([`Self::local_roots`]).
+    #[must_use]
+    pub fn with_local_roots(mut self, roots: Vec<std::path::PathBuf>) -> Self {
+        self.local_roots = roots;
+        self
     }
 
     /// The same with the admin's egress proxy.
@@ -578,6 +750,11 @@ impl CatalogDeps {
         }
         if let Some(n) = count(&CATALOG_DELEGATION_MAX_DISTINCT_EXCHANGES_PER_MINUTE) {
             deps.max_distinct_exchanges_per_minute = n;
+        }
+        if mode == DeclMode::Server {
+            // An invalid root fails the runtime's start (`allowed_roots` there); here it only
+            // keeps the list empty, which refuses every `file://` location.
+            deps.local_roots = crate::access::allowed_roots(config).unwrap_or_default();
         }
         deps
     }
@@ -722,6 +899,23 @@ pub(crate) struct QueryInputs {
     pub(crate) inputs: ScanInputs,
     /// Server mode: catalog-supplied locations are confined (ADR 0046 §3a).
     pub(crate) confine: bool,
+    /// The query's tables are opened as write targets ([`DeclaredTable::open_for_write`]).
+    pub(crate) write: bool,
+}
+
+impl QueryInputs {
+    /// The inputs a read of the declared table `name` gets: in server mode with its path
+    /// placement confined by the server's roots and prefixes.
+    ///
+    /// # Errors
+    /// `KRISHIV_INVALID_CONFIG_VALUE` for a confinement setting that does not parse.
+    pub(crate) fn scan_inputs(&self, name: &[String]) -> Result<ScanInputs, KrishivError> {
+        if self.confine {
+            crate::catalog::confined_inputs(self.inputs.clone(), name)
+        } else {
+            Ok(self.inputs.clone())
+        }
+    }
 }
 
 impl fmt::Debug for DeclaredLoads {
@@ -807,7 +1001,19 @@ impl Catalog for DeclaredCatalog {
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
             let catalog = self.0.catalog()?;
-            let Some(loaded) = catalog.load_declared(&self.1, id, version, form).await? else {
+            let inputs = match self.2.inputs() {
+                Some(query) => {
+                    let mut name = vec![self.0.decl.name.clone()];
+                    name.extend(id.namespace.iter().cloned());
+                    name.push(id.name.clone());
+                    Some(query.scan_inputs(&name)?)
+                }
+                None => None,
+            };
+            let Some(loaded) = catalog
+                .load_declared_with(&self.1, id, version, form, inputs)
+                .await?
+            else {
                 return Ok(None);
             };
             if let Some(table) = loaded.table {
@@ -816,6 +1022,183 @@ impl Catalog for DeclaredCatalog {
             }
             Ok(Some(loaded.meta))
         })
+    }
+
+    fn capabilities(&self) -> CatalogCapabilities {
+        let mut capabilities = CatalogCapabilities::default();
+        if self.writer().is_some() {
+            capabilities.namespaces = true;
+            capabilities.writes = true;
+        }
+        capabilities
+    }
+
+    fn as_write(&self) -> Option<&dyn CatalogWrite> {
+        // A build that fails is not "no write half": the forwarding call raises the real failure
+        // (a secret that does not resolve) instead of a refusal naming `option.write`.
+        match self.0.catalog() {
+            Ok(c) => c.as_write().is_some().then_some(self),
+            Err(_) => Some(self),
+        }
+    }
+
+    fn as_soft_delete(&self) -> Option<&dyn CatalogSoftDelete> {
+        // Whether the built catalog keeps dropped objects is known once it is built, which a
+        // lookup must not do: the calls below refuse when it does not.
+        Some(self)
+    }
+}
+
+impl DeclaredCatalog {
+    /// The built catalog when it has a write half. Building connects to nothing; a build that fails
+    /// is no write half here, and the call that follows raises the failure.
+    fn writer(&self) -> Option<Arc<dyn CallerCatalog>> {
+        self.0.catalog().ok().filter(|c| c.as_write().is_some())
+    }
+
+    fn refuse(&self, operation: &str) -> KrishivError {
+        krishiv_common::error::UnsupportedFeatureCatalogOperation {
+            catalog_name: format!("`{}`", self.0.decl.name),
+            operation: operation.to_owned(),
+        }
+        .into()
+    }
+}
+
+impl CatalogWrite for DeclaredCatalog {
+    fn create_namespace<'a>(
+        &'a self,
+        namespace: &'a [String],
+        info: NamespaceInfo,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            let Some(w) = catalog.as_write() else {
+                return Err(self.refuse("CREATE SCHEMA"));
+            };
+            w.create_namespace(&self.1, namespace, info).await
+        })
+    }
+
+    fn alter_namespace<'a>(
+        &'a self,
+        _namespace: &'a [String],
+        _changes: &'a [NamespaceChange],
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move { Err(self.refuse("ALTER SCHEMA")) })
+    }
+
+    fn drop_namespace<'a>(
+        &'a self,
+        namespace: &'a [String],
+        cascade: bool,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            let Some(w) = catalog.as_write() else {
+                return Err(self.refuse("DROP SCHEMA"));
+            };
+            w.drop_namespace(&self.1, namespace, cascade).await
+        })
+    }
+
+    fn create_table<'a>(
+        &'a self,
+        info: TableInfo,
+        mode: CreateMode,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            let Some(w) = catalog.as_write() else {
+                return Err(self.refuse("CREATE TABLE"));
+            };
+            w.create_table(&self.1, info, mode).await
+        })
+    }
+
+    fn alter_table<'a>(
+        &'a self,
+        _id: &'a TableIdent,
+        _expected: TableVersion,
+        _changes: &'a [TableChange],
+    ) -> BoxFuture<'a, Result<TableMeta, KrishivError>> {
+        Box::pin(async move { Err(self.refuse("ALTER TABLE")) })
+    }
+
+    fn drop_table<'a>(
+        &'a self,
+        id: &'a TableIdent,
+        purge: bool,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            let Some(w) = catalog.as_write() else {
+                return Err(self.refuse("DROP TABLE"));
+            };
+            w.drop_table(&self.1, id, purge).await
+        })
+    }
+
+    fn rename_table<'a>(
+        &'a self,
+        _from: &'a TableIdent,
+        _to: &'a TableIdent,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move { Err(self.refuse("ALTER TABLE .. RENAME")) })
+    }
+}
+
+/// The refusal of a declared catalog that keeps no dropped objects.
+fn no_soft_delete(catalog: &str, statement: String) -> KrishivError {
+    krishiv_common::error::KrishivCatalogSoftDeleteUnsupported {
+        statement,
+        catalog: catalog.to_owned(),
+    }
+    .into()
+}
+
+impl CatalogSoftDelete for DeclaredCatalog {
+    fn list_dropped<'a>(
+        &'a self,
+        kind: DroppedKind,
+        scope: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>> {
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            match catalog.as_soft_delete() {
+                Some(sd) => sd.list_dropped(&self.1, kind, scope).await,
+                None => Err(no_soft_delete(
+                    &self.0.decl.name,
+                    format!("SHOW {}S DROPPED", kind_word(kind)),
+                )),
+            }
+        })
+    }
+
+    fn undrop<'a>(
+        &'a self,
+        kind: DroppedKind,
+        name: &'a [String],
+        id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            match catalog.as_soft_delete() {
+                Some(sd) => sd.undrop(&self.1, kind, name, id).await,
+                None => Err(no_soft_delete(
+                    &self.0.decl.name,
+                    format!("UNDROP {}", kind_word(kind)),
+                )),
+            }
+        })
+    }
+}
+
+fn kind_word(kind: DroppedKind) -> &'static str {
+    match kind {
+        DroppedKind::Table => "TABLE",
+        DroppedKind::Schema => "SCHEMA",
+        DroppedKind::Catalog => "CATALOG",
     }
 }
 
@@ -961,7 +1344,8 @@ impl CatalogRegistry {
     ///
     /// The catalog `name` (any letter case) as a principal of `tenant` sees it: `None` when it is
     /// not declared or not visible, the same answer either way (hidden means absent).
-    /// It answers as the server: a `delegated` catalog fails every call for want of a user token.
+    /// It answers as the server: a `delegated` catalog fails every call for want of a user token,
+    /// and a catalog with `option.actAsUser` for want of an end user to name.
     #[must_use]
     pub fn catalog(&self, name: &str, tenant: Option<&str>) -> Option<Arc<dyn Catalog>> {
         self.catalog_for(name, tenant, None, None, &Arc::default())
@@ -1008,8 +1392,9 @@ impl CatalogRegistry {
     }
 }
 
-/// Who calls `decl`'s catalog (§3.2): only a delegated catalog tells callers apart; for the others
-/// the key is the catalog and no user token goes anywhere.
+/// Who calls `decl`'s catalog (§3.2): a delegated catalog and a token catalog acting for its users
+/// (`option.actAsUser`) tell callers apart by the session's principal; for the others the key is the
+/// catalog. A user token goes only to a delegated catalog.
 fn caller_of(
     decl: &CatalogDecl,
     principal: Option<&Principal>,
@@ -1021,8 +1406,23 @@ fn caller_of(
             inbound.map(|i| i.method),
             inbound.and_then(|i| i.credential.clone()),
         ),
+        // A catalog that takes the server's token and acts for the call's user (`option.actAsUser`,
+        // checked at build time by its factory) needs the user's identity, and no user token.
+        (CatalogAuth::Token(_), Some(p)) if acts_as_user(decl) => CatalogCaller::new(
+            IdentityKey::of(decl.name.clone(), p),
+            inbound.map(|i| i.method),
+            None,
+        ),
         _ => CatalogCaller::server(decl.name.clone()),
     }
+}
+
+/// `option.actAsUser` of `decl` is on. The factory refuses any value but `true` or `false` when the
+/// catalog is built, so a malformed value never reaches a call.
+fn acts_as_user(decl: &CatalogDecl) -> bool {
+    decl.options
+        .get("actAsUser")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
 }
 
 /// Resolves every secret reference of `decl` once, so a missing variable or an unsafe file stops
@@ -1052,7 +1452,8 @@ fn check_secrets(decl: &CatalogDecl) -> Result<(), KrishivError> {
 pub(crate) struct DeclaredView {
     registry: Arc<CatalogRegistry>,
     tenant: Option<String>,
-    /// The session's principal, for delegated catalogs' identity keys.
+    /// The session's principal, for the identity keys of delegated catalogs and of token catalogs
+    /// with `option.actAsUser`.
     principal: Option<Arc<Principal>>,
     /// The session's latest authentication, snapshotted for this view's query.
     inbound: Option<Inbound>,
@@ -1105,9 +1506,13 @@ impl DeclaredView {
     }
 
     /// This view for one query reading with `inputs`.
-    pub(crate) fn for_query(mut self, inputs: ScanInputs) -> Self {
+    pub(crate) fn for_query(mut self, inputs: ScanInputs, write: bool) -> Self {
         let confine = self.registry.mode() == DeclMode::Server;
-        self.loads = Arc::new(DeclaredLoads::new(QueryInputs { inputs, confine }));
+        self.loads = Arc::new(DeclaredLoads::new(QueryInputs {
+            inputs,
+            confine,
+            write,
+        }));
         self
     }
 
@@ -1332,15 +1737,28 @@ impl crate::Session {
         names
     }
 
-    /// `SHOW CURRENT NAMESPACE`'s row: the current catalog and namespace; `system` and a
-    /// declared catalog show no namespace (a declared catalog's namespaces are its own, PR-58b).
+    /// `SHOW CURRENT NAMESPACE`'s row: the current catalog and namespace; `system` shows none, a
+    /// declared catalog the namespace `USE` named in it, each part quoted when needed (Spark
+    /// 4.1: `db.inner`; `''` after `USE ice`).
     pub(crate) fn current_namespace_row(&self) -> Vec<Option<String>> {
-        let catalog = self.state.catalog.current_catalog();
+        let (catalog, namespace) = self.state.catalog.position_parts();
         if catalog == crate::catalog::CATALOG {
-            vec![Some(catalog), Some(self.state.catalog.current_namespace())]
-        } else {
-            vec![Some(catalog), Some(String::new())]
+            return vec![Some(catalog), namespace.into_iter().next()];
         }
+        let rule = self.state.profile.name_rule();
+        let shown = namespace
+            .iter()
+            .map(|p| krishiv_common::names::quote_if_needed(p, rule))
+            .collect::<Vec<_>>()
+            .join(".");
+        vec![Some(catalog), Some(shown)]
+    }
+
+    /// The current catalog's canonical name when it is a declared one.
+    pub(crate) fn declared_current(&self) -> Option<String> {
+        let catalog = self.state.catalog.current_catalog();
+        (!crate::system::is_system(&catalog) && catalog != crate::catalog::CATALOG)
+            .then_some(catalog)
     }
 }
 

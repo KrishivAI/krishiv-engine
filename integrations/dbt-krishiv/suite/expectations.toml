@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: Apache-2.0
+# What dbt-spark's functional tests do on a Krishiv server, where that is not "pass". An entry is a test, or a class with
+# all its tests, under the suite's tests/functional/adapter.
+#
+# `expected_failure`: the test is right and the engine lacks a statement. The list may only shrink: a test that starts to
+# pass fails the run until its entry is removed. docs/guides/dbt.md names the same limits for users.
+
+[[expected_failure]]
+waits_for = "ALTER COLUMN .. SET NOT NULL and ADD CONSTRAINT .. CHECK on a Delta table"
+tests = [
+    "test_constraints.py::TestSparkTableConstraintsDdlEnforcement",
+    "test_constraints.py::TestSparkIncrementalConstraintsDdlEnforcement",
+    "test_constraints.py::TestSparkConstraintQuotedColumn",
+    "test_constraints.py::TestSparkTableConstraintsRollback",
+    "test_constraints.py::TestSparkIncrementalConstraintsRollback",
+    "test_constraints.py::TestSparkModelConstraintsRuntimeEnforcement",
+    "test_krishiv.py::TestTableContract::test__constraints_wrong_column_order",
+    "test_krishiv.py::TestIncrementalContract::test__constraints_wrong_column_order",
+]
+
+[[expected_failure]]
+waits_for = "CREATE TABLE .. SHALLOW CLONE on a Delta table"
+tests = ["dbt_clone/test_dbt_clone.py::TestSparkClonePossible::test_can_clone_true"]
+
+[[expected_failure]]
+waits_for = "namespace commands and table writes in a declared catalog"
+tests = [
+    "test_krishiv.py::TestSecondRunInACatalog",
+    "test_krishiv.py::TestSecondRunOfPythonModelsInACatalog",
+]
+
+# `not_applicable`: the test is about another connection or product, and is not run.
+
+[[not_applicable]]
+reason = "dbt's grants use Databricks' SHOW GRANTS; Apache Spark has none"
+tests = ["test_grants.py"]
+
+[[not_applicable]]
+reason = "the model asks for a Databricks job cluster"
+tests = ["test_python_model.py::TestChangingSchemaSpark"]
+
+[[not_applicable]]
+reason = "the type names of other connections; test_krishiv.py runs these tests with Spark's names"
+tests = [
+    "test_constraints.py::TestSparkTableConstraintsColumnsEqualPyodbc",
+    "test_constraints.py::TestSparkViewConstraintsColumnsEqualPyodbc",
+    "test_constraints.py::TestSparkIncrementalConstraintsColumnsEqualPyodbc",
+    "test_constraints.py::TestSparkTableConstraintsColumnsEqualDatabricksHTTP",
+    "test_constraints.py::TestSparkViewConstraintsColumnsEqualDatabricksHTTP",
+    "test_constraints.py::TestSparkIncrementalConstraintsColumnsEqualDatabricksHTTP",
+]
+
+[[not_applicable]]
+reason = "the test inserts a string into a DATE column, which Apache Spark 4.2 refuses with the same error; Databricks takes it"
+tests = [
+    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__no_unique_keys",
+    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__empty_str_unique_key",
+    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__one_unique_key",
+    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__empty_unique_key_list",
+    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__unary_unique_key_list",
+    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__duplicated_unary_unique_key_list",
+    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__trinary_unique_key_list",
+    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__trinary_unique_key_list_no_update",
+]
+
+[[not_applicable]]
+reason = "the test wants the missing column in the error of a MERGE; the server answers as delta-spark 4.4.1, which does not name it"
+tests = [
+    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__bad_unique_key",
+    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__bad_unique_key_list",
+]

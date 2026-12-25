@@ -39,6 +39,9 @@ _TEMPLATES = {
     "FIELD_STRUCT_LENGTH_MISMATCH_WITH_NAME": (
         "<field_name>: Length of object (<object_length>) does not match with length of fields (<field_length>)."
     ),
+    "VALUE_NOT_PLAIN_COLUMN_REFERENCE": (
+        "Value `<val>` in `<field_name>` should be a plain column reference such as `df.col` or `col('column')`."
+    ),
     "VALUE_OUT_OF_BOUNDS": (
         "Value for `<arg_name>` must be between <lower_bound> and <upper_bound> (inclusive), got <actual>"
     ),
@@ -118,6 +121,7 @@ _TEMPLATES = {
     "DIFFERENT_PANDAS_DATAFRAME": (
         "DataFrames are not almost equal:\nLeft:\n<left>\n<left_dtype>\nRight:\n<right>\n<right_dtype>"
     ),
+    "INVALID_TYPE": "Argument `<arg_name>` should not be a <arg_type>.",
     "INVALID_TYPE_DF_EQUALITY_ARG": ("Expected type <expected_type> for `<arg_name>` but got type <actual_type>."),
     # Python UDFs (P2-T059 unit 2c).
     "PACKAGE_NOT_INSTALLED": "<package_name> >= <minimum_version> must be installed; however, it was not found.",
@@ -604,9 +608,14 @@ _BY_PREFIX: tuple[tuple[str, type[PySparkException]], ...] = (
     ("STAR_GROUP_BY_POS", AnalysisException),
     ("UNSUPPORTED_TIME_TYPE", AnalysisException),
     ("WINDOW_FUNCTION_FRAME_NOT_ORDERED", AnalysisException),
+    ("WINDOW_FUNCTION_NOT_ALLOWED_IN_CLAUSE", AnalysisException),
     # Spark's legacy analysis errors (`_LEGACY_ERROR_TEMP_1xxx`) are `AnalysisException`s.
     ("_LEGACY_ERROR_TEMP_1", AnalysisException),
     ("PARSE_", ParseException),
+    # Both are 0A000. Spark raises the `@` syntax one from `QueryParsingErrors` and the other from
+    # `QueryCompilationErrors`; the longer prefix comes first.
+    ("UNSUPPORTED_FEATURE.TIME_TRAVEL_AT_SYNTAX", ParseException),
+    ("UNSUPPORTED_FEATURE.TIME_TRAVEL", AnalysisException),
     # Spark raises it from `QueryCompilationErrors` for every `action`/`type` pair.
     ("PYTHON_DATA_SOURCE_ERROR", AnalysisException),
     # `CANNOT_MODIFY_CONFIG` and `CANNOT_MODIFY_STATIC_CONFIG` (46110) come from `QueryCompilationErrors`.

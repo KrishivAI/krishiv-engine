@@ -150,7 +150,16 @@ impl Resolver<'_> {
             return Err(unsupported("views", p.origin));
         }
         let parts = meta.ident.parts();
-        let qual: Arc<[String]> = Arc::from(parts.clone());
+        // The table behind a local Arrow DataFrame has a generated name that means nothing to
+        // the user: its columns are bare, as Spark's local relation's are.
+        let local = parts
+            .last()
+            .is_some_and(|n| n.starts_with(crate::ARROW_TABLE_PREFIX));
+        let qual: Arc<[String]> = if local {
+            no_qual()
+        } else {
+            Arc::from(parts.clone())
+        };
         let mut out = Vec::new();
         for c in &meta.columns {
             let col = BoundColumn {
@@ -172,8 +181,19 @@ impl Resolver<'_> {
                 duplicate: false,
             });
         }
+        // The clause stays on the scan (a constant timestamp evaluated): the session refuses a
+        // resolved scan that has one, and a catalog that travels reads the version from it.
+        let time_travel = match &p.node {
+            PlanNode::Read(ReadSource::Table {
+                time_travel: Some(t),
+                ..
+            }) => Some(self.time_travel(t, env)),
+            _ => None,
+        };
         let node = PlanNode::Scan(Scan {
+            variant_requests: Vec::new(),
             source: ReadSource::Table {
+                time_travel,
                 name: parts,
                 options: options.clone(),
             },
@@ -239,6 +259,7 @@ impl Resolver<'_> {
             })
             .collect();
         let node = PlanNode::Scan(Scan {
+            variant_requests: Vec::new(),
             source: bound.read.clone(),
             output: out.iter().map(|a| a.col.clone()).collect(),
             version: None,
@@ -250,6 +271,34 @@ impl Resolver<'_> {
         let mut rel = self.make(p.origin, node, out, &[]);
         self.with_metadata_column(&mut rel, metadata, &no_qual());
         rel
+    }
+
+    /// The columns of [`super::bind::Bindings::connectors`] entry `i`, read by `p`: a scan
+    /// without a qualifier, with fresh attributes. A connector has no file metadata column.
+    pub(super) fn connector(&mut self, p: &LogicalPlan, i: usize) -> Rel {
+        let bound = &self.b.connectors[i];
+        let out: Vec<Attr> = bound
+            .columns
+            .iter()
+            .map(|c| Attr {
+                col: BoundColumn {
+                    id: self.fresh(),
+                    name: c.name.clone(),
+                    data_type: c.data_type.clone(),
+                    nullable: c.nullable,
+                },
+                qual: no_qual(),
+                source: None,
+                duplicate: false,
+            })
+            .collect();
+        let node = PlanNode::Scan(Scan {
+            source: bound.source.clone(),
+            output: out.iter().map(|a| a.col.clone()).collect(),
+            version: None,
+            variant_requests: Vec::new(),
+        });
+        self.make(p.origin, node, out, &[])
     }
 
     /// A read of a local relation: a scan without a qualifier over the
@@ -276,6 +325,7 @@ impl Resolver<'_> {
             });
         }
         let node = PlanNode::Scan(Scan {
+            variant_requests: Vec::new(),
             source: ReadSource::Local(l.clone()),
             output: out.iter().map(|a| a.col.clone()).collect(),
             version: None,
@@ -400,6 +450,7 @@ impl Resolver<'_> {
             input: Arc::clone(input),
             grouping: global.clone(),
             aggregates: exprs.to_vec(),
+            unsorted_map_keys_from: None,
         })
         .with_origin(p.origin);
         self.aggregate_node(&agg, input, &global, exprs, env)
@@ -830,7 +881,8 @@ impl Resolver<'_> {
                 cx.grouping = extra.is_some();
                 cx.windows = WindowUse::Allowed;
                 cx.stars = super::exprs::StarUse::SelectItem;
-                self.bind(e, &cx)?
+                self.bind(e, &cx)
+                    .map_err(|err| self.nesting_before_typing(e, err))?
             };
             let written_identifier = matches!(&e.node, ExprNode::Column(c) if c.by_identifier);
             let b = Self::without_internal_identity_cast(self.named(b, !written_identifier)?, e);
@@ -1726,7 +1778,7 @@ mod asof;
 
 mod na;
 
-mod distinct;
+pub(in crate::analyzer) mod distinct;
 
 mod aggregate;
 

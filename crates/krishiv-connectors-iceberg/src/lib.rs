@@ -11,18 +11,22 @@
 
 mod iceberg_v0;
 pub mod plan;
+pub mod pointer_store;
 pub mod rest_commit;
 
 pub use iceberg_v0::maintenance::{ProcedureTables, SiblingLocations, procedure};
+pub use iceberg_v0::mv::IcebergMvTable;
 pub use iceberg_v0::provider::IcebergTableProvider;
 pub use iceberg_v0::storage::StorageRegistration;
 pub use iceberg_v0::table::{IcebergMetadata, IcebergTable};
+pub use pointer_store::{Pointer, PointerStore, Proposed, SwapOutcome};
 pub use rest_commit::{RestCommitTransport, TransportFailure, TransportReply};
 
 /// Test tables for other crates' tests (feature `testing`; never in a product build).
 #[cfg(feature = "testing")]
 pub mod testing {
     pub use crate::iceberg_v0::testing::{
-        CommitRefusal, LocalIo, WrittenTable, append, apply_commit, write_table, write_table_with,
+        CommitRefusal, LiveFile, LocalIo, WrittenTable, append, append_with, apply_commit,
+        live_files, write_table, write_table_with,
     };
 }

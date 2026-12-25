@@ -23,6 +23,7 @@ on. Which builds have it, from 0.3.0 on:
 or grouping key, or `upper` / `lower` under an ICU collation (`UNICODE`, `UNICODE_CI`, a language such as `de`)
 raises `KRISHIV_UNSUPPORTED_FEATURE`:
 
+<!-- no-run: needs a build with ICU collations (the binary or the Docker image) -->
 ```sql
 SELECT 'a' COLLATE UNICODE_CI = 'A';
 -- a wheel: KRISHIV_UNSUPPORTED_FEATURE
@@ -40,7 +41,8 @@ With ICU on:
 
 ## Things to know
 
-- A collated operand of `decode` is refused.
+- `decode(expr, search, result, ...)` compares `expr` with each `search` by collation and takes the collation of its
+  results.
 - A lookup in a map with a collated key whose lookup key has another collation (`map(collate('k', 'UTF8_LCASE'), v)['K']`,
   the lookup key a plain string) is refused. A lookup key of the same collation
   (`map(collate('k', 'UTF8_LCASE'), v)[collate('K', 'UTF8_LCASE')]`) works.

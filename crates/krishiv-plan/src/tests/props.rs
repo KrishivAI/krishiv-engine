@@ -430,11 +430,13 @@ impl Gen<'_> {
             .collect();
         if self.flag() {
             ReadSource::Table {
+                time_travel: None,
                 name: self.many(1, 2, Gen::name),
                 options,
             }
         } else {
             ReadSource::Files {
+                time_travel: None,
                 format: self.name(),
                 paths: self.many(1, 2, Gen::option),
                 options,
@@ -502,6 +504,7 @@ impl Gen<'_> {
                 },
             },
             2 => PlanNode::Scan(Scan {
+                variant_requests: Vec::new(),
                 source: self.source(),
                 output: self.many(0, 2, Gen::bound),
                 version: self.flag().then(|| TableVersion(i64::from(self.pick(9)))),
@@ -540,6 +543,7 @@ impl Gen<'_> {
                     },
                 },
                 aggregates: self.exprs(),
+                unsorted_map_keys_from: None,
             },
             7 => PlanNode::Join {
                 left: self.input(d),
@@ -1241,13 +1245,19 @@ fn m_window_spec(spec: &mut WindowSpec, w: &mut Walk) -> bool {
 
 fn m_source(s: &mut ReadSource, w: &mut Walk) -> bool {
     let other = match s {
-        ReadSource::Table { name, options } => ReadSource::Files {
+        ReadSource::Table {
+            time_travel: _,
+            name,
+            options,
+        } => ReadSource::Files {
+            time_travel: None,
             format: "parquet".to_owned(),
             paths: name.iter().cloned().map(OptionValue::Plain).collect(),
             options: options.clone(),
             schema: None,
         },
         ReadSource::Files { paths, options, .. } => ReadSource::Table {
+            time_travel: None,
             name: paths.iter().map(ToString::to_string).collect(),
             options: options.clone(),
         },
@@ -1258,11 +1268,25 @@ fn m_source(s: &mut ReadSource, w: &mut Walk) -> bool {
             l.rows() + 1,
             l.bytes(),
         )),
+        ReadSource::Connector {
+            options,
+            user_schema,
+            ..
+        } => ReadSource::Connector {
+            name: "other".to_owned(),
+            options: options.clone(),
+            user_schema: user_schema.clone(),
+        },
     };
     site!(w, *s = other);
     match s {
-        ReadSource::Table { name, options } => m_strings(name, w) || m_options(options, w),
+        ReadSource::Table {
+            time_travel: _,
+            name,
+            options,
+        } => m_strings(name, w) || m_options(options, w),
         ReadSource::Files {
+            time_travel: _,
             format,
             paths,
             options,
@@ -1278,6 +1302,22 @@ fn m_source(s: &mut ReadSource, w: &mut Walk) -> bool {
             );
             site!(w, *schema = flipped);
             m_string(format, w) || m_values(paths, w) || m_options(options, w)
+        }
+        ReadSource::Connector {
+            name,
+            options,
+            user_schema,
+        } => {
+            let flipped = user_schema.as_ref().map_or_else(
+                || {
+                    Some(krishiv_types::StructType::new([
+                        krishiv_types::StructField::new("c", DataType::Integer, true),
+                    ]))
+                },
+                |_| None,
+            );
+            site!(w, *user_schema = flipped);
+            m_string(name, w) || m_options(options, w)
         }
         // Nothing inside to mutate: the hash and counts are the whole value.
         ReadSource::Local(_) => false,
@@ -1426,10 +1466,26 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             source,
             output,
             version,
+            variant_requests,
         }) => {
             site!(
                 w,
                 *version = Some(TableVersion(version.map_or(0, |v| v.0 + 1)))
+            );
+            site!(
+                w,
+                variant_requests.push(krishiv_io::VariantRequest {
+                    column: krishiv_io::ColumnPath(vec!["v".to_owned()]),
+                    // A field with every part set off its default, so an encoding that
+                    // drops the path, type, error mode or zone is caught by the hash.
+                    fields: vec![krishiv_io::VariantField {
+                        kind: krishiv_io::VariantFieldKind::Value,
+                        path: "$.a".to_owned(),
+                        data_type: DataType::Long,
+                        fail_on_error: true,
+                        time_zone: "UTC".to_owned(),
+                    }],
+                })
             );
             site!(
                 w,
@@ -1624,7 +1680,17 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             input,
             grouping,
             aggregates,
-        } => m_grouping(grouping, w) || m_exprs(aggregates, w) || m_plan(input, w),
+            unsorted_map_keys_from,
+        } => {
+            site!(
+                w,
+                *unsorted_map_keys_from = match unsorted_map_keys_from {
+                    None => Some(0),
+                    Some(_) => None,
+                }
+            );
+            m_grouping(grouping, w) || m_exprs(aggregates, w) || m_plan(input, w)
+        }
         PlanNode::Join {
             left,
             right,

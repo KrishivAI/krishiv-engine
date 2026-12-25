@@ -1,9 +1,9 @@
 # Spark Connect client smoke runs (Go and Scala)
 
-Report-only smoke runs of two Apache Spark Connect clients against `krishiv server`:
+Smoke runs of two Apache Spark Connect clients against `krishiv server`:
 the Go client (`github.com/apache/spark-connect-go/v40`) and the Scala client
 (`org.apache.spark:spark-connect-client-jvm_2.13`). They show which client-side calls work
-against Krishiv today; they gate nothing (P3 plan rows PR-39 / PR-40, "report-only smoke runs").
+against Krishiv today; `run.sh` itself stays report-only, but the CI job fails on any Go or Scala check that does not pass (`report.py --strict`; P3 plan rows PR-39 / PR-40, IE-7a).
 The Python client is covered by the Connect goldens and the Python suites; the Apache Rust client
 is a separate CI test.
 
@@ -47,6 +47,19 @@ Two more runs use the pinned pyspark client of `bench/` (run with `uv`, no Docke
   failing query's error class. `--reference sc://..` adds a second server (Spark) on the same files and compares row
   counts. Output: `tpcds.json`, `tpcds-summary.md`. It is not in the weekly workflow (no TPC-DS data on the runner).
   For timings use `krishiv-bench run --engine krishiv-connect --suite tpcds` (`bench/README.md`).
+
+The Go client also runs seven relation checks (`go/relations.go`, names `rel_*`): a local relation, filter and
+project, group-by aggregate, sort and limit, inner join, union and distinct, and a temp view read back by SQL. They
+build plans from DataFrame calls, so the server sees `LocalRelation`, `Filter`, `Aggregate`, `Join` and the other
+relations a SQL string never sends (IE-7a). They pass on Krishiv today.
+
+The Scala client runs the same seven plus ten more (`rel_left_outer_join`, `rel_with_column_drop`, `rel_window_row_number`,
+`rel_explode`, `rel_drop_duplicates`, `rel_na_fill`, `rel_with_column_renamed`, `rel_range_sample_count`, `rel_describe_count`,
+`rel_join_using`); all pass on Krishiv today (IE-7b gap hunt).
+
+Both clients also run config RPC checks beyond set/get: Go `api_config_unset_and_get_with_default`; Scala `rpc_config_get_option`,
+`rpc_config_unset`, `rpc_config_get_all`, `rpc_config_is_modifiable` and `rpc_add_artifact_jar_refused` (Krishiv runs no JVM, so
+`AddArtifacts` of a jar must fail with `KRISHIV_UNSUPPORTED_FEATURE` and leave the session usable). The Go client has no artifact API.
 
 To add a check, add an entry to `queries.json` (`rows`, or `error` for a failing statement); both
 clients pick it up. Keep values to integers, strings and booleans (cast anything else to a string in

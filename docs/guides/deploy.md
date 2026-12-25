@@ -28,7 +28,10 @@ container, about 1.39 GiB in 2 GiB, 80% from about 4.4 GiB):
 the tightest cgroup limit that applies to the process (a Docker `--memory`, a Kubernetes memory limit, a systemd
 `MemoryMax`), else the machine's physical memory, or 2 GiB where neither can be read; when both a cgroup limit and the
 physical memory are known, the smaller of the two. A 4 GiB container on a 62 GB host therefore gets a pool of about
-3.2 GiB, not 50 GB. Set `krishiv.memory.limit` (a startup setting) to use another value.
+3.2 GiB, not 50 GB. Set `krishiv.memory.limit` (a startup setting) to use another value. A value that leaves less than
+384 MiB under the effective limit, once that eighth and 64 MiB are added, is lowered to the largest value that leaves
+it, with a warning: `krishiv.memory.limit` equal to a container's `--memory` gives about 1.39 GiB in 2 GiB and 4.94 GiB
+in 6 GiB, so the process spills instead of being OOM-killed.
 
 `SET krishiv.memory.limit` answers `<undefined>` while the key is unset, as `SET` does for any unset Spark key; it does
 not print the derived value. `EXPLAIN ANALYZE` prints the limit the query ran under (for example `limit 3.2 GiB`).
@@ -40,6 +43,7 @@ not print the derived value. `EXPLAIN ANALYZE` prints the limit the query ran un
 Settings are given as `--conf KEY=VALUE`. The server is standalone: one process plans and runs every query
 itself, and there is no coordinator or worker mode yet (see [distributed](#distributed)). See [configuration](../reference/config/index.md) and
 [known differences](../concepts/known-differences.md#krishiv-server-spark-connect).
+To connect a stock PySpark client to the server, see [Connect PySpark](run-krishiv-in-docker.md#connect-pyspark).
 
 ```bash
 krishiv server --port 8080 --connect-port 15002
@@ -63,8 +67,10 @@ read by the server itself and never become session configuration):
 - **Tokens:** `krishiv.auth.tokens.<name>.secret` (an `env:` or `file:` reference; a file readable by group or others
   is refused), `.principal`, `.role` (`viewer`, `operator` or `admin`). Spark's `spark.connect.authenticate.token` is
   one admin token.
-- **OIDC:** `krishiv.auth.oidc.issuer`, `audience` and the role lists `krishiv.auth.oidc.roles.*`. No released build
-  enables the `oidc` feature, so a build refuses these settings at start-up until it does.
+- **OIDC:** `krishiv.auth.oidc.issuer`, `audience` and the role lists `krishiv.auth.oidc.roles.*`. The
+  release binary and the Docker image up to 0.3.2 were built without it and refuse these settings at start-up.
+  With `krishiv.compute.id` set, a token whose audience is `krishiv:cmp:<that id>` is accepted too (a token bound
+  to this compute); the `audience` setting itself may not start with `krishiv:cmp:`.
 - **Client certificates:** `krishiv.auth.clientCertificates` (`optional` or `required`), `krishiv.auth.clientCa`,
   `krishiv.auth.mtls.principalFrom`, and the role lists `krishiv.auth.roles.*`.
 
@@ -74,9 +80,14 @@ work, an admin may also write, create, drop and change the cluster. A caller wit
 TLS: `krishiv.server.tls.certFile` and `keyFile` (the key file must not be readable by group or others) turn on TLS for
 both ports; clients then connect with `sc://host:15002/;use_ssl=true` and `https://`. The server refuses to start
 when the settings do not fit: a non-loopback address without an authentication method, a token or OIDC on a
-non-loopback address without TLS, or client certificates without TLS. On Unix, `SIGHUP` reloads the certificate and
-key; new connections get the new ones, open connections keep theirs, and a file that fails to load leaves the old
-pair serving.
+non-loopback address without TLS, or client certificates without TLS. On Unix, `SIGHUP` reloads the certificate, the
+key and the client CA file (`krishiv.auth.clientCa`); new connections get the new ones, open connections keep theirs,
+and if any file fails to load, all the old ones stay in use. To rotate the client CA, put the old and the new CA in the file, reload, renew the
+client certificates, then remove the old CA and reload again. A reload does not close connections, so a client whose CA
+you removed keeps the connection it has; to end its access at once, restart the server.
+
+With client certificates on, the server resumes no TLS session, so every new connection makes a full handshake, and it
+does not tell clients which CAs it accepts: a client with several certificates must be told which one to use.
 
 Every refused request is counted on `/metrics`: `krishiv_auth_failed_total` (unauthenticated or throttled, by port and
 method) and `krishiv_auth_denied_total` (permission denied, by port and privilege). The `krishiv::auth` and

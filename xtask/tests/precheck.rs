@@ -332,7 +332,6 @@ fn no_rust_change_skips_the_rust_checks_with_a_reason() {
         );
     }
     // The always-on policy checks still run.
-    assert!(matches!(step(&steps, "pr-size").action, Action::Run(_)));
     assert!(matches!(step(&steps, "policy").action, Action::Run(_)));
 }
 
@@ -497,6 +496,48 @@ fn python_checks_follow_python_and_bench_changes() {
         q.iter()
             .all(|c| c.args.contains(&"../../python".to_owned()))
     );
+
+    // The workflow helpers, from the same environment with their own configuration; a shell script there
+    // is not Python.
+    let helpers = make_plan(
+        &detect(&[".github/scripts/stage-args.py"]),
+        &opts(&[]),
+        true,
+    );
+    let Action::Run(q) = &step(&helpers, "python-quality").action else {
+        panic!()
+    };
+    assert!(
+        q.iter()
+            .all(|c| c.dir == ".github/scripts" && c.args.contains(&"../../python".to_owned()))
+    );
+    assert_eq!(q.len(), 4);
+    // Their lint configuration counts as a helper change.
+    let config = make_plan(
+        &detect(&[".github/scripts/pyproject.toml"]),
+        &opts(&[]),
+        true,
+    );
+    let Action::Run(q) = &step(&config, "python-quality").action else {
+        panic!()
+    };
+    assert!(q.iter().all(|c| c.dir == ".github/scripts"));
+    // A ruff or ty bump in the python/ environment lints both script directories, as CI does.
+    for env in ["python/pyproject.toml", "python/uv.lock"] {
+        let bump = make_plan(&detect(&[env]), &opts(&[]), true);
+        let Action::Run(q) = &step(&bump, "python-quality").action else {
+            panic!()
+        };
+        for dir in ["python", "tests/scripts", ".github/scripts"] {
+            assert!(q.iter().any(|c| c.dir == dir), "{env}: {dir} not linted");
+        }
+    }
+    let shell = make_plan(
+        &detect(&[".github/scripts/wheel-test.sh"]),
+        &opts(&[]),
+        true,
+    );
+    assert!(skip_reason(&shell, "python-quality").is_some());
 }
 
 #[test]
@@ -626,14 +667,13 @@ fn text_lint_runs_what_is_installed_and_notes_the_rest() {
 #[test]
 fn xtask_subcommands_use_the_given_binary_and_base() {
     let steps = make_plan(&detect(&[]), &opts(&["--base", "origin/dev"]), true);
-    assert_eq!(
-        args_of(&steps, "pr-size"),
-        ["pr-size", "--base", "origin/dev"]
-    );
-    let Action::Run(cmds) = &step(&steps, "pr-size").action else {
+    let Action::Run(cmds) = &step(&steps, "policy").action else {
         panic!()
     };
-    assert_eq!(cmds[0].program, "/x/xtask");
+    assert!(
+        cmds.iter()
+            .any(|c| c.program == "/x/xtask" && c.args == ["dco", "--base", "origin/dev"])
+    );
 }
 
 #[test]

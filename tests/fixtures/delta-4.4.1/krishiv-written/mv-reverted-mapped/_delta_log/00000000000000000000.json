@@ -1,0 +1,3 @@
+{"commitInfo":{"operation":"CREATE TABLE","tags":{},"timestamp":1700000000000}}
+{"protocol":{"minReaderVersion":3,"minWriterVersion":7,"readerFeatures":["deletionVectors"],"writerFeatures":["deletionVectors"]}}
+{"metaData":{"configuration":{"delta.appendOnly":"false","delta.enableChangeDataFeed":"false","delta.enableDeletionVectors":"true","delta.setTransactionRetentionDuration":"interval 7 days"},"createdTime":1700000000000,"format":{"options":{},"provider":"parquet"},"id":"8f0b4c1e-0000-4000-8000-000000000001","partitionColumns":[],"schemaString":"{\"fields\":[{\"metadata\":{},\"name\":\"k\",\"nullable\":true,\"type\":\"long\"},{\"metadata\":{},\"name\":\"v\",\"nullable\":true,\"type\":\"long\"}],\"type\":\"struct\"}"}}

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The UI backend over a real engine runtime: the system tables through `SessionSource`.
 #![cfg(feature = "session")]
+#![recursion_limit = "256"]
 #![expect(
     clippy::unwrap_used,
     reason = "integration-test helpers are outside #[test] fns"
@@ -498,6 +499,36 @@ async fn one_read_of_a_table_is_one_statement() {
     assert_eq!(console_statements(&rt).await, before + 1);
     source.rows(SystemTable::Sessions).await.unwrap();
     assert_eq!(console_statements(&rt).await, before + 2);
+}
+
+/// The streams the runtime's streaming side reports are every principal's rows to the console.
+#[tokio::test]
+async fn the_streams_of_every_principal_come_through_the_source() {
+    use krishiv_session::{DeliveryGuarantee, Principal, PrincipalKind, StreamInfo, StreamState};
+
+    let rt = runtime();
+    let source = SessionSource::new(Arc::clone(&rt)).unwrap();
+    assert!(source.rows(SystemTable::Streams).await.unwrap().is_empty());
+    for (id, who) in [("st-a", "ann"), ("st-b", "bob")] {
+        let mut info = StreamInfo::new(
+            id,
+            &Principal::new(who, PrincipalKind::User),
+            1_000,
+            DeliveryGuarantee::ExactlyOnce,
+        );
+        info.state = StreamState::Running;
+        info.watermark_lag_ms = Some(250);
+        rt.streams().upsert(info);
+    }
+    let rows = source.rows(SystemTable::Streams).await.unwrap();
+    let mut ids: Vec<&str> = rows
+        .iter()
+        .map(|r| r["stream_id"].as_str().unwrap())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["st-a", "st-b"], "{rows:?}");
+    assert_eq!(rows[0]["watermark_lag_ms"], 250);
+    assert!(rows[0]["source_lag"].is_null());
 }
 
 #[tokio::test]

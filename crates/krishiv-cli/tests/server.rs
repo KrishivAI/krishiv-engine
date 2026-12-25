@@ -78,18 +78,12 @@ fn refused(confs: &[&str]) -> String {
 /// Design P3-T067 §2.3: declarations are parsed and checked at startup, and a refusal stops it.
 #[test]
 fn catalog_declarations_are_checked_at_startup() {
-    // A type no factory of this build builds is refused by name, never skipped.
-    let err = refused(&[
-        "krishiv.catalog.h.type=hive",
-        "krishiv.catalog.h.uri=thrift://metastore:9083",
-    ]);
-    assert!(err.contains("`hive`") && err.contains("`h`"), "{err}");
+    // A type no factory of this build builds is refused by name, never skipped (no server build has one for `memory`).
+    let err = refused(&["krishiv.catalog.h.type=memory"]);
+    assert!(err.contains("`memory`") && err.contains("`h`"), "{err}");
     // In any letter case (review 58a2 B1): never dropped, never a silently wider catalog.
-    let err = refused(&[
-        "KRISHIV.CATALOG.h.type=hive",
-        "krishiv.catalog.h.uri=thrift://metastore:9083",
-    ]);
-    assert!(err.contains("`hive`"), "{err}");
+    let err = refused(&["KRISHIV.CATALOG.h.type=memory"]);
+    assert!(err.contains("`memory`"), "{err}");
     let err = refused(&[
         "krishiv.catalog.lake.type=iceberg-rest",
         "krishiv.catalog.lake.uri=https://catalog.example.com/api",
@@ -98,12 +92,15 @@ fn catalog_declarations_are_checked_at_startup() {
     if cfg!(feature = "catalog-iceberg-rest") {
         assert!(err.contains("empty tenant list"), "{err}");
     }
-    let err = refused(&[
-        "Spark.SQL.Catalog.h=org.apache.iceberg.spark.SparkCatalog",
-        "spark.sql.catalog.h.type=hive",
-        "spark.sql.catalog.h.uri=thrift://metastore:9083",
-    ]);
-    assert!(err.contains("`hive`"), "{err}");
+    // With `catalog-hive` this declaration is accepted and the server would run on.
+    if !cfg!(feature = "catalog-hive") {
+        let err = refused(&[
+            "Spark.SQL.Catalog.h=org.apache.iceberg.spark.SparkCatalog",
+            "spark.sql.catalog.h.type=hive",
+            "spark.sql.catalog.h.uri=thrift://metastore:9083",
+        ]);
+        assert!(err.contains("`hive`"), "{err}");
+    }
     // Spark's default-catalog key in any letter case reaches the registry (review 58a2 N3): a
     // default no declaration names stops startup.
     let err = refused(&["SPARK.SQL.DEFAULTCATALOG=nosuch"]);
@@ -840,6 +837,73 @@ fn an_unreachable_access_service_is_named_on_standard_error() {
     let _ = server.child.wait();
 }
 
+/// The line `krishiv server` prints on standard error when it refuses Python UDFs, from a server started with
+/// `python` as its only interpreter and the logs off.
+#[cfg(target_os = "linux")]
+fn udf_refusal_line(dir: &std::path::Path, python: &std::path::Path) -> String {
+    let conf = [format!(
+        "krishiv.python.worker.executables={}",
+        python.display()
+    )];
+    let mut server = start_with(dir, &conf);
+    let stderr = server.child.stderr.take().expect("stderr");
+    let (found, line) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut lines = BufReader::new(stderr).lines().map_while(Result::ok);
+        if let Some(l) = lines.find(|l| l.starts_with("krishiv server: Python UDFs are refused: "))
+        {
+            let _ = found.send(l);
+        }
+    });
+    line.recv_timeout(Duration::from_secs(60))
+        .expect("the refusal line on standard error")
+}
+
+#[cfg(target_os = "linux")]
+fn executable_script(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path
+}
+
+/// Triage 2026-12-11 row 6: a server whose interpreter lacks the packages says so on standard error, with the
+/// logs off: the class the client gets, and for the operator the interpreter's path and the missing packages.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_server_without_a_usable_python_says_so_on_stderr() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let record =
+        r#"{"version": [3, 12, 1], "prefixes": [], "path": [], "pyspark": null, "pyarrow": null}"#;
+    let python = executable_script(
+        dir.path(),
+        "python-without-pyspark",
+        &format!("echo '{record}'"),
+    );
+    let line = udf_refusal_line(dir.path(), &python);
+    assert!(
+        line.contains("KRISHIV_PYTHON_WORKER_MODULE_MISSING"),
+        "{line}"
+    );
+    assert!(
+        line.contains("python-without-pyspark: missing pyspark and pyarrow"),
+        "{line}"
+    );
+}
+
+/// An interpreter that cannot be inspected at all is `KRISHIV_PYTHON_WORKER_UNAVAILABLE`, again with its path
+/// and the reason on the line.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_server_whose_python_does_not_run_says_so_on_stderr() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let python = executable_script(dir.path(), "python-that-fails", "exit 3");
+    let line = udf_refusal_line(dir.path(), &python);
+    assert!(line.contains("KRISHIV_PYTHON_WORKER_UNAVAILABLE"), "{line}");
+    assert!(line.contains("python-that-fails"), "{line}");
+}
+
 /// Code health I-1 through the console's editor on what `krishiv server` builds (its sessions come
 /// from the server-mode runtime too): a statement's `${env:..}` stays as written.
 #[cfg(all(unix, feature = "ui"))]
@@ -941,6 +1005,101 @@ fn the_admin_v1_surface_is_served_behind_the_guard() {
     // with the UI router and the admin routes merged.
     let missing = http_get_host(&server.admin, "/api/nowhere", "localhost", Some(token));
     assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
+}
+
+/// Unpadded base64url.
+fn b64url(bytes: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let mut acc = 0u32;
+        for (i, b) in chunk.iter().enumerate() {
+            acc |= u32::from(*b) << (16 - 8 * i);
+        }
+        for i in 0..=chunk.len() {
+            out.push(char::from(A[((acc >> (18 - 6 * i)) & 63) as usize]));
+        }
+    }
+    out
+}
+
+/// An ES256 access token of `issuer` for `sub` in `groups`, signed by `key` under the id `k1`.
+fn oidc_token(
+    key: &aws_lc_rs::signature::EcdsaKeyPair,
+    issuer: &str,
+    sub: &str,
+    groups: &[&str],
+) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    let header = serde_json::json!({"alg": "ES256", "typ": "JWT", "kid": "k1"});
+    let claims = serde_json::json!({
+        "iss": issuer, "aud": "krishiv", "sub": sub, "groups": groups, "iat": now, "exp": now + 120,
+    });
+    let input = format!(
+        "{}.{}",
+        b64url(header.to_string().as_bytes()),
+        b64url(claims.to_string().as_bytes())
+    );
+    let sig = key
+        .sign(&aws_lc_rs::rand::SystemRandom::new(), input.as_bytes())
+        .expect("sign");
+    format!("{input}.{}", b64url(sig.as_ref()))
+}
+
+/// The `server` feature carries OIDC: the server starts with the settings, fetches the issuer's
+/// keys and takes the role from the token's groups.
+#[test]
+fn an_oidc_token_signs_in() {
+    use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
+    let generate = || EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).expect("key");
+    let (key, other) = (generate(), generate());
+    // An uncompressed point: 0x04, x, y.
+    let (x, y) = key.public_key().as_ref()[1..].split_at(32);
+    let keys = serde_json::json!({"keys": [{
+        "kty": "EC", "crv": "P-256", "kid": "k1", "use": "sig", "alg": "ES256",
+        "x": b64url(x), "y": b64url(y),
+    }]})
+    .to_string();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the issuer");
+    let issuer = format!("http://{}/", listener.local_addr().expect("addr"));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{keys}",
+                keys.len()
+            );
+        }
+    });
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = start_with(
+        dir.path(),
+        &[
+            format!("krishiv.auth.oidc.issuer={issuer}"),
+            "krishiv.auth.oidc.audience=krishiv".to_owned(),
+            format!("krishiv.auth.oidc.jwksUri={issuer}jwks"),
+            "krishiv.auth.oidc.algorithms=ES256".to_owned(),
+            "krishiv.auth.oidc.roles.viewer=analysts".to_owned(),
+            "krishiv.auth.oidc.allowInsecureIssuer=true".to_owned(),
+        ],
+    );
+    let status = |token: Option<&str>| {
+        let answer = http_get_as(&server.admin, "/metrics", token);
+        answer.lines().next().unwrap_or_default().to_owned()
+    };
+    let analyst = oidc_token(&key, &issuer, "ana", &["analysts"]);
+    assert_eq!(status(Some(&analyst)), "HTTP/1.1 200 OK");
+    let no_role = oidc_token(&key, &issuer, "bo", &["visitors"]);
+    assert_eq!(status(Some(&no_role)), "HTTP/1.1 403 Forbidden");
+    let forged = oidc_token(&other, &issuer, "ana", &["analysts"]);
+    assert_eq!(status(Some(&forged)), "HTTP/1.1 401 Unauthorized");
+    assert_eq!(status(None), "HTTP/1.1 401 Unauthorized");
 }
 
 #[cfg(unix)]

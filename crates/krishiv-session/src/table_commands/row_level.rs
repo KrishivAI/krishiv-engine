@@ -37,6 +37,7 @@
 //! qualified name longer than its own (`db.t.c`: the target is read under its last name part or
 //! the statement's alias).
 
+use krishiv_common::error::ErrorClass;
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
@@ -49,8 +50,9 @@ use krishiv_common::error::{
 };
 use krishiv_exec::physical::{PhysNode, TableWriteRequest};
 use krishiv_exec::planner::{
-    MERGE_ON_READ_OPTION, ROW_WRITE_COLUMN, RowLevelCounts, RowLevelOperation, RowLevelProblem,
-    RowLevelTable, RowLevelWrite, TableProvider, TableProviderResolver as _,
+    MERGE_ON_READ_OPTION, ROW_WRITE_COLUMN, ReadContext, ReadFiles, RowLevelCounts,
+    RowLevelOperation, RowLevelProblem, RowLevelTable, RowLevelWrite, TableProvider,
+    TableProviderResolver as _,
 };
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ScanPushdown};
 use krishiv_plan::analyzer::TableColumn;
@@ -158,7 +160,8 @@ impl Session {
         condition: Option<&str>,
         assignments: &[Assignment],
     ) -> Result<Option<DataFrame>, KrishivError> {
-        let plain = self.with_locals(Vec::new());
+        // The target is opened as a write target, so its files are written with a write key.
+        let plain = self.for_rewrite();
         // A table that cannot be planned keeps the statement's old refusal (a v1 table's error
         // class does not change): only a table offering a row-level table runs it.
         let Ok(probe) = plain
@@ -167,8 +170,11 @@ impl Session {
         else {
             return Ok(None);
         };
-        let Ok((_, physical)) = plain.physical_probe(&probe.analyzed, &probe.env).await else {
-            return Ok(None);
+        let physical = match plain.physical_probe(&probe.analyzed, &probe.env).await {
+            Ok((_, physical)) => physical,
+            // A catalog that refuses the write is the statement's error, not a missing ability.
+            Err(e) if e.error_class() == ErrorClass::KrishivCatalogFailure => return Err(e),
+            Err(_) => return Ok(None),
         };
         let Some(scan) = first_scan(physical.root()) else {
             return Ok(None);
@@ -270,8 +276,12 @@ impl Session {
         });
         // A table may refuse a subquery in the condition (delta-spark does, after resolution:
         // `PreprocessTableDelete.scala:35-45`, `PreprocessTableUpdate.scala:44`).
+        let subquery = match condition {
+            Some(c) => has_subquery(&crate::functions::expr_with(c, parser)?.expr),
+            None => false,
+        };
         if let Some(c) = condition
-            && has_subquery(&crate::functions::expr_with(c, parser)?.expr)
+            && subquery
             && let Some(e) = table.error(
                 op,
                 &RowLevelProblem::Subquery {
@@ -297,6 +307,19 @@ impl Session {
             )
             .await?;
 
+        // A `DELETE` the table can commit from metadata alone removes whole files without reading
+        // a row (Spark's `OptimizeMetadataOnlyDeleteFromTable`, before the rewrite is planned).
+        // Never with a subquery in the condition: analysis turns it into a join, after which no
+        // `Filter` of the plan is the whole condition.
+        if op == RowLevelOperation::Delete
+            && table.supports_delete_where()
+            && !subquery
+            && let Some(done) = self
+                .delete_where(&table, quoted, alias, condition, &key_options)
+                .await?
+        {
+            return Ok(Some(done));
+        }
         if table.capabilities().merge_on_read {
             return self
                 .run_merge_on_read(
@@ -325,6 +348,7 @@ impl Session {
         );
         let found = self
             .hidden_frame(&whole, whole_entry, &with_row_id)
+            .internal()
             .alias(alias)
             .filter(crate::functions::expr_with(&hit, parser)?)
             .group_by([crate::functions::col(ROW_FILE_COLUMN)])
@@ -510,8 +534,11 @@ impl Session {
             quoted,
             Arc::clone(physical.schema()),
             touched,
-            read_filter,
-        );
+            read_filter.clone(),
+        )
+        // Every scan of the target reads at most what the condition selects (a re-read of it
+        // widened the filter to the whole table above); the files are not listed yet.
+        .with_read(Some(ReadContext::new(read_filter, ReadFiles::Unknown)));
         request.write_id = Some(crate::session::job_uuid());
         request
             .options
@@ -537,9 +564,10 @@ impl Session {
             .extend(key_options.iter().map(|(k, v)| (k.clone(), v.clone())));
         request.options =
             with_conf_user_metadata(std::mem::take(&mut request.options), &analysis.env.config);
-        let plan = physical.into_table_write(target, TableWriteRequest::RowLevel(request));
+        let plan =
+            physical.map(|p| p.into_table_write(target, TableWriteRequest::RowLevel(request)));
         let written = async {
-            let mut stream = self.run(&plan, &analysis.env).await?;
+            let mut stream = self.run_internal(&plan, &analysis.env).await?;
             while let Some(batch) = stream.next().await {
                 batch?;
             }
@@ -559,6 +587,119 @@ impl Session {
                 .map(Some),
             None => self.empty_frame().await.map(Some),
         }
+    }
+}
+
+impl Session {
+    /// A metadata-only `DELETE` (design `0.4-commit-protocol` §3, Spark's `SupportsDeleteV2`):
+    /// when the condition (none: every row) translates exactly and the table takes it whole at
+    /// its pinned snapshot ([`RowLevelTable::can_delete_where`]), one query with no input rows
+    /// ends in the table's [`delete_where`](RowLevelTable::delete_where) sink, which commits an
+    /// Iceberg `delete` with no validation. `None` leaves the statement to the rewrite.
+    async fn delete_where(
+        &self,
+        table: &Arc<dyn RowLevelTable>,
+        quoted: &str,
+        alias: &str,
+        condition: Option<&str>,
+        key_options: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Option<DataFrame>, KrishivError> {
+        let mut sql = format!("SELECT * FROM {quoted} AS {}", ident(alias));
+        if let Some(c) = condition {
+            sql.push_str(&format!(" WHERE {c}"));
+        }
+        // No row is read: the query only binds the condition and loads the target.
+        sql.push_str(" LIMIT 0");
+        // The commit goes through this load: open the table as a write target.
+        let analysis = self.for_rewrite().analyze_variable_query(&sql).await?;
+        let root = analysis.analyzed.plan.root();
+        let Some(target) = logical_scan(root) else {
+            return Ok(None);
+        };
+        let predicate = match condition {
+            None => None,
+            Some(_) => match target_filter(root) {
+                Some(p) if !has_subquery(&p) => Some(p),
+                _ => return Ok(None),
+            },
+        };
+        let mut request = RowLevelWrite::new(
+            RowLevelOperation::Delete,
+            quoted,
+            Arc::new(arrow_schema::Schema::empty()),
+            Vec::new(),
+            predicate,
+        );
+        let Some(filter) = request.delete_where_filter() else {
+            return Ok(None);
+        };
+        if !table.can_delete_where(&filter)? {
+            return Ok(None);
+        }
+        // Planned only now: the answer above needs the bound predicate alone.
+        let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
+        request.input_schema = Arc::clone(physical.schema());
+        request.write_id = Some(crate::session::job_uuid());
+        request.options.insert(
+            krishiv_exec::planner::DELETE_WHERE_OPTION.to_owned(),
+            "true".to_owned(),
+        );
+        if let Some(c) = condition {
+            request
+                .options
+                .insert(CONDITION_OPTION.to_owned(), c.to_owned());
+        }
+        request
+            .options
+            .extend(key_options.iter().map(|(k, v)| (k.clone(), v.clone())));
+        request.options =
+            with_conf_user_metadata(std::mem::take(&mut request.options), &analysis.env.config);
+        let plan =
+            physical.map(|p| p.into_table_write(target, TableWriteRequest::RowLevel(request)));
+        let mut stream = self.run(&plan, &analysis.env).await?;
+        while let Some(batch) = stream.next().await {
+            batch?;
+        }
+        self.refresh_files();
+        self.empty_frame().await.map(Some)
+    }
+}
+
+/// The first table scan of the logical plan `plan`, depth first.
+fn logical_scan(plan: &krishiv_plan::LogicalPlan) -> Option<krishiv_plan::Scan> {
+    if let krishiv_plan::PlanNode::Scan(s) = &plan.node {
+        return Some(s.clone());
+    }
+    let mut found = None;
+    plan.for_each_child(&mut |c| {
+        if found.is_none() {
+            found = logical_scan(c);
+        }
+    });
+    found
+}
+
+/// The predicate of the `Filter` directly over the target's scan, under the projection and limit
+/// of the binding query. `None` for any other plan (a join, a second filter): a predicate found
+/// elsewhere is not the statement's condition, and a metadata-only `DELETE` by it removes rows
+/// the statement keeps.
+fn target_filter(plan: &krishiv_plan::LogicalPlan) -> Option<Arc<krishiv_plan::Expr>> {
+    use krishiv_plan::PlanNode;
+    fn is_target(plan: &krishiv_plan::LogicalPlan) -> bool {
+        match &plan.node {
+            PlanNode::Scan(_) => true,
+            PlanNode::SubqueryAlias { input, .. } => is_target(input),
+            _ => false,
+        }
+    }
+    match &plan.node {
+        PlanNode::Filter {
+            input, predicate, ..
+        } => is_target(input).then(|| Arc::clone(predicate)),
+        PlanNode::Limit { input, .. }
+        | PlanNode::Project { input, .. }
+        | PlanNode::SubqueryAlias { input, .. } => target_filter(input),
+        _ => None,
     }
 }
 
@@ -644,13 +785,15 @@ impl Session {
         let target = first_scan(physical.root())
             .ok_or_else(|| internal("a row-level change that reads no table".to_owned()))?;
         let mut request =
-            RowLevelWrite::new(op, quoted, Arc::clone(physical.schema()), Vec::new(), None);
+            RowLevelWrite::new(op, quoted, Arc::clone(physical.schema()), Vec::new(), None)
+                .with_read(Some(ReadContext::new(None, ReadFiles::Unknown)));
         request.write_id = Some(crate::session::job_uuid());
         request
             .options
             .extend(key_options.iter().map(|(k, v)| (k.clone(), v.clone())));
-        let plan = physical.into_table_write(target, TableWriteRequest::RowLevel(request));
-        let mut stream = self.run(&plan, &analysis.env).await?;
+        let plan =
+            physical.map(|p| p.into_table_write(target, TableWriteRequest::RowLevel(request)));
+        let mut stream = self.run_internal(&plan, &analysis.env).await?;
         while let Some(batch) = stream.next().await {
             batch?;
         }
@@ -761,7 +904,9 @@ impl Session {
             .collect();
         let plan =
             krishiv_plan::LogicalPlan::new(krishiv_plan::PlanNode::Scan(krishiv_plan::Scan {
+                variant_requests: Vec::new(),
                 source: krishiv_plan::ReadSource::Table {
+                    time_travel: None,
                     name: vec![name.to_owned()],
                     options: std::collections::BTreeMap::new(),
                 },

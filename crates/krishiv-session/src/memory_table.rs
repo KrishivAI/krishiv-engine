@@ -165,7 +165,10 @@ impl SourceTable {
             _pool: pool,
             _reservation: std::sync::Mutex::new(reservation),
         };
-        Ok(MemoryScan::try_new(Arc::clone(&self.schema), batches)?.with_guard(Arc::new(hold)))
+        // The source's rows count toward the query's `krishiv.query.maxScanBytes`, as file reads do.
+        Ok(MemoryScan::try_new(Arc::clone(&self.schema), batches)?
+            .with_guard(Arc::new(hold))
+            .with_read_bytes(u64::try_from(bytes).unwrap_or(u64::MAX)))
     }
 }
 
@@ -351,12 +354,27 @@ impl Session {
         source: BatchSource,
         planner: Option<Arc<dyn SourcePlanner>>,
     ) -> Result<(), KrishivError> {
-        if self.state.read_only {
+        if self.state.mode.restricted() {
             return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
         }
-        if crate::catalog::is_reserved_view_name(name) {
+        if crate::catalog::is_unwritable_view_name(name) {
             return Err(crate::catalog::reserved_temp_view_name(name));
         }
+        let table = self.source_table(label, schema, source, planner)?;
+        let case_sensitive = self.query_env().analysis.conf.case_sensitive;
+        self.state.catalog.put(name, table, case_sensitive);
+        self.state.cache.forget_view(name, case_sensitive);
+        Ok(())
+    }
+
+    /// The catalog entry of a table of `schema` whose rows `source` gives to each scan.
+    pub(crate) fn source_table(
+        &self,
+        label: &str,
+        schema: SchemaRef,
+        source: BatchSource,
+        planner: Option<Arc<dyn SourcePlanner>>,
+    ) -> Result<TempTable, KrishivError> {
         let columns = schema
             .fields()
             .iter()
@@ -370,23 +388,18 @@ impl Session {
             .collect::<Result<Vec<_>, KrishivError>>()?;
         let declared = Arc::clone(&schema);
         let schema = crate::carrier::canonical_schema(schema);
-        self.state.catalog.put(
-            name,
-            TempTable::Provider {
-                columns,
-                table: Arc::new(SourceTable {
-                    label: label.to_owned(),
-                    schema,
-                    source,
-                    max_bytes: MAX_SOURCE_BYTES,
-                    memory: Arc::clone(&self.state.memory),
-                    declared,
-                    planner,
-                }),
-            },
-        );
-        self.state.cache.forget_table(name);
-        Ok(())
+        Ok(TempTable::Provider {
+            columns,
+            table: Arc::new(SourceTable {
+                label: label.to_owned(),
+                schema,
+                source,
+                max_bytes: MAX_SOURCE_BYTES,
+                memory: Arc::clone(&self.state.memory),
+                declared,
+                planner,
+            }),
+        })
     }
 }
 
