@@ -16,7 +16,7 @@ use krishiv_exec::{Executor, QueryContext};
 use krishiv_state::StateSnapshot;
 use krishiv_types::stream::{EpochId, EpochRecord, SinkId, SourceSplit};
 
-use crate::checkpoint_file::WriterId;
+use crate::checkpoint_file::{WriterId, concurrent_update};
 use crate::checkpoint_log::CheckpointLog;
 use crate::checkpoint_root::CheckpointRoot;
 use crate::coordinator::cadence::{self, Cadence};
@@ -26,21 +26,25 @@ use crate::coordinator::retention::{ManifestState, Retention, min_epochs_to_reta
 use crate::coordinator::run::{EpochBatchedLoop, LoopConfig, Resume};
 use crate::coordinator::store::CheckpointStore;
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
-use crate::generation::{EndReason, GenerationEnd, VerifyDepth};
+use crate::generation::{EndReason, GenerationEnd, GenerationStart, VerifyDepth};
 use crate::local::{LocalCancel, LocalIo, LocalQuery, LocalStart, ManifestFacts};
 use crate::lower::{LoweredQuery, TaskRun};
 use crate::manifest::Manifest;
+use crate::marked::{MarkStart, manifest_mark, open_marks};
 use crate::marker::{decode_marker, marker_path};
 use crate::metadata::CheckpointMetadata;
 use crate::plan_check::{Matching, check_manifest_operators};
 use crate::record::{decode_record, pinned_conf};
-use crate::recovery::{StartChecks, StartConfig, Started, VerifyError, start};
+use crate::recovery::{
+    Replay, ReplayOf, StartChecks, StartConfig, Started, VerifyError, check_replay, start,
+};
 use crate::sink::StreamSink;
 use crate::source::ReadLimit;
 use crate::trigger::{Profile, StreamTrigger, TriggeredKind};
+use crate::txn_mark::ProgressMark;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The start checks of a query without state: a checkpoint that holds the state of an operator is
 /// refused, as the plan has none to give it to.
@@ -85,6 +89,9 @@ pub struct QueryRun {
     pub settings: BTreeMap<String, String>,
     /// The Spark release line (`"4.2"`), for the defaults of the pinned settings.
     pub spark_line: String,
+    /// The encoded plan with its source. A sink whose tasks commit replays a recorded epoch only
+    /// under the same one ([`StreamSink::marks`]); not read for any other sink.
+    pub plan_identity: Vec<u8>,
     /// The checkpoint folder.
     pub root: CheckpointRoot,
     /// The metadata of a new checkpoint; a stored one wins.
@@ -124,7 +131,7 @@ impl std::fmt::Debug for QueryRun {
 /// `KRISHIV_UNSUPPORTED_FEATURE` for a continuous or real-time trigger, a bounded trigger with a
 /// source that refuses it, or a start that would fall back past a damaged checkpoint.
 pub async fn run_query<C: StartChecks + Sync>(
-    run: QueryRun,
+    mut run: QueryRun,
     checks: &C,
     env: &dyn DriverEnv,
     on_started: impl FnOnce(LocalCancel),
@@ -148,9 +155,29 @@ pub async fn run_query<C: StartChecks + Sync>(
     let writer = WriterId::random();
     let log = CheckpointLog::new(run.root.clone(), writer);
     let metadata = log.open_metadata(run.metadata).await?;
+    let replay = match run.sink.marks() {
+        None => None,
+        Some(sink) => {
+            let of = ReplayOf {
+                query: metadata.query_id,
+                sink: &run.sink_id,
+                plan: &run.plan_identity,
+                parallelism: run.parallelism,
+            };
+            let replay = check_replay(&log, sink, &of).await?;
+            run.start.txn_ids.clone_from(&replay.txn_ids);
+            Some(replay)
+        }
+    };
     // A start refused or failed in here has written its own end record.
     let started = start(&log, &run.start, checks).await?;
-    let result = run_generation(&run, writer, metadata, &started, profile, env, on_started).await;
+    let generation = Generation {
+        log: &log,
+        metadata,
+        started: &started,
+        replay,
+    };
+    let result = run_generation(&run, generation, profile, env, on_started).await;
     let reason = match &result {
         Ok(_) => EndReason::Graceful,
         Err(e) => EndReason::Failed {
@@ -171,16 +198,70 @@ pub async fn run_query<C: StartChecks + Sync>(
     }
 }
 
+/// A generation a start took.
+struct Generation<'a> {
+    log: &'a CheckpointLog,
+    metadata: CheckpointMetadata,
+    started: &'a Started,
+    /// What the start found to replay, when the sink's tasks commit with marks.
+    replay: Option<Replay>,
+}
+
+impl Generation<'_> {
+    /// Recovery steps 2 to 4 of a sink whose tasks commit: the newest mark per task.
+    async fn open_marks(
+        &self,
+        run: &QueryRun,
+    ) -> Result<Option<BTreeMap<u32, ProgressMark>>, KrishivError> {
+        let (Some(sink), Some(replay)) = (run.sink.marks(), &self.replay) else {
+            return Ok(None);
+        };
+        let restored = self.started.restored.as_ref();
+        if restored.map(|m| m.epoch) != replay.durable {
+            // A manifest came between the two reads: an older run is still going.
+            return Err(concurrent_update(&GenerationStart::path(
+                self.started.generation,
+            )));
+        }
+        let mut in_manifest = Vec::new();
+        if let Some(manifest) = restored.and_then(|m| m.sinks.get(&run.sink_id)) {
+            for txn in &manifest.open {
+                in_manifest.extend(manifest_mark(self.metadata.query_id, txn)?);
+            }
+        }
+        // The task numbers of every earlier run on this topic: `start` merged them.
+        let tasks = self
+            .started
+            .txn_ids
+            .iter()
+            .filter(|t| replay.txn_ids.iter().any(|own| own.same_topic(t)))
+            .map(|t| t.ids)
+            .max()
+            .unwrap_or(replay.parallelism);
+        let start = MarkStart {
+            query: self.metadata.query_id,
+            sink: &run.sink_id,
+            generation: self.started.generation,
+            restored: replay.durable,
+            recorded: &replay.recorded,
+            in_manifest: &in_manifest,
+            tasks,
+        };
+        open_marks(sink, self.log, &start).await.map(Some)
+    }
+}
+
 /// Everything after the generation is taken: restore, close the open group, replay, new epochs.
 async fn run_generation(
     run: &QueryRun,
-    writer: WriterId,
-    metadata: CheckpointMetadata,
-    started: &Started,
+    generation: Generation<'_>,
     profile: Profile,
     env: &dyn DriverEnv,
     on_started: impl FnOnce(LocalCancel),
 ) -> Result<DriveEnd, KrishivError> {
+    let started = generation.started;
+    let query_id = generation.metadata.query_id;
+    let writer = generation.log.writer();
     if started.fall_back.is_some() {
         return Err(unsupported("falling back past a damaged checkpoint"));
     }
@@ -226,7 +307,7 @@ async fn run_generation(
     // failed run of the same sink object staged, before their epochs are replayed.
     run.sink
         .recover(
-            metadata.query_id,
+            query_id,
             &run.sink_id,
             started.generation,
             start.committed_through,
@@ -235,15 +316,28 @@ async fn run_generation(
         )
         .await?;
 
+    let marks = generation.open_marks(run).await?;
+    let parallelism = generation
+        .replay
+        .as_ref()
+        .map_or(run.parallelism, |replay| replay.parallelism);
+    if parallelism != run.parallelism {
+        env.warn(&format!(
+            "the query runs with {parallelism} tasks, as the epochs it replays did; the new number \
+             of {} applies from its next start",
+            run.parallelism
+        ));
+    }
+
     let tasks = run.lowered.tasks(
         &TaskRun {
-            query_id: metadata.query_id,
+            query_id,
             generation: started.generation,
             conf: Arc::new(settings.clone()),
             query: Arc::clone(&run.query),
             executor: Arc::clone(&run.executor),
         },
-        run.parallelism,
+        parallelism,
     );
     let task_ids = tasks.iter().map(|t| t.ctx.task).collect();
     let io = LocalQuery {
@@ -256,7 +350,7 @@ async fn run_generation(
         clock: Arc::clone(&run.clock),
         store: Arc::new(run.root.clone()),
         manifest: ManifestFacts {
-            query_id: metadata.query_id,
+            query_id,
             generation: started.generation,
             writer,
             key_group_hash: run.start.key_group_hash,
@@ -266,6 +360,7 @@ async fn run_generation(
             plan_features: run.plan_features.clone(),
         },
         start,
+        marks,
     }
     .start()?;
     on_started(io.canceller());
@@ -290,6 +385,7 @@ async fn run_generation(
         close_timeout: cadence.close_timeout,
         previous_tasks: Vec::new(),
         cancel_grace_period: cadence.cancel_grace_period,
+        replay: generation.replay.map(|replay| replay.facts),
     };
     let mut epochs = EpochBatchedLoop::new(
         &io,

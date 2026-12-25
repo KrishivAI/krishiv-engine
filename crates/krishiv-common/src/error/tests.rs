@@ -323,9 +323,8 @@ fn kafka_classes_equal_the_vendored_subset() {
     };
     let mut want = Vec::new();
     for (name, info) in doc.as_object().expect("object") {
-        let state = info["sqlState"]
-            .as_str()
-            .expect("Kafka classes have a SQLSTATE");
+        // `KAFKA_NULL_TOPIC_IN_DATA` has none in Spark.
+        let state = info["sqlState"].as_str();
         match info.get("subClass").and_then(|s| s.as_object()) {
             None => want.push((name.clone(), state, lines(info))),
             Some(subs) => {
@@ -337,10 +336,10 @@ fn kafka_classes_equal_the_vendored_subset() {
             }
         }
     }
-    assert_eq!(want.len(), 8);
+    assert_eq!(want.len(), 9);
     for (name, state, template) in &want {
         let c = ErrorClass::from_name(name).expect("registered");
-        assert_eq!(c.sql_state(), Some(*state), "{name}");
+        assert_eq!(c.sql_state(), *state, "{name}");
         assert_eq!(c.message_template(), template, "{name}");
         for release in [SparkRelease::V4_2, SparkRelease::V4_3] {
             assert_eq!(

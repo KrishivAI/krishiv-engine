@@ -437,6 +437,7 @@ fn config(writer: WriterId) -> LoopConfig {
         close_timeout: Duration::from_secs(10),
         previous_tasks: Vec::new(),
         cancel_grace_period: Duration::from_secs(30),
+        replay: None,
     }
 }
 
@@ -1490,6 +1491,7 @@ fn resume_refuses_a_missing_durable_record_and_a_record_past_the_next_epoch() {
         static_versions: BTreeMap::new(),
         checkpoint: true,
         conf: BTreeMap::new(),
+        replay: None,
     };
     let past = new_loop(&io, &store).resume(Resume {
         records: vec![ahead.clone()],

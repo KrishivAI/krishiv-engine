@@ -9,12 +9,14 @@ repository.workspace = true
 publish = false
 
 [features]
-# `KafkaSourceFactory`: `readStream.format("kafka")` on the session's stream source registry (design 0.4-S9).
+# `KafkaSourceFactory` and `KafkaSinkFactory`: `format("kafka")` of `readStream` and `writeStream` on the
+# session's registries (design 0.4-S9).
 session = ["dep:krishiv-session"]
 
 [dependencies]
 arrow-array.workspace = true
 arrow-buffer.workspace = true
+arrow-cast.workspace = true
 arrow-schema.workspace = true
 futures = { workspace = true, features = ["alloc"] }
 krafka.workspace = true
@@ -30,6 +32,8 @@ tracing.workspace = true
 
 [dev-dependencies]
 krafka = { workspace = true, features = ["test-broker"] }
+krishiv-memory = { path = "../krishiv-memory" }
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
 
 [[test]]

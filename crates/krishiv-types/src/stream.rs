@@ -104,6 +104,33 @@ impl fmt::Display for QueryId {
     }
 }
 
+/// The random 128-bit id of one epoch record. A transactional sink's progress mark names it, so a
+/// restart can tell its own epoch `e` from another run's epoch `e` over the same checkpoint
+/// (`P4-kafka-transactions` §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RecordId(pub u128);
+
+impl RecordId {
+    /// An id from its text form: exactly 32 lower-case hex digits.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        let valid = s.len() == 32
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if !valid {
+            return None;
+        }
+        u128::from_str_radix(s, 16).ok().map(Self)
+    }
+}
+
+impl fmt::Display for RecordId {
+    /// 32 lower-case hex digits.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:032x}", self.0)
+    }
+}
+
 /// A sink of a streaming query. Part of a Delta appId and of table paths, so it is stable across
 /// restarts and plan edits and holds only `[A-Za-z0-9_-]`, 1 to 64 characters (S0 §1.1).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -260,6 +287,49 @@ pub struct EpochRecord {
     pub conf: BTreeMap<String, String>,
     /// The profile of the run that created the record (S4 §1).
     pub profile: ProfileKind,
+    /// The record's identity and what its replay depends on; `None` in a record written before
+    /// format version 2.
+    pub replay: Option<RecordReplay>,
+}
+
+/// An epoch record's own id, and the facts of the run that created it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordReplay {
+    /// The record's id, new for every record created.
+    pub id: RecordId,
+    /// What a replay of the record depends on.
+    pub facts: ReplayFacts,
+}
+
+/// What the replay of an epoch depends on beside its offsets: a restart that cannot rebuild it
+/// writes other rows, or the same rows from other tasks (`P4-kafka-transactions` §3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayFacts {
+    /// The hash of everything in the plan that decides which rows a task writes, and in which order.
+    pub fingerprint: Arc<str>,
+    /// The number of tasks of each stage, in stage order; the sinks' stage is the last.
+    pub stages: Vec<u32>,
+    /// Every sink of the plan that created the record.
+    pub sinks: BTreeMap<SinkId, SinkFacts>,
+}
+
+/// How a run wrote one sink.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SinkFacts {
+    /// The sink's tasks.
+    pub parallelism: u32,
+    /// Where the sink keeps its marks when it writes exactly once by committing in the task;
+    /// `None` for every other sink and delivery.
+    pub marks: Option<MarkTarget>,
+}
+
+/// Where a transactional sink keeps its progress marks.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MarkTarget {
+    /// The cluster's own id, never its address.
+    pub cluster: Arc<str>,
+    /// The progress topic.
+    pub topic: Arc<str>,
 }
 
 /// The version of a static (batch) source an epoch reads (S0 §2.1, S2 §5).
@@ -383,6 +453,7 @@ mod tests {
             ]),
             checkpoint: true,
             conf: BTreeMap::new(),
+            replay: None,
         };
         assert_eq!(r.context, ctx);
         assert_eq!(
@@ -392,5 +463,20 @@ mod tests {
         assert_eq!(DurableRef::new("a/b").as_str(), "a/b");
         assert_eq!(NoDataEpoch::default(), NoDataEpoch::Never);
         assert_eq!(SplitId::new("s").as_str(), "s");
+    }
+
+    #[test]
+    fn a_record_id_reads_back_only_from_its_own_text() {
+        let id = RecordId(0x0a);
+        assert_eq!(id.to_string(), "0000000000000000000000000000000a");
+        assert_eq!(RecordId::parse(&id.to_string()), Some(id));
+        for bad in [
+            "",
+            "a",
+            "0000000000000000000000000000000A",
+            "+000000000000000000000000000000a",
+        ] {
+            assert_eq!(RecordId::parse(bad), None, "{bad}");
+        }
     }
 }

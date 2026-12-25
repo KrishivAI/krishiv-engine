@@ -348,3 +348,20 @@ pub static STREAM_AUTHORIZATION_INTERVAL: ConfigEntry = ConfigEntry {
     version_added: "0.4.0",
     spark_alias: None,
 };
+
+/// The delivery guarantee a query asks for (ADR 0016).
+pub static STREAMING_DELIVERY: ConfigEntry = per_query(
+    "krishiv.streaming.delivery",
+    ValueType::Enum(&[
+        "exactly_once",
+        "idempotent",
+        "at_least_once",
+        "at_most_once",
+        "none",
+    ]),
+    None,
+    "The delivery guarantee a streaming query asks for. A query whose source or sink cannot give it is \
+     refused with KRISHIV_STREAM_DELIVERY_UNSUPPORTED. Unset: the guarantee that the source and the \
+     sink give (at_least_once for a Kafka sink, which writes in transactions only for exactly_once).",
+    None,
+);

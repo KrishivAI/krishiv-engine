@@ -54,13 +54,6 @@ pub(super) type SinkFactory =
 /// Where a query keeps its checkpoint.
 pub(super) enum Checkpoint {
     /// The location the user gave, already authorized.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "`start()` refuses a checkpoint location until DS-2c"
-        )
-    )]
     At(CheckpointRoot),
     /// A folder of the session's scratch space, for sinks that need no location.
     Temporary,
@@ -77,6 +70,8 @@ pub(super) struct Starting {
     pub(super) trigger: StreamTrigger,
     /// The plan's text, for `explain()`.
     pub(super) plan: String,
+    /// The encoded physical plan, for a sink whose replay must write the same rows; empty for the others.
+    pub(super) plan_identity: Vec<u8>,
     pub(super) checkpoint: Checkpoint,
     /// Its rights, checked between epochs.
     pub(super) rights: Rights,
@@ -176,6 +171,7 @@ fn start_config(config: &Config, started_at_ms: i64) -> StartConfig {
         plan_features: ReaderFeatures::all(),
         // The query has one source, and the API has no source names yet.
         sources: PlanSources::Unnamed(1),
+        txn_ids: Vec::new(),
         started_at_ms,
     }
 }
@@ -198,6 +194,7 @@ pub(super) async fn start(
         guarantee,
         trigger,
         plan,
+        plan_identity,
         checkpoint,
         rights,
     } = starting;
@@ -270,6 +267,7 @@ pub(super) async fn start(
             parallelism,
             settings,
             spark_line,
+            plan_identity,
             root,
             metadata,
             start,

@@ -2496,7 +2496,10 @@ impl core::marker::Copy for krishiv_session::ConfigSource
 impl core::marker::StructuralPartialEq for krishiv_session::ConfigSource
 #[non_exhaustive] pub enum krishiv_session::DeliveryGuarantee
 pub krishiv_session::DeliveryGuarantee::AtLeastOnce
+pub krishiv_session::DeliveryGuarantee::AtMostOnce
 pub krishiv_session::DeliveryGuarantee::ExactlyOnce
+pub krishiv_session::DeliveryGuarantee::Idempotent
+pub krishiv_session::DeliveryGuarantee::None
 impl krishiv_session::DeliveryGuarantee
 pub fn krishiv_session::DeliveryGuarantee::as_str(self) -> &'static str
 impl core::clone::Clone for krishiv_session::DeliveryGuarantee

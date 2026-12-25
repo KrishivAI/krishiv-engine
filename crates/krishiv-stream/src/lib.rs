@@ -20,6 +20,7 @@ pub mod generation;
 pub mod local;
 pub mod lower;
 pub mod manifest;
+pub mod marked;
 pub mod marker;
 pub mod metadata;
 pub mod operator;
@@ -34,6 +35,7 @@ pub mod source_ids;
 pub mod sources;
 pub mod task;
 pub mod trigger;
+pub mod txn_mark;
 
 pub use ack::{BarrierAck, EventTimeStats};
 pub use checkpoint_file::WriterId;

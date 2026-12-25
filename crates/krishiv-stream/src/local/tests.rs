@@ -158,6 +158,7 @@ impl Setup {
                 plan_features: BTreeSet::new(),
             },
             start: self.start.clone(),
+            marks: None,
         }
         .start()
     }
@@ -200,6 +201,7 @@ pub(crate) fn new_loop(io: &LocalIo) -> EpochBatchedLoop<'_> {
             close_timeout: Duration::from_secs(10),
             previous_tasks: Vec::new(),
             cancel_grace_period: Duration::from_secs(30),
+            replay: None,
         },
         WatermarkTracker::epoch_batched(MultipleWatermarkPolicy::Min, BTreeMap::new()),
         NoDataRule::new(true, false),
@@ -451,7 +453,7 @@ fn an_ack_with_state_the_manifest_would_lose_is_refused() {
         rows_in: 0,
         rows_out: 0,
     };
-    assert!(check_ack(&ack).is_ok());
+    assert!(check_ack(&ack, false).is_ok());
     ack.prepared.push(PreparedTxn {
         sink_id: sink_id(),
         epoch: EpochId(0),
@@ -460,6 +462,12 @@ fn an_ack_with_state_the_manifest_would_lose_is_refused() {
         has_file_actions: false,
         payload: TxnPayload::Staged(Arc::from("staged/0")),
     });
-    let error = check_ack(&ack).unwrap_err().to_string();
-    assert!(error.contains("staged sink transaction"), "{error}");
+    // Staged files are refused for every sink, a task's mark only when the sink keeps none.
+    for marked in [false, true] {
+        let error = check_ack(&ack, marked).unwrap_err().to_string();
+        assert!(error.contains("staged sink transaction"), "{error}");
+    }
+    ack.prepared[0].payload = TxnPayload::Inline(vec![1].into());
+    assert!(check_ack(&ack, true).is_ok());
+    check_ack(&ack, false).unwrap_err();
 }

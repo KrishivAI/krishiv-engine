@@ -3631,16 +3631,19 @@ version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
  "arrow-buffer 60.2.0",
+ "arrow-cast 60.2.0",
  "arrow-schema 60.2.0",
  "futures",
  "krafka",
  "krishiv-common",
  "krishiv-exec",
  "krishiv-functions",
+ "krishiv-memory",
  "krishiv-session",
  "krishiv-stream",
  "krishiv-types",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
 ]
@@ -4075,6 +4078,7 @@ dependencies = [
  "tracing-subscriber",
  "twox-hash",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -4194,6 +4198,7 @@ dependencies = [
  "object_store",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
  "tokio",
  "uuid",

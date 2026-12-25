@@ -12,7 +12,7 @@
 //! with a SQLSTATE),
 //! `kafka-error-conditions.json` (the subset of Spark 4.2.1's Kafka connector
 //! `kafka-error-conditions.json` that Krishiv raises, copied verbatim, the
-//! same in 4.3.0: `KAFKA_`-prefixed, every one with a SQLSTATE) and
+//! same in 4.3.0: `KAFKA_`-prefixed, a SQLSTATE only where Spark has one) and
 //! `krishiv-error-classes.json` (`KRISHIV_`-prefixed classes only), plus
 //! `error-extra-parameters.json`: the parameters Spark passes with a class
 //! although its message names none of them, each with the one value Spark
@@ -147,8 +147,9 @@ fn is_delta(name: &str) -> bool {
 
 /// Parses one registry file. Krishiv classes must be `KRISHIV_`-prefixed and
 /// Delta classes [`is_delta`], Kafka classes `KAFKA_`-prefixed (Spark's
-/// own file has `KAFKA_` classes too, so the prefix is not exclusive), and all
-/// three carry a SQLSTATE; Spark classes may omit it, as in Spark.
+/// own file has `KAFKA_` classes too, so the prefix is not exclusive). Krishiv
+/// and Delta classes carry a SQLSTATE; Spark and Kafka classes may omit it, as
+/// in Spark.
 fn parse(json: &str, source: Source) -> Result<Vec<Leaf>, BoxError> {
     let krishiv = source == Source::Krishiv;
     let root: Map<String, Value> = serde_json::from_str(json)?;
@@ -165,7 +166,7 @@ fn parse(json: &str, source: Source) -> Result<Vec<Leaf>, BoxError> {
             return Err(format!("{name}: Kafka classes are KAFKA_-prefixed").into());
         }
         let sql_state = match info.get("sqlState") {
-            None if source == Source::Spark => None,
+            None if matches!(source, Source::Spark | Source::Kafka) => None,
             None => return Err(format!("{name}: missing sqlState").into()),
             Some(v) => {
                 let s = v

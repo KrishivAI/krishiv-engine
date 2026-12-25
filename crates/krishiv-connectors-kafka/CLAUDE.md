@@ -7,9 +7,11 @@
 Kafka source (P4-T020) on krafka, a pure-Rust Kafka client (no librdkafka, no OpenSSL; rustls with aws-lc-rs).
 krafka is `=`-pinned (ADR 0016 update 2026-12-17: rdkafka needs OpenSSL for TLS, which is banned).
 Implements `krishiv_stream::StreamSource`: one split per topic partition (`<topic>-<partition>`), offsets as
-little-endian `i64` in a version-1 `SourceOffset`, Spark's Kafka source columns. The sink is a later task.
-`readStream.format("kafka")` reaches it through `KafkaSourceFactory` (feature `session`), registered with
-`EngineRuntimeBuilder::stream_source`; the facade feature `kafka` re-exports this crate. No server, CLI or Python entry yet.
+little-endian `i64` in a version-1 `SourceOffset`, Spark's Kafka source columns.
+The sink (`KafkaSink`) implements `krishiv_stream::StreamSink`: at-least-once as Spark's, exactly-once on request through Kafka
+transactions (design `P4-kafka-transactions`).
+`readStream.format("kafka")` reaches it through `KafkaSourceFactory` and `writeStream.format("kafka")` through
+`KafkaSinkFactory` (feature `session`), registered with `EngineRuntimeBuilder::{stream_source,stream_sink}`; the facade feature `kafka` re-exports this crate. No server, CLI or Python entry yet.
 
 ## Layout
 - `src/lib.rs` crate root and re-exports.
@@ -25,7 +27,11 @@ little-endian `i64` in a version-1 `SourceOffset`, Spark's Kafka source columns.
   resolution, read-unit planning, data-loss checks (`failOnDataLoss`), the end offsets
   `Trigger.AvailableNow` fixes at the start (lost ones are `KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST`), best-effort group commits that never move the
   group back, also after a restart (the first commit reads the group's offsets); tests in `src/source/tests.rs`.
-- `src/factory.rs` (feature `session`) `KafkaSourceFactory`: schema, build, the `KafkaV2[..]` description and read limit.
+- `src/sink.rs` `KafkaSink`: the at-least-once task writer, and which writer an epoch gets.
+- `src/sink/marks.rs` exactly-once: progress topic, fencing, reading of the marks, transactional task writer. The mark is the last
+  record before the commit; a failed send or commit fails the attempt and is never sent again blindly.
+- `src/sink_options.rs` the sink's options; `src/sink_rows.rs` rows to records (Spark's `key`/`value`/`topic`/`headers`/`partition`).
+- `src/factory.rs` (feature `session`) `KafkaSinkFactory` and `KafkaSourceFactory`: schema, build, the `KafkaV2[..]` description and read limit.
   Refuses a secret reference outside `kafka.*`, a user schema, an enforced egress policy (krafka dials the brokers
   itself) and, on a server, options that name local files. Tests in `src/factory/tests.rs`.
 - `src/reader.rs` the split reader: fetches a unit's offset range and builds Spark's columns (key, value, topic,
@@ -41,10 +47,12 @@ little-endian `i64` in a version-1 `SourceOffset`, Spark's Kafka source columns.
   seek (opening the reader, also from a checkpoint, and the reader's own `reseek` and `restart`) until its next records:
   an offset carries no epoch.
 - `tests/source.rs` end-to-end tests against krafka's in-process `FakeBroker` (feature `test-broker`, dev only).
-- `tests/session.rs` (feature `session`) `readStream` to a sink over the same `FakeBroker`.
+- `tests/sink.rs` the sink over the same broker, which never expires a transaction (use `abort_transaction`) and does not compact.
+- `tests/session.rs` (feature `session`) `readStream` and `writeStream` over the same `FakeBroker`, with a crash between the Kafka
+  commit and the manifest.
 
 ## Invariants
-- One Cargo feature, `session` (the factory; pulls in `krishiv-session`): krafka is pure Rust; exactly-once sinks per ADR 0016 when the sink lands.
+- One Cargo feature, `session` (the factories; pulls in `krishiv-session`): krafka is pure Rust.
 - `kafka.*` option values never appear in errors (they may hold credentials).
 - Client failures are `KRISHIV_KAFKA_CLIENT_ERROR`; data loss uses Spark's `KAFKA_DATA_LOSS.*` classes.
 - `#![forbid(unsafe_code)]`.

@@ -15,6 +15,7 @@ fn start(state_format_version: u16) -> GenerationStart {
         destructive_hold_back: false,
         verify: VerifyDepth::Structure,
         state_format_version,
+        txn_ids: Vec::new(),
     }
 }
 
@@ -227,4 +228,24 @@ fn the_restore_file_carries_the_sources() {
         assert!(matches!(e, CheckpointFileError::Body { .. }), "{e}");
         assert!(!e.is_corrupt());
     }
+}
+
+fn ids(sink: &str, topic: &str, ids: u32) -> TxnIdCount {
+    TxnIdCount {
+        sink: sink.to_owned(),
+        cluster: "c".to_owned(),
+        topic: topic.to_owned(),
+        ids,
+    }
+}
+
+#[test]
+fn the_count_of_transactional_ids_never_falls() {
+    let earlier = [ids("a", "t", 8), ids("b", "t", 2)];
+    let own = [ids("a", "t", 3), ids("a", "moved", 3), ids("b", "t", 5)];
+    let merged = merge_txn_ids(&earlier, &own);
+    let expected = [ids("a", "moved", 3), ids("a", "t", 8), ids("b", "t", 5)];
+    assert_eq!(merged, expected);
+    // A run without marks keeps what earlier runs used.
+    assert_eq!(merge_txn_ids(&merged, &[]), expected);
 }

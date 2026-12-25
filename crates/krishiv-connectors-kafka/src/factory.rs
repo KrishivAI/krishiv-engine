@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `readStream.format("kafka")`: the [`StreamSourceFactory`] a binary registers on its engine runtime
-//! (feature `session`).
+//! `readStream.format("kafka")` and `writeStream.format("kafka")`: the [`StreamSourceFactory`] and
+//! [`StreamSinkFactory`] a binary registers on its engine runtime (feature `session`).
 //!
-//! It refuses what the runtime's operator has not allowed. krafka dials brokers itself, past the
-//! engine's egress policy, so no Kafka source is built while that policy is enforced; and a server
+//! They refuse what the runtime's operator has not allowed. krafka dials brokers itself, past the
+//! engine's egress policy, so no Kafka source or sink is built while that policy is enforced; and a server
 //! refuses the client options that name files on its own disk.
 
 use std::collections::BTreeMap;
@@ -14,15 +14,17 @@ use krishiv_common::error::{
 };
 use krishiv_common::secret::{OptionValue, SecretValue};
 use krishiv_session::catalog_decl::DeclMode;
+use krishiv_session::stream_sinks::StreamSinkFactory;
 use krishiv_session::stream_sources::{
     BuiltStreamSource, StreamSourceDeps, StreamSourceFactory, exposed_options,
 };
+use krishiv_stream::StreamSink;
 use krishiv_types::StructType;
-use krishiv_types::stream::SourceId;
+use krishiv_types::stream::{SinkId, SourceId};
 
-use crate::KafkaSource;
 use crate::options::{FORMAT, KafkaOptions, Strategy, client_option};
 use crate::source::kafka_columns;
+use crate::{KafkaSink, KafkaSource};
 
 /// Spark's `require` in `KafkaSourceProvider.sourceSchema`, with the prefix Scala puts before it.
 const FIXED_SCHEMA: &str =
@@ -60,20 +62,7 @@ impl StreamSourceFactory for KafkaSourceFactory {
         options: &BTreeMap<String, OptionValue>,
         deps: &StreamSourceDeps,
     ) -> Result<BuiltStreamSource, KrishivError> {
-        if deps.egress.enforced() {
-            return Err(unavailable(
-                "its client connects to the brokers directly and cannot follow the egress policy \
-                 (krishiv.io.egress.*) this process enforces.",
-            ));
-        }
-        if deps.mode == DeclMode::Server
-            && let Some(option) = options.iter().find_map(|(k, v)| names_local_file(k, v))
-        {
-            return Err(unavailable(&format!(
-                "the option {option} names a file on the server."
-            )));
-        }
-        let options = exposed_options(FORMAT, options)?;
+        let options = allowed(options, deps)?;
         let parsed = KafkaOptions::parse(&options)?;
         let description = format!("KafkaV2[{}]", strategy_text(&parsed.strategy, &options));
         let built =
@@ -83,6 +72,60 @@ impl StreamSourceFactory for KafkaSourceFactory {
             None => built,
         })
     }
+}
+
+/// Builds the sinks of `writeStream.format("kafka")`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct KafkaSinkFactory;
+
+impl StreamSinkFactory for KafkaSinkFactory {
+    fn name(&self) -> &str {
+        FORMAT
+    }
+
+    fn check(
+        &self,
+        options: &BTreeMap<String, OptionValue>,
+        schema: &StructType,
+    ) -> Result<(), KrishivError> {
+        let options = checkable_options(options)?;
+        KafkaSink::try_new(SinkId::default_single(), &options, schema, false)?;
+        Ok(())
+    }
+
+    fn build(
+        &self,
+        id: SinkId,
+        options: &BTreeMap<String, OptionValue>,
+        schema: &StructType,
+        exactly_once: bool,
+        deps: &StreamSourceDeps,
+    ) -> Result<Arc<dyn StreamSink>, KrishivError> {
+        let options = allowed(options, deps)?;
+        let sink = KafkaSink::try_new(id, &options, schema, exactly_once)?;
+        Ok(Arc::new(sink))
+    }
+}
+
+/// The options with their secrets, once the runtime's operator allows this client and what they name.
+fn allowed(
+    options: &BTreeMap<String, OptionValue>,
+    deps: &StreamSourceDeps,
+) -> Result<BTreeMap<String, String>, KrishivError> {
+    if deps.egress.enforced() {
+        return Err(unavailable(
+            "its client connects to the brokers directly and cannot follow the egress policy \
+             (krishiv.io.egress.*) this process enforces.",
+        ));
+    }
+    if deps.mode == DeclMode::Server
+        && let Some(option) = options.iter().find_map(|(k, v)| names_local_file(k, v))
+    {
+        return Err(unavailable(&format!(
+            "the option {option} names a file on the server."
+        )));
+    }
+    exposed_options(FORMAT, options)
 }
 
 /// The options as text to check, before a query starts. A secret reference has no value yet: a

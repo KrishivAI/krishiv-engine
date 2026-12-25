@@ -25,6 +25,35 @@ fn source(id: u32, name: Option<&str>) -> SourceEntry {
     }
 }
 
+fn replay() -> RecordReplay {
+    RecordReplay {
+        id: RecordId(7),
+        facts: ReplayFacts {
+            fingerprint: "f1".into(),
+            stages: vec![3, 8],
+            sinks: BTreeMap::from([
+                (
+                    SinkId::parse("a").unwrap(),
+                    SinkFacts {
+                        parallelism: 8,
+                        marks: Some(MarkTarget {
+                            cluster: "c".into(),
+                            topic: "krishiv-progress-q".into(),
+                        }),
+                    },
+                ),
+                (
+                    SinkId::parse("b").unwrap(),
+                    SinkFacts {
+                        parallelism: 8,
+                        marks: None,
+                    },
+                ),
+            ]),
+        },
+    }
+}
+
 fn record(epoch: u64) -> EpochRecord {
     EpochRecord {
         profile: krishiv_types::stream::ProfileKind::EpochBatched,
@@ -51,6 +80,7 @@ fn record(epoch: u64) -> EpochRecord {
         ]),
         checkpoint: true,
         conf: pinned_conf("4.2", |_| None),
+        replay: Some(replay()),
     }
 }
 
@@ -270,6 +300,7 @@ fn t18_records_match_spark_offset_log() {
                 static_versions: BTreeMap::new(),
                 checkpoint: true,
                 conf,
+                replay: None,
             };
             previous_eviction_us = rec.context.watermark.for_eviction_us;
             let back = decode_record(&encode_record(&rec, writer()).unwrap())
@@ -289,4 +320,21 @@ fn t18_records_match_spark_offset_log() {
         }
     }
     assert_eq!(entries, 13);
+}
+
+/// A record of format version 1 has no `replay`: it reads as `None` (ADR 0026, N reads N-1).
+#[test]
+fn a_version_1_record_reads_without_replay_facts() {
+    let old = EpochRecord {
+        replay: None,
+        ..record(3)
+    };
+    let body = wire::RecordJson::from_record(&old);
+    assert!(
+        !serde_json::to_string(&body).unwrap().contains("replay"),
+        "the version 1 form"
+    );
+    let bytes = checkpoint_file::encode(RECORD_KIND, 1, writer(), &body).unwrap();
+    let file = decode_record(&bytes).unwrap();
+    assert_eq!((file.format_version, file.body), (1, old));
 }

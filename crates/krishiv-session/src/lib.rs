@@ -131,6 +131,8 @@ mod store_catalog;
 #[cfg(feature = "streaming")]
 pub mod stream;
 #[cfg(feature = "streaming")]
+pub mod stream_sinks;
+#[cfg(feature = "streaming")]
 pub mod stream_sources;
 #[cfg(feature = "streaming")]
 mod streaming;

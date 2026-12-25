@@ -261,7 +261,10 @@ impl KafkaOptions {
 }
 
 /// An option that holds a count or milliseconds, never negative.
-fn number<'a>(get: &impl Fn(&str) -> Option<&'a str>, name: &str) -> Result<Option<u64>> {
+pub(crate) fn number<'a>(
+    get: &impl Fn(&str) -> Option<&'a str>,
+    name: &str,
+) -> Result<Option<u64>> {
     get(name)
         .map(|v| {
             v.parse()
@@ -597,7 +600,7 @@ pub(crate) fn invalid(option: &str, value: &str, reason: &str) -> KrishivError {
     .into()
 }
 
-fn invalid_redacted(option: &str, reason: &str) -> KrishivError {
+pub(crate) fn invalid_redacted(option: &str, reason: &str) -> KrishivError {
     invalid(option, REDACTED, reason)
 }
 
@@ -611,7 +614,7 @@ pub(crate) fn unsupported(feature: &str) -> KrishivError {
 
 /// Adds the texts of the client option `name` that an error may not show: its value, and for the
 /// bootstrap servers each address and each host, because the client names them one by one.
-fn hide(name: &str, value: &str, hidden: &mut BTreeSet<String>) {
+pub(crate) fn hide(name: &str, value: &str, hidden: &mut BTreeSet<String>) {
     let mut add = |text: &str| {
         let text = text.trim();
         // Counts, times and switches say nothing, and hiding a `1` would spoil every message.
@@ -643,7 +646,7 @@ impl std::fmt::Debug for Hidden {
 }
 
 impl Hidden {
-    fn new(texts: BTreeSet<String>) -> Self {
+    pub(crate) fn new(texts: BTreeSet<String>) -> Self {
         let mut texts: Vec<String> = texts.into_iter().collect();
         // Longest first: an address is replaced whole, not only its host.
         texts.sort_by_key(|t| std::cmp::Reverse(t.len()));

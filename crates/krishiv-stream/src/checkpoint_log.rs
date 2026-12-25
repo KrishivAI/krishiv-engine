@@ -8,6 +8,8 @@
 //! file that does not decode (a [`CheckpointFileError`], which recovery weighs: a damaged manifest
 //! may be fallen back from, an intact newer one may not).
 
+use std::collections::BTreeMap;
+
 use krishiv_common::error::{KrishivError, StreamingCheckpointMissingMetadataFile};
 use krishiv_types::stream::{EpochId, EpochRecord};
 
@@ -17,6 +19,17 @@ use crate::generation::{self, GenerationEnd, GenerationFiles, GenerationRestore,
 use crate::manifest::Manifest;
 use crate::metadata::{CheckpointMetadata, METADATA_PATH, decode_metadata, encode_metadata};
 use crate::record::{decode_record, record_path};
+
+/// Why a listed epoch record could not be read.
+#[derive(Debug, thiserror::Error)]
+pub enum RecordUnread {
+    /// It was listed and is not there any more.
+    #[error("it was listed but is gone")]
+    Gone,
+    /// Its bytes are damaged or of another version.
+    #[error("{0}")]
+    Damaged(CheckpointFileError),
+}
 
 /// A checkpoint root as one generation sees it: every file it creates carries `writer`.
 #[derive(Debug, Clone)]
@@ -229,6 +242,58 @@ impl CheckpointLog {
     /// The store's error.
     pub async fn has_epoch_records(&self) -> Result<bool, KrishivError> {
         Ok(!self.root.list("epochs").await?.is_empty())
+    }
+
+    /// Whether the epoch record of `epoch` exists now.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn has_record(&self, epoch: EpochId) -> Result<bool, KrishivError> {
+        Ok(self.root.get(&record_path(epoch)).await?.is_some())
+    }
+
+    /// The epoch records above `after`, ascending, each read back. A listed record that is gone
+    /// again or cannot be read is an error of its own epoch, for the caller to judge.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn records_above(
+        &self,
+        after: Option<EpochId>,
+    ) -> Result<BTreeMap<EpochId, Result<EpochRecord, RecordUnread>>, KrishivError> {
+        let mut records = BTreeMap::new();
+        for name in self.root.list("epochs").await? {
+            let Some(epoch) = name.strip_suffix(".json").and_then(|n| n.parse().ok()) else {
+                continue;
+            };
+            let epoch = EpochId(epoch);
+            if after.is_some_and(|m| epoch <= m) {
+                continue;
+            }
+            let record = match self.root.get(&record_path(epoch)).await? {
+                None => Err(RecordUnread::Gone),
+                Some(bytes) => decode_record(&bytes)
+                    .map(|decoded| decoded.body)
+                    .map_err(RecordUnread::Damaged),
+            };
+            records.insert(epoch, record);
+        }
+        Ok(records)
+    }
+
+    /// The start file of generation `g`; `None` when there is none.
+    ///
+    /// # Errors
+    /// The store's error; a damaged file is the inner error.
+    pub async fn start(
+        &self,
+        g: u32,
+    ) -> Result<Option<Result<GenerationStart, CheckpointFileError>>, KrishivError> {
+        Ok(self
+            .root
+            .get(&GenerationStart::path(g))
+            .await?
+            .map(|b| GenerationStart::decode(&b)))
     }
 
     /// The epochs that have a commit marker `commits/<c>` (S0 §5.4 step 3), ascending.

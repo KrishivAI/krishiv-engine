@@ -18,6 +18,7 @@ fn start() -> GenerationStart {
         destructive_hold_back: false,
         verify: VerifyDepth::Structure,
         state_format_version: 1,
+        txn_ids: Vec::new(),
     }
 }
 

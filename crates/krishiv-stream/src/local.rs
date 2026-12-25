@@ -4,8 +4,9 @@
 //! manifest and the sink commit are made here. [`LocalQuery::start`] opens every task's sink writer
 //! before it returns, so a sink that cannot open fails the start and not the first epoch.
 //!
-//! Stateless chains over one source only: an ack with state, watermarks or a staged sink transaction
-//! is refused, since this writer would leave them out of the manifest.
+//! Stateless chains over one source only: an ack with state, watermarks or staged sink output is
+//! refused, since this writer would leave them out of the manifest. A sink whose tasks commit
+//! themselves ([`crate::marked`]) acks its marks, which the manifest keeps.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -32,6 +33,7 @@ use crate::coordinator::io::{
 };
 use crate::coordinator::store::{CheckpointStore, PutOutcome};
 use crate::manifest::{ENGINE_VERSION, Manifest, SinkManifest};
+use crate::marked::{MarkedOutput, RecordIds};
 use crate::record::{decode_record, record_path};
 use crate::sink::{
     Delivery, PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink, StreamSinkWriter,
@@ -42,6 +44,7 @@ use crate::task::{
     AckKind, AckSink, BarrierStep, ControlInput, EpochContexts, EpochSourceInput, FrameOutput,
     SourceControl, Stage, StreamTask, WatermarkFrom,
 };
+use crate::txn_mark::{MarkKey, ProgressMark};
 
 fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
@@ -128,6 +131,9 @@ pub struct LocalQuery {
     pub manifest: ManifestFacts,
     /// Where the run starts.
     pub start: LocalStart,
+    /// The marks the start read, by sink task, when the sink's tasks commit with marks
+    /// ([`StreamSink::marks`]); `None` for every other sink.
+    pub marks: Option<BTreeMap<u32, ProgressMark>>,
 }
 
 impl fmt::Debug for LocalQuery {
@@ -152,6 +158,19 @@ impl LocalQuery {
         if self.tasks.is_empty() {
             return Err(internal("a streaming query needs a task".to_owned()));
         }
+        let record_ids = RecordIds::default();
+        let parallelism = u32::try_from(self.tasks.len())
+            .map_err(|_| internal("a streaming query has too many tasks".to_owned()))?;
+        let mut marks = match (self.sink.marks(), self.marks) {
+            (Some(sink), Some(read)) => Some((sink, read)),
+            (None, None) => None,
+            _ => {
+                return Err(internal(
+                    "the marks of a sink whose tasks commit were not read before its start"
+                        .to_owned(),
+                ));
+            }
+        };
         let (events, inbox) = unbounded();
         let mut ready = Vec::with_capacity(self.tasks.len());
         let mut controls = BTreeMap::new();
@@ -167,8 +186,26 @@ impl LocalQuery {
                 return Err(internal(format!("streaming task {id:?} is listed twice")));
             }
             let prepared = Arc::new(Mutex::new(Vec::new()));
+            let writer = match &mut marks {
+                None => TaskWriter::Prepared(self.sink.writer(&ctx)?),
+                Some((sink, read)) => {
+                    let key = MarkKey {
+                        query_id: self.manifest.query_id,
+                        sink_id: self.sink_id.clone(),
+                        task: id.partition,
+                    };
+                    TaskWriter::Marked(MarkedOutput::new(
+                        sink.task_writer(&key)?,
+                        key,
+                        generation,
+                        parallelism,
+                        record_ids.clone(),
+                        read.remove(&id.partition),
+                    ))
+                }
+            };
             let output = SinkOutput {
-                writer: self.sink.writer(&ctx)?,
+                writer,
                 prepared: Arc::clone(&prepared),
             };
             let acks = LocalAcks {
@@ -202,6 +239,7 @@ impl LocalQuery {
                 sink: self.sink,
                 sink_id: self.sink_id,
                 restored: self.start.restored,
+                record_ids,
                 state: Mutex::new(WriterState {
                     records: BTreeMap::new(),
                     damaged_markers: BTreeSet::new(),
@@ -275,24 +313,41 @@ impl ControlInput for ControlQueue {
     }
 }
 
-/// The end of a task's chain: rows go to the sink's writer, a barrier prepares its transaction.
+/// How a task's rows reach the sink.
+enum TaskWriter {
+    /// A barrier prepares a transaction, which the coordinator commits.
+    Prepared(Box<dyn StreamSinkWriter>),
+    /// The task commits at a checkpoint barrier.
+    Marked(MarkedOutput),
+}
+
+/// The end of a task's chain: rows go to the sink's writer, a barrier leaves what the ack carries.
 struct SinkOutput {
-    writer: Box<dyn StreamSinkWriter>,
+    writer: TaskWriter,
     prepared: Arc<Mutex<Vec<PreparedTxn>>>,
 }
 
 impl FrameOutput for SinkOutput {
     fn send(&mut self, frame: StreamFrame) -> BoxFuture<'_, Result<(), KrishivError>> {
         Box::pin(async move {
-            match frame {
-                StreamFrame::Data(batch) => self.writer.write(&batch).await,
-                StreamFrame::Barrier(barrier) => {
-                    let txn = self.writer.prepare(barrier.epoch).await?;
-                    lock(&self.prepared).push(txn);
-                    Ok(())
+            let txn = match (&mut self.writer, frame) {
+                (TaskWriter::Marked(output), frame) => output.send(frame).await?,
+                (TaskWriter::Prepared(writer), StreamFrame::Data(batch)) => {
+                    writer.write(&batch).await?;
+                    None
                 }
-                StreamFrame::Watermark(_) | StreamFrame::EpochStart(_) | StreamFrame::End => Ok(()),
+                (TaskWriter::Prepared(writer), StreamFrame::Barrier(barrier)) => {
+                    Some(writer.prepare(barrier.epoch).await?)
+                }
+                (
+                    TaskWriter::Prepared(_),
+                    StreamFrame::Watermark(_) | StreamFrame::EpochStart(_) | StreamFrame::End,
+                ) => None,
+            };
+            if let Some(txn) = txn {
+                lock(&self.prepared).push(txn);
             }
+            Ok(())
         })
     }
 }
@@ -641,6 +696,9 @@ impl LocalIo {
                 epoch.0
             ))
         })?;
+        if let Some(replay) = &record.replay {
+            self.writer.record_ids.insert(epoch, replay.id);
+        }
         lock(&self.writer.state).records.insert(epoch, ends);
         Ok(())
     }
@@ -676,6 +734,8 @@ struct LocalWriter {
     sink_id: SinkId,
     /// The epoch of the manifest this run restored.
     restored: Option<EpochId>,
+    /// The ids of the records without a manifest, which the sink's tasks put in their marks.
+    record_ids: RecordIds,
     state: Mutex<WriterState>,
 }
 
@@ -721,13 +781,17 @@ impl BatchSinkHook for LocalWriter {
     }
 }
 
-/// Refuses what a manifest made here would lose.
-fn check_ack(ack: &BarrierAck) -> Result<(), KrishivError> {
+/// Refuses what a manifest made here would lose; `marked` when the sink's tasks ack their marks.
+fn check_ack(ack: &BarrierAck, marked: bool) -> Result<(), KrishivError> {
     let lost = if !ack.state.is_empty() {
         "state"
     } else if !ack.watermarks.is_empty() || !ack.split_watermarks.is_empty() {
         "watermarks"
-    } else if ack.prepared.iter().any(|t| t.payload != TxnPayload::None) {
+    } else if ack.prepared.iter().any(|t| match t.payload {
+        TxnPayload::None => false,
+        TxnPayload::Inline(_) => !marked,
+        TxnPayload::Staged(_) => true,
+    }) {
         "a staged sink transaction"
     } else {
         return Ok(());
@@ -740,9 +804,17 @@ fn check_ack(ack: &BarrierAck) -> Result<(), KrishivError> {
 
 impl CheckpointWriter for LocalWriter {
     fn manifest(&self, epoch: EpochId, acks: &[&BarrierAck]) -> Result<Vec<u8>, KrishivError> {
+        let marked = self.sink.marks().is_some();
         for ack in acks {
-            check_ack(ack)?;
+            check_ack(ack, marked)?;
         }
+        // The carried ack of an ended task (R15) repeats the transactions of its own epoch.
+        let txns: Vec<PreparedTxn> = acks
+            .iter()
+            .flat_map(|a| a.prepared.iter())
+            .filter(|t| t.epoch == epoch)
+            .cloned()
+            .collect();
         let mut state = lock(&self.state);
         let ends = state
             .records
@@ -777,6 +849,11 @@ impl CheckpointWriter for LocalWriter {
                 self.sink_id.clone(),
                 SinkManifest {
                     committed_through: state.committed_through,
+                    open: txns
+                        .iter()
+                        .filter(|t| t.payload != TxnPayload::None)
+                        .cloned()
+                        .collect(),
                     ..SinkManifest::default()
                 },
             )]),
@@ -787,13 +864,7 @@ impl CheckpointWriter for LocalWriter {
         };
         let bytes = manifest.encode(self.facts.writer)?;
         let open = OpenEpoch {
-            // The carried ack of an ended task (R15) repeats the transactions of its own epoch.
-            txns: acks
-                .iter()
-                .flat_map(|a| a.prepared.iter())
-                .filter(|t| t.epoch == epoch)
-                .cloned()
-                .collect(),
+            txns,
             offsets: state
                 .offsets
                 .iter()
@@ -801,6 +872,7 @@ impl CheckpointWriter for LocalWriter {
                 .collect(),
         };
         state.open.insert(epoch, open);
+        self.record_ids.forget_through(epoch);
         Ok(bytes)
     }
 

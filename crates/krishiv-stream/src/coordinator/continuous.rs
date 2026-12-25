@@ -577,6 +577,7 @@ impl<'a> ContinuousLoop<'a> {
             static_versions: BTreeMap::new(),
             checkpoint,
             conf: self.core.config.conf.clone(),
+            replay: self.core.config.new_record_replay(),
         };
         let bytes = encode_record(&record, self.core.config.writer)
             .map_err(|e| internal(format!("epoch {} record: {e}", epoch.0)))?;
