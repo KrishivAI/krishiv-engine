@@ -216,7 +216,7 @@ impl Scan {
             Receive(receive),
         )
         .await
-        .map_err(|error| failed(shared, &error))?;
+        .map_err(|error| failed(&shared.target, &error))?;
         let selects: Vec<Select<'_>> = shared.columns.iter().map(|column| select(column)).collect();
         let clause = i32::try_from(index)
             .ok()
@@ -234,7 +234,7 @@ impl Scan {
                 BATCH_BYTES,
             )
             .await
-            .map_err(|error| failed(shared, &error).into())
+            .map_err(|error| failed(&shared.target, &error))
     }
 }
 
@@ -248,8 +248,7 @@ fn select(column: &Column) -> Select<'_> {
 }
 
 /// The error Spark's class names, without the URL's parameters and with the server's text redacted.
-fn failed(shared: &Shared, error: &ReadError) -> KrishivError {
-    let target = &shared.target;
+fn failed(target: &Target, error: &ReadError) -> KrishivError {
     let url = format!(
         "jdbc:postgresql://{}:{}/{}",
         target.host,
@@ -335,7 +334,7 @@ impl Source for Scan {
                 let next = partition
                     .next_batch(&clock)
                     .await
-                    .map_err(|error| failed(&self.shared, &error))?;
+                    .map_err(|error| failed(&self.shared.target, &error))?;
                 let Some(batch) = next else {
                     local.partition = None;
                     continue;
@@ -350,3 +349,7 @@ impl Source for Scan {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "table_tests.rs"]
+mod tests;
