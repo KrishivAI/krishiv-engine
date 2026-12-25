@@ -4,6 +4,8 @@
 pub mod columns;
 pub mod commit;
 #[cfg(feature = "postgres")]
+pub mod connection;
+#[cfg(feature = "postgres")]
 pub mod encode;
 pub mod modes;
 pub mod options;
