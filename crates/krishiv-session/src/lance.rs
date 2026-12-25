@@ -19,6 +19,8 @@ use std::sync::Arc;
 use krishiv_plan::ReadSource;
 
 #[cfg(feature = "lance")]
+mod match_predicate;
+#[cfg(feature = "lance")]
 mod reads;
 #[cfg(feature = "lance")]
 mod search_args;

@@ -432,7 +432,9 @@ impl Expander<'_> {
                 let definition = Arc::clone(definition);
                 #[cfg(feature = "lance")]
                 let definition = match self.stored {
-                    Some(s) => crate::lance::rewrite_searches(&definition, &s.parser)?,
+                    Some(s) => {
+                        crate::lance::rewrite_searches(&definition, &s.parser, s.search_catalogs)?
+                    }
                     None => definition,
                 };
                 self.path.push(key);
@@ -840,7 +842,7 @@ impl Expander<'_> {
         let text = crate::delta::rewrite_table_changes(&text, &parser)?;
         // So are its `VECTOR_SEARCH` calls.
         #[cfg(feature = "lance")]
-        let text = crate::lance::rewrite_searches(&text, &parser)?;
+        let text = crate::lance::rewrite_searches(&text, &parser, stored.search_catalogs)?;
         let name = vec![
             CATALOG.to_owned(),
             namespace.to_owned(),

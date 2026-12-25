@@ -256,7 +256,7 @@ impl Routine {
 }
 
 /// The value of a string constant: a literal, or `concat` or `||` over such constants.
-fn text(e: &Expr) -> Option<String> {
+pub(super) fn text(e: &Expr) -> Option<String> {
     match &e.node {
         ExprNode::Literal(Literal::String(s)) => Some(s.as_str().to_owned()),
         ExprNode::Function(f)

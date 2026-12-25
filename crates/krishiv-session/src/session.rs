@@ -1472,7 +1472,9 @@ impl Session {
         #[cfg(feature = "delta")]
         let plan = &crate::delta::rewrite_table_changes(plan, &env.parser)?;
         #[cfg(feature = "lance")]
-        let plan = &crate::lance::rewrite_searches(plan, &env.parser)?;
+        let search_catalogs = self.declared_catalogs().names();
+        #[cfg(feature = "lance")]
+        let plan = &crate::lance::rewrite_searches(plan, &env.parser, &search_catalogs)?;
         // Temporary views over queries inline as subqueries, so the
         // analyzer sees one plan however the view was made.
         let next_source = || self.next_source_id();
@@ -1508,6 +1510,8 @@ impl Session {
                     )
                 }),
                 stored_body: false,
+                #[cfg(feature = "lance")]
+                search_catalogs: &search_catalogs,
             }),
         )?;
         #[cfg(feature = "delta")]

@@ -142,6 +142,34 @@ Arguments are given by name only.
   picked.
 - An argument lance-spark does not know is refused here too, with `UNRECOGNIZED_PARAMETER_NAME`.
 
+### Full-text predicates
+
+In a session with a declared catalog, here `lance`, three predicates of lance-spark keep the rows of a `WHERE` that match
+a text:
+
+<!-- no-run: needs a build with the `lance` feature and the reader's own table -->
+```sql
+SELECT id, title, _score
+FROM docs
+WHERE lance.lance_match(body, 'lazy dog') AND id > 100
+ORDER BY _score DESC;
+```
+
+| Predicate | Keeps a row when |
+|---|---|
+| `lance_match(column, query [, options])` | the column holds one of the words, or all of them with `'operator=AND'` |
+| `lance_match_phrase(column, query [, slop])` | the column holds the words in order, with at most `slop` other words between them (0 by default) |
+| `lance_multi_match(query [, options], column, column, ...)` | one of the columns matches; with `'operator=AND'` a single column must hold all the words |
+
+- The predicate is one condition of the `WHERE` of a query over one table, joined to the others by `AND`, once per
+  `WHERE`. Under `OR` or `NOT`, in a join or in the select list it is refused.
+- `_score` is the BM25 score over the whole table. A query that names it can select, filter and sort by it; `*` does not
+  show it, and `docs._score` does not find it. The score of a phrase is the sum over its words.
+- `options` is a string of `key=value` pairs separated by commas. `operator` is `AND` or `OR` (the default), and
+  `lance_match` also has `boost`, a factor of the score.
+- Words are compared exactly. `fuzziness` above 0, `prefix_length` and `max_expansions` are refused. lance-spark turns
+  fuzzy matching on when it is given options without `fuzziness`; Krishiv does not.
+
 ## Average and sum vectors
 
 `vector_avg` and `vector_sum` are aggregates, so they work with `GROUP BY`. A centroid per label:

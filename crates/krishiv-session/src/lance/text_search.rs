@@ -68,7 +68,7 @@ const HYBRID_SEARCH: Routine = Routine {
 };
 
 /// The column the score is returned in.
-const SCORE: &str = "_score";
+pub(super) const SCORE: &str = "_score";
 
 /// The column `HYBRID_SEARCH` returns the merged rank's score in.
 const RELEVANCE: &str = "_relevance_score";
@@ -106,14 +106,14 @@ pub(super) fn rewrite_call(
 ) -> Result<Arc<LogicalPlan>, KrishivError> {
     if name.eq_ignore_ascii_case(SEARCH.name) {
         let args = SEARCH.by_name(args)?;
-        let text = TextQuery::from_args(&SEARCH, &args, 1, parser)?;
+        let text = TextQuery::from_args(&SEARCH, &args, 1, call, parser)?;
         let results = args
             .get("num_results")
             .map_or(Ok(DEFAULT_RESULTS), |e| row_limit(e))?;
         return Ok(text.search(results, call));
     }
     let args = HYBRID_SEARCH.by_name(args)?;
-    let text = TextQuery::from_args(&HYBRID_SEARCH, &args, 3, parser)?;
+    let text = TextQuery::from_args(&HYBRID_SEARCH, &args, 3, call, parser)?;
     let query = HYBRID_SEARCH.required(&args, "query_vector", 1)?;
     let hybrid = HybridQuery {
         text,
@@ -164,20 +164,61 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|w| !w.is_empty())
 }
 
+/// What a column must hold for a row to be found by it.
+pub(super) enum Gate {
+    /// One of the words.
+    Any,
+    /// Every word.
+    All,
+    /// The words in the order of the query, each at most `slop` places further from the word before
+    /// it than in the query.
+    Phrase { slop: i32 },
+}
+
 /// What a call searches for in the text columns of a table.
-struct TextQuery {
-    table: Vec<String>,
+pub(super) struct TextQuery {
+    /// The rows searched, all of which count for the statistics.
+    source: Arc<LogicalPlan>,
+    /// The words of the query, in order.
+    phrase: Vec<String>,
     /// The words of the query, with how often each is written.
     words: BTreeMap<String, u32>,
     columns: Vec<Vec<String>>,
+    gate: Gate,
+    /// What the score is multiplied by.
+    boost: f64,
 }
 
 impl TextQuery {
+    /// A search of `columns` for the words of `query`.
+    pub(super) fn new(
+        source: Arc<LogicalPlan>,
+        query: &str,
+        columns: Vec<Vec<String>>,
+        gate: Gate,
+        boost: f64,
+    ) -> Self {
+        let phrase: Vec<String> = words(query).map(str::to_owned).collect();
+        let mut counts = BTreeMap::new();
+        for word in &phrase {
+            *counts.entry(word.clone()).or_insert(0) += 1;
+        }
+        Self {
+            source,
+            phrase,
+            words: counts,
+            columns,
+            gate,
+            boost,
+        }
+    }
+
     /// `query_index` is the place of `query` in the function's signature.
     fn from_args(
         routine: &Routine,
         args: &Args<'_>,
         query_index: usize,
+        call: &LogicalPlan,
         parser: &ParserOptions,
     ) -> Result<Self, KrishivError> {
         let table = routine.required(args, "table", 0)?;
@@ -185,10 +226,6 @@ impl TextQuery {
         let query = routine.string("query", routine.required(args, "query", query_index)?)?;
         if query.is_empty() {
             return Err(unsupported(format!("an empty {} query", routine.name)));
-        }
-        let mut counts = BTreeMap::new();
-        for word in words(&query) {
-            *counts.entry(word.to_owned()).or_insert(0) += 1;
         }
         let columns = routine.required(args, "search_columns", query_index + 1)?;
         routine.not_null("search_columns", columns)?;
@@ -211,23 +248,24 @@ impl TextQuery {
             .iter()
             .map(|e| routine.identifier("search_columns", e, parser))
             .collect::<Result<_, _>>()?;
-        Ok(Self {
-            table,
-            words: counts,
-            columns,
-        })
-    }
-
-    /// The table, read once more.
-    fn read(&self, call: &LogicalPlan) -> Arc<LogicalPlan> {
-        let read = node(
+        let source = node(
             call,
             PlanNode::Read(ReadSource::Table {
-                name: self.table.clone(),
+                name: table,
                 options: BTreeMap::new(),
                 time_travel: None,
             }),
         );
+        Ok(Self::new(source, &query, columns, Gate::Any, 1.0))
+    }
+
+    /// The rows searched, read once more.
+    fn read(&self, call: &LogicalPlan) -> Arc<LogicalPlan> {
+        filter(call, Arc::clone(&self.source), self.text_columns())
+    }
+
+    /// A condition that is always true, and an analysis error unless every column is a string.
+    pub(super) fn text_columns(&self) -> Expr {
         // `array_contains` refuses a column that is not a string, which the functions below would
         // cast. The analyzer checks it; the optimizer then drops it, as `true OR x` is true.
         let is_text = self.columns.iter().map(|c| {
@@ -239,10 +277,33 @@ impl TextQuery {
                 ],
             )
         });
-        let predicate = is_text.fold(Expr::literal(Literal::Boolean(true)), |all, one| {
+        is_text.fold(Expr::literal(Literal::Boolean(true)), |all, one| {
             Expr::builtin(Builtin::Or, vec![all, one])
-        });
-        filter(call, read, predicate)
+        })
+    }
+
+    /// Whether the words `d` of a row pass the gate; `None` when any score will do.
+    fn gate(&self) -> Option<Expr> {
+        let row = || Expr::column(["d"]);
+        match self.gate {
+            Gate::Any => None,
+            Gate::All => self
+                .words
+                .keys()
+                .map(|word| Expr::function("array_contains", vec![row(), string(word)]))
+                .reduce(and),
+            Gate::Phrase { slop } => {
+                let places = (0i32..)
+                    .zip(&self.phrase)
+                    .map(|(k, word)| places(row(), word, k));
+                let last = places.reduce(|before, next| follow(before, next, slop))?;
+                let found = Expr::function("array_size", vec![last]);
+                Some(Expr::builtin(
+                    Builtin::Gt,
+                    vec![found, Expr::literal(Literal::Integer(0))],
+                ))
+            }
+        }
     }
 
     /// The words of `column` in one row.
@@ -331,6 +392,10 @@ impl TextQuery {
             )
         });
         let score = weights.reduce(plus).unwrap_or_else(|| double(0.0));
+        let score = match self.gate() {
+            Some(gate) => either(gate, score, null()),
+            None => score,
+        };
         // The row's words and the statistics are named once, as the variables of a lambda.
         let one = |e| Expr::function("array", vec![e]);
         let scores = Expr::function(
@@ -348,7 +413,7 @@ impl TextQuery {
     }
 
     /// A row's score, that of its best column; null when the row is not found.
-    fn score(&self, call: &LogicalPlan) -> Expr {
+    pub(super) fn score(&self, call: &LogicalPlan) -> Expr {
         let mut scores: Vec<Expr> = self
             .columns
             .iter()
@@ -359,7 +424,12 @@ impl TextQuery {
         } else {
             Expr::function("greatest", scores)
         };
-        Expr::function("nullif", vec![best, double(0.0)])
+        let score = Expr::function("nullif", vec![best, double(0.0)]);
+        if self.boost.to_bits() == 1.0_f64.to_bits() {
+            score
+        } else {
+            times(score, double(self.boost))
+        }
     }
 
     /// The plan of `SEARCH`.
@@ -497,17 +567,74 @@ impl HybridQuery {
     }
 }
 
+/// Where `word`, the `k`th of the query, stands in the words `row`, less `k`: the words of an exact
+/// phrase all have the same place.
+fn places(row: Expr, word: &str, k: i32) -> Expr {
+    let same = Expr::builtin(Builtin::Eq, vec![Expr::column(["w"]), string(word)]);
+    let place = minus(Expr::column(["i"]), Expr::literal(Literal::Integer(k)));
+    let place = Expr::lambda(
+        vec!["w".to_owned(), "i".to_owned()],
+        either(same, place, null()),
+    );
+    let all = Expr::function("transform", vec![row, place]);
+    let held = Expr::lambda(vec!["p".to_owned()], is_not_null(Expr::column(["p"])));
+    Expr::function("filter", vec![all, held])
+}
+
+/// The places in `next` that are at most `slop` after one of `before`, and none before it.
+fn follow(before: Expr, next: Expr, slop: i32) -> Expr {
+    let (x, y) = (|| Expr::column(["x"]), || Expr::column(["y"]));
+    let slop = Expr::literal(Literal::Integer(slop));
+    let near = and(
+        Expr::builtin(Builtin::LtEq, vec![y(), x()]),
+        Expr::builtin(Builtin::LtEq, vec![minus(x(), y()), slop]),
+    );
+    let near = Expr::function(
+        "exists",
+        vec![
+            Expr::column(["a"]),
+            Expr::lambda(vec!["y".to_owned()], near),
+        ],
+    );
+    let kept = Expr::function(
+        "filter",
+        vec![
+            Expr::column(["r"]),
+            Expr::lambda(vec!["x".to_owned()], near),
+        ],
+    );
+    // `before` is named once, as the variable of a lambda, and not worked out for each place.
+    let one = |e| Expr::function("array", vec![e]);
+    let kept = Expr::function(
+        "zip_with",
+        vec![
+            one(before),
+            one(next),
+            Expr::lambda(vec!["a".to_owned(), "r".to_owned()], kept),
+        ],
+    );
+    Expr::function("element_at", vec![kept, Expr::literal(Literal::Integer(1))])
+}
+
 /// A node at the place of `call` in the query text.
 fn node(call: &LogicalPlan, node: PlanNode) -> Arc<LogicalPlan> {
     Arc::new(LogicalPlan::new(node).with_origin(call.origin))
 }
 
-fn project(call: &LogicalPlan, input: Arc<LogicalPlan>, exprs: Vec<Expr>) -> Arc<LogicalPlan> {
+pub(super) fn project(
+    call: &LogicalPlan,
+    input: Arc<LogicalPlan>,
+    exprs: Vec<Expr>,
+) -> Arc<LogicalPlan> {
     let exprs = exprs.into_iter().map(Arc::new).collect();
     node(call, PlanNode::Project { input, exprs })
 }
 
-fn filter(call: &LogicalPlan, input: Arc<LogicalPlan>, predicate: Expr) -> Arc<LogicalPlan> {
+pub(super) fn filter(
+    call: &LogicalPlan,
+    input: Arc<LogicalPlan>,
+    predicate: Expr,
+) -> Arc<LogicalPlan> {
     let predicate = Arc::new(predicate);
     node(call, PlanNode::Filter { input, predicate })
 }
@@ -567,8 +694,12 @@ fn either(condition: Expr, then: Expr, otherwise: Expr) -> Expr {
     Expr::function("if", vec![condition, then, otherwise])
 }
 
-fn is_not_null(e: Expr) -> Expr {
+pub(super) fn is_not_null(e: Expr) -> Expr {
     Expr::builtin(Builtin::IsNotNull, vec![e])
+}
+
+pub(super) fn and(a: Expr, b: Expr) -> Expr {
+    Expr::builtin(Builtin::And, vec![a, b])
 }
 
 fn null() -> Expr {

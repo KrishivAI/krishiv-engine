@@ -35,7 +35,7 @@ use krishiv_sql::ParserOptions;
 use krishiv_types::{ArrayType, DataType};
 
 use super::search_args::{Routine, unsupported};
-use super::text_search;
+use super::{match_predicate, text_search};
 
 /// The function and its parameters.
 const VECTOR_SEARCH: Routine = Routine {
@@ -68,45 +68,50 @@ enum Metric {
     Dot,
 }
 
-/// `plan` with its search calls (`VECTOR_SEARCH`, `SEARCH`, `HYBRID_SEARCH`) replaced by the plans they stand for.
+/// `plan` with its search calls (`VECTOR_SEARCH`, `SEARCH`, `HYBRID_SEARCH`, and the predicates of
+/// [`match_predicate`] in one of the declared `catalogs`) replaced by the plans they stand for.
 pub(crate) fn rewrite_calls(
     plan: &Arc<LogicalPlan>,
     parser: &ParserOptions,
+    catalogs: &[String],
 ) -> Result<Arc<LogicalPlan>, KrishivError> {
-    if !has_call(plan) {
+    if !has_call(plan, catalogs) {
         return Ok(Arc::clone(plan));
     }
-    rewrite_in(Arc::clone(plan), parser)
+    rewrite_in(Arc::clone(plan), parser, catalogs)
 }
 
 /// Whether `plan`, or a subquery in it, calls one of the functions.
-fn has_call(plan: &Arc<LogicalPlan>) -> bool {
+fn has_call(plan: &Arc<LogicalPlan>, catalogs: &[String]) -> bool {
     if matches!(&plan.node, PlanNode::TableFunction { name, .. } if is_call(name)) {
         return true;
     }
     let found = Cell::new(false);
     plan.for_each_expr(&mut |e| {
-        if !found.get() && calls_in_expr(e) {
+        if !found.get() && calls_in_expr(e, catalogs) {
             found.set(true);
         }
     });
     plan.for_each_child(&mut |c| {
-        if !found.get() && has_call(c) {
+        if !found.get() && has_call(c, catalogs) {
             found.set(true);
         }
     });
     found.get()
 }
 
-fn calls_in_expr(e: &Arc<Expr>) -> bool {
+fn calls_in_expr(e: &Arc<Expr>, catalogs: &[String]) -> bool {
+    if match_predicate::is_call(e, catalogs) {
+        return true;
+    }
     if let ExprNode::Subquery { plan, .. } = &e.node
-        && has_call(plan)
+        && has_call(plan, catalogs)
     {
         return true;
     }
     let found = Cell::new(false);
     e.for_each_child(&mut |c| {
-        if !found.get() && calls_in_expr(c) {
+        if !found.get() && calls_in_expr(c, catalogs) {
             found.set(true);
         }
     });
@@ -122,6 +127,7 @@ fn is_call(name: &str) -> bool {
 fn rewrite_in(
     plan: Arc<LogicalPlan>,
     parser: &ParserOptions,
+    catalogs: &[String],
 ) -> Result<Arc<LogicalPlan>, KrishivError> {
     plan.transform_down(&mut |p: Arc<LogicalPlan>| {
         let p = match &p.node {
@@ -133,16 +139,23 @@ fn rewrite_in(
             PlanNode::TableFunction { name, args } if text_search::is_call(name) => {
                 text_search::rewrite_call(name, args, &p, parser)?
             }
-            _ => p,
+            _ => match_predicate::rewrite_block(p, catalogs)?,
         };
-        p.map_expressions(|e| in_expr(e, parser))
+        p.map_expressions(|e| in_expr(e, parser, catalogs))
     })
 }
 
-fn in_expr(e: Arc<Expr>, parser: &ParserOptions) -> Result<Arc<Expr>, KrishivError> {
-    let e = e.map_children(|c| in_expr(c, parser))?;
+fn in_expr(
+    e: Arc<Expr>,
+    parser: &ParserOptions,
+    catalogs: &[String],
+) -> Result<Arc<Expr>, KrishivError> {
+    if match_predicate::is_call(&e, catalogs) {
+        return Err(match_predicate::misplaced(&e));
+    }
+    let e = e.map_children(|c| in_expr(c, parser, catalogs))?;
     if let ExprNode::Subquery { kind, plan } = &e.node {
-        let replaced = rewrite_in(Arc::clone(plan), parser)?;
+        let replaced = rewrite_in(Arc::clone(plan), parser, catalogs)?;
         if !Arc::ptr_eq(&replaced, plan) {
             return Ok(Arc::new(Expr {
                 node: ExprNode::Subquery {
