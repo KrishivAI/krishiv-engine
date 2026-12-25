@@ -84,8 +84,9 @@ pub trait RewriteBatch: Send + Sync + fmt::Debug {
     /// A conflict with a concurrent change, or a commit that failed or got no answer.
     fn commit<'a>(&'a self, groups: &'a [usize]) -> BoxFuture<'a, Result<RewriteCommit>>;
 
-    /// Deletes what `groups` wrote, staged or not, and returns once it is gone. The groups'
-    /// queries must have ended. A file that cannot be deleted is logged, and is an orphan.
+    /// Deletes the staged files of `groups` and returns once they are gone. The groups' queries
+    /// must have ended. A group whose sink never finished has nothing staged: the sink's own guard
+    /// deletes its files. A file that cannot be deleted is logged, and is an orphan.
     fn abort<'a>(&'a self, groups: &'a [usize]) -> BoxFuture<'a, ()>;
 
     /// Removes the delete files no live data file needs, in a commit of its own; without one,
@@ -125,6 +126,7 @@ pub async fn run_rewrite<'a>(
         outcome: RewriteOutcome::default(),
         staged: Vec::new(),
         commits: 0,
+        unknown_commits: 0,
     };
     if !groups.is_empty() {
         if let Err(e) = call.run(cadence, &run, &check).await {
@@ -151,6 +153,8 @@ struct Call<'c> {
     staged: Vec<usize>,
     /// Commits that succeeded.
     commits: usize,
+    /// Failed commits that got no answer, so the table may hold them.
+    unknown_commits: usize,
 }
 
 impl Call<'_> {
@@ -223,6 +227,15 @@ impl Call<'_> {
             Err(e) if is_cancelled(&e) => return Err(e),
             // An unknown outcome is a failed commit too, as in Iceberg's `BaseCommitService`: the
             // batch kept its files, and it counts against `max-failed-commits`.
+            Err(e) if is_unknown(&e) => {
+                self.unknown_commits += 1;
+                tracing::warn!(
+                    groups = groups.len(),
+                    error = %e,
+                    "a partial-progress commit of rewritten files got no answer and may have \
+                     landed; the result does not count its files"
+                );
+            }
             Err(e) => {
                 tracing::warn!(
                     groups = groups.len(),
@@ -256,13 +269,21 @@ impl Call<'_> {
         let missing = (self.groups.len().min(partial.max_commits)).saturating_sub(self.commits);
         let max = partial.max_failed_commits;
         if i64::try_from(missing).unwrap_or(i64::MAX) > max {
+            // Iceberg's text, then what it leaves out: an unanswered commit may be in the table.
+            let landed = match self.unknown_commits {
+                0 => String::new(),
+                n => format!(
+                    " The outcome of {n} of them is unknown: they may have landed, so check the \
+                     table's snapshots before running the rewrite again."
+                ),
+            };
             return Err(KrishivIcebergProcedureArgument {
                 message: format!(
                     "partial-progress.enabled is true but {missing} rewrite commits failed. This \
                      is more than the maximum allowed failures of {max}. Check the logs to \
                      determine why the individual commits failed. If this is persistent it may \
                      help to increase partial-progress.max-commits which will split the rewrite \
-                     operation into smaller commits."
+                     operation into smaller commits.{landed}"
                 ),
             }
             .into());
@@ -279,6 +300,10 @@ impl Call<'_> {
 
 fn is_cancelled(e: &KrishivError) -> bool {
     e.error_class() == ErrorClass::OperationCanceled
+}
+
+fn is_unknown(e: &KrishivError) -> bool {
+    e.error_class() == ErrorClass::KrishivIcebergCommitStateUnknown
 }
 
 #[cfg(test)]
