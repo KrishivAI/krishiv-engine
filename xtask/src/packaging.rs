@@ -252,6 +252,15 @@ const ROWS: &[Row] = &[
         reasons: &[],
     },
     Row {
+        key: "fluss",
+        name: "Apache Fluss sources and sinks",
+        source: Source::Crate("krishiv-connectors-fluss"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-fluss` yet; the facade and the CLI have no `fluss` feature until a session can use the connector (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
         key: "cdc",
         name: "Change data capture sources",
         source: Source::Crate("krishiv-connectors-cdc"),

@@ -24,6 +24,7 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 | Connector SDK (Rust, experimental) | yes | yes | batch | no (from 0.4, registered from Rust) | n/a | n/a | [Connector SDK](sdk.md) |
 | Python data sources | yes | yes | batch | yes | n/a | n/a | [Python data sources](python-data-sources.md) |
 | Kafka | no | no | n/a | no | no | no | [Kafka](kafka.md) |
+| Apache Fluss | not yet | not yet | n/a | no | no | no | [Fluss](fluss.md) |
 | Change data capture | no | no | n/a | no | no | no | [CDC](cdc.md) |
 
 ## Not available in 0.3
@@ -31,6 +32,7 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 - **JDBC.** `format("jdbc")` and `USING jdbc` are recognised as Spark's JDBC source and fail: there is no JDBC reader or writer. Use a
   [Python data source](python-data-sources.md) for a database, or export the table to Parquet.
 - **Kafka and CDC.** The crates exist and hold no code yet; see [Kafka](kafka.md) and [CDC](cdc.md).
+- **Apache Fluss.** The connector's code exists, but no session can use it yet; see [Fluss](fluss.md).
 - **Streaming** sources and sinks of any kind, including Python streaming data sources.
 - **Iceberg writes**, **Hive metastore**, **Unity Catalog**, **AWS Glue**: see their pages.
 
