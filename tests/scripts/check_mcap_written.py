@@ -15,8 +15,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from mcap.reader import make_reader
-from mcap_protobuf.decoder import DecoderFactory
+from mcap.reader import make_reader  # ty: ignore[unresolved-import]  # the script's own uv env
+from mcap_protobuf.decoder import DecoderFactory  # ty: ignore[unresolved-import]  # the script's own uv env
 
 
 def check(ok: bool, what: str) -> None:
