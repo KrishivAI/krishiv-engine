@@ -44,7 +44,7 @@ const PREFIX: usize = 16;
 /// The checksum at the end.
 const CHECKSUM: usize = 4;
 
-type Pairs = Vec<(String, Option<String>)>;
+pub(crate) type Pairs = Vec<(String, Option<String>)>;
 
 /// What makes a commit idempotent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,13 +207,11 @@ impl PreparedCommit {
         Ok((key, read_set, part))
     }
 
-    /// The one commit of `parts` on `snapshot`, and the sum of their counts.
-    pub(crate) fn merge(
-        parts: Vec<Self>,
-        key: CommitKey,
-        read_set: ReadSet,
-        snapshot: &SnapshotRef,
-    ) -> Result<(StagedCommit, TaskCounts), KrishivError> {
+    /// One commit's parts as one part, in the order given: the files of all, the counts and metrics summed.
+    ///
+    /// # Errors
+    /// An internal error without parts; when two parts are not of the same commit or name the same file.
+    pub(crate) fn join(parts: Vec<Self>) -> Result<Self, KrishivError> {
         let several = parts.len() > 1;
         let mut parts = parts.into_iter();
         let mut all = parts
@@ -225,6 +223,35 @@ impl PreparedCommit {
         if several {
             all.check_files_once()?;
         }
+        Ok(all)
+    }
+
+    /// This part with the files its commit removes, which only the driver knows, and the metrics that tell of them.
+    /// Joined parts drop a metric that one of them lacks, so this comes after [`Self::join`].
+    pub(crate) fn with_removes(mut self, removes: Vec<StagedRemoves>, metrics: Pairs) -> Self {
+        self.removes = removes;
+        self.operation_metrics.extend(metrics);
+        self.counts = TaskCounts::of(
+            self.operation,
+            &self.operation_metrics,
+            !self.removes.is_empty(),
+        );
+        self
+    }
+
+    /// The `add` rows of the files this part wrote.
+    pub(crate) fn adds(&self) -> &[RecordBatch] {
+        &self.adds
+    }
+
+    /// The one commit of `parts` on `snapshot`, and the sum of their counts.
+    pub(crate) fn merge(
+        parts: Vec<Self>,
+        key: CommitKey,
+        read_set: ReadSet,
+        snapshot: &SnapshotRef,
+    ) -> Result<(StagedCommit, TaskCounts), KrishivError> {
+        let all = Self::join(parts)?;
         if all.metadata != metadata_of(snapshot)? {
             return Err(internal(
                 "a prepared Delta commit was written against other table metadata",

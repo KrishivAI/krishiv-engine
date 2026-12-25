@@ -103,9 +103,6 @@ pub(crate) struct Written {
     pub(crate) bytes: u64,
     /// The physical partition values of each partition written (once per partition).
     pub(crate) partitions: Vec<HashMap<String, Option<String>>>,
-    /// The logical partition values of each partition written, in the partition columns'
-    /// order (once per partition).
-    pub(crate) partition_values: Vec<Vec<Scalar>>,
     /// The files, for a failed write's clean-up.
     pub(crate) paths: Vec<Path>,
     /// The sorted physical values of each of `partitions`, for [`Self::merge`]'s dedup.
@@ -133,10 +130,9 @@ impl Written {
         if self.seen.len() != self.partitions.len() {
             self.seen = self.partitions.iter().map(partition_key).collect();
         }
-        for (physical, logical) in other.partitions.into_iter().zip(other.partition_values) {
+        for physical in other.partitions {
             if self.seen.insert(partition_key(&physical)) {
                 self.partitions.push(physical);
-                self.partition_values.push(logical);
             }
         }
     }
@@ -151,7 +147,6 @@ struct Partition {
     ctx: BoundWriteContext,
     evaluator: Arc<dyn ExpressionEvaluator>,
     input_schema: SchemaRef,
-    values: Vec<Scalar>,
     file: Option<OpenFile>,
 }
 
@@ -413,7 +408,7 @@ impl DriverWriter {
         let table = plan.table.clone();
         let engine = self.engine.clone();
         engine
-            .delta_blocking(move |e| bind(e, &state, &columns, values, &table))
+            .delta_blocking(move |e| bind(e, &state, &columns, &values, &table))
             .await?
     }
 
@@ -491,7 +486,6 @@ impl DriverWriter {
                 written
                     .partitions
                     .push(part.ctx.physical_partition_values().clone());
-                written.partition_values.push(part.values.clone());
             }
         }
         let size = self.mem.size();
@@ -519,7 +513,7 @@ fn bind(
     e: &DeltaEngine,
     state: &Arc<WriteState>,
     partition_columns: &[String],
-    values: Vec<Scalar>,
+    values: &[Scalar],
     table: &str,
 ) -> Result<Partition, KrishivError> {
     let kernel = |err: &delta_kernel::KernelError| from_kernel(err, table);
@@ -549,7 +543,6 @@ fn bind(
         ctx,
         evaluator,
         input_schema,
-        values,
         file: None,
     })
 }

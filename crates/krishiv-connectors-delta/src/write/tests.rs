@@ -1197,4 +1197,5 @@ mod merge;
 mod options;
 mod readback;
 mod replace;
+mod settle;
 mod streaming;
