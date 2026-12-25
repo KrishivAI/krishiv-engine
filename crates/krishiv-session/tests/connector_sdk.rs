@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::sync::Arc;
+use std::time::Duration;
 
 use arrow_array::{Array, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
@@ -13,9 +14,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use krishiv_common::error::ErrorClass;
 use krishiv_connector_sdk::{
-    BoxFuture, BoxStream, CompareOp, Connector, ConnectorError, ConnectorVersion, Filter,
-    FilterSupport, Literal, OpenRequest, Partition, PlanContext, PushdownResult, ReadContext,
-    ReadTask, ScanPlan, ScanRequest, Table,
+    BoxFuture, BoxStream, CheckOutcome, CompareOp, Connector, ConnectorError, ConnectorVersion,
+    Filter, FilterSupport, Literal, MANIFEST_VERSION, OpenRequest, Partition, PlanContext,
+    PushdownResult, ReadContext, ReadTask, ScanPlan, ScanRequest, Table,
 };
 use krishiv_session::Session;
 
@@ -1411,4 +1412,49 @@ fn a_store_key_is_not_stored_in_a_connector_table() {
         );
     }
     assert!(run(&s, "SELECT * FROM t").is_err());
+}
+
+/// The manifest, the test and the discovery of a connector that declares nothing: its open is the one
+/// check, and it cannot list its objects.
+#[test]
+fn a_connector_is_described_and_tested_through_the_session() {
+    let limit = Duration::from_secs(30);
+    let s = session(true);
+    let manifest = s.connector_manifest("range").unwrap();
+    assert_eq!(manifest.manifest_version, MANIFEST_VERSION);
+
+    let passed = block_on(s.test_connector("range", &[("n", "3")], limit)).unwrap();
+    assert!(
+        passed.iter().all(|r| r.outcome == CheckOutcome::Passed),
+        "{passed:?}"
+    );
+    let failed = block_on(s.test_connector("range", &[], limit)).unwrap();
+    assert!(
+        failed.iter().any(|r| r.outcome == CheckOutcome::Failed),
+        "{failed:?}"
+    );
+
+    let e = block_on(s.discover_connector("range", &[], &[], 10, limit)).unwrap_err();
+    assert!(e.to_string().contains("range"), "{e}");
+
+    let e = s.connector_manifest("nope").unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::DataSourceNotFound, "{e}");
+}
+
+#[test]
+fn the_key_gates_a_connector_test() {
+    let s = session(false);
+    let e = s.connector_manifest("range").unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivExperimentalFeatureDisabled,
+        "{e}"
+    );
+    let e =
+        block_on(s.test_connector("range", &[("n", "3")], Duration::from_secs(30))).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivExperimentalFeatureDisabled,
+        "{e}"
+    );
 }

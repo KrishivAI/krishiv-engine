@@ -51,6 +51,22 @@ With the key on, a registered connector is also reached from SQL.
 - A connector's option values are all treated as sensitive: `DESCRIBE`, `SHOW CREATE TABLE`, `EXPLAIN` and the query history show `*********(redacted)` or the keys only.
 - Refused: `CREATE TABLE ... AS SELECT`, `REPLACE TABLE`, `saveAsTable`, `PARTITIONED BY`, `CLUSTER BY`, buckets, `LOCATION` (use `OPTIONS (path ..)`), `TRUNCATE TABLE`, `ANALYZE TABLE`, `DELETE`, `UPDATE`, `MERGE` and an `INSERT` into the temporary view.
 
+## Manifest, test and discovery
+
+A connector describes itself and can be tried out before a query uses it. All three are Rust calls on a session, need the key, and are not reachable from SQL or Python.
+
+```rust
+let limit = Duration::from_secs(30);
+let manifest = session.connector_manifest("range")?;
+let steps = session.test_connector("range", &[("n", "10")], limit).await?;
+let tables = session.discover_connector("range", &[("n", "10")], &[], 100, limit).await?;
+```
+
+- **Manifest.** `connector_manifest` returns a versioned `Manifest`: the options (name, type, required, default, help, secret or not) and the `ConnectorProfile` the connector declares with `profile()` (status, authentication methods, network paths, read and write, the checks it has). It opens nothing.
+- **Test.** `test_connector` checks the options (a required one that is missing, a value of the wrong type), then runs `check`. The result is one step per check: passed, failed or not run, with a message and, for a failure, a fix. A connector that declares no check is tested by opening it. A failed step is a result, not an error.
+- **Discovery.** `discover_connector` lists at most the number of objects asked for, under a namespace or at the top level. A connector that does not implement `discover` answers with an error.
+- **Limits.** Each call ends after the time limit given, and a secret option value is removed from every message, step and name it returns. A read-only session refuses a test and a discovery: both run the connector's code.
+
 ## Limits
 
 No streaming, no distributed execution, no Python egress. See [Stability](../concepts/stability.md).

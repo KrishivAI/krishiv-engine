@@ -320,9 +320,11 @@ impl ConnectorResolver for ConnectorSchemas {
     }
 }
 
+mod check;
 mod pushdown;
 mod scan;
 mod sink;
+pub use check::{check_connector, discover_connector};
 pub use scan::ConnectorTable;
 
 #[cfg(test)]
