@@ -85,6 +85,7 @@ iana-time-zone.workspace = true
 [dev-dependencies]
 async-trait.workspace = true
 bytes.workspace = true
+krishiv-ai = { path = "../krishiv-ai", version = "=0.3.0", features = ["testing"] }
 krishiv-alloc = { path = "../krishiv-alloc", features = ["heap-stats"] }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0", features = ["testing"] }
 arrow-select.workspace = true

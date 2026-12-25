@@ -3,6 +3,7 @@
 //! keeps every text it is asked about.
 
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
+use krishiv_ai::testing::{DIMENSION, FakeModelServer};
 use krishiv_ai_sdk::{
     CallContext, Capabilities, CompleteBatch, Completion, EmbedBatch, Embedding, ModelRef, Outcome,
     ProviderErrorKind, TokenBatch, TokenUsage,
@@ -375,4 +376,28 @@ async fn the_usage_record_of_a_query_counts_its_calls() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     assert_eq!(usage(), [(1, Some(0)), (0, Some(1))]);
+}
+
+#[tokio::test]
+async fn a_declared_server_answers_over_http() {
+    let server = FakeModelServer::start().unwrap();
+    let session = Session::new().unwrap();
+    for setting in [
+        &format!("krishiv.ai.provider.local.url={}", server.url()),
+        "krishiv.ai.models.m.provider=local",
+        "krishiv.ai.models.m.model=small",
+        &format!("krishiv.ai.models.m.dimension={DIMENSION}"),
+        "krishiv.ai.model.default=m",
+    ] {
+        session.sql(&format!("SET {setting}")).await.unwrap();
+    }
+    let answers = rows(&session, "SELECT ai_complete('hello')").await.unwrap();
+    assert_eq!(answers.len(), 1);
+    assert_ne!(answers, ["NULL"]);
+    assert_eq!(server.request_count(), 1);
+    let sizes = rows(&session, "SELECT size(ai_embed('hello'))")
+        .await
+        .unwrap();
+    assert_eq!(sizes, [DIMENSION.to_string()]);
+    assert_eq!(server.request_count(), 2);
 }

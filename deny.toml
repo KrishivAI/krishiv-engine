@@ -133,6 +133,8 @@ deny = [
     # SlateDB (ADR 0019; this exception: ADR 0028 update 2026-12-17) reads its own `Settings` with figment;
     # Krishiv never calls it (krishiv-state builds `Settings` from Krishiv config keys).
     { crate = "figment", wrappers = ["slatedb"], reason = "typed config registry is our own (ADR 0028)" },
+    # The client for AI model servers (ADR 0072); every other crate goes through krishiv-ai.
+    { crate = "sarathi-provider", wrappers = ["krishiv-ai"], reason = "krishiv-ai only (ADR 0072)" },
     { crate = "chrono-tz", reason = "jiff only (ADR 0028)" },
     { crate = "pyo3-arrow", reason = "own PyCapsule bridge (ADR 0028)" },
     { crate = "arrow-pyarrow", reason = "own PyCapsule bridge (ADR 0028)" },
