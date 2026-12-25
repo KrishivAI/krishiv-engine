@@ -13,6 +13,8 @@ use lance_table_runtime::rowids::load_row_id_sequence;
 
 use super::*;
 
+mod golden;
+
 /// A table of the values 0 to 5 in one fragment.
 async fn six(folder: &Path, options: &[(&str, &str)]) -> LanceTable {
     let schema = columns();
@@ -118,6 +120,18 @@ fn deletion_files(folder: &Path) -> usize {
     std::fs::read_dir(folder.join("_deletions")).map_or(0, Iterator::count)
 }
 
+/// The stable row id of the row at `offset` of `fragment`.
+async fn stable_id(table: &LanceTable, fragment: u64, offset: i64) -> u64 {
+    let stored = table.inner.latest.as_ref().unwrap();
+    let fragment = stored
+        .get_fragment(usize::try_from(fragment).unwrap())
+        .unwrap();
+    let ids = load_row_id_sequence(stored, fragment.metadata())
+        .await
+        .unwrap();
+    ids.iter().nth(usize::try_from(offset).unwrap()).unwrap()
+}
+
 /// The row id and `a` of each row that is left, sorted by id.
 async fn ids(table: &LanceTable) -> Vec<(u64, i64)> {
     let op = RowLevelOperation::Update;
@@ -125,16 +139,10 @@ async fn ids(table: &LanceTable) -> Vec<(u64, i64)> {
     let a = all.column(0).as_primitive::<engine::Int64Type>();
     let files = all.column(1).as_binary_view();
     let offsets = all.column(2).as_primitive::<engine::Int64Type>();
-    let stored = table.inner.latest.as_ref().unwrap();
     let mut found = Vec::new();
     for ((a, file), offset) in a.values().iter().zip(files).zip(offsets.values()) {
-        let id = u64::from_be_bytes(file.unwrap().try_into().unwrap());
-        let fragment = stored.get_fragment(usize::try_from(id).unwrap()).unwrap();
-        let sequence = load_row_id_sequence(stored, fragment.metadata())
-            .await
-            .unwrap();
-        let row = sequence.iter().nth(usize::try_from(*offset).unwrap());
-        found.push((row.unwrap(), *a));
+        let fragment = u64::from_be_bytes(file.unwrap().try_into().unwrap());
+        found.push((stable_id(table, fragment, *offset).await, *a));
     }
     found.sort_unstable();
     found
