@@ -668,6 +668,7 @@ impl TableProvider for DeltaTable {
                 String::new()
             };
             files.push(DataFileIdentity {
+                name: unit.path.clone(),
                 file: scan::unit_file(engine, unit)?,
                 deletes,
             });

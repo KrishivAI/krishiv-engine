@@ -634,7 +634,7 @@ impl Source<'_> {
             .iter()
             .map(|f| i64::try_from(f.file.size).map_err(|_| internal("a file's size".to_owned())))
             .collect::<Result<Vec<_>, _>>()?;
-        let paths = files.iter().map(|f| f.file.path.as_ref().to_owned());
+        let paths = files.iter().map(|f| f.name.clone());
         let deletes = files.iter().map(|f| f.deletes.clone());
         record(
             &schema([

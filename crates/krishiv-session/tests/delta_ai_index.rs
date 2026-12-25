@@ -933,7 +933,6 @@ fn copy_moved(from: &Path, to: &Path, old: &str, new: &str) {
 /// `tests/fixtures/ai-index/v<n>` holds a table and its index as an engine wrote them in format
 /// `n` (see the README there); `KRISHIV_WRITE_FIXTURES=1` writes the folders that are missing.
 #[test]
-#[ignore = "tests/fixtures/ai-index is not written yet: files.parquet keeps the writer's folder"]
 fn an_index_written_in_each_format_is_still_read() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ai-index");
     for (format, create) in FORMATS {

@@ -568,6 +568,7 @@ impl TableProvider for IcebergTableProvider {
         for (file, entry) in s.files.iter().zip(s.entries.iter()) {
             let deletes = s.index.for_data_file(entry)?;
             files.push(DataFileIdentity {
+                name: file.path.to_string(),
                 file: file.clone(),
                 deletes: deletes_text(&deletes),
             });

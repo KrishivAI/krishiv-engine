@@ -19,6 +19,9 @@ pub struct DataFiles {
 /// One data file and its deletes.
 #[derive(Debug, Clone)]
 pub struct DataFileIdentity {
+    /// The file's name in its table, for what is stored about the file. A table format that names
+    /// files relative to the table gives that name, which stays when the table moves.
+    pub name: String,
     /// The file as a scan's row file column names it.
     pub file: FileRef,
     /// Text naming every delete applied to the file; empty when none is. Two versions of a table
