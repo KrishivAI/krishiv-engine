@@ -24,6 +24,8 @@ Stability: experimental since 0.3 for the tables and their columns. A minor rele
 | `system.caches` | cached relations and checkpoints of the session |
 | `system.resource_groups` | each resource group's limits and current load ([Resource groups](../guides/resource-groups.md)) |
 | `system.partition_advice` | the partition column the query history suggests for each table |
+| `system.pipelines` | one per deployed pipeline: owner, state, deployed version, member counts and last run; the owner sees their own, `MANAGE` on the cluster sees all ([Deploying pipelines](../guides/deploy.md)) |
+| `system.pipeline_runs` | one per pipeline run: trigger, refresh selection, status, error class and per-member outcome; the same visibility |
 | `system.capabilities` | what this build and server offer |
 
 Run `DESCRIBE system.<table>` for the columns of your version.

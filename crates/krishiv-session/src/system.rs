@@ -43,7 +43,7 @@ const SCHEMA_VERSION: &str = "1";
 const LOCAL_WORKER: &str = "local";
 
 /// Every table of the catalog.
-const TABLES: [&str; 11] = [
+const TABLES: [&str; 13] = [
     "capabilities",
     "caches",
     "catalogs",
@@ -51,6 +51,8 @@ const TABLES: [&str; 11] = [
     "metrics",
     "operators",
     "partition_advice",
+    "pipeline_runs",
+    "pipelines",
     "queries",
     "resource_groups",
     "sessions",
@@ -123,6 +125,8 @@ pub(crate) enum Kind {
     Buckets,
     /// `ARRAY<STRUCT<code: STRING, node_id: INT, operator_id: INT, message: STRING>>`.
     Hints,
+    TextList,
+    MemberRuns,
 }
 
 /// A table's columns: `(name, kind, nullable)`.
@@ -247,6 +251,8 @@ fn layout(table: &str) -> Option<Vec<(&'static str, Kind, bool)>> {
         "catalogs" => crate::system_catalogs::layout(),
         "sessions" => crate::sessions::layout(),
         "streams" => crate::streams::layout(),
+        "pipelines" => crate::system_pipelines::layout(),
+        "pipeline_runs" => crate::system_pipelines::run_layout(),
         _ => return None,
     })
 }
@@ -272,6 +278,8 @@ pub(crate) fn columns(table: &str) -> Option<Vec<TableColumn>> {
                     ),
                     Kind::Buckets => columns::buckets_type(),
                     Kind::Hints => columns::hints_type(),
+                    Kind::TextList => columns::text_list_type(),
+                    Kind::MemberRuns => columns::member_runs_type(),
                 },
                 nullable,
                 char_varchar: None,
@@ -480,6 +488,12 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
     }
     if table.eq_ignore_ascii_case("streams") {
         return crate::streams::columns(sources);
+    }
+    if table.eq_ignore_ascii_case("pipelines") {
+        return crate::system_pipelines::columns(sources);
+    }
+    if table.eq_ignore_ascii_case("pipeline_runs") {
+        return crate::system_pipelines::run_columns(sources);
     }
     if table.eq_ignore_ascii_case("partition_advice") {
         return crate::partition_advice::columns(sources);
@@ -1318,6 +1332,8 @@ pub(crate) fn provider(
                     .to_arrow(),
                     Kind::Buckets => columns::buckets_type().to_arrow(),
                     Kind::Hints => columns::hints_type().to_arrow(),
+                    Kind::TextList => columns::text_list_type().to_arrow(),
+                    Kind::MemberRuns => columns::member_runs_type().to_arrow(),
                 };
                 Field::new(*name, ty, *nullable)
             })
@@ -1398,6 +1414,12 @@ impl Catalog for SystemCatalog {
             // Two-part names only: `system.<table>`, with no namespace.
             if !id.namespace.is_empty() {
                 return Ok(None);
+            }
+            if ["pipelines", "pipeline_runs"]
+                .iter()
+                .any(|t| id.name.eq_ignore_ascii_case(t))
+            {
+                self.monitor.decide_manage().await;
             }
             if [
                 "queries",
@@ -1652,7 +1674,7 @@ impl Session {
 mod columns;
 #[cfg(test)]
 mod tests;
-pub(crate) use columns::HintRow;
+pub(crate) use columns::{HintRow, member_runs_column, text_list_column};
 
 mod caches;
 mod capabilities;

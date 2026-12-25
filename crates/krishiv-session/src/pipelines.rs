@@ -23,6 +23,11 @@ use crate::Session;
 
 use store::runs::StateChange;
 
+pub(crate) use diff::quoted;
+pub(crate) use lifecycle::{VisiblePipeline, visible_pipelines};
+pub(crate) use record::OwnerIdentity;
+pub(crate) use run_record::{MemberOutcome, RunRecord as StoredRun};
+
 pub use lifecycle::{LifecycleState, MemberRun, PipelineStatus, RunRecord};
 
 mod analysis;
@@ -38,6 +43,7 @@ pub(crate) mod run;
 mod run_record;
 mod storage;
 pub(crate) mod store;
+mod system_tests;
 
 /// The parts of a dataset's name, catalog first.
 pub type DatasetName = Vec<String>;

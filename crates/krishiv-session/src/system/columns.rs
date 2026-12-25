@@ -2,6 +2,7 @@
 //! Nested column builders of the `system` tables: histogram buckets (`system.metrics`) and advisor hints
 //! (`system.queries.hints`).
 
+use crate::pipelines::{MemberOutcome, RunStatus, quoted};
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, Int32Array, Int64Array};
@@ -123,4 +124,74 @@ pub(super) fn hints_column(rows: &[Option<&[HintRow]>]) -> ArrayRef {
         Arc::new(values),
         Some(valid),
     ))
+}
+
+/// `ARRAY<STRING>`.
+pub(crate) fn text_list_type() -> DataType {
+    DataType::Array(krishiv_types::ArrayType::new(DataType::String, false).into())
+}
+
+/// An `ARRAY<STRING>` column.
+pub(crate) fn text_list_column(rows: &[Vec<String>]) -> ArrayRef {
+    use arrow_array::{ListArray, StringViewArray};
+    use arrow_buffer::OffsetBuffer;
+    let arrow_schema::DataType::List(element) = text_list_type().to_arrow() else {
+        return arrow_array::new_null_array(&text_list_type().to_arrow(), rows.len());
+    };
+    let values = StringViewArray::from_iter_values(rows.iter().flatten());
+    let offsets = OffsetBuffer::from_lengths(rows.iter().map(Vec::len));
+    Arc::new(ListArray::new(element, offsets, Arc::new(values), None))
+}
+
+/// `ARRAY<STRUCT<member, status, refresh_id, error_class, sqlstate>>`, all strings.
+pub(crate) fn member_runs_type() -> DataType {
+    use krishiv_types::{ArrayType, StructField, StructType};
+    DataType::Array(
+        ArrayType::new(
+            DataType::Struct(StructType::new([
+                StructField::new("member", DataType::String, false),
+                StructField::new("status", DataType::String, false),
+                StructField::new("refresh_id", DataType::String, true),
+                StructField::new("error_class", DataType::String, true),
+                StructField::new("sqlstate", DataType::String, true),
+            ])),
+            false,
+        )
+        .into(),
+    )
+}
+
+/// One row per run: how each member ended.
+pub(crate) fn member_runs_column(
+    rows: &[&[MemberOutcome]],
+    status: fn(RunStatus) -> &'static str,
+) -> ArrayRef {
+    use arrow_array::{ListArray, StringViewArray, StructArray};
+    use arrow_buffer::OffsetBuffer;
+    let Some((element, fields)) = list_of_struct(member_runs_type().to_arrow()) else {
+        return arrow_array::new_null_array(&member_runs_type().to_arrow(), rows.len());
+    };
+    let all = || rows.iter().flat_map(|r| r.iter());
+    let names: Vec<String> = all().map(|m| quoted(&m.member)).collect();
+    let values = StructArray::new(
+        fields,
+        vec![
+            Arc::new(StringViewArray::from_iter_values(&names)),
+            Arc::new(StringViewArray::from_iter_values(
+                all().map(|m| status(m.status)),
+            )),
+            Arc::new(StringViewArray::from_iter(
+                all().map(|m| m.refresh_id.as_deref()),
+            )),
+            Arc::new(StringViewArray::from_iter(
+                all().map(|m| m.error.as_ref().map(|e| e.class.as_str())),
+            )),
+            Arc::new(StringViewArray::from_iter(
+                all().map(|m| m.error.as_ref().and_then(|e| e.sqlstate.as_deref())),
+            )),
+        ],
+        None,
+    );
+    let offsets = OffsetBuffer::from_lengths(rows.iter().map(|r| r.len()));
+    Arc::new(ListArray::new(element, offsets, Arc::new(values), None))
 }
