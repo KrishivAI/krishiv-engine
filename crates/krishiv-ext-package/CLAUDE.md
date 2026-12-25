@@ -1,7 +1,7 @@
 # krishiv-ext-package
 
 **Layer:** L2 (depends on `krishiv-common` only among Krishiv crates; `cargo xtask layering`).
-`krishiv-session` uses it for `INSTALL` and `SHOW EXTENSIONS`. Nothing loads a package yet: the WebAssembly host comes later.
+`krishiv-session` uses it for `INSTALL`, `LOAD` and `SHOW EXTENSIONS`. `LOAD` repeats the checks and then stops: running a component needs the WebAssembly host, which comes later.
 
 ## Purpose
 Extension packages (ADR 0064): the `.kext` file, its manifest, the allow list of publishers and the local store.
@@ -29,6 +29,7 @@ Paths are relative to this crate.
 - Packages are never unpacked to disk. The ZIP reader refuses what it does not need instead of skipping it.
 - A repository is matched by its number too: a name can be registered again by someone else.
 - The manifest asks for capabilities; it never grants them.
+- The manifest declares each function with its types and whether it is deterministic; nothing has a default. `Store::newest` picks the version `LOAD name` reads.
 
 ## ADRs (in `../krishiv-internal/adr/`)
 0064, 0028, 0029

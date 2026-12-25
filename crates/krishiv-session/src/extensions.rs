@@ -1,23 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `[FORCE] INSTALL name FROM '<file>'` and `SHOW EXTENSIONS` (ADR 0064).
+//! `[FORCE] INSTALL name FROM '<file>'`, `LOAD [EXTENSION] name | '<file>'` and `SHOW EXTENSIONS` (ADR 0064).
 //!
 //! `INSTALL` reads a package file and its signature bundle (`<file>.sigstore.json`), checks both against the
-//! runtime's `krishiv.extensions.*` settings and stores the package. Nothing of a package runs here.
+//! runtime's `krishiv.extensions.*` settings and stores the package. `LOAD` repeats
+//! every check with the settings of now, reads the signatures of the functions, and then stops with
+//! `KRISHIV_UNSUPPORTED_FEATURE`: this build has no WebAssembly host. Nothing of a package runs here.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use krishiv_common::error::KrishivError;
-use krishiv_ext_package::{Request, read_files};
+use krishiv_ext_package::{ExtensionError, Function, Refusal, Request, check, read_files};
 use krishiv_plan::analyzer::Privilege;
 use krishiv_sql::StatementClass;
-use krishiv_sql::ast::{ExtensionSource, InstallExtension};
+use krishiv_sql::ast::{ExtensionSource, InstallExtension, LoadExtension, LoadTarget};
 
 use crate::analyze::command_schema::CommandColumn;
+use crate::command::data_type;
 use crate::session::{QueryEnv, internal, unsupported_statement};
 use crate::{DataFrame, Session};
 
-/// The tier, the runtime and what an extension provides need a checked package, so they come with `LOAD`.
+/// The tier, the runtime and what an extension provides need a checked package, so they come when `LOAD` can finish.
 const SHOW_EXTENSIONS: &[CommandColumn] = &[
     CommandColumn::new("name"),
     CommandColumn::new("version"),
@@ -49,9 +52,9 @@ impl Session {
                 ));
             }
         };
-        let (package, shown) = self.readable_file(&file, env).await?;
+        let (package, shown) = self.readable_file(&file, "INSTALL FROM", env).await?;
         let (bundle, _) = self
-            .readable_file(&format!("{file}.sigstore.json"), env)
+            .readable_file(&format!("{file}.sigstore.json"), "INSTALL FROM", env)
             .await?;
         let settings = self.state.runtime.extensions.clone();
         // The names of extensions are lower case; SQL names are not case-sensitive.
@@ -88,6 +91,89 @@ impl Session {
         self.empty_frame().await
     }
 
+    /// `LOAD [EXTENSION] name` (the newest installed version) or `LOAD [EXTENSION] '<file>'`.
+    pub(crate) async fn exec_load(
+        &self,
+        statement: LoadExtension,
+        env: &QueryEnv,
+    ) -> Result<DataFrame, KrishivError> {
+        let settings = self.state.runtime.extensions.clone();
+        let checked = match statement.target {
+            LoadTarget::Name(name) => {
+                // The names of extensions are lower case; SQL names are not case-sensitive.
+                let name = name.to_ascii_lowercase();
+                self.blocking(move || {
+                    let store = settings.store()?;
+                    let verifier = settings.verifier()?;
+                    let version = store.newest(&name)?;
+                    let limit = settings.max_package_bytes;
+                    Ok(store.load(&name, &version, &settings.policy, &verifier, limit)?)
+                })
+                .await?
+            }
+            LoadTarget::Path(file) => {
+                if !is_local(&file) {
+                    return Err(unsupported_statement("LOAD from an address"));
+                }
+                let (package, shown) = self.readable_file(&file, "LOAD from", env).await?;
+                let (bundle, _) = self
+                    .readable_file(&format!("{file}.sigstore.json"), "LOAD from", env)
+                    .await?;
+                self.blocking(move || {
+                    let verifier = settings.verifier()?;
+                    let limit = settings.max_package_bytes;
+                    let (bytes, signature) = read_files(&shown, &package, &bundle, limit)?;
+                    let request = Request {
+                        shown: &shown,
+                        name: None,
+                        version: None,
+                    };
+                    let signature = signature.as_deref();
+                    let policy = &settings.policy;
+                    Ok(check(&bytes, signature, request, policy, &verifier, limit)?)
+                })
+                .await?
+            }
+        };
+        let manifest = checked.manifest();
+        for function in &manifest.provides.functions {
+            self.check_extension_function(function)
+                .map_err(|reason| ExtensionError::Invalid {
+                    extension: manifest.name.clone(),
+                    refusal: Refusal::Manifest(reason),
+                })?;
+        }
+        if checked.signer().is_none() {
+            tracing::warn!(
+                extension = %manifest.name,
+                sha256 = %checked.digest(),
+                "an unsigned extension passed the checks of LOAD (krishiv.extensions.allowUnsigned is on)"
+            );
+        }
+        Err(unsupported_statement(
+            "LOAD, which needs the WebAssembly host that this build does not have,",
+        ))
+    }
+
+    /// Whether the session could add `function`: its types are types of a function's signature, and no built-in
+    /// has its name.
+    fn check_extension_function(&self, function: &Function) -> Result<(), String> {
+        let name = &function.name;
+        if self.is_builtin_function(name) || self.is_table_only_function(name) {
+            return Err(format!(
+                "the function {name} has the name of a built-in function"
+            ));
+        }
+        let options = self.parser_options();
+        for text in function.parameters.iter().chain([&function.returns]) {
+            krishiv_sql::parse_data_type(text, &options)
+                .map_err(KrishivError::from)
+                .and_then(|spec| data_type(&spec))
+                .map_err(|e| format!("a type of the function {name} is not valid: {e}"))?;
+        }
+        Ok(())
+    }
+
     /// `SHOW EXTENSIONS`: what is stored, not whether it would still pass the checks.
     pub(crate) async fn exec_show_extensions(&self) -> Result<DataFrame, KrishivError> {
         let settings = self.state.runtime.extensions.clone();
@@ -100,16 +186,17 @@ impl Session {
     }
 
     /// The local file `text` names, with every link resolved, once the policy allows reading it, and the text
-    /// that errors name it with.
+    /// that errors name it with. `command` names the statement when the text is an address.
     async fn readable_file(
         &self,
         text: &str,
+        command: &str,
         env: &QueryEnv,
     ) -> Result<(PathBuf, String), KrishivError> {
         const CLASS: StatementClass = StatementClass::Admin;
         let at = self.locate_write_text(text, &BTreeMap::new(), env)?;
         if !at.display.starts_with("file:") {
-            return Err(unsupported_statement("INSTALL FROM an address"));
+            return Err(unsupported_statement(&format!("{command} an address")));
         }
         let checked = crate::access::physical(self, at, Privilege::Select, CLASS)?;
         crate::access::authorize_checked(self, &checked, &[Privilege::Select], CLASS).await?;

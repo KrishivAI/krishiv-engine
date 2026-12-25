@@ -1870,6 +1870,24 @@ pub enum ExtensionSource {
     Location(String),
 }
 
+/// `LOAD [EXTENSION] {name | '<path>'}` (ADR 0064; a Krishiv extension).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LoadExtension {
+    /// What to load.
+    pub target: LoadTarget,
+    /// Source text.
+    pub span: Span,
+}
+
+/// What `LOAD` loads.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum LoadTarget {
+    /// An installed extension, by its name as written.
+    Name(String),
+    /// A package file, by its path as written.
+    Path(String),
+}
+
 /// `SHOW EXTENSIONS`: the installed extensions (ADR 0064; a Krishiv extension).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ShowExtensions {

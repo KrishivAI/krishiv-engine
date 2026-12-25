@@ -275,6 +275,7 @@ fn class_of(
         | Statement::AddResource(_)
         | Statement::Call(_)
         | Statement::InstallExtension(_)
+        | Statement::LoadExtension(_)
         | Statement::AccessControl(_) => StatementClass::Admin,
     }
 }
@@ -446,6 +447,7 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
         | Statement::Undrop(_)
         | Statement::ShowDropped(_)
         | Statement::InstallExtension(_)
+        | Statement::LoadExtension(_)
         | Statement::ShowExtensions(_)
         | Statement::AccessControl(_) => Vec::new(),
         // A metric view's source and expressions are YAML text, read only when the session creates
@@ -852,6 +854,14 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
         // A procedure changes tables the engine cannot name from the call (the table is an
         // argument the procedure resolves), so a call needs the cluster right.
         Statement::AddResource(_) | Statement::Call(_) => vec![t(O::Cluster, Manage)],
+        // Until a grant on one extension exists (ADR 0064), loading needs the cluster right, as installing does.
+        Statement::LoadExtension(l) => {
+            let mut out = vec![t(O::Cluster, Manage)];
+            if let crate::ast::LoadTarget::Path(path) = &l.target {
+                out.push(t(O::Path(path), Select));
+            }
+            out
+        }
         Statement::InstallExtension(i) => {
             let mut out = vec![t(O::Cluster, Manage)];
             if let Some(crate::ast::ExtensionSource::Location(path)) = &i.source {

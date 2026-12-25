@@ -57,9 +57,25 @@ pub enum Capability {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct Provides {
-    /// Names of the SQL functions.
+    /// The SQL functions.
     #[serde(default)]
-    pub functions: Vec<String>,
+    pub functions: Vec<Function>,
+}
+
+/// A scalar SQL function an extension adds, with its signature. The types are SQL type text; whoever loads the
+/// package reads them, since this crate has no type parser.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct Function {
+    /// Its name.
+    pub name: String,
+    /// The types of its parameters, in order.
+    pub parameters: Vec<String>,
+    /// The type of its result.
+    pub returns: String,
+    /// Whether equal arguments always give an equal result. It has no default: the author decides it.
+    pub deterministic: bool,
 }
 
 /// The checked manifest of a package.
@@ -115,8 +131,9 @@ impl Manifest {
         if functions.is_empty() {
             return Err("the extension provides nothing".into());
         }
-        functions.iter().try_for_each(|name| check_name(name))?;
-        unique("function", functions)?;
+        let names: Vec<&str> = functions.iter().map(|f| f.name.as_str()).collect();
+        names.iter().try_for_each(|name| check_name(name))?;
+        unique("function", &names)?;
         Ok(())
     }
 
@@ -175,6 +192,35 @@ pub(crate) fn check_version(version: &str) -> Result<(), String> {
         "\"{}\" is not a version of the form 1.2.3 or 1.2.3-rc.1",
         version.escape_debug()
     ))
+}
+
+/// What orders two versions that pass [`check_version`]: as semantic versioning does, so a release comes after its
+/// own pre-releases. The text decides between spellings of one version (`rc.1`, `rc.01`).
+pub(crate) fn version_order(version: &str) -> impl Ord + use<> {
+    /// Numbers come before words, and compare by value: by length once leading zeros are gone.
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    enum Label {
+        Number(usize, String),
+        Word(String),
+    }
+    let (numbers, pre) = match version.split_once('-') {
+        Some((numbers, pre)) => (numbers, Some(pre)),
+        None => (version, None),
+    };
+    let numbers: Vec<u32> = numbers.split('.').flat_map(str::parse).collect();
+    let labels: Vec<Label> = pre
+        .into_iter()
+        .flat_map(|pre| pre.split('.'))
+        .map(|label| {
+            if label.bytes().all(|b| b.is_ascii_digit()) {
+                let digits = label.trim_start_matches('0');
+                Label::Number(digits.len(), digits.to_owned())
+            } else {
+                Label::Word(label.to_owned())
+            }
+        })
+        .collect();
+    (numbers, pre.is_none(), labels, version.to_owned())
 }
 
 fn unique<T: std::hash::Hash + Eq + fmt::Display>(kind: &str, items: &[T]) -> Result<(), String> {

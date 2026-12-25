@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `INSTALL` and `SHOW EXTENSIONS` (ADR 0064). `data/unsigned.kext` is a ZIP file, stored without
+//! `INSTALL`, `LOAD` and `SHOW EXTENSIONS` (ADR 0064). `data/unsigned.kext` is a ZIP file, stored without
 //! compression, of a manifest (`acme_geo` 1.2.0) and an empty WebAssembly component.
+//! `data/builtin-name.kext` and `data/unknown-type.kext` differ from it in the function they declare.
 // Unix only: a case plants a symbolic link and the paths are Unix paths.
 #![cfg(unix)]
 #![cfg(test)]
@@ -227,6 +228,88 @@ fn install_needs_manage_on_the_cluster() {
         refused(&s, &sql, "KRISHIV_INSUFFICIENT_PERMISSIONS");
     }
     assert!(!Path::new(&setup.path("store")).exists());
+}
+
+/// Where `LOAD` stops when every check has passed: nothing here can run a component yet.
+const NO_HOST: &str = "WebAssembly host";
+
+#[test]
+fn load_checks_the_package_again_and_stops_before_running_it() {
+    let setup = Setup::new();
+    let s = setup.session(&[UNSIGNED]);
+    let file = setup.path("in/geo.kext");
+    refused(&s, "LOAD acme_geo", "KRISHIV_EXTENSION_NOT_AVAILABLE");
+    // A file is loaded without being installed.
+    for sql in [
+        format!("LOAD '{file}'"),
+        format!("LOAD EXTENSION 'file://{file}'"),
+    ] {
+        refused(&s, &sql, NO_HOST);
+        refused(&s, &sql, "KRISHIV_UNSUPPORTED_FEATURE");
+    }
+    assert!(run(&s, "SHOW EXTENSIONS").unwrap().is_empty());
+    run(&s, &format!("INSTALL acme_geo FROM '{file}'")).unwrap();
+    for sql in ["LOAD acme_geo", "LOAD EXTENSION ACME_geo"] {
+        refused(&s, sql, NO_HOST);
+    }
+    // No function was added.
+    assert!(run(&s, "SELECT acme_distance(1D, 2D)").is_err());
+    // What one engine accepted, an engine with stricter settings refuses.
+    let strict = setup.session(&[]);
+    for sql in ["LOAD acme_geo".to_owned(), format!("LOAD '{file}'")] {
+        refused(&strict, &sql, "the package is not signed");
+    }
+    refused(&s, "LOAD other", "KRISHIV_EXTENSION_NOT_AVAILABLE");
+    refused(
+        &s,
+        &format!("LOAD '{}'", setup.path("in/none.kext")),
+        "KRISHIV_EXTENSION_NOT_AVAILABLE",
+    );
+    for address in ["https://example.com/geo.kext", "s3://bucket/geo.kext"] {
+        refused(&s, &format!("LOAD '{address}'"), "LOAD from an address");
+    }
+}
+
+#[test]
+fn load_refuses_functions_the_session_cannot_add() {
+    let setup = Setup::new();
+    let s = setup.session(&[UNSIGNED]);
+    for (package, part) in [
+        (
+            include_bytes!("data/builtin-name.kext").as_slice(),
+            "the function abs has the name of a built-in function",
+        ),
+        (
+            include_bytes!("data/unknown-type.kext").as_slice(),
+            "a type of the function acme_distance is not valid",
+        ),
+    ] {
+        fs::write(setup.path("in/geo.kext"), package).unwrap();
+        let sql = format!("LOAD '{}'", setup.path("in/geo.kext"));
+        refused(&s, &sql, part);
+        refused(&s, &sql, "KRISHIV_EXTENSION_INVALID");
+    }
+}
+
+#[test]
+fn load_needs_manage_on_the_cluster_and_its_paths() {
+    let setup = Setup::new();
+    let install = format!("INSTALL acme_geo FROM '{}'", setup.path("in/geo.kext"));
+    run(&setup.session(&[UNSIGNED]), &install).unwrap();
+    let no_manage = Session::builder()
+        .runtime(setup.runtime(&[UNSIGNED]))
+        .access_policy(Arc::new(NoManage))
+        .build()
+        .unwrap();
+    // Refused the same way whether or not there is such an extension or file.
+    for target in ["acme_geo", "other", "'/none.kext'"] {
+        let sql = format!("LOAD {target}");
+        refused(&no_manage, &sql, "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    }
+    let roots = setup.path("in");
+    let by_roots = setup.session(&[UNSIGNED, ("krishiv.io.local.allowedRoots", &roots)]);
+    let outside = format!("LOAD '{}'", setup.path("out/geo.kext"));
+    refused(&by_roots, &outside, "KRISHIV_INSUFFICIENT_PERMISSIONS");
 }
 
 /// A file of our release 0.3.2 with the attestation our release workflow made for it. Only a workflow run

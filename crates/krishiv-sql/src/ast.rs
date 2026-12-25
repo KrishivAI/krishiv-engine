@@ -216,6 +216,8 @@ pub enum Statement {
     ShowDropped(ShowDropped),
     /// `[FORCE] INSTALL name [FROM source] [VERSION 'v']` (a Krishiv extension).
     InstallExtension(InstallExtension),
+    /// `LOAD [EXTENSION] ..` (ADR 0064).
+    LoadExtension(LoadExtension),
     /// `SHOW EXTENSIONS` (a Krishiv extension).
     ShowExtensions(ShowExtensions),
 }
@@ -274,6 +276,7 @@ impl Statement {
             Self::Undrop(u) => u.span,
             Self::ShowDropped(s) => s.span,
             Self::InstallExtension(i) => i.span,
+            Self::LoadExtension(l) => l.span,
             Self::ShowExtensions(s) => s.span,
         }
     }

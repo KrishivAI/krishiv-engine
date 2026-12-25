@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `INSTALL` and `SHOW EXTENSIONS` (ADR 0064; a Krishiv extension: open Spark has no such grammar, so these are
+//! `INSTALL`, `LOAD` and `SHOW EXTENSIONS` (ADR 0064; a Krishiv extension: open Spark has no such grammar, so these are
 //! Krishiv-authored goldens of the syntax and the classes). Statements Spark parses are unchanged.
 #![expect(clippy::panic, reason = "test code")]
 
-use krishiv_sql::ast::{ExtensionSource, Statement};
+use krishiv_sql::ast::{ExtensionSource, LoadTarget, Statement};
 use krishiv_sql::{ParserOptions, StatementClass, classify, parse_statement};
 
 fn parse(sql: &str) -> Statement {
@@ -49,6 +49,32 @@ fn install_names_the_extension_its_source_and_its_version() {
 }
 
 #[test]
+fn load_names_an_installed_extension_or_a_file() {
+    let name = |n: &str| LoadTarget::Name(n.into());
+    for (sql, target) in [
+        ("LOAD geo", name("geo")),
+        ("load extension geo;", name("geo")),
+        ("LOAD EXTENSION data", name("data")),
+        ("LOAD '/x/geo.kext'", LoadTarget::Path("/x/geo.kext".into())),
+        (
+            "LOAD EXTENSION '/x/geo.kext'",
+            LoadTarget::Path("/x/geo.kext".into()),
+        ),
+    ] {
+        let statement = parse(sql);
+        assert_eq!(classify(&statement), StatementClass::Admin, "{sql}");
+        let Statement::LoadExtension(l) = statement else {
+            panic!("{sql}: {statement:?}")
+        };
+        assert_eq!(l.target, target, "{sql}");
+    }
+    assert!(matches!(
+        parse("LOAD DATA INPATH '/x' INTO TABLE t"),
+        Statement::LoadData(_)
+    ));
+}
+
+#[test]
 fn show_extensions_only_reads() {
     for sql in ["SHOW EXTENSIONS", "show extensions;"] {
         let statement = parse(sql);
@@ -67,6 +93,13 @@ fn incomplete_statements_and_explain_are_syntax_errors() {
         "INSTALL geo VERSION 1",
         "INSTALL geo VERSION '1' FROM core",
         "INSTALL geo, h3",
+        "LOAD",
+        "LOAD;",
+        "LOAD EXTENSION",
+        "LOAD DATA",
+        "LOAD geo VERSION '1.2.0'",
+        "LOAD geo, h3",
+        "EXPLAIN LOAD geo",
         "SHOW EXTENSIONS LIKE 'g'",
         "EXPLAIN INSTALL geo",
     ] {
@@ -82,6 +115,7 @@ fn the_words_stay_usable_as_names() {
     for sql in [
         "SELECT install, force, extensions, core, community FROM install",
         "SELECT 1 AS install",
+        "SELECT load, extension FROM load",
         "CREATE TABLE extensions (force INT)",
         "SHOW TABLES IN extensions",
     ] {
@@ -89,10 +123,13 @@ fn the_words_stay_usable_as_names() {
         assert!(
             !matches!(
                 statement,
-                Statement::InstallExtension(_) | Statement::ShowExtensions(_)
+                Statement::InstallExtension(_)
+                    | Statement::LoadExtension(_)
+                    | Statement::ShowExtensions(_)
             ),
             "{sql}"
         );
     }
+    parse("BEGIN load: BEGIN SELECT 1; END load; END");
     parse("BEGIN install: BEGIN SELECT 1; END install; END");
 }

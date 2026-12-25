@@ -22,7 +22,7 @@ pub use check::{
 };
 pub use digest::Digest;
 pub use error::{ExtensionError, Mismatch, Refusal};
-pub use manifest::{ApiVersion, Capability, HOST_API, Manifest, Provides, Runtime};
+pub use manifest::{ApiVersion, Capability, Function, HOST_API, Manifest, Provides, Runtime};
 pub use settings::{Mode, Settings};
 pub use sigstore::SigstoreVerifier;
 pub use store::{Installed, Store, read_files};

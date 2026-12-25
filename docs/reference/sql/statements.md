@@ -125,10 +125,12 @@ nothing for the schema's tables.
 
 ## Extensions
 
-New in 0.4.0. `INSTALL` checks a signed extension package and stores it; `SHOW EXTENSIONS` lists what is stored.
+New in 0.4.0. `INSTALL` checks a signed extension package and stores it; `LOAD` checks one again;
+`SHOW EXTENSIONS` lists what is stored.
 
 ```text
 [FORCE] INSTALL <name> FROM '<path of a .kext file>' [VERSION '<version>']
+LOAD [EXTENSION] <name> | '<path of a .kext file>'
 SHOW EXTENSIONS
 ```
 
@@ -142,7 +144,8 @@ SHOW EXTENSIONS;
 - `FORCE` replaces an installed version that came from another file. It skips no check.
 - `INSTALL` without `FROM`, and `FROM CORE`, `FROM COMMUNITY` or a remote address, parse but fail with
   `KRISHIV_UNSUPPORTED_FEATURE`.
-- An installed extension cannot be loaded yet: there is no `LOAD` statement.
+- An extension cannot be used yet. `LOAD` repeats the checks on the newest installed version, or on a file, and then
+  fails with `KRISHIV_UNSUPPORTED_FEATURE`. `LOAD DATA` is Spark's statement, not an extension named `data`.
 
 Which packages are accepted, and who may install them: [Install extensions](../../guides/extensions.md).
 

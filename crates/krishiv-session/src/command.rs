@@ -1694,7 +1694,7 @@ fn origin(source: krishiv_plan::SourceId, span: Span) -> Origin {
 
 /// The type `spec` names. `CHAR` and `VARCHAR` are for table schemas only:
 /// Spark rejects them in a function's signature.
-fn data_type(spec: &DataTypeSpec) -> Result<DataType, KrishivError> {
+pub(crate) fn data_type(spec: &DataTypeSpec) -> Result<DataType, KrishivError> {
     if spec.has_char_or_varchar() {
         return Err(UnsupportedCharOrVarcharAsString {}.into());
     }

@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::check::{CheckedPackage, Request, VerifyBundle, check};
 use crate::digest::Digest;
 use crate::error::{ExtensionError, Refusal};
-use crate::manifest::{check_name, check_version};
+use crate::manifest::{check_name, check_version, version_order};
 use crate::trust::TrustPolicy;
 
 /// The version of the folder layout.
@@ -170,6 +170,29 @@ impl Store {
             verifier,
             max_bytes,
         )
+    }
+
+    /// The newest installed version of an extension, in the order of semantic versioning. Nothing is checked here;
+    /// [`Store::load`] does that, and does not fall back to an older version when it refuses this one.
+    ///
+    /// # Errors
+    /// [`ExtensionError::NotAvailable`] when no version is installed or the store cannot be read.
+    pub fn newest(&self, name: &str) -> Result<String, ExtensionError> {
+        check_name(name).map_err(|reason| ExtensionError::not_available(name, reason))?;
+        let folder = self.root.join(name);
+        let found = || -> std::io::Result<Option<String>> {
+            let mut versions = folders(&folder, check_version)?;
+            versions.sort_by_cached_key(|version| version_order(version));
+            for version in versions.into_iter().rev() {
+                if !installed(&folder.join(&version))?.is_empty() {
+                    return Ok(Some(version));
+                }
+            }
+            Ok(None)
+        };
+        found()
+            .map_err(|e| unreadable(name, &e))?
+            .ok_or_else(|| ExtensionError::not_available(name, "it is not installed"))
     }
 
     /// The packages in the store, sorted by name and version (as text). Anything else in the folder is left out.

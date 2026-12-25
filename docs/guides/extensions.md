@@ -1,5 +1,5 @@
 ---
-description: "Install signed extension packages with INSTALL, choose whose packages are accepted, and see what is installed."
+description: "Install signed extension packages with INSTALL, check them with LOAD, choose whose packages are accepted, and see what is installed."
 ---
 
 # Install extensions
@@ -7,8 +7,8 @@ description: "Install signed extension packages with INSTALL, choose whose packa
 An extension is a package file, `<name>.kext`, that carries a WebAssembly component and a manifest. Krishiv checks the
 package and its signature before it stores it. This is new in 0.4.0.
 
-**In this version an extension can be installed and listed, but not used.** There is no `LOAD` statement yet, so
-installing one adds no functions.
+**In this version an extension can be installed and listed, but not used.** `LOAD` checks a package and then stops with
+`KRISHIV_UNSUPPORTED_FEATURE`, because Krishiv cannot run the component yet. No extension adds functions.
 
 ## Install a package
 
@@ -45,6 +45,40 @@ FORCE INSTALL acme_geo FROM '/opt/krishiv/rebuilt/acme_geo-1.2.0.kext';
 ```
 
 `FORCE` skips none of the checks.
+
+## Check a package with LOAD
+
+`LOAD` takes the name of an installed extension, or the path of a package file that need not be installed:
+
+<!-- no-run: needs a signed package file -->
+```sql
+LOAD acme_geo;
+LOAD '/opt/krishiv/acme_geo-1.2.0.kext';
+```
+
+- A name means the newest installed version. A pre-release such as `1.2.0-rc.1` is older than `1.2.0`.
+- Every check of `INSTALL` is made again with the current settings. A package whose publisher you removed, or whose
+  digest you blocked, is refused although it is installed. An older version is not used instead.
+- The functions in the manifest are checked too. One that has the name of a built-in function, or a type that Krishiv
+  does not know, makes `LOAD` fail with `KRISHIV_EXTENSION_INVALID`.
+- When all checks pass, `LOAD` fails with `KRISHIV_UNSUPPORTED_FEATURE`, as described above.
+
+`LOAD EXTENSION acme_geo` means the same. Write it that way for an extension named `data`, because `LOAD DATA` is
+Spark's statement.
+
+### The functions in a manifest
+
+The manifest of a package declares each function. All four fields are required:
+
+```toml
+[[provides.functions]]
+name = "acme_distance"
+parameters = ["DOUBLE", "DOUBLE"]
+returns = "DOUBLE"
+deterministic = true
+```
+
+`deterministic` says whether equal arguments always give an equal result.
 
 ## Choose whose packages are accepted
 
@@ -95,23 +129,23 @@ engine that uses the same folder sees the same packages.
 In an embedded engine you can set `krishiv.extensions.allowUnsigned` to `true` to install a package that has no
 signature. The engine writes a warning to its log. A server does not start with this setting.
 
-## Who may install on a server
+## Who may install and load on a server
 
-- `INSTALL` needs `MANAGE` on the cluster. Without it the statement fails with `KRISHIV_INSUFFICIENT_PERMISSIONS`,
-  whether or not the file exists.
-- The user also needs read access to the package and to its signature bundle. When `krishiv.io.local.allowedRoots` is
+- `INSTALL` and `LOAD` need `MANAGE` on the cluster. Without it the statement fails with
+  `KRISHIV_INSUFFICIENT_PERMISSIONS`, whether or not the extension or the file exists.
+- For a statement that names a file, the user also needs read access to the package and to its signature bundle. When `krishiv.io.local.allowedRoots` is
   set, both must be inside those folders, after symbolic links are followed. See
   [Securing a single-node server](single-node-server-security.md#path-confinement).
 - `SHOW EXTENSIONS` only reads. It needs no administrator rights.
 
-## When an installation fails
+## When INSTALL or LOAD fails
 
 Nothing is stored when a check fails.
 
 | Error | Cause |
 |---|---|
-| `KRISHIV_EXTENSION_NOT_AVAILABLE` | The package file does not exist or cannot be read, or the store cannot be written. |
-| `KRISHIV_EXTENSION_INVALID` | A check refused the package: its signature, publisher, name, version, size or manifest. The message says which. |
-| `KRISHIV_UNSUPPORTED_FEATURE` | The source is not a local file. |
+| `KRISHIV_EXTENSION_NOT_AVAILABLE` | The package file does not exist or cannot be read, the extension is not installed, or the store cannot be read or written. |
+| `KRISHIV_EXTENSION_INVALID` | A check refused the package: its signature, publisher, name, version, size, manifest or functions. The message says which. |
+| `KRISHIV_UNSUPPORTED_FEATURE` | The source is not a local file, or `LOAD` passed all checks and stopped. |
 | `KRISHIV_INVALID_CONFIG_VALUE` | A `krishiv.extensions.*` setting is wrong. |
-| `KRISHIV_INSUFFICIENT_PERMISSIONS` | The user may not install extensions on this server. |
+| `KRISHIV_INSUFFICIENT_PERMISSIONS` | The user may not install or load extensions on this server, or may not read the file. |

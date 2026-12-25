@@ -18,8 +18,18 @@ api = "1.0"
 runtime = "wasm"
 capabilities = ["net:connect:api.acme.example:443", "secret:read:acme"]
 
-[provides]
-functions = ["acme_distance"]
+[[provides.functions]]
+name = "acme_distance"
+parameters = ["DOUBLE", "DOUBLE"]
+returns = "DOUBLE"
+deterministic = true
+"#;
+/// The part of [`MANIFEST`] that declares its function.
+const FUNCTION: &str = r#"[[provides.functions]]
+name = "acme_distance"
+parameters = ["DOUBLE", "DOUBLE"]
+returns = "DOUBLE"
+deterministic = true
 "#;
 const COMPONENT: &[u8] = b"\0asm\x0d\0\x01\0";
 const BUNDLE: &[u8] = b"bundle";
@@ -374,8 +384,20 @@ fn malformed_manifests_are_refused() {
         ("api.acme.example:443", "*:443"),
         ("api.acme.example:443", "api.acme.example:0"),
         ("secret:read:acme", "net:connect:api.acme.example:443"),
-        ("[\"acme_distance\"]", "[]"),
-        ("[\"acme_distance\"]", "[\"a\", \"a\"]"),
+        (FUNCTION, "[provides]\nfunctions = []\n"),
+        (FUNCTION, "[provides]\nfunctions = [\"acme_distance\"]\n"),
+        ("name = \"acme_distance\"", "name = \"acme distance\""),
+        ("returns = \"DOUBLE\"\n", ""),
+        ("deterministic = true\n", ""),
+        (
+            "deterministic = true",
+            "deterministic = true\nvolatile = true",
+        ),
+        (
+            "deterministic = true\n",
+            "deterministic = true\n[[provides.functions]]\nname = \"acme_distance\"\nparameters = []\n\
+             returns = \"INT\"\ndeterministic = true\n",
+        ),
     ];
     for (from, to) in cases {
         let manifest = MANIFEST.replace(from, to);
@@ -641,6 +663,49 @@ fn the_store_lists_what_is_installed() {
         digest,
     };
     assert_eq!(store.list().unwrap(), [expected]);
+}
+
+#[test]
+fn the_newest_version_is_the_one_semantic_versioning_puts_last() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::new(home.path());
+    let newest = || store.newest("acme_geo").map_err(|e| e.to_string());
+    assert!(newest().unwrap_err().contains("it is not installed"));
+    let verifier = |package: &[u8]| Signed(Digest::of(package), signer());
+    // Each is newer than all before it, also where its text sorts lower.
+    let versions = [
+        "1.2.0-1",
+        "1.2.0-9",
+        "1.2.0-10",
+        "1.2.0-beta",
+        "1.2.0-rc",
+        "1.2.0-rc.2",
+        "1.2.0-rc.10",
+        "1.2.0",
+        "1.9.0",
+        "1.10.0-rc.1",
+        "1.10.0",
+        "10.0.0",
+    ];
+    for version in versions {
+        let package = package_with(&MANIFEST.replace("1.2.0", version));
+        store
+            .install(
+                &package,
+                Some(BUNDLE),
+                ANY,
+                &policy(),
+                &verifier(&package),
+                LIMIT,
+                false,
+            )
+            .unwrap();
+        assert_eq!(newest().unwrap(), version);
+    }
+    // A folder without a package is not an installed version.
+    fs::create_dir_all(home.path().join("extensions/v1/wasm/acme_geo/11.0.0")).unwrap();
+    assert_eq!(newest().unwrap(), "10.0.0");
+    assert!(store.newest("../acme_geo").is_err());
 }
 
 #[test]
