@@ -116,7 +116,8 @@ fn kept_order(node: &PhysNode, order: &[OrderKey], layout: &[AttrId]) -> Vec<Ord
         | PhysNode::Sample { .. }
         | PhysNode::CollectMetrics { .. }
         | PhysNode::Window { .. }
-        | PhysNode::WindowGroupLimit { .. } => order
+        | PhysNode::WindowGroupLimit { .. }
+        | PhysNode::KeyedMerge { .. } => order
             .iter()
             .take_while(|k| layout.contains(&k.attr))
             .copied()
@@ -1211,16 +1212,6 @@ impl<'a> Planner<'a> {
             .checked_add(1)
             .ok_or_else(|| internal("scan id overflow"))?;
         Ok(id)
-    }
-
-    fn scan(
-        &mut self,
-        plan: &Arc<LogicalPlan>,
-        scan: &krishiv_plan::Scan,
-        filter: Option<&Arc<Expr>>,
-        demand: Option<&HashSet<AttrId>>,
-    ) -> Result<Planned> {
-        self.scan_reading(plan, scan, filter, false, demand)
     }
 
     /// A scan; with `row_id`, its output ends in the row id, in two columns

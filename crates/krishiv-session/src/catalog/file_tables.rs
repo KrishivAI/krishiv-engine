@@ -94,6 +94,11 @@ impl QueryCatalog {
                     .await?;
                 continue;
             }
+            if crate::hudi::is_hudi(source) {
+                // Boxed: every query's future holds this one, with or without a Hudi table.
+                Box::pin(self.scans.hudi.open_scanned(source, table)).await?;
+                continue;
+            }
             let ReadSource::Files {
                 format,
                 paths,

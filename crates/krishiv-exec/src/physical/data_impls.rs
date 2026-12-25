@@ -128,6 +128,7 @@ plan_data!(enum PhysNode {
     TopN { input, keys, limit, bound },
     Window { input, window },
     WindowGroupLimit { input, limit },
+    KeyedMerge { input, merge },
     Aggregate { input, aggregate },
     HashJoin(join),
     SortMergeJoin(join),

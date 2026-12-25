@@ -408,7 +408,7 @@ pub(crate) fn node_demand(node: &LogicalPlan) -> Option<HashSet<AttrId>> {
 }
 
 /// `scan` reading only the columns in `demand`, or `None` when that is every column or none.
-pub(super) fn narrow_scan(
+pub(crate) fn narrow_scan(
     scan: &krishiv_plan::Scan,
     demand: &HashSet<AttrId>,
 ) -> Option<krishiv_plan::Scan> {

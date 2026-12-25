@@ -14,6 +14,7 @@ krishiv-optimizer
 krishiv-exec
 krishiv-connectors-iceberg
 krishiv-connectors-delta
+krishiv-connectors-hudi
 krishiv-plan-codec
 krishiv-udf-pool
 krishiv-sql

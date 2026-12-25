@@ -387,7 +387,7 @@ fn visit_calls_in(e: &Expr, f: &mut dyn FnMut(&Expr), seen: &mut HashSet<usize>)
 }
 
 /// `conjuncts` joined by `AND`; `None` when there are none.
-fn conjoined(conjuncts: Vec<Arc<Expr>>) -> Option<Arc<Expr>> {
+pub(super) fn conjoined(conjuncts: Vec<Arc<Expr>>) -> Option<Arc<Expr>> {
     conjuncts.into_iter().reduce(|l, r| {
         let nullable = nullable_of(&l) || nullable_of(&r);
         Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(

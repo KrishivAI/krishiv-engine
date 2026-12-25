@@ -65,8 +65,8 @@ use crate::join::{
 use crate::loops::UnionLoopSource;
 use crate::operator::{Operator, Sink, Source};
 use crate::operators::{
-    FileWrite, FileWriteSink, FilterPushdown, LateFetch, Predicate, RuntimeFilters, Sample,
-    ScanPushdown, ScanPushdowns, Sort, SortKey,
+    FileWrite, FileWriteSink, FilterPushdown, KeyedMerge, LateFetch, Predicate, RuntimeFilters,
+    Sample, ScanPushdown, ScanPushdowns, Sort, SortKey,
 };
 use crate::pipeline::{ExecNode, PipelineBuilder};
 use crate::planner::TableProviderResolver;
@@ -1286,6 +1286,11 @@ impl Instantiation<'_> {
                 };
                 let op = group_limit_op(&input.schema, limit)?;
                 Ok(operator(input, op))
+            }
+            PhysNode::KeyedMerge { input, merge } => {
+                let input = self.node(input)?;
+                let op = KeyedMerge::new(Arc::clone(&input.schema), merge)?;
+                Ok(operator(input, Arc::new(op)))
             }
             PhysNode::LateFetch {
                 input,
