@@ -71,6 +71,15 @@ two lines, with no internal function names, internal plans or competitor names. 
 requires a fragment, or the `no-changelog` label for a CI-only or docs-only change. Release assembles the
 fragments into `CHANGELOG.md` (`changelog.d/README.md` lists the types).
 
+## Dependency features and debug info
+
+- After you add, remove or upgrade a dependency, or change its features, run `cargo hakari generate` (once:
+  `cargo install cargo-hakari --locked`) and commit the result. It rewrites `crates/krishiv-workspace-hack`, a
+  dev-dependency that gives `cargo nextest run -p <crate>` the third-party features of the workspace build, so the two
+  share compiled packages. The `layering` job fails when the file is stale. No shipped binary or wheel depends on it.
+- Dev and test builds keep line tables only: backtraces and panics name file and line, but a debugger shows no
+  variables. To inspect variables, build with `CARGO_PROFILE_DEV_DEBUG=2`.
+
 ## Fuzzing and mutation testing
 
 Nightly CI fuzzes every target of `fuzz/` for an hour and the kernels differential fuzzer for ten minutes; a weekly
