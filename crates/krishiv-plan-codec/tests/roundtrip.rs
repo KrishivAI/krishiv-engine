@@ -12,8 +12,10 @@ use std::sync::Arc;
 
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::aggregate::AggregateOutput;
-use krishiv_exec::physical::{AggregatePlan, PhysNode, PhysicalPlan, ProjectItemPlan};
-use krishiv_plan::{AttrId, Expr, Literal, ReadSource, TableVersionSpec, TimeTravel};
+use krishiv_exec::physical::{
+    AggregatePlan, PhysNode, PhysicalPlan, ProjectItemPlan, ScanId, VectorSearchPlan,
+};
+use krishiv_plan::{AttrId, Expr, Literal, ReadSource, Scan, TableVersionSpec, TimeTravel};
 use krishiv_plan_codec::proto as pb;
 use krishiv_plan_codec::{
     CodecError, FORMAT_VERSION, Feature, FeatureKind, Limits, MIN_READER_VERSION,
@@ -79,7 +81,12 @@ variants!(
     StreamIncAggregate,
     StreamDistinct,
     StreamRecomputeGroups,
+    VectorSearchLoop,
 );
+
+/// The variants the encoder refuses: they run only in the process that
+/// planned them, so they have a refusal test and no round-trip case.
+const REFUSED: &[Variant] = &[Variant::VectorSearchLoop];
 
 fn variant_of(node: &PhysNode) -> Variant {
     match node {
@@ -125,6 +132,7 @@ fn variant_of(node: &PhysNode) -> Variant {
         PhysNode::StreamIncAggregate(_) => Variant::StreamIncAggregate,
         PhysNode::StreamDistinct(_) => Variant::StreamDistinct,
         PhysNode::StreamRecomputeGroups(_) => Variant::StreamRecomputeGroups,
+        PhysNode::VectorSearchLoop(_) => Variant::VectorSearchLoop,
     }
 }
 
@@ -157,8 +165,49 @@ fn every_variant_has_a_case_and_round_trips() {
     }
     seen.sort();
     seen.dedup();
-    let missing: Vec<_> = ALL.iter().filter(|v| !seen.contains(v)).collect();
+    let missing: Vec<_> = ALL
+        .iter()
+        .filter(|v| !seen.contains(v) && !REFUSED.contains(v))
+        .collect();
     assert!(missing.is_empty(), "no round-trip case for {missing:?}");
+}
+
+/// A search through an AI index opens the index in the process that planned
+/// it, so the encoder refuses it, at the root and below another node.
+#[test]
+fn a_search_through_an_ai_index_is_refused() {
+    let search = || {
+        PhysNode::VectorSearchLoop(Box::new(VectorSearchPlan {
+            id: 0,
+            input: Box::new(inventory::scan()),
+            scan: ScanId(0),
+            table: Scan {
+                source: ReadSource::table(vec!["docs".to_owned()], BTreeMap::new()),
+                output: Vec::new(),
+                version: None,
+                variant_requests: Vec::new(),
+                approx_nearest: None,
+            },
+            column: "v".to_owned(),
+            index: "by_v".to_owned(),
+            query: Arc::from([1.0_f32]),
+            top_k: 1,
+            probe: 1,
+            score: 0,
+            quiet: false,
+            layout: vec![AttrId(1)],
+        }))
+    };
+    let below = PhysNode::Union {
+        inputs: vec![search()],
+    };
+    for node in [search(), below] {
+        let e = encode(&plan_of(node)).unwrap_err();
+        assert!(
+            matches!(&e, CodecError::Unsupported(what) if what.contains("AI index")),
+            "{e}"
+        );
+    }
 }
 
 /// A scan's wait for a runtime filter survives the wire. The field is

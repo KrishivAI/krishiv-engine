@@ -1347,17 +1347,22 @@ impl Session {
                 return Ok(done);
             }
         }
-        if matches!(
-            a.action,
-            AlterTableAction::CreateRef(_) | AlterTableAction::DropRef { .. }
-        ) {
-            return self.exec_alter_refs(a).await;
+        if let Some(done) = Box::pin(self.alter_ref_or_index(a, original, &env)).await? {
+            return Ok(done);
         }
         let (name, table) = self.altered_table(a, &env)?;
         #[cfg(feature = "delta")]
         if is_delta_table(&table) {
             return self
                 .alter_delta_table(a, &name, &table, original, &env)
+                .await;
+        }
+        #[cfg(feature = "lance")]
+        if lance_alter::is_lance_table(&table)
+            && !matches!(a.action, AlterTableAction::RenameTo { .. })
+        {
+            return self
+                .alter_lance_table(a, &name, &table, original, &env)
                 .await;
         }
         let mut changed = (*table).clone();
@@ -1747,6 +1752,10 @@ impl Session {
         if let Some(table) = self.delta_alterable(a, &name, operation, env)? {
             return Ok((name, table));
         }
+        #[cfg(feature = "lance")]
+        if let Some(table) = self.lance_alterable(a, &name, operation, env)? {
+            return Ok((name, table));
+        }
         let table = self.table_for_write(&name, operation, env)?;
         Ok((name, table))
     }
@@ -1952,6 +1961,8 @@ mod insert_parameters;
 mod view_insert;
 mod writes;
 
+#[cfg(any(feature = "delta", feature = "lance"))]
+mod column_path;
 mod create;
 pub(crate) use create::with_default_collation;
 #[cfg(feature = "delta")]
@@ -1968,6 +1979,11 @@ mod delta_options;
 #[cfg(feature = "delta")]
 mod delta_writes;
 mod insert_default;
+#[cfg(feature = "lance")]
+mod lance_alter;
+mod lance_index;
+#[cfg(feature = "lance")]
+mod lance_writes;
 #[cfg(feature = "delta")]
 pub(crate) use delta_writes::{DeltaTarget, delta_source};
 
