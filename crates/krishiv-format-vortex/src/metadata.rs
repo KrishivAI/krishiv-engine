@@ -9,7 +9,6 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef, TimeUnit};
-use bytes::Bytes;
 use futures::FutureExt as _;
 use krishiv_io::{
     FileMetadata, FileRef, FileStatistics, FormatError, FormatResult, IoContext, Precision,
@@ -84,6 +83,14 @@ impl VortexMetadata {
     }
 }
 
+#[cfg(test)]
+impl VortexMetadata {
+    /// The bytes read for the footer, without the rest of `heap_size`.
+    pub(crate) fn footer_bytes(&self) -> usize {
+        self.footer_bytes
+    }
+}
+
 impl FileMetadata for VortexMetadata {
     fn schema(&self) -> SchemaRef {
         Arc::clone(&self.schema)
@@ -122,6 +129,8 @@ pub async fn read_metadata(io: &IoContext, file: &FileRef) -> FormatResult<Arc<V
         Ok(Footer::deserializer(ByteBuffer::from(tail), session.clone()).with_size(file.size))
     })?;
     let mut reads = 0;
+    // The later reads stay reserved until the parse ends, as the tail does.
+    let mut prefixes = Vec::new();
     let footer = loop {
         let step = contain("footer", || {
             deserializer
@@ -144,7 +153,13 @@ pub async fn read_metadata(io: &IoContext, file: &FileRef) -> FormatResult<Arc<V
                     )));
                 }
                 let range = byte_range(offset, len, file.size)?;
-                let more = fetch(io, file, range).await?;
+                let read = io
+                    .get_ranges_held(file, std::slice::from_ref(&range))
+                    .await?;
+                let more = read.first().cloned().ok_or_else(|| {
+                    FormatError::CorruptFooter("the store returned no bytes".to_owned())
+                })?;
+                prefixes.push(read);
                 footer_bytes += more.len();
                 contain("footer", || {
                     deserializer.prefix_data(ByteBuffer::from(more));
@@ -176,7 +191,7 @@ pub async fn read_metadata(io: &IoContext, file: &FileRef) -> FormatResult<Arc<V
         let schema = retyped(&exported, engine_type);
         Ok((Arc::new(schema), Arc::new(exported), encoded, splits))
     })?;
-    drop(held);
+    drop((held, prefixes));
     Ok(Arc::new(VortexMetadata {
         schema,
         exported,
@@ -296,13 +311,6 @@ fn byte_range(offset: u64, len: usize, size: u64) -> FormatResult<Range<u64>> {
                 "Vortex footer asks for {len} bytes at {offset}, past the file's {size}"
             ))
         })
-}
-
-async fn fetch(io: &IoContext, file: &FileRef, range: Range<u64>) -> FormatResult<Bytes> {
-    let mut parts = io.get_ranges(file, std::slice::from_ref(&range)).await?;
-    parts
-        .pop()
-        .ok_or_else(|| FormatError::CorruptFooter("the store returned no bytes".to_owned()))
 }
 
 /// [`contain_as`] for the steps over the footer.

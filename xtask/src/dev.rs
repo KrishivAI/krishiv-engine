@@ -522,16 +522,21 @@ fn libclang_under(dir: &Path, depth: u32) -> Option<PathBuf> {
         .find_map(|e| libclang_under(&e.path(), depth - 1))
 }
 
+/// What `LIBCLANG_PATH` names: a libclang file, or a directory holding one.
+fn libclang_at(path: PathBuf) -> Option<PathBuf> {
+    if path.is_file() {
+        let named = path.file_name().and_then(|n| n.to_str());
+        return named.is_some_and(is_libclang_file).then_some(path);
+    }
+    libclang_under(&path, 0)
+}
+
 /// libclang where `clang-sys` looks for it on Linux: `LIBCLANG_PATH`, then
 /// `llvm-config --libdir`, then `/usr/lib*` and `/usr/local/lib*` and two
 /// levels below them.
 fn find_libclang(root: &Path) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("LIBCLANG_PATH").map(PathBuf::from) {
-        return if p.is_file() {
-            Some(p)
-        } else {
-            libclang_under(&p, 0)
-        };
+        return libclang_at(p);
     }
     if let Some(dir) = probe("llvm-config", &["--libdir"], root)
         && let Some(found) = libclang_under(Path::new(dir.trim()), 0)
@@ -740,6 +745,21 @@ mod tests {
         ] {
             assert!(!is_libclang_file(no), "{no}");
         }
+    }
+
+    #[test]
+    fn libclang_path_naming_a_file_must_name_libclang() {
+        let dir = std::env::temp_dir().join(format!("krishiv-libclang-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cpp = dir.join("libclang-cpp.so.18.1");
+        std::fs::write(&cpp, "").unwrap();
+        assert_eq!(libclang_at(cpp), None);
+        assert_eq!(libclang_at(dir.clone()), None);
+        let c = dir.join("libclang.so");
+        std::fs::write(&c, "").unwrap();
+        assert_eq!(libclang_at(c.clone()), Some(c.clone()));
+        assert_eq!(libclang_at(dir.clone()), Some(c));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

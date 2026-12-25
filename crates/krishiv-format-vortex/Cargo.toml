@@ -69,7 +69,7 @@ vortex-temporal = { workspace = true, optional = true }
 
 [dev-dependencies]
 arrow-array.workspace = true
-krishiv-memory = { path = "../krishiv-memory" }
+krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
 krishiv-testkit = { path = "../krishiv-testkit" }
 object_store.workspace = true
 serde_json = { workspace = true, features = ["std"] }
