@@ -22,7 +22,7 @@ use super::grace::{
 };
 use super::keys::{Encoded, Hashing, any_invalid};
 use super::table::{JoinTable, RowArena, key_bytes};
-use super::{Counter, FilterPublisher, JoinType, Shared, record, unsupported};
+use super::{Counter, FilterPublisher, JoinType, Shared, keep, record, unsupported};
 use crate::context::{QueryContext, TaskContext};
 use crate::error::{Result, cancelled, internal};
 use crate::executor::{Executor, run_blocking};
@@ -1457,13 +1457,6 @@ impl Sink for BuildSink {
             let mut held_copy = 0;
             if s.spill.is_some() {
                 held_copy = loop {
-                    // Once memory ran short, every partition goes to disk: the
-                    // probe phase then holds one partition's table per driver,
-                    // never tables that fill the budget and cannot spill.
-                    if g.spilled.load(Ordering::Acquire) != 0 {
-                        g.spilled
-                            .store(u64::MAX >> (64 - g.hashing.fanout0()), Ordering::Release);
-                    }
                     let spilled = g.spilled.load(Ordering::Acquire);
                     let remnants = {
                         let c = lock(&g.collect);
@@ -1475,15 +1468,37 @@ impl Sink for BuildSink {
                         self.spill_collected(g, 0, ctx, true).await?;
                         continue;
                     }
-                    let (indexes, copy) = {
+                    let (indexes, copy, held) = {
                         let c = lock(&g.collect);
                         let rows = g.hashing.rows();
                         let marks = s.join_type.builds_preserved();
                         let needs = c.parts.iter().filter_map(|p| build_need(p, rows, marks));
-                        needs.fold((0usize, 0usize), |(i, m), (index, copy, _)| {
-                            (i.saturating_add(index), usize::max(m, copy))
-                        })
+                        let (indexes, copy) =
+                            needs.fold((0usize, 0usize), |(i, m), (index, copy, _)| {
+                                (i.saturating_add(index), usize::max(m, copy))
+                            });
+                        let largest = c.parts.iter().enumerate();
+                        let largest = largest.filter(|(p, _)| spilled & (1 << p) != 0);
+                        let largest = largest.map(|(_, part)| part.rows).max().unwrap_or(0);
+                        let held = keep::Held {
+                            chunks: c.parts.iter().map(Part::bytes).sum(),
+                            index: indexes.saturating_add(copy),
+                            rows: c.parts.iter().map(Part::mem_rows).sum(),
+                            spilled_rows: usize::try_from(largest).unwrap_or(usize::MAX),
+                        };
+                        (indexes, copy, held)
                     };
+                    // Once memory ran short, only the partitions that leave
+                    // the probe phase its room stay: their tables cannot
+                    // spill while probe drivers read them.
+                    if spilled != 0 && held.rows > 0 {
+                        let pool = ctx.query().pool();
+                        let over = keep::excess(held, pool.effective_limit(), pool.available());
+                        if over > 0 {
+                            self.spill_collected(g, over, ctx, true).await?;
+                            continue;
+                        }
+                    }
                     if index.try_grow(indexes.saturating_add(copy)).is_ok() {
                         break copy;
                     }

@@ -85,8 +85,9 @@
 //! row-layout keys take level 0 from the top bits of `h` and every deeper
 //! grace level from bits of `g` (P2-T157 Appendix C). A spill
 //! request writes whole partitions to spill files. If memory ran short at
-//! all, `finalize` spills **every** partition, so the probe never pins tables
-//! that fill the budget; otherwise it indexes them all. Probe rows of
+//! all, `finalize` also spills the largest others until the rest leave the
+//! probe phase its room ([`keep`]), so the probe never pins tables that fill
+//! the budget; otherwise it indexes them all. Probe rows of
 //! spilled partitions are buffered (reserved, spillable) and written to
 //! files. Once every probe driver's input ended, the drivers share out the
 //! spilled partitions ([`Operator::flush`]): each loads a partition's build
@@ -107,8 +108,8 @@
 //! rest from the pool's free memory, or declines the request (frees
 //! nothing, so the arbitrator looks elsewhere) instead of failing
 //! mid-write; `end_input` likewise keeps rows it cannot fund in memory for
-//! the grace phase. Only the build's `finalize` must write (once memory
-//! ran short every partition goes to disk) and takes missing scratch from
+//! the grace phase. Only the build's `finalize` must write (the
+//! partitions it does not keep) and takes missing scratch from
 //! the pool per write. Repartitioning reserves
 //! its scratch and read-back headroom through arbitration first, and the
 //! grace phase reserves the exact read-back headroom of a partition's probe
@@ -172,6 +173,7 @@ mod build;
 mod direct;
 mod fallback;
 mod grace;
+mod keep;
 mod keys;
 mod merge;
 mod nested;

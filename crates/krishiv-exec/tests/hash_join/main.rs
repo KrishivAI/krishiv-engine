@@ -605,6 +605,30 @@ async fn grace_spill_with_recursion_equals_the_in_memory_join() {
     }
 }
 
+/// A build a little too large for its budget keeps the partitions that fit:
+/// their probe rows are joined as they come, only the others' are written,
+/// each of those loads without repartitioning, and the answer equals the
+/// in-memory one (right and full joins emit unmatched build rows of kept
+/// and spilled partitions alike).
+#[tokio::test(start_paused = true)]
+async fn a_build_that_nearly_fits_keeps_part_of_its_partitions() {
+    const LIMIT: usize = 16 * MIB;
+    let build = skewed(300_000, 200_000);
+    let probe = skewed(60_000, 250_000);
+    for jt in [JoinType::Inner, JoinType::RightOuter, JoinType::FullOuter] {
+        let c = case(jt, 1, false, false);
+        let (expect, mem) = run_case(&c, &probe, &build, 1024, 3, 256 * MIB).await;
+        assert_eq!(metric(&mem, "HashJoinBuild", "spilled_partitions"), 0);
+        let (got, q) = run_case(&c, &probe, &build, 1024, 3, LIMIT).await;
+        assert!(got == expect, "{jt:?}: grace result differs");
+        assert!(metric(&q, "HashJoinBuild", "spilled_partitions") > 0);
+        let written = metric(&q, "HashJoinProbe", "probe_spilled_rows");
+        assert!(written > 0, "{jt:?}");
+        assert!(written < 60_000, "{jt:?}: no partition was kept");
+        assert_eq!(metric(&q, "HashJoinProbe", "repartitions"), 0, "{jt:?}");
+    }
+}
+
 /// A semi or anti join whose spilled partitions have few probe rows next to
 /// their build rows joins them with roles reversed (the probe rows indexed,
 /// the build rows streamed past them once, nothing repartitioned) and
