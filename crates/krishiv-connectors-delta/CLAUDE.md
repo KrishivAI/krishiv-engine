@@ -21,6 +21,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/engine/eval/` `KrishivEvaluationHandler`, the kernel's evaluator over Arrow compute
 - `src/features.rs` Krishiv's reader allow-list on a `ReadProtocol`
 - `src/properties.rs` the `delta.` table properties a create takes (delta-spark's known keys), and the ones Krishiv stores itself
+- `src/table/catalog.rs` `CatalogTail`: a catalog-managed table read with the commits its catalog names
 - `src/table/mod.rs` `DeltaTable`, the `TableProvider` of one table at one version
 - `src/cdf/` the change data feed, read only: `bounds.rs` `ChangeRange` of two `ChangeBound`s and the session zone
 - `src/cdf/subscribe.rs` `Subscription`: the feed commit by commit from a resumable position (S19)

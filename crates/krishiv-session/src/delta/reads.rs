@@ -324,6 +324,7 @@ impl DeltaReads {
             version: pin.map(|p| p.version),
             name,
             cache,
+            catalog: None,
         };
         let config = Arc::clone(&self.config);
         let table = Arc::new(DeltaTable::open_with(engine, options, &config).await?);
