@@ -1539,6 +1539,7 @@ impl IoContext {
         let display = format!("{}/{path}", pinned.id);
         Ok(Upload::new(
             self.clone(),
+            pinned.id.clone(),
             Arc::clone(&pinned.store),
             Arc::clone(&pinned.lane),
             path,
@@ -1618,6 +1619,51 @@ impl IoContext {
         bytes: Bytes,
     ) -> Result<PutIfAbsent> {
         let (s, lane) = self.sched.store(store)?;
+        self.create(&s, &lane, store, path, PutPayload::from_bytes(bytes))
+            .await
+    }
+
+    /// Creates an immutable object, such as a table's data or metadata file: an
+    /// object already at `path` is a failure and is never replaced. A store
+    /// without conditional creation ([`PutIfAbsent::Unsupported`]) gets a plain
+    /// put, so there the create-only guarantee does not hold.
+    ///
+    /// # Errors
+    /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries, or when an object
+    /// with other bytes is already there.
+    pub async fn create_object(&self, store: &StoreId, path: &Path, bytes: Bytes) -> Result<()> {
+        let (s, lane) = self.sched.store(store)?;
+        self.create_or_put(&s, &lane, store, path, PutPayload::from_bytes(bytes))
+            .await
+    }
+
+    async fn create_or_put(
+        &self,
+        s: &Arc<dyn ObjectStore>,
+        lane: &Lane,
+        store: &StoreId,
+        path: &Path,
+        payload: PutPayload,
+    ) -> Result<()> {
+        let display = format!("{store}/{path}");
+        match self.create(s, lane, store, path, payload.clone()).await? {
+            PutIfAbsent::Created => Ok(()),
+            PutIfAbsent::Exists => Err(write_failed(
+                &display,
+                "an object is already there and is not replaced",
+            )),
+            PutIfAbsent::Unsupported => self.put(s, lane, path, &display, payload).await,
+        }
+    }
+
+    async fn create(
+        &self,
+        s: &Arc<dyn ObjectStore>,
+        lane: &Lane,
+        store: &StoreId,
+        path: &Path,
+        payload: PutPayload,
+    ) -> Result<PutIfAbsent> {
         let cfg = &self.sched.config;
         let display = format!("{store}/{path}");
         let mut attempt = 0;
@@ -1631,15 +1677,12 @@ impl IoContext {
                     extensions: ScheduledRequest.into_extensions(),
                     ..PutOptions::default()
                 };
-                tokio::time::timeout(
-                    cfg.request_timeout,
-                    s.put_opts(path, PutPayload::from_bytes(bytes.clone()), opts),
-                )
-                .await
+                tokio::time::timeout(cfg.request_timeout, s.put_opts(path, payload.clone(), opts))
+                    .await
             };
             let retry_after = match r {
                 Ok(Ok(_)) => {
-                    self.count(|c| &c.bytes_written, bytes.len() as u64);
+                    self.count(|c| &c.bytes_written, payload.content_length() as u64);
                     return Ok(PutIfAbsent::Created);
                 }
                 Ok(Err(
@@ -1648,8 +1691,7 @@ impl IoContext {
                 )) => return Ok(PutIfAbsent::Unsupported),
                 Ok(Err(object_store::Error::AlreadyExists { .. })) => {
                     // After an unanswered attempt the object may be ours.
-                    if maybe_landed && self.get_object(store, path).await?.as_ref() == Some(&bytes)
-                    {
+                    if maybe_landed && self.holds(s, lane, store, path, &payload).await? {
                         return Ok(PutIfAbsent::Created);
                     }
                     return Ok(PutIfAbsent::Exists);
@@ -1669,7 +1711,10 @@ impl IoContext {
             if attempt >= cfg.max_retries {
                 // The last answer may be a lost one: an object holding our bytes is a success.
                 if maybe_landed
-                    && self.get_object(store, path).await.ok().flatten().as_ref() == Some(&bytes)
+                    && self
+                        .holds(s, lane, store, path, &payload)
+                        .await
+                        .unwrap_or(false)
                 {
                     return Ok(PutIfAbsent::Created);
                 }
@@ -1681,13 +1726,36 @@ impl IoContext {
         }
     }
 
+    /// Whether the object at `path` holds exactly `payload`.
+    async fn holds(
+        &self,
+        s: &Arc<dyn ObjectStore>,
+        lane: &Lane,
+        store: &StoreId,
+        path: &Path,
+        payload: &PutPayload,
+    ) -> Result<bool> {
+        let found = self.read_whole(s, lane, store, path).await?;
+        Ok(found.is_some_and(|b| b == Bytes::from(payload.clone())))
+    }
+
     /// The whole object `path` of `store`, or `None` if there is none.
     ///
     /// # Errors
     /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
     pub async fn get_object(&self, store: &StoreId, path: &Path) -> Result<Option<Bytes>> {
         let (s, lane) = self.sched.store(store)?;
-        self.metadata_request(&lane, store, path, || async {
+        self.read_whole(&s, &lane, store, path).await
+    }
+
+    async fn read_whole(
+        &self,
+        s: &Arc<dyn ObjectStore>,
+        lane: &Lane,
+        store: &StoreId,
+        path: &Path,
+    ) -> Result<Option<Bytes>> {
+        self.metadata_request(lane, store, path, || async {
             let opts = GetOptions {
                 extensions: ScheduledRequest.into_extensions(),
                 ..GetOptions::default()
