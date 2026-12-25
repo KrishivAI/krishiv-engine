@@ -58,7 +58,7 @@ pub(super) fn rows() -> Vec<Row> {
         ),
         Row::new(
             "from_xml",
-            "col: ColumnOrName, schema: Column | str, options: dict[str, str] = None",
+            "col: ColumnOrName, schema: StructType | Column | str, options: dict[str, str] = None",
         ),
         Row::new("grouping", "col: ColumnOrName"),
         Row::new("grouping_id", "*cols: ColumnOrName"),

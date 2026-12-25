@@ -27,6 +27,7 @@
 
 use std::sync::Arc;
 
+use apache_avro::schema::Name;
 use apache_avro::{Schema as AvroSchema, types::Value as AvroValue};
 use arrow_schema::{DataType, Field, Fields, IntervalUnit, Schema as ArrowSchema, TimeUnit};
 use krishiv_types::DataType as SparkType;
@@ -219,6 +220,37 @@ pub(crate) fn fields_of_record(schema: &AvroSchema) -> FormatResult<Vec<Field>> 
             "the Avro top-level type {kind} (only records are supported)",
             kind = schema_kind(other)
         ))),
+    }
+}
+
+/// Refuses a schema that contains itself. A reused named type that is not recursive passes.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` naming the recursive record.
+pub(crate) fn refuse_recursive(schema: &AvroSchema) -> FormatResult<()> {
+    // The parser has already qualified every name by its enclosing namespace,
+    // so names are compared as they are.
+    fn find<'a>(schema: &'a AvroSchema, open: &mut Vec<&'a Name>) -> Option<&'a Name> {
+        match schema {
+            AvroSchema::Record(r) => {
+                open.push(&r.name);
+                let found = r.fields.iter().find_map(|f| find(&f.schema, open));
+                open.pop();
+                found
+            }
+            AvroSchema::Array(a) => find(&a.items, open),
+            AvroSchema::Map(m) => find(&m.types, open),
+            AvroSchema::Union(u) => u.variants().iter().find_map(|v| find(v, open)),
+            AvroSchema::Ref { name } => open.contains(&name).then_some(name),
+            _ => None,
+        }
+    }
+    match find(schema, &mut Vec::new()) {
+        Some(name) => Err(unsupported(format!(
+            "the recursive Avro schema {} (recursive types are not supported)",
+            name.fullname(None)
+        ))),
+        None => Ok(()),
     }
 }
 
