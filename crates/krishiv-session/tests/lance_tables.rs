@@ -327,6 +327,52 @@ fn hidden_columns_are_read_by_name_only() {
     }
 }
 
+/// Copies the folder `from` to `to`, which does not exist yet.
+#[cfg(unix)]
+fn copy_folder(from: &Path, to: &Path) {
+    std::fs::create_dir(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_folder(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// A session that is not a server's, with a policy of its own: the table is in a folder the
+/// policy allows, its data behind a link to one it does not.
+#[cfg(unix)]
+#[test]
+fn a_sessions_policy_also_decides_about_the_files_a_table_leads_to() {
+    let base = tempfile::tempdir().unwrap();
+    let (allowed, other) = (base.path().join("allowed"), base.path().join("other"));
+    std::fs::create_dir(&allowed).unwrap();
+    let table = allowed.join("t");
+    copy_folder(Path::new(&refs()), &table);
+    std::fs::rename(table.join("data"), &other).unwrap();
+    std::os::unix::fs::symlink(&other, table.join("data")).unwrap();
+
+    let read = |roots: &[&Path]| {
+        let policy = PathPrefixPolicy::new(roots, Arc::new(AllowAll)).unwrap();
+        let s = Session::builder()
+            .access_policy(Arc::new(policy))
+            .build()
+            .unwrap();
+        let rows = s.read().format("lance").load([table.to_str().unwrap()]);
+        block_on(rows.collect()).map(|b| ids(&b))
+    };
+    let e = read(&[&allowed]).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivInsufficientPermissions,
+        "{e}"
+    );
+    assert_eq!(read(&[&allowed, &other]).unwrap(), [2]);
+}
+
 /// The runtime keeps Lance's file metadata across queries, up to
 /// `krishiv.lance.metadataCache.maxBytes`; `0` keeps none.
 #[test]
