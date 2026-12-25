@@ -37,14 +37,14 @@ use crate::iceberg_v0::sink::{Overwrite, WriteTarget, Written, commit_overwrite,
 use crate::iceberg_v0::validate::{Checks, Validation};
 use crate::plan::DeleteKind;
 use crate::plan::entry::{
-    ContentFile, DataFileEntry, DeleteFileEntry, ManifestFilter, PartitionValue,
+    ContentFile, DataFileEntry, DeleteFileEntry, ManifestFilter, PartitionValue, ScanPlan,
 };
 use crate::plan::metrics::WriterMetrics;
 use crate::plan::prune::{PruneOptions, Pruner};
-use crate::plan::snapshot::VersionSpec;
+use crate::plan::snapshot::{TableSnapshot, VersionSpec};
 
 /// The table property with the default target size of a delete file.
-const TARGET_FILE_SIZE: &str = "write.delete.target-file-size-bytes";
+pub(super) const TARGET_FILE_SIZE: &str = "write.delete.target-file-size-bytes";
 /// The table property that says whether a position delete file covers one data file or a partition's.
 const GRANULARITY: &str = "write.delete.granularity";
 /// Bytes a decoded position takes.
@@ -68,7 +68,7 @@ impl DeletesRewritten {
     }
 }
 
-fn internal(message: String) -> KrishivError {
+pub(super) fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
 }
 
@@ -175,7 +175,7 @@ pub(crate) async fn rewrite_position_delete_files(
 }
 
 /// Finds a file of the table by its location.
-fn locate(target: &WriteTarget) -> Locate {
+pub(super) fn locate(target: &WriteTarget) -> Locate {
     let registered = target.registered.clone();
     Arc::new(move |path: &str| {
         let at = registered.paths.locate(path)?;
@@ -189,11 +189,11 @@ fn locate(target: &WriteTarget) -> Locate {
     })
 }
 
-/// Every live position delete file and deletion vector of the current snapshot, with what it applies to.
-async fn live_deletes(
+/// The current snapshot of `target`'s table and its plan, unfiltered: every live data file with the deletes that apply
+/// to it.
+pub(super) async fn plan_current(
     target: &WriteTarget,
-    filter: Option<&PushdownExpr>,
-) -> Result<Planned, KrishivError> {
+) -> Result<(TableSnapshot, ScanPlan), KrishivError> {
     let metadata = &target.base;
     let snapshot = table_snapshot(metadata, &VersionSpec::Current)?;
     let fields = schema_fields(metadata.current_schema());
@@ -209,7 +209,6 @@ async fn live_deletes(
         metrics: &metrics,
         cache: None,
     };
-    // Planned without the filter: a file it leaves out may still apply to a data file that gets a deletion vector.
     let scan = plan(
         &target.file_io,
         &snapshot,
@@ -219,6 +218,16 @@ async fn live_deletes(
         env,
     )
     .await?;
+    Ok((snapshot, scan))
+}
+
+/// Every live position delete file and deletion vector of the current snapshot, with what it applies to.
+async fn live_deletes(
+    target: &WriteTarget,
+    filter: Option<&PushdownExpr>,
+) -> Result<Planned, KrishivError> {
+    // Planned without the filter: a file it leaves out may still apply to a data file that gets a deletion vector.
+    let (snapshot, scan) = plan_current(target).await?;
     let mut applies: BTreeMap<DeleteKey, Vec<usize>> = BTreeMap::new();
     let mut data = Vec::with_capacity(scan.tasks.len());
     for (n, task) in scan.tasks.iter().enumerate() {
@@ -579,23 +588,6 @@ impl Runner<'_> {
         mut group: WrittenGroup,
         again: bool,
     ) -> Result<DeletesRewritten, KrishivError> {
-        let planned = &self.target.base;
-        let fresh = if again {
-            let committer = &self.target.committer;
-            let loaded = match committer.load(true).await {
-                Ok(now) => same_table(planned, &committer.name(), &now, REMOVED).map(|()| now),
-                Err(e) => Err(e),
-            };
-            match loaded {
-                Ok(now) => Some(now),
-                Err(e) => {
-                    group.written.delete().await;
-                    return Err(e);
-                }
-            }
-        } else {
-            None
-        };
         let overwrite = Overwrite {
             removals: Removals {
                 delete_files: std::mem::take(&mut group.removed),
@@ -614,25 +606,18 @@ impl Runner<'_> {
                 },
                 dvs_for: std::mem::take(&mut group.dvs_for),
                 max_intervening: self.target.max_intervening,
-                start: Some(planned.current_snapshot_id()),
+                start: Some(self.target.base.current_snapshot_id()),
                 ..Validation::none()
             },
             lineage: self.dvs,
         };
-        commit_overwrite(
+        commit_deletes(
             self.target,
             clock,
-            fresh.as_ref().unwrap_or(planned),
+            again,
             group.entries,
             group.written,
             &overwrite,
-            WriteIds {
-                branch: "main",
-                write_id: &random_uuid(),
-                query_id: None,
-                idempotency_key: None,
-                extra: &[],
-            },
         )
         .await?;
         Ok(group.counts)
@@ -652,7 +637,53 @@ impl WrittenGroup {
     }
 }
 
-fn bytes_of(positions: u64) -> usize {
+/// Commits written delete files onto `target`'s table. `again`: an earlier commit of this call may have moved the
+/// table, so it is loaded again.
+pub(super) async fn commit_deletes(
+    target: &WriteTarget,
+    clock: &dyn CommitClock,
+    again: bool,
+    entries: Vec<(i32, DataFile)>,
+    mut written: Written,
+    overwrite: &Overwrite,
+) -> Result<(), KrishivError> {
+    let planned = &target.base;
+    let fresh = if again {
+        let committer = &target.committer;
+        let loaded = match committer.load(true).await {
+            Ok(now) => same_table(planned, &committer.name(), &now, REMOVED).map(|()| now),
+            Err(e) => Err(e),
+        };
+        match loaded {
+            Ok(now) => Some(now),
+            Err(e) => {
+                written.delete().await;
+                return Err(e);
+            }
+        }
+    } else {
+        None
+    };
+    commit_overwrite(
+        target,
+        clock,
+        fresh.as_ref().unwrap_or(planned),
+        entries,
+        written,
+        overwrite,
+        WriteIds {
+            branch: "main",
+            write_id: &random_uuid(),
+            query_id: None,
+            idempotency_key: None,
+            extra: &[],
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+pub(super) fn bytes_of(positions: u64) -> usize {
     usize::try_from(positions)
         .unwrap_or(usize::MAX)
         .saturating_mul(POSITION_BYTES)

@@ -380,6 +380,8 @@ mod call_tests;
 mod compute_table_stats_tests;
 #[cfg(test)]
 mod conflict_tests;
+#[cfg(test)]
+mod convert_equality_deletes_tests;
 #[cfg(all(test, any(feature = "unity-session", feature = "hive-session")))]
 mod delta_test_tables;
 #[cfg(test)]
