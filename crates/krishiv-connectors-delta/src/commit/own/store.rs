@@ -130,8 +130,9 @@ fn owner(bytes: &[u8], write_id: &str) -> Owner {
 /// What is known of a commit after a send.
 #[derive(Debug)]
 pub(in crate::commit) enum Sent {
-    /// It is the table's commit of its version.
-    Landed,
+    /// It is the table's commit of its version. `read_back`: known from the file itself, not from
+    /// the put's answer, so an earlier send or call may have written it.
+    Landed { read_back: bool },
     /// Another writer's commit has the version: this one can never land there.
     Lost,
     /// It may have landed or may still land. Only the same bytes may be sent again.
@@ -139,20 +140,20 @@ pub(in crate::commit) enum Sent {
 }
 
 /// One commit file on its way to version `version`, with the same bytes on every send.
-pub(in crate::commit) struct OwnPut<'a> {
+pub(in crate::commit) struct OwnPut {
     version: u64,
-    write_id: &'a str,
+    write_id: String,
     bytes: Bytes,
     /// A send had no clear answer yet.
     unclear: bool,
 }
 
-impl<'a> OwnPut<'a> {
+impl OwnPut {
     /// `bytes` must hold a first action `commitInfo` with the tag `write_id`.
-    pub(in crate::commit) fn new(version: u64, write_id: &'a str, bytes: Bytes) -> Self {
+    pub(in crate::commit) fn new(version: u64, write_id: &str, bytes: Bytes) -> Self {
         Self {
             version,
-            write_id,
+            write_id: write_id.to_owned(),
             bytes,
             unclear: false,
         }
@@ -164,7 +165,7 @@ impl<'a> OwnPut<'a> {
     /// Only when no send can have written the file; the commit has not landed and never will.
     pub(in crate::commit) fn send(&mut self, log: &dyn LogStore) -> Result<Sent, KrishivError> {
         match log.put(self.version, self.bytes.clone()) {
-            Ok(Put::Written) => Ok(Sent::Landed),
+            Ok(Put::Written) => Ok(Sent::Landed { read_back: false }),
             Ok(Put::Exists) => {
                 self.unclear = true;
                 Ok(self.resolve(log, None))
@@ -182,8 +183,8 @@ impl<'a> OwnPut<'a> {
     /// Reads the version's file by name. `cause` is the put's own error, kept over a read's.
     fn resolve(&self, log: &dyn LogStore, cause: Option<KrishivError>) -> Sent {
         let why = match log.read(self.version) {
-            Ok(Some(bytes)) => match owner(&bytes, self.write_id) {
-                Owner::Ours => return Sent::Landed,
+            Ok(Some(bytes)) => match owner(&bytes, &self.write_id) {
+                Owner::Ours => return Sent::Landed { read_back: true },
                 Owner::Other => return Sent::Lost,
                 Owner::Unreadable => unreadable(
                     self.version,

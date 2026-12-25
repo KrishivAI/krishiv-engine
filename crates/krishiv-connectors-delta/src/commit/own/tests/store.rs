@@ -10,7 +10,8 @@ use krishiv_common::error::{ErrorClass, KrishivError, OperationCanceled};
 
 use super::*;
 use crate::commit::hook_store::HookStore;
-use crate::commit::own::{LogStore, OwnPut, Put, Sent, TableLog, commit_bytes};
+use crate::commit::own::store::{LogStore, Put};
+use crate::commit::own::{OwnPut, Sent, TableLog, commit_bytes};
 
 /// What one put of the scripted store does.
 enum Step {
@@ -100,7 +101,7 @@ impl LogStore for Scripted {
     }
 }
 
-fn ours() -> OwnPut<'static> {
+fn ours() -> OwnPut {
     OwnPut::new(7, "w", Bytes::from_static(OURS.as_bytes()))
 }
 
@@ -115,7 +116,8 @@ fn unresolved(sent: Result<Sent, KrishivError>) -> KrishivError {
 #[test]
 fn a_clear_answer_settles_the_commit() {
     let log = Scripted::of([Step::Answer]);
-    assert!(matches!(ours().send(&log), Ok(Sent::Landed)));
+    let sent = ours().send(&log);
+    assert!(matches!(sent, Ok(Sent::Landed { read_back: false })));
     for file in [OTHERS, SPARKS] {
         let log = Scripted::of([Step::Answer]).holds(file);
         assert!(matches!(ours().send(&log), Ok(Sent::Lost)), "{file}");
@@ -125,7 +127,8 @@ fn a_clear_answer_settles_the_commit() {
 #[test]
 fn an_unclear_put_is_settled_by_the_write_id() {
     let log = Scripted::of([Step::LostAfter(OURS)]);
-    assert!(matches!(ours().send(&log), Ok(Sent::Landed)));
+    let sent = ours().send(&log);
+    assert!(matches!(sent, Ok(Sent::Landed { read_back: true })));
     let log = Scripted::of([Step::LostAfter(OTHERS)]);
     assert!(matches!(ours().send(&log), Ok(Sent::Lost)));
 }
@@ -135,7 +138,7 @@ fn a_missing_file_settles_nothing_and_the_same_bytes_go_again() {
     let log = Scripted::of([Step::LostBefore, Step::Answer]);
     let mut put = ours();
     assert!(unresolved(put.send(&log)).to_string().contains("no answer"));
-    assert!(matches!(put.send(&log), Ok(Sent::Landed)));
+    assert!(matches!(put.send(&log), Ok(Sent::Landed { .. })));
     let sent = log.sent.borrow();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[0], sent[1]);
@@ -149,7 +152,7 @@ fn a_put_that_lands_late_is_found_by_the_resend() {
         unresolved(put.send(&log));
         log.set(late);
         let sent = put.send(&log).unwrap();
-        assert_eq!(matches!(sent, Sent::Landed), landed, "{late}");
+        assert_eq!(matches!(sent, Sent::Landed { .. }), landed, "{late}");
         assert_eq!(matches!(sent, Sent::Lost), !landed, "{late}");
     }
 }
@@ -162,7 +165,7 @@ fn a_cut_off_file_is_never_another_writers() {
     let error = unresolved(put.send(&log)).to_string();
     assert!(error.contains("version 7 cannot be read back"), "{error}");
     log.set(OURS);
-    assert!(matches!(put.send(&log), Ok(Sent::Landed)));
+    assert!(matches!(put.send(&log), Ok(Sent::Landed { .. })));
     let log = Scripted::of([Step::Answer]).holds("");
     unresolved(ours().send(&log));
 }
@@ -189,7 +192,7 @@ fn a_refusal_is_final_only_before_the_first_send() {
     let error = unresolved(put.send(&log));
     assert_eq!(error.error_class(), ErrorClass::OperationCanceled);
     log.set(OURS);
-    assert!(matches!(put.send(&log), Ok(Sent::Landed)));
+    assert!(matches!(put.send(&log), Ok(Sent::Landed { .. })));
 }
 
 const TABLE: &str = "partitioned";
@@ -219,7 +222,7 @@ fn the_table_log_writes_once() {
         assert!(matches!(log.put(version, other), Ok(Put::Exists)));
         // The bytes `build` makes carry the write id where `owner` looks for it.
         let mut again = OwnPut::new(version, "w", bytes);
-        assert!(matches!(again.send(&log), Ok(Sent::Landed)));
+        assert!(matches!(again.send(&log), Ok(Sent::Landed { .. })));
     });
     assert_eq!(std::fs::read(file).unwrap(), sent);
     assert_eq!(env.snapshot().version(), version);
@@ -237,7 +240,7 @@ fn the_table_log_tells_a_lost_answer_from_a_refusal() {
         hooks.on_put(&name, false, || {});
         unresolved(put.send(&log));
         hooks.on_put(&name, true, || {});
-        assert!(matches!(put.send(&log), Ok(Sent::Landed)));
+        assert!(matches!(put.send(&log), Ok(Sent::Landed { .. })));
     });
 }
 

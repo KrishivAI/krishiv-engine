@@ -6,16 +6,22 @@
 //! not enforce those features either, but a table that uses none of them has nothing to enforce.
 //! The refusal therefore follows what the metadata uses.
 //!
-//! Pure functions: the caller asks them for the snapshot a commit goes on and for the protocol and
+//! No function here reads or writes the log: the caller asks them for the snapshot a commit goes on and for the protocol and
 //! metadata it writes.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
+use delta_kernel::actions::Protocol;
 use delta_kernel::schema::StructType;
+use delta_kernel::snapshot::Snapshot;
+use delta_kernel::table_configuration::TableConfiguration;
+use delta_kernel::{KernelError, SnapshotRef};
 use krishiv_common::error::KrishivError;
 
 use crate::commit::actions::refused_features;
 use crate::commit::protocol::{FEATURES, feature};
+use crate::error::from_kernel;
 use crate::features::{
     ReadProtocol, WRITABLE, has_invariants, invalid_writer_version, unsupported_for_write,
 };
@@ -34,7 +40,7 @@ const WRITERS: &str = "[1, 2, 3, 4, 5, 6, 7]";
 /// The features of a metadata that Krishiv's writer does not enforce or write: column invariants,
 /// CHECK constraints, generated columns, identity columns and Variant columns, nested ones
 /// included.
-pub(in crate::commit) fn in_use(
+pub(crate) fn in_use(
     configuration: &HashMap<String, String>,
     schema: &StructType,
 ) -> BTreeSet<&'static str> {
@@ -52,7 +58,7 @@ pub(in crate::commit) fn in_use(
 /// `DELTA_INVALID_PROTOCOL_VERSION` for a writer version outside 1 to 7;
 /// `DELTA_UNSUPPORTED_FEATURES_FOR_WRITE` naming every feature in the way, first those the
 /// protocol supports, in its order.
-pub(in crate::commit) fn check_writable(
+pub(crate) fn check_writable(
     table: &str,
     protocol: &ReadProtocol,
     writer: i32,
@@ -112,4 +118,54 @@ pub(crate) fn kernel_refuses(protocol: &ReadProtocol, writer: i32) -> bool {
             legacy.is_some_and(|(_, since)| writer >= since)
         })
     }
+}
+
+/// `snapshot` as the kernel plans a write on it: itself, or, when [`kernel_refuses`] its protocol,
+/// the same version, files and metadata under the table-features protocol without the gated
+/// features. The kernel's write state and stats schema follow the metadata and the features left,
+/// so they are the table's own. For planning only: a commit is made on `snapshot`, whose protocol
+/// it keeps.
+///
+/// # Errors
+/// [`check_writable`]'s, so that a table that uses a gated feature is never planned; the kernel's.
+pub(crate) fn plannable(table: &str, snapshot: &SnapshotRef) -> Result<SnapshotRef, KrishivError> {
+    let kernel = |err: &KernelError| from_kernel(err, table);
+    let configuration = snapshot.table_configuration();
+    let writer = configuration.protocol().min_writer_version();
+    let read = ReadProtocol::of(snapshot);
+    if !kernel_refuses(&read, writer) {
+        return Ok(Arc::clone(snapshot));
+    }
+    let used = in_use(&read.configuration, &snapshot.schema());
+    check_writable(table, &read, writer, &used)?;
+    let reader = read.min_reader_version;
+    let left = |f: &&str| !GATED.contains(f);
+    let writer_features: Vec<&str> = if writer == 7 {
+        let listed = read.writer_features.iter().flatten();
+        listed.map(String::as_str).filter(left).collect()
+    } else {
+        FEATURES
+            .iter()
+            .filter(|f| {
+                f.legacy
+                    .is_some_and(|(r, since)| reader >= r && writer >= since)
+            })
+            .map(|f| f.name)
+            .filter(left)
+            .collect()
+    };
+    let reader_features = read.reader_features.as_ref();
+    let reader_features = reader_features.map(|f| f.iter().map(String::as_str));
+    let protocol = Protocol::try_new(reader, 7, reader_features, Some(writer_features))
+        .map_err(|err| kernel(&err))?;
+    let accepted = TableConfiguration::try_new(
+        configuration.metadata().clone(),
+        protocol,
+        configuration.table_root().clone(),
+        configuration.version(),
+    )
+    .map_err(|err| kernel(&err))?;
+    Snapshot::new(snapshot.log_segment().clone(), accepted)
+        .map(Arc::new)
+        .map_err(|err| kernel(&err))
 }

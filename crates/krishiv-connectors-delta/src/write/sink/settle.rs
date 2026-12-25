@@ -73,8 +73,9 @@ impl DeltaWriteSink {
 
     /// Commits a statement's `messages` as one version on the snapshot it read, with the files an overwrite removes.
     /// `release` lets the writers go and names any other files of the statement: it runs right before the commit,
-    /// and from there the files stay (the commit may land). Returns whether the commit was deduplicated (an earlier
-    /// attempt of the statement landed).
+    /// and from there the files stay (the commit may land). Returns whether the statement's commit was
+    /// already in the log: under its idempotency key, or by its write id (an earlier attempt's commit, or this
+    /// one's when the answer to its put was lost).
     ///
     /// On [`Failure::NotCommitted`] nothing was committed and the messages' files are still there.
     pub(in crate::write) async fn settle(
@@ -155,7 +156,7 @@ impl DeltaWriteSink {
             .commit(key, vec![part], read_set)
             .await
             .map_err(|f| Failure::Unknown(f.error))?;
-        Ok(outcome.committed.deduplicated)
+        Ok(outcome.committed.deduplicated || outcome.committed.found_by_landed_check)
     }
 }
 

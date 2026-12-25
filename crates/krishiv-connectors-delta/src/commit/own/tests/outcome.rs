@@ -4,7 +4,8 @@
 
 use krishiv_common::error::{ErrorClass, KrishivError, OperationCanceled};
 
-use crate::commit::own::{End, Failed, OnConflict, Path, Puts, Sent};
+use crate::commit::own::outcome::Failed;
+use crate::commit::own::{End, OnConflict, Path, Puts, Sent};
 
 /// The version the statement read.
 const READ: u64 = 5;

@@ -185,7 +185,7 @@ impl Env {
             let p = prepared(&snapshot, staged);
             let bytes = Arc::new(Mutex::new(Vec::new()));
             let capture = Box::new(Capture(Arc::clone(&bytes)));
-            let txn = transaction(e, Arc::clone(&snapshot), &p, Some(capture)).unwrap();
+            let txn = transaction(e, Arc::clone(&snapshot), &p, capture).unwrap();
             let lost = txn.commit(e).unwrap();
             assert!(matches!(lost, CommitResult::Conflicted(_)));
             let kernel = lines(&bytes.lock().unwrap());
@@ -553,7 +553,22 @@ fn overwrites_are_the_kernels() {
 fn column_mapping_is_the_kernels() {
     for table in ["column-mapping-name", "column-mapping-id"] {
         let env = Env::of(table);
-        let files = adds(&[("3J/f1.parquet", &[])]);
+        // A file's partition values are keyed by the columns' physical names.
+        let snapshot = env.snapshot();
+        let configuration = snapshot.table_configuration();
+        let keys: Vec<_> = configuration
+            .metadata()
+            .partition_columns()
+            .iter()
+            .map(|p| {
+                let field = snapshot.schema().field(p).unwrap().clone();
+                field
+                    .physical_name(configuration.column_mapping_mode())
+                    .to_owned()
+            })
+            .collect();
+        let values: Vec<_> = keys.iter().map(|k| (k.as_str(), Some("1"))).collect();
+        let files = adds(&[("3J/f1.parquet", &values)]);
         let own = assert_parity(env.both(overwrite(vec![files], env.live())));
         assert!(count(&own, "remove") > 0, "{table}");
     }

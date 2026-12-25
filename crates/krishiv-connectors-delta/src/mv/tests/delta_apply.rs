@@ -173,6 +173,7 @@ fn a_delta_whose_keys_do_not_fit_the_pool_is_refused() {
         timeout: std::time::Duration::from_secs(30),
         backoff_min: std::time::Duration::from_millis(1),
         backoff_max: std::time::Duration::from_millis(2),
+        own_commit: false,
     };
     let sink = env
         .mv

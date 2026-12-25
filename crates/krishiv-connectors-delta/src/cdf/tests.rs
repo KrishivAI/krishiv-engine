@@ -594,7 +594,15 @@ mod subscriptions {
             let e = open(Since::Position(p), FOREVER).unwrap_err();
             assert_eq!(class(&e), ErrorClass::KrishivSubscriptionExpired);
         }
-        // The fixture's commits are older than one second.
+        // Commits older than the retention: the copy's files are new.
+        for file in std::fs::read_dir(env.dir.join("_delta_log")).unwrap() {
+            let path = file.unwrap().path();
+            if path.is_file() {
+                let file = std::fs::File::options().write(true).open(path).unwrap();
+                let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3_600);
+                file.set_modified(hour_ago).unwrap();
+            }
+        }
         let first: Position = format!("ks1:0:{id}").parse().unwrap();
         let mut old = open(Since::Position(first), Duration::from_secs(1)).unwrap();
         let e = env.block_on(old.next()).unwrap_err();
