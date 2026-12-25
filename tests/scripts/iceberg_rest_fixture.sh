@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # Starts a throw-away Apache Iceberg REST fixture (the Java RESTCatalogServlet over an in-memory catalog) in Docker,
-# runs the krishiv-catalogs REST client acceptance against it (PR-17) and removes the container, on success, error
+# runs the krishiv-catalogs REST client acceptance (PR-17) and the shared catalog contracts against it and removes the container, on success, error
 # and interrupt.
 #
 #   tests/scripts/iceberg_rest_fixture.sh
@@ -38,5 +38,6 @@ for _ in $(seq 60); do
 done
 curl -sf "${url}/v1/config" >/dev/null || { echo "the fixture did not start" >&2; exit 1; }
 
-KRISHIV_ICEBERG_REST_URL="$url" cargo nextest run -p krishiv-catalogs --features iceberg-rest \
-  -E 'test(fixture_lists_and_loads_what_the_java_server_wrote)' --no-tests=fail
+KRISHIV_ICEBERG_REST_URL="$url" cargo nextest run -p krishiv-catalogs --features session \
+  -E 'test(fixture_lists_and_loads_what_the_java_server_wrote) | test(fixture_passes_the_shared_catalog_contracts)' \
+  --no-tests=fail
