@@ -1917,10 +1917,10 @@ Calls the registry function `listagg`.
 ### `listagg_distinct`
 
 ```python
-def listagg_distinct(col: ColumnOrName, delimiter: Any=None) -> Column
+def listagg_distinct(col: ColumnOrName, delimiter: Column | str | None=None) -> Column
 ```
 
-Not available: DISTINCT aggregates have no Column builder yet.
+The distinct non-NULL values of `col` concatenated, separated by `delimiter`.
 
 ### `lit`
 
@@ -3201,10 +3201,10 @@ Calls the registry function `string_agg`.
 ### `string_agg_distinct`
 
 ```python
-def string_agg_distinct(col: ColumnOrName, delimiter: Any=None) -> Column
+def string_agg_distinct(col: ColumnOrName, delimiter: Column | str | None=None) -> Column
 ```
 
-Not available: DISTINCT aggregates have no Column builder yet.
+The distinct non-NULL values of `col` concatenated, separated by `delimiter`.
 
 ### `struct`
 
@@ -3252,7 +3252,7 @@ Calls the registry function `sum`.
 def sumDistinct(col: ColumnOrName) -> Column
 ```
 
-Not available: DISTINCT aggregates have no Column builder yet.
+Deprecated alias of `sum_distinct`.
 
 ### `sum_distinct`
 
@@ -3260,7 +3260,7 @@ Not available: DISTINCT aggregates have no Column builder yet.
 def sum_distinct(col: ColumnOrName) -> Column
 ```
 
-Not available: DISTINCT aggregates have no Column builder yet.
+The sum of the distinct non-NULL values of `col`.
 
 ### `tan`
 
