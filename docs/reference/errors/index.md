@@ -1769,6 +1769,7 @@ Krishiv raises.
 | [`KRISHIV_COMPUTE_RUN_REQUIRED`](krishiv.md#krishiv_compute_run_required) | `42501` |
 | [`KRISHIV_CONCURRENT_COMMIT`](krishiv.md#krishiv_concurrent_commit) | `40001` |
 | [`KRISHIV_DECIMAL_REMAINDER_IMPOSSIBLE`](krishiv.md#krishiv_decimal_remainder_impossible) | `22003` |
+| [`KRISHIV_DELTA_COMMIT_STATE_UNKNOWN`](krishiv.md#krishiv_delta_commit_state_unknown) | `40003` |
 | [`KRISHIV_FILE_CHANGED_DURING_READ`](krishiv.md#krishiv_file_changed_during_read) | `KD001` |
 | [`KRISHIV_FLIGHT_SQL_FETCH_IDLE`](krishiv.md#krishiv_flight_sql_fetch_idle) | `HY008` |
 | [`KRISHIV_FLIGHT_SQL_HANDLE_LIMIT`](krishiv.md#krishiv_flight_sql_handle_limit) | `53400` |

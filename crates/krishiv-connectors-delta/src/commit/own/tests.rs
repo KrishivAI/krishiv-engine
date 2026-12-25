@@ -38,6 +38,7 @@ use crate::engine::pool::LogPool;
 use crate::engine::{DeltaEngine, DeltaLimits, KrishivEngineData};
 
 mod gate;
+mod outcome;
 mod store;
 
 fn fixture(name: &str) -> PathBuf {

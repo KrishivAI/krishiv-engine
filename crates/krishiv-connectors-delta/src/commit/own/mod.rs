@@ -15,12 +15,17 @@
 //! generated and identity columns) refuses a write while the table uses it, not while its protocol
 //! merely supports it.
 //!
+//! `outcome.rs` says how a call that found no commit of its own ends: whether its commit may still
+//! land, and whether its data files may be deleted ([`Puts`]).
+//!
 //! Not wired yet: the commit loop still builds every commit with the kernel. `tests.rs` holds the
 //! parity of the two paths (test P1 of the design), `tests/store.rs` the answers of a store (P8),
-//! `tests/gate.rs` the gate, compared with the kernel's own refusals.
+//! `tests/gate.rs` the gate, compared with the kernel's own refusals, `tests/outcome.rs`
+//! the end of a call.
 
 mod build;
 mod gate;
+mod outcome;
 mod store;
 
 #[cfg(test)]
@@ -28,4 +33,5 @@ mod tests;
 
 pub(super) use build::{Stamp, build};
 pub(super) use gate::{check_writable, in_use, kernel_refuses};
+pub(super) use outcome::{End, Failed, OnConflict, Path, Puts};
 pub(super) use store::{LogStore, OwnPut, Put, Sent, TableLog, commit_bytes};
