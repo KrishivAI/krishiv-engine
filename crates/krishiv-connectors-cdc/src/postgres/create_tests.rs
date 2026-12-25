@@ -298,18 +298,10 @@ async fn a_resumed_start_makes_what_is_absent() {
     assert!(made.made_publication && made.made_slot);
     in_order(&sent, &["CREATE PUBLICATION", "CREATE_REPLICATION_SLOT"]);
 
-    // The publication is there, with a table the pipeline does not read any more.
-    let members = answer(&[
-        &[Some("public"), Some("Old")],
-        &[Some("public"), Some("gone")],
-        &[Some("public"), Some("t")],
-    ]);
+    // The publication is there. Its tables are not touched before the slot's record is read (`leave`).
     let answers = [
         same(),
         absent(),
-        members,
-        done(),
-        refusal("42P01"),
         version("160004"),
         done(),
         publication_of(&[&T]),
@@ -318,16 +310,8 @@ async fn a_resumed_start_makes_what_is_absent() {
     let (made, sent) = start(Permission::ResumeCreation, &managed, &t(), &answers).await;
     let made = made.unwrap();
     assert!(!made.made_publication && made.made_slot);
-    in_order(
-        &sent,
-        &[
-            "DROP TABLE ONLY \"public\".\"Old\"",
-            "DROP TABLE ONLY \"public\".\"gone\"",
-            "CREATE_REPLICATION_SLOT",
-        ],
-    );
-    assert!(!sent.contains("DROP TABLE ONLY \"public\".\"t\""));
-    assert!(!sent.contains("CREATE PUBLICATION"));
+    in_order(&sent, &["CREATE_REPLICATION_SLOT"]);
+    assert!(!sent.contains("PUBLICATION \""), "{sent}");
 }
 
 #[tokio::test]

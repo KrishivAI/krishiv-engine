@@ -119,6 +119,18 @@ fn the_stored_form_is_fixed() {
 }
 
 #[test]
+fn the_name_of_the_iceberg_tag_is_fixed() {
+    // printf 'c1\0public.orders' | sha256sum
+    assert_eq!(orders().iceberg_tag(), "krishiv_cdc_38d9a50b11300f40");
+    // The connection and the object cannot run into each other.
+    let key = |connection: &str, object: &str| SourceKey {
+        connection: connection.to_owned(),
+        object: object.to_owned(),
+    };
+    assert_ne!(key("a", "bc").iceberg_tag(), key("ab", "c").iceberg_tag());
+}
+
+#[test]
 fn a_newer_or_damaged_value_is_told_apart_and_not_shown() {
     let newer = Position::decode(r#"{"v":2,"from":"elsewhere"}"#);
     assert_eq!(newer, Err(PositionError::Newer(2)));

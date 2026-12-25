@@ -7,6 +7,7 @@
 
 use super::Lsn;
 use super::slot::{Slot, TableState};
+use crate::progress::{self, Lag};
 
 /// What a table does now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +38,22 @@ pub struct TableProgress {
     /// How much log the server wrote after `position`, of all tables and databases: a table without changes of its
     /// own is behind too, until its next commit.
     pub lag_bytes: Option<u64>,
+}
+
+impl TableProgress {
+    /// The phase and the lag as every kind of stream tells them ([`Progress`](crate::progress::Progress)); `None` for
+    /// a table that left, whose stream is no more.
+    #[must_use]
+    pub fn stream(&self) -> Option<(progress::Phase, Option<Lag>)> {
+        let phase = match self.phase {
+            // One commit has the whole copy, and the table streams from then on.
+            Phase::Copying { .. } => progress::Phase::Snapshot { done: 0, of: 1 },
+            Phase::Streaming => progress::Phase::Streaming,
+            Phase::Stopped => progress::Phase::Stopped,
+            Phase::Detached => return None,
+        };
+        Some((phase, self.lag_bytes.map(Lag::Bytes)))
+    }
 }
 
 /// Every table in the record of `slot`, by name. `flushed` is the server's position now

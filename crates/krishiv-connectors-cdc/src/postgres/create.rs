@@ -22,10 +22,6 @@ use super::server::{
 
 /// `duplicate_object`.
 const EXISTS: &str = "42710";
-/// `undefined_object`: here, the table is not in the publication any more.
-const NOT_THERE: &str = "42704";
-/// `undefined_table`.
-const NO_TABLE: &str = "42P01";
 /// `feature_not_supported`: here, a failover slot on a standby.
 const NOT_SUPPORTED: &str = "0A000";
 
@@ -141,7 +137,8 @@ impl From<CreateError> for KrishivError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prepared {
     /// The publication. A managed one may not have every table yet: [`publish`](super::copy::publish) adds a table
-    /// once the slot's record holds the log for it.
+    /// once the slot's record holds the log for it. It may also have tables that the pipeline does not read any more:
+    /// [`leave`](super::leave::leave) takes them out once the slot's record is without them.
     pub publication: Publication,
     /// The slot. The record of a slot made now starts at its `confirmed` position.
     pub slot: SlotStatus,
@@ -241,8 +238,6 @@ pub async fn prepare<S: AsyncRead + AsyncWrite + Unpin>(
             } else {
                 if !has_publication {
                     create_publication(client, &name).await?;
-                } else if managed {
-                    drop_strays(client, &name, tables).await?;
                 }
                 if !has_slot {
                     create_slot(client, &name).await?;
@@ -397,48 +392,6 @@ async fn differs<S: AsyncRead + AsyncWrite + Unpin>(
         None => Found::Same,
         Some(field) => Found::Other(field.to_owned()),
     })
-}
-
-/// Takes the tables out of the managed publication that the pipeline does not read. Those it lacks are added by
-/// [`publish`](super::copy::publish), after the slot's record holds the log for them.
-async fn drop_strays<S: AsyncRead + AsyncWrite + Unpin>(
-    client: &mut Client<S>,
-    name: &str,
-    tables: &[TableName],
-) -> Result<(), CreateError> {
-    // Not `pg_publication_tables`: it shows a partitioned table's root or its partitions, not what was added.
-    let members = client
-        .query(&format!(
-            "SELECT n.nspname, c.relname FROM pg_catalog.pg_publication_rel r \
-             JOIN pg_catalog.pg_publication p ON p.oid = r.prpubid \
-             JOIN pg_catalog.pg_class c ON c.oid = r.prrelid \
-             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-             WHERE p.pubname = {} ORDER BY 1, 2",
-            literal(name)
-        ))
-        .await?;
-    for row in &members {
-        let member = TableName {
-            schema: required(row, 0, "table schema")?,
-            name: required(row, 1, "table name")?,
-        };
-        if tables.contains(&member) {
-            continue;
-        }
-        let dropped = client
-            .query(&format!(
-                "ALTER PUBLICATION {} DROP TABLE ONLY {}",
-                identifier(name),
-                quoted(&member.schema, &member.name)
-            ))
-            .await;
-        match dropped {
-            // Somebody else took it out, or dropped the table, in the meantime.
-            Err(ClientError::Server { code, .. }) if code == NOT_THERE || code == NO_TABLE => {}
-            other => drop(other?),
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

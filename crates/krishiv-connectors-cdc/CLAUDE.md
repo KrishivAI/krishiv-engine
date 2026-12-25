@@ -36,10 +36,14 @@ reach it yet, so no artifact links the crate.
   holds back, with its warnings and its present reader. It only reads.
 - `src/postgres/create.rs` (tests in `create_tests.rs`): makes the slot and the publication when the caller permits it,
   and checks those that exist; managed and provided publications.
+- `src/postgres/leave.rs` (tests in `leave_tests.rs`): takes tables out of the slot's record, then out of a managed
+  publication, and reports each step.
 - `src/postgres/options.rs` (tests in `options_tests.rs`): the options of a slot and of a table.
 - `src/postgres/partitions.rs` (tests in `partitions_tests.rs`): the partitions a table's copy has, and those that were
   attached with rows, detached or dropped since, which the stream does not tell. It only finds them.
 - `src/postgres/progress.rs` (tests in `progress_tests.rs`): what each table of the slot is doing, and how far behind.
+- `src/progress.rs` (tests in `progress_tests.rs`): the progress event of a stream of any source, at most one in 10 s.
+  A view only: a start never reads it. Nothing sends it yet.
 - `tests/golden.rs` over `tests/data/pgoutput-<major>.txt`, written by `tests/data/generate.sh` (needs Docker).
 - `tests/live.rs`: the client against a real Postgres (ignored by default, needs Docker).
 - `tests/live/faults.rs`: the tables of one slot while a real server is written to: the process is killed, the server
@@ -55,7 +59,9 @@ reach it yet, so no artifact links the crate.
 - A target's history decides where a stream goes on, never a hint from outside. A position that cannot be read stops the
   start; passing it over would load rows twice.
 - Only `create.rs` makes the pipeline's own slot and publication, and only as `Permission` allows. A provided publication
-  is never changed. Nothing drops a slot to free the server's disk: that loses changes, so it is a warning.
+  is never changed. Only `leave.rs` takes a table out of the managed one, and only after the slot's record is durably
+  without it: a table that is attached but not published loses changes unseen. Nothing drops a slot to free the
+  server's disk: that loses changes, so it is a warning.
 - A change of the slot's tables counts only after its file is written; a damaged newest file is an error, never a
   reason to read the one before.
 - `Value::Unchanged` is not NULL, and the non-key values of `OldRow::Key` are not NULL either: both mean "not sent".

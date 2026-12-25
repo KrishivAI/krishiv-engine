@@ -83,3 +83,33 @@ async fn each_table_has_its_own_position() {
     let found: Vec<_> = all.iter().map(|t| (t.table.as_str(), t.position)).collect();
     assert_eq!(found, [("a", Some(Lsn(300))), ("b", Some(Lsn(500)))]);
 }
+
+#[test]
+fn a_table_is_told_as_a_stream_until_it_left() {
+    let told = |phase, lag_bytes: Option<u64>| {
+        let table = "t".to_owned();
+        let position = lag_bytes.map(|_| Lsn(1));
+        TableProgress {
+            table,
+            phase,
+            position,
+            lag_bytes,
+        }
+        .stream()
+    };
+    let copying = progress::Phase::Snapshot { done: 0, of: 1 };
+    assert_eq!(
+        told(Phase::Copying { point: None }, None),
+        Some((copying, None))
+    );
+    let lag = Some(Lag::Bytes(700));
+    assert_eq!(
+        told(Phase::Streaming, Some(700)),
+        Some((progress::Phase::Streaming, lag))
+    );
+    assert_eq!(
+        told(Phase::Stopped, Some(700)),
+        Some((progress::Phase::Stopped, lag))
+    );
+    assert_eq!(told(Phase::Detached, None), None);
+}
