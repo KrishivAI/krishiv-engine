@@ -9,6 +9,7 @@ use aws_lc_rs::digest;
 use aws_lc_rs::rand::{SecureRandom as _, SystemRandom};
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
 use krishiv_common::error::KrishivError;
+use krishiv_common::secret::{SecretString, wipe_bytes};
 use serde_json::{Value, json};
 
 use super::Role;
@@ -207,7 +208,7 @@ pub fn create_key_file(path: &Path) -> std::io::Result<String> {
     let failed = |_| std::io::Error::other("the key could not be generated");
     let key = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).map_err(failed)?;
     let der = key.to_pkcs8v1().map_err(failed)?;
-    durable_file::create(path, to_pem(der.as_ref()).as_bytes())?;
+    durable_file::create(path, to_pem(der.as_ref()).expose_secret().as_bytes())?;
     public_jwk(&key)
         .kid
         .ok_or_else(|| std::io::Error::other("the key has no thumbprint"))
@@ -216,7 +217,11 @@ pub fn create_key_file(path: &Path) -> std::io::Result<String> {
 fn read_key(config_key: &str, path: &Path) -> Result<EcdsaKeyPair, KrishivError> {
     let pem = read_private_file(config_key, path, MAX_KEY_FILE_BYTES)?;
     from_pem(pem.expose_secret())
-        .and_then(|der| EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &der).ok())
+        .and_then(|mut der| {
+            let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &der).ok();
+            wipe_bytes(&mut der);
+            key
+        })
         .ok_or_else(|| {
             invalid(
                 config_key,
@@ -272,35 +277,61 @@ fn b64url(bytes: &[u8]) -> String {
     out
 }
 
-pub(super) fn to_pem(der: &[u8]) -> String {
-    let mut body = b64url(der).replace('-', "+").replace('_', "/");
-    while !body.len().is_multiple_of(4) {
-        body.push('=');
+/// The PEM of a PKCS#8 key. Every buffer that holds key text is sized once, so growing it leaves no copy
+/// behind, and is zeroed on drop.
+pub(super) fn to_pem(der: &[u8]) -> SecretString {
+    const LINE: usize = 64;
+    let encoded = SecretString::new(b64url(der));
+    let padded = encoded.expose_secret().len().next_multiple_of(4);
+    let body = encoded
+        .expose_secret()
+        .chars()
+        .map(|c| match c {
+            '-' => '+',
+            '_' => '/',
+            c => c,
+        })
+        .chain(std::iter::repeat('='))
+        .take(padded);
+    let mut pem =
+        String::with_capacity(PEM_BEGIN.len() + padded + padded.div_ceil(LINE) + PEM_END.len() + 2);
+    pem.push_str(PEM_BEGIN);
+    for (i, c) in body.enumerate() {
+        if i.is_multiple_of(LINE) {
+            pem.push('\n');
+        }
+        pem.push(c);
     }
-    let mut pem = format!("{PEM_BEGIN}\n");
-    let mut rest = body.as_str();
-    while !rest.is_empty() {
-        let (line, tail) = rest.split_at(rest.len().min(64));
-        pem.push_str(line);
-        pem.push('\n');
-        rest = tail;
-    }
+    pem.push('\n');
     pem.push_str(PEM_END);
     pem.push('\n');
-    pem
+    SecretString::new(pem)
 }
 
-/// The DER of a file that is exactly one `PRIVATE KEY` block.
+/// The DER of a file that is exactly one `PRIVATE KEY` block. The caller wipes it.
 fn from_pem(text: &str) -> Option<Vec<u8>> {
     let body = text.trim().strip_prefix(PEM_BEGIN)?.strip_suffix(PEM_END)?;
-    let body: String = body.split_ascii_whitespace().collect();
     // The base64url alphabet is refused here: PEM uses the standard one.
-    if body.contains(['-', '_']) || !body.len().is_multiple_of(4) {
+    if body.contains(['-', '_']) {
         return None;
     }
-    let unpadded = body
+    // Sized once and zeroed on drop, as in `to_pem`.
+    let mut encoded = String::with_capacity(body.len());
+    for c in body.chars().filter(|c| !c.is_ascii_whitespace()) {
+        encoded.push(match c {
+            '+' => '-',
+            '/' => '_',
+            c => c,
+        });
+    }
+    let encoded = SecretString::new(encoded);
+    let encoded = encoded.expose_secret();
+    if !encoded.len().is_multiple_of(4) {
+        return None;
+    }
+    let unpadded = encoded
         .strip_suffix("==")
-        .or(body.strip_suffix('='))
-        .unwrap_or(&body);
-    jose::b64url_decode(&unpadded.replace('+', "-").replace('/', "_")).ok()
+        .or(encoded.strip_suffix('='))
+        .unwrap_or(encoded);
+    jose::b64url_decode(unpadded).ok()
 }

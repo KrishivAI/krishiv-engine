@@ -116,7 +116,8 @@ krishiv auth mcp-revoke --jti <jti>
 
 The first refuses every token of the principal issued up to now, whichever issuer signed it. The second refuses one
 token; `mcp-token` prints its `jti` on standard error. A revoked `jti` is refused from every issuer. Both work from the
-next request on. A call that is already running may finish.
+next request on. A call that is already running is not stopped: it ends normally, at the latest 30 seconds after the
+time limit of a call (`krishiv.mcp.limits.timeout`).
 
 After `--principal`, a new token for the same principal works only once the allowance for clock differences has passed.
 Until then `mcp-token` refuses to mint one, with `KRISHIV_ADMIN_PRECONDITION_FAILED` and the time to wait.
