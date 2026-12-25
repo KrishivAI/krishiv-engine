@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A leader, two workers and a client as real processes: TPC-H answers equal those of one process.
+//!
+//! `scale_*` are the runs of PRE-5 step 4 (four workers, larger data) and are ignored by default. The processes take
+//! their settings from `KRISHIV_PROTO_*` (`DATA`, `MAX_PARTITION_BYTES`, `SLOTS`, `MEMORY`, `PARTITIONS`); the test
+//! itself reads `KRISHIV_PROTO_TEST_WAIT` (seconds to wait for an event) and `KRISHIV_PROTO_TEST_PAUSE_AT` (the saved
+//! record at which the leader is killed). Each query prints one JSON line.
 
 #![expect(
     clippy::unwrap_used,
@@ -8,6 +13,7 @@
     reason = "test code"
 )]
 
+use std::ffi::OsStr;
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -15,7 +21,19 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_krishiv-proto");
-const WAIT: Duration = Duration::from_secs(60);
+
+/// How long to wait for an event of another process.
+fn wait() -> Duration {
+    let seconds = std::env::var("KRISHIV_PROTO_TEST_WAIT").map_or(60, |s| s.parse().unwrap());
+    Duration::from_secs(seconds)
+}
+
+/// Adds `flag value`, unless the environment sets this option for the processes.
+fn default_option(command: &mut Command, flag: &str, variable: &str, value: impl AsRef<OsStr>) {
+    if std::env::var_os(variable).is_none() {
+        command.arg(flag).arg(value);
+    }
+}
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -24,12 +42,9 @@ fn repo() -> PathBuf {
 fn command(mode: &str, dir: &Path) -> Command {
     std::fs::create_dir_all(dir).unwrap();
     let mut command = Command::new(BINARY);
-    command
-        .arg(mode)
-        .arg("--data")
-        .arg(repo().join("crates/krishiv-exec/tests/fixtures/tpch-sf0.01-parquet"))
-        .arg("--dir")
-        .arg(dir);
+    command.arg(mode).arg("--dir").arg(dir);
+    let fixture = repo().join("crates/krishiv-exec/tests/fixtures/tpch-sf0.01-parquet");
+    default_option(&mut command, "--data", "KRISHIV_PROTO_DATA", fixture);
     command
 }
 
@@ -64,7 +79,7 @@ impl Process {
 
     /// The next event of this name.
     fn event(&mut self, name: &str) -> serde_json::Value {
-        let end = Instant::now() + WAIT;
+        let end = Instant::now() + wait();
         loop {
             let left = end.saturating_duration_since(Instant::now());
             match self.lines.recv_timeout(left) {
@@ -108,11 +123,9 @@ fn leader(root: &Path, name: &str, options: &[&str]) -> (Process, String) {
     std::fs::create_dir_all(&shared).unwrap();
     let mut leader = command("coordinator", &root.join(name));
     // Small splits, so that both workers scan.
-    leader
-        .arg("--shared")
-        .arg(&shared)
-        .args(["--max-partition-bytes", "400000"])
-        .args(options);
+    let variable = "KRISHIV_PROTO_MAX_PARTITION_BYTES";
+    default_option(&mut leader, "--max-partition-bytes", variable, "400000");
+    leader.arg("--shared").arg(&shared).args(options);
     let mut leader = Process::start(leader);
     let address = leader.event("listening")["addr"]
         .as_str()
@@ -321,7 +334,7 @@ struct Pair {
 }
 
 impl Pair {
-    fn start(pause_at: &str) -> Self {
+    fn start(pause_at: &str, workers: usize) -> Self {
         let root = tempfile::tempdir().unwrap();
         let mut store = Command::new(BINARY);
         store
@@ -337,7 +350,7 @@ impl Pair {
         first.event("leading");
         let (standby, two) = leader(root.path(), "leader-2", &["--store", &address]);
         Self {
-            cluster: Cluster::with_leader(root, first, format!("{one},{two}"), 2, &[]),
+            cluster: Cluster::with_leader(root, first, format!("{one},{two}"), workers, &[]),
             standby,
             _store: store,
         }
@@ -363,7 +376,7 @@ impl Pair {
 
 #[test]
 fn a_standby_takes_over_a_query_and_keeps_its_finished_outputs() {
-    let mut pair = Pair::start("output:2");
+    let mut pair = Pair::start("output:2", 2);
     let one = pair.one_process("q18");
     assert_eq!(pair.submit_and_kill("q18").unwrap(), one);
     let resumed = pair.standby.event("query_resumed");
@@ -378,18 +391,106 @@ fn a_standby_takes_over_a_query_and_keeps_its_finished_outputs() {
 
 #[test]
 fn a_query_is_taken_over_before_its_client_has_an_answer() {
-    let mut pair = Pair::start("query:1");
+    let mut pair = Pair::start("query:1", 2);
     let one = pair.one_process("q06");
     assert_eq!(pair.submit_and_kill("q06").unwrap(), one);
 }
 
 #[test]
 fn rows_that_may_have_left_are_not_sent_twice() {
-    let mut pair = Pair::start("released:1");
+    let mut pair = Pair::start("released:1", 2);
     let error = pair.submit_and_kill("q06").unwrap_err();
     assert!(error.contains("KRISHIV_RESULT_STREAM_LOST"), "{error}");
     // Only that query is lost.
     let one = pair.one_process("q03");
     let q03 = repo().join("bench/queries/tpch/q03.sql");
     assert_eq!(pair.cluster.submit("q03", &q03, false).unwrap(), one);
+}
+
+/// The workers of the scale runs.
+const SCALE_WORKERS: usize = 4;
+
+/// Prints what a run of the scale test did, from the events of the leader that finished the query.
+#[expect(clippy::print_stdout, reason = "the report is the output")]
+fn report(run: &str, rows: usize, one_process: Duration, leader: &mut Process) {
+    let done = leader.event("query_done");
+    assert!(done["error"].is_null(), "{run}: {done}");
+    let count = |name| leader.seen.iter().filter(|e| e["event"] == name).count();
+    let line = serde_json::json!({
+        "run": run,
+        "rows": rows,
+        // The whole client process, with its start.
+        "one_process_seconds": one_process.as_secs_f64(),
+        "cluster_seconds": done["seconds"],
+        "tasks": done["tasks"],
+        "bytes_read": done["bytes_read"],
+        "stage_reruns": count("stage_rerun"),
+        "workers_lost": count("worker_lost"),
+    });
+    println!("{line}");
+    leader.seen.clear();
+}
+
+/// The answer of one process, which must have rows: two empty answers would prove nothing.
+fn scale_answer(client: &Client, name: &str) -> (Vec<String>, Duration) {
+    let sql = repo().join(format!("bench/queries/tpch/{name}.sql"));
+    let start = Instant::now();
+    let rows = client.submit(name, &sql, true).unwrap();
+    assert!(!rows.is_empty(), "{name} has no rows on this data");
+    (rows, start.elapsed())
+}
+
+/// Not `assert_eq!`: a failure would print every row.
+fn assert_same_rows(run: &str, cluster: &[String], one: &[String]) {
+    let differs = cluster.iter().zip(one).position(|(a, b)| a != b);
+    assert!(
+        differs.is_none() && cluster.len() == one.len(),
+        "{run}: {} rows on the cluster, {} in one process, first difference at {differs:?}: {:?} and {:?}",
+        cluster.len(),
+        one.len(),
+        differs.map(|i| &cluster[i]),
+        differs.map(|i| &one[i]),
+    );
+}
+
+#[test]
+#[ignore = "PRE-5 step 4: run by hand on larger data"]
+fn scale_four_workers_equal_one_process() {
+    let mut cluster = Cluster::start(SCALE_WORKERS);
+    for name in ["q01", "q03", "q18"] {
+        let (one, seconds) = scale_answer(&cluster.client, name);
+        let sql = repo().join(format!("bench/queries/tpch/{name}.sql"));
+        let rows = cluster.submit(name, &sql, false).unwrap();
+        assert_same_rows(name, &rows, &one);
+        report(name, rows.len(), seconds, &mut cluster.leader);
+    }
+}
+
+#[test]
+#[ignore = "PRE-5 step 4: run by hand on larger data"]
+fn scale_a_worker_dies_during_q18() {
+    let mut cluster = Cluster::start_with(SCALE_WORKERS, &["--die-holding-outputs"]);
+    let (one, seconds) = scale_answer(&cluster.client, "q18");
+    let sql = repo().join("bench/queries/tpch/q18.sql");
+    let rows = cluster.submit("q18", &sql, false).unwrap();
+    assert_same_rows("q18, worker killed", &rows, &one);
+    cluster.workers[0].event("dying");
+    report(
+        "q18, worker killed",
+        rows.len(),
+        seconds,
+        &mut cluster.leader,
+    );
+}
+
+#[test]
+#[ignore = "PRE-5 step 4: run by hand on larger data"]
+fn scale_the_leader_dies_during_q18() {
+    let pause_at = std::env::var("KRISHIV_PROTO_TEST_PAUSE_AT");
+    let mut pair = Pair::start(pause_at.as_deref().unwrap_or("output:2"), SCALE_WORKERS);
+    let (one, seconds) = scale_answer(&pair.cluster.client, "q18");
+    let rows = pair.submit_and_kill("q18").unwrap();
+    assert_same_rows("q18, leader killed", &rows, &one);
+    pair.standby.event("query_resumed");
+    report("q18, leader killed", rows.len(), seconds, &mut pair.standby);
 }

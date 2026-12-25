@@ -6,6 +6,7 @@
 //! `krishiv-sim`, not shared with it.
 #![forbid(unsafe_code)]
 
+pub mod edges;
 pub mod events;
 pub mod flight;
 pub mod journal;

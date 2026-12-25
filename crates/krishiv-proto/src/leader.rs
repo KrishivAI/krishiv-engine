@@ -15,11 +15,9 @@ use std::time::{Duration, Instant};
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use krishiv_exec::exchange::Exchange;
-use krishiv_exec::physical::{
-    PhysicalPlan, TaskSpec, exchange_schemas, instantiate_task, planned_exchange_schemas,
-};
+use krishiv_exec::physical::{PhysicalPlan, TaskSpec, instantiate_task};
 use krishiv_exec::{ExecConfig, QueryContext};
-use krishiv_scheduler::{Partials, fragment, merge_partials, stage_tasks};
+use krishiv_scheduler::{Partials, merge_partials};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use tokio::net::TcpListener;
@@ -358,13 +356,7 @@ fn prepare(
             "a query needs an execution seed: a task that runs again must repeat its rows",
         ));
     }
-    let schemas = match planned_exchange_schemas(plan) {
-        Some(schemas) => schemas,
-        None => exchange_schemas(plan, &host.worker)?,
-    };
-    let mut stages = fragment(plan, &schemas)?;
-    let dealer = host.session.dealer(args.max_partition_bytes);
-    let mut tasks = stage_tasks(&stages, args.partitions, Some(&dealer))?;
+    let (mut stages, mut tasks) = host.cut(plan, args.partitions, args.max_partition_bytes)?;
     let (Some(root), Some(root_tasks)) = (stages.pop(), tasks.pop()) else {
         return Err(internal("a plan without stages"));
     };

@@ -13,7 +13,10 @@ use arrow_cast::display::{ArrayFormatter, FormatOptions as TextOptions};
 use futures::StreamExt as _;
 use krishiv_common::config::Config;
 use krishiv_common::error::KrishivError;
-use krishiv_exec::physical::{PhysicalPlan, SpillScopes, SplitFileRef, WorkerContext};
+use krishiv_exec::physical::{
+    PhysicalPlan, SpillScopes, SplitFileRef, TaskSpec, WorkerContext, exchange_schemas,
+    planned_exchange_schemas,
+};
 use krishiv_exec::planner::{
     DefaultPlanner, FileTable, MemoryTables, PhysicalPlanner, PlanningContext, ProviderStatistics,
 };
@@ -33,7 +36,7 @@ use krishiv_plan::analyzer::{
     AnalysisContext, Analyzer as _, DefaultAnalyzer, MemoryCatalog, ResolutionConf, TableColumn,
 };
 use krishiv_plan::{Plan, SourceId};
-use krishiv_scheduler::TableDealer;
+use krishiv_scheduler::{Stage, TableDealer, fragment, stage_tasks};
 use object_store::ObjectStoreExt as _;
 
 use crate::{Result, internal};
@@ -257,6 +260,23 @@ impl Host {
         let id = self.next_run.fetch_add(1, Ordering::Relaxed);
         let pool = self.pool.child(name, None);
         QueryContext::new(QueryId(id), WorkloadClass::Interactive, config, pool)
+    }
+
+    /// Cuts a plan into stages, the last one last, and lists the tasks of each.
+    pub fn cut(
+        &self,
+        plan: &PhysicalPlan,
+        partitions: u32,
+        max_partition_bytes: u64,
+    ) -> Result<(Vec<Stage>, Vec<Vec<TaskSpec>>)> {
+        let schemas = match planned_exchange_schemas(plan) {
+            Some(schemas) => schemas,
+            None => exchange_schemas(plan, &self.worker)?,
+        };
+        let stages = fragment(plan, &schemas)?;
+        let dealer = self.session.dealer(max_partition_bytes);
+        let tasks = stage_tasks(&stages, partitions, Some(&dealer))?;
+        Ok((stages, tasks))
     }
 
     /// Runs a whole plan in this process.

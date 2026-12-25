@@ -24,9 +24,13 @@ gRPC control calls and Arrow Flight reads. Loopback only; there is no authentica
 - `src/store.rs` `MetaStore`, the fenced log and lease a leader needs, and `FileStore`, a stand-in on one file;
   `src/store_net.rs` the `store` mode and its client. No result about a store may be taken from the stand-in
 - `src/submit.rs` the client; `src/session.rs` tables and one process's engine; `src/task.rs` task descriptors
-  (copied from krishiv-sim)
+  (copied from krishiv-sim). `Host::cut` cuts a plan into stages and tasks, for the leader and for the edge list
+- `src/edges.rs` which exchanges may be pipelined under PRE-9's rules, with the reasons against the others; it only
+  decides, nothing runs pipelined yet. `tests/edges.rs` lists the edges of the 22 queries (`KRISHIV_PROTO_DATA`,
+  `KRISHIV_PROTO_TEST_SLOTS`, `KRISHIV_PROTO_MAX_PARTITION_BYTES`)
 - `tests/processes.rs` starts real processes: 22 TPC-H queries at SF 0.01 on two workers equal one process,
-  also when a worker or the leader dies
+  also when a worker or the leader dies. Its ignored `scale_*` tests run Q1, Q3 and Q18 on four workers over the data
+  in `KRISHIV_PROTO_DATA` (PRE-5 step 4)
 
 ## Invariants
 - A map output is read only from the worker, stage attempt and attempt that the leader recorded; the first committed
