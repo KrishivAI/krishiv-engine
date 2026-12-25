@@ -8,6 +8,7 @@
  "mv_status",
  "query_history",
  "run_query",
+ "sample_dataset",
  "search_tables",
  "server_status",
  "sql_reference",
