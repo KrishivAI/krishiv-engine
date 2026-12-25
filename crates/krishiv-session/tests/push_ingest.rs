@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Push ingest streams into a Delta table: the commits they share, and what each stream is told.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use arrow_array::{Int64Array, RecordBatch};
+use arrow_array::{Array, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};

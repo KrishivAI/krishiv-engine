@@ -151,11 +151,14 @@ impl IngestStreams {
     }
 }
 
+/// A call and its figures at one moment.
+type Row = (Arc<Record>, Figures);
+
 /// The values of `system.ingest_streams`: the reader's own calls, or all with `MONITOR`.
 pub(crate) fn columns(sources: &Sources) -> Vec<ArrayRef> {
     let all = sources.monitor.sees_all();
     let me = sources.monitor.owner();
-    let rows: Vec<(Arc<Record>, Figures)> = sources
+    let rows: Vec<Row> = sources
         .sessions
         .ingest_streams
         .snapshot()
@@ -166,7 +169,7 @@ pub(crate) fn columns(sources: &Sources) -> Vec<ArrayRef> {
             (r, figures)
         })
         .collect();
-    let time = |f: &dyn Fn(&(Arc<Record>, Figures)) -> Option<i64>| -> ArrayRef {
+    let time = |f: &dyn Fn(&Row) -> Option<i64>| -> ArrayRef {
         Arc::new(
             TimestampMicrosecondArray::from_iter(
                 rows.iter().map(|r| f(r).map(|m| m.saturating_mul(1000))),
@@ -223,7 +226,7 @@ mod tests {
 
     #[test]
     fn only_ended_calls_are_forgotten() {
-        let (calls, me) = (IngestStreams::default(), Principal::default());
+        let (calls, me) = (IngestStreams::default(), Principal::local_user());
         let open = |i: usize| calls.open(&me, "t".to_owned(), &format!("s{i}"));
         let first = open(0);
         drop(open(1));

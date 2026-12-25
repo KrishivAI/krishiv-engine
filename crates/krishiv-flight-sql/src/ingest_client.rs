@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::fmt;
-use std::future::{Future, pending};
+use std::future::pending;
 use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -674,42 +674,36 @@ impl Sending {
 
     /// The sending half of a call. The reason of a failure comes with the end of the answers, so
     /// this only ever stops sending.
-    fn write(
-        &self,
-        data: mpsc::Sender<FlightData>,
-        mut prev: Option<i64>,
-    ) -> impl Future<Output = Infallible> + Send {
-        async move {
-            'call: loop {
-                let next = wait(&self.state, |state| {
-                    let sent = state
-                        .pending
-                        .partition_point(|item| Some(item.last) <= prev);
-                    let item = state.pending.get(sent).cloned();
-                    (item.is_some() || state.closing).then_some(item)
-                })
-                .await;
-                let Some(item) = next else { break };
-                let offsets = BatchOffsets {
-                    prev,
-                    last: item.last,
-                }
-                .encode_to_vec();
-                let batch = item.messages.len().saturating_sub(1);
-                for (at, message) in item.messages.iter().enumerate() {
-                    let mut message = message.clone();
-                    if at == batch {
-                        message = message.with_app_metadata(offsets.clone());
-                    }
-                    if data.send(message).await.is_err() {
-                        break 'call;
-                    }
-                }
-                prev = Some(item.last);
+    async fn write(&self, data: mpsc::Sender<FlightData>, mut prev: Option<i64>) -> Infallible {
+        'call: loop {
+            let next = wait(&self.state, |state| {
+                let sent = state
+                    .pending
+                    .partition_point(|item| Some(item.last) <= prev);
+                let item = state.pending.get(sent).cloned();
+                (item.is_some() || state.closing).then_some(item)
+            })
+            .await;
+            let Some(item) = next else { break };
+            let offsets = BatchOffsets {
+                prev,
+                last: item.last,
             }
-            drop(data); // the client's end of the call: the server commits what it has staged
-            pending().await
+            .encode_to_vec();
+            let batch = item.messages.len().saturating_sub(1);
+            for (at, message) in item.messages.iter().enumerate() {
+                let mut message = message.clone();
+                if at == batch {
+                    message = message.with_app_metadata(offsets.clone());
+                }
+                if data.send(message).await.is_err() {
+                    break 'call;
+                }
+            }
+            prev = Some(item.last);
         }
+        drop(data); // the client's end of the call: the server commits what it has staged
+        pending().await
     }
 }
 

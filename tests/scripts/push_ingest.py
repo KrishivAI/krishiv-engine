@@ -59,12 +59,14 @@ class Server:
     """A server of this script, with one admin token and one directory it may read and write."""
 
     def __init__(self, binary: Path, root: Path) -> None:
+        self.killed = False
         self.token = secrets.token_hex(24)
         secret = root / "token"
         secret.touch(mode=0o600)
         secret.write_text(self.token)
         (root / "data").mkdir(exist_ok=True)
-        (root / "spill").mkdir(exist_ok=True)
+        # The server refuses a spill directory that others may write to.
+        (root / "spill").mkdir(mode=0o700, exist_ok=True)
         conf = {
             "krishiv.spill.dir": root / "spill",
             "krishiv.io.local.allowedRoots": root / "data",
@@ -106,6 +108,7 @@ class Server:
         return rows
 
     def kill(self) -> None:
+        self.killed = True
         self.process.kill()
         self.process.wait()
         self.log.close()
@@ -161,8 +164,8 @@ def check(args: argparse.Namespace, ingest) -> int:
                         time.sleep(0.005)
                     stream.close()
                 except ingest.IngestException as error:
-                    if last_round:
-                        raise
+                    if not server.killed:
+                        raise  # also in a round that is to be killed: the kill is not the cause
                     print(f"round {round_}: ended by the kill ({error.getCondition()})")
                 finally:
                     killer.join() if not last_round else None
