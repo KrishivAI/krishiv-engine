@@ -24,6 +24,7 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 | Connector SDK (Rust, experimental) | yes | yes | batch | no (from 0.4, registered from Rust) | n/a | n/a | [Connector SDK](sdk.md) |
 | Python data sources | yes | yes | batch | yes | n/a | n/a | [Python data sources](python-data-sources.md) |
 | JDBC (PostgreSQL, MySQL, SQL Server) | no | source builds: `jdbc` | batch | no | no | no | [JDBC](jdbc.md) |
+| PostgreSQL upsert sink | no | written, not selectable yet | streaming | no | no | no | [PostgreSQL streaming sink](postgresql-streaming-sink.md) |
 | Kafka | no | no | n/a | no | no | no | [Kafka](kafka.md) |
 | Change data capture | no | no | n/a | no | no | no | [CDC](cdc.md) |
 

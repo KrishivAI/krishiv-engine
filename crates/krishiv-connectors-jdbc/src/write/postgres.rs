@@ -3,6 +3,7 @@
 //! themselves and borrow nothing outside it, and an engine can hold it between batches.
 
 pub mod server;
+mod unnamed;
 pub mod wire;
 
 use std::future::{Future, poll_fn};
