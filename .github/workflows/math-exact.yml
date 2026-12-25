@@ -5,9 +5,6 @@ name: Math exact
 # CPU (the JVM's intrinsics differ), so it runs on both.
 on:
   workflow_call:
-  push:
-    branches: [p4/perf2-spark-compat-2]
-    paths: [.github/workflows/math-exact.yml]
 
 permissions:
   contents: read
