@@ -76,6 +76,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   skips views and is written `TABLE`; both sources cited), `uri.rs` `sqlite_path` (SQLAlchemy's `sqlite:///path`; memory, drivers, query, fragment and
   `%` refused), `tests.rs` (a PyIceberg-made file, two writers and eight racing threads, odd names, missing and read-only files).
 - `src/sqlite/` (feature `sqlite`; PB-07, ADR 0014 item 6, ADR 0037 `per_query`; `rusqlite` with the bundled C amalgamation, default features off) the embedded catalog:
+  `mvs.rs` (feature `mv-store`) `MvStore` for `SqliteCatalog`: view entries, refresh history and a revision that two writers check.
   `mod.rs` `SqliteCatalog` (`Catalog` + `CatalogWrite`, `open` / `open_in_memory`, `table_details`, `list_namespaces`, `list_tables`; one connection behind a
   mutex, WAL, `synchronous=FULL`, a 10 s busy timeout; one `BEGIN IMMEDIATE` transaction per change, which bumps the epoch only when it changes
   something, so a killed process leaves the catalog as it was and two processes take turns; `epoch()` reads the file, so another process's change moves

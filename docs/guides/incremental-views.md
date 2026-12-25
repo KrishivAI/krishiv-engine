@@ -20,6 +20,18 @@ SELECT n_regionkey, count(*) AS n FROM nation GROUP BY n_regionkey;
 This release answers `EXPLAIN INCREMENTAL` for a query or a `CREATE MATERIALIZED VIEW ... AS query`. Refreshing a
 materialized view is not available yet.
 
+## Keeping views across restarts
+
+`krishiv server` keeps materialized view definitions and refresh history in memory, so they end with the
+process. To keep them, name a SQLite catalog file at startup:
+
+```bash
+krishiv server --conf krishiv.materializedViews.catalog=/var/lib/krishiv/views.db
+```
+
+This needs a `krishiv` binary built with the `catalog-sql` and `delta` features. A file written by a newer
+Krishiv version is refused.
+
 ## The INCREMENTAL clause
 
 - `AUTO` (the default): incremental where it can be, a full refresh otherwise.

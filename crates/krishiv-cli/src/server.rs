@@ -400,6 +400,7 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
         builder = builder.config(k, v);
     }
     builder = builder.catalogs(catalogs);
+    builder = with_mv_store(builder, &config)?;
     // The egress policy (design P3-T067 §5.1): a server allows only globally routable
     // destinations unless the admin chose otherwise.
     if !args
@@ -532,6 +533,38 @@ fn with_function_catalog(
     {
         let _ = (manager, path);
         Err("krishiv.connect.pythonFunctions.catalog needs a build with the `python-function-catalog` feature".to_owned())
+    }
+}
+
+/// Keeps materialized views in the SQLite catalog named by `krishiv.materializedViews.catalog`.
+///
+/// # Errors
+/// The file cannot be opened, or the key is set in a build without the `catalog-sql` and `delta`
+/// features.
+fn with_mv_store(
+    builder: krishiv_session::EngineRuntimeBuilder,
+    config: &Config,
+) -> Result<krishiv_session::EngineRuntimeBuilder, String> {
+    let Some(path) = config
+        .get(&krishiv_common::config::MATERIALIZED_VIEWS_CATALOG)
+        .and_then(krishiv_common::config::ConfigValue::as_str)
+    else {
+        return Ok(builder);
+    };
+    #[cfg(all(feature = "catalog-sql", feature = "delta"))]
+    {
+        let catalog = krishiv_catalogs::sqlite::SqliteCatalog::open(
+            "materialized_views",
+            std::path::Path::new(path),
+            false,
+        )
+        .map_err(|e| format!("cannot open the materialized view catalog: {e}"))?;
+        Ok(builder.mv_store(Arc::new(catalog)))
+    }
+    #[cfg(not(all(feature = "catalog-sql", feature = "delta")))]
+    {
+        let _ = (builder, path);
+        Err("krishiv.materializedViews.catalog needs a build with the `catalog-sql` and `delta` features".to_owned())
     }
 }
 

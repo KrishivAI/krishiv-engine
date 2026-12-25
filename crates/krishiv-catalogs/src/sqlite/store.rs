@@ -12,8 +12,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 /// The on-disk format of the database (`PRAGMA user_version`). A catalog reads its own version and refuses a newer one
-/// (ADR 0026: N reads N-1). Version 2 added `python_functions`; a version 1 file is upgraded when opened.
-pub(super) const FORMAT_VERSION: i64 = 2;
+/// (ADR 0026: N reads N-1). Version 2 added `python_functions`,
+/// version 3 the materialized view tables; an older file is upgraded when opened.
+pub(super) const FORMAT_VERSION: i64 = 3;
 
 /// Why a step failed: the database, or a rule of the catalog (already a Spark error).
 #[derive(Debug)]
@@ -36,7 +37,8 @@ impl From<KrishivError> for Failure {
     }
 }
 
-/// The tables of format version 2 (version 1 had no `python_functions`). `version` of a table is the catalog epoch of the change that made it what it is,
+/// The tables of format version 3 (version 1 had no `python_functions`, version 2 no `mv_*`
+/// tables). `version` of a table is the catalog epoch of the change that made it what it is,
 /// so a table dropped and created again, or altered, is never at the version a reader saw before.
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS epoch (
@@ -79,6 +81,23 @@ CREATE TABLE IF NOT EXISTS python_functions (
     version INTEGER NOT NULL,
     PRIMARY KEY (tenant, name)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS mv_revision (
+    id INTEGER PRIMARY KEY CHECK (id = 0),
+    value INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO mv_revision (id, value) VALUES (0, 0);
+CREATE TABLE IF NOT EXISTS mv_entries (
+    name TEXT PRIMARY KEY,
+    id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    entry BLOB NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS mv_history (
+    seq INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    record BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mv_history_name ON mv_history (name, seq);
 ";
 
 /// Creates the schema when the database is new and refuses one written by a newer format. Run in an immediate
