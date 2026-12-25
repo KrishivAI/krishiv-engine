@@ -373,6 +373,13 @@ impl Planner<'_> {
         }
         if join_type == JoinType::Inner {
             sites.extend(build.sites.iter().cloned());
+            if self.rf.predicate_transfer {
+                self.transfer.record(
+                    (&probe, &probe_exprs),
+                    (&build, &build_exprs),
+                    keys.iter().map(|k| k.2),
+                );
+            }
             if self.rf.equated_sites {
                 for s in
                     super::runtime_filter::equated_sites(&probe, &probe_exprs, &build, &build_exprs)

@@ -86,6 +86,7 @@ mod python_eval;
 mod python_relation;
 mod reads;
 mod table_write;
+mod transfer;
 mod union;
 mod variant;
 pub(crate) use aggregate::{aggregate_node, aggregate_spec};
@@ -500,7 +501,7 @@ fn instantiate_with_schemas(
                 .values
                 .clone()
                 .unwrap_or_else(|| Arc::new(LocalValues::new())),
-            ids: node_ids(plan.roots()),
+            ids: node_ids(plan.roots().chain(plan.transfers().iter().map(|s| &s.plan))),
             shared: HashMap::new(),
             shared_plans: Arc::from(plan.shared()),
             loops: HashMap::new(),
@@ -516,6 +517,9 @@ fn instantiate_with_schemas(
         };
         for root in plan.roots() {
             cx.declare_filters(root)?;
+        }
+        for step in plan.transfers() {
+            cx.declare_filters(&step.plan)?;
         }
         cx.take_filters()?;
         cx.build_shared()?;
@@ -544,6 +548,7 @@ fn instantiate_with_schemas(
         } else {
             built.node
         };
+        let node = cx.after_transfers(plan.transfers(), node)?;
         Ok((node, cx.schemas))
     };
     // Instantiation recurses once per node, as planning does.

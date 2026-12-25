@@ -57,6 +57,15 @@ pub fn encode(plan: &PhysicalPlan) -> Result<Vec<u8>> {
 /// # Errors
 /// As [`encode`].
 pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
+    // Transfer steps never leave the process that planned them, nor do the scan filters only they
+    // fill.
+    let stripped;
+    let plan = if plan.transfers().is_empty() {
+        plan
+    } else {
+        stripped = plan.clone().without_transfers();
+        &stripped
+    };
     let features = plan_features(plan);
     let mut e = Encoder::default();
     for tree in plan.roots() {

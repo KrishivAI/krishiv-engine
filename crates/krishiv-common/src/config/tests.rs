@@ -1421,6 +1421,17 @@ fn the_dictionary_filter_is_on_by_default_and_parses() {
 }
 
 #[test]
+fn the_dictionary_code_filter_is_off_by_default_and_parses() {
+    let mut c = Config::new();
+    let key = "krishiv.io.parquet.dictionaryCodeFilter.enabled";
+    let entry = &IO_PARQUET_DICTIONARY_CODE_FILTER_ENABLED;
+    assert_eq!(c.get(entry), Some(&ConfigValue::Bool(false)));
+    c.set(key, "true").unwrap();
+    assert_eq!(c.get(entry), Some(&ConfigValue::Bool(true)));
+    assert!(c.set(key, "maybe").is_err());
+}
+
+#[test]
 fn ui_enabled_defaults_on_and_parses() {
     let mut c = Config::new();
     assert_eq!(

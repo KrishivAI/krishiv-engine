@@ -787,6 +787,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &PYTHON_WORKER_TENANT_MEMORY_LIMIT,
     ),
     (
+        "krishiv.runtimeFilter.predicateTransfer",
+        &RUNTIME_FILTER_PREDICATE_TRANSFER,
+    ),
+    (
         "krishiv.sql.legacy.statisticalAggregate",
         &LEGACY_STATISTICAL_AGGREGATE,
     ),
@@ -957,6 +961,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.connect.session.maintenanceInterval",
         &CONNECT_SESSION_MAINTENANCE_INTERVAL,
+    ),
+    (
+        "krishiv.io.parquet.dictionaryCodeFilter.enabled",
+        &IO_PARQUET_DICTIONARY_CODE_FILTER_ENABLED,
     ),
     (
         "krishiv.io.parquet.dictionaryFilter.enabled",

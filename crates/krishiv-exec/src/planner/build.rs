@@ -262,15 +262,14 @@ pub(crate) struct Planner<'a> {
     shared_reads: super::observe::SharedReads,
     /// The attributes the whole plan reads (`util::referenced_attrs`), for the corrupt-record-only check.
     referenced: HashSet<AttrId>,
-    /// The columns the parent of the relation planned next reads from it, when that parent
-    /// says (a projection or an aggregate, through filters, aliases and self-join shifts):
-    /// a scan reached that way reads only these. [`Self::plan`] takes it on entry, so every
-    /// other node plans its children without one. A table read several times shares one
-    /// logical scan whose columns are the union over its readers (`krishiv_optimizer`'s
-    /// pruning); each instance is planned once per parent, so each can read only its own.
+    /// The columns the parent of the relation planned next reads from it, when that parent says (a
+    /// projection or an aggregate, through filters, aliases and self-join shifts): a scan reached that
+    /// way reads only these. [`Self::plan`] takes it on entry. A table read several times shares one
+    /// logical scan with its readers' columns; each instance can so read only its own.
     pub(super) demand: Option<HashSet<AttrId>>,
     /// `krishiv.exec.scan.instanceProjection`: whether a scan reads only its `demand`.
     instance_projection: bool,
+    pub(super) transfer: super::transfer::Edges,
 }
 
 impl<'a> Planner<'a> {
@@ -318,6 +317,7 @@ impl<'a> Planner<'a> {
             shared_reads: super::observe::SharedReads::default(),
             referenced: referenced_attrs(root),
             demand: None,
+            transfer: super::transfer::Edges::default(),
             instance_projection: cx
                 .config
                 .get(&krishiv_common::config::EXEC_SCAN_INSTANCE_PROJECTION)
@@ -1025,7 +1025,7 @@ impl<'a> Planner<'a> {
                 .sites
                 .iter()
                 .filter(|s| !cast.contains(&s.attr))
-                .cloned()
+                .map(Site::of_a_branch)
                 .collect();
             sites.extend(renamed(&passing, &branch, &layout));
             let input_layout = planned.layout.clone();
@@ -1354,7 +1354,9 @@ impl<'a> Planner<'a> {
             scan.output
                 .iter()
                 .zip(&projection)
-                .map(|(c, column)| Site {
+                .zip(schema.fields())
+                .map(|((c, column), field)| Site {
+                    keys: super::runtime_filter::scan_key(&*factory, column, field),
                     attr: c.id,
                     partition: factory.is_partition_column(column),
                     dpp_only: false,
@@ -1991,7 +1993,7 @@ impl<'a> Planner<'a> {
 #[cfg(test)]
 mod attach_tests;
 mod passes;
-mod variant;
+pub(super) mod variant;
 pub use passes::DefaultPlanner;
 
 pub(super) mod util;

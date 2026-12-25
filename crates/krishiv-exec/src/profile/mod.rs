@@ -26,7 +26,7 @@ pub use hints::{Hint, HintCode, HintSettings, hints};
 use krishiv_common::error::{KrishivError, KrishivInvalidProfileDocument};
 
 use crate::metrics::QueryMetrics;
-use crate::physical::{PhysNode, PhysicalPlan, SHARED_PLAN, WITH_SHARED};
+use crate::physical::{PhysNode, PhysicalPlan, SHARED_PLAN, TRANSFER_STEP, WITH_SHARED};
 use crate::planner::{ExplainNode, NodeFacts};
 pub use ids::{dense_ids, dense_ids_all};
 use std::sync::Arc;
@@ -95,10 +95,18 @@ impl ProfileNode {
             })
             .collect();
         let root = annotate(plan.root(), plan.explain(), &mut next);
-        let mut tree = if children.is_empty() {
+        let transfers = plan.transfers();
+        let mut tree = if children.is_empty() && transfers.is_empty() {
             root
         } else {
             children.push(root);
+            children.extend(transfers.iter().map(|t| Self {
+                id: None,
+                name: TRANSFER_STEP.to_owned(),
+                detail: t.detail(),
+                children: vec![annotate(&t.plan, &t.explain, &mut next)],
+                facts: None,
+            }));
             Self {
                 id: None,
                 name: WITH_SHARED.to_owned(),

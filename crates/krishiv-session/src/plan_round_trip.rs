@@ -41,7 +41,8 @@ pub(crate) fn round_trip(
     let back = krishiv_plan_codec::decode(&bytes).map_err(|e| fail(e.to_string()))?;
     // The codec does not carry the guarded-scan set (coordinator-side, design
     // `P3-E14-security-barrier.md` §6): the decoded plan is compared with the set cleared.
-    if back != plan.clone().without_guarded() {
+    // Nor does it carry predicate transfer steps, which run in the planning process only.
+    if back != plan.clone().without_transfers().without_guarded() {
         return Err(fail(
             "the decoded plan differs from the encoded one".to_owned(),
         ));

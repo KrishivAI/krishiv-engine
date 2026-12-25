@@ -58,6 +58,7 @@ mod source_filter;
 pub(crate) mod subquery;
 mod table;
 mod table_base;
+mod transfer;
 mod window;
 mod write;
 
