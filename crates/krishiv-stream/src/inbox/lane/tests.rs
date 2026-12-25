@@ -254,20 +254,37 @@ async fn a_segment_copied_to_another_name_is_data_loss() {
 }
 
 #[tokio::test]
-async fn a_read_last_segment_is_replaced_by_an_empty_one() {
+async fn a_last_segment_with_rows_gets_an_empty_one_behind_it() {
     let f = Fixture::new();
     let mut w = f.open(1).await;
     w.append(&rows(&[1])).await.unwrap();
     assert_eq!(w.last_size(), f.bytes(1).await.len() as u64);
-    // Not committed yet: the rows are still needed.
-    assert!(!w.roll(1).await.unwrap());
-    assert!(f.exists(1).await && !f.exists(2).await);
-    assert!(w.roll(2).await.unwrap());
+    assert!(w.roll().await.unwrap());
+    // Not committed yet, so it stays.
+    w.delete_below(1).await.unwrap();
+    assert!(!f.exists(0).await && f.exists(1).await);
+    // The highest one stays, also when the offset is past it.
+    w.delete_below(3).await.unwrap();
     assert!(!f.exists(1).await);
     assert_eq!(f.segment(2).await, (1, vec![]));
     // An empty one stays, and the lane goes on behind it.
-    assert!(!w.roll(3).await.unwrap());
+    assert!(!w.roll().await.unwrap());
     assert_eq!(w.append(&rows(&[2])).await.unwrap(), 3);
+}
+
+/// A paused old receiver creates a deleted name again. It confirms nothing, and its rows go.
+#[tokio::test]
+async fn a_name_created_again_is_deleted_with_the_lane_idle() {
+    let f = Fixture::new();
+    let mut w = f.open(1).await;
+    w.append(&rows(&[1])).await.unwrap();
+    let old = f.bytes(1).await;
+    w.roll().await.unwrap();
+    w.delete_below(3).await.unwrap();
+    f.store.inner.put(&f.path(1), old.into()).await.unwrap();
+    assert!(!w.roll().await.unwrap());
+    w.delete_below(3).await.unwrap();
+    assert!(!f.exists(1).await && f.exists(2).await);
 }
 
 #[tokio::test]
@@ -276,6 +293,6 @@ async fn a_roll_that_cannot_write_deletes_nothing() {
     let mut w = f.open(1).await;
     w.append(&rows(&[1])).await.unwrap();
     f.store.set(Fault::Fail);
-    assert!(w.roll(2).await.is_err());
+    assert!(w.roll().await.is_err());
     assert!(f.exists(1).await);
 }
