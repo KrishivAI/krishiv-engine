@@ -9,6 +9,7 @@ ADR 0068 (krishiv-internal).
 - `connect.rs` (feature `postgres`): dial, TLS, the two checking streams, then the driver, under one time limit.
 - `read.rs` (feature `postgres`): one read on one session: the schema probe, then the `COPY` as batches,
   with a cancel request when it stops early (design 3, 3.1).
+- `table.rs` (feature `postgres`): the engine table and its scan; the only module that names engine types.
 - `certhash.rs`: the certificate hash SCRAM-SHA-256-PLUS binds to (RFC 5929).
 - `clock.rs`: dates and times as Spark reads them through pgjdbc and Java's old calendar (design 4.1).
 - `copy.rs`: splits a binary `COPY` stream into rows, with a limit on each row (design 3).
