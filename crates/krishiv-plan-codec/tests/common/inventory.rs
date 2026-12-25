@@ -10,7 +10,7 @@ use arrow_schema::{DataType as ArrowType, Field, Fields, Schema, SchemaRef, Time
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::JoinType;
 use krishiv_exec::aggregate::{
-    AggInput, AggregateExpr, AggregateFunction, AggregateOutput, UdafCall,
+    AggInput, AggregateExpr, AggregateFunction, AggregateOutput, BuiltValue, UdafCall,
 };
 use krishiv_exec::physical::{
     AggregatePlan, ExchangeId, ExchangePlan, ExprEnv, HashJoinPlan, HashScheme, JoinDistribution,
@@ -1767,6 +1767,21 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     group_by: vec![0],
                     aggregates: listagg_aggregate_exprs(),
                     distinct: vec![false; 1],
+                    output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
+                },
+            },
+        ),
+        (
+            "aggregate_mode_built",
+            PhysNode::Aggregate {
+                input: boxed(scan()),
+                aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
+                    group_by: vec![0],
+                    aggregates: mode_built_exprs(),
+                    distinct: vec![false; 2],
                     output: AggregateOutput::Final,
                     unique_keys: false,
                     sorted_key: None,
@@ -3981,6 +3996,36 @@ fn interval_percentiles() -> AggregateExpr {
         mask: None,
         element: Some(Arc::new(element)),
     }
+}
+
+/// `mode` of a struct made of a column, an empty array and a literal, and of
+/// a literal. The types are nested, so the case uses `nested_types` too.
+pub(crate) fn mode_built_exprs() -> Vec<AggregateExpr> {
+    let item = Arc::new(Field::new("element", ArrowType::Int32, true));
+    let array = ArrowType::List(item);
+    let record = ArrowType::Struct(Fields::from(vec![
+        Field::new("a", ArrowType::Int32, true),
+        Field::new("b", array.clone(), true),
+        Field::new("c", array.clone(), true),
+    ]));
+    let parts = vec![
+        BuiltValue::Read,
+        BuiltValue::Parts(Vec::new()),
+        BuiltValue::Literal,
+    ];
+    let of = |value, arg_type| AggregateExpr {
+        function: AggregateFunction::ModeBuilt { value },
+        args: vec![0],
+        input: AggInput::Raw,
+        arg_type,
+        name: "x".to_owned(),
+        mask: None,
+        element: None,
+    };
+    vec![
+        of(BuiltValue::Parts(parts), record),
+        of(BuiltValue::Literal, array),
+    ]
 }
 
 /// The `listagg` aggregate of this change: it carries its delimiter and

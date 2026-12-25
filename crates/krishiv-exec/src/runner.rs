@@ -796,6 +796,7 @@ fn start_group(
         },
     );
     let bases: Vec<Vec<u32>> = shapes.iter().map(|m| numbering.bases(m, top)).collect();
+    sink.expect_single_partition(numbering.single(top));
     for (m, bases) in started.iter_mut().zip(bases) {
         m.operator_bases = bases;
     }

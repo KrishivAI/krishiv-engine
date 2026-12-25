@@ -1223,7 +1223,7 @@ fn window_function(f: &WindowFunctionPlan, nested: &Cell<bool>) -> Result<pb::Wi
         WindowFunction::PercentRank => Function::PercentRank(pb::Empty {}),
         WindowFunction::CumeDist => Function::CumeDist(pb::Empty {}),
         WindowFunction::Ntile(buckets) => Function::Ntile(*buckets),
-        WindowFunction::Aggregate(a) => Function::Aggregate(aggregate_expr(a, nested)?),
+        WindowFunction::Aggregate(a) => Function::Aggregate(Box::new(aggregate_expr(a, nested)?)),
         WindowFunction::Offset {
             input,
             offset,
@@ -1386,6 +1386,7 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
         AggregateFunction::RegrIntercept => (pb::AggregateFunction::RegrIntercept, false),
         AggregateFunction::RegrR2 => (pb::AggregateFunction::RegrR2, false),
         AggregateFunction::Mode => (pb::AggregateFunction::Mode, false),
+        AggregateFunction::ModeBuilt { .. } => (pb::AggregateFunction::ModeBuilt, false),
         AggregateFunction::ModeMin => (pb::AggregateFunction::ModeMin, false),
         AggregateFunction::ModeMax => (pb::AggregateFunction::ModeMax, false),
         AggregateFunction::ListAgg { delimiter, orders } => {
@@ -1547,6 +1548,7 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
         arg_type: arrow_bytes(&a.arg_type, nested),
         name: a.name.clone(),
         mask: a.mask.map(|m| m as u64),
+        mode_value: crate::encode_mode::mode_value(&a.function, &a.arg_type)?,
         ..Default::default()
     })
 }

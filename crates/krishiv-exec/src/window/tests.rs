@@ -512,6 +512,7 @@ fn reference(
                         | AggregateFunction::BitOr
                         | AggregateFunction::BitXor
                         | AggregateFunction::Mode
+                        | AggregateFunction::ModeBuilt { .. }
                         | AggregateFunction::ModeMin
                         | AggregateFunction::ModeMax
                         | AggregateFunction::ListAgg { .. }

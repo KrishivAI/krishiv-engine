@@ -731,6 +731,7 @@ pub(super) fn snapshot_width(plan: &WindowPlan, batch: &RecordBatch) -> usize {
             a.function,
             AggregateFunction::CollectSet
                 | AggregateFunction::Mode
+                | AggregateFunction::ModeBuilt { .. }
                 | AggregateFunction::ModeMin
                 | AggregateFunction::ModeMax
         );
@@ -759,7 +760,10 @@ pub(super) fn snapshot_width(plan: &WindowPlan, batch: &RecordBatch) -> usize {
 /// (`mode`).
 fn snapshots_pick(a: &AggregateExpr) -> bool {
     use AggregateFunction as F;
-    matches!(a.function, F::Mode | F::ModeMin | F::ModeMax)
+    matches!(
+        a.function,
+        F::Mode | F::ModeBuilt { .. } | F::ModeMin | F::ModeMax
+    )
 }
 
 /// The bytes the running `mode` functions of `plan` hold for `rows` rows: one
@@ -789,7 +793,13 @@ pub(super) fn snapshots_grow(a: &AggregateExpr, shape: Shape) -> bool {
     shape != Shape::Whole
         && matches!(
             a.function,
-            F::CollectList | F::CollectSet | F::Mode | F::ModeMin | F::ModeMax | F::ListAgg { .. }
+            F::CollectList
+                | F::CollectSet
+                | F::Mode
+                | F::ModeBuilt { .. }
+                | F::ModeMin
+                | F::ModeMax
+                | F::ListAgg { .. }
         )
 }
 

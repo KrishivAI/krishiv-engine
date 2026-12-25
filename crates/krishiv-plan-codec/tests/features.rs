@@ -139,6 +139,10 @@ fn the_header_lists_exactly_the_features_in_use() {
         message("aggregate_mode_regr_bit_listagg").features,
         ["mode_regr_bit_listagg_aggs"]
     );
+    assert_eq!(
+        message("aggregate_mode_built").features,
+        ["mode_built_values", "nested_types"]
+    );
     // An offset of zero is the baseline `Limit`.
     let zero = plan_of(PhysNode::Limit {
         input: Box::new(PhysNode::OneRow),
@@ -549,6 +553,14 @@ fn constructs_map_to_one_feature_or_the_baseline() {
             &krishiv_exec::aggregate::AggregateFunction::RegrR2
         )),
         Some(Feature::ModeRegrBitListaggAggs)
+    );
+    assert_eq!(
+        feature_of(Construct::AggregateFunction(
+            &krishiv_exec::aggregate::AggregateFunction::ModeBuilt {
+                value: krishiv_exec::aggregate::BuiltValue::Literal,
+            }
+        )),
+        Some(Feature::ModeBuiltValues)
     );
     assert_eq!(
         feature_of(Construct::AggregateFunction(

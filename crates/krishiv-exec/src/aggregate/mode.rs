@@ -25,7 +25,8 @@
 //! them (Spark 4.2 hashes a binary by its object's identity, so its pick
 //! differs from run to run) and Scala's `BigDecimal.hashCode` for decimals
 //! ([`java_decimal_hash`](krishiv_kernels::hash::java_decimal_hash)). A struct
-//! or an array hashes as the bytes of Spark's binary row ([`unsafe_row`]).
+//! or an array hashes as the bytes of Spark's binary row ([`unsafe_row`]), one
+//! made in an aggregation's call at first as an object ([`generic_row`]).
 //!
 //! The accumulator counts by the shared grouping-key encoding (so `NaN`
 //! equals `NaN` and `-0.0` equals `0.0`, as for grouping keys) and, for an
@@ -33,23 +34,27 @@
 //! first-seen order:
 //! - once for a window, where Spark fills one table (a running frame does it
 //!   as its rows come, [`Leader`]);
-//! - [`PHASES`] times for an aggregation ([`ModeAcc::in_phases`]). Spark's
+//! - once too for an aggregation that Spark 4.3 runs in one phase
+//!   (`one_phase.rs`), whose only table is the first one below;
+//! - [`PHASES`] times for any other ([`ModeAcc::in_phases`]). Spark's
 //!   partial phase writes its table out in slot order, the final phase reads
 //!   that into a second table and merges the second into a third, and keys
 //!   that collide or cross a doubling change places each time.
 //!
 //! An aggregation's pick can still differ from Spark's:
 //! - over several input partitions Spark's depends on which arrives first;
-//! - over a single one Spark 4.3 drops the partial phase where the plan needs
-//!   no exchange (`CombineAdjacentAggregation`) and picks as a window does;
-//!   the plan here does not know Spark's partitions;
+//! - Spark 4.3 also runs one phase over several partitions that a shuffle
+//!   already split by the grouping keys (a join on them, say), and over a
+//!   single one that the pipeline doesn't report
+//!   ([`Source::single_partition`](crate::operator::Source::single_partition));
 //! - a Spark task whose map reaches 128 groups with input left falls back to
 //!   sorting (`ObjectHashAggregateExec`) and merges its buffers into new
 //!   ones, two more tables in that phase. Which groups that hits depends on
 //!   the order of the input;
-//! - over a struct or an array that an expression in the call makes
-//!   (`mode(struct(a, b))`, not `mode(v)` of a column `v`), Spark's partial
-//!   phase holds objects that aren't binary rows yet and hash otherwise.
+//! - a struct or an array that an expression in the call makes hashes as an
+//!   object in the first table ([`generic_row`]). That is done for `struct`,
+//!   `named_struct`, `array` and literals (`ModeBuilt`); what any other
+//!   expression makes (`if`, a cast) hashes here as a column's does.
 //!
 //! In a window too, a tie of nested values with a type [`unsafe_row`] doesn't
 //! write (a collated string, for one) keeps the first seen. Nested floating
@@ -73,8 +78,10 @@
 //! hashed in) from the start. Several readers can make
 //! parts of one result at the same time; the replays of large groups, or of
 //! large nested values, take turns, so that one allowance is enough
-//! ([`TURNS_FROM`], [`WIDE_FROM`]).
+//! ([`TURNS_FROM`], [`WIDE_FROM`]); a smaller one takes at most about 200 KB,
+//! which is not charged for each reader.
 
+mod generic_row;
 mod table;
 mod unsafe_row;
 
@@ -100,6 +107,7 @@ use super::{AggregateFunction, unsupported};
 use crate::error::{Result, internal};
 use crate::hash::{HashSeed, KeyEncoder, KeyTable, grown};
 use crate::sync::{Mutex, lock};
+pub use generic_row::BuiltValue;
 use table::SparkTable;
 
 /// The tables an aggregation's keys pass through in Spark: the partial
@@ -121,7 +129,7 @@ pub(super) enum Tiebreak {
 impl Tiebreak {
     fn of(function: &AggregateFunction) -> Result<Self> {
         match function {
-            AggregateFunction::Mode => Ok(Self::Arbitrary),
+            AggregateFunction::Mode | AggregateFunction::ModeBuilt { .. } => Ok(Self::Arbitrary),
             AggregateFunction::ModeMin => Ok(Self::Smallest),
             AggregateFunction::ModeMax => Ok(Self::Largest),
             f => Err(unsupported(format!("{f:?} as a mode"))),
@@ -242,6 +250,8 @@ pub(super) struct ModeAcc {
     hashed: bool,
     /// The tables Spark's keys pass through before the pick.
     tables: u32,
+    /// How the values were made in the call.
+    built: BuiltValue,
     arg_type: DataType,
     /// The encoding of a (group, value) pair.
     encoder: KeyEncoder,
@@ -277,10 +287,18 @@ impl ModeAcc {
     /// encoding refuses.
     pub(super) fn new(arg: DataType, function: &AggregateFunction) -> Result<Self> {
         let tiebreak = Tiebreak::of(function)?;
+        let built = match function {
+            AggregateFunction::ModeBuilt { value } if value.fits(&arg) => value.clone(),
+            AggregateFunction::ModeBuilt { value } => {
+                return Err(internal(format!("a mode of {arg} made as {value:?}")));
+            }
+            _ => BuiltValue::Read,
+        };
         Ok(Self {
             tiebreak,
             hashed: tiebreak == Tiebreak::Arbitrary && has_hash(&arg),
             tables: 1,
+            built,
             encoder: KeyEncoder::new(&[DataType::UInt32, arg.clone()])?,
             arg_type: arg,
             seed: HashSeed::new(Some(0)),
@@ -327,9 +345,11 @@ impl ModeAcc {
         replay_bytes(values).saturating_add(hashed.saturating_mul(2))
     }
 
-    /// Whether ties are replayed through more than one of Spark's tables.
+    /// Whether ties are replayed: through more than one of Spark's tables, or
+    /// through one of values as the call made them, which a [`Leader`]'s table
+    /// (a window's, of binary rows) doesn't hash.
     fn replays(&self) -> bool {
-        self.tables > 1 && self.hashed
+        self.hashed && (self.tables > 1 || self.built != BuiltValue::Read)
     }
 
     /// Whether a result may wait for another reader's: see
@@ -674,6 +694,8 @@ impl ModeAcc {
     /// The first pair of group `g` with the greatest count `top`, in the slot
     /// order of the last of Spark's `tables`, each filled in the slot order
     /// of the one before. One table is held at a time.
+    ///
+    /// Only the first holds values as the call made them ([`generic_row`]).
     fn replayed(&self, g: u32, top: u64) -> Result<Sample> {
         let values = self.rows.values_of(g)?;
         let _turn = self.needs_turn(values).then(|| lock(&self.turn));
@@ -682,13 +704,19 @@ impl ModeAcc {
         let mut done = Ok(());
         self.each_pair(g, |pair, (batch, row)| {
             if done.is_ok() {
-                let key = self.hash(pair, (batch, row), &mut bytes);
+                let key = self.first_hash(pair, (batch, row), &mut bytes);
                 done = key.map(|key| keys.push(key));
             }
         })?;
         done?;
         let mut table = SparkTable::new();
-        for _ in 0..self.tables {
+        for n in 0..self.tables {
+            if n == 1 && self.built != BuiltValue::Read {
+                for key in &mut keys {
+                    let pair = key.0 as usize;
+                    *key = self.hash(pair, self.sample(pair)?, &mut bytes)?;
+                }
+            }
             table.clear();
             for &(key, hash) in &keys {
                 table.insert(key, hash);
@@ -707,6 +735,17 @@ impl ModeAcc {
         let key = u32::try_from(pair).map_err(|_| out_of_range())?;
         let values = self.rows.values(sample.0)?;
         let hash = spark_hash(values, sample.1 as usize, &self.arg_type, bytes)?;
+        Ok((key, hash))
+    }
+
+    /// [`hash`](Self::hash) in the first of an aggregation's tables.
+    fn first_hash(&self, pair: usize, sample: Sample, bytes: &mut Vec<u8>) -> Result<(u32, i32)> {
+        if self.built == BuiltValue::Read {
+            return self.hash(pair, sample, bytes);
+        }
+        let key = u32::try_from(pair).map_err(|_| out_of_range())?;
+        let values = self.rows.values(sample.0)?;
+        let hash = generic_row::hash(values, sample.1 as usize, &self.built, bytes)?;
         Ok((key, hash))
     }
 

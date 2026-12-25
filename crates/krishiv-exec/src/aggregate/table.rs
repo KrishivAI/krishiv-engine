@@ -43,6 +43,9 @@ pub(crate) struct AggCore {
     /// The bound of a top-N above on one value, tested before the keys are
     /// decoded (`output_filter.rs`); set by instantiation, `None` by default.
     pub(crate) output_bound: Option<super::output_filter::OutputBound>,
+    /// Whether Spark runs both phases as one (`one_phase.rs`); set by
+    /// instantiation, never by default.
+    pub(super) one_phase: super::one_phase::OnePhase,
 }
 
 impl AggCore {
@@ -89,6 +92,7 @@ impl AggCore {
             pairs,
             output_filter: None,
             output_bound: None,
+            one_phase: super::one_phase::OnePhase::default(),
         })
     }
 
@@ -103,7 +107,12 @@ impl AggCore {
             return Accumulator::udf(a, acc);
         }
         let acc = Accumulator::new(a, self.spec.ansi)?;
-        Ok(acc.moment_rules(self.spec.moments).in_phases())
+        let acc = acc.moment_rules(self.spec.moments);
+        Ok(if self.one_phase.now() {
+            acc
+        } else {
+            acc.in_phases()
+        })
     }
 
     /// Row indices of a state batch per spill partition at `level` (level 0
