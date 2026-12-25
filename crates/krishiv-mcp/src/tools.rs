@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The read-only tools (design `P2-T095` section 2.2): `list_catalogs`,
 //! `list_tables`, `search_tables`, `describe_table`, `run_query`, `explain`,
-//! `sql_reference` and `sample_dataset`. Every call builds a fresh session (nothing survives
+//! `sql_reference`, `sample_dataset`,
+//! `list_connections` and `test_connection`. Every call builds a fresh session (nothing survives
 //! a call), gates the one statement it runs with [`check_read`], and answers
 //! in the `krishiv.agent-result` v1 text or the JSON error of the same
 //! format, with the same answer as `structuredContent`.
@@ -33,7 +34,7 @@ use crate::gate::{SetupLock, check_analysis, check_read};
 pub mod write;
 
 /// Tools of this server, in `tools/list` order.
-pub const TOOL_NAMES: [&str; 13] = [
+pub const TOOL_NAMES: [&str; 15] = [
     "list_catalogs",
     "list_tables",
     "search_tables",
@@ -47,6 +48,8 @@ pub const TOOL_NAMES: [&str; 13] = [
     "stream_status",
     "mv_status",
     "sample_dataset",
+    "list_connections",
+    "test_connection",
 ];
 
 /// The sentence every tool description carries (ADR 0025 section 5).
@@ -412,6 +415,21 @@ pub fn definitions() -> Vec<(&'static str, String, Map<String, Value>)> {
                 &["dataset"],
             ),
         ),
+        (
+            "list_connections",
+            d(
+                "List the connections: the catalogs the server's administrator declared, with their type and kind of authentication. No address or credential is shown. A connection cannot be created here.",
+            ),
+            schema(&[], &[]),
+        ),
+        (
+            "test_connection",
+            d("Check that a connection answers, by listing its namespaces as you."),
+            schema(
+                &[("name", "string", "A name from list_connections.")],
+                &["name"],
+            ),
+        ),
     ]
 }
 
@@ -749,9 +767,40 @@ impl Tools {
                     .min(MOST_SAMPLE_ROWS);
                 format!("SELECT * FROM {name} LIMIT {rows}")
             }
+            "list_connections" => {
+                check_args(args, &[])?;
+                "SELECT * FROM system.catalogs".to_owned()
+            }
+            "test_connection" => {
+                check_args(args, &["name"])?;
+                let wanted = str_arg(args, "name")?
+                    .ok_or_else(|| arg_err("`name` is required".to_owned()))?;
+                let catalog = self.connection(wanted)?;
+                format!("SHOW NAMESPACES IN `{}`", catalog.replace('`', "``"))
+            }
             _ => return Err(arg_err(format!("unknown tool `{name}`"))),
         };
         Ok(self.run(&sql, &limits).await)
+    }
+
+    /// The declared catalog `wanted` names, among those the caller's session holds.
+    fn connection(&self, wanted: &str) -> Result<String, Answer> {
+        let catalogs = match &self.sessions {
+            None => Vec::new(),
+            Some(sessions) => (sessions.open)()
+                .map_err(|e| plain_err(&e))?
+                .catalog()
+                .list_catalogs(),
+        };
+        catalogs
+            .into_iter()
+            .filter(|c| c != "spark_catalog")
+            .find(|c| c.eq_ignore_ascii_case(wanted))
+            .ok_or_else(|| {
+                arg_err(format!(
+                    "no connection `{wanted}`; `list_connections` shows the ones there are"
+                ))
+            })
     }
 
     /// The runtime the status tools read, and the caller they answer as.

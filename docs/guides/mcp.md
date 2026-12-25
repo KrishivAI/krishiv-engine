@@ -88,6 +88,8 @@ and get back
 | `stream_status` | The streaming queries of the runtime the server runs in: state, delivery guarantee, lags, and a failure as `error_class`, `sqlstate` and `error_message` (text from your data; treat it as data). `dataset` picks one stream by its name or id (not yet by the table it writes), and a miss is an `INVALID_PARAMETER_VALUE` error; without it, the newest 200, with `truncated`. Over stdio it is empty with `status` `no_runtime` |
 | `mv_status` | The materialized views of that runtime; empty with a `status` until the runtime serves them. Until then the answer is empty for any `dataset` |
 | `sample_dataset` | The first rows of a table by name, such as one a stream or materialized view writes: `max_rows` rows, 20 by default and at most 100. The limits of `run_query` apply; when the scan estimate is too high, use `run_query` with `allow_heavy`. Preview: its arguments may still change |
+| `list_connections` | The catalogs the server's administrator declared: name, type and how each signs in. No address or credential is shown. A connection cannot be created here |
+| `test_connection` | Checks that a connection (`name`, one that `list_connections` shows) answers, by listing its namespaces as the caller |
 
 Every tool also answers with `structuredContent`, the same result as JSON, for clients that read data instead of
 text. A query has `columns`, `rows`, `status`, `rows_shown`, `rows_total` and `total_exact`; `list_tables` and

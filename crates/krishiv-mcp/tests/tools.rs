@@ -287,6 +287,21 @@ async fn list_catalogs_answers_without_sql() {
 }
 
 #[tokio::test]
+async fn test_connection_takes_only_a_declared_catalog() {
+    let (_d, t) = fixture();
+    let (text, err) = call(&t, "list_connections", json!({})).await;
+    assert!(!err, "{text}");
+    for args in [
+        json!({}),
+        json!({"name": "nowhere"}),
+        json!({"name": "spark_catalog"}),
+    ] {
+        let (text, err) = call(&t, "test_connection", args.clone()).await;
+        assert!(err, "{args}: {text}");
+    }
+}
+
+#[tokio::test]
 async fn the_scan_gate_covers_explain_analyze() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");

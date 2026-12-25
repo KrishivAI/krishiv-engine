@@ -168,6 +168,8 @@ once.
 - **Resources follow the tools.** [Listing the resources](mcp.md#resources) and reading one run as `list_tables` and
   `describe_table`, with the same checks and limits. A resource holds columns and no rows.
 - **No environment variables.** `${env:NAME}` in a statement stays as written.
+- **Connections are read, not made.** `list_connections` and `test_connection` cover the catalogs the administrator
+  declared, as far as the caller may see them. No tool creates a connection, and SDK connectors are not listed yet.
 
 ## Let callers write
 
