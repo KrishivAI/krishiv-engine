@@ -72,6 +72,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         crate::text::java_charsets_spec(crate::text::JAVA_CHARSETS_CONF);
         crate::text::java_charsets_spec(crate::text::LEGACY_JAVA_CHARSETS_CONF);
         crate::text::compression_suffixes_spec();
+        conf(CASE_SENSITIVE, OptionKind::Bool, OptionDefault::Bool(false), "spark.sql.caseSensitive", "The session's `spark.sql.caseSensitive`: a read and schema inference keep names that differ only in case apart.");
         string("wildcardColName", "Accepted by Spark's XML source; not implemented.");
         string("rowValidationXSDPath", "Accepted by Spark's XML source; not implemented.");
         string("charset", "Alias of `encoding`.");
@@ -98,6 +99,10 @@ pub(super) static OPTIONS: LazyLock<OptionSchema> = LazyLock::new(|| OptionSchem
     format: "xml",
     options: SPECS.as_slice(),
 });
+
+/// The session's case rule. Its name is Krishiv's own, so an option written as
+/// `spark.sql.caseSensitive` is ignored, as Spark ignores it.
+const CASE_SENSITIVE: &str = "krishiv.io.xml.caseSensitive";
 
 /// How malformed records are handled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,6 +231,9 @@ impl XmlOptions {
                 let v = if spec.name == "rowTag" { &row_tag } else { v };
                 pairs.push((spec.name.to_owned(), v.to_owned()));
             }
+        }
+        if o.bool(CASE_SENSITIVE).unwrap_or(false) {
+            pairs.push(("spark.sql.caseSensitive".to_owned(), "true".to_owned()));
         }
         let mode = match o.str("mode").map(str::to_ascii_uppercase).as_deref() {
             Some("DROPMALFORMED") => Mode::DropMalformed,

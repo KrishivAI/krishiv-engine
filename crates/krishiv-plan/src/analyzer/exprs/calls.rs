@@ -872,7 +872,7 @@ impl Resolver<'_> {
             }
         } else if xml {
             // `schema_of_xml`: the document under the written options.
-            let pairs = match kids.get(1) {
+            let mut pairs = match kids.get(1) {
                 None => Vec::new(),
                 Some(opts) => match &opts.expr.node {
                     ExprNode::Literal(Literal::Map(pairs)) => pairs.clone(),
@@ -885,6 +885,11 @@ impl Resolver<'_> {
                     }
                 },
             };
+            // Spark takes the case rule from the session, over a written one.
+            pairs.push((
+                "spark.sql.caseSensitive".to_owned(),
+                self.ctx.conf.case_sensitive.to_string(),
+            ));
             krishiv_functions::scalar::schema_of_xml_ddl(&csv, &pairs, self.infers_time())
                 .map_err(|err| AnalysisError::new(err, e.origin))?
         } else {
