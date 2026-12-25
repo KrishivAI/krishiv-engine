@@ -5,7 +5,9 @@
 use std::sync::LazyLock;
 
 use crate::error::Result;
-use crate::options::{FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec};
+use crate::options::{
+    FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec, on_bad_record_spec,
+};
 use crate::text::{Charset, LineSep, file_charset, invalid_option, parse_mode, write_codec};
 use krishiv_kernels::csv::ParseMode;
 
@@ -69,6 +71,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         flag("allowUnquotedControlChars", false, "Allow raw control characters in strings.");
         flag("allowNonNumericNumbers", true, "Accept `NaN` and `Infinity` as numbers, and `NaN`, `Infinity`, `+INF`, `-INF` strings in float and double columns.");
         mode_spec();
+        on_bad_record_spec();
         conf("columnNameOfCorruptRecord", OptionKind::String, OptionDefault::Str("_corrupt_record"), "spark.sql.columnNameOfCorruptRecord", "The column that receives malformed records in PERMISSIVE mode.");
         string("dateFormat", "The pattern of DATE values (default: Spark's lenient grammar).");
         string("timestampFormat", "The pattern of TIMESTAMP values.");

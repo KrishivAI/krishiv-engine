@@ -11,6 +11,8 @@ use krishiv_exec::Result;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
 
+use crate::data_loss::SourceGap;
+
 /// A streaming source. Offsets in records and manifests are keyed by `SourceSplit` (source id,
 /// split), so two sources never collide.
 pub trait StreamSource: Send + Sync + fmt::Debug {
@@ -30,6 +32,12 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
     /// (design 0.4-S9 §1). Default: no.
     fn may_lose(&self) -> bool {
         false
+    }
+
+    /// The gaps the source found since the last call, while it listed its splits or cut an epoch
+    /// ([`DataLossGuard::take`](crate::DataLossGuard::take)). Asked after each cut. Default: none.
+    fn take_gaps(&self) -> Vec<SourceGap> {
+        Vec::new()
     }
 
     /// The current splits, re-listed for each epoch record.
@@ -201,6 +209,12 @@ pub trait SplitReader: Send {
 
     /// The offset after the last row returned.
     fn position(&self) -> SourceOffset;
+
+    /// The gaps the reader found since the last call
+    /// ([`DataLossGuard::take`](crate::DataLossGuard::take)). Asked at each cut. Default: none.
+    fn take_gaps(&mut self) -> Vec<SourceGap> {
+        Vec::new()
+    }
 }
 
 /// What the crate root re-exports from this module.

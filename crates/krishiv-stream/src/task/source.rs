@@ -206,8 +206,12 @@ impl<R: SplitReader, C: FrameInput> FrameInput for SourceInput<R, C> {
     }
 
     fn barrier_cut(&mut self) -> SourceCut {
+        let gaps = self.reader.take_gaps();
         let Some((split, unit)) = &self.unit else {
-            return SourceCut::default();
+            return SourceCut {
+                gaps,
+                ..SourceCut::default()
+            };
         };
         let ended = std::mem::take(&mut self.split_ended);
         SourceCut {
@@ -217,6 +221,7 @@ impl<R: SplitReader, C: FrameInput> FrameInput for SourceInput<R, C> {
             } else {
                 Vec::new()
             },
+            gaps,
         }
     }
 }
@@ -399,6 +404,7 @@ impl<C: ControlInput> EpochSourceInput<C> {
                         SplitEvent::SplitEnd => true,
                     };
                     let position = open.position();
+                    self.cut.gaps.extend(open.take_gaps());
                     if ended && !self.cut.ended_splits.contains(split) {
                         self.cut.ended_splits.push(split.clone());
                     }

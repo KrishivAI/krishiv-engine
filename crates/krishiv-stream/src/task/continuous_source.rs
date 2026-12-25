@@ -335,7 +335,8 @@ impl<C: ControlInput> FrameInput for ContinuousSourceInput<C> {
 
     fn barrier_cut(&mut self) -> SourceCut {
         let mut cut = SourceCut::default();
-        for open in &self.units {
+        for open in &mut self.units {
+            cut.gaps.extend(open.reader.take_gaps());
             cut.positions.push((
                 open.split.clone(),
                 open.unit.clone(),

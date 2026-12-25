@@ -114,7 +114,8 @@ fn late_mask(
     Ok((keep.count_set_bits() < keep.len()).then_some(keep))
 }
 
-fn event_times(
+/// The event times of `batch`'s rows, null where the row has none.
+pub(crate) fn event_times(
     batch: &Batch,
     column: EventTimeColumn,
 ) -> Result<PrimitiveArray<TimestampMicrosecondType>, KrishivError> {

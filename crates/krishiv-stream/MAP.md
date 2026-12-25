@@ -90,6 +90,23 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `LateRowsWriter`, which `BarrierStep::with_side_output` writes to and prepares at a `Checkpoint` barrier only, into the
   same ack as the main sink's transaction; `resolve_side_output`, which refuses an explicit `side_output` at start unless
   both sinks are `exactly_once`, and falls back to counting under `auto`.
+- `data_loss.rs` (+ `data_loss/tests.rs`; STREAM-SAFE): what a source does when its input lost records before they were
+  read (retention). `DataLossGuard` holds `failOnDataLoss` (default: stop with `KRISHIV_STREAM_SOURCE_DATA_LOSS`, or the
+  source's own class through `lost_or`, as Kafka's `KAFKA_DATA_LOSS`); with `false` it warns once per gap and keeps the
+  `SourceGap`. The source has one guard for its cuts, each reader another (`for_reader`): a reader's gap goes with its own
+  epoch through `SourceCut::gaps` and the ack, a cut's through `StreamSource::take_gaps`, never one through the other.
+  `LossTally` in the coordinator joins both, counts a gap of a split once by where it starts, and writes the totals to
+  each manifest (`source_loss`), so a replay after a restart counts the same. A size the source cannot tell is an
+  "unknown" gap, never 0 records.
+- `future_rows.rs` (+ `future_rows/tests.rs`, `task/barrier_tests/future.rs`; STREAM-SAFE): `FutureRowsPolicy`
+  (`krishiv.stream.futureRows.maxAhead`, off when unset, and `.action`), `EventTimeGuard::judge`, which
+  `BarrierStep::with_event_time` applies before the first stateful stage. A future row is one whose event time is more than
+  `maxAhead` ahead of the epoch record's timestamp, never of the wall clock, so a replay judges it the same. It is counted
+  under every action: `ignore` keeps the row but leaves its time out of the watermark, `cap` lets it move the watermark to
+  the limit at most, `side_output` takes it out of the stream and writes it to `<target>__future` (`FutureRowsWriter`).
+  The continuous profile refuses a `maxAhead` below its longest epoch.
+- `tally.rs`: `RowTally`, the per-key counts late and future rows share: recorded from the acks, added to the totals once
+  when the epoch ends, dropped when it is abandoned, and restored from the manifest.
 - `coordinator/facts.rs`: `EpochFacts`, the late rows per operator and the data time of one epoch, asked through
   `CoordinatorIo::epoch_facts`. The totals live in the manifest (optional fields), so a restart keeps them and a replayed
   epoch counts once.

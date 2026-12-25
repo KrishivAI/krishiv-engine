@@ -25,9 +25,11 @@ use krishiv_types::batch::Batch;
 use krishiv_types::stream::EpochId;
 
 use crate::propagate::StatefulOpId;
+use crate::tally::RowTally;
 
 mod side;
 
+pub(crate) use side::refusal;
 pub use side::{LateRows, LateRowsWriter, resolve_side_output};
 
 /// The columns [`side_output_rows`] appends, in order: the epoch, the operator and the late-event
@@ -96,7 +98,15 @@ pub fn side_output_table(target: &str) -> String {
 /// `COLUMN_ALREADY_EXISTS` when `input` already has one of the added names (compared
 /// case-insensitively, as Spark's default resolution).
 pub fn side_output_schema(input: &Schema) -> Result<SchemaRef, KrishivError> {
-    for name in SIDE_OUTPUT_COLUMNS {
+    with_int64_fields(input, &SIDE_OUTPUT_COLUMNS)
+}
+
+/// `input` with the not-null `Int64` fields `columns` appended, the schema of a side table.
+pub(crate) fn with_int64_fields(
+    input: &Schema,
+    columns: &[&str],
+) -> Result<SchemaRef, KrishivError> {
+    for &name in columns {
         if input
             .fields()
             .iter()
@@ -107,7 +117,7 @@ pub fn side_output_schema(input: &Schema) -> Result<SchemaRef, KrishivError> {
     }
     let mut fields: Vec<Arc<Field>> = input.fields().iter().cloned().collect();
     fields.extend(
-        SIDE_OUTPUT_COLUMNS
+        columns
             .iter()
             .map(|name| Arc::new(Field::new(*name, DataType::Int64, false))),
     );
@@ -129,14 +139,25 @@ pub fn side_output_rows(
     operator: StatefulOpId,
     watermark_us: i64,
 ) -> Result<Batch, KrishivError> {
-    let schema = side_output_schema(late.schema().as_ref())?;
     let epoch = i64::try_from(epoch.0)
         .map_err(|_| internal(&format!("epoch {} does not fit an Int64", epoch.0)))?;
-    let (data, weights) = late.into_parts();
-    let rows = data.num_rows();
+    let [e, o, w] = SIDE_OUTPUT_COLUMNS;
+    let values = [(e, epoch), (o, i64::from(operator)), (w, watermark_us)];
+    with_int64_columns(late, &values)
+}
+
+/// `rows` with one constant column per entry of `values`, as [`with_int64_fields`] names them.
+pub(crate) fn with_int64_columns(
+    rows: Batch,
+    values: &[(&str, i64)],
+) -> Result<Batch, KrishivError> {
+    let names: Vec<&str> = values.iter().map(|&(name, _)| name).collect();
+    let schema = with_int64_fields(rows.schema().as_ref(), &names)?;
+    let (data, weights) = rows.into_parts();
+    let count = data.num_rows();
     let mut columns: Vec<ArrayRef> = data.columns().to_vec();
-    for value in [epoch, i64::from(operator), watermark_us] {
-        columns.push(Arc::new(Int64Array::from_value(value, rows)));
+    for &(_, value) in values {
+        columns.push(Arc::new(Int64Array::from_value(value, count)));
     }
     let data = RecordBatch::try_new(schema, columns).map_err(|e| internal(&e.to_string()))?;
     Batch::with_weights(data, weights)
@@ -144,7 +165,7 @@ pub fn side_output_rows(
 
 fn internal(what: &str) -> KrishivError {
     InternalError {
-        message: format!("late-row side output: {what}"),
+        message: format!("row side output: {what}"),
     }
     .into()
 }
@@ -164,8 +185,7 @@ pub struct LateRowsAlert {
 /// totals of the epochs it ended.
 #[derive(Debug, Clone, Default)]
 pub struct LateRowsTally {
-    open: BTreeMap<EpochId, BTreeMap<StatefulOpId, u64>>,
-    totals: BTreeMap<StatefulOpId, u64>,
+    rows: RowTally<StatefulOpId>,
 }
 
 impl LateRowsTally {
@@ -180,36 +200,20 @@ impl LateRowsTally {
     #[must_use]
     pub fn restored(totals: BTreeMap<StatefulOpId, u64>) -> Self {
         Self {
-            open: BTreeMap::new(),
-            totals,
+            rows: RowTally::restored(totals),
         }
     }
 
     /// Adds one ack's per-operator counts (`BarrierAck::late_rows`) to `epoch`. The coordinator
     /// calls it once per accepted ack (acks of another generation are dropped before).
     pub fn record(&mut self, epoch: EpochId, late_rows: &[(StatefulOpId, u64)]) {
-        let open = self.open.entry(epoch).or_default();
-        for &(op, n) in late_rows {
-            if n > 0 {
-                let c = open.entry(op).or_default();
-                *c = c.saturating_add(n);
-            }
-        }
+        self.rows.record(epoch, late_rows);
     }
 
     /// Ends `epoch` (all its acks are in): adds its counts to the totals and returns the alert
     /// when it dropped any row. An epoch is ended once; ending it again returns `None`.
     pub fn end_epoch(&mut self, epoch: EpochId) -> Option<LateRowsAlert> {
-        let per_operator = self.open.remove(&epoch)?;
-        if per_operator.is_empty() {
-            return None;
-        }
-        let mut total = 0u64;
-        for (&op, &n) in &per_operator {
-            let t = self.totals.entry(op).or_default();
-            *t = t.saturating_add(n);
-            total = total.saturating_add(n);
-        }
+        let (per_operator, total) = self.rows.end_epoch(epoch)?;
         Some(LateRowsAlert {
             epoch,
             per_operator,
@@ -220,25 +224,25 @@ impl LateRowsTally {
     /// Drops the counts of an epoch that will not end (a restore abandons it): its rows are
     /// replayed and counted again.
     pub fn abandon_epoch(&mut self, epoch: EpochId) {
-        self.open.remove(&epoch);
+        self.rows.abandon_epoch(epoch);
     }
 
     /// Rows `op` dropped in the ended epochs.
     #[must_use]
     pub fn operator_total(&self, op: StatefulOpId) -> u64 {
-        self.totals.get(&op).copied().unwrap_or(0)
+        self.per_operator().get(&op).copied().unwrap_or(0)
     }
 
     /// Rows dropped in the ended epochs, per operator (operators that dropped any).
     #[must_use]
     pub fn per_operator(&self) -> &BTreeMap<StatefulOpId, u64> {
-        &self.totals
+        self.rows.totals()
     }
 
     /// All rows dropped in the ended epochs (`system.streams.late_rows_dropped`).
     #[must_use]
     pub fn total(&self) -> u64 {
-        self.totals.values().fold(0, |a, &n| a.saturating_add(n))
+        self.rows.total()
     }
 }
 

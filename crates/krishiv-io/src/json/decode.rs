@@ -18,10 +18,9 @@ use std::sync::Arc;
 use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow_schema::SchemaRef;
 use bytes::Bytes;
-use krishiv_common::error::{
-    ErrorClass, InvalidJsonRootField, KrishivError, MalformedRecordInParsingWithoutSuggestion,
-};
+use krishiv_common::error::{ErrorClass, InvalidJsonRootField, KrishivError};
 use krishiv_kernels::datetime_pattern::{Purpose, is_parse_by_new_parser};
+use krishiv_types::bad_record::BadRecord;
 
 use super::convert::{Cause, JsonConverter, NonString};
 use super::count::{no_record, prefix_rows};
@@ -30,6 +29,7 @@ use super::nested::{Fail, NVal, Shape, build, first, size_of};
 use super::options::{JsonOptions, Mode, Syntax};
 use super::replay;
 use super::utf8::Mark;
+use crate::bad_record::{Kept, keeps_bad, malformed};
 use crate::csv::convert::{Column, Kind, Val};
 use crate::error::{FormatError, FormatResult, internal};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
@@ -1176,15 +1176,7 @@ fn fail_fast(raw: &str, cause: Option<KrishivError>) -> FormatError {
     {
         return FormatError::Failed(c.clone());
     }
-    let e: KrishivError = MalformedRecordInParsingWithoutSuggestion {
-        bad_record: raw.to_owned(),
-        fail_fast_mode: "FAILFAST".to_owned(),
-    }
-    .into();
-    FormatError::Failed(match cause {
-        Some(c) => e.with_cause(c),
-        None => e,
-    })
+    FormatError::Failed(malformed(raw, cause))
 }
 
 /// What one output column is.
@@ -1268,6 +1260,7 @@ pub(crate) struct JsonDecoder {
     /// A reader error held back while the rows read before it are returned.
     failed: Option<FormatError>,
     metrics: ScanUnitMetrics,
+    kept: Kept,
 }
 
 impl JsonDecoder {
@@ -1364,6 +1357,7 @@ impl JsonDecoder {
             done: units.units.is_empty(),
             failed: None,
             metrics,
+            kept: Kept::new(keeps_bad(o)),
         })
     }
 
@@ -1799,8 +1793,10 @@ impl JsonDecoder {
             // A dropped record still holds its place in the file's row
             // numbering (the prefix count above counts every record).
             Mode::DropMalformed => {
+                let at = u64::try_from(self.row_no).ok();
                 self.row_no += 1;
-                Ok(())
+                self.metrics.bad_records += 1;
+                self.kept.text(raw, at, cause)
             }
             Mode::FailFast => Err(fail_fast(raw, cause)),
             Mode::Permissive => {
@@ -1946,5 +1942,9 @@ impl Decoder for JsonDecoder {
 
     fn metrics(&self) -> ScanUnitMetrics {
         self.metrics
+    }
+
+    fn take_bad_records(&self) -> Vec<BadRecord> {
+        self.kept.take()
     }
 }

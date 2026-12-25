@@ -79,6 +79,8 @@ fn ack(
         rows_in: 0,
         rows_out: 0,
         late_rows: Vec::new(),
+        future_rows: Vec::new(),
+        source_gaps: Vec::new(),
     }
 }
 

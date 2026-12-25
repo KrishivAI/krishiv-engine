@@ -10,6 +10,7 @@ use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_types::stream::{
     EpochId, EpochRecord, NoDataEpoch, SourceId, SourceOffset, SourceSplit, SplitId, TaskId,
+    WatermarkId,
 };
 use tokio::sync::mpsc;
 
@@ -24,6 +25,7 @@ use crate::coordinator::io::{
 use crate::coordinator::retention::{ManifestState, Retention};
 use crate::coordinator::store::{CheckpointStore, MemoryCheckpointStore};
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
+use crate::data_loss::{SourceGap, SourceLoss};
 use crate::late_rows::LateRowsAlert;
 use crate::manifest::Manifest;
 use crate::marker::{decode_marker, marker_path};
@@ -70,6 +72,8 @@ fn ack(epoch: EpochId, task: TaskId) -> BarrierAck {
         rows_in: 0,
         rows_out: 0,
         late_rows: Vec::new(),
+        future_rows: Vec::new(),
+        source_gaps: Vec::new(),
     }
 }
 
@@ -97,6 +101,8 @@ impl CheckpointWriter for FakeWriter {
         Box::pin(async { Ok(()) })
     }
 }
+
+type FutureCall = (u64, BTreeMap<WatermarkId, u64>, BTreeMap<WatermarkId, u64>);
 
 /// One source with one split `s0` whose end is `end`; every `StartEpoch` is acked at once unless
 /// `lose` is set, then the task is reported lost instead.
@@ -129,6 +135,16 @@ struct FakeIo {
     prepared: AtomicUsize,
     /// The late rows every ack reports.
     late: Mutex<Vec<(u32, u64)>>,
+    /// The future rows every ack reports.
+    future: Mutex<Vec<(WatermarkId, u64)>>,
+    /// Every `future_rows` call: the epoch, its rows and the totals.
+    future_calls: Mutex<Vec<FutureCall>>,
+    /// The gaps every ack reports.
+    read_gaps: Mutex<Vec<SourceGap>>,
+    /// The gaps the source finds at every cut.
+    cut_gaps: Mutex<Vec<SourceGap>>,
+    /// Every `source_gaps` call: the epoch and its new gaps.
+    gap_calls: Mutex<Vec<(u64, Vec<SourceGap>)>>,
     /// What `head` answers; `None` is a source that knows none.
     newest: Mutex<Option<u8>>,
     /// Every `epoch_facts`, `late_rows` and `data_time` call.
@@ -255,6 +271,11 @@ impl FakeIo {
             limits: Mutex::new(Vec::new()),
             prepared: AtomicUsize::new(0),
             late: Mutex::new(Vec::new()),
+            future: Mutex::new(Vec::new()),
+            future_calls: Mutex::new(Vec::new()),
+            read_gaps: Mutex::new(Vec::new()),
+            cut_gaps: Mutex::new(Vec::new()),
+            gap_calls: Mutex::new(Vec::new()),
             newest: Mutex::new(None),
             facts: Mutex::new(Vec::new()),
             alerts: Mutex::new(Vec::new()),
@@ -288,6 +309,8 @@ impl CoordinatorIo for FakeIo {
                 CoordinatorEvent::Ack(BarrierAck {
                     generation: self.generation.load(Ordering::SeqCst),
                     late_rows: self.late.lock().map(|l| l.clone()).unwrap_or_default(),
+                    future_rows: self.future.lock().map(|l| l.clone()).unwrap_or_default(),
+                    source_gaps: self.read_gaps.lock().map(|l| l.clone()).unwrap_or_default(),
                     ..ack(context.epoch, task)
                 })
             };
@@ -369,6 +392,32 @@ impl CoordinatorIo for FakeIo {
     fn late_rows(&self, alert: &LateRowsAlert, totals: &BTreeMap<u32, u64>) {
         if let Ok(mut all) = self.alerts.lock() {
             all.push((alert.clone(), totals.clone()));
+        }
+    }
+
+    fn future_rows(
+        &self,
+        epoch: EpochId,
+        rows: &BTreeMap<WatermarkId, u64>,
+        totals: &BTreeMap<WatermarkId, u64>,
+    ) {
+        if let Ok(mut all) = self.future_calls.lock() {
+            all.push((epoch.0, rows.clone(), totals.clone()));
+        }
+    }
+
+    fn take_gaps(&self, _source: SourceId) -> Vec<SourceGap> {
+        self.cut_gaps.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    fn source_gaps(
+        &self,
+        epoch: EpochId,
+        gaps: &[SourceGap],
+        _totals: &BTreeMap<SourceSplit, SourceLoss>,
+    ) {
+        if let Ok(mut all) = self.gap_calls.lock() {
+            all.push((epoch.0, gaps.to_vec()));
         }
     }
 

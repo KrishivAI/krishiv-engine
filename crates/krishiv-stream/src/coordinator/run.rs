@@ -43,7 +43,7 @@ use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_types::stream::{
-    EpochContext, EpochId, EpochRecord, ProfileKind, SourceId, SourceSplit, TaskId,
+    EpochContext, EpochId, EpochRecord, ProfileKind, SourceId, SourceSplit, TaskId, WatermarkId,
 };
 
 use super::cut::{NoDataRule, OperatorNoData, first_seen, has_new_data, read_starts};
@@ -57,6 +57,7 @@ use super::store::CheckpointStore;
 use super::watermark::{TaskAck, WatermarkTracker};
 use super::write::{Write, WriteKind};
 use crate::checkpoint_file::WriterId;
+use crate::data_loss::{LossTally, SourceLoss};
 use crate::late_rows::LateRowsTally;
 use crate::manifest::Manifest;
 use crate::marker::{encode_marker, marker_path};
@@ -64,6 +65,7 @@ use crate::propagate::StatefulOpId;
 use crate::record::{encode_record, record_path};
 use crate::released::ReleasedThrough;
 use crate::source::ReadLimit;
+use crate::tally::RowTally;
 use crate::task::{AckKind, SourceControl};
 
 /// What one call of [`EpochBatchedLoop::run_epoch`] did.
@@ -163,6 +165,10 @@ pub struct Resume {
     ///
     /// [`Manifest::late_rows`]: crate::manifest::Manifest::late_rows
     pub late_rows: BTreeMap<StatefulOpId, u64>,
+    /// The `durable` manifest's future rows per watermark.
+    pub future_rows: BTreeMap<WatermarkId, u64>,
+    /// The `durable` manifest's lost records per split.
+    pub source_loss: BTreeMap<SourceSplit, SourceLoss>,
     /// The `committed` epoch's data time ([`Manifest::data_time_us`]).
     ///
     /// [`Manifest::data_time_us`]: crate::manifest::Manifest::data_time_us
@@ -421,6 +427,8 @@ impl<'a> EpochBatchedLoop<'a> {
             self.core.assignment.retire(split);
         }
         self.core.late_rows = LateRowsTally::restored(resume.late_rows);
+        self.core.future_rows = RowTally::restored(resume.future_rows);
+        self.core.source_loss = LossTally::restored(resume.source_loss);
         self.core.data_time = DataTime::new(
             self.core.config.sources.iter().copied(),
             resume.data_time_us,
@@ -877,6 +885,7 @@ impl<'a> EpochBatchedLoop<'a> {
                 Box::pin(source_cut(io, &self.bound, &limit, *source, &from)),
                 CANCELLED
             );
+            self.core.source_loss.record(epoch, &io.take_gaps(*source));
             // Data time: what the source had when it was asked, and when that was.
             let (head, at_us) = match &self.bound {
                 CutBound::All => (Some(cut.clone()), Some(batch_timestamp_us)),

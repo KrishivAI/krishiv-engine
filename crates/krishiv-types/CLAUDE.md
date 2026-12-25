@@ -20,6 +20,7 @@ Paths are relative to this crate.
   `to_month_day_nano`/`from_month_day_nano` for the session edges
 - `src/stream.rs` streaming ids (`EpochId`, `SourceSplit`, `SinkId`, `TaskId`, ...) and the plain data the exchange frames carry (`EpochContext`, `EpochRecord` with `start_offsets` and `static_versions` (`StaticVersion`, `DurableRef`), `WatermarkView`, `SourceOffset`, `NoDataEpoch`; 0.4 S0 §1, §2, S2 §5); internal, no stability promise
 - `src/batch.rs` the `Batch` newtype with `Weights` (`Const` or Int64 column) and the split tag
+- `src/bad_record.rs` `onBadRecord=dead_letter`: `BadRecord`, the per-task collector `BadRecords`, the fixed schema and name (`<target>__bad`) of a dead-letter table
 - `src/error.rs` error type with Spark classes
 - `tests/spark_type_strings.rs` type-string golden tests; `benches/batch_filter.rs` filter bench
 

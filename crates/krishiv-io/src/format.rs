@@ -38,6 +38,7 @@ use bytes::Bytes;
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
+use krishiv_types::bad_record::BadRecord;
 
 use crate::error::{FormatError, FormatResult, internal};
 use crate::io::{ByteRange, FileRef, IoContext};
@@ -424,6 +425,9 @@ pub struct ScanUnitMetrics {
     pub row_filter_rows: u64,
     /// Rows it kept (the decoder may still pass a dense batch whole).
     pub row_filter_kept: u64,
+    /// Records the decoder dropped because it could not decode them
+    /// (`mode` DROPMALFORMED, `onBadRecord` `skip`).
+    pub bad_records: u64,
 }
 
 /// A sans-IO decoding state machine (see the module docs).
@@ -487,6 +491,12 @@ pub trait Decoder: Send {
     /// or the format decides nothing.
     fn row_filter_measured(&self) -> Option<bool> {
         None
+    }
+
+    /// The records dropped since the last call under
+    /// `onBadRecord=dead_letter`, without the name of their file.
+    fn take_bad_records(&self) -> Vec<BadRecord> {
+        Vec::new()
     }
 }
 

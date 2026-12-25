@@ -97,7 +97,7 @@ impl StreamStateOp for Dropper {
     }
 }
 
-fn dropper(operator: u32, limit: i64, emits: &[i64]) -> Stage {
+pub(super) fn dropper(operator: u32, limit: i64, emits: &[i64]) -> Stage {
     Stage::Stateful(Arc::new(Dropper {
         operator,
         limit,
