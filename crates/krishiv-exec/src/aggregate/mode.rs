@@ -76,8 +76,9 @@
 //! time: the accumulator's size holds what the group with the most values
 //! takes for it ([`replay_bytes`], and the room its longest nested value is
 //! hashed in) from the start. Several readers can make
-//! parts of one result at the same time; the replays of large groups take
-//! turns, so that one allowance is enough ([`TURNS_FROM`]).
+//! parts of one result at the same time; the replays of large groups, or of
+//! large nested values, take turns, so that one allowance is enough
+//! ([`TURNS_FROM`], [`WIDE_FROM`]).
 
 mod generic_row;
 mod table;
@@ -206,6 +207,10 @@ pub(crate) const RUNNING_BYTES: usize = table::FIRST_BYTES;
 /// making the readers wait for each other.
 const TURNS_FROM: usize = 1024;
 
+/// The longest nested value, in bytes, from which the replays of smaller
+/// groups take turns too: each hashes the value in a buffer of its own.
+const WIDE_FROM: usize = 64 << 10;
+
 /// The bytes a replay of a group of `keys` values takes: Spark's table and the
 /// keys that go into the next one ([`ModeAcc::replayed`]).
 fn replay_bytes(keys: usize) -> usize {
@@ -268,7 +273,7 @@ pub(super) struct ModeAcc {
     /// The group the last snapshot was taken of: the rows of a window come a
     /// partition after the other.
     leader: Option<Leader>,
-    /// Held by the replay of a group of [`TURNS_FROM`] values or more.
+    /// Held by a replay that [needs a turn](Self::needs_turn).
     turn: Mutex<()>,
 }
 
@@ -346,9 +351,17 @@ impl ModeAcc {
         self.hashed && (self.tables > 1 || self.built != BuiltValue::Read)
     }
 
-    /// Whether a result may wait for another reader's: see [`TURNS_FROM`].
+    /// Whether a result may wait for another reader's: see
+    /// [`needs_turn`](Self::needs_turn).
     pub(super) fn takes_turns(&self) -> bool {
-        self.replays() && self.rows.longest() >= TURNS_FROM
+        self.replays() && self.needs_turn(self.rows.longest())
+    }
+
+    /// Whether the replay of a group of `values` values takes turns with the
+    /// others: it is large ([`TURNS_FROM`]) or hashes large values
+    /// ([`WIDE_FROM`]).
+    fn needs_turn(&self, values: usize) -> bool {
+        values >= TURNS_FROM || (values > 1 && self.widest >= WIDE_FROM)
     }
 
     /// The bytes its snapshots hold, with the room their values are hashed in.
@@ -684,7 +697,7 @@ impl ModeAcc {
     /// Only the first holds values as the call made them ([`generic_row`]).
     fn replayed(&self, g: u32, top: u64) -> Result<Sample> {
         let values = self.rows.values_of(g)?;
-        let _turn = (values >= TURNS_FROM).then(|| lock(&self.turn));
+        let _turn = self.needs_turn(values).then(|| lock(&self.turn));
         let mut keys: Vec<(u32, i32)> = Vec::with_capacity(values);
         let mut bytes = Vec::new();
         let mut done = Ok(());
@@ -996,6 +1009,8 @@ fn byte_key(a: &ArrayRef, i: usize) -> Result<&[u8]> {
 
 #[cfg(test)]
 mod tests {
+    mod turns;
+
     use arrow_array::Int64Array;
 
     use super::*;
@@ -1892,40 +1907,6 @@ mod tests {
         let window = a.size();
         a.in_phases();
         assert_eq!(a.size(), window);
-    }
-
-    /// While a large group is replayed another waits, so that the one
-    /// allowance in the size is enough; a small one doesn't.
-    #[test]
-    fn large_replays_take_turns() {
-        let small = u32::try_from(TURNS_FROM).unwrap() - 1;
-        let mut a = acc();
-        a.resize(2);
-        let groups: Vec<u32> = (0..2 * small + 1).map(|i| u32::from(i >= small)).collect();
-        let col = longs(i64::from(2 * small + 1), |i| i);
-        a.fold(&groups, &col, &|_| true, None).unwrap();
-        assert!(!a.takes_turns(), "one table");
-        a.in_phases();
-        assert!(a.takes_turns());
-        let mut few = acc();
-        few.resize(1);
-        let one = vec![0; small as usize];
-        few.fold(&one, &col.slice(0, one.len()), &|_| true, None)
-            .unwrap();
-        few.in_phases();
-        assert!(!few.takes_turns(), "small groups");
-        let want = a.evaluate(&[1]).unwrap();
-        let (send, got) = std::sync::mpsc::channel();
-        std::thread::scope(|threads| {
-            let turn = lock(&a.turn);
-            a.evaluate(&[0]).unwrap();
-            let a = &a;
-            threads.spawn(move || send.send(a.evaluate(&[1]).unwrap()).unwrap());
-            let wait = std::time::Duration::from_millis(50);
-            assert!(got.recv_timeout(wait).is_err());
-            drop(turn);
-            assert_eq!(&got.recv().unwrap(), &want);
-        });
     }
 
     /// A projection covers what the fold or merge after it holds.
