@@ -101,10 +101,29 @@ check those addresses against an egress policy yet. No setting turns this off.
 |---|---|
 | `fs.hdfs.conf.dir` | directory with the cluster's `core-site.xml` and `hdfs-site.xml` (a Krishiv option) |
 | `fs.hdfs.user` | the HDFS user; the default is your operating-system user (a Krishiv option) |
+| `fs.hdfs.kerberos.principal`, `fs.hdfs.kerberos.keytab`, `fs.hdfs.kerberos.cache` | the Kerberos login, see below (Krishiv options) |
 | `dfs.*`, `hadoop.*`, `ipc.*`, `fs.permissions.umask-mode` | Hadoop client settings of the session; they win over the files |
 
-`HADOOP_CONF_DIR`, `HADOOP_HOME` and `HADOOP_USER_NAME` are not read: set the options above. Not supported: Kerberos,
+`HADOOP_CONF_DIR`, `HADOOP_HOME` and `HADOOP_USER_NAME` are not read: set the options above. Not supported:
 encryption zones, `viewfs://`, and `hdfs:///` without a namenode.
+
+**Kerberos.** Set these on the session; a site file alone does not turn it on:
+
+```text
+hadoop.security.authentication  = kerberos
+dfs.namenode.kerberos.principal = nn/namenode.example.com@EXAMPLE.COM   (or in hdfs-site.xml)
+fs.hdfs.kerberos.principal      = ada@EXAMPLE.COM
+fs.hdfs.kerberos.keytab         = /etc/krishiv/ada.keytab               (or a ticket, below)
+```
+
+- It uses the Kerberos library of your system (`libgssapi_krb5`), which Krishiv does not ship: package `libgssapi-krb5-2` on Debian
+  and Ubuntu, `krb5-libs` on Fedora and Red Hat. Without it the first request fails and says so. The library reads `krb5.conf`.
+- Without a keytab, the ticket of `kinit` is used, or the one in `fs.hdfs.kerberos.cache` (such as `FILE:/tmp/krb5cc_1000`).
+- The namenode must be named by `dfs.namenode.kerberos.principal`; a pattern in `dfs.namenode.kerberos.principal.pattern` works too, but only
+  from the session. With neither, the connection is refused. `_HOST` in the principal is looked up in reverse DNS, so write the host name out where
+  you do not trust DNS.
+- `fs.hdfs.user` then names a user to impersonate, which the cluster must allow. `HADOOP_PROXY_USER` is refused.
+- `hadoop.rpc.protection` and `dfs.data.transfer.protection` choose signing and encryption, as in Hadoop.
 
 ## Try it without a cloud account
 

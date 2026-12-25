@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The HDFS store against a real cluster (feature `hdfs`).
 //!
-//! `KRISHIV_TEST_HDFS_URL=hdfs://127.0.0.1:9000`, whose datanodes this host reaches. Everything is
+//! `KRISHIV_TEST_HDFS_URL=hdfs://127.0.0.1:9000`, whose datanodes this host reaches. More settings, such as a
+//! Kerberos login: `KRISHIV_TEST_HDFS_SETTINGS=key=value;key=value` (without `fs.hdfs.user` when set). Everything is
 //! written under `/krishiv-test-<process id>`, which the test removes.
 #![cfg(feature = "hdfs")]
 #![expect(clippy::unwrap_used, reason = "test code")]
@@ -29,7 +30,14 @@ async fn names(store: &dyn ObjectStore, prefix: &Path) -> Vec<String> {
 #[ignore = "needs an HDFS cluster (KRISHIV_TEST_HDFS_URL): --run-ignored only"]
 async fn reads_writes_lists_and_renames() {
     let url = std::env::var("KRISHIV_TEST_HDFS_URL").expect("KRISHIV_TEST_HDFS_URL");
-    let settings = BTreeMap::from([(HDFS_USER.to_owned(), "root".to_owned())]);
+    let settings = match std::env::var("KRISHIV_TEST_HDFS_SETTINGS") {
+        Ok(text) => text
+            .split(';')
+            .map(|pair| pair.split_once('=').unwrap())
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect(),
+        Err(_) => BTreeMap::from([(HDFS_USER.to_owned(), "root".to_owned())]),
+    };
     let store = StoreRegistry::new(Arc::new(settings))
         .with_local_hdfs()
         .open(&url)

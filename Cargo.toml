@@ -108,6 +108,8 @@ object_store = { version = "=0.14.2", default-features = false }
 # HDFS client (ADR 0080), only behind krishiv-store's `hdfs`. It reads HADOOP_* variables unless
 # told otherwise: on a bump, re-read `security/user.rs` and `config.rs` of its `hadoop-native`.
 hdfs-native = { version = "=0.16.0", default-features = false }
+# Its own companion crate, for the check of a Kerberos login (`check_login` in krishiv-store reads its error text).
+hadoop-native = { version = "=0.2.0", default-features = false }
 whoami = { version = "2.1", default-features = false }
 # Integer traits of the ORC reader's RLE decoders; already in the tree through arrow.
 num-traits = { version = "0.2", default-features = false }

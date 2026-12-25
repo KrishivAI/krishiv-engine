@@ -11,12 +11,22 @@
 //! | Key | Meaning |
 //! |---|---|
 //! | `fs.hdfs.conf.dir` | directory with `core-site.xml` and `hdfs-site.xml` (a Krishiv key) |
-//! | `fs.hdfs.user` | the HDFS user (a Krishiv key; default: the operating-system user) |
+//! | `fs.hdfs.user` | the HDFS user (a Krishiv key; default: the operating-system user); with Kerberos, a user to impersonate |
+//! | `fs.hdfs.kerberos.principal`, `.keytab`, `.cache` | the Kerberos login (Krishiv keys) |
 //! | `dfs.*`, `hadoop.*`, `ipc.*`, `fs.permissions.umask-mode` | Hadoop client settings of the session; they win over the files |
 //!
 //! `HADOOP_CONF_DIR`, `HADOOP_HOME`, `HADOOP_USER_NAME` and `HADOOP_PROXY_USER` are not read. The
 //! client still reads `HADOOP_TOKEN_FILE_LOCATION`, which it offers no way to turn off.
-//! Authentication is `simple`; Kerberos is refused by name.
+//! Authentication is `simple` unless the session itself says otherwise: see "Kerberos".
+//!
+//! # Kerberos
+//!
+//! With `hadoop.security.authentication = kerberos` in the session, the client loads the system's
+//! `libgssapi_krb5` at run time; nothing is linked or shipped, and a missing library is an error
+//! that says so. The library reads `krb5.conf` and talks to the KDC itself. Three defaults of the
+//! client are closed here: it would trust any service of the realm as the namenode when none is
+//! named, a site file could allow an unauthenticated connection, and `HADOOP_PROXY_USER` would
+//! impersonate a user nobody asked for.
 //!
 //! # Writes
 //!
@@ -33,6 +43,9 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures::stream::{self, BoxStream};
 use futures::{FutureExt, StreamExt, TryStreamExt};
+use hadoop_native::HadoopError;
+use hadoop_native::security::gssapi::SpnegoSession;
+use hadoop_native::security::{ClientAuth, KerberosCredentials};
 use hdfs_native::{Client, ClientBuilder, HdfsError, WriteOptions};
 use krishiv_common::secret::OptionValue;
 use object_store::path::Path;
@@ -51,11 +64,21 @@ use crate::{SharedHttpClients, StoreSettings};
 pub const HDFS_CONF_DIR: &str = "fs.hdfs.conf.dir";
 /// `fs.hdfs.user`: the user HDFS sees.
 pub const HDFS_USER: &str = "fs.hdfs.user";
+/// `fs.hdfs.kerberos.principal`: who logs in, `name@REALM`.
+pub const HDFS_KERBEROS_PRINCIPAL: &str = "fs.hdfs.kerberos.principal";
+/// `fs.hdfs.kerberos.keytab`: the file with its key.
+pub const HDFS_KERBEROS_KEYTAB: &str = "fs.hdfs.kerberos.keytab";
+/// `fs.hdfs.kerberos.cache`: the credential cache with its ticket, such as `FILE:/run/krb5cc`.
+pub const HDFS_KERBEROS_CACHE: &str = "fs.hdfs.kerberos.cache";
 /// The refusal outside an embedded session.
 pub(super) const EMBEDDED_ONLY: &str = "hdfs paths outside an embedded session (the HDFS client's \
      connections cannot be checked against a server's egress policy)";
 const AUTHENTICATION: &str = "hadoop.security.authentication";
 const UMASK: &str = "fs.permissions.umask-mode";
+/// Which services may be the namenode, when `dfs.namenode.kerberos.principal` does not name it.
+const NAMENODE_PATTERN: &str = "dfs.namenode.kerberos.principal.pattern";
+const FALLBACK: &str = "ipc.client.fallback-to-simple-auth-allowed";
+const PROXY_USER_VARIABLE: &str = "HADOOP_PROXY_USER";
 /// A directory that holds no configuration on any system. The client falls back to
 /// `HADOOP_CONF_DIR` and `HADOOP_HOME` when it is given none.
 const NO_CONF_DIR: &str = "/dev/null";
@@ -94,25 +117,19 @@ pub(super) fn hdfs_store(
     if let Some(umask) = text(config, options, UMASK)? {
         settings.insert(UMASK.to_owned(), umask);
     }
-    if settings.iter().any(|(key, value)| {
-        key.eq_ignore_ascii_case(AUTHENTICATION) && !value.trim().eq_ignore_ascii_case("simple")
-    }) {
-        return Err(unsupported(format!(
-            "hdfs paths with {AUTHENTICATION} other than simple (Kerberos)"
-        )));
-    }
-    // Set even when absent: it wins over the files, so a Kerberos site file never makes the
-    // client load the system's Kerberos library. Such a cluster answers with its own refusal.
-    settings.retain(|key, _| !key.eq_ignore_ascii_case(AUTHENTICATION));
-    settings.insert(AUTHENTICATION.to_owned(), "simple".to_owned());
+    let login = kerberos_login(config, options, &mut settings)?;
     let user = match text(config, options, HDFS_USER)? {
-        Some(user) => user,
-        None => whoami::username().map_err(|e| {
+        Some(user) => Some(user),
+        None if login.is_some() => {
+            refuse_proxy_user(std::env::var_os(PROXY_USER_VARIABLE).is_some())?;
+            None
+        }
+        None => Some(whoami::username().map_err(|e| {
             invalid_option(
                 HDFS_USER,
                 &format!("the operating-system user is unknown ({e}); set this key"),
             )
-        })?,
+        })?),
     };
     Ok(Arc::new(HdfsStore {
         inner: Arc::new(Inner {
@@ -120,9 +137,115 @@ pub(super) fn hdfs_store(
             conf_dir: text(config, options, HDFS_CONF_DIR)?,
             user,
             settings,
+            login,
             client: OnceCell::new(),
         }),
     }))
+}
+
+/// Who logs in with Kerberos, `None` for simple authentication, and the client `settings` that go
+/// with it.
+fn kerberos_login(
+    config: &dyn StoreSettings,
+    options: &BTreeMap<String, OptionValue>,
+    settings: &mut BTreeMap<String, String>,
+) -> crate::Result<Option<KerberosCredentials>> {
+    let asked = settings
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(AUTHENTICATION))
+        .map_or_else(
+            || "simple".to_owned(),
+            |(_, v)| v.trim().to_ascii_lowercase(),
+        );
+    if !matches!(asked.as_str(), "simple" | "kerberos") {
+        return Err(unsupported(format!(
+            "hdfs paths with {AUTHENTICATION} other than simple and kerberos"
+        )));
+    }
+    let principal = text(config, options, HDFS_KERBEROS_PRINCIPAL)?;
+    let keytab = text(config, options, HDFS_KERBEROS_KEYTAB)?;
+    let cache = text(config, options, HDFS_KERBEROS_CACHE)?;
+    // Set even when absent: it wins over the files, so a site file alone never makes the client
+    // load the system's Kerberos library. A Kerberos cluster then answers with its own refusal.
+    settings.retain(|key, _| !key.eq_ignore_ascii_case(AUTHENTICATION));
+    settings.insert(AUTHENTICATION.to_owned(), asked.clone());
+    if asked == "simple" {
+        // Else a user who set a login would connect without one.
+        for (key, value) in [
+            (HDFS_KERBEROS_PRINCIPAL, principal),
+            (HDFS_KERBEROS_KEYTAB, keytab),
+            (HDFS_KERBEROS_CACHE, cache),
+        ] {
+            if value.is_some() {
+                return Err(invalid_option(
+                    key,
+                    &format!("it needs {AUTHENTICATION} = kerberos in the session"),
+                )
+                .into());
+            }
+        }
+        return Ok(None);
+    }
+    let Some(principal) = principal else {
+        return Err(invalid_option(
+            HDFS_KERBEROS_PRINCIPAL,
+            &format!("{AUTHENTICATION} = kerberos needs this key"),
+        )
+        .into());
+    };
+    // Exact names from here on, as the client reads them: another spelling must not count as set.
+    // Without a pattern the client takes only the principal that is configured, and else refuses.
+    settings
+        .entry(NAMENODE_PATTERN.to_owned())
+        .or_insert_with(String::new);
+    settings
+        .entry(FALLBACK.to_owned())
+        .or_insert_with(|| "false".to_owned());
+    Ok(Some(KerberosCredentials {
+        principal: Some(principal),
+        keytab,
+        cache,
+    }))
+}
+
+/// The client would impersonate the user of this variable, which is not one of our settings.
+fn refuse_proxy_user(is_set: bool) -> crate::Result<()> {
+    if !is_set {
+        return Ok(());
+    }
+    Err(invalid_option(
+        HDFS_USER,
+        &format!(
+            "{PROXY_USER_VARIABLE} is set, and is not read; set this key to impersonate a user, or unset the variable"
+        ),
+    )
+    .into())
+}
+
+/// Checks that the system's Kerberos library is there and takes `login`. The client itself only
+/// logs why it cannot, and then reports that no mechanism fits.
+async fn check_login(login: KerberosCredentials) -> Result<()> {
+    let checked = tokio::task::spawn_blocking(move || {
+        let login = KerberosCredentials::new(login.principal, login.keytab, login.cache)?;
+        // Takes the credentials and is dropped: the name of the service is not used.
+        SpnegoSession::with_auth("hdfs", "localhost", login.map(ClientAuth::new)).map(drop)
+    })
+    .await
+    .map_err(generic)?;
+    checked.map_err(|e| generic(login_failure(&e)))
+}
+
+fn login_failure(error: &HadoopError) -> String {
+    match error {
+        // The client's own words for it (`libgssapi`, hadoop-native 0.2.0).
+        HadoopError::OperationFailed(why) if why.starts_with("Failed to load libgssapi") => {
+            "Kerberos needs the system library libgssapi_krb5, which cannot be loaded. Install it: \
+             package libgssapi-krb5-2 on Debian and Ubuntu, krb5-libs on Fedora and Red Hat, krb5 \
+             on macOS (Homebrew)"
+                .to_owned()
+        }
+        other => format!("the Kerberos login for HDFS cannot start: {other}"),
+    }
 }
 
 /// One namenode or name service.
@@ -134,8 +257,10 @@ struct HdfsStore {
 struct Inner {
     url: String,
     conf_dir: Option<String>,
-    user: String,
+    /// `None`: the user of the Kerberos login.
+    user: Option<String>,
     settings: BTreeMap<String, String>,
+    login: Option<KerberosCredentials>,
     /// Built by the first request: the client keeps the handle of the runtime it is built in,
     /// and outside of one it would start its own.
     client: OnceCell<Client>,
@@ -270,16 +395,28 @@ impl HdfsStore {
         inner
             .client
             .get_or_try_init(|| async {
-                ClientBuilder::new()
+                let mut builder = ClientBuilder::new()
                     .with_url(&inner.url)
                     .with_config_dir(inner.conf_dir.as_deref().unwrap_or(NO_CONF_DIR))
-                    .with_config(inner.settings.clone())
-                    .with_user(&inner.user)
-                    .build_async()
-                    .await
+                    .with_config(inner.settings.clone());
+                if let Some(user) = &inner.user {
+                    builder = builder.with_user(user);
+                }
+                if let Some(login) = &inner.login {
+                    check_login(login.clone()).await?;
+                    if let Some(principal) = &login.principal {
+                        builder = builder.with_kerberos_principal(principal);
+                    }
+                    if let Some(keytab) = &login.keytab {
+                        builder = builder.with_kerberos_keytab(keytab);
+                    }
+                    if let Some(cache) = &login.cache {
+                        builder = builder.with_kerberos_cache(cache);
+                    }
+                }
+                builder.build_async().await.map_err(generic)
             })
             .await
-            .map_err(generic)
     }
 
     async fn stat(&self, path: &str) -> Result<Written, HdfsError> {

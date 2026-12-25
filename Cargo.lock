@@ -4197,6 +4197,7 @@ dependencies = [
  "bytes",
  "chrono",
  "futures",
+ "hadoop-native",
  "hdfs-native",
  "http",
  "humantime",

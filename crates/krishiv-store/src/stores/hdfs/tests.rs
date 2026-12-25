@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests of the HDFS store that need no cluster; `tests/hdfs_live.rs` has the rest.
 
+use object_store::ObjectStoreExt;
+
 use super::*;
 use crate::egress::{EgressPolicy, PrivateAddresses, ProviderEndpoints};
 use crate::{ObjectScheme, PolicyConnector, Redirects, StoreRegistry, parse_object_url};
@@ -57,18 +59,111 @@ fn only_an_embedded_registry_builds_a_store() {
     assert!(embedded(&[(HDFS_USER, "ada")]).open("hdfs://nn/t").is_ok());
 }
 
+/// The login and the client settings of a session.
+fn login(
+    pairs: &[(&str, &str)],
+) -> crate::Result<(Option<KerberosCredentials>, BTreeMap<String, String>)> {
+    let config = settings(pairs);
+    let mut client: BTreeMap<String, String> = config
+        .iter()
+        .filter(|(key, _)| is_client_setting(key))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let login = kerberos_login(&config, &BTreeMap::new(), &mut client)?;
+    Ok((login, client))
+}
+
+const KERBEROS: (&str, &str) = (AUTHENTICATION, "kerberos");
+const ADA: (&str, &str) = (HDFS_KERBEROS_PRINCIPAL, "ada@EXAMPLE.TEST");
+
 #[test]
-fn kerberos_is_refused_by_name() {
-    let error = embedded(&[("Hadoop.Security.Authentication", "kerberos")])
-        .open("hdfs://nn/t")
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("Kerberos"), "{error}");
-    assert!(
-        embedded(&[(AUTHENTICATION, "SIMPLE")])
-            .open("hdfs://nn/t")
-            .is_ok()
+fn a_kerberos_login_comes_from_the_session() {
+    let keytab = (HDFS_KERBEROS_KEYTAB, "/etc/ada.keytab");
+    let (ada, client) = login(&[
+        ("Hadoop.Security.Authentication", " Kerberos "),
+        ADA,
+        keytab,
+    ])
+    .unwrap();
+    let ada = ada.unwrap();
+    assert_eq!(ada.principal.as_deref(), Some(ADA.1));
+    assert_eq!(ada.keytab.as_deref(), Some(keytab.1));
+    assert_eq!(ada.cache, None);
+    assert_eq!(client[AUTHENTICATION], "kerberos");
+    assert!(!client.contains_key("Hadoop.Security.Authentication"));
+
+    let (none, client) = login(&[(AUTHENTICATION, "SIMPLE")]).unwrap();
+    assert!(none.is_none());
+    assert_eq!(client[AUTHENTICATION], "simple");
+    // Said even when nothing is set, so that a site file does not decide.
+    assert_eq!(login(&[]).unwrap().1[AUTHENTICATION], "simple");
+}
+
+#[test]
+fn kerberos_trusts_no_unnamed_namenode_and_no_connection_without_it() {
+    let (_, client) = login(&[KERBEROS, ADA]).unwrap();
+    assert_eq!(client[NAMENODE_PATTERN], "");
+    assert_eq!(client[FALLBACK], "false");
+    // Another spelling is not one the client reads.
+    let odd = (
+        "Dfs.Namenode.Kerberos.Principal.Pattern",
+        "nn/*@EXAMPLE.TEST",
     );
+    assert_eq!(
+        login(&[KERBEROS, ADA, odd]).unwrap().1[NAMENODE_PATTERN],
+        ""
+    );
+    let own = (NAMENODE_PATTERN, "nn/*@EXAMPLE.TEST");
+    assert_eq!(
+        login(&[KERBEROS, ADA, own]).unwrap().1[NAMENODE_PATTERN],
+        own.1
+    );
+}
+
+#[test]
+fn a_login_that_would_not_happen_is_an_error() {
+    for (pairs, key) in [
+        (vec![KERBEROS], HDFS_KERBEROS_PRINCIPAL),
+        (vec![ADA], HDFS_KERBEROS_PRINCIPAL),
+        (vec![(HDFS_KERBEROS_KEYTAB, "/k")], HDFS_KERBEROS_KEYTAB),
+        (vec![(HDFS_KERBEROS_CACHE, "FILE:/c")], HDFS_KERBEROS_CACHE),
+        (vec![(AUTHENTICATION, "token")], AUTHENTICATION),
+    ] {
+        let error = embedded(&pairs).open("hdfs://nn/t").unwrap_err();
+        assert!(error.to_string().contains(key), "{pairs:?}: {error}");
+    }
+    assert!(refuse_proxy_user(false).is_ok());
+    let error = refuse_proxy_user(true).unwrap_err().to_string();
+    assert!(error.contains(PROXY_USER_VARIABLE), "{error}");
+}
+
+#[test]
+fn a_missing_kerberos_library_is_named_with_its_package() {
+    let missing = HadoopError::OperationFailed("Failed to load libgssapi_krb".to_owned());
+    let error = login_failure(&missing);
+    assert!(error.contains("libgssapi_krb5"), "{error}");
+    assert!(error.contains("libgssapi-krb5-2"), "{error}");
+    let other = login_failure(&HadoopError::OperationFailed("else".to_owned()));
+    assert!(
+        other.contains("else") && !other.contains("Install"),
+        "{other}"
+    );
+}
+
+/// With the system's library or without it, before anything connects.
+#[tokio::test]
+async fn a_login_without_its_keytab_fails_before_it_connects() {
+    let store = embedded(&[
+        KERBEROS,
+        ADA,
+        (HDFS_KERBEROS_KEYTAB, "/nonexistent/ada.keytab"),
+        (HDFS_USER, "bob"),
+    ])
+    .open("hdfs://127.0.0.1:1/t")
+    .unwrap()
+    .store;
+    let error = store.head(&Path::from("t")).await.unwrap_err().to_string();
+    assert!(error.contains("Kerberos"), "{error}");
 }
 
 #[test]
