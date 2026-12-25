@@ -15,6 +15,7 @@ import json
 import os
 import re
 import sys
+from typing import Any
 
 ROWS = 40
 
@@ -81,7 +82,7 @@ def write(out: str) -> None:
     con.execute("LOAD vortex")
     con.execute("SET TimeZone = 'UTC'")
     query = "SELECT extension_version FROM duckdb_extensions() WHERE extension_name = 'vortex'"
-    (extension,) = con.execute(query).fetchone()
+    ((extension,),) = con.execute(query).fetchall()
     cases = {}
     for name, ddl, expr in CASES:
         target = os.path.join(out, f"{name}.vortex")
@@ -136,7 +137,8 @@ def read(out: str) -> None:
         target = os.path.join(out, f"{name}.vortex")
         if not os.path.exists(target):
             continue
-        got = cases[name] = {"type": ddl}
+        got: dict[str, Any] = {"type": ddl}
+        cases[name] = got
         step = "schema"
         try:
             back = spark.read.format("vortex").load(target)

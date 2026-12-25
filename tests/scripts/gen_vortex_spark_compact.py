@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import sys
+from collections.abc import Callable
 
 from pyspark.errors import PySparkException
 from pyspark.sql import SparkSession
@@ -57,7 +58,9 @@ def main() -> None:
             spark.conf.unset("vortex.write.compact")
 
     key = "vortex.write.compact"
-    steps = {f"value {v}": (lambda v=v, n=n: write(f"v{n}", **{key: v})) for n, v in enumerate(VALUES)}
+    steps: dict[str, Callable[[], int]] = {
+        f"value {v}": (lambda v=v, n=n: write(f"v{n}", **{key: v})) for n, v in enumerate(VALUES)
+    }
     steps |= {
         "key in upper case": lambda: write("upper", **{key.upper(): "true"}),
         "key compact": lambda: write("short", compact="true"),
