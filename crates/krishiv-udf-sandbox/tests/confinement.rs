@@ -330,6 +330,64 @@ check("cwd_is_private", lambda: None if os.getcwd() == {dir:?} else 1/0)
 }
 
 #[test]
+fn udf_cannot_use_system_v_ipc_or_message_queues() {
+    let d = dirs();
+    // IPC_PRIVATE is 0; 0o1600 is IPC_CREAT with mode 0600; command 0 of the `ctl` calls is IPC_RMID. An object
+    // that could be created is removed again, so a failing run leaves nothing on the host.
+    let code = r#"
+import ctypes
+libc = ctypes.CDLL(None, use_errno=True)
+def call(name, *args, remove=None):
+    f = getattr(libc, name)
+    f.restype = ctypes.c_long
+    r = f(*args)
+    if r == -1:
+        raise OSError(ctypes.get_errno(), name)
+    if remove is not None:
+        remove(r)
+check("shmget", lambda: call("shmget", 0, 4096, 0o1600, remove=lambda i: libc.shmctl(i, 0, None)))
+check("msgget", lambda: call("msgget", 0, 0o1600, remove=lambda i: libc.msgctl(i, 0, None)))
+check("semget", lambda: call("semget", 0, 1, 0o1600, remove=lambda i: libc.semctl(i, 0, 0)))
+check("shmat", lambda: call("shmat", -1, None, 0))
+check("shmdt", lambda: call("shmdt", None))
+check("shmctl", lambda: call("shmctl", -1, 2, None))
+check("msgsnd", lambda: call("msgsnd", -1, None, 0, 0))
+check("msgrcv", lambda: call("msgrcv", -1, None, 0, 0, 0))
+check("msgctl", lambda: call("msgctl", -1, 2, None))
+check("semop", lambda: call("semop", -1, None, 1))
+check("semtimedop", lambda: call("semtimedop", -1, None, 1, None))
+check("semctl", lambda: call("semctl", -1, 0, 2, None))
+name = b"/krishiv-sandbox-test-%d" % os.getpid()
+def remove_queue(fd):
+    os.close(fd)
+    libc.mq_unlink(name)
+check("mq_open", lambda: call("mq_open", name, os.O_CREAT | os.O_RDWR, 0o600, None, remove=remove_queue))
+check("mq_unlink", lambda: call("mq_unlink", name))
+"#;
+    let o = run(&d, code, |_| {});
+    assert_eq!(o.exit, Some(0), "stderr: {}", o.stderr);
+    for check in [
+        "shmget",
+        "msgget",
+        "semget",
+        "shmat",
+        "shmdt",
+        "shmctl",
+        "msgsnd",
+        "msgrcv",
+        "msgctl",
+        "semop",
+        "semtimedop",
+        "semctl",
+        "mq_open",
+    ] {
+        assert_eq!(o.get(check), EPERM, "{check}");
+    }
+    // glibc reports an `EPERM` from `mq_unlink` as `EACCES`.
+    assert_eq!(o.get("mq_unlink"), EACCES);
+}
+
+#[test]
 fn udf_cannot_change_metadata_truncate_or_outlive_the_server() {
     use std::os::unix::fs::PermissionsExt;
     let d = dirs();
