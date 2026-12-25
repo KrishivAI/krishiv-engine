@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use krishiv_common::error::InternalError;
 use krishiv_types::stream::{SourceId, SplitId};
 
 use super::*;
@@ -52,7 +53,12 @@ fn by_default_a_gap_stops_the_query_and_names_what_is_left() {
 
 #[test]
 fn a_source_can_stop_with_its_own_error() {
-    let own = || KrishivError::internal("the source's own");
+    let own = || -> KrishivError {
+        InternalError {
+            message: "the source's own".to_owned(),
+        }
+        .into()
+    };
     let guard = DataLossGuard::new("kafka", true);
     let e = guard.lost_or(gap("t-0", 5, None), own).unwrap_err();
     assert!(e.to_string().contains("the source's own"));

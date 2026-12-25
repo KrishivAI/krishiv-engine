@@ -7,7 +7,7 @@ use std::sync::Arc;
 use arrow_array::builder::{Int64Builder, ListBuilder};
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
-use arrow_array::{Array, ArrayRef, BooleanArray, Int64Array, RecordBatch};
+use arrow_array::{ArrayRef, BooleanArray, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use krishiv_common::error::{DivideByZero, ErrorClass, InternalError, KrishivError};
 use krishiv_memory::{MemoryConfig, MemoryPool, SpillOwner, TreePool};

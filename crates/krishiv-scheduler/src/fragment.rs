@@ -478,8 +478,8 @@ fn local_filters(roots: &mut [&mut PhysNode], crossing: &BTreeSet<FilterId>) {
 
 /// Refuses, before any task runs, a hash exchange no task could route: one
 /// without a routing function, or with a key column whose type the routing
-/// hash does not cover (a nested key: list, map, struct, the calendar
-/// interval; `input` is the exchange's input columns, `None` when it has
+/// hash does not cover (a variant, a geometry or geography, alone or
+/// nested; `input` is the exchange's input columns, `None` when it has
 /// none, which the caller reports after this check). On one worker the
 /// exchange is lowered and never routes, so only a cut plan is refused,
 /// whatever partition count its tasks later run with (the fragment is the

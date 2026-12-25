@@ -99,3 +99,25 @@ fn min_batches_to_retain_is_the_spark_alias() {
         Some(7)
     );
 }
+
+#[test]
+fn state_ttl_is_off_and_on_the_event_clock_by_default() {
+    let mut c = Config::new();
+    assert_eq!(c.get(&STREAM_STATE_TTL), None);
+    assert_eq!(
+        c.get(&STREAM_STATE_TTL_CLOCK).and_then(ConfigValue::as_str),
+        Some("event")
+    );
+    c.set("krishiv.stream.stateTtl", "2h").unwrap();
+    c.set("krishiv.stream.stateTtl.clock", "processing")
+        .unwrap();
+    assert_eq!(
+        c.get(&STREAM_STATE_TTL).and_then(ConfigValue::as_duration),
+        Some(Duration::from_secs(7200))
+    );
+    assert_eq!(
+        c.get(&STREAM_STATE_TTL_CLOCK).and_then(ConfigValue::as_str),
+        Some("processing")
+    );
+    assert!(c.set("krishiv.stream.stateTtl.clock", "ingest").is_err());
+}

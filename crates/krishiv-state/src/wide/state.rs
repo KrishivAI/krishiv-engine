@@ -18,6 +18,7 @@ use crate::wide::encode::{
 };
 use crate::wide::header::{Form, Header, Row, RowValue};
 use crate::wide::overlay::Overlay;
+use crate::wide::runs::OverlaySpill;
 use crate::wide::topk::{HotKey, TopK};
 
 /// How much of a key an eviction reads at once.
@@ -123,8 +124,19 @@ impl WideKeyState {
     /// The state over `handle`, with `limits`.
     #[must_use]
     pub fn new(handle: Box<dyn StateHandle>, limits: WideKeyLimits) -> Self {
+        Self::with_spill(handle, limits, None)
+    }
+
+    /// [`WideKeyState::new`] whose [`flush`](Self::flush) spills the epoch's writes as `spill`
+    /// says, for epochs that write more than the task's memory.
+    #[must_use]
+    pub fn with_spill(
+        handle: Box<dyn StateHandle>,
+        limits: WideKeyLimits,
+        spill: Option<OverlaySpill>,
+    ) -> Self {
         Self {
-            overlay: Overlay::new(handle),
+            overlay: Overlay::with_spill(handle, spill),
             headers: HashMap::new(),
             headers_held: 0,
             limits,
@@ -137,6 +149,12 @@ impl WideKeyState {
     #[must_use]
     pub fn memory_bytes(&self) -> usize {
         self.headers_held + self.overlay.held_bytes() + self.overlay.buffered_bytes()
+    }
+
+    /// How many spill runs the epoch's writes are in now.
+    #[must_use]
+    pub fn spill_runs(&self) -> usize {
+        self.overlay.spill_runs()
     }
 
     /// Loads the headers of `keys` (a key with none gets an empty one). Every other call names a
@@ -656,10 +674,11 @@ impl WideKeyState {
         Ok(report)
     }
 
-    /// Flushes the handle's buffered writes.
+    /// Flushes the handle's buffered writes and, with an [`OverlaySpill`], moves the epoch's
+    /// writes to disk: call it when [`memory_bytes`](Self::memory_bytes) is over the budget.
     ///
     /// # Errors
-    /// The handle's flush error.
+    /// As [`Overlay::flush`].
     pub async fn flush(&mut self) -> Result<()> {
         self.overlay.flush().await
     }

@@ -1516,6 +1516,7 @@ fn partitioning(p: &pb::Partitioning) -> Result<Partitioning> {
             scheme: match pb::HashScheme::try_from(h.scheme) {
                 Ok(pb::HashScheme::Unpinned) => HashScheme::Unpinned,
                 Ok(pb::HashScheme::KeyGroupV1) => HashScheme::KeyGroupV1,
+                Ok(pb::HashScheme::KeyGroupV2) => HashScheme::KeyGroupV2,
                 Err(_) => return Err(corrupt("an unknown hash scheme")),
             },
         },

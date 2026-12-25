@@ -491,6 +491,15 @@ async fn an_older_reader_refuses_a_feature_it_lacks() {
     assert_eq!(started.restored.map(|m| m.epoch), Some(EpochId(1)));
 }
 
+/// S14: a checkpoint with a state TTL starts on this build.
+#[tokio::test]
+async fn a_state_ttl_checkpoint_starts() {
+    let (store, log) = ran(&[1]).await;
+    put_newer(&store, 2, Some("state-ttl"), &|_| ()).await;
+    let started = start(&log, &config(), &Fake::default()).await.unwrap();
+    assert_eq!(started.restored.map(|m| m.epoch), Some(EpochId(2)));
+}
+
 #[tokio::test]
 async fn a_newer_builds_live_generation_is_refused_and_not_counted() {
     let (_, log) = ran(&[1]).await;
@@ -1015,32 +1024,40 @@ async fn a_damaged_snapshot_record_is_damage_even_with_a_newer_version() {
 }
 
 /// D5: another key-group hash version or count is refused under both values, never fallen back
-/// from; a newer hash version is the version error.
+/// from. A version newer than this build is the version error, another one it knows says that the
+/// query's keys changed, and a pipeline that needs version 2 restarts from a checkpoint of it.
 #[tokio::test]
 async fn another_key_group_hash_or_count_is_refused() {
+    use ErrorClass::{
+        InternalError, InvalidLogVersionMaxSupportedVersion, KrishivStreamKeyHashMismatch,
+    };
     let cases = [
-        (
-            2,
-            4096,
-            Some(ErrorClass::InvalidLogVersionMaxSupportedVersion),
-        ),
-        (0, 4096, Some(ErrorClass::InternalError)),
-        (1, 8192, Some(ErrorClass::InternalError)),
+        (1, 3, 4096, Some(InvalidLogVersionMaxSupportedVersion)),
+        (2, 3, 4096, Some(InvalidLogVersionMaxSupportedVersion)),
+        (1, 2, 4096, Some(KrishivStreamKeyHashMismatch)),
+        (2, 1, 4096, Some(KrishivStreamKeyHashMismatch)),
+        (1, 0, 4096, Some(InternalError)),
+        (1, 1, 8192, Some(InternalError)),
+        (2, 2, 4096, None),
     ];
-    for (hash, groups, want) in cases {
-        for config in [config(), fail()] {
+    for (needed, hash, groups, want) in cases {
+        for mut config in [config(), fail()] {
+            config.key_group_hash = needed;
             let (_, log) = ran(&[1]).await;
             let mut m = manifest(2, 0);
             m.key_group_hash = hash;
             m.key_groups = groups;
             assert!(log.create_manifest(&m).await.is_ok());
             let r = start(&log, &config, &Fake::default()).await;
-            assert_eq!(class(&r), want, "{hash} {groups}");
+            assert_eq!(class(&r), want, "{needed} {hash} {groups}");
+            let Some(want) = want else { continue };
             let msg = format!("{:?}", r.unwrap_err());
-            assert!(
-                msg.contains(&format!("has {groups} key groups of hash version {hash}")),
-                "{msg}"
-            );
+            let says = if want == KrishivStreamKeyHashMismatch {
+                format!("under version {hash} of the key hash")
+            } else {
+                format!("has {groups} key groups of hash version {hash}")
+            };
+            assert!(msg.contains(&says), "{msg}");
             let generations = log.generations(Some(0)).await.unwrap();
             assert!(generations.iter().all(|g| !g.restored));
         }
