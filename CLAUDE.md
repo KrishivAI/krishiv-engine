@@ -24,6 +24,7 @@ From a worktree, the docs repo is `$(git rev-parse --path-format=absolute --git-
 cargo build --workspace                          # toolchain pinned: rust-toolchain.toml (1.99.1); MSRV 1.97
 cargo nextest run --workspace --all-features --locked --no-tests=pass   # CI form (empty crates have no tests yet)
 cargo nextest run -p <crate> --no-tests=pass     # one crate (krishiv-python is test=false)
+cargo xtask test-changed [--base REF] [--list] [-- NEXTEST_ARGS]   # the tests PR CI selects: changed crates (uncommitted too) + their dependents
 cargo test --workspace --doc --locked            # doctests
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings   # incl. missing_docs + pedantic subset

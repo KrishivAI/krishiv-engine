@@ -31,6 +31,7 @@ The toolchain is pinned in `rust-toolchain.toml`.
 ```text
 cargo build --workspace
 cargo nextest run --workspace --locked --no-tests=pass
+cargo xtask test-changed                                                # only the crates you changed and their dependents
 cargo test --workspace --doc --locked
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
