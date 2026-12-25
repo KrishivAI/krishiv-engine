@@ -821,6 +821,12 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_STREAM_REAL_TIME_BATCH_DURATION" : {
+    "message" : [
+      "requirement failed: the batch duration should not be negative"
+    ],
+    "sqlState" : "22023"
+  },
   "KRISHIV_STREAM_STATE_ANCESTRY_LIMIT" : {
     "message" : [
       "The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0)."

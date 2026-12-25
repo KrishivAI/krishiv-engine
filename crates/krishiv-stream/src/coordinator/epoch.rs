@@ -466,6 +466,12 @@ impl EpochTracker {
         Ok(())
     }
 
+    /// Whether `epoch` ran in this process (a restart's older epochs are not tracked).
+    #[must_use]
+    pub fn tracks(&self, epoch: EpochId) -> bool {
+        self.epochs.contains_key(&epoch)
+    }
+
     /// The lake commit of the group closed by `epoch` landed (and its `commits/<c>` marker): every
     /// durable checkpoint epoch up to `epoch` is `Committed` (S0 §5.3 step 4: a group is the
     /// checkpoint epochs in `(previous c, c]`).

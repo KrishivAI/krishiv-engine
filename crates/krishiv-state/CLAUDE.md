@@ -47,7 +47,7 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   `CANNOT_WRITE_STATE_STORE.CANNOT_COMMIT` (flush, commit). `SlateDbBackend::local` fsyncs. `retention.rs`: the sweep
   removes instances of older generations no retained snapshot names, children first; one a clone still pins (an
   unnamed checkpoint without expiry) loses its named checkpoints and gets a collector pass with the backend's own
-  options (never a lower minimum age). Fencing and durability
+  options (never a lower minimum age); one whose parent lies outside this root (a copied root) is never deleted. Fencing and durability
   tests: `slate/tests.rs`.
   `slate/store.rs`: `StateStore`, the object store a backend may write to (a directory always gets fsync; any other
   store must come from the store registry for a remote scheme). `slate/verify.rs` (+ `slate/verify/`): the read-only

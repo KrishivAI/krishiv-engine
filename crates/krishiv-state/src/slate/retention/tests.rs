@@ -177,6 +177,55 @@ async fn a_parent_goes_only_once_no_clone_reads_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_copied_roots_sweep_leaves_the_originals_pins() {
+    let b = backend();
+    let mut h1 = open(&b, 1, None).await;
+    let s1 = commit(&mut h1, 1, "a").await;
+    drop(h1);
+    let mut h2 = open(&b, 2, Some(&s1)).await;
+    let s2 = commit(&mut h2, 2, "b").await;
+    drop(h2);
+
+    let copy = SlateDbBackend::new(
+        Arc::clone(&b.store),
+        Path::from("q2"),
+        &SlateDbOptions::default(),
+    );
+    for from in b.objects(&b.root).await.unwrap_or_else(|e| panic!("{e}")) {
+        let rel = from
+            .prefix_match(&b.root)
+            .map(Path::from_iter)
+            .unwrap_or_else(|| panic!("{from} is not under the root"));
+        b.store
+            .copy(&from, &copy.full(&rel))
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    // The copy's clone names its parent in the original root: it stays, and so does its own copied parent.
+    let report = copy.sweep(3, &[]).await.unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((report.deleted, report.pinned, report.failed), (0, 1, 1));
+    let failure = report.first_failure.unwrap_or_default();
+    assert!(failure.contains("outside the state root q2"), "{failure}");
+
+    // The original's parent is still pinned, and its clone still restores.
+    let report = sweep(&b, 3, std::slice::from_ref(&s2)).await;
+    assert_eq!((report.deleted, report.pinned), (0, 1));
+    let h3 = open(&b, 3, Some(&s2)).await;
+    let got = h3
+        .multi_get(&[KeyRef(&key("a")), KeyRef(&key("b"))], EpochId(2))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        got,
+        [
+            Some(Bytes::from_static(b"a")),
+            Some(Bytes::from_static(b"b"))
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_instance_of_the_same_or_a_newer_generation_is_never_touched() {
     let b = backend();
     for generation in [2, 3] {

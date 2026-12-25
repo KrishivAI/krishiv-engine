@@ -8,6 +8,8 @@
 //! parent's manifest: the *pin*. (SlateDB's compactor writes unnamed checkpoints too, but those expire.)
 //! - **No pin:** the whole instance goes (`Admin::delete_db`, which first removes the pins this instance holds on
 //!   its own parents). Younger generations go first, so one sweep can free a chain of ancestors.
+//!   Not when a parent lies outside this root: the instance came with a copied root, and the pin it would remove
+//!   protects the original's files. It stays and counts as failed.
 //! - **Pinned:** its named checkpoints go, then one SlateDB collector pass removes the files only they kept.
 //!
 //! Every step can be repeated, so the next sweep finishes a killed one.
@@ -212,8 +214,28 @@ impl SlateDbBackend {
                 });
             }
         }
+        if let Some(parent) = self.foreign_parent(&admin).await? {
+            return Err(format!(
+                "not deleted: its parent {parent} is outside the state root {}",
+                self.root
+            )
+            .into());
+        }
         admin.delete_db(true).await?;
         Ok(Swept::Deleted)
+    }
+
+    /// The first parent in the instance's manifest that is not under this backend's root. Manifests hold full
+    /// paths, so a copied root's clones still name the original's instances.
+    async fn foreign_parent(&self, admin: &Admin) -> Result<Option<String>, ::slatedb::Error> {
+        let own = self.full(&Path::from("state"));
+        Ok(admin.read_manifest(None).await?.and_then(|manifest| {
+            manifest
+                .external_dbs()
+                .iter()
+                .find(|parent| !Path::from(parent.path.as_str()).prefix_matches(&own))
+                .map(|parent| parent.path.clone())
+        }))
     }
 
     /// One collector pass over a pinned instance, unless nothing changed since a complete one. A pass keeps young

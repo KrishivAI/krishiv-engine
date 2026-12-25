@@ -20,6 +20,7 @@ fn split(source: u32, name: &str) -> SourceSplit {
 
 fn record(epoch: u64) -> EpochRecord {
     EpochRecord {
+        profile: krishiv_types::stream::ProfileKind::EpochBatched,
         context: EpochContext {
             epoch: EpochId(epoch),
             batch_timestamp_us: 1_700_000_000_000_000,
@@ -53,6 +54,7 @@ fn record_round_trips_in_both_profiles() {
     assert_eq!(file.format_version, RECORD_FORMAT_VERSION);
 
     let continuous = EpochRecord {
+        profile: krishiv_types::stream::ProfileKind::Continuous,
         end_offsets: None,
         checkpoint: false,
         ..record(4)
@@ -198,6 +200,7 @@ fn t18_records_match_spark_offset_log() {
                 })
                 .collect();
             let rec = EpochRecord {
+                profile: krishiv_types::stream::ProfileKind::EpochBatched,
                 context: EpochContext {
                     epoch: EpochId(batch),
                     batch_timestamp_us: ms("batchTimestampMs"),

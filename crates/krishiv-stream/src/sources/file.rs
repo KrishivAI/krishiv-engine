@@ -223,6 +223,9 @@ struct Log {
     committed: i64,
     /// The newest batch whose files `cleanSource` has handled.
     cleaned: i64,
+    /// An `AvailableNow` run's listing (Spark's `allFilesForTriggerAvailableNow`, S4 §3.2): the
+    /// run reads these files and lists no more, so one that vanishes fails its read.
+    available_now: Option<Vec<FileEntry>>,
 }
 
 impl Log {
@@ -376,6 +379,19 @@ impl FileSource {
             log.batches.push(taken);
         }
         Ok(log.last())
+    }
+
+    /// [`Self::cut`] among the files of the `AvailableNow` listing only.
+    fn cut_listed(&self, start: i64, limit: &ReadLimit) -> Result<i64> {
+        if start < self.lock().last() {
+            return Ok(self.lock().last());
+        }
+        let Some(listed) = self.lock().available_now.clone() else {
+            return Err(internal(
+                "an AvailableNow cut of the file source before its listing",
+            ));
+        };
+        self.select(listed, limit)
     }
 
     async fn cut(&self, start: i64, limit: &ReadLimit) -> Result<i64> {
@@ -532,6 +548,46 @@ impl StreamSource for FileSource {
             for (split, offset) in start {
                 let end = self.cut(decode(offset)?, limit).await?;
                 out.insert(split.clone(), encode(end));
+            }
+            Ok(out)
+        }
+        .boxed()
+    }
+
+    fn supports_available_now(&self) -> bool {
+        // Spark's `FileStreamSource` implements `SupportsTriggerAvailableNow`.
+        true
+    }
+
+    fn prepare_available_now<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
+        async move {
+            let listed = self.store.list().await?;
+            let mut log = self.lock();
+            log.available_now = Some(listed);
+            // The targets are the listing kept above; the offsets only name the splits.
+            Ok(start.clone())
+        }
+        .boxed()
+    }
+
+    fn latest_offset_until<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+        limit: &'a ReadLimit,
+        until: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
+        async move {
+            let mut out = BTreeMap::new();
+            for (split, offset) in start {
+                let end = if until.contains_key(split) {
+                    encode(self.cut_listed(decode(offset)?, limit)?)
+                } else {
+                    offset.clone()
+                };
+                out.insert(split.clone(), end);
             }
             Ok(out)
         }
