@@ -17,7 +17,9 @@ use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef};
 use krishiv_common::error::{InternalError, KrishivError, TableOrViewAlreadyExists};
 use krishiv_connectors_delta::commit::RetryLimits;
 use krishiv_connectors_delta::mv::{DeltaMvTable, MvWriter};
-use krishiv_exec::mv_table::{MvCommit, MvTable, SinkCommit, SinkMark, commit_overwrite};
+use krishiv_exec::mv_table::{
+    MvCommit, MvTable, SinkCommit, SinkMark, TableCheck, TableVersion, commit_overwrite,
+};
 use krishiv_plan::analyzer::Privilege;
 use krishiv_plan::plan_fingerprint;
 use krishiv_sql::StatementClass;
@@ -51,6 +53,8 @@ enum Refreshed {
         table_version: i64,
         rows: u64,
         source_versions: BTreeMap<String, String>,
+        /// The reason code of what the external-write check found, if anything.
+        found: Option<&'static str>,
     },
     /// Nothing had changed: nothing was written.
     Skipped {
@@ -213,6 +217,7 @@ impl Session {
                 table_version,
                 rows,
                 source_versions,
+                ..
             }) => (
                 RefreshOutcome::Committed {
                     table_version: *table_version,
@@ -237,7 +242,11 @@ impl Session {
             _ if !full => Some("incremental_unavailable"),
             _ => None,
         };
-        let reasons = reason.into_iter().map(str::to_owned).collect();
+        let found = match &result {
+            Ok(Refreshed::Committed { found, .. }) => *found,
+            _ => None,
+        };
+        let reasons = reason.into_iter().chain(found).map(str::to_owned).collect();
         let record = RefreshRecord {
             started_us: i64::try_from(started_us).unwrap_or(i64::MAX),
             duration_us: u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX),
@@ -271,7 +280,11 @@ impl Session {
         self.authorize_shown_definer_reads(&analysis.analyzed)
             .await?;
         let inputs = inputs_of(&analysis).await?;
-        if !full && let Some(source_versions) = self.unchanged(&entry, &analysis, &inputs).await? {
+        let sink = sink_state(&entry, &analysis).await?;
+        if !full
+            && sink == SinkState::AsRecorded
+            && let Some(source_versions) = unchanged(&entry, &inputs)
+        {
             return Ok(Refreshed::Skipped { source_versions });
         }
         let (schema, rows) = mv_rows(df).await?;
@@ -316,7 +329,7 @@ impl Session {
                 "the full refresh did not commit: {done:?}"
             )));
         };
-        let krishiv_exec::mv_table::TableVersion::Delta { version } = version else {
+        let TableVersion::Delta { version } = version else {
             return Err(internal("a Delta commit reported another format's version"));
         };
         let table_version = i64::try_from(version)
@@ -332,37 +345,8 @@ impl Session {
             table_version,
             rows: count,
             source_versions,
+            found: sink.reason(),
         })
-    }
-
-    /// The sources' versions when a refresh would write what the view's table already holds.
-    async fn unchanged(
-        &self,
-        entry: &MvEntry,
-        analysis: &Analysis,
-        inputs: &Inputs,
-    ) -> Result<Option<BTreeMap<String, String>>, KrishivError> {
-        let state = &entry.state;
-        let same = state.refreshed_def.as_ref() == Some(&entry.definition.query)
-            && state.plan_fp.as_ref() == Some(&inputs.plan_fp)
-            && inputs.source_versions.as_ref() == Some(&state.source_versions);
-        let MvStorage::Lake { location, .. } = &entry.storage;
-        if !same {
-            return Ok(None);
-        }
-        // A commit on the view's table by anyone else moves it past the recorded version.
-        let source = crate::table_commands::delta_source(location);
-        let head = analysis
-            .env
-            .catalog
-            .delta
-            .open(&source, None)
-            .await?
-            .version();
-        Ok(
-            (i64::try_from(head).ok() == state.table_version)
-                .then(|| state.source_versions.clone()),
-        )
     }
 
     /// Refuses a session that cannot refresh `entry`, and returns the table's location.
@@ -415,6 +399,67 @@ impl Session {
             .replace(entry, revision)?
             .ok_or_else(|| internal("the materialized view changed during its refresh"))
     }
+}
+
+/// The view's table compared with what the catalog entry recorded (design §1 steps 2 and 3).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SinkState {
+    /// Nothing but what the entry records, compactions and accepted metadata commits.
+    AsRecorded,
+    /// The view's own commit did not reach the entry, so the entry's state is not the table's.
+    CommitNotRecorded,
+    ModifiedExternally,
+    HistoryExpired,
+}
+
+impl SinkState {
+    fn reason(self) -> Option<&'static str> {
+        match self {
+            Self::AsRecorded | Self::CommitNotRecorded => None,
+            Self::ModifiedExternally => Some("mv_table_modified_externally"),
+            Self::HistoryExpired => Some("mv_table_history_expired"),
+        }
+    }
+}
+
+/// [`SinkState::AsRecorded`] too for a view that has not recorded a table version: there is
+/// nothing to compare with, and its first refresh overwrites whatever is there.
+async fn sink_state(entry: &MvEntry, analysis: &Analysis) -> Result<SinkState, KrishivError> {
+    let (Some(since), Some(table_id)) = (entry.state.table_version, entry.table_id.as_deref())
+    else {
+        return Ok(SinkState::AsRecorded);
+    };
+    let since = u64::try_from(since).map_err(|_| internal("a negative table version"))?;
+    let MvStorage::Lake { location, .. } = &entry.storage;
+    let source = crate::table_commands::delta_source(location);
+    let table = analysis.env.catalog.delta.mv_table(&source)?;
+    let mark = SinkMark::new(entry.id.clone(), "0".to_owned())?;
+    let check = table
+        .check(TableVersion::Delta { version: since }, &mark, table_id)
+        .await?;
+    Ok(match check {
+        TableCheck::HistoryExpired { .. } => SinkState::HistoryExpired,
+        TableCheck::Clean { .. } => {
+            let newest = table.newest_own_commit(&mark).await?;
+            if newest.is_some_and(|c| c.epoch > entry.state.epoch) {
+                SinkState::CommitNotRecorded
+            } else {
+                SinkState::AsRecorded
+            }
+        }
+        // A foreign commit or metadata change, and any verdict added later.
+        _ => SinkState::ModifiedExternally,
+    })
+}
+
+/// The sources' versions when the view's definition, plan and sources are those it last
+/// refreshed with.
+fn unchanged(entry: &MvEntry, inputs: &Inputs) -> Option<BTreeMap<String, String>> {
+    let state = &entry.state;
+    (state.refreshed_def.as_ref() == Some(&entry.definition.query)
+        && state.plan_fp.as_ref() == Some(&inputs.plan_fp)
+        && inputs.source_versions.as_ref() == Some(&state.source_versions))
+    .then(|| state.source_versions.clone())
 }
 
 /// What `analysis` reads.

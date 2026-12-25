@@ -126,8 +126,25 @@ fn a_refresh_runs_again_when_the_view_table_was_written() {
     let table = dir.path().join("mv");
     let write = format!("INSERT INTO delta.`{}` VALUES (9)", table.display());
     sql(&session, &write).unwrap();
-    assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
+    assert_eq!(
+        refresh_reasons(&session),
+        ["incremental_unavailable", "mv_table_modified_externally"]
+    );
     assert_eq!(rows(&session, &table), 1);
+    assert_eq!(refresh_reasons(&session), ["no_source_change"]);
+}
+
+#[test]
+fn a_refresh_runs_again_when_its_commit_did_not_reach_the_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    view_over_source(dir.path(), &session, "a");
+    let store = &session.runtime().mvs.store;
+    let mut stored = store.get(&name(&session)).unwrap().unwrap();
+    stored.entry.state.epoch -= 1;
+    store.replace(stored.entry, stored.revision).unwrap();
+    assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
+    assert_eq!(refresh_reasons(&session), ["no_source_change"]);
 }
 
 #[test]
