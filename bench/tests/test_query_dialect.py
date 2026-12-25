@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from krishiv_bench import paths
 from krishiv_bench.runner import backtick_identifiers, load_queries
 
 
@@ -29,7 +30,11 @@ def test_spark_dialect_engines_get_backticks_and_duckdb_the_original():
     for engine in ("krishiv", "spark-connect", "sail"):
         spark = {q.id: q.sql for q in load_queries("tpcds", engine)}
         changed = sorted(q for q in spark if spark[q] != duck[q])
-        assert changed == eight
+        # q21 and q49 are DuckDB's own text (test_q21_reference.py, test_q49_reference.py).
+        # The Spark-dialect engines keep the shared one.
+        assert changed == sorted([*eight, "q21", "q49"])
+        for name in ("q21", "q49"):
+            assert spark[name] == (paths.queries_dir("tpcds") / f"{name}.sql").read_text()
         assert all('"' not in spark[q] for q in eight)
     assert '"order count"' in duck["q16"]
     assert "`order count`" in {q.id: q.sql for q in load_queries("tpcds", "krishiv", ["q16"])}["q16"]

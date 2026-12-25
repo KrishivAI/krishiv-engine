@@ -564,12 +564,6 @@ join follows Spark's dynamic partition pruning, with these differences:
   and raises the first failing expression's, so the error class is the same and the value it names can differ. With
   the setting on, both raise the first failing variant column's error.
 
-## Temporary views whose names differ only in case
-
-With `spark.sql.caseSensitive=true`, `Foo` and `foo` are two temporary views, as in Spark. One query that reads
-both through `register_batches`, a bulk load or a `USING` view fails with `KRISHIV_CATALOG_FAILURE`; Spark
-answers it. Read each in its own query.
-
 ## `schema_of_variant` with `spark.sql.caseSensitive=true`
 
 Spark's `schema_of_variant` merges two objects of the same size whose sorted field names match under the session's
