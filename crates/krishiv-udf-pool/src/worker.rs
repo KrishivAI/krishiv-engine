@@ -20,7 +20,7 @@ use arrow_ipc::writer::StreamWriter;
 use arrow_schema::{DataType, Schema, SchemaRef};
 use krishiv_common::error::{
     InternalError, KrishivError, KrishivPythonDataSourceLimit, KrishivPythonWorkerExited,
-    KrishivUnsupportedFeature, OperationCanceled, PythonDataSourceError, PythonException,
+    OperationCanceled, PythonDataSourceError, PythonException,
     TableValuedFunctionFailedToAnalyzeInPython,
 };
 use krishiv_exec::python_relation::Frame;
@@ -769,19 +769,10 @@ fn drain_stderr(
     }
 }
 
-/// Refuses a VARIANT in `args`, at any depth: a Python function would get its raw bytes, not a
-/// `VariantVal`, and give a wrong result with no error.
+/// [`krishiv_exec::python_eval::refuse_variant_input`] for each column of `args`.
 fn refuse_variant(args: &RecordBatch) -> Result<(), KrishivError> {
-    let schema = args.schema();
-    if schema
-        .fields()
-        .iter()
-        .any(|f| krishiv_types::arrow::holds_variant(f.data_type()))
-    {
-        return Err(KrishivUnsupportedFeature {
-            feature: "a VARIANT input to a Python function (pass `to_json(v)` instead)".to_owned(),
-        }
-        .into());
+    for field in args.schema().fields() {
+        krishiv_exec::python_eval::refuse_variant_input(field.data_type())?;
     }
     Ok(())
 }
