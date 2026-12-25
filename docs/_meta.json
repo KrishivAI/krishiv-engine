@@ -1,6 +1,7 @@
 {
   "index": "Introduction",
   "get-started": "Get started",
+  "cli": "CLI",
   "guides": "Guides",
   "io": "Reading and writing files",
   "datasets": "Datasets",
