@@ -494,6 +494,8 @@ mod python_udf;
 mod python_udtf;
 #[path = "query_group_limits.rs"]
 mod query_group_limits;
+#[path = "query_history.rs"]
+mod query_history;
 #[path = "query_scan_limit.rs"]
 mod query_scan_limit;
 #[path = "query_start.rs"]
@@ -762,6 +764,8 @@ mod unix_parts_ntz;
 mod unnest_from;
 #[path = "url_csv_functions.rs"]
 mod url_csv_functions;
+#[path = "usage.rs"]
+mod usage;
 #[path = "using_hidden.rs"]
 mod using_hidden;
 #[path = "using_hidden_columns.rs"]

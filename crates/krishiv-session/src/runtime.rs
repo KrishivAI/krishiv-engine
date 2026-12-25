@@ -75,6 +75,8 @@ pub struct EngineRuntime {
     pub(crate) history: Arc<QueryHistory>,
     /// The persisted profiles of finished queries (`krishiv.history.path`, P3-T051); `None` when unset.
     pub(crate) profile_history: Option<Arc<crate::profile_history::ProfileHistory>>,
+    /// The rows of `system.query_history` and `system.usage`, kept from the event bus.
+    pub(crate) records: Arc<crate::records::RecordStore>,
     /// The result cache: the process-wide one for a private runtime (sessions
     /// built alone share it, as before), a store of its own for a supplied
     /// runtime (ADR 0037 §6 holds per runtime).
@@ -452,6 +454,8 @@ impl EngineRuntime {
             None => None,
         };
         let events = Arc::new(Self::event_bus(&config, sinks));
+        let records = Arc::new(crate::records::RecordStore::default());
+        events.register(Arc::clone(&records) as Arc<dyn crate::events::EventSink>);
         let results = if private {
             Arc::clone(crate::result_cache::global())
         } else {
@@ -490,6 +494,7 @@ impl EngineRuntime {
             draining: AtomicBool::new(false),
             history: Arc::new(QueryHistory::new(capacity).with_events(events)),
             profile_history,
+            records,
             catalog_store: Arc::new(InMemoryCatalogStore::with_hub(Arc::clone(&invalidation))),
             invalidation,
             warehouse: Arc::new(Warehouse::default()),

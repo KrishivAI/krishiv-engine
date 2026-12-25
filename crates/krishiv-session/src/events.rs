@@ -73,6 +73,9 @@ pub struct QueryRef {
     pub attempt: Option<u32>,
     /// The worker that emitted the event; `None` in-process.
     pub worker_id: Option<String>,
+    /// The ownership key of the principal: what decides who sees the query's records. Not readable
+    /// outside this crate, so no host sink depends on its form.
+    pub(crate) owner: String,
 }
 
 /// One event of one query.
@@ -842,6 +845,7 @@ impl EventBus {
             task_id: None,
             attempt: None,
             worker_id: None,
+            owner: row.owner.clone(),
         };
         let kind = match kind {
             Transition::Submitted => QueryEventKind::Submitted {

@@ -70,6 +70,7 @@ know: later versions only add.
 ## Limits
 
 - Delivery never blocks or fails a query. A full queue drops events, counted in `krishiv.events.dropped`.
-- The final usage of a query can still be read from `system.queries` while the row is held.
+- The final usage of a query can also be read from `system.queries` while the row is held, and after the query ended
+  from `system.usage` and `system.query_history`.
 - Progress samples, audit events and an OTLP sink are not available yet. The event schema is experimental: do not
   treat `record_id` as a billing key.
