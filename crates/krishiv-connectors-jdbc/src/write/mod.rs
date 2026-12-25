@@ -3,7 +3,16 @@
 
 pub mod columns;
 pub mod commit;
+#[cfg(feature = "postgres")]
+pub mod encode;
 pub mod modes;
 pub mod options;
 #[cfg(feature = "postgres")]
+pub mod partition;
+#[cfg(test)]
+#[cfg(feature = "postgres")]
+pub(crate) mod scripted;
+#[cfg(feature = "postgres")]
 pub mod target;
+#[cfg(feature = "postgres")]
+pub mod transaction;

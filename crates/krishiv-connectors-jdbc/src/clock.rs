@@ -9,6 +9,8 @@ use krishiv_kernels::datetime_pattern::legacy::rebase_julian_days;
 
 use crate::binary::ValueError;
 
+mod label;
+
 const DAY_SECONDS: i64 = 86_400;
 const SECOND: i64 = 1_000_000;
 const DAY: i64 = DAY_SECONDS * SECOND;

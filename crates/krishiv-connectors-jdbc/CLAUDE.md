@@ -24,7 +24,11 @@ ADR 0068 (krishiv-internal).
 - `write/options.rs`: the options only a write reads. `write/modes.rs`: save mode to steps.
 - `write/columns.rs`: the column list of a `CREATE TABLE`, and the columns an insert names.
 - `write/commit.rs`: whether a failed `COMMIT` is known to have failed.
+- `clock/label.rs`: the way back, the text pgjdbc sends for a date or time.
+- `write/encode.rs` (feature `postgres`): one Arrow value as a parameter of the insert, typed and written as pgjdbc does.
 - `write/target.rs` (feature `postgres`): makes the target table ready before the first row.
+- `write/partition.rs` (feature `postgres`): a transaction with its session, driving the connection itself and borrowing nothing, so the engine's sink can hold one per driver; dropping it closes the connection. `write/scripted.rs` is the tests' fake server.
+- `write/transaction.rs` (feature `postgres`): one partition's inserts in one transaction, and its commit, which is sent once. The caller polls the connection, rolls back and closes.
 - `partition.rs`: Spark's partition `WHERE` clauses (`decimal.rs`: its `BigDecimal` rounding).
 - `java.rs`: Java's text parsing rules.
 
