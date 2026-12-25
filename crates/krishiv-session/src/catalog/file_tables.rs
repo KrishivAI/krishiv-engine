@@ -9,8 +9,10 @@ use std::sync::{Arc, PoisonError};
 
 use arrow_schema::{Schema, SchemaRef};
 use krishiv_common::error::KrishivError;
+use krishiv_common::secret::OptionValue;
 use krishiv_exec::planner::FileTable;
 use krishiv_plan::{LogicalPlan, ReadSource};
+use krishiv_types::StructType;
 
 use super::scans::collect_scans;
 use super::{FileScans, FilesKey, QueryCatalog, TempTable, run_on};
@@ -27,6 +29,23 @@ pub(super) type FileScanOf = (
 );
 
 impl QueryCatalog {
+    /// The files of a read of `paths`, its columns those of `schema` when given (nothing is
+    /// inferred then, and an empty folder is no error).
+    ///
+    /// # Errors
+    /// Listing errors (`PATH_NOT_FOUND`, ...).
+    pub(crate) async fn view_listing(
+        &self,
+        format: &str,
+        paths: &[OptionValue],
+        options: &BTreeMap<String, OptionValue>,
+        schema: Option<&StructType>,
+    ) -> Result<Arc<krishiv_exec::files::FileListing>, KrishivError> {
+        self.files
+            .listing_with_schema(format, paths, options, schema)
+            .await
+    }
+
     /// Lists the files of every read by path and file view that the
     /// analyzed `plan` scans (subqueries included), and opens them as file
     /// tables for the planner. A read the analyzer listed keeps that
@@ -267,6 +286,46 @@ impl QueryCatalog {
                 )
             })
             .then(|| k.clone())
+    }
+
+    /// The current version of every table `plan` scans, by its root; `None` when the plan reads
+    /// anything whose version does not say whether it changed: a source that is not Delta, or
+    /// time travel.
+    ///
+    /// # Errors
+    /// As opening the tables.
+    #[cfg(feature = "delta")]
+    pub(crate) async fn delta_versions(
+        &self,
+        plan: &LogicalPlan,
+    ) -> Result<Option<BTreeMap<String, String>>, KrishivError> {
+        let mut scans = Vec::new();
+        collect_scans(plan, &mut scans);
+        let time_travel = scans.iter().any(|s| {
+            matches!(
+                &s.source,
+                ReadSource::Table {
+                    time_travel: Some(_),
+                    ..
+                }
+            )
+        });
+        let files = self.file_scans(plan);
+        if time_travel || files.len() != scans.len() {
+            return Ok(None);
+        }
+        let mut versions = BTreeMap::new();
+        for (key, source, ..) in &files {
+            if !crate::delta::is_delta(source) {
+                return Ok(None);
+            }
+            let (root, at) = self
+                .delta
+                .root_version(source, self.delta_name(key))
+                .await?;
+            versions.insert(root, at);
+        }
+        Ok(Some(versions))
     }
 
     /// The scans of files in `plan`: what each reads, and the columns the
