@@ -228,3 +228,31 @@ fn a_field_of_an_array_of_structs_answers_as_spark() {
     }
     assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// The replay above compares class names read from the JSON; this keeps the refusals of SC-02 in the goldens.
+#[test]
+fn the_goldens_hold_each_refusal() {
+    let classes: std::collections::BTreeSet<String> = VERSIONS
+        .iter()
+        .flat_map(|(version, _)| {
+            let path = format!(
+                "{}/../../tests/fixtures/spark-{version}/array-struct-field.json",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let golden: Value =
+                serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let cases = golden["cases"].as_array().unwrap().clone();
+            cases
+                .into_iter()
+                .filter_map(|c| c["error_class"].as_str().map(str::to_owned))
+        })
+        .collect();
+    for class in [
+        "AMBIGUOUS_REFERENCE_TO_FIELDS",
+        // Spark 3.5 only.
+        "UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY.CORRELATED_COLUMN_IS_NOT_ALLOWED_IN_PREDICATE",
+        "UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY.UNSUPPORTED_CORRELATED_REFERENCE_DATA_TYPE",
+    ] {
+        assert!(classes.contains(class), "no golden case for {class}");
+    }
+}
