@@ -22,6 +22,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/features.rs` Krishiv's reader allow-list on a `ReadProtocol`
 - `src/table/mod.rs` `DeltaTable`, the `TableProvider` of one table at one version
 - `src/cdf/` the change data feed, read only: `bounds.rs` `ChangeRange` of two `ChangeBound`s and the session zone
+- `src/cdf/subscribe.rs` `Subscription`: the feed commit by commit from a resumable position (S19)
 - `src/commit/` `commit`: the commit loop over `StagedCommit`
 - Krishiv-owned log actions: `StagedCommit::actions` (`src/commit/actions.rs`, `src/commit/protocol.rs`, `src/commit/column_mapping.rs`)
 - `src/write/` the write path: `sink.rs` `DeltaWriteSink` and `NewDeltaTable`

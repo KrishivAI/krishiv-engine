@@ -1889,6 +1889,7 @@ Krishiv raises.
 | [`KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`](krishiv.md#krishiv_stream_checkpoint_plan_features) | `0A000` |
 | [`KRISHIV_STREAM_FAILED_STARTS_LIMIT`](krishiv.md#krishiv_stream_failed_starts_limit) | `54000` |
 | [`KRISHIV_STREAM_STATE_ANCESTRY_LIMIT`](krishiv.md#krishiv_stream_state_ancestry_limit) | `54000` |
+| [`KRISHIV_SUBSCRIPTION_EXPIRED`](krishiv.md#krishiv_subscription_expired) | `55000` |
 | [`KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE`](krishiv.md#krishiv_substitution_circular_reference) | `22023` |
 | [`KRISHIV_SUBSTITUTION_LIMIT`](krishiv.md#krishiv_substitution_limit) | `54000` |
 | [`KRISHIV_TEMPORAL_JOIN_UNSUPPORTED.JOIN_TYPE`](krishiv.md#krishiv_temporal_join_unsupportedjoin_type) | `0A000` |
