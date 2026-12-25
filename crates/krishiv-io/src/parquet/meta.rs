@@ -127,6 +127,13 @@ impl FileMetadata for ParquetMetadata {
         Arc::clone(&self.schema)
     }
 
+    fn mapping_schema(&self) -> SchemaRef {
+        super::carrier::typed(
+            &self.schema,
+            self.reader.metadata().file_metadata().schema_descr(),
+        )
+    }
+
     fn statistics(&self) -> FileStatistics {
         self.statistics.clone()
     }
