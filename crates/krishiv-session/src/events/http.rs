@@ -272,6 +272,7 @@ pub(crate) struct Gaps {
 }
 
 /// The next batch after `cursor` (moved past segments that are gone or finished), at most `max_events` lines.
+/// `held` keeps the segment last read open: rotation may remove it before the end of it is sent.
 ///
 /// # Errors
 /// A segment cannot be read.
@@ -281,6 +282,7 @@ pub(crate) fn next_batch(
     kinds: Kinds,
     max_events: usize,
     gaps: &mut Gaps,
+    held: &mut Option<(u64, std::fs::File)>,
 ) -> std::io::Result<Option<Batch>> {
     loop {
         let segments = list_segments(prefix)?;
@@ -292,7 +294,12 @@ pub(crate) fn next_batch(
             *cursor = Cursor::fresh(segments[0]);
             continue;
         }
-        if !segments.contains(&cursor.segment) {
+        let listed = segments.contains(&cursor.segment);
+        let kept = match held {
+            Some((n, file)) if !listed && *n == cursor.segment => Some(file.try_clone()?),
+            _ => None,
+        };
+        if !listed && kept.is_none() {
             // Rotation removed it before it was sent.
             let Some(&next) = segments.iter().find(|n| **n > cursor.segment) else {
                 return Ok(None);
@@ -304,8 +311,13 @@ pub(crate) fn next_batch(
             cursor.head = None;
             continue;
         }
-        let path = segment_file(prefix, cursor.segment);
-        let mut file = std::fs::File::open(&path)?;
+        let mut file = if let Some(file) = kept {
+            file
+        } else {
+            let file = std::fs::File::open(segment_file(prefix, cursor.segment))?;
+            *held = Some((cursor.segment, file.try_clone()?));
+            file
+        };
         let len = file.metadata()?.len();
         if cursor.offset > len {
             // The sink cut a failed write back: what was sent past the cut is not in the file any more.
@@ -354,6 +366,8 @@ pub(crate) fn next_batch(
             }
             let next = segments.iter().copied().find(|n| *n > cursor.segment);
             let Some(next) = next else { return Ok(None) };
+            // Segments removed between a held one and the next kept one were never read.
+            gaps.lost_segments += next.saturating_sub(cursor.segment + 1);
             cursor.segment = next;
             cursor.offset = 0;
             cursor.head = None;
@@ -541,6 +555,8 @@ pub(crate) struct Sender<T: Transport> {
     accepted_once: bool,
     delay: Duration,
     healthy: Option<bool>,
+    /// The segment last read, see [`next_batch`].
+    held: Option<(u64, std::fs::File)>,
     /// Holds the advisory lock on `<prefix>.http-cursor.lock` for the sender's life.
     _lock: std::fs::File,
 }
@@ -590,6 +606,7 @@ impl<T: Transport> Sender<T> {
             accepted_once: false,
             delay: BACKOFF_START,
             healthy: None,
+            held: None,
             _lock: lock,
         })
     }
@@ -664,6 +681,7 @@ impl<T: Transport> Sender<T> {
             self.settings.kinds,
             self.max_events,
             &mut gaps,
+            &mut self.held,
         );
         if gaps.lost_segments > 0 {
             self.counters
@@ -875,14 +893,24 @@ impl Transport for Reqwest {
             .headers()
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .map(Duration::from_secs);
+            .and_then(|v| parse_retry_after(v, SystemTime::now()));
         // The body is never read: a refusal's text is not used, logged or put in an error.
         Ok(Reply {
             status: response.status().as_u16(),
             retry_after,
         })
     }
+}
+
+/// A `Retry-After` value: seconds, or an HTTP date counted from `now` (zero when it has passed).
+#[cfg(feature = "events-http")]
+fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let at = SystemTime::from(chrono::DateTime::parse_from_rfc2822(value).ok()?);
+    Some(at.duration_since(now).unwrap_or_default())
 }
 
 /// Wakes the sender thread and tells it to stop.

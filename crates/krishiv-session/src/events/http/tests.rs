@@ -554,11 +554,17 @@ fn the_sink_thread_sends_and_a_stop_makes_a_last_attempt() {
     let env = Env::new();
     env.segment(1, &lines("finished", 2));
     let script = Script::default();
+    let (posted, post) = std::sync::mpsc::channel();
+    script.rule(move |_| {
+        let _ = posted.send(());
+        None
+    });
     let sink = HttpSink::start_with(env.settings(Kinds::All), script).unwrap();
     assert!(!sink.accept(EventKindTag::Finished));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while sink.counters().sent.load(Ordering::Relaxed) < 2 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
+    post.recv().unwrap();
+    // The count follows the reply: wait for the sender thread to record it.
+    while sink.counters().sent.load(Ordering::Relaxed) < 2 {
+        std::thread::yield_now();
     }
     assert_eq!(sink.counters().sent.load(Ordering::Relaxed), 2);
     // A line written just before shutdown is sent by the last attempt.
@@ -817,4 +823,37 @@ fn a_line_over_the_body_limit_is_skipped_and_counted() {
     let mut sender = env.sender(&script);
     step_until_idle(&mut sender);
     assert_eq!(sender.counters.sent.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn a_segment_removed_after_part_of_it_was_sent_is_finished_from_the_held_file() {
+    let env = Env::new();
+    env.segment(1, &lines("finished", 2));
+    let script = Script::default();
+    let mut sender = env.sender(&script);
+    step_until_idle(&mut sender);
+    // Written before rotation removed the segment, after the last read.
+    let mut text = lines("finished", 2);
+    text.push_str(&line("cancelled", 9));
+    env.segment(1, &text);
+    env.segment(2, &lines("finished", 1));
+    std::fs::remove_file(segment_file(&env.prefix, 1)).unwrap();
+    step_until_idle(&mut sender);
+    assert_eq!(sender.counters.lost_segments.load(Ordering::Relaxed), 0);
+    assert_eq!(sender.counters.sent.load(Ordering::Relaxed), 4);
+}
+
+#[cfg(feature = "events-http")]
+#[test]
+fn retry_after_is_seconds_or_an_http_date() {
+    // Sun, 06 Nov 1994 08:49:37 GMT
+    let now = UNIX_EPOCH + Duration::from_secs(784_111_777);
+    let parse = |v| parse_retry_after(v, now);
+    assert_eq!(parse(" 120 "), Some(Duration::from_secs(120)));
+    assert_eq!(
+        parse("Sun, 06 Nov 1994 08:50:37 GMT"),
+        Some(Duration::from_secs(60))
+    );
+    assert_eq!(parse("Sun, 06 Nov 1994 08:00:00 GMT"), Some(Duration::ZERO));
+    assert_eq!(parse("soon"), None);
 }
