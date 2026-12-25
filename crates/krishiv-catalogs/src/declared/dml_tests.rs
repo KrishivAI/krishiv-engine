@@ -6,7 +6,7 @@
 //! files it touches.
 
 use futures::executor::block_on;
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connectors_iceberg::testing::write_table;
 use krishiv_session::Session;
 
@@ -185,6 +185,94 @@ fn merge_treats_duplicate_source_rows_as_spark_does() {
                 assert!(operations(&server).is_empty(), "{name}");
             }
         }
+    }
+}
+
+/// Two writers of one key, as Spark leaves them (`races` of `iceberg-oracle/merge.json`): the
+/// `INSERT` commits between the `MERGE`'s read and its commit. An insert-only `MERGE` appends on
+/// top, so the key is there twice; an upsert fails with Spark's message and only the `INSERT`
+/// stays. The golden holds the `MERGE` open with a slow function; here the catalog orders the
+/// two commits (`Lake::race_from`).
+#[test]
+fn a_merge_races_an_insert_of_its_key_as_in_spark() {
+    let golden: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/spark-golden/iceberg-oracle/merge.json"
+    ))
+    .unwrap();
+    let races = golden["races"].as_array().unwrap();
+    assert_eq!(races.len(), 2);
+    for race in races {
+        let name = race["name"].as_str().unwrap();
+        let sql = |field: &str| {
+            race[field]
+                .as_str()
+                .unwrap()
+                .replace("<t>", "lake.db.t")
+                .replace(" AND slow(t.id)", "")
+                .replace("'a' AS p, 'held' AS v", "'held' AS name")
+                .replace("(9,'a','other')", "(9,'other')")
+                .replace("SET v = s.v", "SET name = s.name")
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let table = write_table(dir.path()).unwrap();
+        let (server, lake) = catalog(&table, &[]);
+        let before = lake.lock().unwrap().version();
+        let seeds = before.0["snapshots"].as_array().unwrap().len();
+        // Each statement in its own session: none sees another's cached load.
+        run(&writable(&server), &sql("other")).unwrap();
+        lake.lock().unwrap().race_from(before);
+        let result = run(&writable(&server), &sql("held"));
+        assert!(
+            lake.lock().unwrap().rival.is_none(),
+            "{name}: no commit met the rival insert"
+        );
+        if race["held_result"]["ok"] == true {
+            result.unwrap_or_else(|e| panic!("{name}: {e}"));
+        } else {
+            let e = result.expect_err(name);
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::KrishivIcebergCommitConflict,
+                "{name}: {e}"
+            );
+            let message = race["held_result"]["error"]["message"].as_str().unwrap();
+            let message = message.strip_suffix("<files>").unwrap();
+            assert!(e.to_string().contains(message), "{name}: {e}");
+        }
+        let mut expected: Vec<(i64, String)> = race["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                let r: serde_json::Value = serde_json::from_str(r.as_str().unwrap()).unwrap();
+                let v = match r["v"].as_str().unwrap() {
+                    "x" => "a",
+                    "y" => "b",
+                    "z" => "c",
+                    other => other,
+                };
+                (r["id"].as_i64().unwrap(), v.to_owned())
+            })
+            .collect();
+        expected.sort();
+        let mut got = read_back(&writable(&server));
+        got.sort();
+        assert_eq!(got, expected, "{name}");
+        let operation = |s: &serde_json::Value| s.as_str().unwrap().to_owned();
+        let committed: Vec<String> = lake.lock().unwrap().metadata["snapshots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .skip(seeds)
+            .map(|s| operation(&s["summary"]["operation"]))
+            .collect();
+        let spark: Vec<String> = race["snapshots_after_seed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| operation(&s["operation"]))
+            .collect();
+        assert_eq!(committed, spark, "{name}");
     }
 }
 

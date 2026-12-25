@@ -52,8 +52,8 @@ use std::sync::Arc;
 
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::planner::{
-    CardinalityRule, RowIdScan, RowLevelCapabilities, RowLevelOperation, RowLevelTable,
-    RowLevelWrite,
+    CardinalityRule, INSERT_ONLY_OPTION, RowIdScan, RowLevelCapabilities, RowLevelOperation,
+    RowLevelTable, RowLevelWrite,
 };
 use krishiv_exec::{ScanPushdown, Sink};
 
@@ -225,11 +225,17 @@ impl RowLevelTable for IcebergRowLevel {
             })
         })?);
         // An insert-only `MERGE` is an append, as Spark plans it: it conflicts with no commit.
-        if request.op == RowLevelOperation::Merge && request.read.is_none() {
+        // Only the statement's own mark selects it; any other request is checked.
+        if request.op == RowLevelOperation::Merge
+            && request
+                .options
+                .get(INSERT_ONLY_OPTION)
+                .is_some_and(|v| v == "true")
+        {
             self.require_lineage(request)?;
             if !request.touched.is_empty() {
                 return Err(krishiv_common::error::InternalError {
-                    message: "a MERGE that replaces files without a read context".to_owned(),
+                    message: "an insert-only MERGE that replaces files".to_owned(),
                 }
                 .into());
             }
