@@ -24,7 +24,7 @@ iceberg-rest = [
     "tokio/time",
     "tokio/sync",
     "dep:krishiv-store",
-    "krishiv-store/cloud",
+    "krishiv-store/remote-signing",
 ]
 # The catalog factories of the session's registry (design P3-T067 §2.3): `iceberg-rest` declared catalogs.
 # The declared tables' reads open through the Iceberg connector (design P3-T067 PR-58b).
