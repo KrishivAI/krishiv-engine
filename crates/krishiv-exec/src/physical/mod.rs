@@ -812,6 +812,8 @@ pub enum PhysNode {
     },
     /// The nearest rows of a vector column, found through an AI index in rounds.
     VectorSearchLoop(Box<VectorSearchPlan>),
+    /// The rows of a text column that match words best, found through an AI index.
+    KeywordSearchLoop(Box<KeywordSearchPlan>),
     /// A source's change feed between two versions (`ivm_v1`).
     StreamDeltaScan(Box<StreamDeltaScanPlan>),
     /// The n-way delta join on one key tuple (`ivm_v1`).
@@ -857,6 +859,48 @@ pub struct VectorSearchPlan {
 impl VectorSearchPlan {
     /// The refusal of this search on more than one worker: the index is opened, and the rows to
     /// fetch are chosen, by the process that planned the query.
+    #[must_use]
+    pub fn not_in_cluster(&self) -> krishiv_common::error::KrishivError {
+        krishiv_common::error::KrishivAiIndexNotInCluster {
+            index: self.index.clone(),
+            table: crate::planner::source_name(&self.table),
+        }
+        .into()
+    }
+}
+
+/// A [`PhysNode::KeywordSearchLoop`]: `input` counts the words in every row of the table, and each
+/// run of the loop reads it with the rows of one scan narrowed to those the index proposes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeywordSearchPlan {
+    /// The node's number, which keeps the values of its runs apart.
+    pub id: u32,
+    /// The table's columns, the counts, the row's file and its position there.
+    pub input: Box<PhysNode>,
+    /// The scan of `input` the index narrows.
+    pub scan: ScanId,
+    /// The table's scan and the column searched, by which the index is looked up again.
+    pub table: krishiv_plan::Scan,
+    /// See `table`.
+    pub column: String,
+    /// The index's name, for messages: what `table` and `column` find is what is read.
+    pub index: String,
+    /// The different words searched for.
+    pub words: Vec<String>,
+    /// The rows wanted.
+    pub top_k: u32,
+    /// The column of `input` with each text's length and how often it has each word; the file and
+    /// the position follow it.
+    pub counts: usize,
+    /// The name of the score, which the output has in place of the counts.
+    pub output: String,
+    /// The attribute of each output column: `input`'s before the counts, and the score's.
+    pub layout: Vec<AttrId>,
+}
+
+impl KeywordSearchPlan {
+    /// The refusal of this search on more than one worker, as for
+    /// [`VectorSearchPlan::not_in_cluster`].
     #[must_use]
     pub fn not_in_cluster(&self) -> krishiv_common::error::KrishivError {
         krishiv_common::error::KrishivAiIndexNotInCluster {

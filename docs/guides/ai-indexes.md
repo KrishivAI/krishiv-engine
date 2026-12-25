@@ -73,7 +73,7 @@ DROP AI INDEX docs_ix ON docs;
 - **`keyword 'bm25'` indexes the words of a text column.** Name the `STRING` column last, after the vector column, as in
   `ON docs (embedding, body)`, or alone, as in `ON docs (body)`. An index over text only takes no `metric` and no `ivf`
   type. A word is a run of letters and digits, in lower case; there is no stemming and no list of words to leave out. A
-  keyword search (below) does not read this part yet: it reads the table.
+  keyword search (below) reads this part instead of the table.
 - **One index per table.** `KEY` is optional. When it is given, its columns must have no NULL and no duplicate, and both
   `CREATE` and `REFRESH` check that.
 - **The table is not changed by a refresh.** `CREATE` and `DROP` write one table property, `krishiv.ai-index`. `REFRESH` builds
@@ -130,16 +130,20 @@ FROM ai_search(TABLE docs, 'red apple', mode => 'keyword', columns => array('bod
 | `top_k` | the most rows returned, 1 to 10,000 | 10 |
 | `mode` | `'keyword'`; `'vector'` and `'hybrid'` are refused for now | required |
 | `columns` | the text column, an array of one name | the table's only `STRING` column |
-| `exact` | `true` never uses an index; without index support it changes nothing yet | `false` |
+| `exact` | `true` reads every row and never uses an index | `false` |
 
 - **The result** has the columns of `input`, then `score` (`DOUBLE`), `matched_column` and `matched_chunk` (the whole text of
   the column).
-- **The score is BM25** with k1 = 1.2 and b = 0.75. A row that has at least one of the words is a match; rare words count for more and
+- **The score is BM25** with k1 = 1.2 and b = 0.75, or the values stored in the index when one is used. A row that has at least one of the words is a match; rare words count for more and
   long texts for less. Words are cut as in a keyword index: runs of letters and digits, in lower case.
 - **Only the rows the caller can read count.** A row that a view, a filter inside `input` or a policy hides is not returned and changes
   neither the scores nor the order of the others. A column that a policy masks cannot be searched.
-- **Every search reads the text column twice,** once to count the words and once to score the rows. A keyword index does not make it
-  faster yet.
+- **Without an index a search reads the text column twice,** once to count the words and once to score the rows. With an AI index
+  that has `keyword 'bm25'` on the column it reads the entries of the query's words, and of the table only the rows it returns and the files
+  added since the last refresh. The scores are the same.
+- **Rows deleted or changed since the last refresh** are never returned with their old text, but the index still counts their old words, so
+  the scores and the order of the others can differ a little from `exact => true` until `REFRESH AI INDEX`.
+- **When the index cannot be used** (its files are missing or damaged, or `input` hides rows of the table) the search reads every row.
 
 ## Related
 

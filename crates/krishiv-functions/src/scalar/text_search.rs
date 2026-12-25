@@ -16,7 +16,7 @@ use arrow_array::types::{Float64Type, Int64Type};
 use arrow_array::{Array, ArrayRef, Int64Array, ListArray};
 use arrow_schema::{DataType, Field};
 use krishiv_common::error::KrishivError;
-use krishiv_kernels::bm25::{Bm25Params, Bm25Term};
+use krishiv_kernels::bm25::{Bm25Params, Bm25Term, average_len, score_counts};
 use krishiv_kernels::words;
 
 use super::args::{Inputs, internal, is_string, to_utf8};
@@ -129,49 +129,19 @@ fn scores(x: &Inputs<'_>) -> Result<ArrayRef, KrishivError> {
     };
     let terms: Vec<Bm25Term> = held
         .iter()
-        .map(|&df| Bm25Term::new(params, df, *documents, average(*all, *documents)))
+        .map(|&df| Bm25Term::new(params, df, *documents, average_len(*all, *documents)))
         .collect();
     let (counts, repeated) = x.operand(0)?;
     let counts = counts.as_list::<i32>();
     for row in 0..x.rows() {
         let row = if repeated { 0 } else { row };
         let score = match longs(counts, row) {
-            Some(counts) => score(counts.values(), &terms).ok_or_else(malformed)?,
+            Some(counts) => score_counts(counts.values(), &terms).ok_or_else(malformed)?,
             None => None,
         };
         out.append_option(score);
     }
     Ok(Arc::new(out.finish()))
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "word counts above 2^53 do not occur, and the score is an estimate"
-)]
-fn average(all: u64, documents: u64) -> f64 {
-    if documents == 0 {
-        0.0
-    } else {
-        all as f64 / documents as f64
-    }
-}
-
-/// The score of a text, `Some(None)` when it has none of the words. `None` when `counts` does not
-/// fit `terms`.
-fn score(counts: &[i64], terms: &[Bm25Term]) -> Option<Option<f64>> {
-    let (len, found) = counts.split_first()?;
-    if found.len() != terms.len() {
-        return None;
-    }
-    let small = |n: i64| u32::try_from(n).unwrap_or(u32::MAX);
-    let len = small(*len);
-    let mut total = None;
-    for (&n, term) in found.iter().zip(terms) {
-        if n > 0 {
-            *total.get_or_insert(0.0) += term.score(small(n), len);
-        }
-    }
-    Some(total)
 }
 
 #[cfg(test)]
@@ -188,34 +158,34 @@ mod tests {
     #[test]
     fn a_text_with_none_of_the_words_has_no_score() {
         let t = terms(&[(1, 3, 2.0), (0, 3, 2.0)]);
-        assert_eq!(score(&[4, 0, 0], &t), Some(None));
+        assert_eq!(score_counts(&[4, 0, 0], &t), Some(None));
         // An empty text has no words at all.
-        assert_eq!(score(&[0, 0, 0], &t), Some(None));
+        assert_eq!(score_counts(&[0, 0, 0], &t), Some(None));
     }
 
     #[test]
     fn a_word_in_every_text_still_scores() {
         let t = terms(&[(3, 3, 2.0)]);
-        assert!(score(&[2, 1], &t).unwrap().unwrap() > 0.0);
+        assert!(score_counts(&[2, 1], &t).unwrap().unwrap() > 0.0);
     }
 
     #[test]
     fn the_score_is_the_sum_over_the_words_found() {
         let t = terms(&[(1, 3, 2.0), (2, 3, 2.0), (1, 3, 2.0)]);
-        let got = score(&[5, 2, 0, 1], &t).unwrap().unwrap();
+        let got = score_counts(&[5, 2, 0, 1], &t).unwrap().unwrap();
         assert_eq!(got, t[0].score(2, 5) + t[2].score(1, 5));
     }
 
     #[test]
     fn counts_that_do_not_fit_the_words_are_refused() {
         let t = terms(&[(1, 3, 2.0)]);
-        assert_eq!(score(&[], &t), None);
-        assert_eq!(score(&[1, 1, 1], &t), None);
+        assert_eq!(score_counts(&[], &t), None);
+        assert_eq!(score_counts(&[1, 1, 1], &t), None);
     }
 
     #[test]
     fn an_empty_table_has_no_average() {
-        assert_eq!(average(0, 0), 0.0);
-        assert_eq!(average(6, 4), 1.5);
+        assert_eq!(average_len(0, 0), 0.0);
+        assert_eq!(average_len(6, 4), 1.5);
     }
 }

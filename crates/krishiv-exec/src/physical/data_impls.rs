@@ -150,9 +150,13 @@ plan_data!(enum PhysNode {
     UnionLoop { id, anchor, recursive, layout, nullable, limits },
     LoopRef { id, layout },
     VectorSearchLoop(plan),
+    KeywordSearchLoop(plan),
 });
 plan_data!(struct VectorSearchPlan {
     id, input, scan, table, column, index, query, top_k, probe, score, quiet, layout
+});
+plan_data!(struct KeywordSearchPlan {
+    id, input, scan, table, column, index, words, top_k, counts, output, layout
 });
 plan_data!(struct PythonCallPlan { call, output });
 plan_data!(struct PythonRelationPlan { udf, sides, output });

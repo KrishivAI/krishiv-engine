@@ -262,6 +262,7 @@ impl Session {
                 )
                 .await?;
             self.open_vector_indexes(analyzed.plan.root(), env).await?;
+            self.open_keyword_indexes(analyzed.plan.root(), env).await?;
             Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
         };
         let stats = ProviderStatistics(Arc::clone(&tables));

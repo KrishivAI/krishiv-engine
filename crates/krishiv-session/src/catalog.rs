@@ -380,7 +380,9 @@ pub(crate) struct QueryCatalog {
     /// The connector tables of the query's scans, opened before planning (IE-11d).
     connector_tables: Mutex<Vec<(ReadSource, Arc<krishiv_exec::connector::ConnectorTable>)>>,
     /// The AI indexes of the query's `vector_search` calls, opened before planning.
-    vector_indexes: Mutex<Vec<OpenedIndex>>,
+    vector_indexes: Mutex<Vec<OpenedIndex<dyn krishiv_exec::VectorIndex>>>,
+    /// The words of the AI indexes the `ai_search`es of the query may use.
+    keyword_indexes: Mutex<Vec<OpenedIndex<dyn krishiv_exec::KeywordIndex>>>,
     epoch: u64,
     /// The current namespace (`USE`) as this query sees it.
     namespace: Vec<String>,
@@ -458,6 +460,7 @@ impl QueryCatalog {
             opened: Mutex::new(Vec::new()),
             connector_tables: Mutex::new(Vec::new()),
             vector_indexes: Mutex::new(Vec::new()),
+            keyword_indexes: Mutex::new(Vec::new()),
             epoch,
             namespace,
             catalog,
@@ -592,6 +595,24 @@ impl QueryCatalog {
         index: Arc<dyn krishiv_exec::VectorIndex>,
     ) {
         self.vector_indexes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(OpenedIndex {
+                source: scan.source.clone(),
+                version: scan.version,
+                column: column.to_owned(),
+                index,
+            });
+    }
+
+    /// Keeps the index an `ai_search` over `scan`'s `column` may use.
+    pub(crate) fn add_keyword_index(
+        &self,
+        scan: &Scan,
+        column: &str,
+        index: Arc<dyn krishiv_exec::KeywordIndex>,
+    ) {
+        self.keyword_indexes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(OpenedIndex {
@@ -1007,6 +1028,7 @@ fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical::ScanNode>,
             | PhysNode::StreamDistinct(_)
             | PhysNode::StreamRecomputeGroups(_) => {}
             PhysNode::VectorSearchLoop(p) => go(&p.input, out),
+            PhysNode::KeywordSearchLoop(p) => go(&p.input, out),
             PhysNode::UnionLoop {
                 anchor, recursive, ..
             } => {
@@ -1459,11 +1481,11 @@ impl CatalogResolver for QueryCatalogs {
 }
 
 /// An index opened for one column of one table version.
-struct OpenedIndex {
+struct OpenedIndex<I: ?Sized> {
     source: ReadSource,
     version: Option<krishiv_plan::TableVersion>,
     column: String,
-    index: Arc<dyn krishiv_exec::VectorIndex>,
+    index: Arc<I>,
 }
 
 impl TableProviderResolver for QueryCatalog {
@@ -1473,6 +1495,19 @@ impl TableProviderResolver for QueryCatalog {
         column: &str,
     ) -> Option<Arc<dyn krishiv_exec::VectorIndex>> {
         self.vector_indexes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|i| i.source == scan.source && i.version == scan.version && i.column == column)
+            .map(|i| Arc::clone(&i.index))
+    }
+
+    fn keyword_index(
+        &self,
+        scan: &Scan,
+        column: &str,
+    ) -> Option<Arc<dyn krishiv_exec::KeywordIndex>> {
+        self.keyword_indexes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()

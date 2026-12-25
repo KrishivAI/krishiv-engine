@@ -278,6 +278,11 @@ impl Encoder {
                     "a vector search through an AI index".to_owned(),
                 ));
             }
+            PhysNode::KeywordSearchLoop(_) => {
+                return Err(CodecError::Unsupported(
+                    "a keyword search through an AI index".to_owned(),
+                ));
+            }
             PhysNode::UnionLoop {
                 id,
                 anchor,

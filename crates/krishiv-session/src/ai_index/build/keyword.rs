@@ -25,7 +25,7 @@ use crate::functions::col;
 use std::sync::Arc;
 
 /// Postings in a row group.
-const GROUP_ROWS: usize = 131_072;
+pub(in crate::ai_index) const GROUP_ROWS: usize = 131_072;
 /// Words in a row group of the dictionary, which is ended sooner at [`BLOCK_BYTES`].
 const TERM_GROUP_ROWS: usize = 65_536;
 /// Rows gathered before a Parquet writer gets them.

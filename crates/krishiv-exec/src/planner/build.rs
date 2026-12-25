@@ -570,16 +570,15 @@ impl<'a> Planner<'a> {
                 exact,
                 output,
             } => self.vector_search(input, column, query, (*top_k, *exact), output),
-            // No index is read yet, so `exact` changes nothing.
             PlanNode::KeywordSearch {
                 input,
                 column,
                 words,
                 stats,
                 top_k,
-                exact: _,
+                exact,
                 output,
-            } => self.keyword_search(input, column, words, stats, *top_k, output),
+            } => self.keyword_search(input, column, words, stats, (*top_k, *exact), output),
             PlanNode::JoinHint { input, strategy } => {
                 if !self.consumed_hints.contains(&(Arc::as_ptr(p) as usize)) {
                     self.warnings.push(format!(

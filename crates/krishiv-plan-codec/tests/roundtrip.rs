@@ -13,7 +13,8 @@ use std::sync::Arc;
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::aggregate::AggregateOutput;
 use krishiv_exec::physical::{
-    AggregatePlan, PhysNode, PhysicalPlan, ProjectItemPlan, ScanId, VectorSearchPlan,
+    AggregatePlan, KeywordSearchPlan, PhysNode, PhysicalPlan, ProjectItemPlan, ScanId,
+    VectorSearchPlan,
 };
 use krishiv_plan::{AttrId, Expr, Literal, ReadSource, Scan, TableVersionSpec, TimeTravel};
 use krishiv_plan_codec::proto as pb;
@@ -82,11 +83,12 @@ variants!(
     StreamDistinct,
     StreamRecomputeGroups,
     VectorSearchLoop,
+    KeywordSearchLoop,
 );
 
 /// The variants the encoder refuses: they run only in the process that
 /// planned them, so they have a refusal test and no round-trip case.
-const REFUSED: &[Variant] = &[Variant::VectorSearchLoop];
+const REFUSED: &[Variant] = &[Variant::VectorSearchLoop, Variant::KeywordSearchLoop];
 
 fn variant_of(node: &PhysNode) -> Variant {
     match node {
@@ -133,6 +135,7 @@ fn variant_of(node: &PhysNode) -> Variant {
         PhysNode::StreamDistinct(_) => Variant::StreamDistinct,
         PhysNode::StreamRecomputeGroups(_) => Variant::StreamRecomputeGroups,
         PhysNode::VectorSearchLoop(_) => Variant::VectorSearchLoop,
+        PhysNode::KeywordSearchLoop(_) => Variant::KeywordSearchLoop,
     }
 }
 
@@ -198,10 +201,28 @@ fn a_search_through_an_ai_index_is_refused() {
             layout: vec![AttrId(1)],
         }))
     };
-    let below = PhysNode::Union {
-        inputs: vec![search()],
+    let keyword_search = || {
+        let PhysNode::VectorSearchLoop(vector) = search() else {
+            unreachable!()
+        };
+        PhysNode::KeywordSearchLoop(Box::new(KeywordSearchPlan {
+            id: vector.id,
+            input: vector.input,
+            scan: vector.scan,
+            table: vector.table,
+            column: "body".to_owned(),
+            index: vector.index,
+            words: vec!["apple".to_owned()],
+            top_k: 1,
+            counts: 0,
+            output: "score".to_owned(),
+            layout: vector.layout,
+        }))
     };
-    for node in [search(), below] {
+    let below = PhysNode::Union {
+        inputs: vec![search(), keyword_search()],
+    };
+    for node in [search(), keyword_search(), below] {
         let e = encode(&plan_of(node)).unwrap_err();
         assert!(
             matches!(&e, CodecError::Unsupported(what) if what.contains("AI index")),

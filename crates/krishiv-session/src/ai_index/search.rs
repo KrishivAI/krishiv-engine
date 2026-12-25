@@ -43,7 +43,7 @@ use crate::session::{QueryEnv, Session};
 use crate::store::CatalogStore as _;
 
 /// Why an index cannot be used, or the failure of the query.
-enum Refused {
+pub(super) enum Refused {
     /// The search is exact.
     Unusable(String),
     /// The query fails.
@@ -66,15 +66,15 @@ impl From<KrishivError> for Refused {
     }
 }
 
-type Opened<T> = std::result::Result<T, Refused>;
+pub(super) type Opened<T> = std::result::Result<T, Refused>;
 
-fn unusable(reason: impl Into<String>) -> Refused {
+pub(super) fn unusable(reason: impl Into<String>) -> Refused {
     Refused::Unusable(reason.into())
 }
 
 /// Whether a file of the index is gone or cannot be read: a refresh removes the files of the build
 /// before it, also under a running query.
-fn is_unreadable(error: &KrishivError) -> bool {
+pub(super) fn is_unreadable(error: &KrishivError) -> bool {
     matches!(
         error.error_class(),
         ErrorClass::FailedReadFileFileNotExist
@@ -482,7 +482,7 @@ fn files_schema() -> SchemaRef {
     ]))
 }
 
-fn request(schema: &SchemaRef, columns: &[&str]) -> ScanRequest {
+pub(super) fn request(schema: &SchemaRef, columns: &[&str]) -> ScanRequest {
     let columns = columns.iter().map(|c| ColumnPath::new(*c)).collect();
     let mut request = ScanRequest::new(Arc::clone(schema), columns);
     request.mapping = FieldMapping::ByName {
@@ -491,7 +491,7 @@ fn request(schema: &SchemaRef, columns: &[&str]) -> ScanRequest {
     request
 }
 
-async fn open(
+pub(super) async fn open(
     io: &IoContext,
     file: &FileRef,
     request: &ScanRequest,
@@ -510,7 +510,7 @@ async fn open(
     .await
 }
 
-fn stored(folder: &Folder, file: &StoredFile) -> FileRef {
+pub(super) fn stored(folder: &Folder, file: &StoredFile) -> FileRef {
     FileRef {
         store: folder.store().clone(),
         path: folder.child(&file.path),
@@ -532,15 +532,14 @@ fn only_grew(built: &str, now: &str) -> bool {
 }
 
 /// The state of [`Session::open_index`] once the manifest is known.
-struct Reader<'a> {
-    folder: &'a Folder,
-    memory: Reservation,
+pub(super) struct Reader<'a> {
+    pub(super) folder: &'a Folder,
+    pub(super) memory: Reservation,
 }
 
 impl Reader<'_> {
-    /// What the newest build holds for the files of `version`; no lists for `index_type 'none'`,
-    /// or `'auto'` on a small table.
-    async fn lists(&mut self, pointer: &Pointer, version: &DataFiles) -> Opened<Lists> {
+    /// The manifest of the index's newest build.
+    pub(super) async fn manifest(&self, pointer: &Pointer) -> Opened<Manifest> {
         let manifest: Manifest = match self.folder.current().await? {
             Some((_, Loaded::Ready(manifest))) => *manifest,
             Some((_, Loaded::TooNew { required, .. })) => {
@@ -554,6 +553,13 @@ impl Reader<'_> {
         if manifest.table_uuid != pointer.table_uuid || manifest.column_id != pointer.column_id {
             return Err(unusable("it was built for another table or column"));
         }
+        Ok(manifest)
+    }
+
+    /// What the newest build holds for the files of `version`; no lists for `index_type 'none'`,
+    /// or `'auto'` on a small table.
+    async fn lists(&mut self, pointer: &Pointer, version: &DataFiles) -> Opened<Lists> {
+        let manifest = self.manifest(pointer).await?;
         let (Kind::IvfFlat | Kind::IvfPq, Some(dimension), Some(centroids), Some(files)) = (
             manifest.kind,
             manifest.dimension,
@@ -647,7 +653,7 @@ impl Reader<'_> {
     }
 
     /// The covered files of the query's version, and the place among them of each file id.
-    async fn files(
+    pub(super) async fn files(
         &mut self,
         table: &StoredFile,
         version: &DataFiles,
@@ -768,7 +774,14 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
         let mut searched = Vec::new();
-        searches(plan, &mut HashSet::new(), &mut searched);
+        let of = |node: &PlanNode| match node {
+            PlanNode::VectorSearch { input, column, .. } => {
+                let (scan, column, _) = searched_column(input, column)?;
+                Some((scan.clone(), column.name.clone()))
+            }
+            _ => None,
+        };
+        searches(plan, &of, &mut HashSet::new(), &mut searched);
         for (scan, column) in &searched {
             if env.catalog.vector_index(scan, column).is_some() {
                 continue;
@@ -787,7 +800,7 @@ impl Session {
 
     /// The table a scan reads, as the statements on its index name it; `None` for one that cannot
     /// have an index.
-    fn index_table_of(&self, scan: &Scan, env: &QueryEnv) -> Opened<Option<On>> {
+    pub(super) fn index_table_of(&self, scan: &Scan, env: &QueryEnv) -> Opened<Option<On>> {
         let ReadSource::Table { name, .. } = &scan.source else {
             return Ok(None);
         };
@@ -879,21 +892,22 @@ impl Session {
     }
 }
 
-/// The scan and column of every `vector_search` in `plan`, those of its subqueries included.
-fn searches(plan: &Arc<LogicalPlan>, seen: &mut HashSet<usize>, out: &mut Vec<(Scan, String)>) {
+/// The scan and column that `of` finds in the nodes of `plan`, those of its subqueries included.
+pub(super) fn searches(
+    plan: &Arc<LogicalPlan>,
+    of: &dyn Fn(&PlanNode) -> Option<(Scan, String)>,
+    seen: &mut HashSet<usize>,
+    out: &mut Vec<(Scan, String)>,
+) {
     if !seen.insert(Arc::as_ptr(plan).addr()) {
         return;
     }
-    if let PlanNode::VectorSearch { input, column, .. } = &plan.node
-        && let Some((scan, column, _)) = searched_column(input, column)
-    {
-        out.push((scan.clone(), column.name.clone()));
-    }
+    out.extend(of(&plan.node));
     let mut below = Vec::new();
     plan.for_each_child(&mut |child| below.push(Arc::clone(child)));
     plan.for_each_expr(&mut |e| crate::recursion::subquery_plans(e, &mut below));
     for child in &below {
-        searches(child, seen, out);
+        searches(child, of, seen, out);
     }
 }
 

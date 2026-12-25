@@ -302,7 +302,7 @@ fn column_id(expr: &Arc<Expr>) -> Option<AttrId> {
 }
 
 /// The scan of `node`, when it has exactly one leaf and that is a scan.
-fn only_scan(node: &PhysNode) -> Option<ScanId> {
+pub(super) fn only_scan(node: &PhysNode) -> Option<ScanId> {
     let mut found = None;
     let mut open = vec![node];
     while let Some(at) = open.pop() {

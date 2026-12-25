@@ -1087,15 +1087,7 @@ impl Instantiation<'_> {
                     });
                 }
                 let schema = Arc::new(arrow_schema::Schema::new(fields));
-                let detached = Arc::new(Detached {
-                    worker: self.worker.clone(),
-                    task: self.task.clone(),
-                    spill: self.spill.clone(),
-                    env: self.env.clone(),
-                    shared_plans: Arc::clone(&self.shared_plans),
-                    loops: self.loops.clone(),
-                    salts: self.salts.clone(),
-                });
+                let detached = self.detached();
                 let index = self
                     .worker
                     .tables
@@ -1108,6 +1100,39 @@ impl Instantiation<'_> {
                     p.as_ref().clone(),
                     index,
                     detached,
+                );
+                Ok(Built {
+                    schema,
+                    node: Arc::new(SourceNode(Arc::new(source))),
+                })
+            }
+            PhysNode::KeywordSearchLoop(p) => {
+                let input = self.node(&p.input)?;
+                let mut fields: Vec<_> = input
+                    .schema
+                    .fields()
+                    .iter()
+                    .take(p.counts)
+                    .cloned()
+                    .collect();
+                fields.push(Arc::new(arrow_schema::Field::new(
+                    &p.output,
+                    arrow_schema::DataType::Float64,
+                    false,
+                )));
+                let schema = Arc::new(arrow_schema::Schema::new(fields));
+                let index = self
+                    .worker
+                    .tables
+                    .keyword_index(&p.table, &p.column)
+                    .ok_or_else(|| {
+                        internal("the index of a keyword search is not open".to_owned())
+                    })?;
+                let source = crate::keyword_search::KeywordSearchSource::new(
+                    Arc::clone(&schema),
+                    p.as_ref().clone(),
+                    index,
+                    self.detached(),
                 );
                 Ok(Built {
                     schema,
@@ -1142,15 +1167,7 @@ impl Instantiation<'_> {
                     ));
                 }
                 let schema: SchemaRef = Arc::new(arrow_schema::Schema::new(fields));
-                let detached = Arc::new(Detached {
-                    worker: self.worker.clone(),
-                    task: self.task.clone(),
-                    spill: self.spill.clone(),
-                    env: self.env.clone(),
-                    shared_plans: Arc::clone(&self.shared_plans),
-                    loops: self.loops.clone(),
-                    salts: self.salts.clone(),
-                });
+                let detached = self.detached();
                 let source = UnionLoopSource::new(
                     *id,
                     Arc::clone(&schema),

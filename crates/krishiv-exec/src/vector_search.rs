@@ -89,18 +89,18 @@ pub trait VectorIndex: Send + Sync + fmt::Debug {
     fn cursor(&self, query: &[f32], memory: Reservation) -> Result<Box<dyn CandidateCursor>>;
 }
 
-type FileKey = (StoreId, Path);
+pub(crate) type FileKey = (StoreId, Path);
 
-fn key_of(file: &FileRef) -> FileKey {
+pub(crate) fn key_of(file: &FileRef) -> FileKey {
     (file.store.clone(), file.path.clone())
 }
 
 /// The rows one run reads.
 #[derive(Debug)]
-struct Chosen {
-    files: HashMap<FileKey, RowSelection>,
+pub(crate) struct Chosen {
+    pub(crate) files: HashMap<FileKey, RowSelection>,
     /// Whether the files not in `files` are read whole; else not at all.
-    others: bool,
+    pub(crate) others: bool,
 }
 
 impl FileSelections for Chosen {
@@ -138,16 +138,16 @@ fn by_score(metric: VectorMetric, a: f64, b: f64) -> Ordering {
 
 /// What the search did, for its metrics.
 #[derive(Debug, Default)]
-struct Totals {
-    rounds: AtomicU64,
+pub(crate) struct Totals {
+    pub(crate) rounds: AtomicU64,
     lists: AtomicU64,
-    fetched: AtomicU64,
-    returned: AtomicU64,
-    exact: AtomicU64,
+    pub(crate) fetched: AtomicU64,
+    pub(crate) returned: AtomicU64,
+    pub(crate) exact: AtomicU64,
 }
 
-fn arrow(e: arrow_schema::ArrowError) -> krishiv_common::error::KrishivError {
-    internal(format!("a vector search: {e}"))
+pub(crate) fn arrow(e: arrow_schema::ArrowError) -> krishiv_common::error::KrishivError {
+    internal(format!("a search through an index: {e}"))
 }
 
 /// The operator of [`PhysNode::VectorSearchLoop`].
@@ -179,20 +179,55 @@ impl VectorSearchSource {
     }
 }
 
-struct SearchGlobal {
-    query: Arc<QueryContext>,
-    executor: Arc<dyn Executor>,
-    state: tokio::sync::Mutex<State>,
+pub(crate) struct SearchGlobal {
+    pub(crate) query: Arc<QueryContext>,
+    pub(crate) executor: Arc<dyn Executor>,
+    pub(crate) state: tokio::sync::Mutex<State>,
 }
 
-struct State {
+pub(crate) struct State {
     /// The result, once found, and the first row not returned yet.
-    found: Option<(Option<RecordBatch>, usize)>,
-    memory: Reservation,
+    pub(crate) found: Option<(Option<RecordBatch>, usize)>,
+    pub(crate) memory: Reservation,
+}
+
+impl State {
+    /// The state of a search that has not run.
+    pub(crate) fn new(memory: Reservation) -> Self {
+        Self {
+            found: None,
+            memory,
+        }
+    }
+
+    /// The next rows of the result, at most `batch_size`: the columns of `schema`, which come first
+    /// in it.
+    pub(crate) fn next_batch(
+        &mut self,
+        schema: &SchemaRef,
+        batch_size: usize,
+    ) -> Result<Option<Batch>> {
+        let Some((Some(rows), at)) = &mut self.found else {
+            return Ok(None);
+        };
+        let n = (rows.num_rows() - *at).min(batch_size.max(1));
+        if n == 0 {
+            return Ok(None);
+        }
+        let columns = rows
+            .columns()
+            .iter()
+            .take(schema.fields().len())
+            .map(|c| c.slice(*at, n))
+            .collect();
+        *at += n;
+        let batch = RecordBatch::try_new(Arc::clone(schema), columns).map_err(arrow)?;
+        Ok(Some(Batch::new(batch)))
+    }
 }
 
 /// A run of the template; dropping it cancels it.
-struct Run {
+pub(crate) struct Run {
     stream: BoxStream<'static, Result<Batch>>,
     child: Arc<QueryContext>,
 }
@@ -203,24 +238,83 @@ impl Drop for Run {
     }
 }
 
+impl Run {
+    /// The next rows; `None` once the run has ended and given its memory back.
+    pub(crate) async fn next(&mut self, query: &QueryContext) -> Result<Option<RecordBatch>> {
+        let item = tokio::select! {
+            biased;
+            () = query.cancelled() => return Err(cancelled()),
+            item = self.stream.next() => item,
+        };
+        let Some(batch) = item else {
+            self.child.finished().await;
+            return Ok(None);
+        };
+        Ok(Some(batch?.data().clone()))
+    }
+}
+
+/// A search's template and what its runs need.
+pub(crate) struct Runs<'a> {
+    pub(crate) query: &'a Arc<QueryContext>,
+    pub(crate) executor: &'a Arc<dyn Executor>,
+    pub(crate) detached: &'a Arc<Detached>,
+    pub(crate) template: &'a Arc<PhysNode>,
+    /// The search's number and the scan its runs narrow.
+    pub(crate) id: u32,
+    pub(crate) scan: ScanId,
+}
+
+impl Runs<'_> {
+    /// Runs the template over `rows`; `None` is every row.
+    pub(crate) async fn start(&self, rows: Option<Chosen>) -> Result<Run> {
+        let detached = Arc::clone(self.detached);
+        let template = Arc::clone(self.template);
+        let (id, scan) = (self.id, self.scan);
+        let (node, _) = run_blocking(&**self.executor, move || {
+            let mut selections: HashMap<ScanId, Arc<dyn FileSelections>> = HashMap::new();
+            if let Some(rows) = rows {
+                selections.insert(scan, Arc::new(rows));
+            }
+            detached.instantiate_selecting(
+                &template,
+                HashMap::new(),
+                (id, LoopRun::Round, 0),
+                selections,
+            )
+        })
+        .await?;
+        let child = QueryContext::new(
+            QueryId(NEXT_RUN.fetch_add(1, Atomic::Relaxed)),
+            self.query.class(),
+            self.query.config().clone(),
+            self.query.pool().child("index search round", None),
+        );
+        let stream = QueryRunner::new(Arc::clone(self.executor))
+            .execute(node, Arc::clone(&child))
+            .await?;
+        Ok(Run { stream, child })
+    }
+}
+
 /// Ids of the runs' own contexts, apart from those of queries and of recursive rounds.
 static NEXT_RUN: AtomicU64 = AtomicU64::new(3 << 61);
 
 /// The best rows read so far, best first: one batch of the template's columns.
-struct Held {
-    rows: Option<RecordBatch>,
-    metric: VectorMetric,
-    top_k: usize,
+pub(crate) struct Held {
+    pub(crate) rows: Option<RecordBatch>,
+    pub(crate) metric: VectorMetric,
+    pub(crate) top_k: usize,
     /// Where the score is; the row's file and position follow it.
-    score: usize,
+    pub(crate) score: usize,
 }
 
 impl Held {
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.rows.as_ref().map_or(0, RecordBatch::num_rows)
     }
 
-    fn bytes(&self) -> usize {
+    pub(crate) fn bytes(&self) -> usize {
         self.rows
             .as_ref()
             .map_or(0, RecordBatch::get_array_memory_size)
@@ -237,15 +331,38 @@ impl Held {
         Some(scores.value(last))
     }
 
+    /// Whether `top_k` rows are held and none of them comes after a row with this score, file and
+    /// position.
+    pub(crate) fn reaches(&self, score: f64, file: &[u8], row: u64) -> bool {
+        let (Some(worst), Some(rows)) = (self.worst(), self.rows.as_ref()) else {
+            return false;
+        };
+        let Some(last) = rows.num_rows().checked_sub(1) else {
+            return false;
+        };
+        let files = rows.columns().get(self.score + 1);
+        let positions = rows.columns().get(self.score + 2);
+        let (Some(files), Some(positions)) = (
+            files.and_then(|c| c.as_binary_view_opt()),
+            positions.and_then(|c| c.as_primitive_opt::<Int64Type>()),
+        ) else {
+            return false;
+        };
+        by_score(self.metric, worst, score)
+            .then_with(|| files.value(last).cmp(file))
+            .then_with(|| u64::try_from(positions.value(last)).unwrap_or(0).cmp(&row))
+            != Ordering::Greater
+    }
+
     /// Keeps the best `top_k` of the held rows and `new`.
-    fn merge(&mut self, new: &[RecordBatch]) -> Result<()> {
+    pub(crate) fn merge(&mut self, new: &[RecordBatch]) -> Result<()> {
         let Some(first) = new.first() else {
             return Ok(());
         };
         let schema = first.schema();
         let all = arrow_select::concat::concat_batches(&schema, self.rows.iter().chain(new.iter()))
             .map_err(arrow)?;
-        let wrong = || internal("a vector search's rows lack their score or place".to_owned());
+        let wrong = || internal("a search's rows lack their score or place".to_owned());
         let scores = all
             .column(self.score)
             .as_primitive_opt::<Float64Type>()
@@ -316,7 +433,7 @@ impl Candidates {
 }
 
 /// Reserves `bytes` in all.
-async fn hold(memory: &mut Reservation, bytes: usize) -> Result<()> {
+pub(crate) async fn hold(memory: &mut Reservation, bytes: usize) -> Result<()> {
     let now = memory.size();
     if bytes > now {
         memory.grow(bytes - now).await?;
@@ -335,46 +452,21 @@ impl VectorSearchSource {
         held: &mut Held,
         memory: &mut Reservation,
     ) -> Result<()> {
-        let detached = Arc::clone(&self.detached);
-        let template = Arc::clone(&self.template);
-        let (id, scan) = (self.plan.id, self.plan.scan);
-        let (node, _) = run_blocking(&*g.executor, move || {
-            let mut selections: HashMap<ScanId, Arc<dyn FileSelections>> = HashMap::new();
-            if let Some(rows) = rows {
-                selections.insert(scan, Arc::new(rows));
-            }
-            detached.instantiate_selecting(
-                &template,
-                HashMap::new(),
-                (id, LoopRun::Round, 0),
-                selections,
-            )
-        })
-        .await?;
-        let child = QueryContext::new(
-            QueryId(NEXT_RUN.fetch_add(1, Atomic::Relaxed)),
-            g.query.class(),
-            g.query.config().clone(),
-            g.query.pool().child("vector search round", None),
-        );
-        let stream = QueryRunner::new(Arc::clone(&g.executor))
-            .execute(node, Arc::clone(&child))
-            .await?;
-        let mut run = Run { stream, child };
+        let runs = Runs {
+            query: &g.query,
+            executor: &g.executor,
+            detached: &self.detached,
+            template: &self.template,
+            id: self.plan.id,
+            scan: self.plan.scan,
+        };
+        let mut run = runs.start(rows).await?;
         let base = memory.size();
         let mut new = Vec::new();
-        loop {
-            let item = tokio::select! {
-                biased;
-                () = g.query.cancelled() => return Err(cancelled()),
-                item = run.stream.next() => item,
-            };
-            let Some(batch) = item else { break };
-            let batch = batch?.data().clone();
+        while let Some(batch) = run.next(&g.query).await? {
             memory.grow(batch.get_array_memory_size()).await?;
             new.push(batch);
         }
-        run.child.finished().await;
         // The merge holds both the old rows and the new ones once more.
         let copied = memory.size().saturating_sub(base) + held.bytes();
         memory.grow(copied).await?;
@@ -494,7 +586,10 @@ fn estimated_round(top_k: usize, rows: u64) -> usize {
 }
 
 /// `rows` as the selection of each of their files.
-fn rows_by_file(files: &[FileRef], rows: &[RowAt]) -> Result<HashMap<FileKey, RowSelection>> {
+pub(crate) fn rows_by_file(
+    files: &[FileRef],
+    rows: &[RowAt],
+) -> Result<HashMap<FileKey, RowSelection>> {
     let mut by_file: HashMap<u32, Vec<u64>> = HashMap::new();
     for row in rows {
         by_file.entry(row.file).or_default().push(row.row);
@@ -502,9 +597,9 @@ fn rows_by_file(files: &[FileRef], rows: &[RowAt]) -> Result<HashMap<FileKey, Ro
     by_file
         .into_iter()
         .map(|(file, rows)| {
-            let file = files.get(file as usize).ok_or_else(|| {
-                internal("a vector index names a file it does not list".to_owned())
-            })?;
+            let file = files
+                .get(file as usize)
+                .ok_or_else(|| internal("an index names a file it does not list".to_owned()))?;
             Ok((key_of(file), selection_of(rows)))
         })
         .collect()
@@ -523,10 +618,9 @@ impl Source for VectorSearchSource {
         Ok(Arc::new(SearchGlobal {
             query: Arc::clone(ctx.query()),
             executor: Arc::clone(ctx.executor()),
-            state: tokio::sync::Mutex::new(State {
-                found: None,
-                memory: ctx.register_plain_consumer("VectorSearch").reservation(),
-            }),
+            state: tokio::sync::Mutex::new(State::new(
+                ctx.register_plain_consumer("VectorSearch").reservation(),
+            )),
         }))
     }
 
@@ -572,22 +666,7 @@ impl Source for VectorSearchSource {
                 self.totals.returned.store(n as u64, Atomic::Relaxed);
                 st.found = Some((rows, 0));
             }
-            let Some((Some(rows), at)) = &mut st.found else {
-                return Ok(None);
-            };
-            let n = (rows.num_rows() - *at).min(g.query.config().batch_size.max(1));
-            if n == 0 {
-                return Ok(None);
-            }
-            let columns = rows
-                .columns()
-                .iter()
-                .take(self.schema.fields().len())
-                .map(|c| c.slice(*at, n))
-                .collect();
-            *at += n;
-            let batch = RecordBatch::try_new(Arc::clone(&self.schema), columns).map_err(arrow)?;
-            Ok(Some(Batch::new(batch)))
+            st.next_batch(&self.schema, g.query.config().batch_size)
         })
     }
 }
