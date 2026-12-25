@@ -21,6 +21,16 @@ impl TableIdentity {
     pub fn new(format: TableFormatIdentity, storage: TableStorage) -> Self {
         Self { format, storage }
     }
+
+    /// The id the format gives the table for life: the Iceberg table UUID (absent on an old v1
+    /// table) or the Delta `metaData.id`.
+    #[must_use]
+    pub fn table_id(&self) -> Option<&str> {
+        match &self.format {
+            TableFormatIdentity::Iceberg { table_uuid, .. } => table_uuid.as_deref(),
+            TableFormatIdentity::Delta { metadata_id, .. } => Some(metadata_id),
+        }
+    }
 }
 
 /// A table in the terms of its format.

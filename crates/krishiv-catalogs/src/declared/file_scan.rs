@@ -25,6 +25,7 @@ use krishiv_exec::files::{FileReads, KnownPartitions, native_path};
 use krishiv_exec::planner::{FileTable, TableProvider};
 use krishiv_io::FormatRegistry;
 use krishiv_plan::analyzer::TableColumn;
+use krishiv_plan::{TableFormatIdentity, TableIdentity, TableStorage};
 use krishiv_session::catalog_registry::ScanInputs;
 use krishiv_types::DataType;
 use url::Url;
@@ -40,14 +41,14 @@ pub(super) fn refused(relation: &str, operation: &str) -> KrishivError {
 
 /// The Delta table at `location`, at its latest version. When the query was analyzed with
 /// `columns` (the catalog's), a log with others is refused; `None` when its columns come from the
-/// log itself. Returns the table and its log's schema.
+/// log itself.
 pub(super) async fn open_delta(
     relation: &str,
     location: &str,
     columns: Option<&[TableColumn]>,
     source: &str,
     inputs: ScanInputs,
-) -> Result<(Arc<dyn TableProvider>, SchemaRef), KrishivError> {
+) -> Result<Arc<DeltaTable>, KrishivError> {
     let at = inputs.paths.locate(location)?;
     // The messages name the table only: a catalog's location stays out of the user's error.
     let bad_root = || refused(relation, "reading the Delta table at its storage location");
@@ -84,8 +85,18 @@ pub(super) async fn open_delta(
             ),
         ));
     }
-    let schema = table.schema();
-    Ok((Arc::new(table), schema))
+    Ok(Arc::new(table))
+}
+
+/// The identity of an open Delta table.
+pub(super) fn delta_identity(table: &DeltaTable, storage: TableStorage) -> Arc<TableIdentity> {
+    Arc::new(TableIdentity::new(
+        TableFormatIdentity::Delta {
+            metadata_id: table.metadata_id().to_owned(),
+            root: OptionValue::from_user("root", table.root()),
+        },
+        storage,
+    ))
 }
 
 /// Whether `log` has exactly `columns`, by name and type (nullability aside: a catalog's columns

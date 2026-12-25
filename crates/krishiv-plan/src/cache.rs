@@ -40,6 +40,9 @@ pub struct CacheKey {
     pub plan: u128,
     /// The pinned version per table.
     pub pins: BTreeMap<TableIdent, TableVersion>,
+    /// The id of each table read ([`table_ids`]): a table dropped and created again can be at
+    /// the version the old one was at.
+    pub table_ids: Vec<String>,
     /// [`Principal::id`](crate::analyzer::Principal::id).
     pub principal: String,
     /// The access-policy version.
@@ -56,11 +59,45 @@ impl CacheKey {
         Self {
             plan: normalized_plan_hash(&analyzed.plan),
             pins: analyzed.pins.clone(),
+            table_ids: table_ids(analyzed.plan.root()),
             principal: analyzed.context.principal.clone(),
             policy: analyzed.context.policy,
             conf: analyzed.context.conf,
         }
     }
+}
+
+/// The ids of the lakehouse tables the resolved `plan` reads (an Iceberg table UUID, a Delta
+/// `metaData.id`), one per scan that has one, in the walk's order, subquery plans included. Two
+/// plans of the same shape list them in the same order.
+#[must_use]
+pub fn table_ids(plan: &Arc<LogicalPlan>) -> Vec<String> {
+    enum Step<'a> {
+        Plan(&'a Arc<LogicalPlan>),
+        Expr(&'a Arc<Expr>),
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![Step::Plan(plan)];
+    while let Some(step) = stack.pop() {
+        match step {
+            Step::Plan(p) => {
+                if let PlanNode::Scan(s) = &p.node
+                    && let Some(id) = s.identity.as_ref().and_then(|i| i.table_id())
+                {
+                    out.push(id.to_owned());
+                }
+                p.for_each_child(&mut |c| stack.push(Step::Plan(c)));
+                p.for_each_expr(&mut |e| stack.push(Step::Expr(e)));
+            }
+            Step::Expr(e) => {
+                if let ExprNode::Subquery { plan, .. } = &e.node {
+                    stack.push(Step::Plan(plan));
+                }
+                e.for_each_child(&mut |c| stack.push(Step::Expr(c)));
+            }
+        }
+    }
+    out
 }
 
 /// The normalized hash of a resolved plan: attribute ids renumbered in
@@ -847,6 +884,12 @@ impl Encoder {
                     self.flag(s.version.is_some());
                     if let Some(v) = &s.version {
                         self.inum(v.0);
+                    }
+                    // The table's id and not its metadata file, which every commit changes.
+                    let id = s.identity.as_ref().and_then(|i| i.table_id());
+                    self.flag(id.is_some());
+                    if let Some(id) = id {
+                        self.text(id);
                     }
                 }
             }

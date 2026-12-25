@@ -30,16 +30,17 @@ use krishiv_connectors_iceberg::{
     IcebergTable, IcebergTableProvider, PointerStore, StorageRegistration,
 };
 use krishiv_exec::planner::TableProvider;
-use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{BoxFuture, NameForm, TableColumn, TableIdent, TableMeta};
+use krishiv_plan::{TableStorage, TableVersion};
 use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogCaller, DeclaredTable, LoadedDeclared, ScanInputs,
 };
 
 use krishiv_types::DataType;
 
-use super::file_scan::{open_delta, open_parquet, refused, unsupported};
+use super::file_scan::{delta_identity, open_delta, open_parquet, refused, unsupported};
 use super::quoted;
+use super::table::iceberg_identity;
 
 /// How a metastore table's files are laid out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -568,20 +569,32 @@ impl<M: Metastore> MetastoreDeclared<M> {
                 let (columns, comments) = iceberg_columns(&iceberg)?;
                 meta.columns = columns;
                 meta.column_comments = comments;
+                // Together: an identity without a version says the table has no snapshot.
+                meta.version = iceberg.current_snapshot_id().map(TableVersion);
+                meta.identity = Some(iceberg_identity(
+                    iceberg.table_uuid(),
+                    Some("main"),
+                    &table.location,
+                    TableStorage::Node,
+                ));
                 // The table reads its files through it: kept with the scan the query holds.
                 registrations.push(registration);
                 Preloaded::Iceberg(iceberg)
             }
             MetastoreFormat::Delta => {
                 let (relation, location) = (relation.to_owned(), table.location.clone());
-                let (provider, log) = on_io(&inputs.clone(), move |h| {
+                let delta = on_io(&inputs.clone(), move |h| {
                     block_on(h, open_delta(&relation, &location, None, M::SOURCE, inputs))
                 })
                 .await?;
-                meta.columns = delta_columns(&log)?;
+                meta.columns = delta_columns(&delta.schema())?;
+                meta.version = i64::try_from(delta.version()).ok().map(TableVersion);
+                meta.identity = meta
+                    .version
+                    .map(|_| delta_identity(&delta, TableStorage::Node));
                 meta.column_comments
                     .retain(|k, _| meta.columns.iter().any(|c| c.name == *k));
-                Preloaded::Provider(provider)
+                Preloaded::Provider(delta)
             }
             MetastoreFormat::Parquet | MetastoreFormat::Csv => {
                 return Ok((meta, None, registrations));
@@ -659,7 +672,7 @@ impl<M: Metastore> DeclaredTable for MetastoreScan<M> {
                     inputs,
                 )
                 .await
-                .map(|(table, _)| table),
+                .map(|t| t as Arc<dyn TableProvider>),
                 MetastoreFormat::Parquet => {
                     open_parquet(
                         &self.relation,

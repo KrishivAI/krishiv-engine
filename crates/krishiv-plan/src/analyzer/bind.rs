@@ -27,7 +27,7 @@ use super::{
 use crate::walk::{self, Node};
 use crate::{
     BoundColumn, ExprNode, LogicalPlan, Origin, Plan, PlanNode, ReadSource, SourceId, SqlArgs,
-    TableVersion,
+    TableIdentity, TableVersion,
 };
 
 /// A table name as written in the plan, resolved.
@@ -53,6 +53,8 @@ pub(super) struct BoundFiles {
     /// The read as scanned: format in lower case, paths qualified.
     pub(super) read: ReadSource,
     pub(super) columns: Vec<TableColumn>,
+    /// The version the read opened and the table it is of, when the format has them.
+    pub(super) state: Option<(TableVersion, Arc<TableIdentity>)>,
 }
 
 /// A read through a connector and the columns it reported (IE-11d).
@@ -1715,6 +1717,10 @@ async fn bind_files(
         }
     })
     .collect();
+    let state = files
+        .table_state(format, &qualified, options, time_travel.as_ref())
+        .await
+        .map_err(fail)?;
     b.files.push(BoundFiles {
         source: source.clone(),
         read: ReadSource::Files {
@@ -1725,6 +1731,7 @@ async fn bind_files(
             schema: schema.clone(),
         },
         columns,
+        state,
     });
     Ok(b.files.len() - 1)
 }

@@ -263,8 +263,8 @@ impl Resolver<'_> {
             variant_requests: Vec::new(),
             source: bound.read.clone(),
             output: out.iter().map(|a| a.col.clone()).collect(),
-            version: None,
-            identity: None,
+            version: bound.state.as_ref().map(|(v, _)| *v),
+            identity: bound.state.as_ref().map(|(_, id)| Arc::clone(id)),
         });
         let metadata = match &bound.read {
             ReadSource::Files { format, .. } => file_metadata(format),

@@ -11,8 +11,9 @@ use std::sync::Arc;
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connectors_iceberg::testing::write_table;
+use krishiv_plan::{TableFormatIdentity, TableStorage, TableVersion};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogDeclarations, CatalogType, DeclMode};
-use krishiv_session::catalog_registry::{CatalogFactory, CatalogSetup};
+use krishiv_session::catalog_registry::{CatalogCaller, CatalogFactory, CatalogSetup};
 use krishiv_session::{EngineRuntime, Session};
 use krishiv_store::egress::PrivateAddresses;
 use thrift::protocol::{TListIdentifier, TOutputProtocol, TStructIdentifier, TType};
@@ -22,7 +23,7 @@ use super::metastore_test_tables::{
     EVOLVED_QUERY, delta_table, evolved_iceberg, evolved_result, evolved_rows,
 };
 use super::read_tests::{pairs, rows};
-use super::tests::deps;
+use super::tests::{FORM, deps, ident};
 use crate::hive::test_server::fake::{
     field, map_field, reply_with, serve_connections, string_field, struct_field,
 };
@@ -202,6 +203,51 @@ fn a_spark_delta_table_reads_its_log_at_the_serde_path() {
     assert_eq!(
         rows(&session(&address), "SELECT id, name FROM hms.db.t"),
         pairs(&[(1, "a"), (2, "b")])
+    );
+}
+
+/// A Delta table of the metastore names the log it reads: its version, its `metaData.id` and the
+/// serde `path`, not the placeholder location.
+#[test]
+fn a_spark_delta_table_names_its_version_and_its_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("t");
+    delta_table(&data);
+    let t = Table {
+        cols: vec![("col", "array<string>")],
+        location: krishiv_exec::files::file_url(&dir.path().join("t-__PLACEHOLDER__")),
+        input_format: "org.apache.hadoop.mapred.SequenceFileInputFormat",
+        serde: "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+        serde_params: vec![("path", krishiv_exec::files::file_url(&data))],
+        params: vec![("spark.sql.sources.provider", "delta".to_owned())],
+    };
+    let (address, _server) = metastore(1, t);
+    let uri = format!("thrift://{address}");
+    let built = HiveFactory
+        .build(
+            &declaration(&[
+                ("krishiv.catalog.hms.type", "hive"),
+                ("krishiv.catalog.hms.uri", uri.as_str()),
+            ])
+            .unwrap(),
+            &deps(DeclMode::Embedded, PrivateAddresses::Allow),
+        )
+        .unwrap();
+    let caller = CatalogCaller::server("hms");
+    let meta = block_on(built.load_table(&caller, &ident(&["db"], "t"), None, FORM))
+        .unwrap()
+        .unwrap();
+    assert_eq!(meta.version, Some(TableVersion(0)));
+    let identity = meta.identity.unwrap();
+    assert_eq!(identity.storage, TableStorage::Node);
+    let TableFormatIdentity::Delta { metadata_id, root } = &identity.format else {
+        panic!("not a Delta identity: {identity:?}");
+    };
+    assert!(!metadata_id.is_empty());
+    let root = root.as_plain().expect("a local root is plain");
+    assert!(
+        root.trim_end_matches('/').ends_with(data.to_str().unwrap()),
+        "{root}"
     );
 }
 

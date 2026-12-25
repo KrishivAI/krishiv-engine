@@ -9,14 +9,16 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_plan::{TableFormatIdentity, TableStorage, TableVersion};
 use krishiv_session::catalog_decl::DeclMode;
-use krishiv_session::catalog_registry::CatalogSetup;
+use krishiv_session::catalog_registry::{CatalogCaller, CatalogFactory, CatalogSetup};
 use krishiv_session::{EngineRuntime, Session};
+use krishiv_store::egress::PrivateAddresses;
 
 use super::UnityFactory;
 use super::delta_test_tables::{PLAIN, write_log, write_rows};
 use super::read_tests::{pairs, rows};
-use super::tests::path;
+use super::tests::{FORM, decl, deps, ident, path};
 use crate::http_test_server::{Reply, Server, serve};
 
 fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
@@ -85,6 +87,46 @@ fn a_delta_table_reads_the_files_of_its_log() {
     // Both sides of a self-join read the one provider.
     let joined = "SELECT a.id, b.name FROM lake.db.t a JOIN lake.db.t b ON a.id = b.id";
     assert_eq!(rows(&s, joined), pairs(&[(1, "a"), (2, "b")]));
+}
+
+/// The catalog's answer names the log version, the log's `metaData.id` and the table's root, so
+/// that a table made again at the same place is another table.
+#[test]
+fn a_delta_table_names_its_version_and_its_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let file = write_rows(&dir);
+    write_log(&dir, &file, PLAIN, "{}");
+    let (server, _s) = session("DELTA", &url(&dir), &id_name());
+    let built = UnityFactory
+        .build(
+            &decl(
+                &[
+                    ("krishiv.catalog.lake.type", "unity"),
+                    ("krishiv.catalog.lake.uri", server.base.as_str()),
+                    ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+                ],
+                DeclMode::Embedded,
+            ),
+            &deps(DeclMode::Embedded, PrivateAddresses::Allow),
+        )
+        .unwrap();
+    let caller = CatalogCaller::server("lake");
+    let meta = block_on(built.load_table(&caller, &ident(&["db"], "t"), None, FORM))
+        .unwrap()
+        .unwrap();
+    assert_eq!(meta.version, Some(TableVersion(0)));
+    let identity = meta.identity.unwrap();
+    assert_eq!(identity.storage, TableStorage::Node);
+    let TableFormatIdentity::Delta { metadata_id, root } = &identity.format else {
+        panic!("not a Delta identity: {identity:?}");
+    };
+    assert_eq!(metadata_id, "m");
+    let root = root
+        .as_plain()
+        .expect("a local root is plain")
+        .trim_end_matches('/');
+    assert!(root.ends_with(dir.to_str().unwrap()), "{root}");
 }
 
 #[test]
