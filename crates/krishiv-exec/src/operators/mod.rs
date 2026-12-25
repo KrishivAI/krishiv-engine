@@ -149,7 +149,7 @@ impl PartitionState {
 /// the rows their expressions fail on are kept.
 pub(crate) struct RowState {
     pub(crate) partition: PartitionState,
-    /// `None` unless the operator keeps its bad rows.
+    /// Where they are counted or kept; `None` when the query has no collector.
     pub(crate) kept: Option<std::sync::Arc<krishiv_types::bad_record::BadRecords>>,
 }
 

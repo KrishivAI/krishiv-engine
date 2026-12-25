@@ -2,7 +2,7 @@
 //! Tests for the epoch-batched coordinator loop over a fake io and the memory store.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -73,6 +73,7 @@ fn ack(epoch: EpochId, task: TaskId) -> BarrierAck {
         rows_out: 0,
         late_rows: Vec::new(),
         future_rows: Vec::new(),
+        bad_records: 0,
         source_gaps: Vec::new(),
     }
 }
@@ -139,6 +140,10 @@ struct FakeIo {
     future: Mutex<Vec<(WatermarkId, u64)>>,
     /// Every `future_rows` call: the epoch, its rows and the totals.
     future_calls: Mutex<Vec<FutureCall>>,
+    /// The bad records every ack reports.
+    bad: AtomicU64,
+    /// Every `bad_records` call: the epoch, its records and the total.
+    bad_calls: Mutex<Vec<(u64, u64, u64)>>,
     /// The gaps every ack reports.
     read_gaps: Mutex<Vec<SourceGap>>,
     /// The gaps the source finds at every cut.
@@ -273,6 +278,8 @@ impl FakeIo {
             late: Mutex::new(Vec::new()),
             future: Mutex::new(Vec::new()),
             future_calls: Mutex::new(Vec::new()),
+            bad: AtomicU64::new(0),
+            bad_calls: Mutex::new(Vec::new()),
             read_gaps: Mutex::new(Vec::new()),
             cut_gaps: Mutex::new(Vec::new()),
             gap_calls: Mutex::new(Vec::new()),
@@ -310,6 +317,7 @@ impl CoordinatorIo for FakeIo {
                     generation: self.generation.load(Ordering::SeqCst),
                     late_rows: self.late.lock().map(|l| l.clone()).unwrap_or_default(),
                     future_rows: self.future.lock().map(|l| l.clone()).unwrap_or_default(),
+                    bad_records: self.bad.load(Ordering::SeqCst),
                     source_gaps: self.read_gaps.lock().map(|l| l.clone()).unwrap_or_default(),
                     ..ack(context.epoch, task)
                 })
@@ -403,6 +411,12 @@ impl CoordinatorIo for FakeIo {
     ) {
         if let Ok(mut all) = self.future_calls.lock() {
             all.push((epoch.0, rows.clone(), totals.clone()));
+        }
+    }
+
+    fn bad_records(&self, epoch: EpochId, records: u64, total: u64) {
+        if let Ok(mut all) = self.bad_calls.lock() {
+            all.push((epoch.0, records, total));
         }
     }
 

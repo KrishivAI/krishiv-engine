@@ -568,6 +568,7 @@ impl EpochTracker {
                 ack.rows_out = 0;
                 ack.late_rows.clear();
                 ack.future_rows.clear();
+                ack.bad_records = 0;
                 ack.source_gaps.clear();
                 ack
             })

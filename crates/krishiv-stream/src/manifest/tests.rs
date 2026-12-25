@@ -103,6 +103,7 @@ pub(crate) fn sample() -> Manifest {
         engine_version: "0.4.0-test".to_owned(),
         late_rows: BTreeMap::from([(1, 7)]),
         future_rows: BTreeMap::from([(WatermarkId(0), 2)]),
+        bad_records: 3,
         source_loss: BTreeMap::from([(
             SourceSplit {
                 source: SourceId(1),
@@ -209,15 +210,18 @@ fn round_trip() {
 fn a_manifest_without_late_rows_and_data_time_reads() {
     let full = String::from_utf8(sample().encode(W).unwrap()).unwrap();
     assert!(full.contains("\"future_rows\"") && full.contains("\"source_loss\""));
+    assert!(full.contains("\"bad_records\":3"));
     assert!(full.contains("\"late_rows\"") && full.contains("\"data_time_us\""));
     let mut old = sample();
     old.late_rows.clear();
     old.future_rows.clear();
     old.source_loss.clear();
+    old.bad_records = 0;
     old.data_time_us = None;
     let bytes = old.encode(W).unwrap();
     let text = String::from_utf8(bytes.clone()).unwrap();
     assert!(!text.contains("future_rows") && !text.contains("source_loss"));
+    assert!(!text.contains("bad_records"));
     assert!(!text.contains("late_rows") && !text.contains("data_time_us"));
     assert_eq!(Manifest::decode(&bytes).unwrap(), old);
 }

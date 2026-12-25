@@ -77,6 +77,9 @@ pub struct Manifest {
     /// query's start through this epoch. Empty when none were seen, and in a manifest written
     /// before the field.
     pub future_rows: BTreeMap<WatermarkId, u64>,
+    /// Records left out (`onBadRecord=skip|dead_letter`) from the query's start through this
+    /// epoch. Zero in a manifest written before the field.
+    pub bad_records: u64,
     /// What each split lost before the query read it, from the query's start through this epoch
     /// (`failOnDataLoss` off). Empty when nothing was, and in a manifest written before the field.
     pub source_loss: BTreeMap<SourceSplit, SourceLoss>,
@@ -247,6 +250,8 @@ mod wire {
         late_rows: Vec<LateRowsJson>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         future_rows: Vec<FutureRowsJson>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bad_records: Option<u64>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         source_loss: Vec<SourceLossJson>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -748,6 +753,7 @@ mod wire {
                         rows,
                     })
                     .collect(),
+                bad_records: (m.bad_records > 0).then_some(m.bad_records),
                 source_loss: m
                     .source_loss
                     .iter()
@@ -924,6 +930,7 @@ mod wire {
                         .into_iter()
                         .map(|f| Ok((WatermarkId(f.watermark), f.rows))),
                 )?,
+                bad_records: self.bad_records.unwrap_or(0),
                 source_loss: unique(
                     "source_loss",
                     self.source_loss.into_iter().map(|l| {

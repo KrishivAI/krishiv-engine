@@ -47,6 +47,8 @@ pub struct BarrierAck {
     /// Assigner tasks: per watermark, the rows of the epoch dated too far ahead
     /// ([`EventTimeGuard`](crate::EventTimeGuard)).
     pub future_rows: Vec<(WatermarkId, u64)>,
+    /// Records the task left out in the epoch (`onBadRecord=skip|dead_letter`).
+    pub bad_records: u64,
     /// Source tasks: gaps the readers found in the epoch, with `failOnDataLoss` off
     /// ([`DataLossGuard`](crate::DataLossGuard)).
     pub source_gaps: Vec<SourceGap>,

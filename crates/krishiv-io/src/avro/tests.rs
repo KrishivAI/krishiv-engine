@@ -141,6 +141,25 @@ impl Env {
         o: &FormatOptions,
         split: ByteRange,
     ) -> Result<(Vec<RecordBatch>, u64), KrishivError> {
+        let (out, bad, _) = self.scan_kept(file, req, o, split)?;
+        Ok((out, bad))
+    }
+
+    /// [`Self::scan_counted`] and the records `dead_letter` keeps.
+    fn scan_kept(
+        &self,
+        file: &FileRef,
+        req: &ScanRequest,
+        o: &FormatOptions,
+        split: ByteRange,
+    ) -> Result<
+        (
+            Vec<RecordBatch>,
+            u64,
+            Vec<krishiv_types::bad_record::BadRecord>,
+        ),
+        KrishivError,
+    > {
         self.rt.block_on(async {
             let pool: Arc<dyn krishiv_memory::MemoryPool> =
                 krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default());
@@ -160,7 +179,8 @@ impl Env {
             while let Some(b) = s.next_batch().await? {
                 out.push(b);
             }
-            Ok((out, s.metrics().bad_records))
+            let kept = s.take_bad_records();
+            Ok((out, s.metrics().bad_records, kept))
         })
     }
 

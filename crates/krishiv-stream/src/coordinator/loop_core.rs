@@ -134,6 +134,8 @@ pub(crate) struct LoopCore<'a> {
     pub(crate) late_rows: LateRowsTally,
     /// The rows dated too far ahead, per watermark.
     pub(crate) future_rows: RowTally<WatermarkId>,
+    /// Records left out of the query's input (`onBadRecord`).
+    pub(crate) bad_records: RowTally<()>,
     /// The gaps of sources that go on after lost records.
     pub(crate) source_loss: LossTally,
     /// Through which time the sources are in the output.
@@ -182,6 +184,7 @@ impl<'a> LoopCore<'a> {
             source_commits: SourceCommits::default(),
             late_rows: LateRowsTally::new(),
             future_rows: RowTally::default(),
+            bad_records: RowTally::default(),
             source_loss: LossTally::default(),
             data_time,
             cancelled: false,
@@ -476,6 +479,7 @@ impl<'a> LoopCore<'a> {
         let facts = EpochFacts {
             late_rows: self.late_rows.per_operator().clone(),
             future_rows: self.future_rows.totals().clone(),
+            bad_records: self.bad_records.total(),
             source_loss: self.source_loss.totals().clone(),
             data_time_us: self
                 .data_time
@@ -524,6 +528,7 @@ impl<'a> LoopCore<'a> {
         for ack in self.tracker.acks(epoch) {
             self.late_rows.record(epoch, &ack.late_rows);
             self.future_rows.record(epoch, &ack.future_rows);
+            self.bad_records.record(epoch, &[((), ack.bad_records)]);
             self.source_loss.record(epoch, &ack.source_gaps);
         }
         if let Some(alert) = self.late_rows.end_epoch(epoch) {
@@ -531,6 +536,10 @@ impl<'a> LoopCore<'a> {
         }
         if let Some((rows, _)) = self.future_rows.end_epoch(epoch) {
             self.io.future_rows(epoch, &rows, self.future_rows.totals());
+        }
+        if let Some((_, records)) = self.bad_records.end_epoch(epoch) {
+            self.io
+                .bad_records(epoch, records, self.bad_records.total());
         }
         let gaps = self.source_loss.end_epoch(epoch);
         if !gaps.is_empty() {

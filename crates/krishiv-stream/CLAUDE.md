@@ -49,6 +49,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `late.rs` the late-row filter
 - `late_rows.rs` the late-row policy and counts; `late_rows/side.rs` the side table's writer and the sinks it needs
 - `data_loss.rs` `failOnDataLoss` for every source, and the count of what was lost
+- `bad_records.rs` the dead-letter table's writer (`onBadRecord=dead_letter`) and the sinks it needs
 - `future_rows.rs` the guard against event times too far in the future; `tally.rs` the counts it shares with late rows
 - `delivery.rs` the delivery mode
 - `join_bounds.rs` a stream-stream join's state bounds

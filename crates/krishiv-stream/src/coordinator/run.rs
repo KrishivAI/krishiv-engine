@@ -167,6 +167,8 @@ pub struct Resume {
     pub late_rows: BTreeMap<StatefulOpId, u64>,
     /// The `durable` manifest's future rows per watermark.
     pub future_rows: BTreeMap<WatermarkId, u64>,
+    /// The `durable` manifest's left-out records.
+    pub bad_records: u64,
     /// The `durable` manifest's lost records per split.
     pub source_loss: BTreeMap<SourceSplit, SourceLoss>,
     /// The `committed` epoch's data time ([`Manifest::data_time_us`]).
@@ -428,6 +430,7 @@ impl<'a> EpochBatchedLoop<'a> {
         }
         self.core.late_rows = LateRowsTally::restored(resume.late_rows);
         self.core.future_rows = RowTally::restored(resume.future_rows);
+        self.core.bad_records = RowTally::restored_total(resume.bad_records);
         self.core.source_loss = LossTally::restored(resume.source_loss);
         self.core.data_time = DataTime::new(
             self.core.config.sources.iter().copied(),

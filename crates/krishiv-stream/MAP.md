@@ -105,6 +105,12 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   under every action: `ignore` keeps the row but leaves its time out of the watermark, `cap` lets it move the watermark to
   the limit at most, `side_output` takes it out of the stream and writes it to `<target>__future` (`FutureRowsWriter`).
   The continuous profile refuses a `maxAhead` below its longest epoch.
+- `bad_records.rs` (+ `task/barrier_tests/bad.rs`; STREAM-SAFE): `onBadRecord` in a stream. Decoders and operators put what
+  they leave out into the task's `BadRecords` (krishiv-types), which `BarrierStep::with_bad_records` also holds: it counts
+  them per epoch into `BarrierAck::bad_records` (one count per query, for `skip` and `dead_letter`) and gives the kept ones to
+  `BadRecordsWriter`, the writer of `<target>__bad`, whose transaction goes into the checkpoint barrier's ack. The total
+  lives in the manifest (`bad_records`, written when above 0). `check_bad_records` names the sinks a table needs. The
+  collector and the file reader must share one `Arc<BadRecords>`: a collector the step does not hold is never counted.
 - `tally.rs`: `RowTally`, the per-key counts late and future rows share: recorded from the acks, added to the totals once
   when the epoch ends, dropped when it is abandoned, and restored from the manifest.
 - `coordinator/facts.rs`: `EpochFacts`, the late rows per operator and the data time of one epoch, asked through

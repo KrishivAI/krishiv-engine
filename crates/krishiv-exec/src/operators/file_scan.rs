@@ -726,8 +726,16 @@ struct FileScanGlobal {
     io: IoContext,
 }
 
-/// Adds what a finished (or abandoned) split cost to the scan's totals.
-fn record_split(metrics: &Mutex<FileScanMetrics>, current: &Current) {
+/// Adds what a finished (or abandoned) split cost to the scan's totals, and
+/// the records it left out to the task's count.
+fn record_split(
+    metrics: &Mutex<FileScanMetrics>,
+    current: &Current,
+    bad_records: Option<&krishiv_types::bad_record::BadRecords>,
+) {
+    if let Some(kept) = bad_records {
+        kept.count(current.stream.metrics().bad_records);
+    }
     let mut metrics = metrics.lock().unwrap_or_else(PoisonError::into_inner);
     metrics.add(
         &current.stream.metrics(),
@@ -787,14 +795,15 @@ struct FileScanLocal {
     /// `UNION ALL` input after the first): added to a partition-ordered
     /// batch's partition index, as Spark's `UnionRDD` numbers partitions.
     base: u32,
-    /// Where `onBadRecord=dead_letter` keeps the undecodable records.
+    /// Where the undecodable records are counted, and with
+    /// `onBadRecord=dead_letter` kept. `None` when the query has no collector.
     bad_records: Option<Arc<krishiv_types::bad_record::BadRecords>>,
 }
 
 impl Drop for FileScanLocal {
     fn drop(&mut self) {
         if let Some(current) = self.current.take() {
-            record_split(&self.totals, &current);
+            record_split(&self.totals, &current, self.bad_records.as_deref());
         }
     }
 }
@@ -1108,8 +1117,8 @@ impl FileScanSource {
             .ok_or_else(|| internal(format!("split of file {i} out of {}", self.files.len())))
     }
 
-    fn end_split(&self, current: &Current) {
-        record_split(&self.metrics, current);
+    fn end_split(&self, current: &Current, local: &FileScanLocal) {
+        record_split(&self.metrics, current, local.bad_records.as_deref());
     }
 
     /// The morsels the drivers of `ctx`'s executor claim: whole splits
@@ -1526,7 +1535,7 @@ impl FileScanSource {
                     }
                     None => {
                         if let Some(done) = local.current.take() {
-                            self.end_split(&done);
+                            self.end_split(&done, local);
                             if let Some(on) = done.stream.row_filter_measured() {
                                 local.row_filter = Some((done.file, on));
                             }
@@ -1833,10 +1842,13 @@ impl Source for FileScanSource {
             position: None,
             totals: Arc::clone(&self.metrics),
             base: ctx.partition_base(),
-            bad_records: (self.format_options.str(krishiv_io::ON_BAD_RECORD)
-                == Some("dead_letter"))
-            .then(|| super::dead_letters(ctx))
-            .transpose()?,
+            bad_records: if self.format_options.str(krishiv_io::ON_BAD_RECORD)
+                == Some("dead_letter")
+            {
+                Some(super::dead_letters(ctx)?)
+            } else {
+                ctx.bad_records().cloned()
+            },
         }))
     }
 

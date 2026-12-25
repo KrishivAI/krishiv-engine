@@ -224,6 +224,9 @@ pub trait CoordinatorIo: Send + Sync {
     ) {
     }
 
+    /// An epoch left out bad records (`onBadRecord`): how many, and the total so far.
+    fn bad_records(&self, _epoch: EpochId, _records: u64, _total: u64) {}
+
     /// The gaps `source` found since the last call; asked after each cut of it
     /// ([`StreamSource::take_gaps`](crate::source::StreamSource::take_gaps)).
     fn take_gaps(&self, _source: SourceId) -> Vec<SourceGap> {
