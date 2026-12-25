@@ -233,10 +233,16 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
   `convert.rs`: the table's columns out of the rows by the fit; a row with a NULL in a required place is refused with
   its reason, the others go on.
   `spread.rs`: `Spread` and `Salter`, the salt that deals the rows of a large table over several tasks.
+  `Salter::append` adds it as the last column, which the exchange hashes with the table name and `Task` never reads.
   `create.rs`: `TableChanger`, the `Changer` over a `Catalog`. It opens the name first and takes the one missing step:
   namespaces below the sink's own from the top, the table, or a schema commit. An existing table or a lost creation
   answer means the table is opened and fitted; a lost answer to a schema commit is settled by a load, never sent again.
+  `progress.rs`: `metrics`, the deferred tables as a progress event's sink metrics; no event carries them yet.
   `partition_by.rs`: `parse`, the text of `dynamicPartitionBy` as partition transforms.
+  `task.rs`: `Task`, one task in one epoch: takes each batch through router, payload reader, `Resolver`, `convert` and
+  `TaskWriter`. A section is one table uuid at one schema and one spec, so a table that changes in the epoch gets a
+  second one. Refused rows go to the dead-letter table, or fail the query without one. The copies made of the batch at
+  hand are not charged to the pool. Not wired to a query yet.
 
 ## Known limits (PR-25d review)
 - **Delete files re-read per built scan:** each `build` loads its own `DeleteState`, so a self-join or CTE reading a

@@ -17,6 +17,8 @@
 //! [`convert`] makes the table's columns out of the rows.
 //! [`create`] creates the tables that are missing and changes those that the rows do not fit;
 //! [`partition_by`] reads the partition fields of new tables from their option.
+//! [`task`] takes a task's batches to the tables they name and registers the files it wrote, and
+//! [`progress`] reports the deferred tables.
 
 pub(crate) mod attempt;
 pub(crate) mod clean;
@@ -34,6 +36,7 @@ pub(crate) mod limits;
 pub(crate) mod options;
 pub(crate) mod partition_by;
 pub(crate) mod payload;
+pub(crate) mod progress;
 pub(crate) mod records;
 pub(crate) mod requests;
 pub(crate) mod resolve;
@@ -45,4 +48,5 @@ pub(crate) mod spread;
 pub(crate) mod staged;
 pub(crate) mod table;
 pub(crate) mod tables;
+pub(crate) mod task;
 pub(crate) mod writer;

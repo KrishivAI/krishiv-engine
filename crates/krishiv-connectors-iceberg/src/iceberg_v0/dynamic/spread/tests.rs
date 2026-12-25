@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests of the spread of large tables.
 
+use arrow_array::types::Int32Type;
+use arrow_array::{ArrayRef, LargeStringArray, StringArray};
+
 use super::*;
 
 const MB: u64 = 1 << 20;
@@ -91,4 +94,37 @@ fn nothing_is_resolved_when_no_table_is_large() {
     let mut salter = Salter::new(&router, &spread, 7);
     assert_eq!(salter.salts([Some("a"), None, Some("b")]), [0, 0, 0]);
     assert!(salter.turns.is_empty());
+}
+
+#[test]
+fn the_salt_is_added_as_the_last_column() {
+    let (router, spread) = (router(), Spread::after([wrote("large", 300 * MB)], 16));
+    let mut salter = Salter::new(&router, &spread, 0);
+    let names = [Some("large"), None, Some("large"), Some("small")];
+    let spellings: [ArrayRef; 2] = [
+        Arc::new(StringArray::from_iter(names)),
+        Arc::new(LargeStringArray::from_iter(names)),
+    ];
+    // The second batch goes on where the first one stopped.
+    for (names, salts) in spellings.into_iter().zip([[0, 0, 1, 0], [2, 0, 0, 0]]) {
+        let ids: ArrayRef = Arc::new(Int32Array::from(vec![1, 2, 3, 4]));
+        let batch =
+            RecordBatch::try_from_iter_with_nullable([("id", ids, false), ("t", names, true)])
+                .unwrap();
+        let salted = salter.append(&batch, 1).unwrap();
+        assert_eq!(salted.project(&[0, 1]).unwrap(), batch);
+        assert_eq!(salted.num_columns(), 3);
+        let last = salted.column(2).as_primitive::<Int32Type>();
+        assert_eq!(last.values(), &salts);
+        assert!(!salted.schema().field(2).is_nullable());
+    }
+}
+
+#[test]
+fn a_batch_without_rows_gets_an_empty_salt_column() {
+    let (router, spread) = (router(), Spread::default());
+    let names: ArrayRef = Arc::new(StringArray::from(Vec::<&str>::new()));
+    let batch = RecordBatch::try_from_iter([("t", names)]).unwrap();
+    let salted = Salter::new(&router, &spread, 0).append(&batch, 0).unwrap();
+    assert_eq!((salted.num_rows(), salted.num_columns()), (0, 2));
 }

@@ -149,13 +149,6 @@ impl<K: KeyFiles, R: Runs> TaskWriter<K, R> {
     }
 
     /// The task's files, to register sections and split batches.
-    #[cfg_attr(
-        test,
-        expect(
-            dead_code,
-            reason = "ice-dynamic-sink-2: the sink's task registers its sections here"
-        )
-    )]
     pub(crate) fn files(&mut self) -> &mut K {
         &mut self.files
     }

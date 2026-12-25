@@ -892,7 +892,7 @@ fn int_property(
 
 /// `write.target-file-size-bytes` (Java's `propertyAsLong`); a value below 0
 /// rolls over as 0 does (every 1,000 rows).
-fn target_file_bytes(props: &HashMap<String, String>) -> Result<u64, KrishivError> {
+pub(super) fn target_file_bytes(props: &HashMap<String, String>) -> Result<u64, KrishivError> {
     let n = match props.get(TARGET_FILE_SIZE) {
         None => TARGET_FILE_SIZE_DEFAULT,
         Some(v) => v
