@@ -43,6 +43,7 @@ use super::file_scan::{open_delta, open_parquet, unsupported};
 use super::iceberg_ddl::{block_on, on_io, refused};
 use super::metastore_ddl::MetastoreDdl;
 use super::quoted;
+use super::table::on_io;
 
 /// How a metastore table's files are laid out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -455,11 +456,10 @@ async fn load_iceberg(
 ) -> Result<(Arc<IcebergTable>, StorageRegistration), KrishivError> {
     let registration = StorageRegistration::new(inputs.io.clone(), Arc::clone(&inputs.paths));
     let config = Arc::clone(&inputs.config);
-    on_io(inputs, move |h| {
-        let table = block_on(
-            h,
-            IcebergTable::load_with_config(&registration, &location, &namespace, &name, &config),
-        )?;
+    on_io(inputs, "the Iceberg table", async move {
+        let table =
+            IcebergTable::load_with_config(&registration, &location, &namespace, &name, &config)
+                .await?;
         let table = match committer {
             Some(c) => table.with_pointer_store(c),
             None => table,
@@ -542,8 +542,8 @@ impl<M: Metastore> MetastoreDeclared<M> {
             }
             MetastoreFormat::Delta => {
                 let (relation, location) = (relation.to_owned(), table.location.clone());
-                let (provider, log) = on_io(&inputs.clone(), move |h| {
-                    block_on(h, open_delta(&relation, &location, None, M::SOURCE, inputs))
+                let (provider, log) = on_io(&inputs.clone(), "the Delta table", async move {
+                    open_delta(&relation, &location, None, M::SOURCE, inputs).await
                 })
                 .await?;
                 meta.columns = delta_columns(&log)?;
@@ -596,11 +596,8 @@ impl<M: Metastore> MetastoreScan<M> {
         };
         let config = Arc::clone(&inputs.config);
         let slots = inputs.worker_slots;
-        let provider = on_io(&inputs, move |h| {
-            block_on(
-                h,
-                IcebergTableProvider::open(&table, &VersionSpec::Current, &config, slots),
-            )
+        let provider = on_io(&inputs, "the Iceberg table", async move {
+            IcebergTableProvider::open(&table, &VersionSpec::Current, &config, slots).await
         })
         .await?;
         Ok(Arc::new(provider))
