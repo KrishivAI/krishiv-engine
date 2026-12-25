@@ -12,7 +12,11 @@
 //! krishiv.auth.principals.<name>.expires      = 2027-03-01           (UTC date: a static token stops working, and the privileges end)
 //! krishiv.auth.principals.<name>.impersonationRole     = operator   (viewer | operator | admin; default the principal's own role)
 //! krishiv.auth.principals.<name>.impersonationDataOnly = true       (default false)
+//! krishiv.auth.principals.<name>.platformTags = space_id             (platform tags it may set; default none)
 //! ```
+//!
+//! `platformTags` lists the keys the principal may set in `x-krishiv-platform-tag` for the end
+//! users it acts for (ADR 0075 part C); like `impersonates` it needs `impersonate`.
 //!
 //! A principal name may contain dots (`etl.prod`, a DNS name from a certificate): the field is
 //! always the last segment. Only an empty name is refused.
@@ -98,6 +102,9 @@ pub struct PrincipalRights {
     /// Whether a session it opens for an end user is data-only
     /// ([`Authenticated::data_only`](super::Authenticated::data_only)); `None` is false.
     pub impersonation_data_only: Option<bool>,
+    /// The platform tag keys it may set for the end users it acts for (meaningful with
+    /// [`PrincipalPrivilege::Impersonate`]).
+    pub platform_tags: Vec<String>,
 }
 
 impl PrincipalRights {
@@ -194,13 +201,17 @@ impl PrincipalTable {
             "impersonationDataOnly" => {
                 entry.impersonation_data_only = Some(parse_bool(key, raw)?);
             }
+            "platformTags" => {
+                entry.platform_tags = super::platform_tag::parse_keys(raw)
+                    .map_err(|bad| invalid(key, &bad, "the only platform tag is `space_id`"))?;
+            }
             _ => return Err(invalid(key, key, "not a known authentication setting")),
         }
         Ok(())
     }
 
-    /// Refuses an `impersonates` list, an `impersonationRole` or an `impersonationDataOnly` on a
-    /// principal without `impersonate`.
+    /// Refuses an `impersonates` or `platformTags` list, an `impersonationRole` or an
+    /// `impersonationDataOnly` on a principal without `impersonate`.
     pub(super) fn validate(&self) -> Result<(), KrishivError> {
         for (name, rights) in &self.by_name {
             if rights.has(PrincipalPrivilege::Impersonate) {
@@ -208,6 +219,7 @@ impl PrincipalTable {
             }
             let set = [
                 ("impersonates", !rights.impersonates.is_empty()),
+                ("platformTags", !rights.platform_tags.is_empty()),
                 ("impersonationRole", rights.impersonation_role.is_some()),
                 (
                     "impersonationDataOnly",

@@ -4,6 +4,15 @@
 use super::*;
 
 impl Session {
+    /// What a history row of a statement started now is made with.
+    pub(crate) fn asked(&self) -> crate::system::Asked<'_> {
+        crate::system::Asked {
+            operation: self.operation_id(),
+            platform_tags: Some(&self.platform_tags),
+            trace: self.trace_now(),
+        }
+    }
+
     /// The tags a query started now carries: the session's, then the statement's request tags as
     /// `(tag, "")` pairs (a key appears once; design P3-T064 §4.3).
     pub(crate) fn effective_tags(&self) -> Vec<(String, String)> {

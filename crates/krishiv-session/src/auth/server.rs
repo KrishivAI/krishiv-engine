@@ -30,6 +30,7 @@ use super::jose::{self, Identity};
 use super::mtls::{ClientCertificates, MtlsConfig};
 #[cfg(feature = "oidc")]
 use super::oidc::{Oidc, Verified};
+use super::platform_tag::PlatformTagRequest;
 use super::principals::PrincipalTable;
 use super::program::ProgramClass;
 use super::revocations::{
@@ -759,7 +760,8 @@ impl ServerAuth {
 
     /// `caller` (authenticated by this server, on `surface` from `peer`) asking to act as
     /// `act_as` (design P3-T061 §4.2): the end user's result, or the caller itself when
-    /// `act_as` names only the caller.
+    /// `act_as` names only the caller. `tag` is the platform tag the request asked for
+    /// (`x-krishiv-platform-tag`): it is part of the decision, and on the result when allowed.
     ///
     /// Every decision on someone else is one `krishiv::audit` record (caller, end user, a
     /// digest of the groups, tenant, decision, reason, the token's `jti`, peer; never a
@@ -774,6 +776,7 @@ impl ServerAuth {
         surface: Surface,
         peer: std::net::SocketAddr,
         act_as: &ActAs,
+        tag: &PlatformTagRequest,
     ) -> Result<Authenticated, KrishivError> {
         let decision = impersonation::decide(
             &self.principals,
@@ -783,8 +786,46 @@ impl ServerAuth {
             act_as,
             std::time::SystemTime::now(),
         );
+        let asked = Asked {
+            act_as: Some(act_as),
+            assertion_id: None,
+            tag_key: tag.audit_key(),
+        };
+        let decision = self.with_tag(caller, decision, tag);
         let decision = self.unless_revoked(decision, None);
-        self.audit(caller, surface, peer, Some(act_as), None, decision)
+        self.audit(caller, surface, peer, &asked, decision)
+    }
+
+    /// `decision` with the platform tag `tag` applied (ADR 0075 part C): a tag needs a request
+    /// that acts for someone else and its key in the caller's `platformTags`. Part of the one
+    /// decision, so a refused tag is one audit record and no end user.
+    fn with_tag(
+        &self,
+        caller: &Authenticated,
+        decision: Decision,
+        tag: &PlatformTagRequest,
+    ) -> Decision {
+        let tags = match (tag, &decision) {
+            (PlatformTagRequest::None, _) | (_, Decision::Denied(_)) => return decision,
+            (_, Decision::Itself) => return Decision::Denied(Denial::NoImpersonation),
+            (PlatformTagRequest::Malformed, Decision::Allowed(_)) => {
+                return Decision::Denied(Denial::Malformed);
+            }
+            (PlatformTagRequest::Tag(tags), Decision::Allowed(_)) => tags,
+        };
+        let listed = self
+            .principals
+            .get(&caller.principal.name)
+            .is_some_and(|rights| {
+                tags.iter()
+                    .all(|(key, _)| rights.platform_tags.iter().any(|k| k == key))
+            });
+        match decision {
+            Decision::Allowed(end_user) if listed => {
+                Decision::Allowed(end_user.with_platform_tags(tags.clone()))
+            }
+            _ => Decision::Denied(Denial::TagNotAllowed),
+        }
     }
 
     /// Whether `caller` may call `CheckStatement` (ADR 0077): it acts for no one, is a service
@@ -812,7 +853,9 @@ impl ServerAuth {
     /// [`ActAs`] is what the transport pins for the session (rule 5): a later call may bring a
     /// fresh assertion, which must name the same end user, groups and tenant. `beside` is the
     /// plain act-as metadata the transport received with the assertion: a part that disagrees
-    /// with it is refused (`MetadataMismatch`), audited once with the assertion's `jti`.
+    /// with it is refused (`MetadataMismatch`), audited once with the assertion's `jti`. `tag`
+    /// is the platform tag of the request's header; the assertion's claim `space_id` wins, and a
+    /// header that disagrees with it is refused the same way.
     ///
     /// # Errors
     /// `KRISHIV_AUTH_IMPERSONATION_DENIED` (42501) for every refusal, `signedAssertion` off
@@ -824,6 +867,7 @@ impl ServerAuth {
         peer: std::net::SocketAddr,
         assertion: &str,
         beside: &ActAsHint,
+        tag: &PlatformTagRequest,
     ) -> Result<(ActAs, Authenticated), KrishivError> {
         // The caller's own standing first (review m3): a caller that may not impersonate never
         // makes the server verify an assertion or fetch its keys.
@@ -835,14 +879,21 @@ impl ServerAuth {
             Ok(()) => self.verify_assertion(caller, assertion).await,
             Err(denial) => Err(denial),
         };
-        let (act_as, assertion_id, subject) = match checked {
+        let Assertion {
+            act_as,
+            id: assertion_id,
+            subject,
+            tag: claimed,
+        } = match checked {
             Ok(found) => found,
             Err(denial) => {
-                return Err(self.refuse(caller, surface, peer, denial));
+                return Err(self.refuse(caller, surface, peer, denial, tag));
             }
         };
         // One decision, one audit record (review M3): a disagreeing hint is that decision.
-        let decision = if beside.disagrees_with(&act_as, &caller.principal) {
+        let mismatch = claimed.is_some() && tag.is_some() && claimed != *tag;
+        let tag = if claimed.is_some() { &claimed } else { tag };
+        let decision = if mismatch || beside.disagrees_with(&act_as, &caller.principal) {
             Decision::Denied(Denial::MetadataMismatch)
         } else {
             impersonation::decide(
@@ -854,15 +905,14 @@ impl ServerAuth {
                 std::time::SystemTime::now(),
             )
         };
+        let asked = Asked {
+            act_as: Some(&act_as),
+            assertion_id: assertion_id.as_deref(),
+            tag_key: tag.audit_key(),
+        };
+        let decision = self.with_tag(caller, decision, tag);
         let decision = self.unless_revoked(decision, assertion_id.as_deref());
-        let end_user = self.audit(
-            caller,
-            surface,
-            peer,
-            Some(&act_as),
-            assertion_id.as_deref(),
-            decision,
-        )?;
+        let end_user = self.audit(caller, surface, peer, &asked, decision)?;
         // The assertion is the end user's subject token for delegated catalogs (P3-T067 §3.3),
         // marked as an assertion so it is never forwarded. Kept only for someone else: acting
         // as oneself leaves the caller's own credential.
@@ -884,8 +934,9 @@ impl ServerAuth {
         surface: Surface,
         peer: std::net::SocketAddr,
         denial: Denial,
+        tag: &PlatformTagRequest,
     ) -> KrishivError {
-        self.refuse(caller, surface, peer, denial)
+        self.refuse(caller, surface, peer, denial, tag)
     }
 
     /// Audits and counts a refusal that came before any [`ActAs`] was known; the error.
@@ -895,20 +946,25 @@ impl ServerAuth {
         surface: Surface,
         peer: std::net::SocketAddr,
         denial: Denial,
+        tag: &PlatformTagRequest,
     ) -> KrishivError {
-        match self.audit(caller, surface, peer, None, None, Decision::Denied(denial)) {
+        let asked = Asked {
+            tag_key: tag.audit_key(),
+            ..Asked::default()
+        };
+        match self.audit(caller, surface, peer, &asked, Decision::Denied(denial)) {
             Err(e) => e,
             Ok(_) => denial.error(),
         }
     }
 
-    /// The [`ActAs`] a signed assertion names for `caller`, and its `jti`.
+    /// What a signed assertion says for `caller`.
     #[cfg(feature = "oidc")]
     async fn verify_assertion(
         &self,
         caller: &Authenticated,
         assertion: &str,
-    ) -> Result<(ActAs, Option<String>, Option<super::InboundCredential>), Denial> {
+    ) -> Result<Assertion, Denial> {
         let Some(verifier) = &self.assertions else {
             return Err(Denial::AssertionOff);
         };
@@ -936,19 +992,25 @@ impl ServerAuth {
         if actor.subject.as_deref() != Some(caller.principal.name.as_str()) {
             return Err(Denial::ActorMismatch);
         }
+        // A signed claim that is no tag is a bad assertion, not a missing tag.
+        let tag = PlatformTagRequest::from_claim(identity.space_id.as_ref());
+        if tag == PlatformTagRequest::Malformed {
+            return Err(Denial::BadAssertion);
+        }
         let subject = super::InboundCredential::from_exp(
             super::CredentialKind::SignedAssertion,
             assertion,
             identity.claims,
             identity.exp,
         );
-        Ok((
-            ActAs::new(identity.principal)
+        Ok(Assertion {
+            act_as: ActAs::new(identity.principal)
                 .with_groups(identity.groups)
                 .with_acting_app(identity.acting_app),
-            identity.token_id,
-            Some(subject),
-        ))
+            id: identity.token_id,
+            subject: Some(subject),
+            tag,
+        })
     }
 
     /// Without the `oidc` feature no assertion can be verified.
@@ -961,7 +1023,7 @@ impl ServerAuth {
         &self,
         _caller: &Authenticated,
         _assertion: &str,
-    ) -> Result<(ActAs, Option<String>, Option<super::InboundCredential>), Denial> {
+    ) -> Result<Assertion, Denial> {
         Err(Denial::AssertionOff)
     }
 
@@ -972,10 +1034,10 @@ impl ServerAuth {
         caller: &Authenticated,
         surface: Surface,
         peer: std::net::SocketAddr,
-        act_as: Option<&ActAs>,
-        assertion_id: Option<&str>,
+        asked: &Asked<'_>,
         decision: Decision,
     ) -> Result<Authenticated, KrishivError> {
+        let act_as = asked.act_as;
         let (outcome, reason) = match &decision {
             Decision::Itself => return Ok(caller.clone()),
             Decision::Allowed(_) => ("allowed", None),
@@ -1011,7 +1073,9 @@ impl ServerAuth {
             reason_code = reason,
             impersonation_role = role_cap.map(tracing::field::display),
             jti = caller.token_id.as_deref(),
-            assertion_jti = assertion_id,
+            assertion_jti = asked.assertion_id,
+            // The key only, never the tag's value.
+            platform_tag_key = asked.tag_key,
             remote_addr = %peer,
             "impersonation"
         );
@@ -1232,6 +1296,53 @@ impl ServerAuth {
             return None;
         }
         credentials.bearer.filter(|t| jose::looks_like_jws(t))
+    }
+}
+
+/// What a signed assertion says.
+struct Assertion {
+    /// Whom the caller acts for.
+    act_as: ActAs,
+    /// Its `jti`.
+    id: Option<String>,
+    /// The end user's subject token for delegated catalogs.
+    subject: Option<super::InboundCredential>,
+    /// Its claim `space_id`; never malformed.
+    tag: PlatformTagRequest,
+}
+
+/// What a request asked for, as far as its audit record names it.
+#[derive(Default)]
+struct Asked<'a> {
+    act_as: Option<&'a ActAs>,
+    assertion_id: Option<&'a str>,
+    tag_key: Option<&'static str>,
+}
+
+/// The decisions without a platform tag, as most tests ask them.
+#[cfg(test)]
+impl ServerAuth {
+    pub(super) fn impersonate_untagged(
+        &self,
+        caller: &Authenticated,
+        surface: Surface,
+        peer: std::net::SocketAddr,
+        act_as: &ActAs,
+    ) -> Result<Authenticated, KrishivError> {
+        self.impersonate(caller, surface, peer, act_as, &PlatformTagRequest::None)
+    }
+
+    pub(super) async fn impersonate_signed_untagged(
+        &self,
+        caller: &Authenticated,
+        surface: Surface,
+        peer: std::net::SocketAddr,
+        assertion: &str,
+        beside: &ActAsHint,
+    ) -> Result<(ActAs, Authenticated), KrishivError> {
+        let none = PlatformTagRequest::None;
+        self.impersonate_signed(caller, surface, peer, assertion, beside, &none)
+            .await
     }
 }
 

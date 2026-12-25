@@ -22,7 +22,7 @@
 //! store request counters in the usage record.
 
 pub use krishiv_io::LocationBytes;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -61,7 +61,10 @@ pub struct SchemaVersion {
 }
 
 /// The version this build writes.
-pub const SCHEMA_VERSION: SchemaVersion = SchemaVersion { major: 1, minor: 9 };
+pub const SCHEMA_VERSION: SchemaVersion = SchemaVersion {
+    major: 1,
+    minor: 10,
+};
 
 /// Who and what a query event is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +93,9 @@ pub struct QueryRef {
     pub client_span_id: Option<String>,
     /// The session's tags and the request's.
     pub tags: Vec<(String, String)>,
+    /// What the platform books the query under (`space_id`), checked by the authentication layer and
+    /// never mixed with `tags`; empty for a query that is not tagged (minor 7).
+    pub platform_tags: BTreeMap<String, String>,
     /// The stage the event is about; `None` for an event of the whole query (every event in-process).
     pub stage_id: Option<u32>,
     /// The task (partition) of that stage; `None` as `stage_id`.
@@ -260,6 +266,9 @@ pub struct UsageRecord {
     pub actor: Option<String>,
     /// The app whose session it is, if any (DP-E1).
     pub acting_app: Option<String>,
+    /// The platform tags the usage is booked under, as they were when the query was submitted; empty
+    /// for a query that is not tagged (minor 10).
+    pub platform_tags: BTreeMap<String, String>,
     /// The session.
     pub session_id: String,
     /// What the usage is billed to.
@@ -568,6 +577,7 @@ impl UsageRecord {
             "delegated_by": self.delegated_by,
             "actor": self.actor,
             "acting_app": self.acting_app,
+            "platform_tags": self.platform_tags,
             "session_id": self.session_id,
             "compute_id": self.compute_id,
             "workload_class": self.workload_class,
@@ -630,6 +640,7 @@ impl QueryEvent {
                 "client_trace_id": self.query.client_trace_id,
                 "client_span_id": self.query.client_span_id,
                 "tags": tags,
+                "platform_tags": self.query.platform_tags,
                 "stage_id": self.query.stage_id,
                 "task_id": self.query.task_id,
                 "attempt": self.query.attempt,
@@ -1209,6 +1220,7 @@ impl EventBus {
             client_trace_id: row.client_trace_id.clone(),
             client_span_id: row.client_span_id.clone(),
             tags: row.tags.clone(),
+            platform_tags: row.platform_tags.to_map(),
             stage_id: None,
             task_id: None,
             attempt: None,
@@ -1236,6 +1248,7 @@ impl EventBus {
             delegated_by: row.delegated_by.clone(),
             actor: row.actor.clone(),
             acting_app: row.acting_app.clone(),
+            platform_tags: row.platform_tags.to_map(),
             session_id: row.session_id.clone(),
             compute_id: self.compute_id.clone(),
             workload_class: row.workload_class.map(str::to_owned),

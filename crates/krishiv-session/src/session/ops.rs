@@ -227,8 +227,7 @@ impl Session {
                 Some(krishiv_sql::redact_sql(query).as_str()),
                 parsed.get().copied(),
                 error,
-                self.operation_id(),
-                self.trace_now(),
+                self.asked(),
             );
             self.stamp_row(&id);
             // Ended by `cancel`/`interrupt_all` while it was analyzed (`action.rs`).
@@ -1312,8 +1311,7 @@ impl Session {
                 crate::system::TextPolicy::from_config(&env.config),
                 text,
                 class,
-                self.operation_id(),
-                self.trace_now(),
+                self.asked(),
             )?
         };
         crate::action::note_row(&log_id);

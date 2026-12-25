@@ -124,6 +124,11 @@ table.
 `duration_ms`, `error_class` and `error`. A failed refresh shows its error class only; `rows_inserted`,
 `rows_deleted` and `error` are null for now.
 
+In `system.queries`, `platform_tags` is a map of the tags that a trusted service set on the request with the header
+`x-krishiv-platform-tag` (today only `space_id`); it is empty without one. They are kept apart from `tags`, which a
+session sets itself, so a client cannot write to them. See
+[Platform tags](../guides/access-control.md#platform-tags).
+
 ## `system.capabilities`
 
 Stability: stable since 0.3 for the row shape and the `surface` rows. The `format` rows and the `version` and

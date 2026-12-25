@@ -91,6 +91,7 @@ impl Session {
             keep_stored_views: false,
             write_open: false,
             request_tags: Arc::from([]),
+            platform_tags: crate::auth::PlatformTags::default(),
             inbound_trace: None,
             inbound_baggage: Arc::from([]),
             request_inbound: None,
@@ -1390,6 +1391,12 @@ impl Session {
             keep_stored_views: self.keep_stored_views,
             write_open: self.write_open,
             request_tags: options.request_tags.into(),
+            // A handle made from a tagged one (a nested statement, a definer view) books as it does.
+            platform_tags: if options.platform_tags.is_empty() {
+                self.platform_tags.clone()
+            } else {
+                options.platform_tags
+            },
             inbound_trace,
             inbound_baggage,
             request_inbound: options
@@ -1533,14 +1540,10 @@ impl Session {
         error: &KrishivError,
     ) -> String {
         let policy = crate::system::TextPolicy::from_config(&self.state.conf.snapshot());
-        let id = self.state.queries.record_refused(
-            policy,
-            text,
-            class,
-            error,
-            self.operation_id(),
-            self.trace_now(),
-        );
+        let id = self
+            .state
+            .queries
+            .record_refused(policy, text, class, error, self.asked());
         self.state.queries.add_request_tags(&id, &self.request_tags);
         super::ran::refused_in_script_statement(&id);
         id
@@ -1598,8 +1601,7 @@ mod tests {
                 crate::system::TextPolicy::default(),
                 Some("q"),
                 None,
-                None,
-                None,
+                crate::system::Asked::default(),
             )
             .unwrap();
         let runtime = &s.state.runtime;
@@ -1639,8 +1641,7 @@ mod tests {
                         crate::system::TextPolicy::default(),
                         Some(name),
                         None,
-                        None,
-                        None,
+                        crate::system::Asked::default(),
                     )
                     .unwrap()
             };

@@ -9,7 +9,7 @@ use std::time::Instant;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connect_server::operation::validate_tags;
 use krishiv_connect_server::{SessionEntry, SessionOwner};
-use krishiv_session::auth::{Authenticated, Surface};
+use krishiv_session::auth::{Authenticated, PlatformTags, Surface};
 use krishiv_session::{QueryOptions, Session, Transport};
 use tonic::metadata::MetadataMap;
 use tonic::{Response, Status};
@@ -43,6 +43,8 @@ pub(crate) struct CallSession {
     pub(crate) session: Session,
     /// The session id the response's `set-cookie` carries (a session this call created).
     pub(crate) set_cookie: Option<String>,
+    /// The platform tags accepted for this call, which the statements it runs are booked under.
+    pub(crate) platform_tags: PlatformTags,
     exit: Exit,
     /// Release the session this call created when the call ends, unless the answer carrying its
     /// cookie or ticket went out ([`Self::kept`]): the client never learned its id, whatever its
@@ -104,20 +106,22 @@ impl Drop for CallSession {
 
 /// `options` with what the request says about the queries it starts: its W3C trace headers
 /// (`traceparent`, `baggage`) as the inbound trace (design P3-T068: per request, untrusted text the
-/// session validates; a non-ASCII value is no header at all) and its `krishiv-operation-tags`
-/// header as request tags.
+/// session validates; a non-ASCII value is no header at all), its `krishiv-operation-tags`
+/// header as request tags, and the platform `tags` they are booked under.
 ///
 /// # Errors
 /// `KRISHIV_INVALID_OPERATION_TAG` for tags Spark Connect would refuse.
 pub(crate) fn traced(
     options: QueryOptions,
     metadata: &MetadataMap,
+    platform: &PlatformTags,
 ) -> Result<QueryOptions, Status> {
     let text = |name: &str| metadata.get(name).and_then(|v| v.to_str().ok());
     let tags = operation_tags(metadata)?;
     Ok(options
         .tags(tags.iter())
-        .inbound_trace(text("traceparent"), text("baggage")))
+        .inbound_trace(text("traceparent"), text("baggage"))
+        .platform_tags(platform.clone()))
 }
 
 /// The tags of the `krishiv-operation-tags` headers, comma-separated (spaces around a tag are not
@@ -198,6 +202,7 @@ impl FlightSqlServer {
                 session: session_for(&entry, caller),
                 entry,
                 set_cookie: None,
+                platform_tags: caller.platform_tags.clone(),
                 exit: Exit::Call,
                 release_unless_kept: false,
             }),
@@ -254,6 +259,7 @@ impl FlightSqlServer {
             id,
             session: session_for(&entry, caller),
             entry,
+            platform_tags: caller.platform_tags.clone(),
             exit: Exit::Call,
             release_unless_kept: true,
         })

@@ -438,6 +438,7 @@ impl FlightSqlServer {
         let query_start = now_micros();
         let pending = Payload {
             owner: call.owner.clone(),
+            platform_tags: call.platform_tags.clone(),
             sql: Arc::clone(&sql),
             query_start_micros: query_start,
             kind: Kind::Pending,
@@ -482,7 +483,8 @@ impl FlightSqlServer {
         let session = &call.session;
         let options = QueryOptions::new()
             .query_start(query_start)
-            .tags(tags.iter());
+            .tags(tags.iter())
+            .platform_tags(call.platform_tags.clone());
         let classified = session
             .sql_query_with(&sql, options)
             .await
@@ -500,6 +502,7 @@ impl FlightSqlServer {
                         .operation_id(op.id())
                         .query_start(query_start),
                     metadata,
+                    &call.platform_tags,
                 )?;
                 session
                     .sql_command_with(&sql, options)
@@ -701,6 +704,7 @@ impl FlightSqlServer {
                         // fetch is work the server accepted, which a drain lets finish (T066 §5.1).
                         .admitted_before_drain(),
                     metadata,
+                    &payload.platform_tags,
                 )?;
                 let df = session
                     .sql_query_with(&payload.sql, options)

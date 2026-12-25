@@ -325,7 +325,7 @@ fn a_dotted_certificate_name_holds_impersonation_rights() {
     let caller = auth.authenticate_at(&c, Instant::now()).unwrap();
     assert_eq!(caller.principal.name, "etl.krishiv.test");
     let end = auth
-        .impersonate(
+        .impersonate_untagged(
             &caller,
             Surface::Connect,
             peer(),
@@ -334,7 +334,7 @@ fn a_dotted_certificate_name_holds_impersonation_rights() {
         .expect("the dotted principal may act for alice");
     assert_eq!(end.principal.name, "alice");
     assert!(
-        auth.impersonate(&caller, Surface::Connect, peer(), &super::ActAs::new("bob"))
+        auth.impersonate_untagged(&caller, Surface::Connect, peer(), &super::ActAs::new("bob"))
             .is_err()
     );
 }
