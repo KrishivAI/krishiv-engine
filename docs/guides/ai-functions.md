@@ -190,6 +190,8 @@ no price or the provider did not report the tokens. The table holds no inputs an
 - The arguments of a call, and a condition around it, cannot hold a subquery.
 - The `ON` clause of an outer, semi or anti join cannot hold a call that reads both sides.
 - `Dataset.observe` does not accept a call.
+- Keywords of a JSON schema that only narrow a value, such as `enum` or `minimum`, are not checked against the answer.
+  Check the labels in the query, for example with `WHERE r.label IN ('good', 'bad')`.
 - A query that runs as stages, as every distributed query does, does not accept a call.
 - The same call can give another answer the next time, so the functions are not deterministic.
 

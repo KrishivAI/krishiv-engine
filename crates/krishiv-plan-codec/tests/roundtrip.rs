@@ -731,6 +731,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "rust_udf"
             | "python_udf"
             | "ai_functions"
+            | "ai_tasks"
             | "ai_embed"
             | "sample"
             | "python_map"
