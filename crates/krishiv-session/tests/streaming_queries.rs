@@ -13,9 +13,10 @@ use futures::executor::block_on;
 use krishiv_common::config::Config;
 use krishiv_common::error::KrishivError;
 use krishiv_session::auth::{Role, RolePolicy};
+use krishiv_session::stream::StreamingQuery;
 use krishiv_session::{
-    AccessDecision, AccessPolicy, BoxFuture, DataFrame, ForeachWriter, PathPrefixPolicy,
-    PolicyVersion, Principal, PrincipalKind, Privilege, Securable, Session, StreamingQuery,
+    AccessDecision, AccessPolicy, BoxFuture, DataFrame, EngineRuntime, ForeachWriter,
+    PathPrefixPolicy, PolicyVersion, Principal, PrincipalKind, Privilege, Securable, Session,
 };
 
 /// Five rows an epoch: `value` 0, 1, 2 and so on, one timestamp for each epoch.
@@ -469,4 +470,91 @@ fn foreach_gets_every_row() {
         query.stop().await
     })
     .unwrap();
+}
+
+#[test]
+fn a_rate_query_runs() {
+    let s = Session::new().unwrap();
+    block_on(async {
+        let ticks = s.read_stream().format("rate").option("rowsPerSecond", "50");
+        let writer = ticks.load()?.write_stream().format("memory");
+        let query = writer.query_name("rated").start().await?;
+        filled(&s, "rated", 5).await?;
+        query.stop().await
+    })
+    .unwrap();
+}
+
+/// A socket stream of `port` on this machine.
+fn lines(s: &Session, port: u16) -> DataFrame {
+    s.read_stream()
+        .format("socket")
+        .option("host", "127.0.0.1")
+        .option("port", &port.to_string())
+        .load()
+        .unwrap()
+}
+
+#[test]
+fn a_socket_query_reads_the_lines_of_a_server() {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    // The connection stays open until the test ends: a closed one is the end of the source.
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let served = std::thread::spawn(move || {
+        let (mut client, _) = server.accept().unwrap();
+        std::io::Write::write_all(&mut client, b"a\nb\nc\n").unwrap();
+        let _ = wait.recv();
+    });
+    let s = Session::new().unwrap();
+    block_on(async {
+        let writer = lines(&s, port).write_stream().format("memory");
+        let query = writer.query_name("heard").start().await?;
+        filled(&s, "heard", 3).await?;
+        let abc = "SELECT * FROM heard WHERE value IN ('a', 'b', 'c')";
+        assert_eq!(s.sql(abc).await?.count().await?, 3);
+        query.stop().await
+    })
+    .unwrap();
+    drop(done);
+    served.join().unwrap();
+}
+
+#[test]
+fn a_socket_query_is_refused_where_an_egress_policy_is_enforced() {
+    let runtime = EngineRuntime::builder()
+        .config("krishiv.io.egress.privateAddresses", "deny")
+        .build()
+        .unwrap();
+    let s = Session::builder().runtime(runtime).build().unwrap();
+    let writer = lines(&s, 1).write_stream().format("noop");
+    let refused = block_on(writer.start()).unwrap_err();
+    assert_eq!(refused.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+    assert!(
+        refused.to_string().contains("krishiv.io.egress"),
+        "{refused}"
+    );
+    assert!(s.streams().active().is_empty());
+}
+
+#[test]
+fn a_socket_stream_checks_its_options_and_schema_at_load() {
+    let s = Session::new().unwrap();
+    let class = |reader: krishiv_session::DataStreamReader| {
+        reader.load().unwrap_err().error_class().name().to_owned()
+    };
+    let socket = || s.read_stream().format("socket");
+    assert_eq!(class(socket()), "_LEGACY_ERROR_TEMP_1295");
+    let hosted = || socket().option("host", "localhost");
+    assert_eq!(class(hosted()), "_LEGACY_ERROR_TEMP_1296");
+    let full = || hosted().option("port", "9999");
+    let bad = full().option("includeTimestamp", "maybe");
+    assert_eq!(class(bad), "_LEGACY_ERROR_TEMP_1297");
+    // The schema is refused before the options are looked at.
+    let schema = socket().schema_ddl("a INT").unwrap();
+    assert_eq!(class(schema), "_LEGACY_ERROR_TEMP_2242");
+    let stamped = full().option("includeTimestamp", "true").load().unwrap();
+    let schema = block_on(stamped.schema()).unwrap();
+    let names: Vec<_> = schema.fields().iter().map(|f| f.name()).collect();
+    assert_eq!(names, ["value", "timestamp"]);
 }

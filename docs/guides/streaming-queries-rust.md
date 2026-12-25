@@ -52,7 +52,7 @@ The `memory` table grows for as long as the query runs, so use it for tests and 
 
 | Part | Runs | Refused at `start()` |
 |---|---|---|
-| Source | `rate-micro-batch` | every other source, and tables |
+| Source | `rate`, `rate-micro-batch`, `socket` (for tests only: its lines cannot be read again) | every other source, and tables; `socket` where an egress policy is enforced (`krishiv.io.egress.privateAddresses` = `deny`, the server's default) |
 | Between them | projections and filters | every other operator (aggregations, joins, deduplication); subqueries; functions such as `rand()` whose result changes on each call |
 | Sink | `memory`, `console`, `noop`, `foreach`, `foreach_batch` | files, `to_table`, and any sink with `partition_by` |
 | Trigger | processing time, once, available now | continuous |
@@ -101,6 +101,8 @@ Start the same query with the same location again, and it goes on after the last
 and gets a new `run_id()`. A batch that was written but not committed before the stop comes again with the same number
 and the same rows, so the sink still has to accept a repeated batch.
 
+- A `socket` query goes on with the lines its new connection sends. If it stopped with a batch not committed, its next
+  start fails, because the lines of that batch are gone: use a new location.
 - Without the option, `spark.sql.streaming.checkpointLocation` names a parent folder. Each query gets a folder in it with
   the query's name. A query without a name gets a new folder at each start, so it does not go on after a restart.
 - With neither, the checkpoint is temporary and is deleted with the query.

@@ -6,11 +6,12 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use arrow_array::RecordBatch;
+use arrow_schema::SchemaRef;
 use futures::future::{BoxFuture, FutureExt as _};
 use krishiv_memory::SystemClock;
 use krishiv_plan_codec::ReaderFeatures;
 use krishiv_state::StateSnapshot;
-use krishiv_types::stream::{QueryId, SourceId};
+use krishiv_types::stream::{QueryId, SourceId, SourceOffset, SplitId};
 use object_store::memory::InMemory;
 use object_store::path::Path;
 
@@ -22,6 +23,8 @@ use crate::lower::tests::{leaf, lowered};
 use crate::recovery::VerifyError;
 use crate::sinks::foreach::ForeachBatchSink;
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
+use crate::source::{ReadUnit, SplitReader, StreamSource};
+use crate::source_ids::PlanSources;
 use crate::sources::memory::MemorySource;
 
 struct Checks;
@@ -117,6 +120,7 @@ impl Query {
                 key_group_hash: 1,
                 key_groups: 128,
                 plan_features: ReaderFeatures::all(),
+                sources: PlanSources::Unnamed(1),
                 started_at_ms: 1_765_000_000_000,
             },
             key_group_ranges: 2,
@@ -182,7 +186,8 @@ async fn a_restart_continues_after_the_last_manifest() {
     assert_eq!(calls.seen()[0], (0, vec![1, 2]));
     let first = query.end(0).await;
     assert!(matches!(first.reason, EndReason::Graceful));
-    assert_eq!(first.verify, VerifyOutcome::Full);
+    // A `Structure` start without state owes no `Full` check (S0 §5.4 step 3a).
+    assert_eq!(first.verify, VerifyOutcome::NotNeeded);
     assert!(first.last_manifest.is_some());
     let epochs = query.names("epochs/").await.len();
     assert_eq!(query.names("commits/").await.len(), epochs);
@@ -322,6 +327,109 @@ async fn a_continuous_trigger_is_refused_before_anything_is_written() {
     assert!(error.contains("continuous"), "{error}");
     assert!(!started);
     assert!(query.names("").await.is_empty());
+}
+
+/// A memory source that refuses the bounded triggers, as an inbox source does.
+#[derive(Debug)]
+struct Unbounded(Arc<MemorySource>);
+
+type Offsets = BTreeMap<SplitId, SourceOffset>;
+
+impl StreamSource for Unbounded {
+    fn id(&self) -> SourceId {
+        self.0.id()
+    }
+    fn schema(&self) -> SchemaRef {
+        self.0.schema()
+    }
+    fn replayable(&self) -> bool {
+        self.0.replayable()
+    }
+    fn refuses_bounded_triggers(&self) -> bool {
+        true
+    }
+    fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>, KrishivError>> {
+        self.0.splits()
+    }
+    fn initial_offset(
+        &self,
+        split: SplitId,
+        at_query_start: bool,
+    ) -> BoxFuture<'_, Result<SourceOffset, KrishivError>> {
+        self.0.initial_offset(split, at_query_start)
+    }
+    fn latest_offset<'a>(
+        &'a self,
+        start: &'a Offsets,
+        limit: &'a ReadLimit,
+    ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
+        self.0.latest_offset(start, limit)
+    }
+    fn read_units(
+        &self,
+        split: SplitId,
+        from: SourceOffset,
+        to: Option<SourceOffset>,
+    ) -> BoxFuture<'_, Result<Vec<ReadUnit>, KrishivError>> {
+        self.0.read_units(split, from, to)
+    }
+    fn reader(&self, unit: ReadUnit) -> BoxFuture<'_, Result<Box<dyn SplitReader>, KrishivError>> {
+        self.0.reader(unit)
+    }
+    fn combine_positions(
+        &self,
+        split: SplitId,
+        units: &[(ReadUnit, SourceOffset)],
+    ) -> Result<SourceOffset, KrishivError> {
+        self.0.combine_positions(split, units)
+    }
+    fn committed<'a>(&'a self, offsets: &'a Offsets) -> BoxFuture<'a, Result<(), KrishivError>> {
+        self.0.committed(offsets)
+    }
+    fn committed_is_destructive(&self) -> bool {
+        self.0.committed_is_destructive()
+    }
+}
+
+/// Such a run would end at once and report success without reading a message (design
+/// 0.4-queues §3).
+#[tokio::test]
+async fn a_source_can_refuse_the_bounded_triggers() {
+    for trigger in [StreamTrigger::AvailableNow, StreamTrigger::Once] {
+        let query = Query::new();
+        query.source.add(rows(&[1])).unwrap();
+        let calls = Arc::new(Calls::default());
+        let mut run = query.run(calls.sink(), trigger);
+        let source = Arc::new(Unbounded(Arc::clone(&query.source)));
+        run.lowered = lowered(leaf(), source, vec![0]).unwrap();
+        let mut started = false;
+        let refused = run_query(run, &Checks, &Env::default(), |_| started = true).await;
+        let error = refused.unwrap_err();
+        assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+        assert!(error.to_string().contains("AvailableNow"), "{error}");
+        assert!(!started, "{trigger:?}");
+        assert!(query.names("").await.is_empty(), "{trigger:?}");
+    }
+}
+
+/// Only the bounded triggers are refused: with another one the same source starts.
+#[tokio::test]
+async fn a_source_that_refuses_the_bounded_triggers_runs_with_another() {
+    let query = Query::new();
+    let calls = Arc::new(Calls::default());
+    let mut run = query.run(
+        calls.sink(),
+        StreamTrigger::ProcessingTime { interval_ms: 0 },
+    );
+    let source = Arc::new(Unbounded(Arc::clone(&query.source)));
+    run.lowered = lowered(leaf(), source, vec![0]).unwrap();
+    let mut started = false;
+    let end = run_query(run, &Checks, &Env::default(), |cancel| {
+        started = true;
+        cancel.cancel();
+    })
+    .await;
+    assert!(started && end.is_ok(), "{end:?}");
 }
 
 /// Spark pins `relevantSQLConfs` in the first record: a session that changed one later does not

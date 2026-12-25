@@ -61,6 +61,8 @@ fn the_three_files_round_trip_at_their_paths() {
             b_max: 9,
             cleanup_floor: 7,
         }),
+        sources: vec![source(2, Some("b")), source(0, Some("a"))],
+        next_source_id: 3,
     };
     let bytes = r.encode(W).unwrap_or_default();
     assert_eq!(GenerationRestore::decode(&bytes), Ok(r));
@@ -190,4 +192,39 @@ fn a_damaged_record_names_the_file() {
         cause.contains("generation 6") && cause.contains("generations/6"),
         "{cause}"
     );
+}
+
+fn source(id: u32, name: Option<&str>) -> SourceEntry {
+    SourceEntry {
+        id: krishiv_types::stream::SourceId(id),
+        name: name.map(str::to_owned),
+    }
+}
+
+/// Design D9: the sources read back with and without names, and a list that contradicts itself is
+/// refused, but not as damage.
+#[test]
+fn the_restore_file_carries_the_sources() {
+    let restore = |sources: Vec<SourceEntry>| GenerationRestore {
+        restored_from: None,
+        fall_back: None,
+        sources,
+        next_source_id: 2,
+    };
+    let r = restore(vec![source(1, None), source(0, None)]);
+    let bytes = r.encode(W).unwrap();
+    assert_eq!(GenerationRestore::decode(&bytes), Ok(r));
+    assert!(!String::from_utf8_lossy(&bytes).contains("name"));
+
+    for bad in [
+        vec![source(0, None), source(0, None)],
+        vec![source(0, Some("a")), source(1, Some("a"))],
+        vec![source(0, Some("a")), source(1, None)],
+        vec![source(2, None)],
+    ] {
+        let bytes = restore(bad).encode(W).unwrap();
+        let e = GenerationRestore::decode(&bytes).unwrap_err();
+        assert!(matches!(e, CheckpointFileError::Body { .. }), "{e}");
+        assert!(!e.is_corrupt());
+    }
 }

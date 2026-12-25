@@ -18,6 +18,13 @@ fn split(source: u32, name: &str) -> SourceSplit {
     }
 }
 
+fn source(id: u32, name: Option<&str>) -> SourceEntry {
+    SourceEntry {
+        id: SourceId(id),
+        name: name.map(str::to_owned),
+    }
+}
+
 fn record(epoch: u64) -> EpochRecord {
     EpochRecord {
         profile: krishiv_types::stream::ProfileKind::EpochBatched,
@@ -29,6 +36,7 @@ fn record(epoch: u64) -> EpochRecord {
                 for_eviction_us: 60_000_000,
             },
         },
+        sources: vec![source(1, None), source(0, None)],
         end_offsets: Some(BTreeMap::from([
             (split(0, "t-0"), SourceOffset::new(1, b"\x00\x09")),
             (split(1, "t-0"), SourceOffset::new(2, b"x")),
@@ -61,8 +69,52 @@ fn record_round_trips_in_both_profiles() {
     };
     let back = decode_record(&encode_record(&continuous, writer()).unwrap()).unwrap();
     assert_eq!(back.body, continuous);
+
+    let named = EpochRecord {
+        sources: vec![source(1, Some("orders")), source(0, Some("users"))],
+        ..record(4)
+    };
+    let back = decode_record(&encode_record(&named, writer()).unwrap()).unwrap();
+    assert_eq!(back.body, named);
     assert_eq!(record_path(EpochId(4)), "epochs/4.json");
     assert_eq!(cut_path(EpochId(4)), "epochs/4.cut.json");
+}
+
+/// Design D9: a source list that contradicts itself or the offsets is refused.
+#[test]
+fn a_record_with_a_wrong_source_list_is_refused() {
+    for (sources, want) in [
+        (
+            vec![source(0, None), source(0, None)],
+            "id 0 is listed twice",
+        ),
+        (
+            vec![source(0, Some("a")), source(1, Some("a"))],
+            "name `a` is listed twice",
+        ),
+        (
+            vec![source(0, Some("a")), source(1, None)],
+            "some sources are named",
+        ),
+        (vec![source(0, None)], "source id 1, which `sources`"),
+        (Vec::new(), "source id 0, which `sources`"),
+    ] {
+        let bad = EpochRecord {
+            sources,
+            ..record(3)
+        };
+        let e = decode_record(&encode_record(&bad, writer()).unwrap()).unwrap_err();
+        assert!(matches!(e, CheckpointFileError::Body { .. }), "{e}");
+        assert!(e.to_string().contains(want), "{e}");
+    }
+    // A split's start alone is checked too.
+    let bad = EpochRecord {
+        sources: vec![source(0, None)],
+        end_offsets: None,
+        ..record(3)
+    };
+    let e = decode_record(&encode_record(&bad, writer()).unwrap()).unwrap_err();
+    assert!(e.to_string().contains("source id 1"), "{e}");
 }
 
 #[test]
@@ -209,6 +261,10 @@ fn t18_records_match_spark_offset_log() {
                         for_eviction_us: ms("batchWatermarkMs"),
                     },
                 },
+                sources: end_offsets
+                    .keys()
+                    .map(|s| source(s.source.0, None))
+                    .collect(),
                 end_offsets: Some(end_offsets),
                 start_offsets: BTreeMap::new(),
                 static_versions: BTreeMap::new(),

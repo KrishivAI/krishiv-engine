@@ -345,7 +345,7 @@ impl<'a> ContinuousLoop<'a> {
         // stored record's starts are known (no start asked again).
         let mut listed = Vec::new();
         for source in &self.core.config.sources {
-            listed.extend(io.splits(*source).await?);
+            listed.extend(io.splits(source.id).await?);
         }
         let first = self.next;
         let mut stored_starts: BTreeMap<SourceSplit, (EpochId, SourceOffset)> = BTreeMap::new();
@@ -571,6 +571,7 @@ impl<'a> ContinuousLoop<'a> {
                 batch_timestamp_us: self.start_timestamp_us.saturating_add(since_start),
                 watermark: self.watermarks.next_record_view(),
             },
+            sources: self.core.config.sources.clone(),
             end_offsets: None,
             start_offsets,
             static_versions: BTreeMap::new(),
@@ -635,7 +636,7 @@ impl<'a> ContinuousLoop<'a> {
         // runs): a listed split it never saw joins the found ones. Found splits live in memory
         // only; after a failure `begin` lists them again, as no record holds their start.
         for source in &self.core.config.sources {
-            for split in io.splits(*source).await? {
+            for split in io.splits(source.id).await? {
                 let known = self.positions.contains_key(&split)
                     || self.ended.contains(&split)
                     || self.moved.contains_key(&split)
