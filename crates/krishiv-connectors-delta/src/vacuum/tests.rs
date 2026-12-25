@@ -276,7 +276,11 @@ fn log_paths_become_decoded_root_relative_paths() {
     // An unreadable path stops the VACUUM.
     for raw in ["x.parquet?y", "x.parquet#y", "http://[::1/x"] {
         let err = relative_path(&r, raw).unwrap_err();
-        assert_eq!(err.error_class(), ErrorClass::InternalError, "{raw}");
+        assert_eq!(
+            err.error_class(),
+            ErrorClass::KrishivDeltaVacuumPathUnreadable,
+            "{raw}"
+        );
     }
     // The same characters, encoded or not, are the same path.
     let spelled = root("file:///data/p=1/t/");
@@ -429,6 +433,25 @@ fn an_unknown_deletion_vector_storage_type_stops_the_vacuum() {
     );
     let err = valid_of(&f, 0).unwrap_err();
     assert_eq!(err.error_class(), ErrorClass::InternalError, "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_log_path_the_disk_refuses_keeps_the_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().canonicalize().unwrap();
+    std::os::unix::fs::symlink(at.join("loop"), at.join("loop")).unwrap();
+    let r = TableRoot::new(Url::from_directory_path(&at).unwrap());
+    let err = relative_path(&r, "loop/x.parquet").unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivDeltaVacuumPathUnreadable
+    );
+    let text = err.to_string();
+    assert!(
+        text.contains("loop/x.parquet") && text.contains("too many links"),
+        "{text}"
+    );
 }
 
 fn fixtures() -> std::path::PathBuf {

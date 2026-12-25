@@ -43,6 +43,14 @@ pub fn inherited() -> Option<Inherited> {
 /// builds), waiting for it; `None` when no thread can be started. A panic
 /// in `f` is resumed on the calling thread.
 pub fn on_big_stack<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> {
+    try_on_big_stack(f).ok()
+}
+
+/// [`on_big_stack`], keeping the reason when no thread can be started.
+///
+/// # Errors
+/// The operating system's error for the thread it refused.
+pub fn try_on_big_stack<T: Send>(f: impl FnOnce() -> T + Send) -> std::io::Result<T> {
     let size = if cfg!(debug_assertions) {
         64 << 20
     } else {
@@ -56,13 +64,10 @@ pub fn on_big_stack<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> {
             .spawn_scoped(scope, move || {
                 INHERITED.with(|c| *c.borrow_mut() = inherited);
                 f()
-            })
-            .ok()?;
-        Some(
-            handle
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-        )
+            })?;
+        Ok(handle
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
     })
 }
 
@@ -82,5 +87,6 @@ mod tests {
     #[test]
     fn runs_and_returns() {
         assert_eq!(super::on_big_stack(|| 6 * 7), Some(42));
+        assert_eq!(super::try_on_big_stack(|| 6 * 7).ok(), Some(42));
     }
 }

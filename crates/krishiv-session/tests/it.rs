@@ -796,6 +796,8 @@ mod vector_topk;
 mod views_alter;
 #[path = "views_schema_binding.rs"]
 mod views_schema_binding;
+#[path = "warehouse_restart.rs"]
+mod warehouse_restart;
 #[path = "width_bucket.rs"]
 mod width_bucket;
 #[path = "window_agg_order_by.rs"]

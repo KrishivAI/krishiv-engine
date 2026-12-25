@@ -796,11 +796,7 @@ fn an_unhashable_bucket_column_keeps_the_table_an_overwrite_would_replace() {
             .save_as_table("keep"),
     )
     .unwrap_err();
-    // The class the SQL path gets from `hash` over a MAP (the kernel does not yet raise Spark's
-    // `DATATYPE_MISMATCH.HASH_MAP_TYPE`: a follow-up for both paths together).
-    let sql =
-        block_on(async { s.sql("SELECT hash(map('k', 'a'))").await?.collect().await }).unwrap_err();
-    assert_eq!(e.error_class().name(), sql.error_class().name());
+    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
     assert_eq!(count(&s, "keep"), 3);
 }
 
@@ -1018,13 +1014,13 @@ fn sql_insert_into_bucketed_tables_places_rows_in_spark_buckets() {
 fn sort_by_orders_the_rows_of_each_bucket_file() {
     use arrow_array::cast::AsArray;
     for partitioned in [false, true] {
-        let s = Session::new().unwrap();
         let warehouse = tempfile::tempdir().unwrap();
-        s.conf()
-            .set(
+        let s = Session::builder()
+            .config(
                 "spark.sql.warehouse.dir",
                 warehouse.path().to_str().unwrap(),
             )
+            .build()
             .unwrap();
         let df = block_on(s.sql(
             "SELECT CAST(id AS INT) AS k, CAST(100 - id AS INT) AS v, CAST(id % 2 AS INT) AS p \

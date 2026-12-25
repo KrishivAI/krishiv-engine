@@ -273,13 +273,10 @@ impl DirectoryWrite {
         let (dead_jobs, dead_records) = self.dead_writers(io).await?;
         if let Some(me) = writers::current() {
             // Best effort: without the record a killed write is swept after the grace only.
-            let _ = io
-                .put_object(
-                    &self.store,
-                    &writers::record_path(&self.dir, &self.job_uuid),
-                    Bytes::from(me),
-                )
-                .await;
+            let record = writers::record_path(&self.dir, &self.job_uuid);
+            if let Err(e) = io.put_object(&self.store, &record, Bytes::from(me)).await {
+                tracing::warn!(error = %e, path = %record, "could not record the writer");
+            }
         }
         // The staging files of an upload that never completed are hidden from listings (PY-054):
         // the store that staged them deletes those of a dead writer at once, and on an overwrite
@@ -310,7 +307,7 @@ impl DirectoryWrite {
                 let marker = self.dir.clone().join(SUCCESS_MARKER);
                 // Best effort: a marker that stays is rewritten by this write's commit.
                 if matches!(io.head(&self.store, &marker).await, Ok(Some(_))) {
-                    let _ = io.delete(&self.store, &marker).await;
+                    self.clean_up(io, &marker).await;
                 }
             }
             let seen: std::collections::HashSet<&str> =
@@ -381,7 +378,7 @@ impl DirectoryWrite {
         let own = writers::record_path(&self.dir, &self.job_uuid);
         let dead = self.log.iter().flat_map(|l| l.dead_records.iter());
         for p in std::iter::once(&own).chain(dead) {
-            let _ = io.delete(&self.store, p).await;
+            self.clean_up(io, p).await;
         }
     }
 
@@ -807,14 +804,21 @@ impl DirectoryWrite {
     /// Best effort: deletes the files this write produced, after a failure before anything is
     /// published. A delete that fails leaves the file to the next overwrite or orphan sweep.
     async fn delete_new_files(&self, io: &IoContext, files: &[WrittenFileInfo]) {
-        let deletes: Vec<_> = files
-            .iter()
-            .map(|f| io.delete(&self.store, &f.path))
-            .collect();
-        let _ = futures::stream::iter(deletes)
+        let deletes: Vec<_> = files.iter().map(|f| self.clean_up(io, &f.path)).collect();
+        futures::stream::iter(deletes)
             .buffer_unordered(PARALLEL_DELETES)
-            .collect::<Vec<_>>()
+            .collect::<()>()
             .await;
+    }
+
+    /// Deletes an object the write no longer needs. The write goes on when that fails: the object
+    /// stays on the store, so the failure is logged and counted (`cleanup_deletes_failed`).
+    async fn clean_up(&self, io: &IoContext, path: &Path) {
+        if let Err(e) = io.delete(&self.store, path).await {
+            let cause = e.cause().map(ToString::to_string);
+            tracing::warn!(error = %e, cause, %path, "could not delete a file while cleaning up");
+            io.count(|c| &c.cleanup_deletes_failed, 1);
+        }
     }
 
     /// The old objects a dynamic overwrite replaces: everything already

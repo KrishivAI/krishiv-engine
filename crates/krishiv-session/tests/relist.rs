@@ -50,6 +50,15 @@ impl Table {
     }
 }
 
+/// A session whose footer reads do not cover the file: a small file read whole with its footer is
+/// kept in memory and answers the query after it was deleted.
+fn reader() -> Session {
+    Session::builder()
+        .config("krishiv.io.footerReadBytes", "64")
+        .build()
+        .unwrap()
+}
+
 fn parquet_files(dir: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(dir)
         .unwrap()
@@ -77,7 +86,7 @@ fn longs(df: &DataFrame) -> Result<Vec<i64>, KrishivError> {
 fn a_query_reads_the_files_that_replaced_the_listed_ones() {
     let t = Table::new();
     t.put("old.parquet", "SELECT id AS v FROM range(0, 3, 1, 1)");
-    let s = Session::new().unwrap();
+    let s = reader();
     let df = t.frame(&s, "v");
     t.put("new.parquet", "SELECT id AS v FROM range(10, 12, 1, 1)");
     t.remove("old.parquet");
@@ -90,7 +99,7 @@ fn a_count_counts_the_files_that_replaced_the_listed_ones() {
     let t = Table::new();
     t.put("a.parquet", "SELECT id AS v FROM range(0, 3, 1, 1)");
     t.put("b.parquet", "SELECT id AS v FROM range(0, 4, 1, 1)");
-    let s = Session::new().unwrap();
+    let s = reader();
     let df = t.frame(&s, "count(*)");
     t.put("c.parquet", "SELECT id AS v FROM range(0, 5, 1, 1)");
     t.remove("a.parquet");
@@ -104,7 +113,7 @@ fn files_of_another_type_are_not_read_in_place_of_the_listed_ones() {
     for select in ["v", "max(v)"] {
         let t = Table::new();
         t.put("old.parquet", "SELECT id AS v FROM range(0, 3, 1, 1)");
-        let s = Session::new().unwrap();
+        let s = reader();
         let df = t.frame(&s, select);
         t.put("new.parquet", "SELECT 'x' AS v FROM range(0, 3, 1, 1)");
         t.remove("old.parquet");
@@ -120,7 +129,7 @@ fn a_dropped_directory_is_reported_by_the_file_the_query_lost() {
         let t = Table::new();
         t.put("a.parquet", "SELECT id AS v FROM range(0, 3, 1, 1)");
         t.put("b.parquet", "SELECT id AS v FROM range(0, 3, 1, 1)");
-        let s = Session::new().unwrap();
+        let s = reader();
         let df = t.frame(&s, select);
         std::fs::remove_dir_all(t.dir()).unwrap();
         let e = longs(&df).unwrap_err();

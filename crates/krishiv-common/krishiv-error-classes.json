@@ -158,6 +158,12 @@
     ],
     "sqlState" : "22003"
   },
+  "KRISHIV_DELTA_VACUUM_PATH_UNREADABLE" : {
+    "message" : [
+      "VACUUM cannot read the path <path> in the Delta log: <reason>. No file was deleted."
+    ],
+    "sqlState" : "22000"
+  },
   "KRISHIV_EXPERIMENTAL_FEATURE_DISABLED" : {
     "message" : [
       "The feature <feature> is experimental and off. Set \"<key>\" to \"true\" to use it."
@@ -465,6 +471,13 @@
       "The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>"
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_LISTENER_IO_ERROR" : {
+    "message" : [
+      "The Spark Connect listener failed while trying to <operation>: <reason>. Check that the address is free and that the process may use it."
+    ],
+    "sqlState" : "58030",
+    "audience" : "operator"
   },
   "KRISHIV_LOOKUP_JOIN_UNSUPPORTED" : {
     "message" : [
@@ -926,6 +939,12 @@
       "requirement failed: <message>"
     ],
     "sqlState" : "22023"
+  },
+  "KRISHIV_THREAD_START_FAILED" : {
+    "message" : [
+      "The operating system refused a new thread for <purpose>. Run fewer queries at once, or raise the thread and memory limits of the process."
+    ],
+    "sqlState" : "53000"
   },
   "KRISHIV_TIME_TRAVEL_NOT_FOUND" : {
     "message" : [

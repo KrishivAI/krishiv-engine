@@ -209,6 +209,14 @@ SQLSTATE `22003`.
 The remainder of <dividend> divided by <divisor> needs an integral quotient of more than 39 significant digits, so it cannot be computed (Spark raises `ArithmeticException: Division impossible` here in every mode).
 ~~~
 
+## KRISHIV_DELTA_VACUUM_PATH_UNREADABLE
+
+SQLSTATE `22000`.
+
+~~~text
+VACUUM cannot read the path <path> in the Delta log: <reason>. No file was deleted.
+~~~
+
 ## KRISHIV_EXPERIMENTAL_FEATURE_DISABLED
 
 SQLSTATE `0A000`.
@@ -610,6 +618,14 @@ SQLSTATE `0A000`.
 
 ~~~text
 The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>
+~~~
+
+## KRISHIV_LISTENER_IO_ERROR
+
+SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The Spark Connect listener failed while trying to <operation>: <reason>. Check that the address is free and that the process may use it.
 ~~~
 
 ## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.JOIN_TYPE
@@ -1202,6 +1218,14 @@ SQLSTATE `0A000`.
 
 ~~~text
 The join with <relation> FOR SYSTEM_TIME AS OF <timeColumn> cannot be a temporal join: the <side> side has no watermark. Declare one with WATERMARK or withWatermark.
+~~~
+
+## KRISHIV_THREAD_START_FAILED
+
+SQLSTATE `53000`.
+
+~~~text
+The operating system refused a new thread for <purpose>. Run fewer queries at once, or raise the thread and memory limits of the process.
 ~~~
 
 ## KRISHIV_TIME_TRAVEL_NOT_FOUND

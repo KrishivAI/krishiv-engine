@@ -693,7 +693,15 @@ fn the_embedded_arrow_schema_names_no_view_types() {
     let s: ArrayRef = Arc::new(StringViewArray::from(vec!["a"]));
     let b: ArrayRef = Arc::new(BinaryViewArray::from_iter_values([b"b"]));
     let nested: ArrayRef = Arc::new(
-        StructArray::try_from(vec![("s", Arc::clone(&s)), ("b", Arc::clone(&b))]).expect("struct"),
+        StructArray::try_new(
+            Fields::from(vec![
+                Field::new("s", DataType::Utf8View, true),
+                Field::new("b", DataType::BinaryView, true),
+            ]),
+            vec![Arc::clone(&s), Arc::clone(&b)],
+            None,
+        )
+        .expect("struct"),
     );
     let batch = RecordBatch::try_from_iter([("s", s), ("b", b), ("n", nested)]).expect("batch");
     let file = write(&[batch], &options(&[])).expect("write");

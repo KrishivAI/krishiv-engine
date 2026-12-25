@@ -1254,8 +1254,8 @@ impl Session {
                             }
                         })
                     };
-                    // A bucket column `hash` cannot take (a MAP, inside or not): refused as the SQL path's
-                    // `hash` refuses it, before the drop.
+                    // A bucket column `hash` cannot take (a MAP, inside or not): refused
+                    // before the drop.
                     for c in &b.clustered_by {
                         if find(&c.value).is_some_and(|f| arrow_type_has_map(f.data_type())) {
                             return Err(krishiv_common::error::KrishivUnsupportedFeature {

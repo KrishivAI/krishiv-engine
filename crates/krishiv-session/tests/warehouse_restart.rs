@@ -57,14 +57,23 @@ fn a_restart_keeps_the_files_and_loses_the_tables_and_views() {
     refused(&s, &create, "LOCATION_ALREADY_EXISTS");
 
     let at = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
-    rows(&s, &format!("CREATE TABLE t USING parquet LOCATION '{}'", at("t")));
+    rows(
+        &s,
+        &format!("CREATE TABLE t USING parquet LOCATION '{}'", at("t")),
+    );
     assert_eq!(rows(&s, "SELECT * FROM t"), 3);
     // A database other than `default` has a folder of its own, and the database has to be created again.
     rows(&s, "CREATE DATABASE d");
-    rows(&s, &format!("CREATE TABLE d.t USING parquet LOCATION '{}'", at("d.db/t")));
+    rows(
+        &s,
+        &format!("CREATE TABLE d.t USING parquet LOCATION '{}'", at("d.db/t")),
+    );
     assert_eq!(rows(&s, "SELECT * FROM d.t"), 3);
     // A partitioned table has no partitions until they are recovered.
-    rows(&s, &format!("CREATE TABLE pt USING parquet LOCATION '{}'", at("pt")));
+    rows(
+        &s,
+        &format!("CREATE TABLE pt USING parquet LOCATION '{}'", at("pt")),
+    );
     assert_eq!(rows(&s, "SELECT * FROM pt"), 0);
     rows(&s, "MSCK REPAIR TABLE pt");
     assert_eq!(rows(&s, "SELECT * FROM pt"), 3);

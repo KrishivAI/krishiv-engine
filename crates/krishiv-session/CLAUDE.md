@@ -64,7 +64,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/metric_view.rs` `parse_metric_view_yaml`
 - `src/table_commands/metric_view.rs` `exec_create_metric_view`
 - `src/partition_keys.rs` the partition columns of `key=value` directories, for a `CREATE TABLE... LOCATION` without columns
-- `src/partitions.rs` partitioned and bucketed tables
+- `src/partitions.rs` partitioned and bucketed tables; `partitions/paths.rs` partition directory names
 - `src/column_stats.rs` `ANALYZE TABLE.. FOR COLUMNS`
 - `src/table_commands/row_level.rs` copy-on-write `DELETE`/`UPDATE` on a table whose provider offers `TableProvider::row_level`
 - `src/table_commands/merge.rs` copy-on-write `MERGE INTO` over the same `RowLevelTable`, generic over the table

@@ -385,6 +385,8 @@ pub struct IoCounters {
     pub uploads_completed: AtomicU64,
     /// Multipart uploads aborted.
     pub uploads_aborted: AtomicU64,
+    /// Clean-up deletes of a write that failed (the objects stay on the store).
+    pub cleanup_deletes_failed: AtomicU64,
     /// Latency of every read attempt (ranged `GET`s and metadata requests)
     /// to a remote store (`StoreId::is_remote`), from its lane permit to its
     /// last byte ([`latency`]).

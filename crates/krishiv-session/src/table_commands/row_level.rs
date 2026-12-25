@@ -782,7 +782,7 @@ impl Session {
             let counted = self
                 .hidden_frame(&whole, Arc::clone(&whole_entry), with_row_id)
                 .alias(alias)
-                .filter(crate::functions::expr(hit)?)
+                .filter(crate::functions::expr_with(hit, parser)?)
                 .agg([crate::functions::expr("count(*)")?]);
             let batches = counted.collect().await?;
             hit_count(&batches)?
@@ -1083,7 +1083,6 @@ fn contains_integral_or_decimal(t: &DataType) -> bool {
     }
 }
 
-/// The touched files (each once) and the total hit count of the find query's rows.
 /// The one `count(*)` row of the hit-count query.
 fn hit_count(batches: &[RecordBatch]) -> Result<u64, KrishivError> {
     let mut hits = 0_u64;
@@ -1099,6 +1098,7 @@ fn hit_count(batches: &[RecordBatch]) -> Result<u64, KrishivError> {
     Ok(hits)
 }
 
+/// The touched files (each once) and the total hit count of the find query's rows.
 fn touched_files(batches: &[RecordBatch]) -> Result<(Vec<Vec<u8>>, u64), KrishivError> {
     let mut files = Vec::new();
     let mut hits = 0_u64;
