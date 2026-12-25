@@ -177,7 +177,9 @@ fn each_kind_maps_to_its_class() {
         ),
     ];
     for (e, want) in cases {
-        assert_eq!(class(&krishiv_error("range", &o, &e)), want, "{e}");
+        let error = krishiv_error("range", &o, &e);
+        assert_eq!(class(&error), want, "{e}");
+        assert!(error.to_string().contains("range"), "{error}");
     }
 }
 

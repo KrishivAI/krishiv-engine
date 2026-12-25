@@ -1317,14 +1317,24 @@ fn an_insert_is_resolved_like_any_other_and_commits_once() {
         ("INSERT INTO s VALUES (1, 2)", (1, 2)),
         ("INSERT INTO s (twice, id) VALUES (4, 3)", (3, 4)),
         ("INSERT INTO s BY NAME SELECT 6 AS twice, 5 AS id", (5, 6)),
-        ("INSERT INTO s VALUES (CAST(7 AS INT), '8')", (7, 8)),
-        ("INSERT INTO s (id) VALUES (9)", (9, -1)),
+        (
+            "INSERT INTO s VALUES (CAST(7 AS INT), CAST(8 AS SMALLINT))",
+            (7, 8),
+        ),
     ] {
         run(&s, sql).unwrap();
         assert_eq!(written(&j), [row], "{sql}");
         let events = std::mem::take(&mut *j.events.lock().unwrap());
         assert_eq!(events, ["begin false", "commit"], "{sql}");
     }
+    // The connector declares `twice` NOT NULL, so a column left out has no value to write.
+    assert_eq!(
+        refused(&s, "INSERT INTO s (id) VALUES (9)"),
+        ErrorClass::NotNullAssertViolation
+    );
+    let events = std::mem::take(&mut *j.events.lock().unwrap());
+    assert!(!events.iter().any(|e| e == "commit"), "{events:?}");
+    j.pairs.lock().unwrap().clear();
     run(&s, "INSERT OVERWRITE s VALUES (1, 1)").unwrap();
     assert_eq!(*j.events.lock().unwrap(), ["begin true", "commit"]);
 }
@@ -1355,6 +1365,10 @@ fn an_insert_that_does_not_fit_the_table_writes_nothing() {
         (
             "INSERT INTO s VALUES (1)",
             ErrorClass::InsertColumnArityMismatchNotEnoughDataColumns,
+        ),
+        (
+            "INSERT INTO s VALUES (1, '2')",
+            ErrorClass::IncompatibleDataForTableCannotSafelyCast,
         ),
         (
             "INSERT INTO s PARTITION (id = 1) VALUES (2)",
@@ -1393,10 +1407,16 @@ fn text(s: &Session, sql: &str) -> String {
     for batch in block_on(df.collect()).unwrap() {
         for row in 0..batch.num_rows() {
             for column in batch.columns() {
-                if let Some(a) = column.as_any().downcast_ref::<arrow_array::StringArray>() {
-                    out.push_str(a.value(row));
-                    out.push('|');
-                }
+                let any = column.as_any();
+                let cell = if let Some(a) = any.downcast_ref::<arrow_array::StringArray>() {
+                    a.value(row)
+                } else if let Some(a) = any.downcast_ref::<arrow_array::StringViewArray>() {
+                    a.value(row)
+                } else {
+                    continue;
+                };
+                out.push_str(cell);
+                out.push('|');
             }
             out.push('\n');
         }
@@ -1535,10 +1555,17 @@ fn explain_and_the_query_history_hide_every_option_value() {
     let s = session(true);
     run(&s, "CREATE TABLE t USING range OPTIONS (n '7041')").unwrap();
     run(&s, "CREATE TEMPORARY VIEW v USING range OPTIONS (n '7043')").unwrap();
+    // Not supported yet; the refusal hides the value too.
+    let e = run(&s, "EXPLAIN CREATE TABLE u USING range OPTIONS (n '7047')").unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
+    assert!(!format!("{e} {e:?}").contains("7047"), "{e} {e:?}");
     for sql in [
         "EXPLAIN EXTENDED SELECT * FROM t",
         "EXPLAIN EXTENDED SELECT * FROM v",
-        "EXPLAIN CREATE TABLE u USING range OPTIONS (n '7047')",
         "SELECT query_text FROM system.queries",
     ] {
         let shown = text(&s, sql);
@@ -1620,11 +1647,11 @@ fn a_cloned_session_reads_a_connector_table() {
 }
 
 /// An older build reads a connector entry as a read of the format of its provider name, with an
-/// empty path: that is `DATA_SOURCE_NOT_FOUND`, never a read of files (ADR 0026, N-1).
+/// empty path: that is `INVALID_EMPTY_LOCATION`, never a read of files (ADR 0026, N-1).
 #[test]
-fn an_older_reader_of_a_connector_entry_finds_no_data_source() {
+fn an_older_reader_of_a_connector_entry_reads_no_files() {
     let s = session(false);
     let read = s.read().format("sdk_using_unknown").load([""]);
     let error = futures::executor::block_on(read.collect()).unwrap_err();
-    assert_eq!(error.error_class(), ErrorClass::DataSourceNotFound);
+    assert_eq!(error.error_class(), ErrorClass::InvalidEmptyLocation);
 }

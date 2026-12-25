@@ -197,7 +197,10 @@ pub fn krishiv_error(connector: &str, options: &Options, error: &ConnectorError)
     let message = scrub(&error.message, options);
     let connector = connector.to_owned();
     match error.kind {
-        ConnectorErrorKind::Unsupported => KrishivUnsupportedFeature { feature: message }.into(),
+        ConnectorErrorKind::Unsupported => KrishivUnsupportedFeature {
+            feature: format!("{message} (connector `{connector}`)"),
+        }
+        .into(),
         ConnectorErrorKind::InvalidOption => {
             KrishivConnectorInvalidOption { connector, message }.into()
         }

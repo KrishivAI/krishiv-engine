@@ -1,7 +1,7 @@
 # krishiv-ext-package
 
 **Layer:** L2 (depends on `krishiv-common` only among Krishiv crates; `cargo xtask layering`).
-No crate uses it yet: the SQL commands and the WebAssembly host come in later changes.
+`krishiv-session` uses it for `INSTALL` and `SHOW EXTENSIONS`. Nothing loads a package yet: the WebAssembly host comes later.
 
 ## Purpose
 Extension packages (ADR 0064): the `.kext` file, its manifest, the allow list of publishers and the local store.

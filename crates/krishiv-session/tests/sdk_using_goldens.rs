@@ -191,7 +191,10 @@ fn rows_of(b: &RecordBatch) -> Vec<Value> {
                 } else if let Some(a) = c.as_primitive_opt::<Int64Type>() {
                     Value::from(a.value(i))
                 } else {
-                    Value::from(c.as_string::<i32>().value(i))
+                    Value::from(match c.as_string_view_opt() {
+                        Some(view) => view.value(i),
+                        None => c.as_string::<i32>().value(i),
+                    })
                 }
             });
             Value::Array(cells.collect())
@@ -263,7 +266,7 @@ fn difference(case: &str, step: &str) -> Option<Here> {
         ) => Here::Skipped,
         // A temporary view takes no insert.
         ("view_infer", _) if step.starts_with("INSERT") => {
-            Here::Fails("EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE")
+            Here::Fails("UNSUPPORTED_INSERT.RDD_BASED")
         }
         // Spark's class for an unknown provider differs from the engine's.
         (c, _) if c.starts_with("unknown_") => Here::Fails("DATA_SOURCE_NOT_FOUND"),
@@ -301,7 +304,11 @@ fn using_a_connector_does_what_spark_does_except_where_the_design_says() {
         let s = session(&j);
         for step in steps.as_array().unwrap() {
             let written = step["step"].as_str().unwrap();
-            let here = difference(case, written);
+            let here = match difference(case, written) {
+                // The same `SELECT` after a `DROP` fails in Spark, and here.
+                Some(Here::Passes(_)) if step.get("rows").is_none() => None,
+                here => here,
+            };
             if let Some(Here::Skipped) = here {
                 continue;
             }

@@ -68,7 +68,10 @@ fn run(s: &Session, sql: &str) -> Result<Vec<Vec<String>>, KrishivError> {
             let columns = batch.columns().iter();
             rows.push(
                 columns
-                    .map(|c| c.as_string::<i32>().value(row).to_owned())
+                    .map(|c| match c.as_string_view_opt() {
+                        Some(view) => view.value(row).to_owned(),
+                        None => c.as_string::<i32>().value(row).to_owned(),
+                    })
                     .collect(),
             );
         }
@@ -234,7 +237,7 @@ fn install_verifies_the_bundle_next_to_the_file() {
         include_bytes!("../../krishiv-ext-package/tests/data/krishiv-0.3.2-SHA256SUMS");
     const BUNDLE: &[u8] =
         include_bytes!("../../krishiv-ext-package/tests/data/krishiv-0.3.2.sigstore.json");
-    const ALLOWED: &str = r#"[{ repository = "KrishivAI/krishiv-engine", repository_id = 1422194682, workflow = ".github/workflows/publish-release-assets.yml", ref = "refs/tags/v*", names = ["*"] }]"#;
+    const ALLOWED: &str = r#"[{ repository = "KrishivAI/krishiv-engine", repository_id = 1422194682, workflow = ".github/workflows/publish-release-assets.yml", ref = "refs/tags/v*", names = ["acme_*"] }]"#;
     let setup = Setup::new();
     let s = setup.session(&[("krishiv.extensions.allowed", ALLOWED)]);
     let sql = format!("INSTALL sums FROM '{}'", setup.path("in/sums.kext"));

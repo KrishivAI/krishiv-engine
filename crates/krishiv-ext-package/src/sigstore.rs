@@ -159,7 +159,7 @@ repository = "KrishivAI/krishiv-engine"
 repository_id = 1422194682
 workflow = ".github/workflows/publish-release-assets.yml"
 ref = "refs/tags/v*"
-names = ["*"]
+names = ["acme_*"]
 "#;
 
     fn check_with(file: &[u8], bundle: &str, policy: &TrustPolicy) -> Refusal {

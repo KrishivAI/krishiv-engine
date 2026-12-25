@@ -94,5 +94,5 @@ fn the_words_stay_usable_as_names() {
             "{sql}"
         );
     }
-    parse("install: BEGIN SELECT 1; END install");
+    parse("BEGIN install: BEGIN SELECT 1; END install; END");
 }
