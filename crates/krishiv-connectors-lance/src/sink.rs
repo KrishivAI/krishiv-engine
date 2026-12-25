@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_array_59::RecordBatch as LanceBatch;
 use arrow_schema::SchemaRef;
+use futures::StreamExt;
 use futures::future::BoxFuture;
 use krishiv_arrow_bridge::{record_batch_60_to_59, schema_60_to_59};
 use krishiv_common::error::{KrishivConcurrentCommit, KrishivError};
@@ -27,7 +28,7 @@ use lance_io::stream::RecordBatchStreamAdapter;
 use lance_select::RowAddrTreeMap;
 use lance_table::format::Fragment;
 use lance_table::io::commit::ConditionalPutCommitHandler;
-use lance_table::transaction::{Operation, Transaction};
+use lance_table::transaction::{Operation, TransactionBuilder};
 use lance_table_runtime::commit::CommitDestination;
 use lance_table_runtime::write::{
     InsertBuilder, WriteMode as LanceMode, WriteParams, cleanup_data_fragments,
@@ -162,7 +163,9 @@ impl Job {
                 Some(Message::End) => None,
                 None => Some((Err(Error::internal("the query stopped the write")), None)),
             }
-        });
+        })
+        // Lance polls its input again after the end.
+        .fuse();
         let job = Arc::clone(self);
         let task = self.handle.spawn(async move {
             let params = job.params();
@@ -742,21 +745,19 @@ impl Job {
         if let Some(stable) = self.options.stable_row_ids {
             commit = commit.use_stable_row_ids(stable);
         }
+        let mut transaction = TransactionBuilder::new(read_version, operation);
         if let Some(key) = &self.idempotency_key {
-            commit = commit.with_transaction_properties(HashMap::from([(
-                IDEMPOTENCY_PROPERTY.to_owned(),
-                key.clone(),
-            )]));
+            let property = (IDEMPOTENCY_PROPERTY.to_owned(), key.clone());
+            // On the transaction: the commit's own properties are not those `execute` compares.
+            transaction =
+                transaction.transaction_properties(Some(Arc::new(HashMap::from([property]))));
             // Lance looks only at the versions after the one this write was planned on: that finds a
             // copy that ran at the same time. `LanceTable::has_idempotency_key` finds earlier ones.
             if append {
                 commit = commit.with_append_idempotency_property(IDEMPOTENCY_PROPERTY);
             }
         }
-        let Err(e) = commit
-            .execute(Transaction::new(read_version, operation, None))
-            .await
-        else {
+        let Err(e) = commit.execute(transaction.build()).await else {
             return Ok(());
         };
         // The same write landed before: these files are a second copy of its rows.
