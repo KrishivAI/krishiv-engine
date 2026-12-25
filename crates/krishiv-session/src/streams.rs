@@ -104,7 +104,7 @@ pub struct StreamInfo {
     pub state: StreamState,
     /// When it started, in milliseconds since the Unix epoch.
     pub started_ms: i64,
-    /// When it last made progress (an epoch ended).
+    /// When it last made progress (an epoch ended), in milliseconds since the Unix epoch.
     pub last_progress_ms: Option<i64>,
     /// The delivery guarantee.
     pub delivery_guarantee: DeliveryGuarantee,
@@ -116,7 +116,7 @@ pub struct StreamInfo {
     pub input_rows_per_sec: Option<f64>,
     /// Latency of the last epoch in milliseconds.
     pub epoch_latency_ms: Option<i64>,
-    /// When the last checkpoint completed.
+    /// When the last checkpoint completed, in milliseconds since the Unix epoch.
     pub last_checkpoint_ms: Option<i64>,
     /// How long the last checkpoint took.
     pub checkpoint_duration_ms: Option<i64>,
@@ -135,6 +135,8 @@ pub struct StreamInfo {
     /// How old the newest committed result was when it was committed, in milliseconds: the commit
     /// time less the event time (or table snapshot time) of the newest input in the last
     /// committed epoch. The runtime measures it, see [`StreamInfo::record_commit`].
+    /// `system.streams` and the `krishiv.stream.freshness.max_ms` gauge show the age of that input
+    /// now, so a stream that stops committing grows staler.
     pub freshness_ms: Option<i64>,
     /// How much of a backfill (the input that existed when the stream started) is committed, 0.0
     /// to 1.0. `None` for a stream with no backfill, or whose source cannot size it.
@@ -142,6 +144,7 @@ pub struct StreamInfo {
     /// Advice about operator state that will not scale, one line per operator; `None` when no
     /// operator needs any. See [`StreamInfo::record_state`].
     pub state_hint: Option<String>,
+    source_time_ms: Option<i64>,
     owner: String,
 }
 
@@ -177,6 +180,7 @@ impl StreamInfo {
             freshness_ms: None,
             backfill_ratio: None,
             state_hint: None,
+            source_time_ms: None,
             owner: owner_key(principal),
         }
     }
@@ -187,6 +191,16 @@ impl StreamInfo {
     /// one) counts as fresh, 0, never as a negative age.
     pub fn record_commit(&mut self, source_time_ms: i64, commit_ms: i64) {
         self.freshness_ms = Some(commit_ms.saturating_sub(source_time_ms).max(0));
+        self.source_time_ms = Some(source_time_ms);
+    }
+
+    /// How old the newest committed input is at `now_ms`: never less than it was at its commit.
+    fn freshness_at(&self, now_ms: i64) -> Option<i64> {
+        let at_commit = self.freshness_ms?;
+        Some(
+            self.source_time_ms
+                .map_or(at_commit, |t| at_commit.max(now_ms.saturating_sub(t))),
+        )
     }
 
     /// Records backfill progress as `done` of `total` units (files, offsets or snapshots). A
@@ -269,7 +283,7 @@ impl StreamRegistry {
             };
             max(&mut out.source_lag, s.source_lag);
             max(&mut out.watermark_lag_ms, s.watermark_lag_ms);
-            max(&mut out.freshness_ms, s.freshness_ms);
+            max(&mut out.freshness_ms, s.freshness_at(now_ms));
             max(&mut out.epoch_latency_ms, s.epoch_latency_ms);
             max(&mut out.checkpoint_duration_ms, s.checkpoint_duration_ms);
             max(&mut out.checkpoint_alignment_ms, s.checkpoint_alignment_ms);
@@ -403,6 +417,7 @@ pub(crate) fn columns(sources: &Sources) -> Vec<ArrayRef> {
         .into_iter()
         .filter(|r| all || r.owner == me)
         .collect();
+    let now = now_ms();
     let time = |f: &dyn Fn(&StreamInfo) -> Option<i64>| -> ArrayRef {
         Arc::new(
             TimestampMicrosecondArray::from_iter(
@@ -434,7 +449,7 @@ pub(crate) fn columns(sources: &Sources) -> Vec<ArrayRef> {
         long(rows.iter().map(|r| r.state_size_bytes)),
         long(rows.iter().map(|r| Some(r.late_rows_dropped))),
         text(rows.iter().map(|r| r.error.as_deref())),
-        long(rows.iter().map(|r| r.freshness_ms)),
+        long(rows.iter().map(|r| r.freshness_at(now))),
         double(&|r| r.backfill_ratio),
         text(rows.iter().map(|r| r.state_hint.as_deref())),
     ]
@@ -482,6 +497,20 @@ mod tests {
             started,
             DeliveryGuarantee::ExactlyOnce,
         )
+    }
+
+    #[test]
+    fn freshness_ages_while_a_stream_commits_nothing() {
+        let mut s = stream("a", "ann", 0);
+        s.state = StreamState::Running;
+        assert_eq!(s.freshness_at(9_000), None);
+        s.record_commit(1_000, 1_400);
+        let r = StreamRegistry::default();
+        r.upsert(s);
+        assert_eq!(r.summary(1_400).freshness_ms, Some(400));
+        assert_eq!(r.summary(61_000).freshness_ms, Some(60_000));
+        // A scrape clock behind the commit never shows less than the age at commit.
+        assert_eq!(r.summary(0).freshness_ms, Some(400));
     }
 
     #[test]

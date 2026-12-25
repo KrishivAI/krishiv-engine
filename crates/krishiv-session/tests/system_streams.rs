@@ -183,12 +183,20 @@ fn freshness_and_backfill_are_columns_and_null_until_measured() {
     assert!(out[0].column(0).is_null(0));
     assert!(out[0].column(1).is_null(0));
 
-    info.record_commit(10_000, 12_500);
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    // Committed a minute ago with input 2.5 s old: the column is the age of that input now.
+    info.record_commit(now - 62_500, now - 60_000);
     info.record_backfill(31, 50);
     rt.streams().upsert(info);
     let out = batches(&s, query);
     let fresh = out[0].column(0).as_any().downcast_ref::<Int64Array>();
-    assert_eq!(fresh.unwrap().value(0), 2_500);
+    assert!(fresh.unwrap().value(0) >= 62_500);
     let ratio = out[0].column(1).as_any().downcast_ref::<Float64Array>();
     assert!((ratio.unwrap().value(0) - 0.62).abs() < 1e-12);
 }

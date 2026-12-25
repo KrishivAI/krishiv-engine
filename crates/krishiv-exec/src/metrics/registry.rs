@@ -657,7 +657,7 @@ pub const CATALOGUE: &[MetricDef] = &[
         kind: MetricKind::Gauge,
         unit: "ms",
         labels: &[],
-        description: "The stalest running stream: the largest gap between the newest input event or snapshot time of a committed epoch and its commit time, in milliseconds. Absent while no running stream reports it.",
+        description: "The stalest running stream: the largest age now of the newest input event or snapshot time in a stream's last committed epoch, in milliseconds. It grows while a stream commits nothing. Absent while no running stream reports it.",
         since: "0.4.0",
         source: MetricSource::Scrape,
     },
