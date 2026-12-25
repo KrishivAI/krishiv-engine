@@ -509,7 +509,7 @@ async fn a_file_that_is_not_what_the_unit_says_is_refused() {
     assert!(first(&store, cut, rows).await.starts_with("rows: "));
     let other = first(&store, good.clone(), table(&["w"]).rows()).await;
     assert!(
-        other.contains("a column that the query does not read"),
+        other.contains("other columns than the query reads"),
         "{other}"
     );
 

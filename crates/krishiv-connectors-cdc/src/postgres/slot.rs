@@ -259,6 +259,13 @@ impl Slot {
         &self.record
     }
 
+    /// The number of the newest file of the record.
+    #[must_use]
+    pub fn file(&self) -> u64 {
+        // A `Slot` exists only after its first file was written or read.
+        self.next.saturating_sub(1)
+    }
+
     /// The position up to which `table` is durable in its target: its last report. An attached table that has not
     /// reported since the start is at least at the end of its copy and at the confirmed position. `None` for a table
     /// that is being copied, is detached or is not in the set.

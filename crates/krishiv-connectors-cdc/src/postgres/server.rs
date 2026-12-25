@@ -129,7 +129,8 @@ pub struct SlotStatus {
     /// How many more bytes of log can be written before the slot may be lost; `None` without a limit
     /// (`max_slot_wal_keep_size`), or when the slot is lost.
     pub safe_wal_size: Option<i64>,
-    /// The slot was invalidated by recovery on a standby (Postgres 16 and later).
+    /// What the server says of a conflict with recovery (Postgres 16 and later). Postgres 16 says it of every slot
+    /// that it invalidated, also of one whose log it removed: see [`check`](Self::check).
     pub conflicting: bool,
     /// Why the server invalidated the slot (Postgres 17 and later).
     pub invalidated: Option<String>,
@@ -188,7 +189,9 @@ impl SlotStatus {
     /// reader's own earlier connection, which the server has not given up yet.
     pub fn check(&self) -> Result<(), ServerError> {
         let slot = || self.slot.clone();
-        if self.conflicting {
+        // Postgres 16 gives no reason and calls every invalidated slot conflicting. It clears the restart position
+        // only when it removed the slot's log, which is no conflict with recovery.
+        if self.conflicting && (self.invalidated.is_some() || self.restart.is_some()) {
             return Err(ServerError::Conflicting(slot()));
         }
         if self.wal_status == WalStatus::Lost || self.invalidated.is_some() {

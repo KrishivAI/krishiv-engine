@@ -76,8 +76,22 @@ fn a_slot_that_cannot_be_read_is_a_named_error() {
         slot(lost).check(),
         Err(ServerError::Lost { reason, .. }) if reason == "idle_timeout"
     ));
-    // The server calls it lost as well: the conflict is the better answer.
+    // Postgres 16 calls a slot conflicting also when it removed the slot's log, and gives no reason.
     lost[5] = Some("true");
+    lost[6] = None;
+    assert!(matches!(
+        slot(lost).check(),
+        Err(ServerError::Lost { reason, .. }) if reason == "wal_status = lost"
+    ));
+    // A real conflict there keeps the restart position. The server calls it lost as well: the conflict is the
+    // better answer.
+    lost[1] = HEALTHY[1];
+    assert!(matches!(
+        slot(lost).check(),
+        Err(ServerError::Conflicting(_))
+    ));
+    // Later versions give the reason.
+    lost[6] = Some("rows_removed");
     assert!(matches!(
         slot(lost).check(),
         Err(ServerError::Conflicting(_))

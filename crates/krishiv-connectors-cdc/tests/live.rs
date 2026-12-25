@@ -25,11 +25,14 @@ use krishiv_connectors_cdc::postgres::create::{
     CreateError, Permission, PublicationChoice, TableName, prepare,
 };
 use krishiv_connectors_cdc::postgres::frame::ServerFrame;
+use krishiv_connectors_cdc::postgres::leave::{
+    LeaveEvent, Leaving, Membership, SourceTable, leave,
+};
 use krishiv_connectors_cdc::postgres::pgoutput::{Message, Value};
 use krishiv_connectors_cdc::postgres::server::{
     ServerError, SlotWarning, WalStatus, identify, publication, slot_reader, slot_status,
 };
-use krishiv_connectors_cdc::postgres::slot::{ServerId, Slot, SlotKey};
+use krishiv_connectors_cdc::postgres::slot::{ServerId, Slot, SlotKey, TableState};
 use krishiv_stream::checkpoint_root::CheckpointRoot;
 use krishiv_stream::connector::storage::CheckpointState;
 use object_store::memory::InMemory;
@@ -652,7 +655,70 @@ async fn a_start_makes_only_what_it_may() {
         .unwrap();
     assert!(!resumed.made_publication && !resumed.made_slot);
     let names: Vec<_> = resumed.publication.tables.iter().map(|t| &t.name).collect();
+    assert_eq!(names, ["stray", "t"]);
+
+    let root = CheckpointRoot::new(Arc::new(InMemory::new()), Path::from("slot"));
+    let key = SlotKey {
+        name: NAME.to_owned(),
+        id: "one".to_owned(),
+    };
+    let id = ServerId {
+        system: "1".to_owned(),
+        timeline: 1,
+    };
+    let root = Arc::new(CheckpointState::new(root));
+    let mut slot = Slot::create(root, key, id, resumed.slot.confirmed)
+        .await
+        .unwrap();
+    slot.join("stray").await.unwrap();
+    let reads = tables.clone().map(|name| SourceTable {
+        key: name.name.clone(),
+        name,
+    });
+    let membership = Membership {
+        pipeline: PIPELINE,
+        permission: resume,
+        choice: &managed,
+        reads: &reads,
+        leaving: &[],
+    };
+    leave(&mut client, &mut slot, membership, |event| {
+        panic!("{event:?}")
+    })
+    .await
+    .unwrap();
+    assert_eq!(slot.record().tables["stray"], TableState::Detached);
+    let left = publication(&mut client, NAME).await.unwrap();
+    let names: Vec<_> = left.tables.iter().map(|t| &t.name).collect();
     assert_eq!(names, ["t"]);
+
+    // A stream that was dropped: its table leaves, and a second start reports the same.
+    let leaving = [Leaving {
+        stream: "one".to_owned(),
+        table: reads[0].clone(),
+    }];
+    let membership = Membership {
+        permission: Permission::Existing,
+        reads: &[],
+        leaving: &leaving,
+        ..membership
+    };
+    slot.join("t").await.unwrap();
+    for _ in 0..2 {
+        let mut events = Vec::new();
+        leave(&mut client, &mut slot, membership, |e| events.push(e))
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                &events[..],
+                [LeaveEvent::Detached { .. }, LeaveEvent::Unpublished { .. }]
+            ),
+            "{events:?}"
+        );
+        let left = publication(&mut client, NAME).await.unwrap();
+        assert_eq!(left.tables, []);
+    }
     prepare(
         &mut client,
         Permission::Existing,

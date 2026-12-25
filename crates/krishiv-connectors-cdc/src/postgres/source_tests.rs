@@ -538,7 +538,7 @@ async fn a_dropped_column_stops_its_table_until_the_user_says_so() {
     let source = run.reader.source(1, schema).await.unwrap();
     let new = source.with_columns(mapping(&[("v", None)])).unwrap();
     let rows = batches(&new, 111, 121).await.unwrap();
-    assert_eq!(rows.iter().map(|b| b.num_rows()).sum::<usize>(), 1);
+    assert_eq!(rows.iter().map(RecordBatch::num_rows).sum::<usize>(), 1);
     let v = |b: &RecordBatch| b.column_by_name("v").unwrap().null_count();
     assert_eq!(rows.iter().map(v).sum::<usize>(), 1);
 }
