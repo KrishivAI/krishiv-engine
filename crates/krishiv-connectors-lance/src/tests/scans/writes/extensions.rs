@@ -139,7 +139,7 @@ async fn an_overwrite_keeps_a_json_column_json() {
         arrow_array::RecordBatch::try_new(Arc::clone(&schema), vec![texts, wkb]).unwrap()
     };
     let target = table.writable(Handle::current());
-    store(&target, WriteMode::Overwrite, &schema, vec![text("[1]")])
+    store(&target, WriteMode::Truncate, &schema, vec![text("[1]")])
         .await
         .unwrap();
     let after = latest(dir.path()).await;

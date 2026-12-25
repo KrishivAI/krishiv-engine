@@ -254,6 +254,7 @@ fn a_temporary_view_reads_the_table_and_takes_a_version() {
     for statement in [
         "CREATE TEMPORARY VIEW w USING lance".to_owned(),
         format!("CREATE TEMPORARY VIEW w (id INT) USING lance OPTIONS (path '{at}')"),
+        format!("CREATE GLOBAL TEMPORARY VIEW w USING lance OPTIONS (path '{at}')"),
     ] {
         let e = error(&s, &statement);
         assert_eq!(

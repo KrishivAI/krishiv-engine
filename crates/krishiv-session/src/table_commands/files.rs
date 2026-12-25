@@ -14,31 +14,6 @@ use crate::session::Session;
 use crate::store::CatalogTable;
 
 impl Session {
-    /// Asks `privileges` on the already qualified table root `qualified`: a `file:` root
-    /// through [`Self::authorize_path`] (links resolved), an object-store root as its qualified
-    /// path.
-    #[cfg(any(feature = "delta", feature = "lance"))]
-    pub(super) async fn authorize_qualified_root(
-        &self,
-        qualified: &str,
-        privileges: &[Privilege],
-        class: StatementClass,
-    ) -> Result<(), KrishivError> {
-        match qualified.strip_prefix("file:") {
-            Some(local) => {
-                self.authorize_path(&krishiv_exec::files::native_path(local), privileges, class)
-                    .await?;
-            }
-            None => {
-                let securable =
-                    Securable::Path(OptionValue::from_user("path", qualified.to_owned()));
-                self.authorize_securable(&securable, privileges, class)
-                    .await?;
-            }
-        }
-        Ok(())
-    }
-
     /// Asks the session's policy about the local directory `path` for each privilege (the writer does
     /// the same for its files), in the one form every check of a table's directories takes: `file:` and
     /// the canonical absolute path, with `.` and `..` folded in the text as reads and writes fold them,

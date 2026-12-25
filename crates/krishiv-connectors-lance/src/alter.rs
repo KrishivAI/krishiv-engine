@@ -140,23 +140,33 @@ impl LanceTable {
         let Some(operation) = plan(table, request)? else {
             return Ok(table.version_id());
         };
-        let read_version = table.version_id();
-        let committed = CommitBuilder::new(CommitDestination::Table(Arc::clone(table)))
-            .with_session(table.session())
-            .with_commit_handler(Arc::new(ConditionalPutCommitHandler))
-            .execute(Transaction::new(read_version, operation, None))
-            .await;
-        match committed {
-            Ok(table) => Ok(table.version_id()),
-            Err(e) => Err(match lost(&e, read_version) {
-                Some(version) => KrishivConcurrentCommit {
-                    root: request.table.clone(),
-                    version: version.to_string(),
-                }
-                .into(),
-                None => from_lance(&e, &request.table),
-            }),
-        }
+        commit(table, operation, &request.table).await
+    }
+}
+
+/// Commits `operation` on top of the version `table` holds and returns the new version. `name` is
+/// the table in an error.
+pub(crate) async fn commit(
+    table: &Arc<Table>,
+    operation: Operation,
+    name: &str,
+) -> Result<u64, KrishivError> {
+    let read_version = table.version_id();
+    let committed = CommitBuilder::new(CommitDestination::Table(Arc::clone(table)))
+        .with_session(table.session())
+        .with_commit_handler(Arc::new(ConditionalPutCommitHandler))
+        .execute(Transaction::new(read_version, operation, None))
+        .await;
+    match committed {
+        Ok(table) => Ok(table.version_id()),
+        Err(e) => Err(match lost(&e, read_version) {
+            Some(version) => KrishivConcurrentCommit {
+                root: name.to_owned(),
+                version: version.to_string(),
+            }
+            .into(),
+            None => from_lance(&e, name),
+        }),
     }
 }
 
@@ -459,7 +469,7 @@ fn comment_column(
 }
 
 /// One step from a field, or from the table, into its children.
-type Steps = Vec<usize>;
+pub(crate) type Steps = Vec<usize>;
 
 /// Why a path names no column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -525,7 +535,7 @@ impl<'a> Inside<'a> {
     }
 }
 
-fn field_at<'a>(fields: &'a [Field], steps: &[usize]) -> Option<&'a Field> {
+pub(crate) fn field_at<'a>(fields: &'a [Field], steps: &[usize]) -> Option<&'a Field> {
     let (first, rest) = steps.split_first()?;
     rest.iter()
         .try_fold(fields.get(*first)?, |field, at| field.children.get(*at))
@@ -551,7 +561,7 @@ fn children<'a>(
         .ok_or_else(|| internal("a Lance column's parent is not a struct"))
 }
 
-fn resolve(schema: &Schema, path: &[String], cs: bool) -> Result<Steps, KrishivError> {
+pub(crate) fn resolve(schema: &Schema, path: &[String], cs: bool) -> Result<Steps, KrishivError> {
     locate(&schema.fields, path, cs).map_err(|failure| {
         let (Failure::Missing(i) | Failure::NotStruct(i)) = failure;
         unresolved(&schema.fields, &path[..=i])
@@ -693,7 +703,7 @@ fn unresolved(columns: &[Field], path: &[String]) -> KrishivError {
     .into()
 }
 
-fn refused(table: &str, operation: &str) -> KrishivError {
+pub(crate) fn refused(table: &str, operation: &str) -> KrishivError {
     UnsupportedFeatureTableOperation {
         table_name: table.to_owned(),
         operation: operation.to_owned(),
