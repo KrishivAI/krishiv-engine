@@ -45,6 +45,10 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   as Spark's `DataType.json` strings), `engine_version` and `plan_features` (E22: ADR 0040 ids; `start` refuses a
   manifest whose features this build lacks, `KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`, never falling back); its JSON form
   lives only in the private `wire` module.
+- `ttl.rs` (+ `ttl/tests.rs`): state TTL (S14): `StateTtl`, `TtlClock`, `TtlState` (expiry stamps, expiry index, read
+  filter, sweep over a `StateHandle`); the manifest's operator entry holds the TTL, with the checkpoint-only plan
+  feature `state-ttl` (`manifest::STATE_TTL_FEATURE`). `ttl/check.rs`: `TtlQuery` and `StateTtl::of_query`, the confs
+  read at a query's start and the refusals there; `ttl/tests/model.rs`: the property test against a reference model.
 - `sources.rs` + `sources/`: the built-in sources; `rate.rs` is `rate-micro-batch`, `memory.rs` the in-process memory source, `file.rs` the file directory source (`FileSource` over a caller's `FileStore` and `FileDecoder`; its log is in memory, `log()`/`restore()` are how the coordinator persists it; an `AvailableNow` run cuts from the listing taken at its start and lists no more, so a file that vanishes fails its read).
 - `sinks.rs` + `sinks/`: `console.rs` (Spark's `show` text), `memory.rs` (named in-process tables, output modes, restart rule), `foreach.rs` (`foreach` row-scoped, `foreachBatch` batch-scoped).
 - `task/` (S3): `run.rs` `StreamTask` (the long-running loop: `FrameInput` -> `FrameStep` -> `FrameOutput`, the S2 §2
