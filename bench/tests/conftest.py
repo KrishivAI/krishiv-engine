@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from krishiv_bench import ab, abba, bisect, flamediff, memguard, reproduce
+from krishiv_bench.adapters.krishiv import ANY_BUILD_ENV
 
 
 @pytest.fixture(autouse=True)
@@ -24,3 +25,10 @@ def no_host_memory_wait(request: pytest.FixtureRequest, monkeypatch: pytest.Monk
     if request.node.module.__name__.endswith("test_memguard"):
         return
     monkeypatch.setattr(memguard, "threshold_bytes", lambda *a, **k: 1)
+
+
+@pytest.fixture(autouse=True)
+def any_runner_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests do not judge this machine's runner build (the dist runner a test may find is the lane's own); the build
+    level check has its own tests (``test_build_level.py``), which clear this."""
+    monkeypatch.setenv(ANY_BUILD_ENV, "1")
