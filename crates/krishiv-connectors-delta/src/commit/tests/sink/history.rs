@@ -76,6 +76,24 @@ fn a_removed_winner_makes_an_append_unknown() {
     assert_eq!(env.latest(), 4, "nothing was sent again");
 }
 
+/// The same when a readable winner is another run's commit: the writer refusal would say that
+/// nothing was committed, and the removed commit may have been this write's own.
+#[test]
+fn a_removed_winner_beside_another_runs_commit_is_unknown() {
+    let env = Env::new();
+    let s = env.snapshot();
+    env.commit(&s, written_by("o", 1, SinkLineage::new(run(8, 1))))
+        .unwrap();
+    let dir = env.dir.clone();
+    env.hooks
+        .on_missing_head("_delta_log/00000000000000000003.json", move || {
+            other_commit(&dir, 4);
+        });
+    let mine = written_by("w", 2, SinkLineage::new(run(7, 1)));
+    assert_unknown(env.commit(&s, mine), 3);
+    assert_eq!(env.latest(), 4, "nothing was sent again");
+}
+
 /// The same for a replace, which calls `replace_lost` itself.
 #[test]
 fn a_removed_winner_makes_a_replace_unknown() {
