@@ -14,6 +14,7 @@ use krishiv_common::error::{
 };
 use krishiv_common::secret::OptionValue;
 use krishiv_connectors_lance::alter::AlterRequest;
+use krishiv_connectors_lance::index::{IndexCreated, IndexListing, IndexOptimized, IndexRequest};
 use krishiv_connectors_lance::{
     ElsewhereCheck, LanceCaches, LanceLocation, LanceReadOptions, LanceRef, LanceTable,
     NewLanceTable,
@@ -304,6 +305,71 @@ impl LanceReads {
         crate::catalog::run_on(
             &self.inputs.runtime,
             async move { table.alter(&request).await }.boxed(),
+        )
+        .await
+    }
+
+    /// The indexes of the table `source` names, which errors call `table`.
+    ///
+    /// # Errors
+    /// As [`Self::open`] and [`LanceTable::indexes`].
+    pub(crate) async fn indexes(
+        &self,
+        source: &ReadSource,
+        table: String,
+    ) -> Result<Vec<IndexListing>, KrishivError> {
+        let opened = self.open(source).await?;
+        crate::catalog::run_on(
+            &self.inputs.runtime,
+            async move { opened.indexes(&table).await }.boxed(),
+        )
+        .await
+    }
+
+    /// Creates an index on the table `source` names.
+    ///
+    /// # Errors
+    /// As [`Self::open`] and [`LanceTable::create_index`].
+    pub(crate) async fn create_index(
+        &self,
+        source: &ReadSource,
+        request: IndexRequest,
+    ) -> Result<IndexCreated, KrishivError> {
+        self.open(source).await?.create_index(&request)
+    }
+
+    /// Drops the index `name` of the table `source` names, in one commit.
+    ///
+    /// # Errors
+    /// As [`Self::open`] and [`LanceTable::drop_index`].
+    pub(crate) async fn drop_index(
+        &self,
+        source: &ReadSource,
+        table: String,
+        name: String,
+    ) -> Result<u64, KrishivError> {
+        let opened = self.open(source).await?;
+        crate::catalog::run_on(
+            &self.inputs.runtime,
+            async move { opened.drop_index(&table, &name).await }.boxed(),
+        )
+        .await
+    }
+
+    /// Brings the index `name` of the table `source` names up to date.
+    ///
+    /// # Errors
+    /// As [`Self::open`] and [`LanceTable::optimize_index`].
+    pub(crate) async fn optimize_index(
+        &self,
+        source: &ReadSource,
+        table: String,
+        name: String,
+    ) -> Result<IndexOptimized, KrishivError> {
+        let opened = self.open(source).await?;
+        crate::catalog::run_on(
+            &self.inputs.runtime,
+            async move { opened.optimize_index(&table, &name).await }.boxed(),
         )
         .await
     }

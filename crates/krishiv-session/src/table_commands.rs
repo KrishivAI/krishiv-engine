@@ -1347,11 +1347,8 @@ impl Session {
                 return Ok(done);
             }
         }
-        if matches!(
-            a.action,
-            AlterTableAction::CreateRef(_) | AlterTableAction::DropRef { .. }
-        ) {
-            return self.exec_alter_refs(a).await;
+        if let Some(done) = Box::pin(self.alter_ref_or_index(a, original, &env)).await? {
+            return Ok(done);
         }
         let (name, table) = self.altered_table(a, &env)?;
         #[cfg(feature = "delta")]
@@ -1984,6 +1981,7 @@ mod delta_writes;
 mod insert_default;
 #[cfg(feature = "lance")]
 mod lance_alter;
+mod lance_index;
 #[cfg(feature = "lance")]
 mod lance_writes;
 #[cfg(feature = "delta")]

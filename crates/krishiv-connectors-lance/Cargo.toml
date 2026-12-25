@@ -47,5 +47,8 @@ url.workspace = true
 [dev-dependencies]
 arrow-buffer.workspace = true
 arrow-schema-59.workspace = true
+prost-types.workspace = true
+roaring.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+uuid = { workspace = true, features = ["v4"] }

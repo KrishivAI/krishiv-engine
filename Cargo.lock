@@ -3981,10 +3981,13 @@ dependencies = [
  "lance-table",
  "lance-table-runtime",
  "object_store",
+ "prost-types",
+ "roaring",
  "serde_json",
  "tempfile",
  "tokio",
  "url",
+ "uuid",
 ]
 
 [[package]]
