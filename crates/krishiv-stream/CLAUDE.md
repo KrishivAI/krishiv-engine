@@ -49,7 +49,7 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
 - `inbox.rs` + `inbox/` (+ `*/tests.rs`; design 0.4-queues §3): the durable buffer in the checkpoint for sources whose
   broker forgets a confirmed message, `sources/<id>/inbox/<lane>/<seq>.seg`. `segment.rs` the file format; `lane.rs`
   `LaneWriter` (one writer per lane; list after the PUT and before the confirmation fences an older generation, the
-  highest segment is never deleted, `roll` empties an idle lane); `receive.rs` `Receiver` (what a connector implements),
+  highest segment is never deleted, `roll` and `delete_below` empty an idle lane); `receive.rs` `Receiver` (what a connector implements),
   `InboxLane::run` (collect, write, then confirm; stops at the first error, and so does the source), `InboxLimits`;
   `source.rs` `Inbox::open` -> `InboxSource` (a `StreamSource`: lane = split, offset = next `seq`, segment = read unit)
   and one `InboxLane` per receiver; `state.rs` what both share (backlog, committed offsets, failure); `testkit.rs` a

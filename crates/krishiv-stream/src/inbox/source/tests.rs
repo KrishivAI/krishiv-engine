@@ -85,10 +85,9 @@ async fn an_idle_query_gives_up_the_last_rows() {
             if round == 2 {
                 // The lane is idle and rolls.
                 let mut writer = source.writer(0, None).await.unwrap();
-                let old = writer.roll().await.unwrap().unwrap();
-                if old < source.state.committed(0) {
-                    writer.delete(old).await.unwrap();
-                }
+                assert!(writer.roll().await.unwrap());
+                let committed = source.state.committed(0);
+                writer.delete_below(committed).await.unwrap();
             }
             let start = manifests.last().unwrap().clone();
             let (_, end) = cut(&source, &start, &ReadLimit::All).await.unwrap();

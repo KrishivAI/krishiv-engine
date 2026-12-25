@@ -129,12 +129,12 @@ async fn an_idle_lane_gives_up_its_last_rows() {
     let (source, mut lanes) = rig.open(&Offsets::new()).await.unwrap();
     let broker = Broker::new([send(&[1]), Step::Quiet, Step::Quiet]);
     let mut lane = lanes.remove(0);
-    // The manifest is past the segment by the time the lane is idle.
+    // The manifest is past both segments by the time the lane is idle.
     lane.stop.state.commit(0, 2);
     lane.limits.idle_roll = Duration::from_secs(60);
     run(lane, &broker).await.unwrap();
     drop(source);
-    assert_eq!(rig.files(0).await, [0, 2]);
+    assert_eq!(rig.files(0).await, [2]);
 }
 
 #[tokio::test]

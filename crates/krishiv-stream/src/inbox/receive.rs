@@ -135,14 +135,13 @@ impl InboxLane {
             self.wait_for_room().await?;
             let rows = self.collect(receiver, memory).await?;
             if rows.is_empty() {
-                if let Some(old) = self.writer.roll().await? {
+                if self.writer.roll().await? {
                     self.saw_last();
-                    // Asked after the write: a commit from now on sees the new segment and deletes
-                    // the old one itself.
-                    if old < self.stop.state.committed(self.lane()) {
-                        self.writer.delete(old).await?;
-                    }
                 }
+                // Asked after the write: a commit from now on sees the new segment and deletes the
+                // old one itself.
+                let committed = self.stop.state.committed(self.lane());
+                self.writer.delete_below(committed).await?;
                 continue;
             }
             let batch = concat_batches(&self.schema, &rows).map_err(|e| {
