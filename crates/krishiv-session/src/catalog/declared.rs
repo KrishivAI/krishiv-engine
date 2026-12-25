@@ -50,6 +50,19 @@ impl QueryCatalog {
         self.system.catalogs.catalog(name)
     }
 
+    /// Stages the declared table of a `CREATE TABLE ... AS SELECT` into this query's loads
+    /// (`DeclaredView::stage_create`).
+    ///
+    /// # Errors
+    /// The catalog's refusal or failure.
+    pub(crate) async fn stage_declared(
+        &self,
+        info: krishiv_plan::analyzer::TableInfo,
+        mode: krishiv_plan::analyzer::CreateMode,
+    ) -> Result<Option<krishiv_plan::analyzer::TableMeta>, KrishivError> {
+        self.system.catalogs.stage_create(info, mode).await
+    }
+
     /// The provider opened for a scan of `name` at `version`.
     pub(crate) fn declared_provider(
         &self,

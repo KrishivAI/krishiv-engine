@@ -42,7 +42,7 @@ spark.sql("SELECT * FROM lake.sales.orders LIMIT 10").show()
 | `allowInsecure` | `false` | allows an `http://` uri; server mode only |
 | `allowConfigKeys` | none | a comma-separated list of the store settings the catalog may choose: `s3.endpoint`, `s3.path-style-access`, `client.region`. See [Store settings from the catalog](#store-settings-from-the-catalog) |
 | `option.prefix` | none | not supported: declaring it fails; the REST path prefix comes from the catalog's `/v1/config` |
-| `option.write` | `false` | `true` lets `INSERT` and the DataFrame appends write the catalog's tables; `false` keeps every table read-only |
+| `option.write` | `false` | `true` lets `INSERT`, the DataFrame appends and the [DDL below](#schemas-and-tables) change the catalog; `false` keeps it read-only |
 
 `krishiv.catalog.default` names the catalog used for unqualified names. `krishiv.catalog.requestTimeout`, `maxMetadataBytes` and `maxColumns`
 bound one request, one piece of metadata and one schema. With `auth = delegated` every request carries the calling user's identity, so the
@@ -69,6 +69,14 @@ keys you accept:
   `overrides` of the catalog's `/v1/config`, the session's `fs.s3a.*`, and last the `defaults` of `/v1/config`.
 - The endpoint passes the same egress rule as one you set yourself (`krishiv.io.egress.*`).
 - With an `http://` endpoint, table data and signed requests travel unencrypted. List `s3.endpoint` only for a catalog you trust to choose the store.
+
+## Schemas and tables
+
+With `option.write = true`: `CREATE SCHEMA`, `ALTER SCHEMA` (`SET PROPERTIES`, `SET LOCATION`, `COMMENT ON SCHEMA`),
+`DROP SCHEMA`, `CREATE TABLE`, `DROP TABLE` and `TRUNCATE TABLE` (no `PARTITION`). `CREATE TABLE` takes columns, `COMMENT`, `TBLPROPERTIES`, `LOCATION`,
+`PARTITIONED BY` column names and `IF NOT EXISTS`; partition transforms, column comments and column defaults are refused.
+`DROP SCHEMA` drops only an empty schema, with or without `CASCADE`. A DDL request the server may have received is not
+sent again: after an error, check the catalog before running the statement again.
 
 **Limits.** Every location a catalog returns is checked against the allowed prefixes before anything is read; a table outside them fails with
 `KRISHIV_CATALOG_LOCATION_REFUSED`.

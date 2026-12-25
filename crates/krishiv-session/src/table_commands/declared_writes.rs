@@ -35,7 +35,7 @@ use krishiv_types::{DataType, StructField};
 
 use super::{TableName, unsupported};
 use crate::catalog::CATALOG;
-use crate::dataframe::DataFrame;
+use crate::dataframe::{Analysis, DataFrame};
 use crate::session::{QueryEnv, Session};
 
 /// A declared catalog's table an `INSERT` names: its parts (catalog, namespace, name) and the
@@ -512,40 +512,60 @@ impl Session {
             &loaded.meta.columns,
             analysis.env.analysis.conf.case_sensitive,
         )?;
-        let name = loaded.meta.ident.parts();
-        let version = loaded.meta.version;
+        self.run_declared_write(&analysis, &loaded.meta, mode, plain)
+            .await
+    }
+
+    /// Runs the query `analysis` analyzed into the declared table `meta`, which this analysis
+    /// loaded (or staged): opens its writer, checks the table can take `mode` and writes with
+    /// the write options `options`.
+    ///
+    /// # Errors
+    /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` when the table lacks the capability the mode needs;
+    /// the table's open and write errors; execution errors.
+    pub(super) async fn run_declared_write(
+        &self,
+        analysis: &Analysis,
+        meta: &TableMeta,
+        mode: WriteMode,
+        options: BTreeMap<String, String>,
+    ) -> Result<(), KrishivError> {
+        let name = meta.ident.parts();
+        let version = meta.version;
+        let quoted = krishiv_common::names::quote_parts(&name);
         let catalog = &analysis.env.catalog;
         catalog.open_write_target(&name, version).await?;
         let provider = catalog.declared_provider(&name, version).ok_or_else(|| {
             unsupported(&format!(
                 "writing the tables of the declared catalog `{}`",
-                target.meta.ident.catalog.replace('`', "``")
+                meta.ident.catalog.replace('`', "``")
             ))
         })?;
         if let Err(e) = provider.capabilities().check(&mode, &quoted) {
             tracing::warn!(
                 target: "krishiv::catalog",
-                catalog = %target.meta.ident.catalog,
+                catalog = %meta.ident.catalog,
                 "the declared catalog's table {quoted} cannot be written: set \
                  krishiv.catalog.{}.option.write = true to write its tables (error class \
                  UNSUPPORTED_FEATURE.TABLE_OPERATION)",
-                target.meta.ident.catalog
+                meta.ident.catalog
             );
             return Err(e);
         }
+        let cache_key = name.join(".");
         let scan = Scan {
             source: ReadSource::Table {
                 time_travel: None,
                 name,
                 options: BTreeMap::new(),
             },
-            output: bound(&loaded.meta.columns),
+            output: bound(&meta.columns),
             version,
             variant_requests: Vec::new(),
         };
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let mut request = WriteRequest::new(mode, &quoted, Arc::clone(physical.schema()));
-        request.options = super::row_level::with_conf_user_metadata(plain, &analysis.env.config);
+        request.options = super::row_level::with_conf_user_metadata(options, &analysis.env.config);
         super::row_level::apply_idempotency_key(&analysis.env.config, &mut request.options)?;
         request.write_id = Some(crate::session::job_uuid());
         let plan = physical.map(|p| p.into_table_write(scan, TableWriteRequest::Write(request)));
@@ -554,7 +574,7 @@ impl Session {
             batch?;
         }
         // A cached relation of the table is stale now, as after the other write paths.
-        self.state.cache.invalidate_table(&target.parts.join("."));
+        self.state.cache.invalidate_table(&cache_key);
         Ok(())
     }
 
