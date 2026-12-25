@@ -15,6 +15,7 @@ use arrow_schema::{Field, Fields};
 use prost_reflect::DescriptorPool;
 
 use super::Env;
+use super::build::{Layout, robot};
 use super::write::write;
 use crate::protobuf::{Decoder, DescriptorSet};
 
@@ -187,4 +188,25 @@ fn what_a_typed_write_cannot_hold_is_refused_by_name() {
     let null = record(vec![("x", one())], Some(vec![false]));
     let e = write(&env, &rows_of(null), &[("topic", "/a")]).unwrap_err();
     assert!(e.contains("NULL `message`"), "{e}");
+}
+
+/// Writes a re-written envelope file per compression and a typed Protobuf file
+/// into `$KRISHIV_MCAP_DUMP` for `tests/scripts/check_mcap_written.py` (the
+/// MCAP project's Python reader and Rerun read them).
+#[test]
+#[ignore = "writes files for the reader check; run with KRISHIV_MCAP_DUMP=<dir>"]
+fn dump_written_files_for_readers() {
+    let Ok(dir) = std::env::var("KRISHIV_MCAP_DUMP") else {
+        return;
+    };
+    let env = Env::new();
+    let o = env.options(&[("includeSchema", "true")]);
+    let file = env.put("in.mcap", robot(Layout::indexed("zstd", 10)).bytes);
+    let read = env.read(&file, &o).unwrap();
+    for compression in ["zstd", "none"] {
+        let bytes = write(&env, &read, &[("compression", compression)]).unwrap();
+        std::fs::write(format!("{dir}/envelope-{compression}.mcap"), bytes).unwrap();
+    }
+    let bytes = write(&env, &rows_of(message()), &[("topic", "/robot")]).unwrap();
+    std::fs::write(format!("{dir}/typed.mcap"), bytes).unwrap();
 }

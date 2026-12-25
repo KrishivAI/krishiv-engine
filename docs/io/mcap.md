@@ -133,6 +133,9 @@ A type outside this table (such as `decimal`, `timestamp_ntz`, an interval or `v
 inside an array or as a map's value, a field name that is not a Protobuf identifier, and two field names that differ
 only in case or `_` (Protobuf's JSON names would collide) are refused when the write is planned.
 
+`tests/scripts/check_mcap_written.py` reads written files, both message rows and typed, with the MCAP Python library
+(checking the CRCs) and converts them with `rerun mcap convert`. It is run by hand, not in CI.
+
 ## Filters and splits
 
 - `topics` and `WHERE topic = ...` or `topic IN (...)` skip the chunks that hold none of those topics.
