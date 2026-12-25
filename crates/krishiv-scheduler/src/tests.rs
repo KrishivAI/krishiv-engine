@@ -305,9 +305,11 @@ fn fragments_round_trip_through_the_plan_codec() {
 fn scan(id: u64) -> PhysNode {
     PhysNode::Scan(krishiv_exec::physical::ScanNode {
         decided: None,
+        vector_top_k: None,
         id: krishiv_exec::physical::ScanId(id),
         scan: krishiv_plan::Scan {
             variant_requests: Vec::new(),
+            approx_nearest: None,
             source: krishiv_plan::ReadSource::Table {
                 time_travel: None,
                 name: vec!["t".to_owned()],

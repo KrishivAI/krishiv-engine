@@ -15,6 +15,8 @@
 //! partitions to set. The exception is one partition ([`single_partition`]):
 //! a write of such a plan is one task, so one file.
 
+mod approx_nearest;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -176,6 +178,9 @@ impl Hints {
             }
             return Ok(Arc::clone(input));
         }
+        if name.eq_ignore_ascii_case(approx_nearest::NAME) {
+            return self.approx_nearest(input, params, &shown);
+        }
         let Some(strategy) = JoinStrategy::from_hint(name) else {
             self.warnings.push(format!("Unrecognized hint: {shown}"));
             return Ok(Arc::clone(input));
@@ -231,7 +236,9 @@ impl Hints {
             PlanNode::Scan(s) => match &s.source {
                 ReadSource::Table { name, .. } => Some(name.clone()),
                 // Neither a file read nor a local relation has a table name.
-                ReadSource::Files { .. } | ReadSource::Local(_) => Some(Vec::new()),
+                ReadSource::Files { .. } | ReadSource::Local(_) | ReadSource::Connector { .. } => {
+                    Some(Vec::new())
+                }
             },
             PlanNode::CteRef(r) => Some(vec![r.name.clone()]),
             PlanNode::JoinHint {
@@ -242,7 +249,9 @@ impl Hints {
                     PlanNode::SubqueryAlias { alias, .. } => Some(alias_parts(alias)),
                     PlanNode::Scan(s) => match &s.source {
                         ReadSource::Table { name, .. } => Some(name.clone()),
-                        ReadSource::Files { .. } | ReadSource::Local(_) => None,
+                        ReadSource::Files { .. }
+                        | ReadSource::Local(_)
+                        | ReadSource::Connector { .. } => None,
                     },
                     PlanNode::CteRef(r) => Some(vec![r.name.clone()]),
                     _ => None,

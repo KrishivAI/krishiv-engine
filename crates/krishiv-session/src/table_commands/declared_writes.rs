@@ -542,6 +542,7 @@ impl Session {
             output: bound(&loaded.meta.columns),
             version,
             variant_requests: Vec::new(),
+            approx_nearest: None,
         };
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let mut request = WriteRequest::new(mode, &quoted, Arc::clone(physical.schema()));
@@ -615,6 +616,7 @@ impl Session {
             delta_writer_options: false,
             sql_options: &[],
             declared: Some(&target),
+            view: None,
         };
         self.ensure_declared_writable(&target, env).await?;
         self.insert_rows(&name, &table, df, &insert).await?;

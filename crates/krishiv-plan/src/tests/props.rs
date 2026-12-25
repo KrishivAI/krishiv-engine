@@ -505,6 +505,7 @@ impl Gen<'_> {
             },
             2 => PlanNode::Scan(Scan {
                 variant_requests: Vec::new(),
+                approx_nearest: None,
                 source: self.source(),
                 output: self.many(0, 2, Gen::bound),
                 version: self.flag().then(|| TableVersion(i64::from(self.pick(9)))),
@@ -1268,6 +1269,15 @@ fn m_source(s: &mut ReadSource, w: &mut Walk) -> bool {
             l.rows() + 1,
             l.bytes(),
         )),
+        ReadSource::Connector {
+            options,
+            user_schema,
+            ..
+        } => ReadSource::Connector {
+            name: "other".to_owned(),
+            options: options.clone(),
+            user_schema: user_schema.clone(),
+        },
     };
     site!(w, *s = other);
     match s {
@@ -1293,6 +1303,22 @@ fn m_source(s: &mut ReadSource, w: &mut Walk) -> bool {
             );
             site!(w, *schema = flipped);
             m_string(format, w) || m_values(paths, w) || m_options(options, w)
+        }
+        ReadSource::Connector {
+            name,
+            options,
+            user_schema,
+        } => {
+            let flipped = user_schema.as_ref().map_or_else(
+                || {
+                    Some(krishiv_types::StructType::new([
+                        krishiv_types::StructField::new("c", DataType::Integer, true),
+                    ]))
+                },
+                |_| None,
+            );
+            site!(w, *user_schema = flipped);
+            m_string(name, w) || m_options(options, w)
         }
         // Nothing inside to mutate: the hash and counts are the whole value.
         ReadSource::Local(_) => false,
@@ -1442,10 +1468,18 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             output,
             version,
             variant_requests,
+            approx_nearest,
         }) => {
             site!(
                 w,
                 *version = Some(TableVersion(version.map_or(0, |v| v.0 + 1)))
+            );
+            site!(
+                w,
+                *approx_nearest = match approx_nearest {
+                    None => Some(crate::ApproxNearest::default()),
+                    Some(_) => crate::ApproxNearest::with_recall(0.5),
+                }
             );
             site!(
                 w,

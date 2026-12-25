@@ -837,6 +837,7 @@ impl Decoder {
                     .collect::<Result<_>>()?,
                 version: table.version.map(TableVersion),
                 variant_requests: Vec::new(),
+                approx_nearest: None,
             },
             request,
         })

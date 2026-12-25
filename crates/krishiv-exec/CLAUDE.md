@@ -56,7 +56,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
 - `src/mv_table.rs` the MV table contract the lake connectors implement
 - `src/profile/scans.rs` `profile_scans`: the named tables a plan scans and the columns its filters compare with values by `=`/`IN`
-- `src/carrier.rs` moves a value between decimal carriers and between the calendar struct and `Interval(MonthDayNano)`
+- `src/carrier.rs` moves a value between decimal, string, binary and list carriers and between the calendar struct and `Interval(MonthDayNano)`
 - `src/operator.rs` Source, Operator and Sink traits
 - `src/driver.rs` the pipeline driver: yields, memory waits, spill servicing, cancellation
 - `src/runner.rs` `QueryRunner` and the scheduler
@@ -79,6 +79,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/rows/norm_key.rs` `norm v1`: the IVM state key's lookup prefix in Krishiv's own prefix-free
 - `src/window/mod.rs` window operator and plan types
 - `src/operators/file_scan.rs` and `file_write.rs` file scan and write operators over `krishiv-io`
+- `operators/vector_topk.rs` `VectorTopK`: a scan's nearest-neighbour request, answered per source by `vector_top_k`; planned by `planner/vector_topk.rs`
 - `src/planner/write.rs` `WriteMode`, `WriteRequest` and `TableCapabilities`
 - `src/python_udtf.rs` the UDTF call data a relation call carries and the `analyze` seam
 - `src/python_relation.rs` the Python relation seam

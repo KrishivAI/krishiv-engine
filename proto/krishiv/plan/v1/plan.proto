@@ -1554,6 +1554,9 @@ message ScanNode {
   // named variant column is returned as the struct of its fields.
   // feature: variant_scan_request
   repeated VariantScanRequest variant_requests = 10;
+  // The top-k by vector distance the read may answer with candidate rows.
+  // feature: vector_top_k
+  optional VectorTopK vector_top_k = 11;
 }
 
 // The extractions of one variant column (`krishiv_io::VariantRequest`).
@@ -1573,6 +1576,43 @@ message VariantScanField {
   DataType data_type = 3;
   bool fail_on_error = 4;
   string time_zone = 5;
+}
+
+// The rows a table's vector index is asked for (ADR 0047,
+// `krishiv_exec::VectorTopK`).
+// feature: vector_top_k
+message VectorTopK {
+  ColumnPath column = 1;
+  repeated float query = 2;
+  VectorMetric metric = 3;
+  VectorRankOrder order = 4;
+  uint64 k = 5;
+  bool nulls_first = 6;
+  // The Spark version whose distance values decide the ranking ("4.2").
+  string spark_version = 7;
+  // Set when the query allows an approximate index.
+  optional VectorApproximate approximate = 8;
+}
+
+// feature: vector_top_k
+message VectorApproximate {
+  // In (0, 1]; unset for the index's default.
+  optional double target_recall = 1;
+}
+
+// feature: vector_top_k
+enum VectorMetric {
+  VECTOR_METRIC_UNSPECIFIED = 0;
+  VECTOR_METRIC_L2 = 1;
+  VECTOR_METRIC_COSINE = 2;
+  VECTOR_METRIC_INNER_PRODUCT = 3;
+}
+
+// feature: vector_top_k
+enum VectorRankOrder {
+  VECTOR_RANK_ORDER_UNSPECIFIED = 0;
+  VECTOR_RANK_ORDER_SMALLEST = 1;
+  VECTOR_RANK_ORDER_GREATEST = 2;
 }
 
 message ColumnPath {

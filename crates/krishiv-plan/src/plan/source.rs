@@ -53,6 +53,19 @@ pub enum ReadSource {
     /// `LocalRelation`). Built only from a lease; the analyzer resolves it
     /// to a [`Scan`] with the Arrow schema's columns.
     Local(crate::LocalRelation),
+    /// A table read through a connector registered with the experimental
+    /// connector SDK (`krishiv-connector-sdk`, `krishiv.experimental.connectorSdk`).
+    /// Local only in 0.4: the plan codec refuses it
+    /// (`KRISHIV_CONNECTOR_UNAVAILABLE`).
+    #[non_exhaustive]
+    Connector {
+        /// The name the connector was registered under (lower case).
+        name: String,
+        /// Options handed to the connector, typed like a file read's.
+        options: BTreeMap<String, OptionValue>,
+        /// The schema the user declared; `None` lets the connector report it.
+        user_schema: Option<krishiv_types::StructType>,
+    },
 }
 
 impl ReadSource {
@@ -73,19 +86,19 @@ impl ReadSource {
             Self::Table { time_travel, .. } | Self::Files { time_travel, .. } => {
                 time_travel.as_ref()
             }
-            Self::Local(_) => None,
+            Self::Local(_) | Self::Connector { .. } => None,
         }
     }
 
-    /// This read with the time-travel clause `travel`; a local relation is returned unchanged
-    /// (it has no versions, and no syntax gives it a clause).
+    /// This read with the time-travel clause `travel`; a local relation or connector read is
+    /// returned unchanged (it has no versions, and no syntax gives it a clause).
     #[must_use]
     pub fn with_time_travel(mut self, travel: TimeTravel) -> Self {
         match &mut self {
             Self::Table { time_travel, .. } | Self::Files { time_travel, .. } => {
                 *time_travel = Some(travel);
             }
-            Self::Local(_) => {}
+            Self::Local(_) | Self::Connector { .. } => {}
         }
         self
     }
@@ -106,12 +119,25 @@ impl ReadSource {
         }
     }
 
+    /// A read through the connector registered as `name`, with its schema
+    /// left to the connector.
+    #[must_use]
+    pub fn connector(name: impl Into<String>, options: BTreeMap<String, OptionValue>) -> Self {
+        Self::Connector {
+            name: name.into(),
+            options,
+            user_schema: None,
+        }
+    }
+
     /// This read with the user-declared `schema`; a table read is returned
     /// unchanged (Spark's `NamedTable` has no schema).
     #[must_use]
     pub fn with_schema(mut self, schema: krishiv_types::StructType) -> Self {
-        if let Self::Files { schema: s, .. } = &mut self {
-            *s = Some(schema);
+        match &mut self {
+            Self::Files { schema: s, .. } => *s = Some(schema),
+            Self::Connector { user_schema, .. } => *user_schema = Some(schema),
+            Self::Table { .. } | Self::Local(_) => {}
         }
         self
     }
@@ -132,6 +158,34 @@ pub struct Scan {
     /// ([`krishiv_io::VariantRequest::output_type`]) instead of the variant.
     /// Empty unless the variant-pushdown rule rewrote the scan.
     pub variant_requests: Vec<krishiv_io::VariantRequest>,
+    /// The query lets this read's vector top-k miss rows (the
+    /// `APPROX_NEAREST` hint, ADR 0047). It changes nothing for a table
+    /// without a vector index.
+    pub approx_nearest: Option<ApproxNearest>,
+}
+
+/// The `APPROX_NEAREST(<table>[, recall])` hint on a read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct ApproxNearest {
+    /// The bits of the recall asked for, so that a [`Scan`] stays `Eq`.
+    recall: Option<u64>,
+}
+
+impl ApproxNearest {
+    /// The hint with a target recall. `None` unless it is in `(0, 1]`.
+    #[must_use]
+    pub fn with_recall(recall: f64) -> Option<Self> {
+        (recall > 0.0 && recall <= 1.0).then(|| Self {
+            recall: Some(recall.to_bits()),
+        })
+    }
+
+    /// The share of the true nearest rows asked for; `None` leaves it to
+    /// the table's index.
+    #[must_use]
+    pub fn recall(self) -> Option<f64> {
+        self.recall.map(f64::from_bits)
+    }
 }
 
 /// Field-metadata key the analyzer puts on every field of the generated

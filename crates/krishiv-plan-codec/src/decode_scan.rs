@@ -37,6 +37,7 @@ impl Decoder {
                     .iter()
                     .map(crate::decode_variant::variant_request)
                     .collect::<Result<_>>()?,
+                approx_nearest: None,
             },
             projection: s
                 .projection
@@ -62,6 +63,12 @@ impl Decoder {
             },
             row_id: s.row_id,
             decided: None,
+            vector_top_k: s
+                .vector_top_k
+                .as_ref()
+                .map(crate::decode_vector_topk::vector_top_k)
+                .transpose()?
+                .map(Box::new),
         })
     }
 }

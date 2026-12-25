@@ -394,6 +394,7 @@ fn stars_in_calls_and_elsewhere() {
     // needs a file resolver (see `tests::files`).
     let scan = LogicalPlan::new(PlanNode::Scan(crate::Scan {
         variant_requests: Vec::new(),
+        approx_nearest: None,
         source: ReadSource::Files {
             time_travel: None,
             format: "parquet".to_owned(),
@@ -430,6 +431,7 @@ fn resolved_output_follows_the_contract() {
     let scan = |ids: &[u64]| {
         Arc::new(LogicalPlan::new(PlanNode::Scan(crate::Scan {
             variant_requests: Vec::new(),
+            approx_nearest: None,
             source: ReadSource::Table {
                 time_travel: None,
                 name: vec!["t".to_owned()],

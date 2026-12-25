@@ -24,13 +24,14 @@ use krishiv_exec::window::{FrameBound, FrameUnits, RankLike, WindowFunction, Win
 use krishiv_exec::{FetchSlot, RowStageSettings, SortKey};
 use krishiv_io::ColumnPath;
 use krishiv_plan::{
-    AttrId, BoundColumn, CastMode, DayTimeField, Expr, ExprNode, FunctionId, FunctionKind, Literal,
-    Origin, ReadSource, ResolvedExpr, ResolvedFunction, Scan, YearMonthField,
+    AttrId, BoundColumn, CastMode, Expr, ExprNode, FunctionId, FunctionKind, Literal, Origin,
+    ReadSource, ResolvedExpr, ResolvedFunction, Scan,
 };
 use krishiv_types::DataType;
 
 use crate::arrow::{schema_bytes, type_bytes};
 use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
+use crate::encode_units::{day_time_field, year_month_field};
 use crate::error::{CodecError, Result};
 use crate::features::arrow_type_is_nested;
 use crate::features::{Feature, legacy_level, plan_features};
@@ -802,6 +803,7 @@ impl Encoder {
             output,
             version,
             variant_requests,
+            approx_nearest: _,
         } = table;
         if !variant_requests.is_empty() {
             return Err(CodecError::Unsupported(
@@ -883,7 +885,8 @@ impl Encoder {
             source,
             output,
             version,
-            variant_requests,
+            variant_requests: _,
+            approx_nearest: _,
         } = &node.scan;
         let filter = node
             .filter
@@ -913,10 +916,8 @@ impl Encoder {
                 .collect(),
             row_stage: Some(row_stage(&node.row_stage)),
             row_id: node.row_id,
-            variant_requests: variant_requests
-                .iter()
-                .map(|r| crate::encode_variant::variant_request(r, &self.nested))
-                .collect::<Result<_>>()?,
+            variant_requests: crate::encode_variant::of_scan(node, &self.nested)?,
+            vector_top_k: crate::encode_vector_topk::of_scan(node)?,
         })
     }
 
@@ -1670,6 +1671,11 @@ fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSourc
             batches: l.batches() as u64,
             bytes: l.bytes(),
         }),
+        ReadSource::Connector { name, .. } => {
+            return Err(CodecError::ConnectorUnavailable {
+                connector: name.clone(),
+            });
+        }
         _ => {
             return Err(CodecError::Unsupported(
                 "a read source this version does not know".to_owned(),
@@ -1979,20 +1985,4 @@ fn nested_member(l: &Literal, nested: &Cell<bool>) -> Result<pb::Literal> {
         ));
     }
     literal(l, nested)
-}
-
-fn year_month_field(f: YearMonthField) -> pb::YearMonthField {
-    match f {
-        YearMonthField::Year => pb::YearMonthField::Year,
-        YearMonthField::Month => pb::YearMonthField::Month,
-    }
-}
-
-fn day_time_field(f: DayTimeField) -> pb::DayTimeField {
-    match f {
-        DayTimeField::Day => pb::DayTimeField::Day,
-        DayTimeField::Hour => pb::DayTimeField::Hour,
-        DayTimeField::Minute => pb::DayTimeField::Minute,
-        DayTimeField::Second => pb::DayTimeField::Second,
-    }
 }

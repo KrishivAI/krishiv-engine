@@ -4015,11 +4015,51 @@ fn text_scans_and_writes_under_legacy_list_the_feature() {
     assert!(!lists(write("csv"), inventory::env()));
 }
 
+/// A connector read is local only in 0.4 (IE-11d E7): encoding it fails with
+/// `KRISHIV_CONNECTOR_UNAVAILABLE`, naming the connector and no option.
+#[test]
+fn a_connector_read_is_refused_at_encode() {
+    let mut root = cases()
+        .into_iter()
+        .find(|(n, _)| n == "table_write")
+        .unwrap()
+        .1
+        .root()
+        .clone();
+    let PhysNode::TableWrite { table, .. } = &mut root else {
+        panic!("not a table write");
+    };
+    let mut options = std::collections::BTreeMap::new();
+    options.insert(
+        "token".to_owned(),
+        krishiv_common::secret::OptionValue::from_user("token", "canary-value"),
+    );
+    table.source = krishiv_plan::ReadSource::connector("range", options);
+    let err = encode(&plan_of(root)).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::ConnectorUnavailable {
+            connector: "range".to_owned()
+        }
+    );
+    assert!(!err.to_string().contains("canary-value"));
+    let e = err.krishiv_error().unwrap();
+    assert_eq!(
+        e.error_class(),
+        krishiv_common::error::ErrorClass::KrishivConnectorUnavailable
+    );
+    assert!(
+        CodecError::Corrupt("x".to_owned())
+            .krishiv_error()
+            .is_none()
+    );
+}
+
 /// The scan of a change feed is encoded whole, so a pushed variant extraction or a Spark DPP mark on it lists
 /// its feature, and a reader without the feature refuses the plan (it would return the variant column itself,
 /// or read the partitions the filter prunes).
 #[test]
-fn a_change_feed_scan_lists_the_variant_and_dpp_features() {
+fn a_change_feed_scan_lists_the_features_of_its_scan() {
     let base = cases()
         .into_iter()
         .find(|(n, _)| n == "ivm_delta_scan")
@@ -4033,11 +4073,15 @@ fn a_change_feed_scan_lists_the_variant_and_dpp_features() {
         column: krishiv_io::ColumnPath::new("v"),
         fields: Vec::new(),
     }];
+    let without_filters = plan.clone();
     let mut dpp = plan;
     dpp.scan.runtime_filters[0].spark_dpp = true;
+    let mut ranked = without_filters;
+    ranked.scan.vector_top_k = Some(Box::new(inventory::vector_top_k()));
     for (feature, kind, scan) in [
         ("variant_scan_request", Feature::VariantScanRequest, variant),
         ("spark_dpp_filter", Feature::SparkDppFilter, dpp),
+        ("vector_top_k", Feature::VectorTopK, ranked),
     ] {
         let bytes = encode(&plan_of(PhysNode::StreamDeltaScan(scan))).unwrap();
         let m = pb::PhysicalPlan::decode(bytes.as_slice()).unwrap();

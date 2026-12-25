@@ -16,6 +16,8 @@ use super::*;
 use crate::proto::v4_3::expression::{self, ExprType, literal::LiteralType};
 use crate::proto::v4_3::{aggregate, join, read, relation::RelType};
 
+mod approx_nearest;
+
 fn input() -> Option<Box<Relation>> {
     boxed(read_table("t"))
 }
