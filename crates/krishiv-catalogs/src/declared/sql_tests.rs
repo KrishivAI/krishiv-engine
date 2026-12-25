@@ -558,7 +558,7 @@ impl crate::location::LocationPolicy for Recording {
 }
 
 /// #1324: the check after the open is on the file that is open, whatever the path names by then.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
 #[test]
 fn the_metadata_check_follows_the_open_file_not_the_path() {
     let dir = tempfile::tempdir().unwrap();
@@ -574,7 +574,85 @@ fn the_metadata_check_follows_the_open_file_not_the_path() {
     std::fs::remove_file(&link).unwrap();
     std::os::unix::fs::symlink(&outside, &link).unwrap();
     let policy = Recording(std::sync::Mutex::new(Vec::new()));
-    crate::opened::check_opened("lake", &file, &link, "t", &policy, "metadata file").unwrap();
+    crate::opened::check_opened("lake", &file, "t", &policy, "metadata file").unwrap();
     let seen = policy.0.lock().unwrap().clone();
     assert_eq!(seen, vec![format!("file://{}", inside.display())]);
+}
+
+/// A policy that allows one folder and points `link` at `during` while it checks, and at `after` when it is done.
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+struct Relinking {
+    allowed: String,
+    link: std::path::PathBuf,
+    during: std::path::PathBuf,
+    after: std::path::PathBuf,
+}
+
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+impl crate::location::LocationPolicy for Relinking {
+    fn check(&self, location: &str) -> Result<(), crate::location::LocationRule> {
+        let point_at = |target: &std::path::Path| {
+            std::fs::remove_file(&self.link).unwrap();
+            std::os::unix::fs::symlink(target, &self.link).unwrap();
+        };
+        point_at(&self.during);
+        let path = location.strip_prefix("file://").unwrap();
+        let real = std::fs::canonicalize(path).unwrap();
+        point_at(&self.after);
+        if real.starts_with(&self.allowed) {
+            Ok(())
+        } else {
+            Err(crate::location::LocationRule::OutsideAllowedRoots)
+        }
+    }
+}
+
+/// The check is on the open file through the whole check, whatever the path names before, during and after it.
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+#[test]
+fn the_metadata_check_does_not_look_the_path_up_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = std::fs::canonicalize(dir.path()).unwrap();
+    let (allowed, other) = (dir.join("allowed"), dir.join("other"));
+    for d in [&allowed, &other] {
+        std::fs::create_dir(d).unwrap();
+        std::fs::write(d.join("m.json"), "{}").unwrap();
+    }
+    let link = dir.join("link.json");
+    for (opened, during, passes) in [(&other, &allowed, false), (&allowed, &other, true)] {
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(opened.join("m.json"), &link).unwrap();
+        let file = std::fs::File::open(&link).unwrap();
+        let policy = Relinking {
+            allowed: allowed.to_str().unwrap().to_owned(),
+            link: link.clone(),
+            during: during.join("m.json"),
+            after: opened.join("m.json"),
+        };
+        let checked = crate::opened::check_opened("lake", &file, "t", &policy, "metadata file");
+        assert_eq!(checked.is_ok(), passes, "{}", opened.display());
+    }
+}
+
+/// A listing is of the directory that is open, not of the one its path names by then.
+#[cfg(unix)]
+#[test]
+fn a_listing_follows_the_open_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().join("d");
+    std::fs::create_dir_all(at.join("sub")).unwrap();
+    std::fs::write(at.join("f"), "").unwrap();
+    let file = std::fs::File::open(&at).unwrap();
+    std::fs::rename(&at, dir.path().join("moved")).unwrap();
+    std::fs::create_dir(&at).unwrap();
+    std::fs::write(at.join("other"), "").unwrap();
+    let mut names = crate::opened::list(&file, &at).unwrap();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![("f".to_owned(), false), ("sub".to_owned(), true)]
+    );
+    assert!(crate::opened::has_file(&file, &at, "f"));
+    assert!(!crate::opened::has_file(&file, &at, "sub"));
+    assert!(!crate::opened::has_file(&file, &at, "other"));
 }

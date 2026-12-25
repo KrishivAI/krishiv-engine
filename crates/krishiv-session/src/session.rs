@@ -1351,20 +1351,7 @@ impl Session {
                 Arc::clone(&defined),
                 Arc::clone(&self.state.catalog),
                 resolution.case_sensitive,
-                Some(crate::sql_functions::ViewSource {
-                    parser,
-                    iceberg_paths: self.declared_catalogs().opens_paths().then(|| {
-                        let cwd = self.state.cwd.clone();
-                        Arc::new(move |path: &str| crate::session::ops::qualify_path_in(&cwd, path))
-                            as Arc<crate::sql_functions::QualifyPathFn>
-                    }),
-                    next_source: {
-                        let state = Arc::clone(&self.state);
-                        Arc::new(move || {
-                            SourceId(state.sql_sources.fetch_add(1, Ordering::Relaxed))
-                        })
-                    },
-                }),
+                Some(self.view_source(parser)),
             )
             .with_path(catalog.sql_path_snapshot())
             .outside_session(!catalog.in_session_catalog()),
@@ -1484,11 +1471,8 @@ impl Session {
         crate::access::audit_read(self, env, r)?;
         #[cfg(feature = "delta")]
         let plan = &crate::delta::rewrite_table_changes(plan, &env.parser)?;
-        let qualify_path = |path: &str| self.qualify_path(path);
-        let iceberg_paths: Option<&crate::iceberg_paths::QualifyPath<'_>> = self
-            .declared_catalogs()
-            .opens_paths()
-            .then_some(&qualify_path as _);
+        let path_qualifier = self.path_qualifier();
+        let iceberg_paths = path_qualifier.as_deref().map(|q| q as _);
         let plan = &match iceberg_paths {
             Some(qualify) => crate::iceberg_paths::rewrite(plan, qualify)?,
             None => Arc::clone(plan),

@@ -91,7 +91,7 @@ fn a_location_without_a_scheme_is_written() {
 }
 
 #[test]
-fn update_and_delete_make_one_version_each_and_merge_is_refused() {
+fn update_delete_and_merge_make_one_version_each() {
     let dir = tempfile::tempdir().unwrap();
     let (_table, meta) = hadoop_table(dir.path());
     let s = over(dir.path(), true);
@@ -99,18 +99,24 @@ fn update_and_delete_make_one_version_each_and_merge_is_refused() {
     assert_eq!(hint(&meta), "2");
     run(&s, "DELETE FROM lake.db.t WHERE id = 2").unwrap();
     assert_eq!(hint(&meta), "3");
-    // `MERGE INTO` an Iceberg table is not built yet, in any catalog.
-    let e = run(
+    run(
         &s,
-        "MERGE INTO lake.db.t t USING (SELECT 5L AS id, 'e' AS name) s ON t.id = s.id \
+        "MERGE INTO lake.db.t t USING (SELECT 1L AS id, 'y' AS name UNION ALL SELECT 5L, 'e') s \
+         ON t.id = s.id \
+         WHEN MATCHED THEN UPDATE SET name = s.name \
          WHEN NOT MATCHED THEN INSERT *",
     )
-    .unwrap_err();
-    assert_eq!(class(&e), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+    .unwrap();
+    assert_eq!(hint(&meta), "4");
     let (names, leftover) = versions(&meta);
     assert_eq!(
         names,
-        ["v1.metadata.json", "v2.metadata.json", "v3.metadata.json"]
+        [
+            "v1.metadata.json",
+            "v2.metadata.json",
+            "v3.metadata.json",
+            "v4.metadata.json"
+        ]
     );
     assert!(!leftover, "a staged metadata file was left behind");
     // Read by a session that starts afterwards, so nothing comes from the writer's own state.
@@ -119,7 +125,7 @@ fn update_and_delete_make_one_version_each_and_merge_is_refused() {
             &over(dir.path(), false),
             "SELECT id, name FROM lake.db.t ORDER BY id"
         ),
-        pairs(&[(1, "z")])
+        pairs(&[(1, "y"), (5, "e")])
     );
 }
 

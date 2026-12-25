@@ -830,6 +830,29 @@ impl Session {
         qualify_path_in(&self.state.cwd, path)
     }
 
+    /// How this session qualifies the path of an Iceberg table, or `None` when it opens none by path.
+    pub(super) fn path_qualifier(&self) -> Option<Arc<crate::sql_functions::QualifyPathFn>> {
+        self.declared_catalogs().opens_paths().then(|| {
+            let cwd = self.state.cwd.clone();
+            Arc::new(move |path: &str| qualify_path_in(&cwd, path)) as _
+        })
+    }
+
+    /// How the permanent views in a SQL function's body are read, for a query parsed with `parser`.
+    pub(super) fn view_source(
+        &self,
+        parser: krishiv_sql::ParserOptions,
+    ) -> crate::sql_functions::ViewSource {
+        let state = Arc::clone(&self.state);
+        crate::sql_functions::ViewSource {
+            parser,
+            iceberg_paths: self.path_qualifier(),
+            next_source: Arc::new(move || {
+                SourceId(state.sql_sources.fetch_add(1, Ordering::Relaxed))
+            }),
+        }
+    }
+
     /// Registers `batches` (of `schema`) as the temporary table `name`,
     /// replacing any table or view of that name.
     ///

@@ -86,14 +86,7 @@ impl MetadataReader<'_> {
             .map_err(|e| fail(format!("its metadata file cannot be read ({})", e.kind())))?;
         // The check above looked at the path; a link swapped since could make the open land elsewhere. Check
         // the file that is open, and read that one (#1324).
-        check_opened(
-            self.catalog,
-            &file,
-            path,
-            relation,
-            self.policy,
-            "metadata file",
-        )?;
+        check_opened(self.catalog, &file, relation, self.policy, "metadata file")?;
         if !file.metadata().is_ok_and(|m| m.is_file()) {
             return Err(fail("its metadata file is not a regular file".to_owned()));
         }
