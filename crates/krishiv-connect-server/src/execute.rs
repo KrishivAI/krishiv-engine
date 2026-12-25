@@ -456,13 +456,6 @@ pub async fn execute_plan(
                 _ => None,
             };
             if let Some(shown) = show_string::of(unpacked.as_ref().unwrap_or(plan)) {
-                if shown.html {
-                    return Err(krishiv_common::error::KrishivUnsupportedFeature {
-                        feature: "html_string (no Spark golden for its HTML escaping yet)"
-                            .to_owned(),
-                    }
-                    .into());
-                }
                 if let Some(style) = session.conf().get("spark.sql.binaryOutputStyle")
                     && !style.is_empty()
                 {

@@ -271,6 +271,7 @@ pub(crate) fn exception_classes(
         // (`QueryExecutionErrors.cannotReadFilesError`, v4.3.0); so is
         // Krishiv's own class for a store that refused the read.
         ("FAILED_READ_FILE", SPARK_EXCEPTION),
+        ("KRISHIV_OBJECT_STORE_ACCESS_DENIED", SPARK_EXCEPTION),
         ("KRISHIV_OBJECT_STORE_REQUEST_FAILED", SPARK_EXCEPTION),
         ("MALFORMED_RECORD_IN_PARSING", SPARK_EXCEPTION),
         ("SCALAR_SUBQUERY_TOO_MANY_ROWS", SPARK_EXCEPTION),
