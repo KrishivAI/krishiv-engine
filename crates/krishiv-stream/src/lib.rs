@@ -18,6 +18,7 @@ mod columns;
 pub mod context;
 pub mod coordinator;
 pub mod dedup;
+pub mod distinct;
 pub mod generation;
 pub mod join;
 pub mod limit;
