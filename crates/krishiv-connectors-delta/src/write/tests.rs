@@ -740,10 +740,9 @@ fn delta_write_refusals() {
             .write(&table, WriteMode::Append, vec![one_row(&table)], &[])
             .unwrap_err();
         let writer = t["protocol"]["minWriterVersion"].as_i64().unwrap();
+        // A writer 3 to 6 table is refused only for a feature it uses, by the feature's name.
         let want = match writer {
-            7 => ErrorClass::DeltaUnsupportedFeaturesForWrite,
-            // A legacy table is refused only for the feature it uses.
-            3..=6 => ErrorClass::UnsupportedFeatureTableOperation,
+            3..=7 => ErrorClass::DeltaUnsupportedFeaturesForWrite,
             _ => ErrorClass::DeltaInvalidProtocolVersion,
         };
         assert_eq!(e.error_class(), want, "{name}: {e}");
@@ -754,7 +753,16 @@ fn delta_write_refusals() {
         );
         refused.push(name.clone());
     }
-    assert!(refused.len() >= 7, "{refused:?}");
+    refused.sort();
+    let want = [
+        "check-on-1-2",
+        "clustering",
+        "generated-columns",
+        "iceberg-compat-v2",
+        "identity-columns",
+        "row-tracking",
+    ];
+    assert_eq!(refused, want);
 }
 
 /// An empty-string partition value is stored as null, as delta-spark does: a dynamic overwrite
