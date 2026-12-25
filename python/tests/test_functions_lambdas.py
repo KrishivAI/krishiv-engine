@@ -183,7 +183,7 @@ def test_distinct_aggregates_have_column_builders() -> None:
     assert (total, sorted(joined), sorted(piped.split("|"))) == (5, ["a", "b"], ["a", "b"])
     with pytest.warns(FutureWarning, match="use sum_distinct"):
         assert df.agg(F.sumDistinct(F.col("n") + 1)).collect()[0][0] == 7
-    with pytest.raises(errors.AnalysisException) as error:
+    with pytest.raises(errors.PySparkException) as error:
         df.select(F.sum_distinct("n").over(Window.partitionBy("s"))).collect()
     assert error.value.getCondition() == "DISTINCT_WINDOW_FUNCTION_UNSUPPORTED"
 
