@@ -43,6 +43,7 @@ fn entry() -> MvEntry {
             table_version: Some(3),
             refreshed_def: None,
             epoch: 2,
+            plan_fp: Some("0f".to_owned()),
         },
     }
 }

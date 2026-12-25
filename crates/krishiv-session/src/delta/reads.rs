@@ -327,6 +327,23 @@ impl DeltaReads {
         Ok(table)
     }
 
+    /// The root `source` reads, and the table id and version this query reads there.
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub(crate) async fn root_version(
+        &self,
+        source: &ReadSource,
+        name: Option<String>,
+    ) -> Result<(String, String), KrishivError> {
+        let (_, root) = self.root_of(source)?;
+        let table = self.open(source, name).await?;
+        // With the id, a table created again at the same root is a change.
+        let id = table.snapshot().table_configuration().metadata().id();
+        let at = format!("{id}@{}", table.version());
+        Ok((root.as_str().to_owned(), at))
+    }
+
     fn find(&self, root: &str) -> Option<Arc<DeltaTable>> {
         self.lock()
             .iter()

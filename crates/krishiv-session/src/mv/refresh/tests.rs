@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Full refreshes of one materialized view over a Delta table.
+//! Refreshes of one materialized view: full recomputes, and the skip when nothing changed.
 
 use futures::executor::block_on;
 use krishiv_plan::analyzer::{AllowAll, Principal, PrincipalKind};
@@ -71,15 +71,81 @@ fn create_and_refresh_full_recompute_the_table() {
     assert_eq!(history.len(), 3);
     let mut reasons: Vec<_> = history.iter().map(|r| r.reasons.join(",")).collect();
     reasons.sort();
-    assert_eq!(reasons, ["", "incremental_unavailable", "initial_refresh"]);
+    assert_eq!(reasons, ["", "initial_refresh", "no_source_change"]);
     let state = session.runtime().mvs.store.get(&name(&session)).unwrap();
-    assert_eq!(state.unwrap().entry.state.epoch, 3);
+    assert_eq!(state.unwrap().entry.state.epoch, 2);
 
     let taken = block_on(session.create_materialized_view(&["v".to_owned()], definition, &table));
     assert_eq!(
         taken.unwrap_err().error_class().name(),
         "TABLE_OR_VIEW_ALREADY_EXISTS"
     );
+}
+
+/// A view over a one-row Delta table at `dir/source`, stored at `dir/mv`.
+fn view_over_source(dir: &Path, session: &Session, select: &str) -> String {
+    let source = format!("delta.`{}`", dir.join("source").display());
+    sql(
+        session,
+        &format!("CREATE TABLE {source} (a INT) USING delta"),
+    )
+    .unwrap();
+    sql(session, &format!("INSERT INTO {source} VALUES (1)")).unwrap();
+    let definition = definition(session, &format!("SELECT {select} FROM {source}"), "auto");
+    let table = dir.join("mv");
+    block_on(session.create_materialized_view(&["v".to_owned()], definition, &table)).unwrap();
+    source
+}
+
+/// Runs a plain refresh and returns the reasons it recorded.
+fn refresh_reasons(session: &Session) -> Vec<String> {
+    sql(session, "REFRESH MATERIALIZED VIEW v").unwrap();
+    let store = &session.runtime().mvs.store;
+    let history = store.history(&name(session)).unwrap();
+    let last = history.iter().max_by_key(|r| r.started_us).unwrap();
+    last.reasons.clone()
+}
+
+#[test]
+fn a_refresh_runs_again_when_a_source_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    let source = view_over_source(dir.path(), &session, "a");
+    assert_eq!(refresh_reasons(&session), ["no_source_change"]);
+    sql(&session, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
+    assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
+    assert_eq!(rows(&session, &dir.path().join("mv")), 2);
+    assert_eq!(refresh_reasons(&session), ["no_source_change"]);
+}
+
+#[test]
+fn a_refresh_runs_again_when_the_view_table_was_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    view_over_source(dir.path(), &session, "a");
+    let table = dir.path().join("mv");
+    let write = format!("INSERT INTO delta.`{}` VALUES (9)", table.display());
+    sql(&session, &write).unwrap();
+    assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
+    assert_eq!(rows(&session, &table), 1);
+}
+
+#[test]
+fn a_time_dependent_view_is_never_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    view_over_source(dir.path(), &session, "a, current_timestamp() AS at");
+    assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
+}
+
+#[test]
+fn a_sourceless_view_is_skipped_only_after_its_first_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    let definition = definition(&session, "SELECT 1 AS a", "auto");
+    block_on(session.create_materialized_view(&["v".to_owned()], definition, dir.path())).unwrap();
+    assert_eq!(rows(&session, dir.path()), 1);
+    assert_eq!(refresh_reasons(&session), ["no_source_change"]);
 }
 
 #[test]
