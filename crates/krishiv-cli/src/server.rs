@@ -48,6 +48,7 @@ use krishiv_connect_server::{
     ProfileChoice, SessionFactory, SessionLimits, SessionManager, StatementApi, StatementConfig,
     host, provider_sessions,
 };
+use krishiv_server::gateway_token::HttpTokenExchange;
 use krishiv_server::guard::{Guard, TokenGuard};
 use krishiv_server::session_guard::SessionGuard;
 use krishiv_server::udf_workers::UdfWorkersProvider;
@@ -344,6 +345,7 @@ pub(crate) fn load_settings(conf: &[(String, String)]) -> Result<Settings, Strin
         engine.push((k.to_owned(), v.clone()));
     }
     check_confirmed_programs(&auth, &config)?;
+    check_ai_gateway(conf, &config)?;
     Ok(Settings {
         config,
         auth,
@@ -461,6 +463,35 @@ fn with_open_gate(manager: SessionManager, config: &Config) -> Result<SessionMan
         Some(gate) => manager.with_open_gate(gate),
         None => manager,
     })
+}
+
+/// Checks the declaration of the AI provider `gateway` before any listener opens: this server must be able to
+/// keep the gateway's tokens from user code, and to exchange a session's grant for them.
+///
+/// # Errors
+/// An invalid `krishiv.ai.*` declaration; provider `gateway` on a server that runs Python UDFs without the sandbox,
+/// or without the settings of the platform's access check.
+fn check_ai_gateway(conf: &[(String, String)], config: &Config) -> Result<(), String> {
+    let declared =
+        krishiv_ai::AiDeclarations::parse(conf.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .map_err(|e| e.to_string())?;
+    let sandbox = config
+        .get(&krishiv_common::config::UDF_SANDBOX)
+        .and_then(ConfigValue::as_str)
+        .is_none_or(|v| !v.eq_ignore_ascii_case("off"));
+    krishiv_ai::gateway::GatewayHost {
+        // This process is the server, never a Python interpreter, and it runs alone (`krishiv.server.role`).
+        python_process: false,
+        cluster: false,
+        python_udfs: cfg!(target_os = "linux"),
+        udf_sandbox: sandbox,
+    }
+    .check(&declared)
+    .map_err(|e| e.to_string())?;
+    if let Some(gateway) = declared.provider(krishiv_ai::GATEWAY) {
+        HttpTokenExchange::from_config(gateway, config).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// A program of `krishiv.auth.program.confirmedRoles` may open a session only on the platform's word
@@ -1575,6 +1606,47 @@ mod tests {
         ] {
             assert!(list.iter().any(|f| f == name), "{name} in {list:?}");
         }
+    }
+
+    /// Provider `gateway` needs the sandbox of the Python UDFs and the platform's access check, both at startup.
+    #[test]
+    fn the_ai_gateway_is_checked_before_the_server_starts() {
+        let conf = |more: &[(&str, &str)]| {
+            let mut all = vec![(
+                "krishiv.ai.provider.gateway.url".to_owned(),
+                "https://gateway.example/v1".to_owned(),
+            )];
+            all.extend(more.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
+            all
+        };
+        let check = |more: &[(&str, &str)]| {
+            let mut config = Config::new();
+            for (k, v) in more {
+                config.set(k, v).expect("valid");
+            }
+            super::check_ai_gateway(&conf(more), &config)
+        };
+        let platform = [
+            (
+                "krishiv.platform.accessCheck.url",
+                "https://platform.example/internal/compute/v1/access:check",
+            ),
+            (
+                "krishiv.platform.accessCheck.tokenFile",
+                "/run/member/token",
+            ),
+            ("krishiv.compute.id", "cmp-1"),
+        ];
+        check(&platform).expect("a server of the platform");
+        let e = check(&[]).expect_err("no access check");
+        assert!(e.contains("krishiv.platform.accessCheck.url"), "{e}");
+        if cfg!(target_os = "linux") {
+            let mut open = platform.to_vec();
+            open.push(("krishiv.udf.sandbox", "off"));
+            let e = check(&open).expect_err("user code beside the token");
+            assert!(e.contains("krishiv.udf.sandbox"), "{e}");
+        }
+        super::check_ai_gateway(&[], &Config::new()).expect("no AI provider");
     }
 
     /// `krishiv.compute.id` derives the compute audience and still reaches the engine (HQ-E11).
