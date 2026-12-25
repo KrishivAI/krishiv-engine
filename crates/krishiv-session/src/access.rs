@@ -18,6 +18,7 @@ use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_io::StoreId;
 use krishiv_plan::SourceId;
+use krishiv_plan::analyzer::access_control::{AccessCommand, GrantPrivileges};
 use krishiv_plan::analyzer::{
     AccessDecision, AccessPolicy, BoxFuture, PolicyVersion, Principal, Privilege, Securable,
     SecurableUse, TableIdent, authorize, authorize_quietly, insufficient_permissions,
@@ -432,6 +433,97 @@ fn log_denial_by(
         policy_epoch = session.policy.version().0,
         "access denied"
     );
+}
+
+/// Writes the one `krishiv::audit` record of an access-control statement that changed something
+/// (a grant, a role or a role's members): who ran it, on what `object`, and what it asked for. A
+/// statement that changed nothing leaves none. `policy_epoch` is the version after the change.
+///
+/// At `WARN`, as the refusals: a server that logs only warnings keeps both.
+pub(crate) fn log_access_change(
+    session: &SessionState,
+    class: StatementClass,
+    command: &AccessCommand,
+    object: &str,
+) {
+    let mut privileges = None;
+    let mut grant_option = None;
+    let mut to = &[][..];
+    match command {
+        AccessCommand::Grant {
+            privileges: p,
+            grantees,
+            with_grant_option,
+            ..
+        } => {
+            privileges = Some(p);
+            grant_option = Some(*with_grant_option);
+            to = grantees;
+        }
+        AccessCommand::Revoke {
+            privileges: p,
+            grantees,
+            grant_option_only,
+            ..
+        } => {
+            privileges = Some(p);
+            grant_option = Some(*grant_option_only);
+            to = grantees;
+        }
+        AccessCommand::GrantRole { grantees, .. } | AccessCommand::RevokeRole { grantees, .. } => {
+            to = grantees;
+        }
+        _ => {}
+    }
+    let privileges = privileges.map(privileges_text);
+    let grantees = to
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let client_user_id = session.activity.client_user_id();
+    tracing::warn!(
+        target: "krishiv::audit",
+        principal = %session.principal.name,
+        delegated_by = session.principal.delegated_by.as_deref(),
+        definer_for = session.principal.definer_for.as_deref(),
+        client_user_id_unverified = client_user_id.as_deref(),
+        statement_class = class.name(),
+        statement = command.name(),
+        object,
+        privileges = privileges.as_deref(),
+        grant_option,
+        grantees = (!grantees.is_empty()).then_some(grantees.as_str()),
+        decision = "allow",
+        policy_epoch = session.policy.version().0,
+        "access changed"
+    );
+}
+
+/// The privileges of a `GRANT` / `REVOKE` as written: `SELECT (a, b), MODIFY`.
+fn privileges_text(privileges: &GrantPrivileges) -> String {
+    match privileges {
+        GrantPrivileges::List(list) => list
+            .iter()
+            .map(|p| {
+                if p.columns.is_empty() {
+                    p.privilege.to_string()
+                } else {
+                    format!(
+                        "{} ({})",
+                        p.privilege,
+                        p.columns
+                            .iter()
+                            .map(|c| krishiv_common::names::quote_parts(std::slice::from_ref(c)))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        _ => "ALL PRIVILEGES".to_owned(),
+    }
 }
 
 impl Session {

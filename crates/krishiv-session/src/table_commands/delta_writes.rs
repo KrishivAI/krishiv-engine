@@ -335,6 +335,19 @@ impl Session {
         let qualified = self.qualify_path(path)?;
         let source = delta_source(&qualified);
         let env = self.query_env();
+        // A save needs both privileges, as a directory write does (`authorize_write_path`): they are
+        // checked before the store is opened.
+        self.authorize_write_options(options, &BTreeMap::new())
+            .await?;
+        self.authorize_qualified_root(
+            &qualified,
+            &[
+                krishiv_plan::analyzer::Privilege::Modify,
+                krishiv_plan::analyzer::Privilege::Create,
+            ],
+            krishiv_sql::StatementClass::Write,
+        )
+        .await?;
         let plain = plain_options(options)?;
         let exists = env.catalog.delta.exists(&source).await?;
         let opened = if exists {
@@ -361,13 +374,6 @@ impl Session {
         {
             return Err(replace_refused(quoted, "overwriteSchema"));
         }
-        let privileges: &[krishiv_plan::analyzer::Privilege] = if exists {
-            &[krishiv_plan::analyzer::Privilege::Modify]
-        } else {
-            &[krishiv_plan::analyzer::Privilege::Create]
-        };
-        self.authorize_qualified_root(&qualified, privileges, krishiv_sql::StatementClass::Write)
-            .await?;
         // Every save mode creates a table where there is none.
         if !exists {
             return self
