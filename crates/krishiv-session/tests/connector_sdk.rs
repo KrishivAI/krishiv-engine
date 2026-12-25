@@ -1600,3 +1600,13 @@ fn a_cloned_session_reads_a_connector_table() {
     let c = s.clone_session().unwrap();
     assert_eq!(scalar(&c, "SELECT count(*) FROM t"), 4);
 }
+
+/// An older build reads a connector entry as a read of the format of its provider name, with an
+/// empty path: that is `DATA_SOURCE_NOT_FOUND`, never a read of files (ADR 0026, N-1).
+#[test]
+fn an_older_reader_of_a_connector_entry_finds_no_data_source() {
+    let s = session(false);
+    let read = s.read().format("sdk_using_unknown").load([""]);
+    let error = futures::executor::block_on(read.collect()).unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::DataSourceNotFound);
+}
