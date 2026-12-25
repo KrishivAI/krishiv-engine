@@ -77,6 +77,8 @@ mod history;
 mod identifier_clause;
 mod introspection;
 mod introspection_functions;
+#[cfg(feature = "jdbc")]
+mod jdbc_write;
 #[cfg(test)]
 mod lineage_tests;
 #[cfg(feature = "unstable-ir")]

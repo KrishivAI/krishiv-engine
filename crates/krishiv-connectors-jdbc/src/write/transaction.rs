@@ -122,7 +122,11 @@ fn needs_zone(column: &ColumnType) -> bool {
     }
 }
 
-async fn set(client: &Client, name: &str, value: &str) -> Result<(), tokio_postgres::Error> {
+pub(super) async fn set(
+    client: &Client,
+    name: &str,
+    value: &str,
+) -> Result<(), tokio_postgres::Error> {
     let text = "SELECT set_config($1, $2, false)";
     let statement = client
         .prepare_typed(text, &[Type::TEXT, Type::TEXT])

@@ -9,6 +9,7 @@ use crate::sql::Statement;
 use crate::write::columns::{ColumnError, Field, Names, create_list, insert_names};
 use crate::write::modes::{AlreadyExists, Plan, SaveMode, plan};
 use crate::write::options::WriteOptions;
+use crate::write::transaction::set;
 
 /// Why the table is not ready.
 #[derive(Debug, thiserror::Error)]
@@ -106,6 +107,13 @@ pub async fn prepare(
     shape: Shape<'_>,
 ) -> Result<Ready, TargetError> {
     let table = &options.table;
+    let seconds = options.common.query_timeout;
+    if seconds > 0 {
+        // It also bounds the wait for a lock on the table.
+        set(client, "statement_timeout", &format!("{seconds}s"))
+            .await
+            .map_err(TargetError::Server)?;
+    }
     let there = exists(client, dialect, table).await?;
     let plan = plan(mode, there, options.truncate, dialect.truncate_cascades())?;
     let mut comment_failed = None;
@@ -147,3 +155,7 @@ pub async fn prepare(
         comment_failed,
     })
 }
+
+#[cfg(test)]
+#[path = "target_tests.rs"]
+mod tests;
