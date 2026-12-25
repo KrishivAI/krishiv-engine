@@ -15,7 +15,36 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
 ## Layout (0.4 S0 skeleton 2; interfaces are internal, ADR 0026)
 - `ack.rs`: `BarrierAck`, `EventTimeStats` (S0 §2.2).
 - `context.rs`: `StreamTaskContext` (identity, generation, fixed confs, key-group range, exec `TaskContext`).
-- `operator.rs`: `StreamStateOp`, `EmitTrigger`, `EmitStep` (S0 §3.2).
+- `operator.rs` (+ `operator/tests.rs`): `StreamStateOp`, `PrefetchStep` (a batch may be processed in budgeted slices),
+  `EmitTrigger`, `EmitStep` (S0 §3.2).
+- `join.rs` + `join/` (S13): `bounds.rs` (a side's state bound and probe range), `config.rs` (`stateBucketMs`),
+  `layout.rs` (state keys, buckets, `join_meta`), `lower.rs` (`join_spec`: the plan node to a `SymmetricJoinSpec`), `overlay.rs` (writes held until the next checkpoint, read merged with
+  the committed state),
+  `symmetric.rs` (`SymmetricJoin`, the inner, outer or left semi join of two streams bounded on both ends: probe in budgeted slices, store,
+  evict whole buckets at every barrier, commit at a checkpoint) with `symmetric/input.rs` (a side's key, event time and
+  late rows; a window key is its start and end columns, and so must the exchange in front of it be keyed).
+  `symmetric/outer.rs`: the matched markers' use at a barrier, which rows of a preserved side are returned with NULLs
+  before they are evicted (in steps: the driver calls `emit` again after `Batch` and `Continue`).
+  `symmetric/tests/goldens.rs` replays the runs of `tests/spark-golden/streaming/join/spark-4.2.0.json` batch by
+  batch (rows, late, stored, removed); the key-first conditions are skipped by name until that layout exists.
+  `symmetric/tests/outer.rs`: outer and semi joins over barriers, restores, more tasks and a full pool.
+  `symmetric/tests/recovery.rs`: restores, more tasks over the same state, a hot key larger than memory, an hour of rows.
+- `columns.rs`: what the stateful operators read from a batch: key columns (a window by its fields) and event times.
+- `dedup.rs` (P4-T032): `StreamDedup`, `dropDuplicates` and `dropDuplicatesWithinWatermark` (`DedupKind`): the first row
+  of a key passes, an entry leaves when its time (or expiry) is at or below the watermark, after the batch's rows; written at
+  a checkpoint through the join's overlay. An empty key list is refused. `dedup/tests.rs`: against a reference model,
+  restores, more tasks, fewer tasks refused, a full pool; `dedup/tests/goldens.rs` replays `tests/spark-golden/streaming/dedup/spark-4.2.0.json`.
+  `dedup/lower.rs`: `dedup_spec`, the plan node to a `StreamDedupSpec`.
+- `limit.rs` (P4-T034): `StreamLimit`, the first `n` rows to arrive over the query's life; one count, on the task that
+  owns the empty key's group, written at a checkpoint when it changed. `limit/tests/goldens.rs` replays the limit runs of
+  `tests/spark-golden/streaming/limit/spark-4.2.0.json`; the shapes that need more than a limit are skipped by name.
+  `limit/lower.rs`: `limit_spec`, the plan node to a `StreamLimitSpec`.
+- `topn.rs` (P4-T034): `StreamTopN`, the rows of each partition whose `row_number`, `rank` or `dense_rank` is at most `n`
+  (`TopNOutput`: changes, the whole result, or once when a partition closes). Insert-only input keeps only the top rows
+  (`n` a partition for `row_number`; `rank` and `dense_rank` keep every tie, without a bound), retracting input keeps
+  all. `topn/order_key.rs`: ORDER BY as bytes that sort; `topn/partition.rs`: the state key and
+  the ranking walk over one partition. `topn/tests.rs`: against a reference model, restores, more tasks, a full pool.
+  `topn/lower.rs`: `topn_spec`, the plan node to a `StreamTopNSpec`.
 - `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
   `Delivery` (S0 §6.2).

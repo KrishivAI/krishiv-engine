@@ -298,6 +298,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &STREAM_RECOVERY_MAX_ANCESTORS,
     &STREAM_RECOVERY_CLOSE_TIMEOUT,
     &EXPERIMENTAL_IVM,
+    &EXPERIMENTAL_CONNECTOR_SDK,
     &EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
     &EXPERIMENTAL_TEMPORAL_JOIN,
     &EXPERIMENTAL_LOOKUP_JOIN,
@@ -305,6 +306,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &STREAM_RECEIVER_BYTES,
     &STREAM_MAX_FRAME_BYTES,
     &STREAM_MAX_EPOCH_INTERVAL,
+    &STREAM_JOIN_STATE_BUCKET_MS,
     &EXPERIMENTAL_STREAM_ADAPT_EPOCHS,
     &RUNTIME_FILTER_BLOOM_AT_SCALE,
     &RUNTIME_FILTER_BLOOM_MEMORY_TIER,
@@ -1117,6 +1119,22 @@ pub static EXPERIMENTAL_IVM: ConfigEntry = ConfigEntry {
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
     version_added: "0.1.0",
+    spark_alias: None,
+};
+
+/// Experimental: the connector SDK.
+pub static EXPERIMENTAL_CONNECTOR_SDK: ConfigEntry = ConfigEntry {
+    key: "krishiv.experimental.connectorSdk",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Experimental: read tables through connectors written against the connector SDK \
+          (`krishiv-connector-sdk`) and registered with `with_connector`. Off, a name that \
+          resolves to a registered connector fails with `KRISHIV_EXPERIMENTAL_FEATURE_DISABLED`. \
+          The SDK has no stability promise in 0.4 and runs in embedded and single-process \
+          server mode only.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.4.0",
     spark_alias: None,
 };
 

@@ -80,7 +80,9 @@ mod encode;
 mod encode_filter;
 mod encode_sketch;
 mod encode_stream;
+mod encode_units;
 mod encode_variant;
+mod encode_window;
 mod error;
 pub mod features;
 /// The generated protobuf types of `krishiv.plan.v1`.

@@ -169,7 +169,7 @@ pub struct ExplainNode {
 pub struct Node {
     #[prost(
         oneof = "node::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46"
     )]
     pub kind: ::core::option::Option<node::Kind>,
 }
@@ -289,6 +289,18 @@ pub mod node {
         /// feature: ivm_v1
         #[prost(message, tag = "42")]
         StreamRecomputeGroups(super::StreamAggregateNode),
+        /// feature: stream_join_v1
+        #[prost(message, tag = "43")]
+        StreamSymmetricJoin(super::StreamSymmetricJoinNode),
+        /// feature: stream_dedup_v1
+        #[prost(message, tag = "44")]
+        StreamDedup(super::StreamDedupNode),
+        /// feature: stream_limit_v1
+        #[prost(message, tag = "45")]
+        StreamLimit(super::StreamLimitNode),
+        /// feature: stream_topn_v1
+        #[prost(message, tag = "46")]
+        StreamTopN(super::StreamTopNNode),
     }
 }
 /// feature: table_write
@@ -544,6 +556,199 @@ pub struct StreamDistinctNode {
     /// A distinct aggregate's argument columns; empty for `SELECT DISTINCT`.
     #[prost(uint64, repeated, tag = "4")]
     pub args: ::prost::alloc::vec::Vec<u64>,
+}
+/// feature: stream_join_v1
+/// A key column of one side, or a field of its struct column (a window's start
+/// or end).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamJoinColumn {
+    #[prost(uint64, tag = "1")]
+    pub column: u64,
+    #[prost(uint64, optional, tag = "2")]
+    pub field: ::core::option::Option<u64>,
+}
+/// feature: stream_join_v1
+/// One equality; both sides have the type.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamJoinKey {
+    #[prost(message, optional, tag = "1")]
+    pub left: ::core::option::Option<StreamJoinColumn>,
+    #[prost(message, optional, tag = "2")]
+    pub right: ::core::option::Option<StreamJoinColumn>,
+    #[prost(message, optional, tag = "3")]
+    pub data_type: ::core::option::Option<DataType>,
+    /// `<=>`.
+    #[prost(bool, tag = "4")]
+    pub null_safe: bool,
+}
+/// feature: stream_join_v1
+/// One side's event time.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamJoinTime {
+    #[prost(uint64, tag = "1")]
+    pub column: u64,
+    /// The column is a window, whose end is the event time.
+    #[prost(bool, tag = "2")]
+    pub window: bool,
+    /// The side declares a watermark: its late rows are dropped.
+    #[prost(bool, tag = "3")]
+    pub late: bool,
+    /// A row with a NULL event time is kept.
+    #[prost(bool, tag = "4")]
+    pub keep_null: bool,
+}
+/// feature: stream_join_v1
+/// One end of a time range, as an offset from the other side's event time.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamJoinEnd {
+    #[prost(sint64, tag = "1")]
+    pub offset_us: i64,
+    /// The end itself is outside the range.
+    #[prost(bool, tag = "2")]
+    pub strict: bool,
+}
+/// feature: stream_join_v1
+/// The event times of one side a row of the other can match; an absent end is
+/// unbounded.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamJoinRange {
+    #[prost(message, optional, tag = "1")]
+    pub lower: ::core::option::Option<StreamJoinEnd>,
+    #[prost(message, optional, tag = "2")]
+    pub upper: ::core::option::Option<StreamJoinEnd>,
+}
+/// feature: stream_join_v1
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamJoinTimeBound {
+    #[prost(message, optional, tag = "1")]
+    pub left: ::core::option::Option<StreamJoinRange>,
+    #[prost(message, optional, tag = "2")]
+    pub right: ::core::option::Option<StreamJoinRange>,
+}
+/// feature: stream_join_v1
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamJoinSide {
+    #[prost(uint32, tag = "1")]
+    pub input: u32,
+    #[prost(message, optional, tag = "2")]
+    pub time: ::core::option::Option<StreamJoinTime>,
+    /// The `ON` conjuncts over this side alone.
+    #[prost(message, optional, tag = "3")]
+    pub predicate: ::core::option::Option<Residual>,
+}
+/// feature: stream_join_v1
+/// The join of two append-only streams (S13). It has at least one key; a bound
+/// that reads event times needs `time` on both sides.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct StreamSymmetricJoinNode {
+    /// The stateful operator's stable id in its query (at least 1).
+    #[prost(uint32, tag = "1")]
+    pub operator_id: u32,
+    #[prost(enumeration = "StreamJoinType", tag = "2")]
+    pub join_type: i32,
+    #[prost(message, optional, tag = "3")]
+    pub left: ::core::option::Option<StreamJoinSide>,
+    #[prost(message, optional, tag = "4")]
+    pub right: ::core::option::Option<StreamJoinSide>,
+    #[prost(message, repeated, tag = "5")]
+    pub keys: ::prost::alloc::vec::Vec<StreamJoinKey>,
+    /// Conjuncts over the left columns, then the right columns.
+    #[prost(message, optional, tag = "8")]
+    pub residual: ::core::option::Option<Residual>,
+    #[prost(oneof = "stream_symmetric_join_node::Bound", tags = "6, 7")]
+    pub bound: ::core::option::Option<stream_symmetric_join_node::Bound>,
+}
+/// Nested message and enum types in `StreamSymmetricJoinNode`.
+pub mod stream_symmetric_join_node {
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Bound {
+        /// The position among `keys` of the one that is both sides' event time.
+        #[prost(uint64, tag = "6")]
+        Key(u64),
+        #[prost(message, tag = "7")]
+        Time(super::StreamJoinTimeBound),
+    }
+}
+/// feature: stream_dedup_v1
+/// One column of a stream deduplication's key: an input column, or a field of a struct column (a window's start or end).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamDedupKey {
+    #[prost(uint64, tag = "1")]
+    pub column: u64,
+    #[prost(uint64, optional, tag = "2")]
+    pub field: ::core::option::Option<u64>,
+    #[prost(message, optional, tag = "3")]
+    pub data_type: ::core::option::Option<DataType>,
+}
+/// feature: stream_dedup_v1
+/// The event time of a stream deduplication's input.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamDedupTime {
+    #[prost(uint64, tag = "1")]
+    pub column: u64,
+    /// The column is a window (`struct<start, end>`), whose end is the event time.
+    #[prost(bool, tag = "2")]
+    pub window: bool,
+}
+/// feature: stream_dedup_v1
+/// `dropDuplicates` or `dropDuplicatesWithinWatermark` of an append-only stream (0.4 P4-T032).
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct StreamDedupNode {
+    /// The stateful operator's stable id in its query (at least 1).
+    #[prost(uint32, tag = "1")]
+    pub operator_id: u32,
+    #[prost(uint32, tag = "2")]
+    pub input: u32,
+    /// At least one.
+    #[prost(message, repeated, tag = "3")]
+    pub keys: ::prost::alloc::vec::Vec<StreamDedupKey>,
+    /// Absent: the input has no watermark, so no row is late.
+    #[prost(message, optional, tag = "4")]
+    pub time: ::core::option::Option<StreamDedupTime>,
+    /// Present: `dropDuplicatesWithinWatermark` with this watermark delay (at least 0), which needs `time`.
+    #[prost(sint64, optional, tag = "5")]
+    pub within_watermark_us: ::core::option::Option<i64>,
+}
+/// feature: stream_limit_v1
+/// `LIMIT n` of an append-only stream: the first rows to arrive over the query's life (0.4 P4-T034).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamLimitNode {
+    /// The stateful operator's stable id in its query (at least 1).
+    #[prost(uint32, tag = "1")]
+    pub operator_id: u32,
+    #[prost(uint32, tag = "2")]
+    pub input: u32,
+    #[prost(uint64, tag = "3")]
+    pub limit: u64,
+}
+/// feature: stream_topn_v1
+/// The rows of each partition of a stream whose rank is at most `limit` (0.4 P4-T034).
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct StreamTopNNode {
+    /// The stateful operator's stable id in its query (at least 1).
+    #[prost(uint32, tag = "1")]
+    pub operator_id: u32,
+    #[prost(uint32, tag = "2")]
+    pub input: u32,
+    /// Empty: the whole input is one partition.
+    #[prost(message, repeated, tag = "3")]
+    pub partition_by: ::prost::alloc::vec::Vec<StreamDedupKey>,
+    /// At least one.
+    #[prost(message, repeated, tag = "4")]
+    pub order_by: ::prost::alloc::vec::Vec<SortKey>,
+    #[prost(enumeration = "RankLikeFunction", tag = "5")]
+    pub function: i32,
+    /// At least 1.
+    #[prost(uint64, tag = "6")]
+    pub limit: u64,
+    /// The input may take rows back. Needs `time`.
+    #[prost(bool, tag = "7")]
+    pub retracts: bool,
+    /// The partition column whose event time closes a partition. Absent: no partition closes.
+    #[prost(message, optional, tag = "8")]
+    pub time: ::core::option::Option<StreamDedupTime>,
+    #[prost(enumeration = "StreamTopNOutput", tag = "9")]
+    pub output: i32,
 }
 /// feature: observe
 /// `Dataset.observe`: the rows of `input` pass through unchanged while the
@@ -2518,6 +2723,83 @@ impl RowLevelOperation {
             "ROW_LEVEL_OPERATION_DELETE" => Some(Self::Delete),
             "ROW_LEVEL_OPERATION_UPDATE" => Some(Self::Update),
             "ROW_LEVEL_OPERATION_MERGE" => Some(Self::Merge),
+            _ => None,
+        }
+    }
+}
+/// feature: stream_join_v1
+/// Which rows a stream join emits (Spark's join type; neither side is built).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum StreamJoinType {
+    Unspecified = 0,
+    Inner = 1,
+    LeftOuter = 2,
+    RightOuter = 3,
+    FullOuter = 4,
+    LeftSemi = 5,
+}
+impl StreamJoinType {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "STREAM_JOIN_TYPE_UNSPECIFIED",
+            Self::Inner => "STREAM_JOIN_TYPE_INNER",
+            Self::LeftOuter => "STREAM_JOIN_TYPE_LEFT_OUTER",
+            Self::RightOuter => "STREAM_JOIN_TYPE_RIGHT_OUTER",
+            Self::FullOuter => "STREAM_JOIN_TYPE_FULL_OUTER",
+            Self::LeftSemi => "STREAM_JOIN_TYPE_LEFT_SEMI",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "STREAM_JOIN_TYPE_UNSPECIFIED" => Some(Self::Unspecified),
+            "STREAM_JOIN_TYPE_INNER" => Some(Self::Inner),
+            "STREAM_JOIN_TYPE_LEFT_OUTER" => Some(Self::LeftOuter),
+            "STREAM_JOIN_TYPE_RIGHT_OUTER" => Some(Self::RightOuter),
+            "STREAM_JOIN_TYPE_FULL_OUTER" => Some(Self::FullOuter),
+            "STREAM_JOIN_TYPE_LEFT_SEMI" => Some(Self::LeftSemi),
+            _ => None,
+        }
+    }
+}
+/// feature: stream_topn_v1
+/// What a stream top-N emits at a barrier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum StreamTopNOutput {
+    Unspecified = 0,
+    /// The changes since the last barrier, as weighted rows.
+    Changelog = 1,
+    /// Every partition's rows, whole.
+    Complete = 2,
+    /// A partition's rows once, when the watermark closes it.
+    Append = 3,
+}
+impl StreamTopNOutput {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "STREAM_TOP_N_OUTPUT_UNSPECIFIED",
+            Self::Changelog => "STREAM_TOP_N_OUTPUT_CHANGELOG",
+            Self::Complete => "STREAM_TOP_N_OUTPUT_COMPLETE",
+            Self::Append => "STREAM_TOP_N_OUTPUT_APPEND",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "STREAM_TOP_N_OUTPUT_UNSPECIFIED" => Some(Self::Unspecified),
+            "STREAM_TOP_N_OUTPUT_CHANGELOG" => Some(Self::Changelog),
+            "STREAM_TOP_N_OUTPUT_COMPLETE" => Some(Self::Complete),
+            "STREAM_TOP_N_OUTPUT_APPEND" => Some(Self::Append),
             _ => None,
         }
     }

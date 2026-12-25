@@ -400,8 +400,10 @@ fn unique_keys_only_run_as_one_hash_aggregate() {
 #[test]
 fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
     use crate::physical::{
-        DeltaJoinInput, OperatorId, PhysNode, StreamAggregatePlan, StreamDeltaJoinPlan,
-        StreamDeltaScanPlan, StreamDistinctPlan,
+        DeltaJoinInput, OperatorId, PhysNode, StreamAggregatePlan, StreamDedupKey, StreamDedupKind,
+        StreamDedupPlan, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
+        StreamJoinBound, StreamJoinColumn, StreamJoinKey, StreamJoinRange, StreamJoinSide,
+        StreamJoinType, StreamLimitPlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
     };
     use krishiv_common::error::ErrorClass;
     use krishiv_plan::{ReadSource, Scan};
@@ -437,6 +439,36 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
         operator_id: OperatorId(1),
         aggregate: single(),
     };
+    let side = |i| StreamJoinSide {
+        input: Box::new(feed(i)),
+        time: None,
+        predicate: None,
+    };
+    let column = StreamJoinColumn {
+        column: 0,
+        field: None,
+    };
+    let unbounded = StreamJoinRange {
+        lower: None,
+        upper: None,
+    };
+    let join = StreamSymmetricJoinPlan {
+        operator_id: OperatorId(1),
+        join_type: StreamJoinType::Inner,
+        left: side(0),
+        right: side(1),
+        keys: vec![StreamJoinKey {
+            left: column,
+            right: column,
+            data_type: krishiv_types::DataType::Long,
+            null_safe: false,
+        }],
+        bound: StreamJoinBound::Time {
+            left: unbounded,
+            right: unbounded,
+        },
+        residual: None,
+    };
     let cases = [
         (feed(0), vec![]),
         (
@@ -453,6 +485,43 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
                 residual: None,
             }),
             vec![0, 1, 2],
+        ),
+        (PhysNode::StreamSymmetricJoin(Box::new(join)), vec![0, 1]),
+        (
+            PhysNode::StreamLimit(StreamLimitPlan {
+                operator_id: OperatorId(1),
+                input: Box::new(feed(0)),
+                limit: 3,
+            }),
+            vec![0],
+        ),
+        (
+            PhysNode::StreamTopN(StreamTopNPlan {
+                operator_id: OperatorId(1),
+                input: Box::new(feed(0)),
+                partition_by: Vec::new(),
+                order_by: vec![crate::SortKey::asc(0)],
+                function: crate::window::RankLike::RowNumber,
+                limit: 3,
+                retracts: false,
+                time: None,
+                output: StreamTopNOutput::Complete,
+            }),
+            vec![0],
+        ),
+        (
+            PhysNode::StreamDedup(StreamDedupPlan {
+                operator_id: OperatorId(1),
+                input: Box::new(feed(0)),
+                keys: vec![StreamDedupKey {
+                    column: 0,
+                    field: None,
+                    data_type: krishiv_types::DataType::Long,
+                }],
+                time: None,
+                kind: StreamDedupKind::Keys,
+            }),
+            vec![0],
         ),
         (PhysNode::StreamIncAggregate(aggregate()), vec![0]),
         (PhysNode::StreamRecomputeGroups(aggregate()), vec![0]),

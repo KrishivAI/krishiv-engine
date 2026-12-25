@@ -44,6 +44,7 @@ use krishiv_plan::{
 
 use crate::cache::{RelationCache, is_cache_name};
 
+mod connectors;
 mod declared;
 pub(crate) use declared::confined_inputs;
 #[cfg(test)]
@@ -373,6 +374,8 @@ pub(crate) struct QueryCatalog {
     bound_scans: Mutex<Vec<Arc<dyn krishiv_exec::BoundScan>>>,
     /// The file tables of the query's scans, opened before planning.
     opened: Mutex<Vec<(FilesKey, Arc<FileTable>)>>,
+    /// The connector tables of the query's scans, opened before planning (IE-11d).
+    connector_tables: Mutex<Vec<(ReadSource, Arc<krishiv_exec::connector::ConnectorTable>)>>,
     epoch: u64,
     /// The current namespace (`USE`) as this query sees it.
     namespace: Vec<String>,
@@ -442,6 +445,7 @@ impl QueryCatalog {
             spellings: Mutex::new(HashMap::new()),
             bound_scans: Mutex::new(Vec::new()),
             opened: Mutex::new(Vec::new()),
+            connector_tables: Mutex::new(Vec::new()),
             epoch,
             namespace,
             catalog,
@@ -956,6 +960,10 @@ fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical::ScanNode>,
             // instantiation refuses them), so they add no split leaves.
             | PhysNode::StreamDeltaScan(_)
             | PhysNode::StreamDeltaJoin(_)
+            | PhysNode::StreamSymmetricJoin(_)
+            | PhysNode::StreamDedup(_)
+            | PhysNode::StreamLimit(_)
+            | PhysNode::StreamTopN(_)
             | PhysNode::StreamIncAggregate(_)
             | PhysNode::StreamDistinct(_)
             | PhysNode::StreamRecomputeGroups(_) => {}
@@ -1543,6 +1551,7 @@ impl TableProviderResolver for QueryCatalog {
                     lease,
                 )))
             }
+            source @ ReadSource::Connector { .. } => self.connector_provider(source),
             _ => Err(unsupported("this scan")),
         }
     }
