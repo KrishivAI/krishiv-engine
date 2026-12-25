@@ -129,7 +129,7 @@ New in 0.4.0. `INSTALL` checks a signed extension package and stores it; `LOAD` 
 `SHOW EXTENSIONS` lists what is stored.
 
 ```text
-[FORCE] INSTALL <name> FROM '<path of a .kext file>' [VERSION '<version>']
+[FORCE] INSTALL <name> FROM '<path or https URL of a .kext file>' [VERSION '<version>']
 LOAD [EXTENSION] <name> | '<path of a .kext file>'
 SHOW EXTENSIONS
 ```
@@ -142,8 +142,9 @@ SHOW EXTENSIONS;
 
 - `INSTALL` returns no rows. `SHOW EXTENSIONS` returns `name`, `version` and `sha256`.
 - `FORCE` replaces an installed version that came from another file. It skips no check.
-- `INSTALL` without `FROM`, and `FROM CORE`, `FROM COMMUNITY` or a remote address, parse but fail with
-  `KRISHIV_UNSUPPORTED_FEATURE`.
+- `INSTALL` needs the signature bundle beside the package: the same path or URL with `.sigstore.json` added.
+- `INSTALL` without `FROM`, and `FROM CORE`, `FROM COMMUNITY` or another address such as `s3://`, parse but fail with
+  `KRISHIV_UNSUPPORTED_FEATURE`. `LOAD` takes no web address.
 - An extension cannot be used yet. `LOAD` repeats the checks on the newest installed version, or on a file, and then
   fails with `KRISHIV_UNSUPPORTED_FEATURE`. `LOAD DATA` is Spark's statement, not an extension named `data`.
 
