@@ -9,6 +9,7 @@
 //! up, and rolled manifests committed, merged and planned back.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iceberg::io::FileIO;
 use iceberg::spec::{
@@ -119,18 +120,14 @@ fn java_layout(env: &Env, m: &TableMetadata, files: &[DataFile], target: i64) ->
 
 /// The write's manifests and the paths it reported as written.
 fn write(env: &Env, m: &TableMetadata, files: Vec<(i32, DataFile)>) -> (NewManifests, Vec<String>) {
+    // Manifest writes are create-only, so each call writes its own names.
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let uuid = format!("uuid-roll-{}", CALLS.fetch_add(1, Ordering::Relaxed));
     let io = env.reg.file_io();
     let mut written = Vec::new();
     let new = env
         .rt
-        .block_on(write_new_manifests(
-            &io,
-            m,
-            files,
-            ID,
-            "uuid-roll",
-            &mut written,
-        ))
+        .block_on(write_new_manifests(&io, m, files, ID, &uuid, &mut written))
         .unwrap();
     (new, written)
 }
@@ -169,7 +166,8 @@ fn layout_at_one_byte(env: &Env, m: &TableMetadata, n: usize) -> Vec<usize> {
         .collect();
     assert_eq!(paths, written);
     for (i, p) in paths.iter().enumerate() {
-        assert!(p.ends_with(&format!("/uuid-roll-m{i}.avro")), "{p}");
+        assert!(p.contains("/uuid-roll-"), "{p}");
+        assert!(p.ends_with(&format!("-m{i}.avro")), "{p}");
     }
     // Entries in input order across the manifests.
     let es = entries(env, &new);

@@ -1629,8 +1629,8 @@ impl IoContext {
     /// put, so there the create-only guarantee does not hold.
     ///
     /// # Errors
-    /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries, or when an object
-    /// with other bytes is already there.
+    /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries;
+    /// `TASK_WRITE_FAILED` when an object is already there.
     pub async fn create_object(&self, store: &StoreId, path: &Path, bytes: Bytes) -> Result<()> {
         let (s, lane) = self.sched.store(store)?;
         self.create_or_put(&s, &lane, store, path, PutPayload::from_bytes(bytes))

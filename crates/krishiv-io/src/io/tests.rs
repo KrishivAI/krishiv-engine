@@ -1516,15 +1516,16 @@ fn a_create_only_write_never_replaces_an_object() {
         s.io.create_object(&s.id, &path, first.clone())
             .await
             .unwrap();
-        // The same bytes again are this write, landed before its answer was lost.
+        // After an unanswered attempt an object with these bytes is this write.
+        s.fault.fail_next_puts(1);
         s.io.create_object(&s.id, &path, first.clone())
             .await
             .unwrap();
-        let e =
-            s.io.create_object(&s.id, &path, Bytes::from_static(b"other"))
-                .await
-                .unwrap_err();
-        assert_eq!(e.error_class(), ErrorClass::KrishivObjectStoreRequestFailed);
+        // With every attempt answered it is someone else's, whatever it holds.
+        for bytes in [first.clone(), Bytes::from_static(b"other")] {
+            let e = s.io.create_object(&s.id, &path, bytes).await.unwrap_err();
+            assert_eq!(e.error_class(), ErrorClass::TaskWriteFailed);
+        }
         assert_eq!(read().await, first);
     });
 }
