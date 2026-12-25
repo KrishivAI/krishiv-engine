@@ -41,6 +41,7 @@ mod image_source;
 pub mod io;
 pub mod json;
 mod local_path;
+pub mod media;
 mod name_mapping;
 mod options;
 #[expect(
