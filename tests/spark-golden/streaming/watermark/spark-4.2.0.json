@@ -1,0 +1,3958 @@
+{
+ "format_version": 1,
+ "spark_version": "4.2.0",
+ "status": "oracle",
+ "generator": "tests/scripts/gen_streaming_watermark_goldens.py",
+ "mode": "local[2], in-memory catalog, session time zone UTC, shuffle partitions 2",
+ "runs": [
+  {
+   "id": "window-append",
+   "shape": "window_count_wm",
+   "mode": "append",
+   "steps": [
+    [
+     [
+      {
+       "k": "a",
+       "ts": "2026-01-01 00:00:05"
+      },
+      {
+       "k": "b",
+       "ts": "2026-01-01 00:00:12"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "c",
+       "ts": "2026-01-01 00:00:25"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "late",
+       "ts": "2026-01-01 00:00:03"
+      },
+      {
+       "k": "d",
+       "ts": "2026-01-01 00:00:21"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "e",
+       "ts": "2026-01-01 00:00:40"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "late2",
+       "ts": "2026-01-01 00:00:14"
+      },
+      {
+       "k": "f",
+       "ts": "2026-01-01 00:00:41"
+      }
+     ]
+    ]
+   ],
+   "observed": {
+    "kind": "steps",
+    "schema": [
+     {
+      "name": "window",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": false
+     },
+     {
+      "name": "count",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "steps": [
+     {
+      "input": [
+       [
+        {
+         "k": "a",
+         "ts": "2026-01-01 00:00:05"
+        },
+        {
+         "k": "b",
+         "ts": "2026-01-01 00:00:12"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 0,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:08.500Z",
+         "max": "2026-01-01T00:00:12.000Z",
+         "min": "2026-01-01T00:00:05.000Z",
+         "watermark": "1970-01-01T00:00:00.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 2,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       },
+       {
+        "batchId": 1,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:02.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "c",
+         "ts": "2026-01-01 00:00:25"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 2,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:25.000Z",
+         "max": "2026-01-01T00:00:25.000Z",
+         "min": "2026-01-01T00:00:25.000Z",
+         "watermark": "2026-01-01T00:00:02.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 3,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       },
+       {
+        "batchId": 3,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:15.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 1,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:00/2026-01-01 00:00:10",
+          "1"
+         ]
+        ]
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "late",
+         "ts": "2026-01-01 00:00:03"
+        },
+        {
+         "k": "d",
+         "ts": "2026-01-01 00:00:21"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 4,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:12.000Z",
+         "max": "2026-01-01T00:00:21.000Z",
+         "min": "2026-01-01T00:00:03.000Z",
+         "watermark": "2026-01-01T00:00:15.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 1
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "e",
+         "ts": "2026-01-01 00:00:40"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 5,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:40.000Z",
+         "max": "2026-01-01T00:00:40.000Z",
+         "min": "2026-01-01T00:00:40.000Z",
+         "watermark": "2026-01-01T00:00:15.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 3,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       },
+       {
+        "batchId": 6,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:30.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 2,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:10/2026-01-01 00:00:20",
+          "1"
+         ],
+         [
+          "2026-01-01 00:00:20/2026-01-01 00:00:30",
+          "2"
+         ]
+        ]
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "late2",
+         "ts": "2026-01-01 00:00:14"
+        },
+        {
+         "k": "f",
+         "ts": "2026-01-01 00:00:41"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 7,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:27.500Z",
+         "max": "2026-01-01T00:00:41.000Z",
+         "min": "2026-01-01T00:00:14.000Z",
+         "watermark": "2026-01-01T00:00:30.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 1
+         }
+        ],
+        "emitted": []
+       },
+       {
+        "batchId": 8,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:31.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "window-update",
+   "shape": "window_count_wm",
+   "mode": "update",
+   "steps": [
+    [
+     [
+      {
+       "k": "a",
+       "ts": "2026-01-01 00:00:05"
+      },
+      {
+       "k": "b",
+       "ts": "2026-01-01 00:00:12"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "c",
+       "ts": "2026-01-01 00:00:25"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "late",
+       "ts": "2026-01-01 00:00:03"
+      },
+      {
+       "k": "d",
+       "ts": "2026-01-01 00:00:21"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "e",
+       "ts": "2026-01-01 00:00:40"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "late2",
+       "ts": "2026-01-01 00:00:14"
+      },
+      {
+       "k": "f",
+       "ts": "2026-01-01 00:00:41"
+      }
+     ]
+    ]
+   ],
+   "observed": {
+    "kind": "steps",
+    "schema": [
+     {
+      "name": "window",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": false
+     },
+     {
+      "name": "count",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "steps": [
+     {
+      "input": [
+       [
+        {
+         "k": "a",
+         "ts": "2026-01-01 00:00:05"
+        },
+        {
+         "k": "b",
+         "ts": "2026-01-01 00:00:12"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 0,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:08.500Z",
+         "max": "2026-01-01T00:00:12.000Z",
+         "min": "2026-01-01T00:00:05.000Z",
+         "watermark": "1970-01-01T00:00:00.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 2,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:00/2026-01-01 00:00:10",
+          "1"
+         ],
+         [
+          "2026-01-01 00:00:10/2026-01-01 00:00:20",
+          "1"
+         ]
+        ]
+       },
+       {
+        "batchId": 1,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:02.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "c",
+         "ts": "2026-01-01 00:00:25"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 2,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:25.000Z",
+         "max": "2026-01-01T00:00:25.000Z",
+         "min": "2026-01-01T00:00:25.000Z",
+         "watermark": "2026-01-01T00:00:02.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 3,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:20/2026-01-01 00:00:30",
+          "1"
+         ]
+        ]
+       },
+       {
+        "batchId": 3,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:15.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 1,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "late",
+         "ts": "2026-01-01 00:00:03"
+        },
+        {
+         "k": "d",
+         "ts": "2026-01-01 00:00:21"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 4,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:12.000Z",
+         "max": "2026-01-01T00:00:21.000Z",
+         "min": "2026-01-01T00:00:03.000Z",
+         "watermark": "2026-01-01T00:00:15.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 1
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:20/2026-01-01 00:00:30",
+          "2"
+         ]
+        ]
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "e",
+         "ts": "2026-01-01 00:00:40"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 5,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:40.000Z",
+         "max": "2026-01-01T00:00:40.000Z",
+         "min": "2026-01-01T00:00:40.000Z",
+         "watermark": "2026-01-01T00:00:15.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 3,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:40/2026-01-01 00:00:50",
+          "1"
+         ]
+        ]
+       },
+       {
+        "batchId": 6,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:30.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 2,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "late2",
+         "ts": "2026-01-01 00:00:14"
+        },
+        {
+         "k": "f",
+         "ts": "2026-01-01 00:00:41"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 7,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:27.500Z",
+         "max": "2026-01-01T00:00:41.000Z",
+         "min": "2026-01-01T00:00:14.000Z",
+         "watermark": "2026-01-01T00:00:30.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 1
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:40/2026-01-01 00:00:50",
+          "2"
+         ]
+        ]
+       },
+       {
+        "batchId": 8,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:31.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "window-complete",
+   "shape": "window_count_wm",
+   "mode": "complete",
+   "steps": [
+    [
+     [
+      {
+       "k": "a",
+       "ts": "2026-01-01 00:00:05"
+      },
+      {
+       "k": "b",
+       "ts": "2026-01-01 00:00:12"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "c",
+       "ts": "2026-01-01 00:00:25"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "late",
+       "ts": "2026-01-01 00:00:03"
+      },
+      {
+       "k": "d",
+       "ts": "2026-01-01 00:00:21"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "e",
+       "ts": "2026-01-01 00:00:40"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "late2",
+       "ts": "2026-01-01 00:00:14"
+      },
+      {
+       "k": "f",
+       "ts": "2026-01-01 00:00:41"
+      }
+     ]
+    ]
+   ],
+   "observed": {
+    "kind": "steps",
+    "schema": [
+     {
+      "name": "window",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": false
+     },
+     {
+      "name": "count",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "steps": [
+     {
+      "input": [
+       [
+        {
+         "k": "a",
+         "ts": "2026-01-01 00:00:05"
+        },
+        {
+         "k": "b",
+         "ts": "2026-01-01 00:00:12"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 0,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:08.500Z",
+         "max": "2026-01-01T00:00:12.000Z",
+         "min": "2026-01-01T00:00:05.000Z",
+         "watermark": "1970-01-01T00:00:00.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 2,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:00/2026-01-01 00:00:10",
+          "1"
+         ],
+         [
+          "2026-01-01 00:00:10/2026-01-01 00:00:20",
+          "1"
+         ]
+        ]
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "c",
+         "ts": "2026-01-01 00:00:25"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 1,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:25.000Z",
+         "max": "2026-01-01T00:00:25.000Z",
+         "min": "2026-01-01T00:00:25.000Z",
+         "watermark": "2026-01-01T00:00:02.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 3,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:00/2026-01-01 00:00:10",
+          "1"
+         ],
+         [
+          "2026-01-01 00:00:10/2026-01-01 00:00:20",
+          "1"
+         ],
+         [
+          "2026-01-01 00:00:20/2026-01-01 00:00:30",
+          "1"
+         ]
+        ]
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "late",
+         "ts": "2026-01-01 00:00:03"
+        },
+        {
+         "k": "d",
+         "ts": "2026-01-01 00:00:21"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 2,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:12.000Z",
+         "max": "2026-01-01T00:00:21.000Z",
+         "min": "2026-01-01T00:00:03.000Z",
+         "watermark": "2026-01-01T00:00:15.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 3,
+          "numRowsUpdated": 2,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:00/2026-01-01 00:00:10",
+          "2"
+         ],
+         [
+          "2026-01-01 00:00:10/2026-01-01 00:00:20",
+          "1"
+         ],
+         [
+          "2026-01-01 00:00:20/2026-01-01 00:00:30",
+          "2"
+         ]
+        ]
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "e",
+         "ts": "2026-01-01 00:00:40"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 3,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:40.000Z",
+         "max": "2026-01-01T00:00:40.000Z",
+         "min": "2026-01-01T00:00:40.000Z",
+         "watermark": "2026-01-01T00:00:15.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 4,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:00/2026-01-01 00:00:10",
+          "2"
+         ],
+         [
+          "2026-01-01 00:00:10/2026-01-01 00:00:20",
+          "1"
+         ],
+         [
+          "2026-01-01 00:00:20/2026-01-01 00:00:30",
+          "2"
+         ],
+         [
+          "2026-01-01 00:00:40/2026-01-01 00:00:50",
+          "1"
+         ]
+        ]
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "late2",
+         "ts": "2026-01-01 00:00:14"
+        },
+        {
+         "k": "f",
+         "ts": "2026-01-01 00:00:41"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 4,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:27.500Z",
+         "max": "2026-01-01T00:00:41.000Z",
+         "min": "2026-01-01T00:00:14.000Z",
+         "watermark": "2026-01-01T00:00:30.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 4,
+          "numRowsUpdated": 2,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:00/2026-01-01 00:00:10",
+          "2"
+         ],
+         [
+          "2026-01-01 00:00:10/2026-01-01 00:00:20",
+          "2"
+         ],
+         [
+          "2026-01-01 00:00:20/2026-01-01 00:00:30",
+          "2"
+         ],
+         [
+          "2026-01-01 00:00:40/2026-01-01 00:00:50",
+          "2"
+         ]
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "stateless-wm-append",
+   "shape": "select_wm",
+   "mode": "append",
+   "steps": [
+    [
+     [
+      {
+       "k": "a",
+       "ts": "2026-01-01 00:00:05"
+      },
+      {
+       "k": "b",
+       "ts": "2026-01-01 00:00:12"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "c",
+       "ts": "2026-01-01 00:00:25"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "late",
+       "ts": "2026-01-01 00:00:03"
+      },
+      {
+       "k": "d",
+       "ts": "2026-01-01 00:00:21"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "e",
+       "ts": "2026-01-01 00:00:40"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "late2",
+       "ts": "2026-01-01 00:00:14"
+      },
+      {
+       "k": "f",
+       "ts": "2026-01-01 00:00:41"
+      }
+     ]
+    ]
+   ],
+   "observed": {
+    "kind": "steps",
+    "schema": [
+     {
+      "name": "k",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "ts",
+      "type": "timestamp",
+      "nullable": true
+     }
+    ],
+    "steps": [
+     {
+      "input": [
+       [
+        {
+         "k": "a",
+         "ts": "2026-01-01 00:00:05"
+        },
+        {
+         "k": "b",
+         "ts": "2026-01-01 00:00:12"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 0,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:08.500Z",
+         "max": "2026-01-01T00:00:12.000Z",
+         "min": "2026-01-01T00:00:05.000Z",
+         "watermark": "1970-01-01T00:00:00.000Z"
+        },
+        "stateOperators": [],
+        "emitted": [
+         [
+          "a",
+          "2026-01-01 00:00:05"
+         ],
+         [
+          "b",
+          "2026-01-01 00:00:12"
+         ]
+        ]
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "c",
+         "ts": "2026-01-01 00:00:25"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 1,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:25.000Z",
+         "max": "2026-01-01T00:00:25.000Z",
+         "min": "2026-01-01T00:00:25.000Z",
+         "watermark": "2026-01-01T00:00:02.000Z"
+        },
+        "stateOperators": [],
+        "emitted": [
+         [
+          "c",
+          "2026-01-01 00:00:25"
+         ]
+        ]
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "late",
+         "ts": "2026-01-01 00:00:03"
+        },
+        {
+         "k": "d",
+         "ts": "2026-01-01 00:00:21"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 2,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:12.000Z",
+         "max": "2026-01-01T00:00:21.000Z",
+         "min": "2026-01-01T00:00:03.000Z",
+         "watermark": "2026-01-01T00:00:15.000Z"
+        },
+        "stateOperators": [],
+        "emitted": [
+         [
+          "d",
+          "2026-01-01 00:00:21"
+         ],
+         [
+          "late",
+          "2026-01-01 00:00:03"
+         ]
+        ]
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "e",
+         "ts": "2026-01-01 00:00:40"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 3,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:40.000Z",
+         "max": "2026-01-01T00:00:40.000Z",
+         "min": "2026-01-01T00:00:40.000Z",
+         "watermark": "2026-01-01T00:00:15.000Z"
+        },
+        "stateOperators": [],
+        "emitted": [
+         [
+          "e",
+          "2026-01-01 00:00:40"
+         ]
+        ]
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "late2",
+         "ts": "2026-01-01 00:00:14"
+        },
+        {
+         "k": "f",
+         "ts": "2026-01-01 00:00:41"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 4,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:27.500Z",
+         "max": "2026-01-01T00:00:41.000Z",
+         "min": "2026-01-01T00:00:14.000Z",
+         "watermark": "2026-01-01T00:00:30.000Z"
+        },
+        "stateOperators": [],
+        "emitted": [
+         [
+          "f",
+          "2026-01-01 00:00:41"
+         ],
+         [
+          "late2",
+          "2026-01-01 00:00:14"
+         ]
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "sub-ms-event-time",
+   "shape": "window_count_wm",
+   "mode": "update",
+   "steps": [
+    [
+     [
+      {
+       "k": "a",
+       "ts": "2026-01-01 00:00:10.123456"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "b",
+       "ts": "2026-01-01 00:00:20.000999"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "c",
+       "ts": "2026-01-01 00:00:19.999500"
+      }
+     ]
+    ]
+   ],
+   "observed": {
+    "kind": "steps",
+    "schema": [
+     {
+      "name": "window",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": false
+     },
+     {
+      "name": "count",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "steps": [
+     {
+      "input": [
+       [
+        {
+         "k": "a",
+         "ts": "2026-01-01 00:00:10.123456"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 0,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:10.123Z",
+         "max": "2026-01-01T00:00:10.123Z",
+         "min": "2026-01-01T00:00:10.123Z",
+         "watermark": "1970-01-01T00:00:00.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:10/2026-01-01 00:00:20",
+          "1"
+         ]
+        ]
+       },
+       {
+        "batchId": 1,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:00.123Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "b",
+         "ts": "2026-01-01 00:00:20.000999"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 2,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:20.000Z",
+         "max": "2026-01-01T00:00:20.000Z",
+         "min": "2026-01-01T00:00:20.000Z",
+         "watermark": "2026-01-01T00:00:00.123Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:20/2026-01-01 00:00:30",
+          "1"
+         ]
+        ]
+       },
+       {
+        "batchId": 3,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:10.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "c",
+         "ts": "2026-01-01 00:00:19.999500"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 4,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:19.999Z",
+         "max": "2026-01-01T00:00:19.999Z",
+         "min": "2026-01-01T00:00:19.999Z",
+         "watermark": "2026-01-01T00:00:10.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:10/2026-01-01 00:00:20",
+          "2"
+         ]
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "zero-delay",
+   "shape": "window_count_wm",
+   "shape_args": {
+    "delay": "0 seconds"
+   },
+   "mode": "update",
+   "steps": [
+    [
+     [
+      {
+       "k": "a",
+       "ts": "2026-01-01 00:00:10"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "b",
+       "ts": "2026-01-01 00:00:09.999000"
+      },
+      {
+       "k": "c",
+       "ts": "2026-01-01 00:00:10"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "d",
+       "ts": "2026-01-01 00:00:30"
+      }
+     ]
+    ]
+   ],
+   "observed": {
+    "kind": "steps",
+    "schema": [
+     {
+      "name": "window",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": false
+     },
+     {
+      "name": "count",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "steps": [
+     {
+      "input": [
+       [
+        {
+         "k": "a",
+         "ts": "2026-01-01 00:00:10"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 0,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:10.000Z",
+         "max": "2026-01-01T00:00:10.000Z",
+         "min": "2026-01-01T00:00:10.000Z",
+         "watermark": "1970-01-01T00:00:00.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:10/2026-01-01 00:00:20",
+          "1"
+         ]
+        ]
+       },
+       {
+        "batchId": 1,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:10.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "b",
+         "ts": "2026-01-01 00:00:09.999000"
+        },
+        {
+         "k": "c",
+         "ts": "2026-01-01 00:00:10"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 2,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:09.999Z",
+         "max": "2026-01-01T00:00:10.000Z",
+         "min": "2026-01-01T00:00:09.999Z",
+         "watermark": "2026-01-01T00:00:10.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 1
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:10/2026-01-01 00:00:20",
+          "2"
+         ]
+        ]
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "d",
+         "ts": "2026-01-01 00:00:30"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 3,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:30.000Z",
+         "max": "2026-01-01T00:00:30.000Z",
+         "min": "2026-01-01T00:00:30.000Z",
+         "watermark": "2026-01-01T00:00:10.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:30/2026-01-01 00:00:40",
+          "1"
+         ]
+        ]
+       },
+       {
+        "batchId": 4,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:30.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 1,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "decreasing-max-no-regress",
+   "shape": "window_count_wm",
+   "mode": "update",
+   "steps": [
+    [
+     [
+      {
+       "k": "a",
+       "ts": "2026-01-01 00:00:30"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "b",
+       "ts": "2026-01-01 00:00:22"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "c",
+       "ts": "2026-01-01 00:00:35"
+      }
+     ]
+    ]
+   ],
+   "observed": {
+    "kind": "steps",
+    "schema": [
+     {
+      "name": "window",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": false
+     },
+     {
+      "name": "count",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "steps": [
+     {
+      "input": [
+       [
+        {
+         "k": "a",
+         "ts": "2026-01-01 00:00:30"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 0,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:30.000Z",
+         "max": "2026-01-01T00:00:30.000Z",
+         "min": "2026-01-01T00:00:30.000Z",
+         "watermark": "1970-01-01T00:00:00.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:30/2026-01-01 00:00:40",
+          "1"
+         ]
+        ]
+       },
+       {
+        "batchId": 1,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:20.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "b",
+         "ts": "2026-01-01 00:00:22"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 2,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:22.000Z",
+         "max": "2026-01-01T00:00:22.000Z",
+         "min": "2026-01-01T00:00:22.000Z",
+         "watermark": "2026-01-01T00:00:20.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:20/2026-01-01 00:00:30",
+          "1"
+         ]
+        ]
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "c",
+         "ts": "2026-01-01 00:00:35"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 3,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:35.000Z",
+         "max": "2026-01-01T00:00:35.000Z",
+         "min": "2026-01-01T00:00:35.000Z",
+         "watermark": "2026-01-01T00:00:20.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:30/2026-01-01 00:00:40",
+          "2"
+         ]
+        ]
+       },
+       {
+        "batchId": 4,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:25.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "chained-append",
+   "shape": "chained_windows_wm",
+   "mode": "append",
+   "steps": [
+    [
+     [
+      {
+       "k": "a",
+       "ts": "2026-01-01 00:00:05"
+      },
+      {
+       "k": "b",
+       "ts": "2026-01-01 00:00:12"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "c",
+       "ts": "2026-01-01 00:00:25"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "late",
+       "ts": "2026-01-01 00:00:03"
+      },
+      {
+       "k": "d",
+       "ts": "2026-01-01 00:00:21"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "e",
+       "ts": "2026-01-01 00:00:40"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "late2",
+       "ts": "2026-01-01 00:00:14"
+      },
+      {
+       "k": "f",
+       "ts": "2026-01-01 00:00:41"
+      }
+     ]
+    ]
+   ],
+   "observed": {
+    "kind": "steps",
+    "schema": [
+     {
+      "name": "window",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": false
+     },
+     {
+      "name": "total",
+      "type": "bigint",
+      "nullable": true
+     }
+    ],
+    "steps": [
+     {
+      "input": [
+       [
+        {
+         "k": "a",
+         "ts": "2026-01-01 00:00:05"
+        },
+        {
+         "k": "b",
+         "ts": "2026-01-01 00:00:12"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 0,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:08.500Z",
+         "max": "2026-01-01T00:00:12.000Z",
+         "min": "2026-01-01T00:00:05.000Z",
+         "watermark": "1970-01-01T00:00:00.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 0,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         },
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 2,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       },
+       {
+        "batchId": 1,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:02.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 0,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         },
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "c",
+         "ts": "2026-01-01 00:00:25"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 2,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:25.000Z",
+         "max": "2026-01-01T00:00:25.000Z",
+         "min": "2026-01-01T00:00:25.000Z",
+         "watermark": "2026-01-01T00:00:02.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 0,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         },
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 3,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       },
+       {
+        "batchId": 3,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:15.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         },
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 1,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "late",
+         "ts": "2026-01-01 00:00:03"
+        },
+        {
+         "k": "d",
+         "ts": "2026-01-01 00:00:21"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 4,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:12.000Z",
+         "max": "2026-01-01T00:00:21.000Z",
+         "min": "2026-01-01T00:00:03.000Z",
+         "watermark": "2026-01-01T00:00:15.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         },
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 1
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "e",
+         "ts": "2026-01-01 00:00:40"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 5,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:40.000Z",
+         "max": "2026-01-01T00:00:40.000Z",
+         "min": "2026-01-01T00:00:40.000Z",
+         "watermark": "2026-01-01T00:00:15.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         },
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 3,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       },
+       {
+        "batchId": 6,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:30.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 0,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 1,
+          "numRowsDroppedByWatermark": 0
+         },
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 2,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:00/2026-01-01 00:00:30",
+          "4"
+         ]
+        ]
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "late2",
+         "ts": "2026-01-01 00:00:14"
+        },
+        {
+         "k": "f",
+         "ts": "2026-01-01 00:00:41"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 7,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:27.500Z",
+         "max": "2026-01-01T00:00:41.000Z",
+         "min": "2026-01-01T00:00:14.000Z",
+         "watermark": "2026-01-01T00:00:30.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 0,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         },
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 1
+         }
+        ],
+        "emitted": []
+       },
+       {
+        "batchId": 8,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:31.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 0,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         },
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "dedup-wm-append",
+   "shape": "dedup_wm",
+   "mode": "append",
+   "steps": [
+    [
+     [
+      {
+       "k": "a",
+       "ts": "2026-01-01 00:00:05"
+      },
+      {
+       "k": "a",
+       "ts": "2026-01-01 00:00:05"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "a",
+       "ts": "2026-01-01 00:00:05"
+      },
+      {
+       "k": "b",
+       "ts": "2026-01-01 00:00:30"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "c",
+       "ts": "2026-01-01 00:00:01"
+      }
+     ]
+    ]
+   ],
+   "observed": {
+    "kind": "steps",
+    "schema": [
+     {
+      "name": "k",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "ts",
+      "type": "timestamp",
+      "nullable": true
+     }
+    ],
+    "steps": [
+     {
+      "input": [
+       [
+        {
+         "k": "a",
+         "ts": "2026-01-01 00:00:05"
+        },
+        {
+         "k": "a",
+         "ts": "2026-01-01 00:00:05"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 0,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:05.000Z",
+         "max": "2026-01-01T00:00:05.000Z",
+         "min": "2026-01-01T00:00:05.000Z",
+         "watermark": "1970-01-01T00:00:00.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "dedupe",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "a",
+          "2026-01-01 00:00:05"
+         ]
+        ]
+       },
+       {
+        "batchId": 1,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2025-12-31T23:59:55.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "dedupe",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "a",
+         "ts": "2026-01-01 00:00:05"
+        },
+        {
+         "k": "b",
+         "ts": "2026-01-01 00:00:30"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 2,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:17.500Z",
+         "max": "2026-01-01T00:00:30.000Z",
+         "min": "2026-01-01T00:00:05.000Z",
+         "watermark": "2025-12-31T23:59:55.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "dedupe",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "b",
+          "2026-01-01 00:00:30"
+         ]
+        ]
+       },
+       {
+        "batchId": 3,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:20.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "dedupe",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 1,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "c",
+         "ts": "2026-01-01 00:00:01"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 4,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:01.000Z",
+         "max": "2026-01-01T00:00:01.000Z",
+         "min": "2026-01-01T00:00:01.000Z",
+         "watermark": "2026-01-01T00:00:20.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "dedupe",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 1
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "pre-1970-event-time",
+   "shape": "window_count_wm",
+   "shape_args": {
+    "delay": "0 seconds"
+   },
+   "mode": "update",
+   "steps": [
+    [
+     [
+      {
+       "k": "a",
+       "ts": "1969-12-31 23:59:50"
+      },
+      {
+       "k": "b",
+       "ts": "1970-01-01 00:00:05"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "c",
+       "ts": "1969-12-31 23:59:55"
+      },
+      {
+       "k": "d",
+       "ts": "1969-12-31 23:59:59.999"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "e",
+       "ts": "1969-12-31 23:59:00"
+      }
+     ]
+    ]
+   ],
+   "observed": {
+    "kind": "steps",
+    "schema": [
+     {
+      "name": "window",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": false
+     },
+     {
+      "name": "count",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "steps": [
+     {
+      "input": [
+       [
+        {
+         "k": "a",
+         "ts": "1969-12-31 23:59:50"
+        },
+        {
+         "k": "b",
+         "ts": "1970-01-01 00:00:05"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 0,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "1969-12-31T23:59:57.500Z",
+         "max": "1970-01-01T00:00:05.000Z",
+         "min": "1969-12-31T23:59:50.000Z",
+         "watermark": "1970-01-01T00:00:00.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 1
+         }
+        ],
+        "emitted": [
+         [
+          "1970-01-01 00:00:00/1970-01-01 00:00:10",
+          "1"
+         ]
+        ]
+       },
+       {
+        "batchId": 1,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "1970-01-01T00:00:05.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "c",
+         "ts": "1969-12-31 23:59:55"
+        },
+        {
+         "k": "d",
+         "ts": "1969-12-31 23:59:59.999"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 2,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "1969-12-31T23:59:57.500Z",
+         "max": "1969-12-31T23:59:59.999Z",
+         "min": "1969-12-31T23:59:55.000Z",
+         "watermark": "1970-01-01T00:00:05.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 1
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "e",
+         "ts": "1969-12-31 23:59:00"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 3,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "1969-12-31T23:59:00.000Z",
+         "max": "1969-12-31T23:59:00.000Z",
+         "min": "1969-12-31T23:59:00.000Z",
+         "watermark": "1970-01-01T00:00:05.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 1
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "all-pre-1970",
+   "shape": "window_count_wm",
+   "mode": "update",
+   "steps": [
+    [
+     [
+      {
+       "k": "a",
+       "ts": "1969-12-31 23:00:00"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "b",
+       "ts": "1969-12-31 22:00:00"
+      }
+     ]
+    ]
+   ],
+   "observed": {
+    "kind": "steps",
+    "schema": [
+     {
+      "name": "window",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": false
+     },
+     {
+      "name": "count",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "steps": [
+     {
+      "input": [
+       [
+        {
+         "k": "a",
+         "ts": "1969-12-31 23:00:00"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 0,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "1969-12-31T23:00:00.000Z",
+         "max": "1969-12-31T23:00:00.000Z",
+         "min": "1969-12-31T23:00:00.000Z",
+         "watermark": "1970-01-01T00:00:00.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 0,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 1
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "b",
+         "ts": "1969-12-31 22:00:00"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 1,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "1969-12-31T22:00:00.000Z",
+         "max": "1969-12-31T22:00:00.000Z",
+         "min": "1969-12-31T22:00:00.000Z",
+         "watermark": "1970-01-01T00:00:00.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 0,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 1
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "union-policy-min",
+   "shape": "union_window_count_wm",
+   "mode": "append",
+   "streams": 2,
+   "conf": {
+    "spark.sql.streaming.multipleWatermarkPolicy": "min"
+   },
+   "steps": [
+    [
+     [
+      {
+       "k": "a",
+       "ts": "2026-01-01 00:00:20"
+      }
+     ],
+     []
+    ],
+    [
+     [],
+     [
+      {
+       "k": "b",
+       "ts": "2026-01-01 00:00:30"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "c",
+       "ts": "2026-01-01 00:00:50"
+      }
+     ],
+     [
+      {
+       "k": "d",
+       "ts": "2026-01-01 00:00:40"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "late0",
+       "ts": "2026-01-01 00:00:33"
+      }
+     ],
+     [
+      {
+       "k": "late1",
+       "ts": "2026-01-01 00:00:31"
+      }
+     ]
+    ]
+   ],
+   "observed": {
+    "kind": "steps",
+    "schema": [
+     {
+      "name": "window",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": false
+     },
+     {
+      "name": "count",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "steps": [
+     {
+      "input": [
+       [
+        {
+         "k": "a",
+         "ts": "2026-01-01 00:00:20"
+        }
+       ],
+       []
+      ],
+      "batches": [
+       {
+        "batchId": 0,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:20.000Z",
+         "max": "2026-01-01T00:00:20.000Z",
+         "min": "2026-01-01T00:00:20.000Z",
+         "watermark": "1970-01-01T00:00:00.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     },
+     {
+      "input": [
+       [],
+       [
+        {
+         "k": "b",
+         "ts": "2026-01-01 00:00:30"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 1,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:30.000Z",
+         "max": "2026-01-01T00:00:30.000Z",
+         "min": "2026-01-01T00:00:30.000Z",
+         "watermark": "1970-01-01T00:00:00.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "c",
+         "ts": "2026-01-01 00:00:50"
+        }
+       ],
+       [
+        {
+         "k": "d",
+         "ts": "2026-01-01 00:00:40"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 2,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:50.000Z",
+         "max": "2026-01-01T00:00:50.000Z",
+         "min": "2026-01-01T00:00:50.000Z",
+         "watermark": "1970-01-01T00:00:00.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 4,
+          "numRowsUpdated": 2,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       },
+       {
+        "batchId": 3,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:35.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 3,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 1,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:20/2026-01-01 00:00:30",
+          "1"
+         ]
+        ]
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "late0",
+         "ts": "2026-01-01 00:00:33"
+        }
+       ],
+       [
+        {
+         "k": "late1",
+         "ts": "2026-01-01 00:00:31"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 4,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:33.000Z",
+         "max": "2026-01-01T00:00:33.000Z",
+         "min": "2026-01-01T00:00:33.000Z",
+         "watermark": "2026-01-01T00:00:35.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 3,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "union-policy-max",
+   "shape": "union_window_count_wm",
+   "mode": "append",
+   "streams": 2,
+   "conf": {
+    "spark.sql.streaming.multipleWatermarkPolicy": "max"
+   },
+   "steps": [
+    [
+     [
+      {
+       "k": "a",
+       "ts": "2026-01-01 00:00:20"
+      }
+     ],
+     []
+    ],
+    [
+     [],
+     [
+      {
+       "k": "b",
+       "ts": "2026-01-01 00:00:30"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "c",
+       "ts": "2026-01-01 00:00:50"
+      }
+     ],
+     [
+      {
+       "k": "d",
+       "ts": "2026-01-01 00:00:40"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "k": "late0",
+       "ts": "2026-01-01 00:00:33"
+      }
+     ],
+     [
+      {
+       "k": "late1",
+       "ts": "2026-01-01 00:00:31"
+      }
+     ]
+    ]
+   ],
+   "observed": {
+    "kind": "steps",
+    "schema": [
+     {
+      "name": "window",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": false
+     },
+     {
+      "name": "count",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "steps": [
+     {
+      "input": [
+       [
+        {
+         "k": "a",
+         "ts": "2026-01-01 00:00:20"
+        }
+       ],
+       []
+      ],
+      "batches": [
+       {
+        "batchId": 0,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:20.000Z",
+         "max": "2026-01-01T00:00:20.000Z",
+         "min": "2026-01-01T00:00:20.000Z",
+         "watermark": "1970-01-01T00:00:00.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       },
+       {
+        "batchId": 1,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:10.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     },
+     {
+      "input": [
+       [],
+       [
+        {
+         "k": "b",
+         "ts": "2026-01-01 00:00:30"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 2,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:30.000Z",
+         "max": "2026-01-01T00:00:30.000Z",
+         "min": "2026-01-01T00:00:30.000Z",
+         "watermark": "2026-01-01T00:00:10.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       },
+       {
+        "batchId": 3,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:25.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "c",
+         "ts": "2026-01-01 00:00:50"
+        }
+       ],
+       [
+        {
+         "k": "d",
+         "ts": "2026-01-01 00:00:40"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 4,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:50.000Z",
+         "max": "2026-01-01T00:00:50.000Z",
+         "min": "2026-01-01T00:00:50.000Z",
+         "watermark": "2026-01-01T00:00:25.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 4,
+          "numRowsUpdated": 2,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       },
+       {
+        "batchId": 5,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:40.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 2,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "2026-01-01 00:00:20/2026-01-01 00:00:30",
+          "1"
+         ],
+         [
+          "2026-01-01 00:00:30/2026-01-01 00:00:40",
+          "1"
+         ]
+        ]
+       }
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "k": "late0",
+         "ts": "2026-01-01 00:00:33"
+        }
+       ],
+       [
+        {
+         "k": "late1",
+         "ts": "2026-01-01 00:00:31"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 6,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:33.000Z",
+         "max": "2026-01-01T00:00:33.000Z",
+         "min": "2026-01-01T00:00:33.000Z",
+         "watermark": "2026-01-01T00:00:40.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 1
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "union-policy-MAX-uppercase",
+   "shape": "union_window_count_wm",
+   "mode": "append",
+   "streams": 2,
+   "conf": {
+    "spark.sql.streaming.multipleWatermarkPolicy": "MAX"
+   },
+   "steps": [
+    [
+     [
+      {
+       "k": "a",
+       "ts": "2026-01-01 00:00:20"
+      }
+     ],
+     []
+    ],
+    [
+     [],
+     [
+      {
+       "k": "b",
+       "ts": "2026-01-01 00:00:30"
+      }
+     ]
+    ]
+   ],
+   "observed": {
+    "kind": "steps",
+    "schema": [
+     {
+      "name": "window",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": false
+     },
+     {
+      "name": "count",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "steps": [
+     {
+      "input": [
+       [
+        {
+         "k": "a",
+         "ts": "2026-01-01 00:00:20"
+        }
+       ],
+       []
+      ],
+      "batches": [
+       {
+        "batchId": 0,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:20.000Z",
+         "max": "2026-01-01T00:00:20.000Z",
+         "min": "2026-01-01T00:00:20.000Z",
+         "watermark": "1970-01-01T00:00:00.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       },
+       {
+        "batchId": 1,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:10.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 1,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     },
+     {
+      "input": [
+       [],
+       [
+        {
+         "k": "b",
+         "ts": "2026-01-01 00:00:30"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 2,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:30.000Z",
+         "max": "2026-01-01T00:00:30.000Z",
+         "min": "2026-01-01T00:00:30.000Z",
+         "watermark": "2026-01-01T00:00:10.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       },
+       {
+        "batchId": 3,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:25.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "stateStoreSave",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ],
+ "output_mode_matrix": [
+  {
+   "shape": "window_count_wm",
+   "mode": "append",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "window_count_wm",
+   "mode": "update",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "window_count_wm",
+   "mode": "complete",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "select_wm",
+   "mode": "append",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "select_wm",
+   "mode": "update",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "select_wm",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "shape": "group_k_no_wm",
+   "mode": "append",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "append",
+     "operation": "streaming aggregations without watermark"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: append. This output mode is not supported for streaming aggregations without watermark on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "shape": "group_k_no_wm",
+   "mode": "update",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "group_k_no_wm",
+   "mode": "complete",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "select",
+   "mode": "append",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "select",
+   "mode": "update",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "select",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "shape": "dedup_no_wm",
+   "mode": "append",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "dedup_no_wm",
+   "mode": "update",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "dedup_no_wm",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "shape": "dedup_wm",
+   "mode": "append",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "dedup_wm",
+   "mode": "update",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "dedup_wm",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "shape": "sort_after_agg",
+   "mode": "append",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "append",
+     "operation": "streaming aggregations without watermark"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: append. This output mode is not supported for streaming aggregations without watermark on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "shape": "sort_after_agg",
+   "mode": "update",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "Sorting is not supported on streaming DataFrames/Datasets, unless it is on aggregated DataFrame/Dataset in Complete output mode"
+    },
+    "message": "Sorting is not supported on streaming DataFrames/Datasets, unless it is on aggregated DataFrame/Dataset in Complete output mode;"
+   }
+  },
+  {
+   "shape": "sort_after_agg",
+   "mode": "complete",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "sort_no_agg",
+   "mode": "append",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "Sorting is not supported on streaming DataFrames/Datasets, unless it is on aggregated DataFrame/Dataset in Complete output mode"
+    },
+    "message": "Sorting is not supported on streaming DataFrames/Datasets, unless it is on aggregated DataFrame/Dataset in Complete output mode;"
+   }
+  },
+  {
+   "shape": "sort_no_agg",
+   "mode": "update",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "Sorting is not supported on streaming DataFrames/Datasets, unless it is on aggregated DataFrame/Dataset in Complete output mode"
+    },
+    "message": "Sorting is not supported on streaming DataFrames/Datasets, unless it is on aggregated DataFrame/Dataset in Complete output mode;"
+   }
+  },
+  {
+   "shape": "sort_no_agg",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "shape": "limit",
+   "mode": "append",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "limit",
+   "mode": "update",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "Limits are not supported on streaming DataFrames/Datasets in Update output mode"
+    },
+    "message": "Limits are not supported on streaming DataFrames/Datasets in Update output mode;"
+   }
+  },
+  {
+   "shape": "limit",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "shape": "join_no_wm",
+   "mode": "append",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "join_no_wm",
+   "mode": "update",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "join_no_wm",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "shape": "chained_windows_wm",
+   "mode": "append",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "chained_windows_wm",
+   "mode": "update",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "Detected pattern of possible 'correctness' issue due to global watermark. The query contains stateful operation which can emit rows older than the current watermark plus allowed late record delay, which are \"late rows\" in downstream stateful operations and these rows can be discarded. Please refer the programming guide doc for more details. If you understand the possible risk of correctness issue and still need to run the query, you can disable this check by setting the config `spark.sql.streaming.statefulOperator.checkCorrectness.enabled` to false."
+    },
+    "message": "Detected pattern of possible 'correctness' issue due to global watermark. The query contains stateful operation which can emit rows older than the current watermark plus allowed late record delay, which are \"late rows\" in downstream stateful operations and these rows can be discarded. Please refer the programming guide doc for more details. If you understand the possible risk of correctness issue and still need to run the query, you can disable this check by setting the config `spark.sql.streaming.statefulOperator.checkCorrectness.enabled` to false.;"
+   }
+  },
+  {
+   "shape": "chained_windows_wm",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "Detected pattern of possible 'correctness' issue due to global watermark. The query contains stateful operation which can emit rows older than the current watermark plus allowed late record delay, which are \"late rows\" in downstream stateful operations and these rows can be discarded. Please refer the programming guide doc for more details. If you understand the possible risk of correctness issue and still need to run the query, you can disable this check by setting the config `spark.sql.streaming.statefulOperator.checkCorrectness.enabled` to false."
+    },
+    "message": "Detected pattern of possible 'correctness' issue due to global watermark. The query contains stateful operation which can emit rows older than the current watermark plus allowed late record delay, which are \"late rows\" in downstream stateful operations and these rows can be discarded. Please refer the programming guide doc for more details. If you understand the possible risk of correctness issue and still need to run the query, you can disable this check by setting the config `spark.sql.streaming.statefulOperator.checkCorrectness.enabled` to false.;"
+   }
+  },
+  {
+   "shape": "union_window_count_wm",
+   "mode": "append",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "union_window_count_wm",
+   "mode": "update",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "union_window_count_wm",
+   "mode": "complete",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "distinct_wm",
+   "mode": "append",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "distinct_wm",
+   "mode": "update",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "distinct_wm",
+   "mode": "complete",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "distinct_no_wm",
+   "mode": "append",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "append",
+     "operation": "streaming aggregations without watermark"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: append. This output mode is not supported for streaming aggregations without watermark on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "shape": "distinct_no_wm",
+   "mode": "update",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "distinct_no_wm",
+   "mode": "complete",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "count_distinct",
+   "mode": "append",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "append",
+     "operation": "streaming aggregations without watermark"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: append. This output mode is not supported for streaming aggregations without watermark on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "shape": "count_distinct",
+   "mode": "update",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "Distinct aggregations are not supported on streaming DataFrames/Datasets. Consider using approx_count_distinct() instead."
+    },
+    "message": "Distinct aggregations are not supported on streaming DataFrames/Datasets. Consider using approx_count_distinct() instead.;"
+   }
+  },
+  {
+   "shape": "count_distinct",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "Distinct aggregations are not supported on streaming DataFrames/Datasets. Consider using approx_count_distinct() instead."
+    },
+    "message": "Distinct aggregations are not supported on streaming DataFrames/Datasets. Consider using approx_count_distinct() instead.;"
+   }
+  }
+ ],
+ "withWatermark_delay": [
+  {
+   "delay": "10 seconds",
+   "observed": {
+    "kind": "ok"
+   }
+  },
+  {
+   "delay": "0 seconds",
+   "observed": {
+    "kind": "ok"
+   }
+  },
+  {
+   "delay": "1 minute 500 milliseconds",
+   "observed": {
+    "kind": "ok"
+   }
+  },
+  {
+   "delay": "interval 2 seconds",
+   "observed": {
+    "kind": "ok"
+   }
+  },
+  {
+   "delay": "-1 seconds",
+   "observed": {
+    "kind": "error",
+    "python_type": "IllegalArgumentException",
+    "condition": null,
+    "sqlstate": null,
+    "parameters": null,
+    "message": "requirement failed: delay threshold (-1 seconds) should not be negative."
+   }
+  },
+  {
+   "delay": "1 month",
+   "observed": {
+    "kind": "ok"
+   }
+  },
+  {
+   "delay": "abc",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "CANNOT_PARSE_INTERVAL",
+    "sqlstate": "22006",
+    "parameters": {
+     "intervalString": "'abc'"
+    },
+    "message": "[CANNOT_PARSE_INTERVAL] Unable to parse 'abc'. Please ensure that the value provided is in a valid format for defining an interval. You can reference the documentation for the correct format. If the issue persists, please double check that the input value is not null or empty and try again. SQLSTATE: 22006"
+   }
+  },
+  {
+   "delay": "1 second",
+   "column": "k (STRING)",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "EVENT_TIME_IS_NOT_ON_TIMESTAMP_TYPE",
+    "sqlstate": "42K09",
+    "parameters": {
+     "eventName": "`k`",
+     "eventType": "\"STRING\""
+    },
+    "message": "[EVENT_TIME_IS_NOT_ON_TIMESTAMP_TYPE] The event time `k` has the invalid type \"STRING\", but expected \"TIMESTAMP\". SQLSTATE: 42K09;"
+   }
+  }
+ ],
+ "multipleWatermarkPolicy_conf": [
+  {
+   "value": "min",
+   "observed": {
+    "kind": "ok",
+    "read_back": "min"
+   }
+  },
+  {
+   "value": "max",
+   "observed": {
+    "kind": "ok",
+    "read_back": "max"
+   }
+  },
+  {
+   "value": "Max",
+   "observed": {
+    "kind": "ok",
+    "read_back": "Max"
+   }
+  },
+  {
+   "value": "foo",
+   "observed": {
+    "kind": "error",
+    "python_type": "IllegalArgumentException",
+    "condition": "INVALID_CONF_VALUE.REQUIREMENT",
+    "sqlstate": "22022",
+    "parameters": {
+     "confName": "spark.sql.streaming.multipleWatermarkPolicy",
+     "confValue": "foo",
+     "confRequirement": "Invalid value for 'spark.sql.streaming.multipleWatermarkPolicy'. Valid values are 'min' and 'max'"
+    },
+    "message": "[INVALID_CONF_VALUE.REQUIREMENT] The value 'foo' in the config \"spark.sql.streaming.multipleWatermarkPolicy\" is invalid. Invalid value for 'spark.sql.streaming.multipleWatermarkPolicy'. Valid values are 'min' and 'max' SQLSTATE: 22022"
+   }
+  },
+  {
+   "value": "",
+   "observed": {
+    "kind": "error",
+    "python_type": "IllegalArgumentException",
+    "condition": "INVALID_CONF_VALUE.REQUIREMENT",
+    "sqlstate": "22022",
+    "parameters": {
+     "confName": "spark.sql.streaming.multipleWatermarkPolicy",
+     "confValue": "",
+     "confRequirement": "Invalid value for 'spark.sql.streaming.multipleWatermarkPolicy'. Valid values are 'min' and 'max'"
+    },
+    "message": "[INVALID_CONF_VALUE.REQUIREMENT] The value '' in the config \"spark.sql.streaming.multipleWatermarkPolicy\" is invalid. Invalid value for 'spark.sql.streaming.multipleWatermarkPolicy'. Valid values are 'min' and 'max' SQLSTATE: 22022"
+   }
+  }
+ ]
+}

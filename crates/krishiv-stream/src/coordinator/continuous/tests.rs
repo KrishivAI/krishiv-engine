@@ -78,6 +78,7 @@ fn ack(
         prepared: Vec::new(),
         rows_in: 0,
         rows_out: 0,
+        late_rows: Vec::new(),
     }
 }
 

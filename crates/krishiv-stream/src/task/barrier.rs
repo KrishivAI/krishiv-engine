@@ -598,6 +598,7 @@ impl BarrierStep {
             new_splits: Vec::new(),
             rows_in: std::mem::take(&mut self.rows_in),
             rows_out: std::mem::take(&mut self.rows_out),
+            late_rows: Vec::new(),
         }
     }
 

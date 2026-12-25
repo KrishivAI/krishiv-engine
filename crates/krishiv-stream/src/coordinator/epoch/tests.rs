@@ -38,6 +38,7 @@ fn ack(epoch: u64, partition: u32) -> BarrierAck {
         prepared: Vec::new(),
         rows_in: 0,
         rows_out: 0,
+        late_rows: Vec::new(),
     }
 }
 

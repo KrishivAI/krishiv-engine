@@ -220,6 +220,52 @@ async fn a_fenced_writer_names_the_fence_and_stays_broken() {
     assert_eq!(got, vec![Some(Bytes::from_static(b"1"))]);
 }
 
+/// SlateDB counts encoded bytes, not a memtable's own overhead, so a range delete also flushes by row count; what it
+/// flushed stays uncommitted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_range_delete_flushes_the_memtable_by_row_count() {
+    let store = Arc::new(InMemory::new());
+    let mut b = SlateDbBackend::new(
+        Arc::clone(&store) as Arc<dyn ObjectStore>,
+        Path::from("s"),
+        &SlateDbOptions::default(),
+    );
+    b.max_unflushed_rows = DELETE_BATCH;
+    let mut h = b
+        .open(&ns(), 1, 0..16, None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    for i in 0..4 * DELETE_BATCH {
+        h.put(key(0, &format!("{i:06}")), Bytes::from_static(b"v"));
+    }
+    let snap = h
+        .commit_epoch(EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let files = async || -> usize {
+        store
+            .list(None)
+            .try_filter(|o| std::future::ready(o.location.as_ref().contains("/compacted/")))
+            .count()
+            .await
+    };
+    let before = files().await;
+    h.delete_range(KeyRef(&key(0, "")), KeyRef(&key(1, "")));
+    h.flush().await.unwrap_or_else(|e| panic!("{e}"));
+    let after = files().await;
+    assert!(after >= before + 4, "{before} files, then {after}");
+    assert_eq!(rows(&*h, EpochId(1)).await.len(), 4 * DELETE_BATCH);
+    let restored = b
+        .open(&ns(), 1, 0..16, Some(&snap))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(rows(&*restored, EpochId(1)).await.len(), 4 * DELETE_BATCH);
+    h.commit_epoch(EpochId(2))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(rows(&*h, EpochId(2)).await.is_empty());
+}
+
 /// Small L0 files and a compactor and collector that run every 50 ms and delete at once: the old
 /// writer's compaction and garbage collection get every chance to remove what a clone reads.
 pub(super) fn small_and_busy(s: &mut Settings) {
