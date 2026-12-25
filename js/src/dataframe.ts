@@ -48,7 +48,8 @@ export function nameParts(name: string): string[] {
 }
 
 /** A type name (`decimal(10,2)`, `struct<a: int>`): the text goes into the SQL, so nothing may close the cast. */
-function typeName(type: string): string {
+/** @internal */
+export function typeName(type: string): string {
   let depth = 0;
   let quoted = false;
   for (const c of type) {

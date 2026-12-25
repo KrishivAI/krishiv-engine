@@ -3,6 +3,8 @@ export { Session, SessionBuilder, Reader, Conf } from "./session.js";
 export { DataFrame, GroupedData, Column, Window, WindowSpec, col, lit, when, sum, avg, min, max, count } from "./dataframe.js";
 export type { Cols, Operand } from "./dataframe.js";
 export type { ColumnOrName } from "./functions/support.js";
+export { UdfRegistration } from "./udf.js";
+export type { RegisteredUdf, UdfOptions, UdfSourceOptions } from "./udf.js";
 export { KrishivError } from "./errors.js";
 export type { Backend, ResultStream } from "./backend.js";
 export { toObjects, toRows, toColumns, toJSON, schemaToDDL, collectTable } from "./result.js";
@@ -18,6 +20,9 @@ import { type ObjectOptions, type Row } from "./result.js";
 export declare const q: (name: string) => string;
 /** @internal The parts of a dotted name, split as Spark's `UnresolvedAttribute.parseAttributeName` splits it. */
 export declare function nameParts(name: string): string[];
+/** A type name (`decimal(10,2)`, `struct<a: int>`): the text goes into the SQL, so nothing may close the cast. */
+/** @internal */
+export declare function typeName(type: string): string;
 /** What a comparison or arithmetic method takes: a column, or a value used as a literal. */
 export type Operand = Column | string | number | boolean | bigint | null;
 /** A SQL expression. Built with `col`, `lit` and the functions; combine with the methods. */
@@ -221,6 +226,46 @@ export declare class GroupedData {
     min(...cols: string[]): DataFrame;
     /** The largest value of each named column, of any orderable type (PySpark takes numeric columns only). */
     max(...cols: string[]): DataFrame;
+}
+// ---- udf.d.ts
+import type { Backend } from "./backend.js";
+import { type Column } from "./dataframe.js";
+import { type ColumnOrName } from "./functions/support.js";
+/** The types of a function registered from a JavaScript function. Types are SQL type names, such as `"ARRAY<INT>"`. */
+export interface UdfOptions {
+    /** The SQL type of each argument, in order. */
+    args: readonly string[];
+    /** The SQL type of the result. */
+    returns: string;
+    /** False when equal arguments can give different results, for example with `Math.random()`. Default: true. */
+    deterministic?: boolean;
+}
+/** The types of a function registered from source text. */
+export interface UdfSourceOptions {
+    /** The name and SQL type of each argument, in order. The body reads an argument by its name. */
+    args: Readonly<Record<string, string>>;
+    /** The SQL type of the result. */
+    returns: string;
+    /** The language of the source. TypeScript types are removed, not checked. Default: `"javascript"`. */
+    language?: "javascript" | "typescript";
+    /** False when equal arguments can give different results, for example with `Math.random()`. Default: true. */
+    deterministic?: boolean;
+}
+/** Calls a registered function: a string argument is a column name, as in the built-in functions. */
+export type RegisteredUdf = (...args: ColumnOrName[]) => Column;
+/** JavaScript and TypeScript functions for SQL and DataFrames: `session.udf`. */
+export declare class UdfRegistration {
+    private readonly backend;
+    /** @internal */
+    constructor(backend: Backend);
+    /**
+     * Registers a function for this session under `name`, replacing one of that name, and returns a caller for DataFrames.
+     * The engine gets the source text of the function and runs it in its own sandbox: the function sees its
+     * arguments and the JavaScript language, but no variable around it, no import and no Node API.
+     */
+    register(name: string, fn: (...args: any[]) => unknown, options: UdfOptions): Promise<RegisteredUdf>;
+    /** Registers a function body given as source text, as `CREATE FUNCTION ... AS $$ ... $$` does. */
+    register(name: string, body: string, options: UdfSourceOptions): Promise<RegisteredUdf>;
 }
 // ---- functions/support.d.ts
 import { Column, lit, type Operand } from "../dataframe.js";

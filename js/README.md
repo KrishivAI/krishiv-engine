@@ -35,6 +35,22 @@ import { col, concatWs, upper } from "@krishivai/krishiv";
 const label = concatWs("-", upper("city"), col("zip")).alias("label");
 ```
 
+## User-defined functions
+
+`session.udf.register` sends the source text of a function to the engine, which runs it in a sandbox. The engine must be
+built with the Cargo feature `extensions-js`; the published engine packages do not include it.
+
+```ts
+const slug = await spark.udf.register("slug", (s: string) => s.trim().toLowerCase(), {
+  args: ["STRING"],
+  returns: "STRING",
+});
+const slugs = spark.table("posts").select(slug("title"));
+```
+
+The function cannot use variables or imports around it. Types, limits and errors:
+[`docs/guides/javascript-udfs.md`](https://github.com/KrishivAI/krishiv-engine/blob/main/docs/guides/javascript-udfs.md).
+
 ## Results
 
 - `df.toArrow()` an Apache Arrow `Table`; `df.stream()` the record batches as they arrive.

@@ -4,6 +4,7 @@ import { DataFrame, nameParts, q } from "./dataframe.js";
 import { embeddedBackend } from "./embedded.js";
 import { KrishivError } from "./errors.js";
 import { parseRemoteUrl, RemoteBackend } from "./remote/flight.js";
+import { UdfRegistration } from "./udf.js";
 
 export class Reader {
   /** @internal */
@@ -36,10 +37,13 @@ export class Conf {
 export class Session {
   readonly conf: Conf;
   readonly read: Reader;
+  /** Registers JavaScript and TypeScript functions. */
+  readonly udf: UdfRegistration;
   /** @internal use `Session.builder()` */
   constructor(private readonly backend: Backend) {
     this.conf = new Conf(backend);
     this.read = new Reader(backend);
+    this.udf = new UdfRegistration(backend);
   }
 
   static builder(): SessionBuilder { return new SessionBuilder(); }
