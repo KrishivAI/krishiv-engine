@@ -49,6 +49,134 @@ SQLSTATE `08004`. Only operators see its details: a server sends a client the me
 The admin API cannot answer now: <reason>.
 ~~~
 
+## KRISHIV_AI_INDEX.ALREADY_EXISTS
+
+SQLSTATE `0A000`.
+
+~~~text
+The AI index <index> on <table> cannot be used: the table already has the AI index <existing>. A table holds one; drop it first, or use IF NOT EXISTS with its name.
+~~~
+
+## KRISHIV_AI_INDEX.BUILDER_HAS_POLICY
+
+SQLSTATE `0A000`.
+
+~~~text
+The AI index <index> on <table> cannot be used: a row filter or a column mask applies to the user who builds the index, so it would miss rows. Build it as a user who reads the whole table.
+~~~
+
+## KRISHIV_AI_INDEX.COLUMN_MASKED
+
+SQLSTATE `0A000`.
+
+~~~text
+The AI index <index> on <table> cannot be used: the column <column> is masked for this user, so its vectors cannot be searched.
+~~~
+
+## KRISHIV_AI_INDEX.CONFLICT
+
+SQLSTATE `0A000`.
+
+~~~text
+The AI index <index> on <table> cannot be used: another build of the index finished first. This build was removed; run REFRESH AI INDEX again if the table changed since.
+~~~
+
+## KRISHIV_AI_INDEX.DAMAGED
+
+SQLSTATE `0A000`.
+
+~~~text
+The AI index <index> on <table> cannot be used: the index files cannot be read: <reason>. Drop the index and create it again.
+~~~
+
+## KRISHIV_AI_INDEX.DIMENSION_MISMATCH
+
+SQLSTATE `0A000`.
+
+~~~text
+The AI index <index> on <table> cannot be used: the vectors of column <column> have different lengths: <expected> and <actual>. An index needs one length.
+~~~
+
+## KRISHIV_AI_INDEX.FORMAT_TOO_NEW
+
+SQLSTATE `0A000`.
+
+~~~text
+The AI index <index> on <table> cannot be used: the index was written by a newer version (it needs reader <required>, this one is <supported>). Upgrade, or drop the index and create it again.
+~~~
+
+## KRISHIV_AI_INDEX.KEY_NOT_UNIQUE
+
+SQLSTATE `0A000`.
+
+~~~text
+The AI index <index> on <table> cannot be used: the KEY columns <columns> do not identify a row: a value occurs more than once.
+~~~
+
+## KRISHIV_AI_INDEX.KEY_NULL
+
+SQLSTATE `0A000`.
+
+~~~text
+The AI index <index> on <table> cannot be used: the KEY column <column> holds NULL.
+~~~
+
+## KRISHIV_AI_INDEX.KEY_REQUIRED
+
+SQLSTATE `0A000`.
+
+~~~text
+The AI index <index> on <table> cannot be used: an index over the text column <column> needs a KEY.
+~~~
+
+## KRISHIV_AI_INDEX.NOT_FOUND
+
+SQLSTATE `0A000`.
+
+~~~text
+The AI index <index> on <table> cannot be used: the table has no AI index of this name.
+~~~
+
+## KRISHIV_AI_INDEX.NOT_IN_CLUSTER
+
+SQLSTATE `0A000`.
+
+~~~text
+The AI index <index> on <table> cannot be used: an AI index is not searched on a cluster yet. Run the query on one node.
+~~~
+
+## KRISHIV_AI_INDEX.NOT_OWNER
+
+SQLSTATE `0A000`.
+
+~~~text
+The AI index <index> on <table> cannot be used: only the owner of the index may do this.
+~~~
+
+## KRISHIV_AI_INDEX.UNSUPPORTED_COLUMN
+
+SQLSTATE `0A000`.
+
+~~~text
+The AI index <index> on <table> cannot be used: the column <column> has the type <type>. An index is built over one ARRAY of FLOAT column.
+~~~
+
+## KRISHIV_AI_INDEX.UNSUPPORTED_OPTION
+
+SQLSTATE `0A000`.
+
+~~~text
+The AI index <index> on <table> cannot be used: <option> is not supported. <hint>
+~~~
+
+## KRISHIV_AI_INDEX.UNSUPPORTED_TABLE
+
+SQLSTATE `0A000`.
+
+~~~text
+The AI index <index> on <table> cannot be used: the table is <kind>. An index is built over an Iceberg or a Delta table of a catalog.
+~~~
+
 ## KRISHIV_ARTIFACT_LIMIT
 
 SQLSTATE `53400`.
@@ -410,6 +538,22 @@ SQLSTATE `42P01`.
 
 ~~~text
 Couldn't load table <table> in catalog <catalog>.
+~~~
+
+## KRISHIV_ICEBERG_PROPERTY_COMMIT_FAILED
+
+SQLSTATE `40001`.
+
+~~~text
+The change of the property <property> of the Iceberg table <table> was not applied in any of <attempts> requests: other commits moved the table each time. Nothing was changed. Raising "commit.retry.num-retries" or "commit.retry.total-timeout-ms" on the table allows more attempts.
+~~~
+
+## KRISHIV_ICEBERG_PROPERTY_COMMIT_STATE_UNKNOWN
+
+SQLSTATE `40003`.
+
+~~~text
+The change of the property <property> of the Iceberg table <table> may or may not have been applied: <reason>. Look at the table's properties before running it again.
 ~~~
 
 ## KRISHIV_ICEBERG_REFS_COMMIT_FAILED

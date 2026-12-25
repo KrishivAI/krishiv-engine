@@ -1695,9 +1695,16 @@ async fn bind_files(
     // are typed.
     // A table format that declares its schema keeps it (`keeps_nullability`).
     let keeps = files.keeps_nullability(format);
+    let time_travel = time_travel
+        .as_ref()
+        .map(|travel| super::time_travel::evaluated(ctx, b, travel));
     let columns = match schema {
         Some(schema) => files.with_schema(format, &qualified, options, schema).await,
-        None => files.infer(format, &qualified, options).await,
+        None => {
+            files
+                .infer_at(format, &qualified, options, time_travel.as_ref())
+                .await
+        }
     }
     .map_err(fail)?
     .into_iter()
@@ -1716,7 +1723,7 @@ async fn bind_files(
     b.files.push(BoundFiles {
         source: source.clone(),
         read: ReadSource::Files {
-            time_travel: time_travel.clone(),
+            time_travel,
             format: format.to_lowercase(),
             paths: qualified,
             options: options.clone(),
