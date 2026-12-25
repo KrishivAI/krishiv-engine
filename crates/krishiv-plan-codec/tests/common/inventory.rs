@@ -184,6 +184,52 @@ pub(crate) fn identified_scan(identity: TableIdentity, version: Option<i64>) -> 
     node
 }
 
+/// Options of a connector that hold no value a plan may not carry.
+pub(crate) fn connector_options() -> BTreeMap<String, OptionValue> {
+    BTreeMap::from([
+        ("start".to_owned(), OptionValue::Plain("0".to_owned())),
+        (
+            "token".to_owned(),
+            OptionValue::reference("prod", "connector-token"),
+        ),
+    ])
+}
+
+/// The schema a user declared for a connector.
+pub(crate) fn connector_schema() -> krishiv_types::StructType {
+    krishiv_types::StructType::new(vec![
+        krishiv_types::StructField::new("a", krishiv_types::DataType::Integer, true),
+        krishiv_types::StructField::new("b", krishiv_types::DataType::Long, false),
+    ])
+}
+
+/// The SDK connector `range` at version 1.4.
+pub(crate) fn connector_source(options: BTreeMap<String, OptionValue>) -> ReadSource {
+    ReadSource::connector("range", options)
+        .with_connector_version(krishiv_plan::ConnectorVersion { major: 1, minor: 4 })
+}
+
+/// [`table_scan`] of a connector's table.
+pub(crate) fn connector_scan(source: ReadSource) -> ScanNode {
+    let mut node = table_scan();
+    node.scan.source = source;
+    node.scan.version = None;
+    node
+}
+
+/// A write into a connector's table.
+pub(crate) fn connector_write(source: ReadSource) -> PhysNode {
+    PhysNode::TableWrite {
+        input: boxed(scan()),
+        table: connector_scan(source).scan,
+        request: TableWriteRequest::Write(WriteRequest::new(
+            WriteMode::Truncate,
+            "`range`",
+            written_schema(),
+        )),
+    }
+}
+
 /// A scan of a table, with a pushed filter and both runtime-filter specs.
 pub(crate) fn table_scan() -> ScanNode {
     let options = BTreeMap::from([
@@ -1586,6 +1632,22 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                         .with_read(Some(ReadContext::new(None, ReadFiles::Unknown))),
                 ),
             },
+        ),
+        (
+            "connector_scan",
+            PhysNode::Scan(connector_scan(connector_source(connector_options()))),
+        ),
+        (
+            "connector_scan_declared",
+            PhysNode::Scan(connector_scan(
+                connector_source(BTreeMap::new())
+                    .with_schema(connector_schema())
+                    .with_connector_snapshot(Some(u64::MAX)),
+            )),
+        ),
+        (
+            "connector_write",
+            connector_write(connector_source(connector_options())),
         ),
         (
             "identity_iceberg_branch",

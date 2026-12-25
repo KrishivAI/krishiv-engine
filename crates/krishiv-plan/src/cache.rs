@@ -361,6 +361,8 @@ impl Encoder {
                 name,
                 options,
                 user_schema,
+                version,
+                snapshot,
             } => {
                 self.tag("connector");
                 self.text(name);
@@ -372,6 +374,15 @@ impl Encoder {
                 if let Some(schema) = user_schema {
                     self.tag("schema");
                     self.debug(schema);
+                }
+                if let Some(v) = version {
+                    self.tag("version");
+                    self.num(u64::from(v.major));
+                    self.num(u64::from(v.minor));
+                }
+                if let Some(s) = snapshot {
+                    self.tag("snapshot");
+                    self.num(*s);
                 }
             }
         }

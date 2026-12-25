@@ -815,6 +815,12 @@ pub trait ConnectorResolver: Send + Sync {
         options: &'a BTreeMap<String, OptionValue>,
         schema: Option<&'a krishiv_types::StructType>,
     ) -> BoxFuture<'a, Result<Vec<TableColumn>, KrishivError>>;
+
+    /// The version of the connector `name`, which the scan carries to the processes that run it.
+    ///
+    /// # Errors
+    /// `DATA_SOURCE_NOT_FOUND` for a name nobody registered.
+    fn version(&self, name: &str) -> Result<crate::ConnectorVersion, KrishivError>;
 }
 
 /// Tables in memory, by namespace and name, stored lower-case like Spark's

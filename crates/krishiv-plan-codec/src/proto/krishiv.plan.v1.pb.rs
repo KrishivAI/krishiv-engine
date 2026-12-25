@@ -1852,7 +1852,7 @@ pub struct RowStageSettings {
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ReadSource {
-    #[prost(oneof = "read_source::Kind", tags = "1, 2, 3")]
+    #[prost(oneof = "read_source::Kind", tags = "1, 2, 3, 4")]
     pub kind: ::core::option::Option<read_source::Kind>,
 }
 /// Nested message and enum types in `ReadSource`.
@@ -1866,6 +1866,11 @@ pub mod read_source {
         /// feature: local_relation_source
         #[prost(message, tag = "3")]
         Local(super::LocalSource),
+        /// A scan of one adds `connector_scan`, a table write into one adds
+        /// `connector_write`.
+        /// feature: connector_scan
+        #[prost(message, tag = "4")]
+        Connector(super::ConnectorSource),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -1913,11 +1918,44 @@ pub struct LocalSource {
     #[prost(uint64, tag = "5")]
     pub bytes: u64,
 }
-/// A data source option: plain text or a reference to a secret. An inline
-/// secret or a URL carrying credentials is not encodable (ADR 0038).
+/// A table an SDK connector reads or writes, opened by the connector's
+/// registered name in the process that runs the plan.
+/// feature: connector_scan
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ConnectorSource {
+    /// The registered name: lower case, not empty.
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    /// The connector version the plan was made with; always present.
+    #[prost(message, optional, tag = "2")]
+    pub version: ::core::option::Option<ConnectorVersion>,
+    #[prost(btree_map = "string, message", tag = "3")]
+    pub options: ::prost::alloc::collections::BTreeMap<
+        ::prost::alloc::string::String,
+        OptionValue,
+    >,
+    /// The schema the user declared (a struct type); absent: the connector's own.
+    #[prost(message, optional, tag = "4")]
+    pub user_schema: ::core::option::Option<DataType>,
+    /// The snapshot the plan pinned; absent: none.
+    #[prost(uint64, optional, tag = "5")]
+    pub snapshot: ::core::option::Option<u64>,
+}
+/// Each part fits 16 bits.
+/// feature: connector_scan
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ConnectorVersion {
+    #[prost(uint32, tag = "1")]
+    pub major: u32,
+    #[prost(uint32, tag = "2")]
+    pub minor: u32,
+}
+/// A data source option: plain text, a reference to a secret, or the slot of
+/// a value sent beside the plan. The plan itself never holds an inline secret
+/// or a URL carrying credentials (ADR 0038).
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct OptionValue {
-    #[prost(oneof = "option_value::Kind", tags = "1, 2")]
+    #[prost(oneof = "option_value::Kind", tags = "1, 2, 3")]
     pub kind: ::core::option::Option<option_value::Kind>,
 }
 /// Nested message and enum types in `OptionValue`.
@@ -1928,6 +1966,11 @@ pub mod option_value {
         Plain(::prost::alloc::string::String),
         #[prost(message, tag = "2")]
         Secret(super::SecretRef),
+        /// The place of the value among the task's secrets: 0, 1, 2.. in the
+        /// order the plan is written, one for each occurrence.
+        /// feature: task_secret
+        #[prost(uint32, tag = "3")]
+        TaskSecret(u32),
     }
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]

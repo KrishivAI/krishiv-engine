@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Which table a scan reads or a write changes, to and from its wire form (codec feature `table_identity`), and the
-//! typed option values its locations share with data source options.
+//! Which table a scan reads or a write changes, to and from its wire form (codec feature `table_identity`).
 
 use std::sync::Arc;
 
@@ -8,32 +7,10 @@ use krishiv_common::secret::{OptionValue, SecretUrl, SecretValue};
 use krishiv_exec::planner::{TableBase, TableVersion as BaseVersion};
 use krishiv_plan::{ReadSource, Scan, TableFormatIdentity, TableIdentity, TableStorage};
 
-use crate::decode::{option as decode_option, required};
+use crate::decode::required;
 use crate::error::{CodecError, Result, corrupt};
 use crate::proto as pb;
-
-/// A plan carries plain text and `secret(scope, key)` references only.
-pub(crate) fn option(key: &str, value: &OptionValue) -> Result<pb::OptionValue> {
-    use pb::option_value::Kind;
-    let kind = match value {
-        OptionValue::Plain(s) => Kind::Plain(s.clone()),
-        OptionValue::Secret(SecretValue::Reference { scope, key }) => Kind::Secret(pb::SecretRef {
-            scope: scope.clone(),
-            key: key.clone(),
-        }),
-        OptionValue::Secret(SecretValue::Inline(_)) => {
-            return Err(CodecError::Unsupported(format!(
-                "the option `{key}` is an inline secret (use a secret reference)"
-            )));
-        }
-        OptionValue::Url(_) => {
-            return Err(CodecError::Unsupported(format!(
-                "the option `{key}` is a URL with credentials (use a secret reference)"
-            )));
-        }
-    };
-    Ok(pb::OptionValue { kind: Some(kind) })
-}
+use crate::source::{decode_stored, option};
 
 /// The identity of the table `scan` names; `base` is the pinned state of a written table. Refuses what a reader would
 /// refuse, naming the table and never its location.
@@ -103,14 +80,14 @@ pub(crate) fn decode_identity(
         Format::Iceberg(i) => TableFormatIdentity::Iceberg {
             table_uuid: i.table_uuid.clone(),
             ref_name: i.ref_name.clone(),
-            metadata_file: decode_option(required(
+            metadata_file: decode_stored(required(
                 &i.metadata_file,
                 "a table identity's metadata file",
             )?)?,
         },
         Format::Delta(d) => TableFormatIdentity::Delta {
             metadata_id: d.metadata_id.clone(),
-            root: decode_option(required(&d.root, "a table identity's root")?)?,
+            root: decode_stored(required(&d.root, "a table identity's root")?)?,
         },
     };
     let storage = match pb::TableStorage::try_from(m.storage) {

@@ -25,7 +25,9 @@ enforcement of design P2-T171 invariant I1 (plans are pure data) and the wire fo
 - Flat tables with child indices, no recursion in the encoder or decoder; the decoder bounds size, counts and depth
   (`Limits`), and every reference must point to an earlier entry.
 - A plan carries `secret(scope, key)` references only (ADR 0038): an inline secret or a URL with credentials fails
-  to encode, and error messages never name a value.
+  to encode, and error messages never name a value. Only an SDK connector's options may hold one:
+  `encode_with_secrets` writes a numbered slot (`OptionValue.task_secret`) and returns the values beside the bytes
+  (`TaskSecrets`); `encode` keeps the refusal. `TaskSecrets` never prints, is never stored or logged.
 - `PhysicalPlan::guarded` (the E14 security barrier's guarded scans) is coordinator-side and never encoded: access
   policies are enforced at analysis on the coordinator, and their row filters and column masks are ordinary plan
   nodes, so a worker needs no policy provider (test `ratchet` `a_barrier_plan_round_trips_without_its_guarded_scans`).
@@ -41,7 +43,7 @@ enforcement of design P2-T171 invariant I1 (plans are pure data) and the wire fo
 ## Test
 `cargo nextest run -p krishiv-plan-codec --no-tests=pass` · tests: `roundtrip` (inventory, secrets, corrupt input),
 `features` (header, reader checks), `golden` (compatibility bytes, simulated older readers, header honesty),
-`ratchet` (TPC-H 22 and TPC-DS 99 planned plans).
+`table_identity` and `connector` (their features, damaged plans, secrets), `ratchet` (TPC-H 22 and TPC-DS 99 planned plans).
 
 ## Vector carrier (P3-T075)
 Feature `fixed_size_list_carrier` (Semantic, legacy level `POST_MIGRATION_READER_VERSION`): a plan with a vector carrier column lists it, so a reader without the vector guard refuses the plan. `arrow_type_is_nested` excludes it from `nested_types`. Goldens: `tests/golden/fixed_size_list_carrier/`.
@@ -56,3 +58,5 @@ Feature `stream_exchange` (Semantic; proto `Node` 36 `StreamExchangeNode`, 37 `S
 Feature `ivm_v1` (proto `Node` 38 to 42; 36 and 37 are S1's `stream_exchange`): the five incremental-view stream nodes (change feed, delta join, incremental and recompute aggregates, distinct; design 0.4-M1 §8). Code in `src/encode_stream.rs` and `src/decode_stream.rs`. Change-feed versions are never compared (Iceberg snapshot ids are unordered). A stream aggregate with partial output, unique keys or a sorted-runs key is refused on both sides. Golden `tests/golden/ivm_v1/`.
 
 Feature `table_identity` (Semantic; proto `ScanNode.identity` 12, `TableRef.identity` 5; design 0.4-scan-version): which table a scan reads or a write changes, for a worker without the catalog. Code in `src/identity.rs`; both sides check it (`check`), and a location with credentials, a query string or a fragment never encodes. Tests `tests/table_identity.rs`, golden `tests/golden/table_identity/`.
+
+Features `connector_scan`, `connector_write`, `task_secret` (Semantic; proto `ReadSource.connector` 4, `OptionValue.task_secret` 3): a read or write of an SDK connector as its name (lower case), version (required), options, declared schema and pinned snapshot; a write is a `TableWrite` whose table's source is a connector. Slots count 0, 1, 2 in write order (options in byte order), one per occurrence; the decoder refuses another order, a slot without its value (`MissingSecret`) and values left over. Code in `src/source.rs` and `src/secrets.rs`; tests `tests/connector.rs`, goldens `tests/golden/{connector_scan,task_secret,table_write}/` (a write files under its last feature, so `connector_write` has no directory).

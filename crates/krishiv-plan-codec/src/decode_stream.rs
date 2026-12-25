@@ -36,7 +36,7 @@ fn operator_id(id: u32) -> Result<OperatorId> {
     Ok(OperatorId(id))
 }
 
-impl Decoder {
+impl Decoder<'_> {
     /// A change feed: a scan that is not a row-id scan. `from` and `to` are not compared: a version is an Iceberg
     /// snapshot id or a Delta table version, and Iceberg snapshot ids are not ordered (the change reader knows the
     /// source's order).

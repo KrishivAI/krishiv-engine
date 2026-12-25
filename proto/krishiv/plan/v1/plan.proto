@@ -1657,6 +1657,10 @@ message ReadSource {
     FilesSource files = 2;
     // feature: local_relation_source
     LocalSource local = 3;
+    // A scan of one adds `connector_scan`, a table write into one adds
+    // `connector_write`.
+    // feature: connector_scan
+    ConnectorSource connector = 4;
   }
 }
 
@@ -1688,12 +1692,39 @@ message LocalSource {
   uint64 bytes = 5;
 }
 
-// A data source option: plain text or a reference to a secret. An inline
-// secret or a URL carrying credentials is not encodable (ADR 0038).
+// A table an SDK connector reads or writes, opened by the connector's
+// registered name in the process that runs the plan.
+// feature: connector_scan
+message ConnectorSource {
+  // The registered name: lower case, not empty.
+  string name = 1;
+  // The connector version the plan was made with; always present.
+  ConnectorVersion version = 2;
+  map<string, OptionValue> options = 3;
+  // The schema the user declared (a struct type); absent: the connector's own.
+  DataType user_schema = 4;
+  // The snapshot the plan pinned; absent: none.
+  optional uint64 snapshot = 5;
+}
+
+// Each part fits 16 bits.
+// feature: connector_scan
+message ConnectorVersion {
+  uint32 major = 1;
+  uint32 minor = 2;
+}
+
+// A data source option: plain text, a reference to a secret, or the slot of
+// a value sent beside the plan. The plan itself never holds an inline secret
+// or a URL carrying credentials (ADR 0038).
 message OptionValue {
   oneof kind {
     string plain = 1;
     SecretRef secret = 2;
+    // The place of the value among the task's secrets: 0, 1, 2.. in the
+    // order the plan is written, one for each occurrence.
+    // feature: task_secret
+    uint32 task_secret = 3;
   }
 }
 

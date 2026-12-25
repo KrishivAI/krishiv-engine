@@ -3,7 +3,8 @@
 //! session keeps, the conversion of read options, the mapping of a connector's failure to a
 //! Krishiv error, and the analyzer's [`ConnectorResolver`] over them.
 //!
-//! Local only in 0.4: a plan that reads through a connector is refused by the plan codec.
+//! A plan carries a connector by name and version (`ReadSource::Connector`), never the connector
+//! itself: a process that runs such a plan needs the same connector registered.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
@@ -76,6 +77,18 @@ impl ConnectorRegistry {
                 provider: name.to_owned(),
             }
             .into()
+        })
+    }
+
+    /// The version of the connector registered as `name`, as a plan carries it.
+    ///
+    /// # Errors
+    /// `DATA_SOURCE_NOT_FOUND` when no connector has the name.
+    pub fn version(&self, name: &str) -> Result<krishiv_plan::ConnectorVersion, KrishivError> {
+        let v = self.get(name)?.version();
+        Ok(krishiv_plan::ConnectorVersion {
+            major: v.major,
+            minor: v.minor,
         })
     }
 
@@ -317,6 +330,10 @@ impl ConnectorResolver for ConnectorSchemas {
                 })
                 .collect()
         })
+    }
+
+    fn version(&self, name: &str) -> Result<krishiv_plan::ConnectorVersion, KrishivError> {
+        self.registry.version(name)
     }
 }
 

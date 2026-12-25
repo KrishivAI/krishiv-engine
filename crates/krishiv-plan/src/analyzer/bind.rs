@@ -60,6 +60,8 @@ pub(super) struct BoundFiles {
 pub(super) struct BoundConnector {
     /// The read as the plan states it.
     pub(super) source: ReadSource,
+    /// The version of the connector that reported `columns`.
+    pub(super) version: crate::ConnectorVersion,
     pub(super) columns: Vec<TableColumn>,
 }
 
@@ -1746,6 +1748,7 @@ async fn bind_connector(
             name,
             options,
             user_schema,
+            ..
         },
         Some(connectors),
     ) = (source, &ctx.connectors)
@@ -1761,8 +1764,12 @@ async fn bind_connector(
         .schema(name, options, user_schema.as_ref())
         .await
         .map_err(|e| AnalysisError::new(e, origin))?;
+    let version = connectors
+        .version(name)
+        .map_err(|e| AnalysisError::new(e, origin))?;
     b.connectors.push(BoundConnector {
         source: source.clone(),
+        version,
         columns,
     });
     Ok(())

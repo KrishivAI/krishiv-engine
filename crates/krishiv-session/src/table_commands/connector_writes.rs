@@ -88,7 +88,8 @@ impl Session {
             WRITE_TARGET_KEY.to_owned(),
             OptionValue::Plain(crate::session::job_uuid()),
         );
-        let source = ReadSource::connector(format.to_owned(), target_options);
+        let source = ReadSource::connector(format.to_owned(), target_options)
+            .with_connector_version(self.state.connectors.version(format)?);
         analysis
             .env
             .catalog

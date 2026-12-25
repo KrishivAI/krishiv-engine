@@ -20,6 +20,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/plan.rs` relation nodes; `src/expr.rs` expression nodes
 - `src/plan/asof.rs` `AsOfMatch` / `AsOfDirection`, the match of `PlanNode::AsOfJoin`
 - `src/plan/generator.rs` `GeneratorKind` / `generator_arg`
+- `src/plan/source.rs` `ReadSource`, where a `Scan` reads
 - `src/plan/identity.rs` `TableIdentity`, which table a `Scan` reads for a process without its catalog
 - `src/local.rs` `LocalRelation`, the carrier of `ReadSource::Local`
 - `src/origin.rs` origins; `src/literal.rs` literal values

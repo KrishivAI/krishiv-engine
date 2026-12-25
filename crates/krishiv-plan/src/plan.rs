@@ -20,8 +20,8 @@ mod source;
 pub use identity::{TableFormatIdentity, TableIdentity, TableStorage};
 pub(crate) use source::GENERATED_METADATA_KEY;
 pub use source::{
-    ReadSource, Scan, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption,
-    without_generated_marker,
+    ConnectorVersion, ReadSource, Scan, TableVersion, TableVersionSpec, TimeTravel,
+    TimeTravelOption, without_generated_marker,
 };
 
 /// The IR version a [`Plan`] is written in. It changes when a node changes
