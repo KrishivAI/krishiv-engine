@@ -1,12 +1,49 @@
 ---
-description: "Turn on JSON logs and OTLP trace export from a Rust application, and scrape Krishiv's metrics."
+description: "Export traces and metrics from krishiv server over OTLP, turn on JSON logs and OTLP export from a Rust application, and find Krishiv's metrics."
 ---
 
-# Observability from Rust
+# Observability
 
-Krishiv's JSON logs and OTLP export are library APIs in the `krishiv-session` crate. Nothing starts them for you: an
-application installs them into its own [`tracing`](https://docs.rs/tracing) subscriber. The `krishiv` command line
-installs the JSON logs when `KRISHIV_LOG=json` is set.
+`krishiv server` exports traces and metrics over OTLP when you [give it a collector](#otlp-export-from-krishiv-server).
+In a Rust application, the JSON logs and the OTLP export are library APIs in the `krishiv-session` crate: nothing
+starts them for you, the application installs them into its own [`tracing`](https://docs.rs/tracing) subscriber. The
+`krishiv` command line writes the JSON logs when `KRISHIV_LOG=json` is set.
+
+## OTLP export from `krishiv server`
+
+The exporter is behind the cargo feature `telemetry-otlp`, which the released binaries, wheels and container image do
+not include. Build the command line with it:
+
+```sh
+cargo build --release -p krishiv-cli --features server,telemetry-otlp
+```
+
+Then name the collector's base URL (OTLP/HTTP, `http://` or `https://`):
+
+```sh
+krishiv server --conf krishiv.telemetry.otlp.endpoint=http://localhost:4318
+```
+
+Query spans go to `/v1/traces` as they end, and the engine's metrics to `/v1/metrics` every 60 seconds. Without the
+endpoint nothing is exported, whatever `OTEL_*` variables are set. A build without the feature does not start when the
+endpoint is set. These settings are read once, at startup.
+
+| Setting | Meaning |
+|---|---|
+| `krishiv.telemetry.otlp.endpoint` | The collector's base URL. |
+| `krishiv.telemetry.otlp.headersFile` | A file of HTTP headers to send, for example an API key. |
+| `krishiv.telemetry.otlp.queryText` | `true` puts the sanitized query text on spans (`db.query.text`). Default `false`. |
+
+The headers file has one `Name: value` per line; blank lines and lines starting with `#` are skipped. A line of another
+shape stops the server at startup, with an error that gives the line number and not its content:
+
+```text
+# collector credentials
+Authorization: Bearer <token>
+```
+
+By default spans carry the query summary (`db.query.summary`) and not the query text, and error status messages are
+left empty.
 
 ## JSON logs
 
@@ -54,7 +91,8 @@ tracing_subscriber::registry().with(tracing.layer()).init();
 tracing.flush()?; // before the process exits
 ```
 
-`OtlpConfig` also takes `headers` (for an API key) and a timeout. `otlp::OtlpMetrics` pushes the session's metrics
+`OtlpConfig` also takes `headers` (for an API key), a timeout and `query_text` (default `false`: spans do not carry the
+query text). `otlp::OtlpMetrics` pushes the session's metrics
 snapshot to the collector on an interval. The module exposes OpenTelemetry types, so it is not covered by semver.
 
 ## Metrics
