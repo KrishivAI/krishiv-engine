@@ -107,7 +107,7 @@ tls = ["dep:rustls"]
 oidc = ["dep:aws-lc-rs", "dep:reqwest"]
 # Delta tables in the session (`USING delta`, `delta.`path``, `format("delta")`): P3-T021.
 delta = ["dep:krishiv-connectors-delta", "dep:url"]
-# Lance tables read by path (`format("lance")`); off by default everywhere (ADR 0028 update 2026-12-22).
+# Lance tables read and written by path (`format("lance")`); off by default everywhere (ADR 0028 update 2026-12-22).
 lance = ["dep:krishiv-connectors-lance", "dep:url"]
 # Access to the logical-plan IR (`Session::from_plan`, `DataFrame::plan`):
 # for the Python facade and tests; not covered by semver.
@@ -161,6 +161,15 @@ required-features = ["lance"]
 [[test]]
 name = "lance_types"
 required-features = ["lance"]
+
+[[test]]
+name = "lance_writes"
+required-features = ["lance"]
+
+# The round trips need an emulator (`KRISHIV_TEST_S3_ENDPOINT`, `KRISHIV_TEST_AZURE_ENDPOINT`).
+[[test]]
+name = "lance_object_stores"
+required-features = ["cloud", "lance"]
 
 [[test]]
 name = "delta_writes"
