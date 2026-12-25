@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 use krishiv_ai::{AiDeclarations, Providers};
 use krishiv_ai_sdk::{ModelProvider, ProviderError};
 use krishiv_common::config::{
-    AI_BATCH_MAX_INPUTS, AI_CACHE, AI_MAX_IN_FLIGHT_PER_SESSION, AI_MAX_IN_FLIGHT_PER_TASK,
-    AI_MAX_RETRIES, AI_QUERY_MAX_COST, AI_QUERY_MAX_TOKENS, Config, ConfigEntry, ConfigValue,
+    AI_AGG_MAX_INPUT_BYTES, AI_BATCH_MAX_INPUTS, AI_CACHE, AI_MAX_IN_FLIGHT_PER_SESSION,
+    AI_MAX_IN_FLIGHT_PER_TASK, AI_MAX_RETRIES, AI_QUERY_MAX_COST, AI_QUERY_MAX_TOKENS, Config,
+    ConfigEntry, ConfigValue,
 };
 use krishiv_common::error::{KrishivAiFunctionCallFailed, KrishivError};
 use krishiv_common::token_price::Cost;
@@ -193,6 +194,7 @@ fn resolve_error(model: &str, error: &ProviderError) -> KrishivError {
 fn limits(config: &Config) -> AiLimits {
     let mut limits = AiLimits::default();
     limits.max_inputs = count(config, &AI_BATCH_MAX_INPUTS, limits.max_inputs);
+    limits.max_agg_input_bytes = count(config, &AI_AGG_MAX_INPUT_BYTES, limits.max_agg_input_bytes);
     limits.per_task = count(config, &AI_MAX_IN_FLIGHT_PER_TASK, limits.per_task);
     limits.max_retries = config
         .get(&AI_MAX_RETRIES)

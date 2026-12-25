@@ -23,7 +23,7 @@ use crate::{
     WorkloadClass,
 };
 
-/// A provider that answers an input with itself in capitals. An input `fail:`
+/// A provider that answers an input with itself in capitals. An input `fail:`, or one with a text `fail:` in it,
 /// is refused; `busy:<n>` is rate limited `n` times first. [`Fake::fail_with`]
 /// fails every request.
 #[derive(Debug)]
@@ -86,7 +86,7 @@ impl Fake {
             return Err(error);
         }
         for input in inputs {
-            if input.starts_with("fail:") {
+            if input.starts_with("fail:") || input.contains("\"fail:") {
                 return Err(ProviderError::new(
                     ProviderErrorKind::InvalidRequest,
                     "refused",
@@ -284,6 +284,7 @@ struct Setup {
     output: ArrowType,
     open: bool,
     per_task: usize,
+    max_agg_input_bytes: usize,
     per_session: usize,
     memory: usize,
     dimension: Option<usize>,
@@ -304,6 +305,7 @@ impl Default for Setup {
             output: ArrowType::Utf8View,
             open: true,
             per_task: 8,
+            max_agg_input_bytes: AiLimits::default().max_agg_input_bytes,
             per_session: 64,
             memory: 64 << 20,
             dimension: None,
@@ -321,6 +323,7 @@ fn rig(setup: Setup) -> Rig {
     let session = Arc::new(Semaphore::new(setup.per_session));
     let limits = AiLimits {
         per_task: setup.per_task,
+        max_agg_input_bytes: setup.max_agg_input_bytes,
         ..AiLimits::default()
     };
     let runtime = Arc::new(FakeRuntime {
@@ -1068,4 +1071,74 @@ async fn try_returns_an_answer_of_another_type_as_an_error() {
         strings(errors.column(0))[1].as_deref(),
         Some("KRISHIV_AI_FUNCTION_CALL_FAILED")
     );
+}
+
+/// A group of more bytes than a request may have.
+fn long_group() -> Setup {
+    Setup {
+        function: AiFunction::Agg,
+        max_agg_input_bytes: 16,
+        // A part takes a permit while its group is open.
+        per_task: 1,
+        ..Setup::default()
+    }
+}
+
+#[tokio::test]
+async fn a_long_group_is_answered_in_parts_that_are_merged() {
+    let r = rig(long_group());
+    let input = texts(0, &[r#"["aaa","bbb","ccc"]"#, r#"["ddd"]"#]);
+    let out = r.run(vec![input]).await.unwrap();
+    let merged = serde_json::json!([r#"["AAA","BBB"]"#, r#"["CCC"]"#]).to_string();
+    assert_eq!(
+        strings(out[0].column(3)),
+        some(&[merged.as_str(), r#"["DDD"]"#])
+    );
+    let mut sent = [
+        r#"["aaa","bbb"]"#.to_owned(),
+        r#"["ccc"]"#.to_owned(),
+        r#"["ddd"]"#.to_owned(),
+        merged,
+    ]
+    .map(|input| vec![input]);
+    sent.sort();
+    assert_eq!(r.provider.seen(), sent);
+    drop(out);
+    r.assert_released();
+}
+
+#[tokio::test]
+async fn a_group_within_the_limit_is_one_request() {
+    let r = rig(Setup {
+        max_agg_input_bytes: 19,
+        ..long_group()
+    });
+    let input = r#"["aaa","bbb","ccc"]"#;
+    r.run(vec![texts(0, &[input])]).await.unwrap();
+    assert_eq!(r.provider.seen(), [vec![input.to_owned()]]);
+}
+
+#[tokio::test]
+async fn a_failed_part_is_the_failure_of_its_group() {
+    let input = texts(0, &[r#"["aaa","bbb","fail:x"]"#, r#"["ddd"]"#]);
+    let r = rig(long_group());
+    let e = r.run(vec![input.clone()]).await.unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_AI_FUNCTION_CALL_FAILED");
+    r.assert_released();
+
+    let r = rig(Setup {
+        is_try: true,
+        output: try_type(),
+        ..long_group()
+    });
+    let out = r.run(vec![input]).await.unwrap();
+    let column = out[0].column(3).as_struct();
+    assert_eq!(
+        strings(column.column(0)),
+        [None, Some(r#"["DDD"]"#.to_owned())]
+    );
+    let errors = column.column(1).as_struct();
+    assert!(errors.is_valid(0) && errors.is_null(1));
+    drop(out);
+    r.assert_released();
 }

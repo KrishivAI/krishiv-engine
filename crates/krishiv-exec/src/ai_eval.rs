@@ -8,6 +8,7 @@
 //! flight together; slices are stored in input order. Dropping the sink's state
 //! ends the tasks, and with them the requests.
 
+mod group;
 mod log;
 mod requests;
 mod runtime;

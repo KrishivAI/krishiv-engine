@@ -379,7 +379,12 @@ impl Resolver<'_> {
                     return self.grouping_call(which, e, &kids[..n], cx);
                 }
                 if let Some(ai) = ai {
-                    return self.ai_call(ai, e, f, &kids[..n], written, window_fn);
+                    let clauses = super::ai::AiClauses {
+                        filter: kids.get(n).filter(|_| f.filter.is_some()),
+                        window_fn,
+                        cx,
+                    };
+                    return self.ai_call(ai, e, f, &kids[..n], written, &clauses);
                 }
                 if similarity {
                     return self.ai_similarity(e, f, &kids[..n], written, window_fn);

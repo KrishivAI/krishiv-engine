@@ -1213,8 +1213,8 @@ fn amounts_are_read_without_rounding() {
 #[test]
 fn ai_entries_parse_and_default() {
     use super::registry::{
-        AI_BATCH_MAX_INPUTS, AI_CACHE, AI_MAX_IN_FLIGHT_PER_SESSION, AI_MAX_IN_FLIGHT_PER_TASK,
-        AI_MAX_RETRIES,
+        AI_AGG_MAX_INPUT_BYTES, AI_BATCH_MAX_INPUTS, AI_CACHE, AI_MAX_IN_FLIGHT_PER_SESSION,
+        AI_MAX_IN_FLIGHT_PER_TASK, AI_MAX_RETRIES,
     };
     let mut c = Config::new();
     let limits = |c: &Config| {
@@ -1242,6 +1242,11 @@ fn ai_entries_parse_and_default() {
         assert!(c.set(key, "0").is_err(), "{key}");
     }
     assert!(c.set("krishiv.ai.maxRetries", "-1").is_err());
+    let agg = |c: &Config| c.get(&AI_AGG_MAX_INPUT_BYTES).and_then(ConfigValue::as_int);
+    assert_eq!(agg(&c), Some(100_000));
+    c.set("krishiv.ai.agg.maxInputBytes", "1000").unwrap();
+    assert_eq!(agg(&c), Some(1000));
+    assert!(c.set("krishiv.ai.agg.maxInputBytes", "999").is_err());
     // No budget unless one is set, and an amount keeps its digits.
     use super::registry::{AI_QUERY_MAX_COST, AI_QUERY_MAX_TOKENS};
     assert!(c.get(&AI_QUERY_MAX_TOKENS).is_none() && c.get(&AI_QUERY_MAX_COST).is_none());

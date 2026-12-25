@@ -34,29 +34,45 @@ pub(super) fn ai_function(name: &str) -> Option<(AiFunction, bool)> {
         "ai_sentiment" => AiFunction::Sentiment,
         "ai_redact" => AiFunction::Redact,
         "ai_filter" => AiFunction::Filter,
+        "ai_agg" => AiFunction::Agg,
+        "ai_summarize_agg" => AiFunction::SummarizeAgg,
         _ => return None,
     };
     Some((function, is_try))
+}
+
+/// What surrounds an AI call: its bound FILTER, whether it has an OVER, and where it stands.
+pub(super) struct AiClauses<'a> {
+    pub(super) filter: Option<&'a Bound>,
+    pub(super) window_fn: bool,
+    pub(super) cx: &'a Cx<'a>,
 }
 
 impl Resolver<'_> {
     /// Resolves the call `f` of an AI function.
     ///
     /// `kids` are the arguments in the order of the signature, defaults filled in; `written` are the bound children
-    /// of `e` as written, which the column name shows.
+    /// of `e` as written, which the column name shows. `clauses` are those of an aggregate call.
     pub(super) fn ai_call(
-        &self,
+        &mut self,
         (function, is_try): (AiFunction, bool),
         e: &Arc<Expr>,
         f: &FunctionCall,
         kids: &[Bound],
         written: &[Bound],
-        window_fn: bool,
+        clauses: &AiClauses<'_>,
     ) -> Result<Bound, AnalysisError> {
         let mut call = AiCall::new(function, String::new());
         call.is_try = is_try;
         let shown = with_children(e, written.iter().map(Bound::shown).collect());
-        refuse_clauses(call.name(), f, window_fn, &shown, e.origin)?;
+        refuse_clauses(
+            call.name(),
+            f,
+            function.is_aggregate(),
+            clauses.window_fn,
+            &shown,
+            e.origin,
+        )?;
         let site = Site {
             e,
             shown: &shown,
@@ -106,7 +122,10 @@ impl Resolver<'_> {
             ]));
         }
 
-        let input = self.ai_input(&site, kids, input_index, function)?;
+        let mut input = self.ai_input(&site, kids, input_index, function)?;
+        if function.is_aggregate() {
+            input = self.ai_group(&input, e.origin, f.distinct, clauses)?;
+        }
         let resolved = call.over(vec![Arc::clone(&input.expr)], result.clone());
         let expr =
             Expr::new(ExprNode::Resolved(ResolvedExpr::Function(resolved))).with_origin(e.origin);
@@ -120,7 +139,54 @@ impl Resolver<'_> {
             shown: Some(shown),
         };
         bound.carry_markers(kids);
+        bound.carry_markers(std::slice::from_ref(&input));
         Ok(bound)
+    }
+
+    /// The texts `input` of a group as one JSON array, NULL for a group without a text.
+    ///
+    /// `ai_agg` and `ai_summarize_agg` have no aggregate of their own: `collect_list` gathers the texts, so grouping,
+    /// spilling, DISTINCT and FILTER are its, and the call then runs once per group.
+    fn ai_group(
+        &mut self,
+        input: &Bound,
+        origin: Origin,
+        distinct: bool,
+        clauses: &AiClauses<'_>,
+    ) -> Result<Bound, AnalysisError> {
+        let inside = std::iter::once(input).chain(clauses.filter);
+        if let Some(inner) = inside.clone().find_map(|bound| bound.agg) {
+            return Err(AnalysisError::new(NestedAggregateFunction {}, inner));
+        }
+        if input.win.is_some() {
+            return Err(super::super::windows::window_in_aggregate(origin));
+        }
+        let texts = Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
+            name: "collect_list".to_owned(),
+            qualifier: Vec::new(),
+            args: vec![Arc::clone(&input.expr)],
+            arg_names: Vec::new(),
+            distinct,
+            filter: clauses.filter.map(|filter| Arc::clone(&filter.expr)),
+            within_group: Vec::new(),
+        }))
+        .with_origin(origin);
+        let literal = |value| Expr::new(ExprNode::Literal(value));
+        let count = Expr::function("size", vec![texts.clone()]);
+        let empty = Expr::function("<", vec![count, literal(Literal::Integer(1))]);
+        let group = Expr::function(
+            "if",
+            vec![
+                empty,
+                literal(Literal::Null(None)),
+                Expr::function("to_json", vec![texts]),
+            ],
+        )
+        .with_origin(origin);
+        let mut group = self.expr(&Arc::new(group), clauses.cx)?;
+        group.carry_markers(std::slice::from_ref(input));
+        Ok(group)
     }
 
     /// The input of the call as the text (or, for `ai_embed`, the bytes) that is sent.
@@ -316,16 +382,19 @@ impl Site<'_> {
 }
 
 /// Refuses DISTINCT, FILTER, WITHIN GROUP and OVER: a call is made for each row.
+///
+/// An `aggregate` call takes DISTINCT and FILTER.
 pub(super) fn refuse_clauses(
     name: &str,
     f: &FunctionCall,
+    aggregate: bool,
     window_fn: bool,
     shown: &Expr,
     origin: Origin,
 ) -> Result<(), AnalysisError> {
-    let clause = if f.distinct {
+    let clause = if f.distinct && !aggregate {
         "DISTINCT"
-    } else if f.filter.is_some() {
+    } else if f.filter.is_some() && !aggregate {
         "FILTER CLAUSE"
     } else if !f.within_group.is_empty() {
         "WITHIN GROUP (ORDER BY ...)"

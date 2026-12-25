@@ -26,6 +26,7 @@ use krishiv_plan::AiFunction;
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::Instant;
 
+use super::group;
 use super::runtime::{AiLimits, Answer, CallKey, CallLog, ResolvedModel};
 use super::typed::TypedAnswer;
 use super::usage::{Caller, InFlight, LIMITED_MAX_TOKENS, QueryUsage, Refused};
@@ -194,12 +195,92 @@ async fn request(
     call: Arc<CallSpec>,
     env: Arc<RequestEnv>,
     queue: Arc<Queue>,
-    mut open: Vec<Row>,
+    open: Vec<Row>,
 ) -> Result<Answered> {
     // Held through the retries: a provider that fails gets fewer requests.
-    let _task = permit(&env.task).await?;
+    let task = permit(&env.task).await?;
     queue.started();
+    match open.as_slice() {
+        [(i, input)]
+            if call.function.is_aggregate() && input.len() > env.limits.max_agg_input_bytes =>
+        {
+            // Each part takes a permit of its own.
+            drop(task);
+            let (answer, reservation) = ask_group(&call, &env, input).await?;
+            Ok((vec![(*i, answer)], reservation))
+        }
+        _ => ask(&call, &env, open).await,
+    }
+}
 
+/// Answers a group too long for one request: every part first, then the
+/// answers over the parts, until one is left.
+async fn ask_group(
+    call: &Arc<CallSpec>,
+    env: &Arc<RequestEnv>,
+    input: &Arc<str>,
+) -> Result<(Result<Answer>, Reservation)> {
+    let limit = env.limits.max_agg_input_bytes;
+    let mut held = env.memory.reservation();
+    // The texts and the parts made of them.
+    grow(&mut held, 2 * input.len()).await?;
+    let texts: Vec<String> = serde_json::from_str(input).map_err(|e| {
+        internal(format!(
+            "the texts of an AI aggregate are not a JSON array: {e}"
+        ))
+    })?;
+    let mut parts = group::split(texts, limit);
+    loop {
+        let requests = parts.into_iter().map(|part| {
+            let (call, env) = (Arc::clone(call), Arc::clone(env));
+            async move {
+                let _task = permit(&env.task).await?;
+                let known = env.log.as_ref().and_then(|l| l.get(&call.key(&part)));
+                if let Some(answer) = known {
+                    let mut reservation = env.memory.reservation();
+                    grow(&mut reservation, answer.bytes()).await?;
+                    return Ok((vec![(0, Ok(answer))], reservation));
+                }
+                ask(&call, &env, vec![(0, part)]).await
+            }
+        });
+        // In order: the merged text, and so its key in the log, must not
+        // depend on which part was answered first.
+        let mut requests = stream::iter(requests).buffered(env.limits.per_task.max(1));
+        let mut last = None;
+        let mut answers = Vec::new();
+        while let Some(done) = requests.next().await {
+            let (mut answered, reservation) = done?;
+            held.absorb(reservation).map_err(KrishivError::from)?;
+            match answered.pop() {
+                Some((_, Ok(Answer::Text(completion)))) => {
+                    answers.push(completion.text.clone());
+                    last = Some(completion);
+                }
+                Some((_, Err(error))) => return Ok((Err(error), held)),
+                _ => return Err(internal("a part of an AI aggregate has no text".to_owned())),
+            }
+        }
+        drop(requests);
+        if answers.len() < 2 {
+            let Some(completion) = last else {
+                return Err(internal("an AI aggregate has no part".to_owned()));
+            };
+            let answer = Answer::Text(completion);
+            if let Some(log) = &env.log {
+                log.put(&call.key(input), &answer);
+            }
+            return Ok((Ok(answer), held));
+        }
+        // The copies of the answers and the inputs that merge them.
+        grow(&mut held, answers.iter().map(|a| 2 * a.len() + 64).sum()).await?;
+        parts = group::merge(&answers, limit);
+    }
+}
+
+/// Sends `open` in one request, again until every row has an answer or a final
+/// failure. The caller holds a permit of the task.
+async fn ask(call: &CallSpec, env: &RequestEnv, mut open: Vec<Row>) -> Result<Answered> {
     let mut kept = env.memory.reservation();
     let mut answered = Vec::with_capacity(open.len());
     let mut attempt = 0;
@@ -210,7 +291,7 @@ async fn request(
         // memory does not hold up the other tasks.
         let mut headroom = env.memory.reservation();
         grow(&mut headroom, env.limits.max_response_bytes).await?;
-        let sent = send(&call, &env, &open, &mut estimates).await?;
+        let sent = send(call, env, &open, &mut estimates).await?;
 
         let mut bytes = 0;
         let mut fatal = None;

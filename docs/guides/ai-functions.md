@@ -23,6 +23,8 @@ text for them and needs no model.
 | [`ai_translate(input, to_lang[, from_lang[, model[, options]]])`](../reference/sql/functions/ai_translate.md) | the text in another language |
 | [`ai_redact(input[, categories[, model[, options]]])`](../reference/sql/functions/ai_redact.md) | the text with personal data replaced by `[MASKED]` |
 | [`ai_filter(predicate_prompt[, input])`](../reference/sql/functions/ai_filter.md) | whether the text meets a condition, as a boolean |
+| [`ai_agg(input, instruction[, model[, options]])`](../reference/sql/functions/ai_agg.md) | an aggregate: one answer to the instruction over all the texts of a group |
+| [`ai_summarize_agg(input[, model[, options]])`](../reference/sql/functions/ai_summarize_agg.md) | an aggregate: one summary of all the texts of a group |
 | [`ai_similarity(a, b[, model])`](../reference/sql/functions/ai_similarity.md) | the cosine similarity of the embeddings of two strings |
 | [`ai_embed(input[, model])`](../reference/sql/functions/ai_embed.md) | the embedding of a string, as an array of floats |
 | [`ai_count_tokens(input[, model])`](../reference/sql/functions/ai_count_tokens.md) | how many tokens the model counts in a string |
@@ -109,6 +111,23 @@ treat a summary, a translation or a redaction as text that the model wrote, and 
 `DESCRIBE FUNCTION EXTENDED ai_classify` shows the prompt and its version. The option `system` belongs to that prompt, so
 a task function refuses it. To write the whole prompt yourself, use `ai_complete`.
 
+## Ask about a whole group
+
+`ai_agg` and `ai_summarize_agg` are aggregate functions. They send the texts of a group together and give one answer:
+
+<!-- no-run: needs a model provider and the reader's own table -->
+```sql
+SELECT product,
+       ai_agg(body, 'Name the three most common complaints') AS complaints,
+       ai_summarize_agg(body) AS summary
+FROM reviews
+GROUP BY product;
+```
+
+NULL texts are left out. A group longer than `krishiv.ai.agg.maxInputBytes` is sent in parts, and the answers to the
+parts are then merged with further requests. The order of the texts in a group is not fixed, so the answer can differ
+between runs.
+
 ## Keep the query when a call fails
 
 A function fails the query when a call fails. Its `try_` form returns the error with the row:
@@ -129,6 +148,8 @@ A failure that can pass, such as a rate limit or a lost connection, is first sen
 - A `WHERE` clause checks its other conditions before an AI function, and a `CASE` branch that is not taken sends
   nothing. Put a cheap condition next to the call.
 - `krishiv.ai.maxInFlightPerTask` and `krishiv.ai.maxInFlightPerSession` limit the requests that wait at the same time.
+- `krishiv.ai.agg.maxInputBytes` sets how much of a group `ai_agg` and `ai_summarize_agg` send in one request. A lower
+  value sends more requests.
 - `krishiv.ai.batch.maxInputs` limits the inputs in one `ai_embed` or `ai_count_tokens` request. `ai_complete`
   and the task functions send one prompt per request.
 
@@ -191,6 +212,7 @@ no price or the provider did not report the tokens. The table holds no inputs an
 - The `ON` clause of an outer, semi or anti join cannot hold a call that reads both sides.
 - `Dataset.observe` does not accept a call.
 - A query that runs as stages, as every distributed query does, does not accept a call.
+- `ai_agg` and `ai_summarize_agg` cannot be window functions: a call with `OVER` is an error.
 - The same call can give another answer the next time, so the functions are not deterministic.
 
 ## Related

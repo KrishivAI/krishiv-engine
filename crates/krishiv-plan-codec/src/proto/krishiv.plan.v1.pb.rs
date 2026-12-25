@@ -3450,6 +3450,10 @@ pub enum AiFunctionKind {
     Redact = 9,
     /// feature: ai_tasks
     Filter = 10,
+    /// feature: ai_tasks
+    Agg = 11,
+    /// feature: ai_tasks
+    SummarizeAgg = 12,
 }
 impl AiFunctionKind {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -3469,6 +3473,8 @@ impl AiFunctionKind {
             Self::Sentiment => "AI_FUNCTION_KIND_SENTIMENT",
             Self::Redact => "AI_FUNCTION_KIND_REDACT",
             Self::Filter => "AI_FUNCTION_KIND_FILTER",
+            Self::Agg => "AI_FUNCTION_KIND_AGG",
+            Self::SummarizeAgg => "AI_FUNCTION_KIND_SUMMARIZE_AGG",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -3485,6 +3491,8 @@ impl AiFunctionKind {
             "AI_FUNCTION_KIND_SENTIMENT" => Some(Self::Sentiment),
             "AI_FUNCTION_KIND_REDACT" => Some(Self::Redact),
             "AI_FUNCTION_KIND_FILTER" => Some(Self::Filter),
+            "AI_FUNCTION_KIND_AGG" => Some(Self::Agg),
+            "AI_FUNCTION_KIND_SUMMARIZE_AGG" => Some(Self::SummarizeAgg),
             _ => None,
         }
     }

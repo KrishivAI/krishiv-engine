@@ -77,6 +77,14 @@ def aggregate(col: ColumnOrName, initialValue: ColumnOrName, merge: Callable[[Co
 
 Folds the array `col` from `initialValue` with `merge(acc, element)`, then `finish(acc)` if given.
 
+### `ai_classify`
+
+```python
+def ai_classify(input: ColumnOrName, labels: Column, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `ai_classify`.
+
 ### `ai_complete`
 
 ```python
@@ -100,6 +108,62 @@ def ai_embed(input: ColumnOrName, model: str | Column | None=None) -> Column
 ```
 
 Calls the registry function `ai_embed`.
+
+### `ai_extract`
+
+```python
+def ai_extract(input: ColumnOrName, fields: str | Column, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `ai_extract`.
+
+### `ai_filter`
+
+```python
+def ai_filter(predicate_prompt: str | Column, input: ColumnOrName) -> Column
+```
+
+Calls the registry function `ai_filter`.
+
+### `ai_redact`
+
+```python
+def ai_redact(input: ColumnOrName, categories: Column | None=None, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `ai_redact`.
+
+### `ai_sentiment`
+
+```python
+def ai_sentiment(input: ColumnOrName, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `ai_sentiment`.
+
+### `ai_similarity`
+
+```python
+def ai_similarity(a: ColumnOrName, b: ColumnOrName, model: str | Column | None=None) -> Column
+```
+
+Calls the registry function `ai_similarity`.
+
+### `ai_summarize`
+
+```python
+def ai_summarize(input: ColumnOrName, max_words: int | Column | None=None, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `ai_summarize`.
+
+### `ai_translate`
+
+```python
+def ai_translate(input: ColumnOrName, to_lang: str | Column, from_lang: str | Column | None=None, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `ai_translate`.
 
 ### `any_value`
 
@@ -3692,6 +3756,14 @@ def try_aes_decrypt(input: ColumnOrName, key: ColumnOrName, mode: ColumnOrName |
 
 Calls the registry function `try_aes_decrypt`.
 
+### `try_ai_classify`
+
+```python
+def try_ai_classify(input: ColumnOrName, labels: Column, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `try_ai_classify`.
+
 ### `try_ai_complete`
 
 ```python
@@ -3699,6 +3771,54 @@ def try_ai_complete(input: ColumnOrName, model: str | Column | None=None, respon
 ```
 
 Calls the registry function `try_ai_complete`.
+
+### `try_ai_extract`
+
+```python
+def try_ai_extract(input: ColumnOrName, fields: str | Column, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `try_ai_extract`.
+
+### `try_ai_filter`
+
+```python
+def try_ai_filter(predicate_prompt: str | Column, input: ColumnOrName) -> Column
+```
+
+Calls the registry function `try_ai_filter`.
+
+### `try_ai_redact`
+
+```python
+def try_ai_redact(input: ColumnOrName, categories: Column | None=None, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `try_ai_redact`.
+
+### `try_ai_sentiment`
+
+```python
+def try_ai_sentiment(input: ColumnOrName, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `try_ai_sentiment`.
+
+### `try_ai_summarize`
+
+```python
+def try_ai_summarize(input: ColumnOrName, max_words: int | Column | None=None, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `try_ai_summarize`.
+
+### `try_ai_translate`
+
+```python
+def try_ai_translate(input: ColumnOrName, to_lang: str | Column, from_lang: str | Column | None=None, model: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `try_ai_translate`.
 
 ### `try_avg`
 

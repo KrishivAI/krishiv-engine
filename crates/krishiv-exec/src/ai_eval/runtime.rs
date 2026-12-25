@@ -29,6 +29,9 @@ pub struct AiLimits {
     /// The most bytes the provider may read of one response. A request in
     /// flight reserves this much memory.
     pub max_response_bytes: usize,
+    /// The most bytes of a group's text one request of an aggregate call
+    /// carries. A longer group is answered in parts, whose answers are merged.
+    pub max_agg_input_bytes: usize,
 }
 
 impl Default for AiLimits {
@@ -38,6 +41,7 @@ impl Default for AiLimits {
             per_task: 8,
             max_retries: 4,
             max_response_bytes: 4 << 20,
+            max_agg_input_bytes: 100_000,
         }
     }
 }

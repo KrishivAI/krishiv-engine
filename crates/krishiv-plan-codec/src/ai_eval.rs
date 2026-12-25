@@ -106,6 +106,8 @@ pub(crate) fn encode_call(call: &AiCall) -> Result<pb::AiFunctionCall> {
         AiFunction::Sentiment => pb::AiFunctionKind::Sentiment,
         AiFunction::Redact => pb::AiFunctionKind::Redact,
         AiFunction::Filter => pb::AiFunctionKind::Filter,
+        AiFunction::Agg => pb::AiFunctionKind::Agg,
+        AiFunction::SummarizeAgg => pb::AiFunctionKind::SummarizeAgg,
         _ => {
             return Err(CodecError::Unsupported(format!(
                 "`{}`, an AI function this version does not know",
@@ -145,6 +147,8 @@ pub(crate) fn decode_call(c: &pb::AiFunctionCall) -> Result<AiCall> {
         Ok(pb::AiFunctionKind::Sentiment) => AiFunction::Sentiment,
         Ok(pb::AiFunctionKind::Redact) => AiFunction::Redact,
         Ok(pb::AiFunctionKind::Filter) => AiFunction::Filter,
+        Ok(pb::AiFunctionKind::Agg) => AiFunction::Agg,
+        Ok(pb::AiFunctionKind::SummarizeAgg) => AiFunction::SummarizeAgg,
         Ok(pb::AiFunctionKind::Unspecified) | Err(_) => {
             return Err(corrupt("an unknown AI function"));
         }

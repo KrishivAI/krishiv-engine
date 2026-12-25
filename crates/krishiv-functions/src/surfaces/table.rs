@@ -899,6 +899,14 @@ pub(super) fn rows() -> Vec<Row> {
         Row::new("ai_redact", "input: ColumnOrName, categories: Column = None, model: str | Column = None, options: Column = None")
         .filled(&[("categories", ""), ("model", "")]),
         Row::new("ai_filter", "predicate_prompt: str | Column, input: ColumnOrName"),
+        Row::new("ai_agg", "input: ColumnOrName, instruction: str | Column, model: str | Column = None, options: Column = None")
+        .filled(&[("model", "")]),
+        Row::new("ai_summarize_agg", "input: ColumnOrName, model: str | Column = None, options: Column = None")
+        .filled(&[("model", "")]),
+        Row::new("try_ai_agg", "input: ColumnOrName, instruction: str | Column, model: str | Column = None, options: Column = None")
+        .filled(&[("model", "")]),
+        Row::new("try_ai_summarize_agg", "input: ColumnOrName, model: str | Column = None, options: Column = None")
+        .filled(&[("model", "")]),
         Row::new("try_ai_classify", "input: ColumnOrName, labels: Column, model: str | Column = None, options: Column = None")
         .filled(&[("model", "")]),
         Row::new("try_ai_extract", "input: ColumnOrName, fields: str | Column, model: str | Column = None, options: Column = None")

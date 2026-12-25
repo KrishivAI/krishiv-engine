@@ -20,6 +20,21 @@ pub struct KrishivFunctionDoc {
 /// Every function of Krishiv's own, sorted by name.
 const DOCS: &[KrishivFunctionDoc] = &[
     KrishivFunctionDoc {
+        name: "ai_agg",
+        group: "misc_funcs",
+        usage: "ai_agg(input, instruction[, model[, options]]) - Returns the answer of a language model to \
+                `instruction` over all the texts `input` of a group. A group too large for one request is answered in \
+                parts, whose answers one more request merges. `model` is the name of a declared model; without it the \
+                default model answers. `options` is a map of strings with `max_tokens` and `temperature`. Everything \
+                but `input` is a constant. NULL texts are skipped, and a group without a text gives NULL without a \
+                call; a call that fails fails the query.",
+        examples: r#"
+    Examples:
+      > SELECT ai_agg(review, 'What do customers complain about?', 'small') FROM VALUES ('Late again.'), ('Two days late.') AS t(review);
+       Late deliveries.
+  "#,
+    },
+    KrishivFunctionDoc {
         name: "ai_classify",
         group: "misc_funcs",
         usage: "ai_classify(input, labels[, model[, options]]) - Returns the one of `labels`, an array of \
@@ -157,6 +172,21 @@ const DOCS: &[KrishivFunctionDoc] = &[
   "#,
     },
     KrishivFunctionDoc {
+        name: "ai_summarize_agg",
+        group: "misc_funcs",
+        usage: "ai_summarize_agg(input[, model[, options]]) - Returns one summary, which a language model writes, of \
+                all the texts `input` of a group. A group too large for one request is summarized in parts, whose \
+                summaries one more request merges. `model` is the name of a declared model; without it the default \
+                model answers. `options` is a map of strings with `max_tokens` and `temperature`. Everything but \
+                `input` is a constant. NULL texts are skipped, and a group without a text gives NULL without a call; \
+                a call that fails fails the query.",
+        examples: r#"
+    Examples:
+      > SELECT ai_summarize_agg(note, 'small') FROM VALUES ('The room was taken.'), ('The meeting moved to Tuesday.') AS t(note);
+       Meeting moved to Tuesday.
+  "#,
+    },
+    KrishivFunctionDoc {
         name: "ai_translate",
         group: "misc_funcs",
         usage: "ai_translate(input, to_lang[, from_lang[, model[, options]]]) - Returns the text `input` \
@@ -189,6 +219,18 @@ const DOCS: &[KrishivFunctionDoc] = &[
        ["aa bb","bb cc","cc dd"]
       > SELECT chunk_text('abcdef', 4, 0, array(''));
        ["abcd","ef"]
+  "#,
+    },
+    KrishivFunctionDoc {
+        name: "try_ai_agg",
+        group: "misc_funcs",
+        usage: "try_ai_agg(input, instruction[, model[, options]]) - As `ai_agg`, but returns a \
+                struct with `result` and `error`: a call that fails gives a NULL `result` and the class and message of \
+                its error instead of failing the query.",
+        examples: r#"
+    Examples:
+      > SELECT try_ai_agg(review, 'What do customers complain about?', 'small').result FROM VALUES ('Late again.'), ('Two days late.') AS t(review);
+       Late deliveries.
   "#,
     },
     KrishivFunctionDoc {
@@ -272,6 +314,18 @@ const DOCS: &[KrishivFunctionDoc] = &[
         examples: r#"
     Examples:
       > SELECT try_ai_summarize('The meeting moved from Monday to Tuesday because the room was taken.', 5, 'small').result;
+       Meeting moved to Tuesday.
+  "#,
+    },
+    KrishivFunctionDoc {
+        name: "try_ai_summarize_agg",
+        group: "misc_funcs",
+        usage: "try_ai_summarize_agg(input[, model[, options]]) - As `ai_summarize_agg`, but returns a \
+                struct with `result` and `error`: a call that fails gives a NULL `result` and the class and message of \
+                its error instead of failing the query.",
+        examples: r#"
+    Examples:
+      > SELECT try_ai_summarize_agg(note, 'small').result FROM VALUES ('The room was taken.'), ('The meeting moved to Tuesday.') AS t(note);
        Meeting moved to Tuesday.
   "#,
     },

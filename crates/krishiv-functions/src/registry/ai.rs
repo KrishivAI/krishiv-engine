@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The registry rows of Krishiv's AI functions: `ai_complete`, `ai_embed`, `ai_count_tokens`, `ai_similarity`, the
-//! task functions (`ai_classify`, `ai_extract`, ...) and the `try_` forms.
+//! task functions (`ai_classify`, `ai_extract`, ...), the aggregates `ai_agg` and `ai_summarize_agg`, and the `try_` forms.
 //!
 //! The analyzer types a call itself, because the type of `ai_complete` follows its `response_format` and that of
 //! `ai_extract` its fields; the result types here are those of a call without a format, and of one `value` field.
@@ -10,10 +10,11 @@ use krishiv_types::{ArrayType, DataType, StructField, StructType};
 
 use super::Execution;
 use super::defs::{Spec, scalar};
-use crate::signature::{ArgType, Arity, CallTypes, InputType, Inputs};
+use crate::signature::{ArgType, Arity, CallTypes, FunctionKind, InputType, Inputs};
 
 /// The AI functions, sorted.
 pub(super) const NAMES: &[&str] = &[
+    "ai_agg",
     "ai_classify",
     "ai_complete",
     "ai_count_tokens",
@@ -24,7 +25,9 @@ pub(super) const NAMES: &[&str] = &[
     "ai_sentiment",
     "ai_similarity",
     "ai_summarize",
+    "ai_summarize_agg",
     "ai_translate",
+    "try_ai_agg",
     "try_ai_classify",
     "try_ai_complete",
     "try_ai_extract",
@@ -32,13 +35,14 @@ pub(super) const NAMES: &[&str] = &[
     "try_ai_redact",
     "try_ai_sentiment",
     "try_ai_summarize",
+    "try_ai_summarize_agg",
     "try_ai_translate",
 ];
 
 /// How many arguments the AI function `name` takes; `None` for any other function.
 pub(super) fn arity(name: &str) -> Option<Arity> {
     match name.strip_prefix("try_").unwrap_or(name) {
-        "ai_classify" | "ai_extract" => Some(Arity::new(
+        "ai_agg" | "ai_classify" | "ai_extract" => Some(Arity::new(
             [false, false, true, true, true, false, false],
             "[2, 3, 4]",
         )),
@@ -46,7 +50,7 @@ pub(super) fn arity(name: &str) -> Option<Arity> {
             [false, false, true, true, true, true, false],
             "[2, 3, 4, 5]",
         )),
-        "ai_sentiment" => Some(Arity::new(
+        "ai_sentiment" | "ai_summarize_agg" => Some(Arity::new(
             [false, true, true, true, false, false, false],
             "[1, 2, 3]",
         )),
@@ -80,8 +84,12 @@ pub(super) fn specs() -> Vec<Spec> {
     let mut specs = scalar(&["ai_embed"], &with_model, embed_result);
     specs.extend(scalar(&["ai_count_tokens"], &with_model, count_result));
     specs.extend(scalar(&["ai_similarity"], &similarity, similarity_result));
-    specs.extend(scalar(&["ai_complete"], &complete, text_result));
-    specs.extend(scalar(&["try_ai_complete"], &complete, try_text_result));
+    specs.extend(scalar(&["ai_complete", "ai_agg"], &complete, text_result));
+    specs.extend(scalar(
+        &["try_ai_complete", "try_ai_agg"],
+        &complete,
+        try_text_result,
+    ));
     specs.extend(scalar(
         &["ai_classify", "ai_redact", "ai_summarize"],
         &with_argument,
@@ -100,12 +108,23 @@ pub(super) fn specs() -> Vec<Spec> {
     ));
     specs.extend(scalar(&["ai_translate"], &translate, text_result));
     specs.extend(scalar(&["try_ai_translate"], &translate, try_text_result));
-    specs.extend(scalar(&["ai_sentiment"], &sentiment, text_result));
-    specs.extend(scalar(&["try_ai_sentiment"], &sentiment, try_text_result));
+    specs.extend(scalar(
+        &["ai_sentiment", "ai_summarize_agg"],
+        &sentiment,
+        text_result,
+    ));
+    specs.extend(scalar(
+        &["try_ai_sentiment", "try_ai_summarize_agg"],
+        &sentiment,
+        try_text_result,
+    ));
     specs.extend(scalar(&["ai_filter"], &two_texts, filter_result));
     specs.extend(scalar(&["try_ai_filter"], &two_texts, try_filter_result));
     for spec in &mut specs {
         spec.execution = Execution::Ai;
+        if spec.name.ends_with("_agg") {
+            spec.kind = FunctionKind::Aggregate;
+        }
     }
     specs
 }

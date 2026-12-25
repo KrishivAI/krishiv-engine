@@ -456,3 +456,33 @@ async fn the_usage_record_of_a_query_counts_its_calls() {
     }
     assert_eq!(usage(), [(1, Some(0)), (0, Some(1))]);
 }
+
+#[tokio::test]
+async fn a_group_is_one_request_over_its_texts() {
+    let (session, echo) = session().await;
+    let query = "SELECT k, ai_agg(t, 'list them') FROM VALUES (1, 'a'), (2, 'b'), (1, NULL), (3, NULL) AS v(k, t) \
+                 GROUP BY k ORDER BY k";
+    assert_eq!(
+        rows(&session, query).await.unwrap(),
+        [r#"1|["A"]"#, r#"2|["B"]"#, "3|NULL"]
+    );
+    let mut sent = echo.take();
+    sent.sort();
+    assert_eq!(
+        sent,
+        [r#"["a"]"#, r#"["b"]"#],
+        "a group of NULLs asks nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_summary_covers_every_text_of_the_group() {
+    let (session, echo) = session().await;
+    let query = "SELECT ai_summarize_agg(t) FROM VALUES ('a'), ('b') AS v(t)";
+    let answer = rows(&session, query).await.unwrap();
+    assert!(
+        answer == [r#"["A","B"]"#] || answer == [r#"["B","A"]"#],
+        "{answer:?}"
+    );
+    assert_eq!(echo.take().len(), 1);
+}

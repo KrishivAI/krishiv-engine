@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The AI task functions (`ai_classify`, `ai_extract`, `ai_summarize`, `ai_translate`, `ai_sentiment`, `ai_redact`,
-//! `ai_filter`) and `ai_similarity`.
+//! `ai_filter`, `ai_agg`, `ai_summarize_agg`) and `ai_similarity`.
 //!
 //! A task is a text completion whose instructions are Krishiv's: its constant arguments are rendered here into the
 //! call's `system` option and answer format, and the row's text is its only input.
@@ -78,6 +78,23 @@ impl Resolver<'_> {
                 call.model = self.ai_model(site, kids, 1)?;
                 call.options = self.task_options(site, kids, 2, &call.model)?;
                 (AiTask::Sentiment.request(), 0, text)
+            }
+            AiFunction::Agg => {
+                call.model = self.ai_model(site, kids, 2)?;
+                let instruction = self
+                    .ai_text(site, kids, 1, "instruction")?
+                    .filter(|text| !text.trim().is_empty())
+                    .ok_or_else(|| {
+                        let reason = "instruction must say what to do with the texts".to_owned();
+                        site.failed(&call.model, reason)
+                    })?;
+                call.options = self.task_options(site, kids, 3, &call.model)?;
+                (AiTask::Agg(&instruction).request(), 0, text)
+            }
+            AiFunction::SummarizeAgg => {
+                call.model = self.ai_model(site, kids, 1)?;
+                call.options = self.task_options(site, kids, 2, &call.model)?;
+                (AiTask::SummarizeAgg.request(), 0, text)
             }
             AiFunction::Redact => {
                 call.model = self.ai_model(site, kids, 2)?;
@@ -255,7 +272,7 @@ impl Resolver<'_> {
         window_fn: bool,
     ) -> Result<Bound, AnalysisError> {
         let shown = with_children(e, written.iter().map(Bound::shown).collect());
-        refuse_clauses(SIMILARITY, f, window_fn, &shown, e.origin)?;
+        refuse_clauses(SIMILARITY, f, false, window_fn, &shown, e.origin)?;
         let site = Site {
             e,
             shown: &shown,

@@ -295,6 +295,12 @@ pub(super) fn named_signature(name: &str) -> Option<&'static [NamedParam]> {
         optional("model"),
         optional("options"),
     ];
+    const AI_AGG: &[NamedParam] = &[
+        AI_INPUT,
+        required("instruction"),
+        optional("model"),
+        optional("options"),
+    ];
     const AI_EXTRACT: &[NamedParam] = &[
         AI_INPUT,
         required("fields"),
@@ -331,11 +337,14 @@ pub(super) fn named_signature(name: &str) -> Option<&'static [NamedParam]> {
         "mask" => Some(MASK),
         "ai_complete" | "try_ai_complete" => Some(AI_COMPLETE),
         "ai_embed" | "ai_count_tokens" => Some(AI_WITH_MODEL),
+        "ai_agg" | "try_ai_agg" => Some(AI_AGG),
         "ai_classify" | "try_ai_classify" => Some(AI_CLASSIFY),
         "ai_extract" | "try_ai_extract" => Some(AI_EXTRACT),
         "ai_summarize" | "try_ai_summarize" => Some(AI_SUMMARIZE),
         "ai_translate" | "try_ai_translate" => Some(AI_TRANSLATE),
-        "ai_sentiment" | "try_ai_sentiment" => Some(AI_SENTIMENT),
+        "ai_sentiment" | "try_ai_sentiment" | "ai_summarize_agg" | "try_ai_summarize_agg" => {
+            Some(AI_SENTIMENT)
+        }
         "ai_redact" | "try_ai_redact" => Some(AI_REDACT),
         "ai_filter" | "try_ai_filter" => Some(AI_FILTER),
         "ai_similarity" => Some(AI_SIMILARITY),

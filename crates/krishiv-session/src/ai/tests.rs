@@ -120,6 +120,7 @@ fn limits_come_from_the_settings_of_the_query() {
     let session = session();
     let query = session.query(
         config(&[&[
+            ("krishiv.ai.agg.maxInputBytes", "5000"),
             ("krishiv.ai.batch.maxInputs", "3"),
             ("krishiv.ai.maxInFlightPerTask", "2"),
             ("krishiv.ai.maxRetries", "0"),
@@ -132,11 +133,13 @@ fn limits_come_from_the_settings_of_the_query() {
         (limits.max_inputs, limits.per_task, limits.max_retries),
         (3, 2, 0)
     );
+    assert_eq!(limits.max_agg_input_bytes, 5000);
     let limits = session.query(config(&[]), None, None).limits();
     assert_eq!(
         (limits.max_inputs, limits.per_task, limits.max_retries),
         (64, 8, 4)
     );
+    assert_eq!(limits.max_agg_input_bytes, 100_000);
 }
 
 #[test]

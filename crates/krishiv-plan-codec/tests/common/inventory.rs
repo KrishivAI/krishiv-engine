@@ -2785,6 +2785,8 @@ pub(crate) fn ai_tasks() -> PhysNode {
         (AiFunction::Sentiment, DataType::String),
         (AiFunction::Redact, DataType::String),
         (AiFunction::Filter, DataType::Boolean),
+        (AiFunction::Agg, DataType::String),
+        (AiFunction::SummarizeAgg, DataType::String),
     ];
     PhysNode::AiEval {
         input: boxed(scan()),

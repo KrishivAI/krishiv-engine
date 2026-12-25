@@ -52,6 +52,7 @@ RANDOM_SEEDED = {"count_min_sketch"}
 REVERSED = {"ltrim", "rtrim", "trim"}
 # Functions of Krishiv's own, which PySpark does not have.
 KRISHIV_SIGNATURES = {
+    "ai_agg": "input, instruction, model=None, options=None",
     "ai_classify": "input, labels, model=None, options=None",
     "ai_complete": "input, model=None, response_format=None, options=None",
     "ai_count_tokens": "input, model=None",
@@ -62,8 +63,10 @@ KRISHIV_SIGNATURES = {
     "ai_sentiment": "input, model=None, options=None",
     "ai_similarity": "a, b, model=None",
     "ai_summarize": "input, max_words=None, model=None, options=None",
+    "ai_summarize_agg": "input, model=None, options=None",
     "ai_translate": "input, to_lang, from_lang=None, model=None, options=None",
     "chunk_text": "text, max_chars, overlap=0, separators=None",
+    "try_ai_agg": "input, instruction, model=None, options=None",
     "try_ai_classify": "input, labels, model=None, options=None",
     "try_ai_complete": "input, model=None, response_format=None, options=None",
     "try_ai_extract": "input, fields, model=None, options=None",
@@ -71,6 +74,7 @@ KRISHIV_SIGNATURES = {
     "try_ai_redact": "input, categories=None, model=None, options=None",
     "try_ai_sentiment": "input, model=None, options=None",
     "try_ai_summarize": "input, max_words=None, model=None, options=None",
+    "try_ai_summarize_agg": "input, model=None, options=None",
     "try_ai_translate": "input, to_lang, from_lang=None, model=None, options=None",
 }
 SIGNATURES = PYSPARK_SIGNATURES | KRISHIV_SIGNATURES

@@ -38,6 +38,20 @@ pub static AI_BATCH_MAX_INPUTS: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// The most bytes of a group's text one request of an AI aggregate carries.
+pub static AI_AGG_MAX_INPUT_BYTES: ConfigEntry = ConfigEntry {
+    key: "krishiv.ai.agg.maxInputBytes",
+    value_type: ValueType::Int32 { min: 1000 },
+    default: Some(ConfigValue::Int(100_000)),
+    doc: "The most bytes of text `ai_agg` and `ai_summarize_agg` send in one request. A group with more text is \
+          answered in parts, and the same instruction then merges the answers of the parts. Lower it for a \
+          model with a small context window.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
 /// The most requests one task has in flight.
 pub static AI_MAX_IN_FLIGHT_PER_TASK: ConfigEntry = ConfigEntry {
     key: "krishiv.ai.maxInFlightPerTask",

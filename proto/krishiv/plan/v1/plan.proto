@@ -1848,6 +1848,10 @@ enum AiFunctionKind {
   AI_FUNCTION_KIND_REDACT = 9;
   // feature: ai_tasks
   AI_FUNCTION_KIND_FILTER = 10;
+  // feature: ai_tasks
+  AI_FUNCTION_KIND_AGG = 11;
+  // feature: ai_tasks
+  AI_FUNCTION_KIND_SUMMARIZE_AGG = 12;
 }
 
 // A call of a model by its declared name. The process that runs the call

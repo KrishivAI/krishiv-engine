@@ -37,6 +37,10 @@ pub enum AiFunction {
     Redact,
     /// `ai_filter`: whether a statement holds.
     Filter,
+    /// `ai_agg`: an answer to an instruction over the texts of a group.
+    Agg,
+    /// `ai_summarize_agg`: one summary of the texts of a group.
+    SummarizeAgg,
 }
 
 impl AiFunction {
@@ -51,6 +55,12 @@ impl AiFunction {
     #[must_use]
     pub const fn is_task(self) -> bool {
         self.is_completion() && !matches!(self, Self::Complete)
+    }
+
+    /// Whether the call's input is the JSON array of a group's texts, which may be split over several requests.
+    #[must_use]
+    pub const fn is_aggregate(self) -> bool {
+        matches!(self, Self::Agg | Self::SummarizeAgg)
     }
 }
 
@@ -109,6 +119,10 @@ impl AiCall {
             (AiFunction::Redact, true) => "try_ai_redact",
             (AiFunction::Filter, false) => "ai_filter",
             (AiFunction::Filter, true) => "try_ai_filter",
+            (AiFunction::Agg, false) => "ai_agg",
+            (AiFunction::Agg, true) => "try_ai_agg",
+            (AiFunction::SummarizeAgg, false) => "ai_summarize_agg",
+            (AiFunction::SummarizeAgg, true) => "try_ai_summarize_agg",
         }
     }
 
