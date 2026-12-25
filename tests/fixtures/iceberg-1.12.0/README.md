@@ -34,3 +34,19 @@ docstring), delete the `*.crc` files, and replace `changelog/wh/`.
 columns only, and its vectorized reader refuses the shredded files it writes. Regenerate with
 `tests/scripts/gen_iceberg_variant_goldens.py` (command in its docstring), delete the `*.crc` files, and replace
 `variant/wh/`.
+
+`add-files/`: what `CALL cat.system.add_files` answers and does to the table, on Spark 3.5.9, 4.0.0 and 4.1.0 with
+Iceberg 1.12.0 (`add-files-spark-<version>.json`): per scenario the table's DDL, each call with its rows or error, and
+the table afterwards (snapshot operations and summaries, `schema.*` properties, the `files` table, the data). `$s` in a
+call is the source folder; `source/` is the one the 4.1.0 run made. Spark versions write Parquet files of different
+sizes, so only the 4.1.0 file sizes match `source/`. `metrics_error` and `data_error` are Iceberg's own failures on a
+file whose column has another type than the table's. Regenerate with `tests/scripts/gen_iceberg_add_files_goldens.py`
+(command in its docstring) and replace `add-files/source/`.
+
+`snapshot-migrate/`: what `CALL spark_catalog.system.snapshot` and `migrate` answer and do, on Spark 3.5.9, 4.0.0 and
+4.1.0 with Iceberg 1.12.0 (`snapshot-migrate-spark-<version>.json`): per scenario its namespace, setup, each call with
+its rows or error, the tables left in the namespace, and each table afterwards (provider, type, location, properties,
+schema, specs, snapshot summaries, files, data). `$n` is the scenario's namespace, `$s` the `add-files/source/` folder,
+`$w` the warehouse. The session catalog is Iceberg's `SparkSessionCatalog` over a Hive metastore, `cat` a Hadoop
+catalog. Spark 3.5.9 refuses a call that mixes named and positional arguments. Files that Spark itself writes
+(`*_then_write`) have a new name in every run. Regenerate with `tests/scripts/gen_iceberg_snapshot_migrate_goldens.py`.

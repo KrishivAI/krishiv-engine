@@ -146,6 +146,25 @@ impl FileMetadata for ParquetMetadata {
     fn whole_file(&self) -> Option<&bytes::Bytes> {
         self.whole_file.as_ref()
     }
+
+    fn column_sizes(&self) -> Vec<(ColumnPath, u64)> {
+        let meta = self.reader.metadata();
+        let descr = meta.file_metadata().schema_descr();
+        descr
+            .columns()
+            .iter()
+            .enumerate()
+            .map(|(j, d)| {
+                let bytes = meta
+                    .row_groups()
+                    .iter()
+                    .filter_map(|rg| rg.columns().get(j))
+                    .map(|c| u64::try_from(c.compressed_size()).unwrap_or(0))
+                    .fold(0, u64::saturating_add);
+                (ColumnPath(d.path().parts().to_vec()), bytes)
+            })
+            .collect()
+    }
 }
 
 fn footer_error(e: impl std::fmt::Display) -> FormatError {

@@ -881,7 +881,7 @@ pub(super) fn source_chain(top: &ArrayRef, path: &[String]) -> Result<Vec<ArrayR
 
 /// The value of the last array of `chain` at `row`; `None` when it or a
 /// struct above it is null.
-pub(super) fn value_at(
+pub(crate) fn value_at(
     chain: &[ArrayRef],
     row: usize,
 ) -> Result<Option<ScalarValue>, KrishivError> {
