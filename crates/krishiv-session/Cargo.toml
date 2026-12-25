@@ -151,6 +151,14 @@ name = "delta_tables"
 required-features = ["delta"]
 
 [[test]]
+name = "delta_sql"
+required-features = ["delta"]
+
+[[test]]
+name = "delta_vacuum"
+required-features = ["delta"]
+
+[[test]]
 name = "delta_writes"
 required-features = ["delta"]
 

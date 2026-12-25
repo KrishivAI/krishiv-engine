@@ -1521,16 +1521,6 @@ pub enum DescribeKind {
         /// Source text.
         span: Span,
     },
-    /// `DESCRIBE HISTORY table [LIMIT n]` (Delta Lake's SQL, a Krishiv extension: open Spark has no
-    /// such grammar and reads `HISTORY` as a table name).
-    History {
-        /// The table.
-        table: DdlName,
-        /// `LIMIT n`, if written.
-        limit: Option<Box<Expr>>,
-        /// Source text.
-        span: Span,
-    },
     /// `DESCRIBE [QUERY] query`.
     Query {
         /// The query.

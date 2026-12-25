@@ -21,6 +21,7 @@ const AST: &str = concat!(
     include_str!("../src/ast.rs"),
     include_str!("../src/ast/ddl_nodes.rs"),
     include_str!("../src/ast/query_nodes.rs"),
+    include_str!("../src/ast/delta_nodes.rs"),
 );
 
 /// The sub-enums the classifier (or the read listing) branches on, by the
@@ -37,6 +38,7 @@ const BRANCHES: &[(&str, &str)] = &[
     ("AlterView", "AlterViewAction"),
     ("AlterNamespace", "AlterNamespaceAction"),
     ("Merge", "MergeSource"),
+    ("DeltaCommand", "DeltaCommand"),
 ];
 
 /// Flag branches: the label and the field that must be `true`.
@@ -109,6 +111,10 @@ fn has_branch(debug: &str, label: &str) -> bool {
     let Some(sub) = sub else {
         return true;
     };
+    // A Delta command's sub-kind is the variant inside it.
+    if top == "DeltaCommand" {
+        return debug.starts_with(&format!("{top}({sub}"));
+    }
     if FLAGS.contains(&label) {
         return debug.contains(&format!("{sub}: true"));
     }
@@ -148,7 +154,17 @@ fn every_golden_has_its_branch_and_class() {
     let options = ParserOptions::default();
     let mut failures = Vec::new();
     for (label, class, sql) in goldens() {
-        let statement = match parse_statement(sql, &options) {
+        // delta-spark's statements parse only with its grammar on.
+        let delta = ParserOptions {
+            delta_grammar: true,
+            ..options
+        };
+        let opts = if label.starts_with("DeltaCommand") {
+            &delta
+        } else {
+            &options
+        };
+        let statement = match parse_statement(sql, opts) {
             Ok(s) => s,
             Err(e) => {
                 failures.push(format!("{label}: {sql}: {}", e.error));
