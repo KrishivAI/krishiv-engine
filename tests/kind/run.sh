@@ -128,7 +128,7 @@ replaced() {
     now=$(uid)
     if [ -n "$now" ] && [ "$now" != "$1" ]; then
       got=$(k get krishivcluster analytics -o \
-        'jsonpath={.status.coordinators[0].process} {.status.coordinators[0].ready} {.status.coordinators[0].version}')
+        'jsonpath={.status.coordinators[0].process} {.status.coordinators[0].ready} {.status.coordinators[0].version}' || true)
       case "$got" in "$now/"*" true $2") reason analytics Upgrading AsExpected && return 0 ;; esac
     fi
     sleep 2
@@ -209,7 +209,7 @@ reason analytics Degraded InvalidSpec
 k patch krishivcluster analytics --type merge -p '{"spec":{"settings":null}}'
 reason analytics Degraded AsExpected
 k patch krishivcluster analytics --type merge -p '{"spec":{"image":"elsewhere/krishiv:kind"}}'
-reason analytics Degraded InvalidSpec
+reason analytics Degraded ImageNotAllowed
 k patch krishivcluster analytics --type merge -p '{"spec":{"image":"krishiv:kind"}}'
 reason analytics Degraded AsExpected
 [ "$(k get pod analytics-0 -o 'jsonpath={.metadata.uid}')" = "$pod" ] || fail "a refused setting replaced the pod"
