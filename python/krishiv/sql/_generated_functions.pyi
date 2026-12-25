@@ -12,9 +12,17 @@ __all__ = [
     "add_months",
     "aes_decrypt",
     "aes_encrypt",
+    "ai_classify",
     "ai_complete",
     "ai_count_tokens",
     "ai_embed",
+    "ai_extract",
+    "ai_filter",
+    "ai_redact",
+    "ai_sentiment",
+    "ai_similarity",
+    "ai_summarize",
+    "ai_translate",
     "any_value",
     "approxCountDistinct",
     "approx_count_distinct",
@@ -400,7 +408,14 @@ __all__ = [
     "trunc",
     "try_add",
     "try_aes_decrypt",
+    "try_ai_classify",
     "try_ai_complete",
+    "try_ai_extract",
+    "try_ai_filter",
+    "try_ai_redact",
+    "try_ai_sentiment",
+    "try_ai_summarize",
+    "try_ai_translate",
     "try_avg",
     "try_divide",
     "try_element_at",
@@ -519,6 +534,9 @@ def aes_encrypt(
     iv: ColumnOrName | None = None,
     aad: ColumnOrName | None = None,
 ) -> Column: ...
+def ai_classify(
+    input: ColumnOrName, labels: Column, model: str | Column | None = None, options: Column | None = None
+) -> Column: ...
 def ai_complete(
     input: ColumnOrName,
     model: str | Column | None = None,
@@ -527,6 +545,31 @@ def ai_complete(
 ) -> Column: ...
 def ai_count_tokens(input: ColumnOrName, model: str | Column | None = None) -> Column: ...
 def ai_embed(input: ColumnOrName, model: str | Column | None = None) -> Column: ...
+def ai_extract(
+    input: ColumnOrName, fields: str | Column, model: str | Column | None = None, options: Column | None = None
+) -> Column: ...
+def ai_filter(predicate_prompt: str | Column, input: ColumnOrName) -> Column: ...
+def ai_redact(
+    input: ColumnOrName,
+    categories: Column | None = None,
+    model: str | Column | None = None,
+    options: Column | None = None,
+) -> Column: ...
+def ai_sentiment(input: ColumnOrName, model: str | Column | None = None, options: Column | None = None) -> Column: ...
+def ai_similarity(a: ColumnOrName, b: ColumnOrName, model: str | Column | None = None) -> Column: ...
+def ai_summarize(
+    input: ColumnOrName,
+    max_words: int | Column | None = None,
+    model: str | Column | None = None,
+    options: Column | None = None,
+) -> Column: ...
+def ai_translate(
+    input: ColumnOrName,
+    to_lang: str | Column,
+    from_lang: str | Column | None = None,
+    model: str | Column | None = None,
+    options: Column | None = None,
+) -> Column: ...
 def any_value(col: ColumnOrName, ignoreNulls: bool | Column | None = None) -> Column: ...
 def approxCountDistinct(col: ColumnOrName, rsd: Column | float | None = None) -> Column: ...
 def approx_count_distinct(col: ColumnOrName, rsd: Column | float | None = None) -> Column: ...
@@ -959,10 +1002,39 @@ def try_aes_decrypt(
     padding: ColumnOrName | None = None,
     aad: ColumnOrName | None = None,
 ) -> Column: ...
+def try_ai_classify(
+    input: ColumnOrName, labels: Column, model: str | Column | None = None, options: Column | None = None
+) -> Column: ...
 def try_ai_complete(
     input: ColumnOrName,
     model: str | Column | None = None,
     response_format: str | Column | None = None,
+    options: Column | None = None,
+) -> Column: ...
+def try_ai_extract(
+    input: ColumnOrName, fields: str | Column, model: str | Column | None = None, options: Column | None = None
+) -> Column: ...
+def try_ai_filter(predicate_prompt: str | Column, input: ColumnOrName) -> Column: ...
+def try_ai_redact(
+    input: ColumnOrName,
+    categories: Column | None = None,
+    model: str | Column | None = None,
+    options: Column | None = None,
+) -> Column: ...
+def try_ai_sentiment(
+    input: ColumnOrName, model: str | Column | None = None, options: Column | None = None
+) -> Column: ...
+def try_ai_summarize(
+    input: ColumnOrName,
+    max_words: int | Column | None = None,
+    model: str | Column | None = None,
+    options: Column | None = None,
+) -> Column: ...
+def try_ai_translate(
+    input: ColumnOrName,
+    to_lang: str | Column,
+    from_lang: str | Column | None = None,
+    model: str | Column | None = None,
     options: Column | None = None,
 ) -> Column: ...
 def try_avg(col: ColumnOrName) -> Column: ...

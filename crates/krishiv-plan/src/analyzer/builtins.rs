@@ -283,6 +283,46 @@ pub(super) fn named_signature(name: &str) -> Option<&'static [NamedParam]> {
         optional("options"),
     ];
     const AI_WITH_MODEL: &[NamedParam] = &[AI_INPUT, optional("model")];
+    const fn required(name: &'static str) -> NamedParam {
+        NamedParam {
+            name,
+            default: Required,
+        }
+    }
+    const AI_CLASSIFY: &[NamedParam] = &[
+        AI_INPUT,
+        required("labels"),
+        optional("model"),
+        optional("options"),
+    ];
+    const AI_EXTRACT: &[NamedParam] = &[
+        AI_INPUT,
+        required("fields"),
+        optional("model"),
+        optional("options"),
+    ];
+    const AI_SUMMARIZE: &[NamedParam] = &[
+        AI_INPUT,
+        optional("max_words"),
+        optional("model"),
+        optional("options"),
+    ];
+    const AI_TRANSLATE: &[NamedParam] = &[
+        AI_INPUT,
+        required("to_lang"),
+        optional("from_lang"),
+        optional("model"),
+        optional("options"),
+    ];
+    const AI_SENTIMENT: &[NamedParam] = &[AI_INPUT, optional("model"), optional("options")];
+    const AI_REDACT: &[NamedParam] = &[
+        AI_INPUT,
+        optional("categories"),
+        optional("model"),
+        optional("options"),
+    ];
+    const AI_FILTER: &[NamedParam] = &[required("predicate_prompt"), optional("input")];
+    const AI_SIMILARITY: &[NamedParam] = &[required("a"), required("b"), optional("model")];
     match name.to_ascii_lowercase().as_str() {
         "explode" | "explode_outer" | "posexplode" | "posexplode_outer" => Some(COLLECTION),
         "inline" | "inline_outer" => Some(INPUT),
@@ -291,6 +331,14 @@ pub(super) fn named_signature(name: &str) -> Option<&'static [NamedParam]> {
         "mask" => Some(MASK),
         "ai_complete" | "try_ai_complete" => Some(AI_COMPLETE),
         "ai_embed" | "ai_count_tokens" => Some(AI_WITH_MODEL),
+        "ai_classify" | "try_ai_classify" => Some(AI_CLASSIFY),
+        "ai_extract" | "try_ai_extract" => Some(AI_EXTRACT),
+        "ai_summarize" | "try_ai_summarize" => Some(AI_SUMMARIZE),
+        "ai_translate" | "try_ai_translate" => Some(AI_TRANSLATE),
+        "ai_sentiment" | "try_ai_sentiment" => Some(AI_SENTIMENT),
+        "ai_redact" | "try_ai_redact" => Some(AI_REDACT),
+        "ai_filter" | "try_ai_filter" => Some(AI_FILTER),
+        "ai_similarity" => Some(AI_SIMILARITY),
         "counter_diff" => Some(COUNTER_DIFF),
         "count_min_sketch" => Some(COUNT_MIN_SKETCH),
         "tuple_sketch_agg_double" | "tuple_sketch_agg_integer" => Some(TUPLE_SKETCH_AGG),

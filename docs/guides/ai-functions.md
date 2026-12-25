@@ -1,5 +1,5 @@
 ---
-description: "Call a language model from SQL with ai_complete, ai_embed and ai_count_tokens, split text with chunk_text, and control what the calls cost."
+description: "Call a language model from SQL with ai_complete and ai_embed, classify, extract, summarize, translate, redact and filter text, split it with chunk_text, and control what the calls cost."
 ---
 
 # Call language models from SQL
@@ -8,8 +8,7 @@ The AI functions send the text of a column to a model and give the answer back a
 text for them and needs no model.
 
 > **No model provider ships with Krishiv yet.** The functions, their settings and their checks are in place, but a call
-> to `ai_complete`, `try_ai_complete`, `ai_embed` or `ai_count_tokens` fails until a release adds a provider.
-> `chunk_text` works today.
+> to any of them except `chunk_text` fails until a release adds a provider. `chunk_text` works today.
 
 ## The functions
 
@@ -17,11 +16,20 @@ text for them and needs no model.
 |---|---|
 | [`ai_complete(input[, model[, response_format[, options]]])`](../reference/sql/functions/ai_complete.md) | the model's answer, as a string or as the type of `response_format` |
 | [`try_ai_complete(...)`](../reference/sql/functions/try_ai_complete.md) | a struct of `result` and `error`, so that a failed call does not fail the query |
+| [`ai_classify(input, labels[, model[, options]])`](../reference/sql/functions/ai_classify.md) | one of `labels`, or NULL |
+| [`ai_sentiment(input[, model[, options]])`](../reference/sql/functions/ai_sentiment.md) | `positive`, `negative`, `neutral` or `mixed`, or NULL |
+| [`ai_extract(input, fields[, model[, options]])`](../reference/sql/functions/ai_extract.md) | a struct with the fields found in the text |
+| [`ai_summarize(input[, max_words[, model[, options]]])`](../reference/sql/functions/ai_summarize.md) | a summary |
+| [`ai_translate(input, to_lang[, from_lang[, model[, options]]])`](../reference/sql/functions/ai_translate.md) | the text in another language |
+| [`ai_redact(input[, categories[, model[, options]]])`](../reference/sql/functions/ai_redact.md) | the text with personal data replaced by `[MASKED]` |
+| [`ai_filter(predicate_prompt[, input])`](../reference/sql/functions/ai_filter.md) | whether the text meets a condition, as a boolean |
+| [`ai_similarity(a, b[, model])`](../reference/sql/functions/ai_similarity.md) | the cosine similarity of the embeddings of two strings |
 | [`ai_embed(input[, model])`](../reference/sql/functions/ai_embed.md) | the embedding of a string, as an array of floats |
 | [`ai_count_tokens(input[, model])`](../reference/sql/functions/ai_count_tokens.md) | how many tokens the model counts in a string |
 | [`chunk_text(text, max_chars[, overlap[, separators]])`](../reference/sql/functions/chunk_text.md) | the text as an array of chunks |
 
-A NULL `input` gives NULL and sends nothing. Every argument of an AI function except `input` must be a constant.
+A NULL `input` gives NULL and sends nothing. Every other argument must be a constant. Each
+task function except `ai_similarity` also has a `try_` form, such as `try_ai_classify`.
 
 ## Split long text
 
@@ -74,9 +82,36 @@ FROM (
 An answer that does not fit the type is an error, not NULL. The options are `max_tokens`, `system` and `temperature`,
 all written as strings.
 
+## Classify, extract, translate and more
+
+The task functions send a prompt that Krishiv wrote, so that you give only the parts that change:
+
+<!-- no-run: needs a model provider and the reader's own table -->
+```sql
+SELECT id,
+       ai_classify(body, array('billing', 'delivery', 'other')) AS topic,
+       ai_sentiment(body) AS feeling,
+       ai_extract(body, 'order_id STRING, amount DOUBLE') AS found,
+       ai_translate(body, 'English') AS english
+FROM reviews
+WHERE ai_filter('The writer asks for a refund', body);
+```
+
+- `ai_classify` and `ai_sentiment` give NULL when the model answers with something that is not a label.
+- `ai_extract` takes an array of names, which gives strings, or a list of columns with their types. An answer that does
+  not fit the types is an error.
+- `ai_filter` always uses the session's default model. An answer that is neither true nor false is an error.
+- `ai_similarity` calls an embedding model, twice for each row.
+
+The text of a row is sent apart from the instructions, as data. A text can still try to change what the model does, so
+treat a summary, a translation or a redaction as text that the model wrote, and check it where that matters.
+
+`DESCRIBE FUNCTION EXTENDED ai_classify` shows the prompt and its version. The option `system` belongs to that prompt, so
+a task function refuses it. To write the whole prompt yourself, use `ai_complete`.
+
 ## Keep the query when a call fails
 
-`ai_complete` fails the query when a call fails. `try_ai_complete` returns the error with the row:
+A function fails the query when a call fails. Its `try_` form returns the error with the row:
 
 <!-- no-run: needs a model provider and the reader's own table -->
 ```sql
@@ -94,8 +129,8 @@ A failure that can pass, such as a rate limit or a lost connection, is first sen
 - A `WHERE` clause checks its other conditions before an AI function, and a `CASE` branch that is not taken sends
   nothing. Put a cheap condition next to the call.
 - `krishiv.ai.maxInFlightPerTask` and `krishiv.ai.maxInFlightPerSession` limit the requests that wait at the same time.
-- `krishiv.ai.batch.maxInputs` limits the inputs in one `ai_embed` or `ai_count_tokens` request. `ai_complete` sends
-  one prompt per request.
+- `krishiv.ai.batch.maxInputs` limits the inputs in one `ai_embed` or `ai_count_tokens` request. `ai_complete`
+  and the task functions send one prompt per request.
 
 The [configuration reference](../reference/config/index.md) has the defaults.
 
@@ -122,7 +157,7 @@ a limit, the request is not sent and the query fails with
 
 - A query can fail before it has used the whole limit. Set `max_tokens` close to the length you expect. While a limit is
   set, a completion without that option is sent with `max_tokens` 4096.
-- `try_ai_complete` does not catch this error. The query fails as with `ai_complete`.
+- A `try_` function does not catch this error. The query fails.
 - A request that is sent again counts again, and a failed request keeps what it set aside, because the provider may
   charge for it.
 - Answers the session kept, and `ai_count_tokens`, use none of the limit.
@@ -148,6 +183,7 @@ no price or the provider did not report the tokens. The table holds no inputs an
 ## Limits
 
 - No provider ships yet, as said above.
+- `ai_filter` has no `model` and no `options` argument, and `ai_similarity` has no `try_` form.
 - `ai_embed` does not accept a `BINARY` value yet.
 - An AI function cannot be used inside a lambda, such as the function argument of `transform`. Call it over a column,
   or `explode` the array first.

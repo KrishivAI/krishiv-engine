@@ -21,7 +21,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use arrow_array::builder::{Float32Builder, Int32Builder, ListBuilder, StringViewBuilder};
+use arrow_array::builder::{
+    BooleanBuilder, Float32Builder, Int32Builder, ListBuilder, StringViewBuilder,
+};
 use arrow_array::cast::AsArray;
 use arrow_array::{
     Array, ArrayRef, BooleanArray, RecordBatch, RecordBatchOptions, StringArray, StructArray,
@@ -32,6 +34,7 @@ use futures::task::noop_waker_ref;
 use hashbrown::HashMap;
 use krishiv_ai_sdk::CompleteParams;
 use krishiv_common::error::KrishivError;
+use krishiv_functions::ai_tasks;
 use krishiv_memory::{Reservation, SpillScope};
 use krishiv_plan::AiFunction;
 use krishiv_types::batch::Batch;
@@ -72,6 +75,8 @@ pub(crate) struct AiEvalCall {
     pub(crate) params: CompleteParams,
     /// The type a completion's answers must have, when it has a `response_format`.
     pub(crate) typed: Option<TypedAnswer>,
+    /// The labels an answer may be; any other answer is NULL.
+    pub(crate) labels: Option<Vec<String>>,
     /// Rows for which this is not true are not sent.
     pub(crate) guard: Option<Arc<dyn ScalarExpr>>,
     pub(crate) input: Arc<dyn ScalarExpr>,
@@ -129,6 +134,7 @@ impl AiEvalSink {
                     resolved: c.resolved,
                     params: c.params,
                     typed: c.typed,
+                    labels: c.labels,
                 };
                 if limited {
                     spec.limit_output();
@@ -302,13 +308,33 @@ impl Call {
         let answers = rows.iter().map(|r| r.and_then(|r| r.as_ref().ok()));
         let mismatch = || internal("an AI provider answered another function".to_owned());
         let array: ArrayRef = match self.spec.function {
-            AiFunction::Complete => {
+            AiFunction::Filter => {
+                let mut out = BooleanBuilder::with_capacity(rows.len());
+                for answer in answers {
+                    match answer {
+                        Some(Answer::Text(c)) => out.append_option(ai_tasks::read_boolean(&c.text)),
+                        None => out.append_null(),
+                        Some(_) => return Err(mismatch()),
+                    }
+                }
+                Arc::new(out.finish())
+            }
+            f if f.is_completion() => {
                 let mut out = StringViewBuilder::with_capacity(rows.len());
                 for answer in answers {
                     match answer {
-                        Some(Answer::Text(c)) => out
-                            .try_append_value(&c.text)
-                            .map_err(|e| internal(format!("an AI answer: {e}")))?,
+                        Some(Answer::Text(c)) => {
+                            let value = match &self.spec.labels {
+                                Some(labels) => ai_tasks::read_label(&c.text, labels),
+                                None => Some(c.text.as_str()),
+                            };
+                            match value {
+                                Some(v) => out
+                                    .try_append_value(v)
+                                    .map_err(|e| internal(format!("an AI answer: {e}")))?,
+                                None => out.append_null(),
+                            }
+                        }
                         None => out.append_null(),
                         Some(_) => return Err(mismatch()),
                     }

@@ -30,7 +30,8 @@ pub static AI_BATCH_MAX_INPUTS: ConfigEntry = ConfigEntry {
     value_type: ValueType::Int32 { min: 1 },
     default: Some(ConfigValue::Int(64)),
     doc: "The most inputs `ai_embed` and `ai_count_tokens` send in one request. Lower it for a model server \
-          that refuses large batches. `ai_complete` always sends one prompt per request.",
+          that refuses large batches. `ai_complete` and the task functions, such as \
+          `ai_classify`, always send one prompt per request.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.4.0",

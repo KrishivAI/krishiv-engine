@@ -20,6 +20,7 @@ use krishiv_ai_sdk::{
 use krishiv_common::error::{
     KrishivAiFunctionCallFailed, KrishivAiProviderUnavailable, KrishivError,
 };
+use krishiv_functions::ai_tasks;
 use krishiv_memory::{ConsumerHandle, Reservation};
 use krishiv_plan::AiFunction;
 use tokio::sync::{Semaphore, SemaphorePermit};
@@ -52,6 +53,7 @@ pub(super) struct CallSpec {
     pub(super) params: CompleteParams,
     /// The type the answers must have.
     pub(super) typed: Option<TypedAnswer>,
+    pub(super) labels: Option<Vec<String>>,
 }
 
 /// What all calls of one task share.
@@ -326,7 +328,7 @@ async fn reserve(
         for (i, _) in rows {
             tokens_in = tokens_in.saturating_add(estimates.get(i).copied().unwrap_or(0));
         }
-        if call.function == AiFunction::Complete {
+        if call.function.is_completion() {
             let most = call.params.max_tokens.unwrap_or(LIMITED_MAX_TOKENS);
             tokens_out = u64::from(most).saturating_mul(length(rows.len()));
         }
@@ -424,7 +426,7 @@ impl CallSpec {
     /// Gives a completion without a limit on its answer one, so that the most
     /// it can use is known before it is sent.
     pub(super) fn limit_output(&mut self) {
-        if self.function == AiFunction::Complete && self.params.max_tokens.is_none() {
+        if self.function.is_completion() && self.params.max_tokens.is_none() {
             self.params.max_tokens = Some(LIMITED_MAX_TOKENS);
             // An answer cut at this length is not the answer without a limit.
             self.identity = format!("{}|max_tokens={LIMITED_MAX_TOKENS}", self.identity).into();
@@ -468,7 +470,7 @@ impl CallSpec {
     }
 
     fn rows_per_request(&self, limits: &AiLimits) -> usize {
-        if self.function == AiFunction::Complete {
+        if self.function.is_completion() {
             return 1;
         }
         let provider = &self.resolved.provider;
@@ -491,17 +493,23 @@ impl CallSpec {
 
     /// The answer, if it has the type the call asks for. The error does not
     /// quote the answer: it may hold data of the row.
+    /// A label outside the set is not an error: its row is NULL.
     fn checked(&self, answer: Answer) -> Outcome<Answer> {
-        match (&self.typed, &answer) {
-            (Some(typed), Answer::Text(completion)) if !typed.fits(&completion.text) => {
-                Err(ProviderError::new(
-                    ProviderErrorKind::InvalidResponse,
-                    "the answer does not match the response_format",
-                    &[],
-                ))
+        let fits = match (&answer, &self.typed) {
+            (Answer::Text(c), Some(typed)) => typed.fits(&c.text),
+            (Answer::Text(c), None) if self.function == AiFunction::Filter => {
+                ai_tasks::read_boolean(&c.text).is_some()
             }
-            _ => Ok(answer),
+            _ => true,
+        };
+        if fits {
+            return Ok(answer);
         }
+        Err(ProviderError::new(
+            ProviderErrorKind::InvalidResponse,
+            "the answer does not match the response_format",
+            &[],
+        ))
     }
 
     async fn send(
@@ -514,7 +522,7 @@ impl CallSpec {
         let model = self.resolved.model.clone();
         let provider = &self.resolved.provider;
         match self.function {
-            AiFunction::Complete => {
+            f if f.is_completion() => {
                 let batch = CompleteBatch::new(model, texts, self.params.clone());
                 let answers = check_rows(rows.len(), provider.complete(batch, &context).await?)?;
                 Ok(answers.into_iter().map(|a| a.map(Answer::Text)).collect())

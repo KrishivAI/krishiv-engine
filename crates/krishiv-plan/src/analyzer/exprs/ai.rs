@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Krishiv's AI functions (`ai_complete`, `ai_embed`, `ai_count_tokens`): checks a call and gives it its result type.
+//! Krishiv's AI functions (`ai_complete`, `ai_embed`, `ai_count_tokens`; the task functions in `ai_tasks`): checks a call and gives it its result type.
 //!
 //! Everything but the input text is a constant, so that one call has one model, one set of options and one type.
 
@@ -18,18 +18,25 @@ const MAX_FORMAT_DEPTH: usize = 64;
 
 /// The AI function `name` calls and whether it is the `try_` form; `None` for any other function.
 pub(super) fn ai_function(name: &str) -> Option<(AiFunction, bool)> {
-    let is = |other: &str| name.eq_ignore_ascii_case(other);
-    if is("ai_complete") {
-        Some((AiFunction::Complete, false))
-    } else if is("try_ai_complete") {
-        Some((AiFunction::Complete, true))
-    } else if is("ai_embed") {
-        Some((AiFunction::Embed, false))
-    } else if is("ai_count_tokens") {
-        Some((AiFunction::CountTokens, false))
-    } else {
-        None
-    }
+    let name = name.to_ascii_lowercase();
+    let (name, is_try) = match name.strip_prefix("try_") {
+        Some(rest) => (rest, true),
+        None => (name.as_str(), false),
+    };
+    let function = match name {
+        "ai_complete" => AiFunction::Complete,
+        "ai_embed" if !is_try => AiFunction::Embed,
+        "ai_count_tokens" if !is_try => AiFunction::CountTokens,
+        "ai_classify" => AiFunction::Classify,
+        "ai_extract" => AiFunction::Extract,
+        "ai_summarize" => AiFunction::Summarize,
+        "ai_translate" => AiFunction::Translate,
+        "ai_sentiment" => AiFunction::Sentiment,
+        "ai_redact" => AiFunction::Redact,
+        "ai_filter" => AiFunction::Filter,
+        _ => return None,
+    };
+    Some((function, is_try))
 }
 
 impl Resolver<'_> {
@@ -56,26 +63,38 @@ impl Resolver<'_> {
             name: call.name(),
         };
 
-        // NULL stands for the default model of the session, which is known only when the query runs.
-        call.model = self.ai_text(&site, kids, 1, "model")?.unwrap_or_default();
+        let mut input_index = 0;
         let mut result = match function {
-            AiFunction::Complete => DataType::String,
-            AiFunction::Embed => DataType::Array(ArrayType::new(DataType::Float, false).into()),
-            AiFunction::CountTokens => DataType::Integer,
-        };
-        if function == AiFunction::Complete {
-            // The generated builders send an empty text for a format left out before the options.
-            let format = self
-                .ai_text(&site, kids, 2, "response_format")?
-                .filter(|format| !format.trim().is_empty());
-            if let Some(format) = format {
-                result = self
-                    .response_type(&format)
-                    .map_err(|reason| site.failed(&call.model, reason))?;
-                call.response_format = Some(format);
+            AiFunction::Complete => {
+                call.model = self.ai_model(&site, kids, 1)?;
+                // The generated builders send an empty text for a format left out before the options.
+                let format = self
+                    .ai_text(&site, kids, 2, "response_format")?
+                    .filter(|format| !format.trim().is_empty());
+                let result = match &format {
+                    Some(format) => self
+                        .response_type(format)
+                        .map_err(|reason| site.failed(&call.model, reason))?,
+                    None => DataType::String,
+                };
+                call.response_format = format;
+                call.options = self.ai_options(&site, kids, 3, &call.model)?;
+                result
             }
-            call.options = self.ai_options(&site, kids, 3, &call.model)?;
-        }
+            AiFunction::Embed => {
+                call.model = self.ai_model(&site, kids, 1)?;
+                DataType::Array(ArrayType::new(DataType::Float, false).into())
+            }
+            AiFunction::CountTokens => {
+                call.model = self.ai_model(&site, kids, 1)?;
+                DataType::Integer
+            }
+            task => {
+                let (input, result) = self.ai_task(&site, kids, written.len(), task, &mut call)?;
+                input_index = input;
+                result
+            }
+        };
         if is_try {
             let error = DataType::Struct(StructType::new([
                 StructField::new("class", DataType::String, true),
@@ -87,7 +106,7 @@ impl Resolver<'_> {
             ]));
         }
 
-        let input = self.ai_input(&site, kids, function)?;
+        let input = self.ai_input(&site, kids, input_index, function)?;
         let resolved = call.over(vec![Arc::clone(&input.expr)], result.clone());
         let expr =
             Expr::new(ExprNode::Resolved(ResolvedExpr::Function(resolved))).with_origin(e.origin);
@@ -105,13 +124,14 @@ impl Resolver<'_> {
     }
 
     /// The input of the call as the text (or, for `ai_embed`, the bytes) that is sent.
-    fn ai_input(
+    pub(super) fn ai_input(
         &self,
         site: &Site<'_>,
         kids: &[Bound],
+        index: usize,
         function: AiFunction,
     ) -> Result<Bound, AnalysisError> {
-        let input = site.argument(kids, 0)?;
+        let input = site.argument(kids, index)?;
         let binary = function == AiFunction::Embed;
         match &input.ty.data_type {
             Some(DataType::Binary) if binary => Ok(input.clone()),
@@ -123,15 +143,28 @@ impl Resolver<'_> {
                 } else {
                     "\"STRING\""
                 };
-                Err(self.ai_mismatch(site, input, 0, required))
+                Err(self.ai_mismatch(site, input, index, required))
             }
             Some(t) if t.is_string_type() => Ok(input.clone()),
             _ => Ok(self.implicit_cast(input, Some(DataType::String))),
         }
     }
 
+    /// The model of argument `index`. NULL (an empty name) stands for the default model of the session, which is
+    /// known only when the query runs.
+    pub(super) fn ai_model(
+        &self,
+        site: &Site<'_>,
+        kids: &[Bound],
+        index: usize,
+    ) -> Result<String, AnalysisError> {
+        Ok(self
+            .ai_text(site, kids, index, "model")?
+            .unwrap_or_default())
+    }
+
     /// The constant text of argument `index`; `None` for NULL.
-    fn ai_text(
+    pub(super) fn ai_text(
         &self,
         site: &Site<'_>,
         kids: &[Bound],
@@ -153,7 +186,7 @@ impl Resolver<'_> {
     }
 
     /// The constant options of argument `index`, each checked.
-    fn ai_options(
+    pub(super) fn ai_options(
         &self,
         site: &Site<'_>,
         kids: &[Bound],
@@ -193,7 +226,7 @@ impl Resolver<'_> {
     }
 
     /// The type an answer in `format` has: a JSON schema when it starts with `{`, else a DDL type or column list.
-    fn response_type(&self, format: &str) -> Result<DataType, String> {
+    pub(super) fn response_type(&self, format: &str) -> Result<DataType, String> {
         let text = format.trim();
         if text.starts_with('{') {
             let schema: Value = serde_json::from_str(text)
@@ -215,7 +248,7 @@ impl Resolver<'_> {
     }
 
     /// The error for argument `index` having another type than `required`.
-    fn ai_mismatch(
+    pub(super) fn ai_mismatch(
         &self,
         site: &Site<'_>,
         argument: &Bound,
@@ -237,15 +270,19 @@ impl Resolver<'_> {
 }
 
 /// The call that is being checked, for its errors.
-struct Site<'a> {
-    e: &'a Arc<Expr>,
-    shown: &'a Arc<Expr>,
-    name: &'static str,
+pub(super) struct Site<'a> {
+    pub(super) e: &'a Arc<Expr>,
+    pub(super) shown: &'a Arc<Expr>,
+    pub(super) name: &'static str,
 }
 
 impl Site<'_> {
     /// Argument `index`; the signature has filled in the ones left out.
-    fn argument<'k>(&self, kids: &'k [Bound], index: usize) -> Result<&'k Bound, AnalysisError> {
+    pub(super) fn argument<'k>(
+        &self,
+        kids: &'k [Bound],
+        index: usize,
+    ) -> Result<&'k Bound, AnalysisError> {
         kids.get(index).ok_or_else(|| {
             unsupported(
                 format!("{} without its arguments", self.name),
@@ -254,7 +291,7 @@ impl Site<'_> {
         })
     }
 
-    fn not_constant(&self, param: &str, param_type: &str) -> AnalysisError {
+    pub(super) fn not_constant(&self, param: &str, param_type: &str) -> AnalysisError {
         AnalysisError::new(
             NonFoldableArgument {
                 func_name: format!("`{}`", self.name),
@@ -265,7 +302,7 @@ impl Site<'_> {
         )
     }
 
-    fn failed(&self, model: &str, reason: String) -> AnalysisError {
+    pub(super) fn failed(&self, model: &str, reason: String) -> AnalysisError {
         let model = if model.is_empty() { "default" } else { model };
         AnalysisError::new(
             KrishivAiFunctionCallFailed {
@@ -279,7 +316,7 @@ impl Site<'_> {
 }
 
 /// Refuses DISTINCT, FILTER, WITHIN GROUP and OVER: a call is made for each row.
-fn refuse_clauses(
+pub(super) fn refuse_clauses(
     name: &str,
     f: &FunctionCall,
     window_fn: bool,

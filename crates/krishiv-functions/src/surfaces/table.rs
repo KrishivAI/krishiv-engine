@@ -874,6 +874,8 @@ pub(super) fn rows() -> Vec<Row> {
             "chunk_text",
             "text: ColumnOrName, max_chars: int | Column, overlap: int | Column = 0, separators: Column = None",
         ),
+    ]);
+    rows.extend([
         Row::new(
             "ai_complete",
             "input: ColumnOrName, model: str | Column = None, response_format: str | Column = None, options: Column = None",
@@ -884,11 +886,40 @@ pub(super) fn rows() -> Vec<Row> {
             "input: ColumnOrName, model: str | Column = None, response_format: str | Column = None, options: Column = None",
         )
         .filled(&[("model", ""), ("response_format", "")]),
+        Row::new("ai_classify", "input: ColumnOrName, labels: Column, model: str | Column = None, options: Column = None")
+        .filled(&[("model", "")]),
+        Row::new("ai_extract", "input: ColumnOrName, fields: str | Column, model: str | Column = None, options: Column = None")
+        .filled(&[("model", "")]),
+        Row::new("ai_summarize", "input: ColumnOrName, max_words: int | Column = None, model: str | Column = None, options: Column = None")
+        .filled(&[("max_words", ""), ("model", "")]),
+        Row::new("ai_translate", "input: ColumnOrName, to_lang: str | Column, from_lang: str | Column = None, model: str | Column = None, options: Column = None")
+        .filled(&[("from_lang", ""), ("model", "")]),
+        Row::new("ai_sentiment", "input: ColumnOrName, model: str | Column = None, options: Column = None")
+        .filled(&[("model", "")]),
+        Row::new("ai_redact", "input: ColumnOrName, categories: Column = None, model: str | Column = None, options: Column = None")
+        .filled(&[("categories", ""), ("model", "")]),
+        Row::new("ai_filter", "predicate_prompt: str | Column, input: ColumnOrName"),
+        Row::new("try_ai_classify", "input: ColumnOrName, labels: Column, model: str | Column = None, options: Column = None")
+        .filled(&[("model", "")]),
+        Row::new("try_ai_extract", "input: ColumnOrName, fields: str | Column, model: str | Column = None, options: Column = None")
+        .filled(&[("model", "")]),
+        Row::new("try_ai_summarize", "input: ColumnOrName, max_words: int | Column = None, model: str | Column = None, options: Column = None")
+        .filled(&[("max_words", ""), ("model", "")]),
+        Row::new("try_ai_translate", "input: ColumnOrName, to_lang: str | Column, from_lang: str | Column = None, model: str | Column = None, options: Column = None")
+        .filled(&[("from_lang", ""), ("model", "")]),
+        Row::new("try_ai_sentiment", "input: ColumnOrName, model: str | Column = None, options: Column = None")
+        .filled(&[("model", "")]),
+        Row::new("try_ai_redact", "input: ColumnOrName, categories: Column = None, model: str | Column = None, options: Column = None")
+        .filled(&[("categories", ""), ("model", "")]),
+        Row::new("try_ai_filter", "predicate_prompt: str | Column, input: ColumnOrName"),
+        Row::new("ai_similarity", "a: ColumnOrName, b: ColumnOrName, model: str | Column = None"),
         Row::new("ai_embed", "input: ColumnOrName, model: str | Column = None"),
         Row::new(
             "ai_count_tokens",
             "input: ColumnOrName, model: str | Column = None",
         ),
+    ]);
+    rows.extend([
         Row::new(
             "regexp_instr",
             "str: ColumnOrName, regexp: ColumnOrName, idx: int | Column = None",

@@ -23,6 +23,35 @@ pub enum AiFunction {
     Embed,
     /// `ai_count_tokens`: how many tokens the model sees in a text.
     CountTokens,
+    /// `ai_classify`: one of the labels the call names, or NULL.
+    Classify,
+    /// `ai_extract`: the named fields of a text, as a struct.
+    Extract,
+    /// `ai_summarize`: a summary of a text.
+    Summarize,
+    /// `ai_translate`: a text in another language.
+    Translate,
+    /// `ai_sentiment`: `positive`, `negative`, `neutral` or `mixed`.
+    Sentiment,
+    /// `ai_redact`: a text with its personal data masked.
+    Redact,
+    /// `ai_filter`: whether a statement holds.
+    Filter,
+}
+
+impl AiFunction {
+    /// Whether the call asks a text model for an answer: `ai_complete` and every task function, whose prompt
+    /// template is the call's `system` option.
+    #[must_use]
+    pub const fn is_completion(self) -> bool {
+        !matches!(self, Self::Embed | Self::CountTokens)
+    }
+
+    /// Whether the call is a task function: its prompt template is Krishiv's, its answer checked.
+    #[must_use]
+    pub const fn is_task(self) -> bool {
+        self.is_completion() && !matches!(self, Self::Complete)
+    }
 }
 
 /// One call of a model: everything a request depends on except its input.
@@ -66,6 +95,20 @@ impl AiCall {
             (AiFunction::Embed, true) => "try_ai_embed",
             (AiFunction::CountTokens, false) => "ai_count_tokens",
             (AiFunction::CountTokens, true) => "try_ai_count_tokens",
+            (AiFunction::Classify, false) => "ai_classify",
+            (AiFunction::Classify, true) => "try_ai_classify",
+            (AiFunction::Extract, false) => "ai_extract",
+            (AiFunction::Extract, true) => "try_ai_extract",
+            (AiFunction::Summarize, false) => "ai_summarize",
+            (AiFunction::Summarize, true) => "try_ai_summarize",
+            (AiFunction::Translate, false) => "ai_translate",
+            (AiFunction::Translate, true) => "try_ai_translate",
+            (AiFunction::Sentiment, false) => "ai_sentiment",
+            (AiFunction::Sentiment, true) => "try_ai_sentiment",
+            (AiFunction::Redact, false) => "ai_redact",
+            (AiFunction::Redact, true) => "try_ai_redact",
+            (AiFunction::Filter, false) => "ai_filter",
+            (AiFunction::Filter, true) => "try_ai_filter",
         }
     }
 

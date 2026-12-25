@@ -245,7 +245,8 @@ fn format_string(c: &CallTypes<'_>, function: &str) -> Result<Option<String>, Kr
             | Constant::Interval(_)
             | Constant::Timestamp(_)
             | Constant::Binary(_)
-            | Constant::StringMap(_),
+            | Constant::StringMap(_)
+            | Constant::StringArray(_),
         )
         | None => {}
     }

@@ -124,6 +124,7 @@ macro_rules! registry {
 registry! {
     (aggregate_filter, AggregateFilter, POST_MIGRATION_READER_VERSION, Semantic, "An aggregate's `FILTER (WHERE ...)` mask column."),
     (ai_functions, AiFunctions, POST_MIGRATION_READER_VERSION, Semantic, "Model calls: the `AiEval` node and the identity of the AI function each call asks for."),
+    (ai_tasks, AiTasks, POST_MIGRATION_READER_VERSION, Semantic, "Model calls of the task functions (`ai_classify`, `ai_extract`, `ai_filter`, ...): the reader turns the model's answer into the task's result (a label of the call, a boolean, the fields)."),
     (any_value_by_aggregates, AnyValueByAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The `any_value`, `max_by` and `min_by` aggregates."),
     (approx_top_k_aggregates, ApproxTopKAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The `approx_top_k` aggregates (`approx_top_k` with its folded k and maxItemsTracked; `approx_top_k_accumulate` and `approx_top_k_combine` with their folded maxItemsTracked, -1 for a combine without one): a frequent-items sketch per group."),
     (as_of_join, AsOfJoin, POST_MIGRATION_READER_VERSION, Semantic, "A sort-merge join's as-of match (`SortMergeJoinPlan.as_of`, Spark 4.3's `ASOF JOIN`): each left row with the nearest right row of its keys by the as-of columns; without it the join would return every matching pair."),
@@ -879,6 +880,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::Function(id) => match id {
             FunctionId::Udf { .. } => Some(Feature::RustUdf),
             FunctionId::PythonUdf { .. } => Some(Feature::PythonUdf),
+            FunctionId::Ai(call) if call.function.is_task() => Some(Feature::AiTasks),
             FunctionId::Ai(_) => Some(Feature::AiFunctions),
             FunctionId::Builtin(b) if b.is_analyzer_internal() => Some(Feature::IntervalTypes),
             FunctionId::Builtin(_) => None,

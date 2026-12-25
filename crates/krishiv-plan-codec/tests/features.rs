@@ -2872,6 +2872,26 @@ fn a_model_call_needs_its_feature() {
     );
 }
 
+/// A plan with a task function lists `ai_tasks` too, and a reader that knows only the plain calls refuses it by name.
+#[test]
+fn a_task_function_needs_its_feature() {
+    assert_eq!(message("ai_tasks").features, ["ai_functions", "ai_tasks"]);
+    assert_eq!(Feature::AiTasks.kind(), FeatureKind::Semantic);
+    let bytes = message("ai_tasks").encode_to_vec();
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::AiTasks),
+    );
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["ai_tasks".to_owned()]
+        }
+    );
+}
+
 /// The first model call of `m`, for a test to change.
 fn first_model_call(m: &mut pb::PhysicalPlan) -> &mut pb::AiFunctionCall {
     m.exprs

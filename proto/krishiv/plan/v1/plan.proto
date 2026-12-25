@@ -1834,6 +1834,20 @@ enum AiFunctionKind {
   AI_FUNCTION_KIND_COMPLETE = 1;
   AI_FUNCTION_KIND_EMBED = 2;
   AI_FUNCTION_KIND_COUNT_TOKENS = 3;
+  // feature: ai_tasks
+  AI_FUNCTION_KIND_CLASSIFY = 4;
+  // feature: ai_tasks
+  AI_FUNCTION_KIND_EXTRACT = 5;
+  // feature: ai_tasks
+  AI_FUNCTION_KIND_SUMMARIZE = 6;
+  // feature: ai_tasks
+  AI_FUNCTION_KIND_TRANSLATE = 7;
+  // feature: ai_tasks
+  AI_FUNCTION_KIND_SENTIMENT = 8;
+  // feature: ai_tasks
+  AI_FUNCTION_KIND_REDACT = 9;
+  // feature: ai_tasks
+  AI_FUNCTION_KIND_FILTER = 10;
 }
 
 // A call of a model by its declared name. The process that runs the call

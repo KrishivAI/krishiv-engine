@@ -3436,6 +3436,20 @@ pub enum AiFunctionKind {
     Complete = 1,
     Embed = 2,
     CountTokens = 3,
+    /// feature: ai_tasks
+    Classify = 4,
+    /// feature: ai_tasks
+    Extract = 5,
+    /// feature: ai_tasks
+    Summarize = 6,
+    /// feature: ai_tasks
+    Translate = 7,
+    /// feature: ai_tasks
+    Sentiment = 8,
+    /// feature: ai_tasks
+    Redact = 9,
+    /// feature: ai_tasks
+    Filter = 10,
 }
 impl AiFunctionKind {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -3448,6 +3462,13 @@ impl AiFunctionKind {
             Self::Complete => "AI_FUNCTION_KIND_COMPLETE",
             Self::Embed => "AI_FUNCTION_KIND_EMBED",
             Self::CountTokens => "AI_FUNCTION_KIND_COUNT_TOKENS",
+            Self::Classify => "AI_FUNCTION_KIND_CLASSIFY",
+            Self::Extract => "AI_FUNCTION_KIND_EXTRACT",
+            Self::Summarize => "AI_FUNCTION_KIND_SUMMARIZE",
+            Self::Translate => "AI_FUNCTION_KIND_TRANSLATE",
+            Self::Sentiment => "AI_FUNCTION_KIND_SENTIMENT",
+            Self::Redact => "AI_FUNCTION_KIND_REDACT",
+            Self::Filter => "AI_FUNCTION_KIND_FILTER",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -3457,6 +3478,13 @@ impl AiFunctionKind {
             "AI_FUNCTION_KIND_COMPLETE" => Some(Self::Complete),
             "AI_FUNCTION_KIND_EMBED" => Some(Self::Embed),
             "AI_FUNCTION_KIND_COUNT_TOKENS" => Some(Self::CountTokens),
+            "AI_FUNCTION_KIND_CLASSIFY" => Some(Self::Classify),
+            "AI_FUNCTION_KIND_EXTRACT" => Some(Self::Extract),
+            "AI_FUNCTION_KIND_SUMMARIZE" => Some(Self::Summarize),
+            "AI_FUNCTION_KIND_TRANSLATE" => Some(Self::Translate),
+            "AI_FUNCTION_KIND_SENTIMENT" => Some(Self::Sentiment),
+            "AI_FUNCTION_KIND_REDACT" => Some(Self::Redact),
+            "AI_FUNCTION_KIND_FILTER" => Some(Self::Filter),
             _ => None,
         }
     }
