@@ -6,7 +6,8 @@
 
 use krishiv_common::error::{
     CreateViewWithIfNotExistsAndReplace, ExpectViewNotTableNoAlternative, InternalError,
-    KrishivError, TableOrViewAlreadyExists, ViewNotFound, WrongCommandForObjectType,
+    KrishivError, KrishivMetricViewAlterAs, TableOrViewAlreadyExists, ViewNotFound,
+    WrongCommandForObjectType,
 };
 use krishiv_common::names::quote_parts;
 use krishiv_plan::analyzer::{
@@ -163,8 +164,9 @@ impl Session {
         .into())
     }
 
-    /// Refuses `ALTER VIEW` of a view in a declared catalog. `AS query` on a metric view is the
-    /// internal error Spark raises there ("Unexpected ViewSchemaMode"); anything else is not supported yet.
+    /// Refuses `ALTER VIEW` of a view in a declared catalog. `AS query` on a metric view
+    /// has its own error (Spark raises an internal one, "Unexpected ViewSchemaMode"); anything else is not
+    /// supported yet.
     pub(super) async fn refuse_declared_alter_view(
         &self,
         a: &AlterView,
@@ -180,10 +182,10 @@ impl Session {
                 .await?
                 .is_some()
         {
-            return Err(KrishivError::from(InternalError {
-                message: "Unexpected ViewSchemaMode".to_owned(),
-            })
-            .reproducing_spark_internal());
+            return Err(KrishivMetricViewAlterAs {
+                view_name: quote_parts(&id.parts()),
+            }
+            .into());
         }
         Err(unsupported(&format!(
             "ALTER VIEW on a view of the catalog `{}`",

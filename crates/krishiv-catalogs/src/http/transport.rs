@@ -33,13 +33,15 @@ use super::error::{HttpError, HttpLimit};
 #[derive(Debug)]
 pub(crate) struct Request {
     pub(crate) post: bool,
-    /// A `DELETE` (no body); `post` must not be set.
+    /// A `PUT`; `post` and `delete` must not be set.
+    pub(crate) put: bool,
+    /// A `DELETE` (no body); `post` and `put` must not be set.
     pub(crate) delete: bool,
     pub(crate) url: Url,
     pub(crate) bearer: Option<SecretString>,
     /// An `application/x-www-form-urlencoded` body (a token request: it carries the client secret).
     pub(crate) form: Option<SecretString>,
-    /// An `application/json` body (a commit request); `post` must be set.
+    /// An `application/json` body (a commit request); `post` or `put` must be set.
     pub(crate) json: Option<Vec<u8>>,
     pub(crate) headers: Vec<(&'static str, String)>,
 }
@@ -48,6 +50,7 @@ impl Request {
     pub(crate) fn get(url: Url) -> Self {
         Self {
             post: false,
+            put: false,
             delete: false,
             url,
             bearer: None,
@@ -259,6 +262,7 @@ async fn send(
 ) -> Result<Response, SendFailure> {
     let Request {
         post,
+        put,
         delete,
         url,
         bearer,
@@ -273,6 +277,8 @@ async fn send(
         .map_err(|refusal| SendFailure::unsent(HttpError::Egress(refusal)))?;
     let mut builder = if post {
         client.post(url)
+    } else if put {
+        client.put(url)
     } else if delete {
         client.delete(url)
     } else {

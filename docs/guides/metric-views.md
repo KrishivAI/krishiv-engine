@@ -62,4 +62,25 @@ A different grouping uses the same definition: `SELECT measure(total) FROM mv` r
 - A dimension is cast to its stored type when read. A source column that was widened after the view was created
   fails the read.
 
+## Keep metric views in a declared catalog
+
+A declared Iceberg REST catalog can keep metric views next to its tables when its service offers Krishiv's metric
+view routes. Name the address of those routes in the declaration:
+
+```text
+krishiv.catalog.lake.option.metricViewsUrl = https://catalog.example.com/internal/compute/v1/w/main
+```
+
+The address must be `https` (`http` only on a loopback host), without a user name, query or fragment. Requests carry
+the same credentials as the catalog's other requests. Then `CREATE [OR REPLACE] VIEW lake.db.mv ... WITH METRICS`,
+a read of `lake.db.mv` and `DROP VIEW lake.db.mv` work as in the session catalog, with these differences:
+
+- Names in the view's source are resolved where the view was created, not where it is read
+  (see [known differences](../concepts/known-differences.md#metric-views-create-view--with-metrics-language-yaml)).
+- The view is in a schema of one level.
+- `ALTER VIEW ... AS` is refused with `KRISHIV_METRIC_VIEW_ALTER_AS`; use `CREATE OR REPLACE VIEW`.
+- A view with more columns than the service keeps is refused with `KRISHIV_METRIC_VIEW_TOO_LARGE`.
+
+Without the option, `CREATE VIEW` in the catalog is refused with `MISSING_CATALOG_ABILITY.VIEWS`.
+
 See [`measure`](../reference/sql/functions/measure.md) in the function reference.
