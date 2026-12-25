@@ -230,6 +230,8 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
   `Ok` says only that the table changed: load it and fit the rows again, a limited number of times.
   `resolve.rs`: `Resolver`, a task's tables by uuid with the answers for the last 10 row types. Rows that do not fit load
   the table, then ask the `Changer` (at most 4 times). A conflict is kept, and looked at again once per epoch.
+  `convert.rs`: the table's columns out of the rows by the fit; a row with a NULL in a required place is refused with
+  its reason, the others go on.
   `spread.rs`: `Spread` and `Salter`, the salt that deals the rows of a large table over several tasks.
   `create.rs`: `TableChanger`, the `Changer` over a `Catalog`. It opens the name first and takes the one missing step:
   namespaces below the sink's own from the top, the table, or a schema commit. An existing table or a lost creation

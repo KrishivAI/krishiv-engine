@@ -13,12 +13,14 @@
 //! intents of tables that commit together into one record. [`writer`] writes one task's rows with
 //! a limit on open files, over the Parquet files of [`files`] and the spill runs of [`runs`].
 //! [`shares`] runs table commits in other tasks. [`requests`] joins the requests to create or change one table.
-//! [`resolve`] keeps a task's tables and the way each type of row is written to them.
+//! [`resolve`] keeps a task's tables and the way each type of row is written to them, and
+//! [`convert`] makes the table's columns out of the rows.
 //! [`create`] creates the tables that are missing and changes those that the rows do not fit;
 //! [`partition_by`] reads the partition fields of new tables from their option.
 
 pub(crate) mod attempt;
 pub(crate) mod clean;
+pub(crate) mod convert;
 pub(crate) mod create;
 pub(crate) mod dead_letter;
 pub(crate) mod decide;

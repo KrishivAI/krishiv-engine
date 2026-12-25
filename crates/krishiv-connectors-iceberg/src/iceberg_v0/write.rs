@@ -1064,7 +1064,7 @@ fn key_bytes(values: &[Option<ScalarValue>], out: &mut Vec<u8>) {
 /// # Errors
 /// `INTERNAL_ERROR` when the shapes differ (another type, another struct
 /// field name or count).
-fn retype(array: &ArrayRef, target: &DataType) -> Result<ArrayRef, KrishivError> {
+pub(super) fn retype(array: &ArrayRef, target: &DataType) -> Result<ArrayRef, KrishivError> {
     if array.data_type() == target {
         return Ok(Arc::clone(array));
     }
