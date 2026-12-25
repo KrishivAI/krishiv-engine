@@ -294,6 +294,9 @@ pub(super) struct Resolver<'a> {
     /// The collation string literals and plain string casts take at `Default` strength in the
     /// relation being resolved: its view's, else [`ResolutionConf::default_collation`].
     pub(super) default_collation: krishiv_types::Collation,
+    /// Whether a bare `TIMESTAMP` in the relation being resolved is `TIMESTAMP_NTZ`: as its view's
+    /// text says, else [`ResolutionConf::timestamp_ntz`].
+    pub(super) timestamp_ntz: bool,
     /// The relation being resolved, or one around it, is in a permanent view's text: no session
     /// variable resolves (review r5 Z2).
     pub(super) in_stored_view: bool,
@@ -390,6 +393,7 @@ pub(super) fn resolve(
         view_mode_roots: HashMap::new(),
         view_scopes: None,
         default_collation: ctx.conf.default_collation,
+        timestamp_ntz: ctx.conf.timestamp_ntz,
         in_stored_view: false,
         sql_calls: 0,
         inlined_calls: Vec::new(),
@@ -836,6 +840,10 @@ impl Resolver<'_> {
             if let Some(c) = scope.collation {
                 self.default_collation = c;
             }
+            let outer_ntz = self.timestamp_ntz;
+            if let Some(ntz) = scope.timestamp_ntz {
+                self.timestamp_ntz = ntz;
+            }
             // A text with a mode of its own resolves in it; what is resolved for it takes the same.
             let flip = scope.ansi.is_some_and(|a| a != self.ctx.conf.ansi);
             if flip {
@@ -846,6 +854,7 @@ impl Resolver<'_> {
                 std::mem::swap(&mut self.ctx, &mut self.flipped);
             }
             self.default_collation = outer_collation;
+            self.timestamp_ntz = outer_ntz;
             if outside_view {
                 self.in_stored_view = false;
             }

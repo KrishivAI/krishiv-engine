@@ -371,7 +371,7 @@ fn formats_and_providers_krishiv_does_not_read_are_table_operation_refusals() {
         ),
         (
             "",
-            "org.apache.hadoop.mapred.TextInputFormat",
+            "org.apache.hadoop.mapred.SequenceFileInputFormat",
             "does not read",
         ),
         (r#""table_type": "ICEBERG""#, "x", "no metadata_location"),
@@ -382,7 +382,7 @@ fn formats_and_providers_krishiv_does_not_read_are_table_operation_refusals() {
         ),
     ] {
         let body = table(params, "s3://b/t", input);
-        let body = if input.contains("Text") {
+        let body = if input.contains("Sequence") {
             body.replace(
                 "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
                 "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",

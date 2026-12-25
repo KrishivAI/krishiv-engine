@@ -4,7 +4,8 @@
 
 use krishiv_common::error::KrishivError;
 
-use super::{HiveCatalog, check_location, fault, quoted};
+use super::{HiveCatalog, fault, quoted};
+use crate::location::check_partition_location;
 use crate::partition::{CatalogPartition, over_limit};
 
 /// Most partitions asked for in one call.
@@ -69,7 +70,7 @@ impl HiveCatalog {
                 let sd =
                     p.sd.ok_or_else(|| damaged("a partition without a storage descriptor"))?;
                 let location = sd.location.unwrap_or_default();
-                check_location(&inner.name, &relation, &location, &*inner.policy)?;
+                check_partition_location(&inner.name, &relation, &location, &*inner.policy)?;
                 let serde = sd.serde_info.unwrap_or_default();
                 out.push(CatalogPartition {
                     values: p.values,

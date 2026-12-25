@@ -78,13 +78,14 @@ fn every_view_spark_reads_has_sparks_schema() {
             let ours: Vec<_> = view
                 .columns
                 .iter()
-                .map(|c| (c.name.clone(), c.data_type.clone()))
+                .map(|c| (c.name.clone(), c.data_type.simple_string()))
                 .collect();
             let spark: Vec<_> = schema
                 .iter()
                 .map(|c| {
+                    // The recorded text says nothing of the nullability inside a nested type.
                     let data_type = parse_data_type(c[1].as_str().unwrap()).unwrap();
-                    (c[0].as_str().unwrap().to_owned(), data_type)
+                    (c[0].as_str().unwrap().to_owned(), data_type.simple_string())
                 })
                 .collect();
             assert_eq!(ours, spark, "{version} {name}");

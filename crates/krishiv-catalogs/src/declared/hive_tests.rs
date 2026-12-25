@@ -74,6 +74,8 @@ fn write(o: &mut dyn TOutputProtocol, t: &Table) -> thrift::Result<()> {
 }
 
 /// A metastore answering `calls` `get_table` calls on one connection with `t`.
+/// A metastore that answers `calls` calls with `t`. A table that cannot be read takes two: one asks whether the name
+/// is a view, and one why the table cannot be read.
 fn metastore(calls: usize, t: Table) -> (String, std::thread::JoinHandle<()>) {
     serve_connections(1, calls, move |method, seq, o| {
         reply_with(o, method, seq, |o| struct_field(o, 0, |o| write(o, &t)))
@@ -279,7 +281,7 @@ fn an_iceberg_table_without_a_metadata_location_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let mut t = iceberg(dir.path(), vec![("id", "bigint"), ("name", "string")]);
     t.params.retain(|(k, _)| *k != "metadata_location");
-    let (address, _server) = metastore(1, t);
+    let (address, _server) = metastore(2, t);
     let e = run(&session(&address), "SELECT * FROM hms.db.t").unwrap_err();
     assert_eq!(
         e.error_class(),
@@ -386,7 +388,7 @@ fn a_text_table_with_a_nested_char_or_another_input_format_is_refused() {
         (nested, "CHAR or VARCHAR inside"),
         (sequence, "whose format Krishiv does not read"),
     ] {
-        let (address, _server) = metastore(1, t);
+        let (address, _server) = metastore(2, t);
         let e = run(&session(&address), "SELECT * FROM hms.db.t").unwrap_err();
         assert!(e.to_string().contains(want), "{e}");
     }
@@ -413,7 +415,7 @@ fn a_csv_table_and_an_unknown_format_are_refused_by_name() {
 
     let mut avro = hive_table(dir.path(), "org.apache.hadoop.hive.serde2.avro.AvroSerDe");
     avro.input_format = "org.apache.hadoop.hive.ql.io.avro.AvroContainerInputFormat";
-    let (address, _server) = metastore(1, avro);
+    let (address, _server) = metastore(2, avro);
     let e = run(&session(&address), "SELECT * FROM hms.db.t").unwrap_err();
     assert_eq!(
         e.error_class(),

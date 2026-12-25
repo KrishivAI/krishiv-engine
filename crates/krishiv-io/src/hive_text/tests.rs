@@ -26,7 +26,7 @@ use crate::io::ByteRange;
 use crate::options::FormatOptions;
 use crate::request::{ColumnPath, ScanRequest};
 use crate::text::TextMetadata;
-use crate::text::codec::{Codec, CompressionSuffixes};
+use crate::text::codec::Codec;
 
 /// The pieces of `s` between top-level commas.
 fn pieces(s: &str) -> Vec<&str> {
@@ -132,7 +132,7 @@ fn read(
 ) -> Result<Vec<RecordBatch>, KrishivError> {
     let m: Arc<dyn FileMetadata> = Arc::new(TextMetadata {
         size: bytes.len() as u64,
-        codec: Codec::of_path(name, CompressionSuffixes::of(o)),
+        codec: Codec::of_path(name, super::SUFFIXES),
     });
     let mut out = Vec::new();
     let mut at = 0;

@@ -200,6 +200,8 @@ pub(crate) struct CatalogViewRead {
     pub(crate) mode: Option<crate::store::ViewSchemaMode>,
     /// The ANSI mode the text of a metastore's view runs in; `None` for others, which run in the session's.
     pub(crate) ansi: Option<bool>,
+    /// Whether a bare `TIMESTAMP` in the text of a metastore's view is `TIMESTAMP_NTZ`; `None` as for `ansi`.
+    pub(crate) timestamp_ntz: Option<bool>,
     /// Whether the read is in the text of a definer view, whose failures the reader is not told.
     pub(crate) in_definer: bool,
     /// How many stored views were inlined before this one: a view's text is checked after the views it reads.
@@ -382,6 +384,7 @@ impl Expander<'_> {
             query,
             mode,
             ansi,
+            timestamp_ntz: view.metastore.as_ref().map(crate::view_schema::view_ntz),
             in_definer: !self.in_definer.is_empty(),
             after: self.stored_reads.len(),
         });

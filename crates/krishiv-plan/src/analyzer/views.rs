@@ -35,6 +35,8 @@ pub struct ViewScope {
     pub collation: Option<krishiv_types::Collation>,
     /// `spark.sql.ansi.enabled`, for the resolution of the text and for its run.
     pub ansi: Option<bool>,
+    /// Whether `spark.sql.timestampType` is `TIMESTAMP_NTZ`: the type of a bare `TIMESTAMP`.
+    pub timestamp_ntz: Option<bool>,
 }
 
 impl ViewScope {
@@ -44,6 +46,7 @@ impl ViewScope {
         Self {
             collation: self.collation.or(outer.collation),
             ansi: self.ansi.or(outer.ansi),
+            timestamp_ntz: self.timestamp_ntz.or(outer.timestamp_ntz),
         }
     }
 }

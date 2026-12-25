@@ -57,7 +57,7 @@ pub enum ViewWrite {
     Done,
     /// A 409: the name is taken, or a requirement of the request no longer holds.
     Conflict,
-    /// The view does not exist.
+    /// The view, or the namespace it goes to, does not exist.
     Missing,
     /// The server may have made the change; the reason says why that is not known.
     Unknown(String),
@@ -87,7 +87,7 @@ impl RestClient {
             check_namespace(namespace, Some(view))?;
             let ns = namespace_path(namespace, &server.separator);
             let url = self.url(&server, &["namespaces", &ns, "views"])?;
-            self.post_view(caller, &url, body, &[], Some(&what), deadline)
+            self.post_view(caller, &url, body, NO_SUCH_VIEW, Some(&what), deadline)
         };
         run().map_err(self.fail(&what))
     }
@@ -114,7 +114,7 @@ impl RestClient {
         run().map_err(self.fail(&what))
     }
 
-    /// Renames a view, for `caller`. A missing target namespace is the server's refusal.
+    /// Renames a view, for `caller`. [`ViewWrite::Missing`] is the view or the target namespace.
     ///
     /// # Errors
     /// As [`create_view_as`](Self::create_view_as).
@@ -135,7 +135,7 @@ impl RestClient {
             check_namespace(from.0, Some(from.1))?;
             check_namespace(to.0, Some(to.1))?;
             let url = self.url(&server, &["views", "rename"])?;
-            self.post_view(caller, &url, &body, &NO_SUCH_VIEW[..1], None, deadline)
+            self.post_view(caller, &url, &body, NO_SUCH_VIEW, None, deadline)
         };
         run().map_err(self.fail(&relation(from.0, Some(from.1))))
     }

@@ -24,7 +24,7 @@ use futures::future::BoxFuture;
 
 use self::options::OPTIONS;
 pub use self::partitions::{HiveTextPartition, HiveTextPartitions};
-use crate::error::{FormatResult, internal, unsupported};
+use crate::error::{FormatResult, Result, internal, unsupported};
 use crate::format::{
     Capabilities, Decoder, Encoder, FileFormat, FileMetadata, MetadataNeeds, Splittable, UnitPlan,
 };
@@ -32,6 +32,26 @@ use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::{FormatOptions, OptionSchema};
 use crate::request::ScanRequest;
 use crate::text::TextMetadata;
+use crate::text::codec::{Codec, CompressionSuffixes};
+
+/// The file suffixes that name a codec: Hive asks Hadoop, whose suffixes no Spark version changes. A `.gzip` file is
+/// plain text here, also where Spark's own text sources decompress it.
+const SUFFIXES: CompressionSuffixes = CompressionSuffixes::Exact;
+
+/// The metadata of a table's text file.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a `.zst` file.
+fn metadata(file: &FileRef) -> Result<TextMetadata> {
+    let path = file.path.as_ref();
+    if path.ends_with(".zst") {
+        return Err(unsupported("a Hive text table with zstd-compressed files"));
+    }
+    Ok(TextMetadata {
+        size: file.size,
+        codec: Codec::of_path(path, SUFFIXES),
+    })
+}
 
 /// The text files of a Hive table (see the module docs).
 #[derive(Debug, Default, Clone, Copy)]
@@ -46,9 +66,9 @@ impl FileFormat for HiveTextFormat {
         &OPTIONS
     }
 
-    fn capabilities(&self, o: &FormatOptions) -> Capabilities {
+    fn capabilities(&self, _o: &FormatOptions) -> Capabilities {
         let mut c = Capabilities::new(Splittable::ByCodec);
-        c.suffixes = crate::text::codec::CompressionSuffixes::of(o);
+        c.suffixes = SUFFIXES;
         // As for `text`: a later split counts the rows before it by reading them.
         c.row_index = true;
         c
@@ -76,10 +96,10 @@ impl FileFormat for HiveTextFormat {
         _io: &'a IoContext,
         file: &'a FileRef,
         _needs: MetadataNeeds,
-        o: &'a FormatOptions,
+        _o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Arc<dyn FileMetadata>>> {
         Box::pin(std::future::ready(
-            TextMetadata::of(file, o)
+            metadata(file)
                 .map(|m| Arc::new(m) as Arc<dyn FileMetadata>)
                 .map_err(Into::into),
         ))

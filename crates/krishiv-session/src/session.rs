@@ -1552,6 +1552,7 @@ impl Session {
             &expansion.catalog_reads,
             &expansion.temp_collations,
             env.analysis.conf.ansi,
+            env.analysis.conf.timestamp_ntz,
         );
         let trusting_views =
             definer::trusting_context(&env.analysis, &texts, &stored_texts, &temp_texts, &scopes);

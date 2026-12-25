@@ -194,10 +194,6 @@ pub fn scalar_at(array: &dyn Array, row: usize) -> Result<ScalarValue> {
         DataType::Int64 => S::Int64(array.as_primitive::<t::Int64Type>().value(row)),
         DataType::Float32 => S::Float32(array.as_primitive::<t::Float32Type>().value(row)),
         DataType::Float64 => S::Float64(array.as_primitive::<t::Float64Type>().value(row)),
-        DataType::Decimal32(p, s) => {
-            let v = array.as_primitive::<t::Decimal32Type>().value(row);
-            decimal(v.into(), *p, *s)
-        }
         DataType::Decimal64(p, s) => {
             let v = array.as_primitive::<t::Decimal64Type>().value(row);
             decimal(v.into(), *p, *s)
@@ -369,7 +365,6 @@ mod tests {
             (DataType::Int64, S::Int64(i64::MAX)),
             (DataType::Float32, S::Float32(1.5)),
             (DataType::Float64, S::Float64(-0.25)),
-            (DataType::Decimal32(9, 2), decimal.clone()),
             (DataType::Decimal64(9, 2), decimal.clone()),
             (DataType::Decimal128(9, 2), decimal),
             (DataType::Utf8, S::Utf8("é".into())),

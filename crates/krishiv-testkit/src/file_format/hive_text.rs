@@ -41,7 +41,9 @@ impl FileFormat for TestHiveText {
         HiveTextFormat.options()
     }
     fn capabilities(&self, o: &FormatOptions) -> Capabilities {
-        HiveTextFormat.capabilities(o)
+        let mut c = HiveTextFormat.capabilities(o);
+        c.write = true;
+        c
     }
     fn file_suffix(&self, o: &FormatOptions) -> String {
         HiveTextFormat.file_suffix(o)
@@ -159,20 +161,29 @@ fn field(a: &dyn Array, row: usize, out: &mut Vec<u8>) -> FormatResult<()> {
                 .to_string()
         }
         DataType::Utf8View => {
-            for &b in a.as_string_view().value(row).as_bytes() {
-                match b {
-                    b'\n' => out.extend_from_slice(b"\\n"),
-                    b'\r' => out.extend_from_slice(b"\\r"),
-                    SEPARATOR | ESCAPE => out.extend_from_slice(&[ESCAPE, b]),
-                    _ => out.push(b),
-                }
-            }
+            escaped(a.as_string_view().value(row).as_bytes(), out);
+            return Ok(());
+        }
+        // Written for the checks that read nothing back (see `HiveTextFixture::supports`).
+        DataType::BinaryView => {
+            escaped(a.as_binary_view().value(row), out);
             return Ok(());
         }
         other => return Err(FormatError::Corrupt(format!("no test writer for {other}"))),
     };
     out.extend_from_slice(text.as_bytes());
     Ok(())
+}
+
+fn escaped(bytes: &[u8], out: &mut Vec<u8>) {
+    for &b in bytes {
+        match b {
+            b'\n' => out.extend_from_slice(b"\\n"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            SEPARATOR | ESCAPE => out.extend_from_slice(&[ESCAPE, b]),
+            _ => out.push(b),
+        }
+    }
 }
 
 fn instant(micros: i64) -> FormatResult<jiff::Timestamp> {
@@ -201,8 +212,8 @@ impl FormatFixture for HiveTextFixture {
     }
 
     fn supports(&self, dt: &DataType) -> bool {
-        // The writer has no nested values and no binary (the reader takes a text of base64 letters for
-        // base64); Hive has no column of the null type and no timestamp without a zone here.
+        // The writer has no nested values, and binary does not round trip (the reader takes a text of
+        // base64 letters for base64); Hive has no column of the null type and no timestamp without a zone here.
         matches!(
             dt,
             DataType::Boolean

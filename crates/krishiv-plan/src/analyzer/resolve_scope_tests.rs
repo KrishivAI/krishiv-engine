@@ -53,6 +53,7 @@ fn a_shared_expression_dag_is_walked_once_per_pass() {
     let scope = crate::analyzer::views::ViewScope {
         collation: Some(krishiv_types::Collation::UTF8_LCASE),
         ansi: None,
+        timestamp_ntz: None,
     };
     let scopes = HashMap::from([(addr(&*sub), scope)]);
     let sigs = scope_signatures(&root, &scopes);

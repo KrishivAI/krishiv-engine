@@ -21,15 +21,13 @@ use crate::hive::value::TValue;
 const CHANGED_TABLE: [&str; 2] = ["column_added", "table_widened"];
 
 /// Cases with another answer than Spark's, and the class it has.
-const DIFFERENT: [(&str, ErrorClass); 8] = [
+const DIFFERENT: [(&str, ErrorClass); 7] = [
     // Made under a setting that this session has another value of.
     ("zone", ErrorClass::KrishivUnsupportedFeature),
     // Damaged entries: a catalog failure, the detail in the log.
     ("too_few_names", ErrorClass::KrishivCatalogFailure),
     ("bad_name_count", ErrorClass::KrishivCatalogFailure),
     ("no_expanded_text", ErrorClass::KrishivCatalogFailure),
-    // Spark's catalog has one level; here the stored name is one of no catalog.
-    ("unknown_catalog", ErrorClass::TableOrViewNotFound),
     // Refused by name.
     (
         "hive_materialized",

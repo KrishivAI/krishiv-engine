@@ -139,10 +139,16 @@ fn typed(
         .map(|_| Vec::with_capacity(columns.len()))
         .collect();
     for (at, column) in columns.iter().enumerate() {
-        let texts: StringArray = partitions
+        let texts = partitions
             .iter()
-            .map(|p| p.get(at).map(String::as_str).filter(|t| Some(*t) != null))
-            .collect();
+            .map(|p| p.get(at).map(String::as_str).filter(|t| Some(*t) != null));
+        if column.data_type == DataType::String {
+            for (values, text) in out.iter_mut().zip(texts) {
+                values.push(text.map_or(ScalarValue::Null, |t| ScalarValue::Utf8(t.to_owned())));
+            }
+            continue;
+        }
+        let texts: StringArray = texts.collect();
         let typed = cast(&texts, &column.data_type.to_arrow(), &options)?;
         for (row, values) in out.iter_mut().enumerate() {
             values.push(scalar_at(typed.as_ref(), row)?);

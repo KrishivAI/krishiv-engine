@@ -75,7 +75,6 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
             "escapeChar",
             "OpenCSVSerde: before a quote (default a backslash).",
         ),
-        crate::text::compression_suffixes_spec(),
     ]
 });
 

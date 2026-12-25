@@ -109,12 +109,12 @@ impl FileFormat for HiveTextPartitions {
         _io: &'a IoContext,
         file: &'a FileRef,
         _needs: MetadataNeeds,
-        o: &'a FormatOptions,
+        _o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Arc<dyn FileMetadata>>> {
         let path = file.path.as_ref();
         let directory = path.rsplit_once('/').map_or("", |(d, _)| d).to_owned();
         Box::pin(std::future::ready(
-            TextMetadata::of(file, o)
+            super::metadata(file)
                 .map(|text| {
                     Arc::new(PartitionFile {
                         text,

@@ -325,7 +325,7 @@ fn find(raw: &[u8], separator: u8, escape: Option<u8>) -> Option<usize> {
 }
 
 impl Group {
-    /// The builders of the fields `read` of a struct (or table) that has `all`.
+    /// The builders of the fields `read` of a struct (or table) that has `all` and separates them at `level`.
     ///
     /// # Errors
     /// `KRISHIV_UNSUPPORTED_FEATURE` for a type a Hive text table cannot hold, `INTERNAL_ERROR` for a
@@ -340,7 +340,7 @@ impl Group {
             let Some((table, part)) = found else {
                 return Err(internal(format!("no column {} in a Hive table", f.name())));
             };
-            *part = Some((out, Node::new(table, f, lazy, level)?));
+            *part = Some((out, Node::new(table, f, lazy, level + 1)?));
         }
         Ok(Self {
             separator: separator(lazy, level)?,

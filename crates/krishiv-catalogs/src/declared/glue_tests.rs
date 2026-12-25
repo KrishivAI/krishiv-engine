@@ -19,7 +19,7 @@ use krishiv_store::egress::PrivateAddresses;
 
 use super::GlueFactory;
 use super::metastore_test_tables::{EVOLVED_QUERY, evolved_iceberg, evolved_result, evolved_rows};
-use super::read_tests::{pairs, rows};
+use super::read_tests::{pairs, rows, run};
 use super::tests::deps;
 use crate::http_test_server::{Reply, Seen, Server, serve};
 
@@ -91,6 +91,63 @@ fn an_iceberg_table_reads_through_its_metadata_location_with_signed_requests() {
         assert!(auth.contains("Credential=AKIDEXAMPLE/"), "{auth}");
         assert!(!auth.contains(SECRET));
     }
+}
+
+/// A view Spark made runs its expanded text, in which a bare name is of the database it stores; Glue is asked for
+/// the view and for its table once each. A view of Athena's has a text in another dialect and is refused.
+#[test]
+fn a_view_reads_the_tables_its_text_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let entry = |name: &str, kind: &str, more: &str| {
+        format!(
+            r#"{{"Table": {{"Name": "{name}", "DatabaseName": "db", "TableType": "{kind}",
+                "StorageDescriptor": {{"Columns": [{ID_NAME}], "Location": "file:///unused"}}, {more}}}}}"#
+        )
+    };
+    let t = entry(
+        "t",
+        "EXTERNAL_TABLE",
+        &format!(
+            r#""Parameters": {{"table_type": "ICEBERG", "metadata_location": "{}"}}"#,
+            table.metadata_location
+        ),
+    );
+    let v = entry(
+        "v",
+        "VIRTUAL_VIEW",
+        r#""ViewExpandedText": "SELECT id, name FROM t WHERE id > 1",
+           "Parameters": {"view.catalogAndNamespace.numParts": "2",
+                          "view.catalogAndNamespace.part.0": "spark_catalog",
+                          "view.catalogAndNamespace.part.1": "db"}"#,
+    );
+    let athena = entry(
+        "athena",
+        "VIRTUAL_VIEW",
+        r#""ViewExpandedText": "/* Presto View */", "Parameters": {"presto_view": "true"}"#,
+    );
+    let server = serve(move |r| {
+        let body: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+        match body["Name"].as_str() {
+            Some("t") => Reply::Json(200, t.clone()),
+            Some("v") => Reply::Json(200, v.clone()),
+            Some("athena") => Reply::Json(200, athena.clone()),
+            other => panic!("Glue was asked for {other:?}"),
+        }
+    });
+    let s = session(&server, &secret_file(dir.path()));
+    assert_eq!(
+        rows(&s, "SELECT id, name FROM gl.db.v"),
+        pairs(&[(2, "b"), (3, "c")])
+    );
+    assert_eq!(server.seen().len(), 2);
+    let e = run(&s, "SELECT * FROM gl.db.athena").unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivCatalogTableUnsupported,
+        "{e}"
+    );
+    assert!(e.to_string().contains("Athena"), "{e}");
 }
 
 /// Against a Glue emulator (nightly; skipped unless `KRISHIV_GLUE_INTEROP_ENDPOINT` is set): the

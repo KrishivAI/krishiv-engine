@@ -199,6 +199,14 @@ fn is_true(value: &str) -> bool {
     value.trim().eq_ignore_ascii_case("true")
 }
 
+/// Whether a bare `TIMESTAMP` in the text of a Hive metastore's view is `TIMESTAMP_NTZ`, as when the view was made.
+pub(crate) fn view_ntz(rules: &MetastoreViewRules) -> bool {
+    rules
+        .settings
+        .get("spark.sql.timestampType")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("TIMESTAMP_NTZ"))
+}
+
 /// How the text of a Hive metastore's view parses: the type of a bare `TIMESTAMP`, double-quoted identifiers and the
 /// reserved keywords as when the view was made, Spark's default for what it does not store, and the rest as the
 /// reader's. The last two hold in ANSI mode only: `ansi`, the text's own ([`view_ansi`]).
@@ -210,8 +218,7 @@ pub(crate) fn view_parser(
     let setting = |key: &str| rules.settings.get(key).map(|v| v.trim());
     let on = |key: &str| setting(key).is_some_and(is_true);
     ParserOptions {
-        timestamp_ntz: setting("spark.sql.timestampType")
-            .is_some_and(|v| v.eq_ignore_ascii_case("TIMESTAMP_NTZ")),
+        timestamp_ntz: view_ntz(rules),
         double_quoted_identifiers: ansi && on("spark.sql.ansi.doubleQuotedIdentifiers"),
         enforce_reserved_keywords: ansi && on("spark.sql.ansi.enforceReservedKeywords"),
         ..reader

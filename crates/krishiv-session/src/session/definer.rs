@@ -592,29 +592,31 @@ impl krishiv_plan::analyzer::CatalogResolver for ViewCatalogs {
 }
 
 /// The texts of views that resolve under a scope of their own, one set per scope: a view's literals take its default
-/// collation, and the text of a metastore's view runs in its ANSI mode, the innermost view's where texts nest. Empty
-/// unless a view has a default collation or another mode than the session's, `ansi`.
+/// collation, and the text of a metastore's view runs in its ANSI mode and with its type of a bare `TIMESTAMP`, the
+/// innermost view's where texts nest. Empty unless a view has a default collation or another setting than the
+/// session's, `ansi` and `timestamp_ntz`.
 pub(super) fn scope_texts(
     stored_reads: &[crate::view_schema::StoredRead],
     catalog_reads: &[crate::catalog::CatalogViewRead],
     temp_collations: &[(krishiv_types::Collation, Arc<LogicalPlan>)],
     ansi: bool,
+    timestamp_ntz: bool,
 ) -> Vec<(ViewScope, krishiv_plan::analyzer::views::DefinerTexts)> {
     let default_texts = stored_reads
         .iter()
         .map(|r| (r.collation, &r.query))
         .chain(temp_collations.iter().map(|(c, q)| (*c, q)));
     let collated = default_texts.clone().any(|(c, _)| !c.is_utf8_binary());
-    // With every view in the session's mode, the whole query is.
-    let modes = catalog_reads
-        .iter()
-        .any(|r| r.ansi.is_some_and(|a| a != ansi));
+    // With every view under the session's settings, the whole query is.
+    let modes = catalog_reads.iter().any(|r| {
+        r.ansi.is_some_and(|a| a != ansi) || r.timestamp_ntz.is_some_and(|n| n != timestamp_ntz)
+    });
     let collations = default_texts.filter(|_| collated).map(|(c, query)| {
         let collation = Some(c);
         (
             ViewScope {
                 collation,
-                ansi: None,
+                ..ViewScope::default()
             },
             query,
         )
@@ -624,6 +626,7 @@ pub(super) fn scope_texts(
             ViewScope {
                 collation: None,
                 ansi: r.ansi,
+                timestamp_ntz: r.timestamp_ntz,
             },
             &r.query,
         )

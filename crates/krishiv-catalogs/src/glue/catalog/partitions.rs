@@ -3,9 +3,10 @@
 
 use krishiv_common::error::KrishivError;
 
-use super::{GlueCatalog, check_location, quoted};
+use super::{GlueCatalog, quoted};
 use crate::glue::client::Paging;
 use crate::glue::error::GlueError;
+use crate::location::check_partition_location;
 use crate::partition::{CatalogPartition, over_limit};
 
 impl GlueCatalog {
@@ -48,7 +49,7 @@ impl GlueCatalog {
                     )));
                 }
                 let location = p.location.unwrap_or_default();
-                check_location(&inner.name, &relation, &location, inner.policy.as_ref())?;
+                check_partition_location(&inner.name, &relation, &location, inner.policy.as_ref())?;
                 out.push(CatalogPartition {
                     values: p.values,
                     location,
