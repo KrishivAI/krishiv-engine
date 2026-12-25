@@ -3,9 +3,10 @@
 
 ``create``: Spark makes ``plain`` and ``part`` (partitioned by ``name``) in ``<out>/wh`` with one append each.
 ``readback``: after Krishiv's ``INSERT``s through its declared ``hadoop`` catalog, Spark records what it reads (rows
-and snapshots), appends one row through its own catalog and records the rows again. Each mode writes
-``<out>/SPARK-<mode>.json``; the Rust tests ``hadoop_spark_tests`` of krishiv-catalogs compare them with what Krishiv
-wrote and read. Nothing here is a hand-written expectation.
+and snapshots), appends one row through its own catalog and records the rows again. ``by_path`` and ``by_path_part``
+are the same two tables for writes by path: Krishiv and Spark read and append with ``load(path)`` and ``save(path)``.
+Each mode writes ``<out>/SPARK-<mode>.json``; the Rust tests ``hadoop_spark_tests`` of krishiv-catalogs compare them
+with what Krishiv wrote and read. Nothing here is a hand-written expectation.
 
 Run through ``tests/scripts/iceberg_hadoop_catalog.sh`` (it mounts ``<out>`` and calls spark-submit).
 """
@@ -16,11 +17,18 @@ import sys
 
 from pyspark.sql import SparkSession
 
-TABLES = {"plain": "", "part": "PARTITIONED BY (name)"}
+TABLES = {
+    "plain": "",
+    "part": "PARTITIONED BY (name)",
+    "by_path": "",
+    "by_path_part": "PARTITIONED BY (name)",
+}
+BY_PATH = ("by_path", "by_path_part")
 
 
-def rows(spark, table):
-    return [[r["id"], r["name"]] for r in spark.sql(f"SELECT id, name FROM {table} ORDER BY id, name").collect()]
+def rows(spark, table, path=None):
+    df = spark.table(table) if path is None else spark.read.format("iceberg").load(path)
+    return [[r["id"], r["name"]] for r in df.select("id", "name").orderBy("id", "name").collect()]
 
 
 def snapshots(spark, table):
@@ -31,16 +39,20 @@ def snapshots(spark, table):
     return [r.asDict() for r in spark.sql(query).collect()]
 
 
-def create(spark, table, name):
+def create(spark, table, name, _path):
     spark.sql(f"CREATE TABLE {table} (id BIGINT, name STRING) USING iceberg {TABLES[name]}")
     spark.sql(f"INSERT INTO {table} VALUES (1, 'a'), (2, 'b')")
     return {"rows": rows(spark, table)}
 
 
-def readback(spark, table, _name):
-    out = {"before": rows(spark, table), "snapshots": snapshots(spark, table)}
-    spark.sql(f"INSERT INTO {table} VALUES (200, 'spark')")
-    out["after"] = rows(spark, table)
+def readback(spark, table, name, path):
+    path = path if name in BY_PATH else None
+    out = {"before": rows(spark, table, path), "snapshots": snapshots(spark, table)}
+    if path is None:
+        spark.sql(f"INSERT INTO {table} VALUES (200, 'spark')")
+    else:
+        spark.sql("SELECT 200L AS id, 'spark' AS name").write.format("iceberg").mode("append").save(path)
+    out["after"] = rows(spark, table, path)
     return out
 
 
@@ -56,7 +68,8 @@ def main(mode, out_dir):
         .config("spark.ui.enabled", "false")
         .getOrCreate()
     )
-    result = {name: step(spark, f"o.db.{name}", name) for name in TABLES}
+    db = os.path.join(out_dir, "wh", "db")
+    result = {name: step(spark, f"o.db.{name}", name, os.path.join(db, name)) for name in TABLES}
     with open(os.path.join(out_dir, f"SPARK-{mode}.json"), "w") as f:
         json.dump(result, f, indent=1, sort_keys=True)
     spark.stop()

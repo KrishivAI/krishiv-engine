@@ -26,6 +26,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/admin_view.rs` `SessionInfo` / `QueryInfo`, the rows of `system.sessions` / `system.queries` as plain data with their owner
 - `src/action.rs` the cancellation of an action before its query exists
 - `src/history.rs` the runtime-wide `system.queries` rows, the public `QueryId` and `QueryOptions`
+- `src/iceberg_paths.rs` `DataFrame` reads of an Iceberg path become reads of the internal path catalog, before Bind
 - `src/events.rs` the query event stream: `QueryEvent` with a `UsageRecord` on the end events, `EventSink`, the runtime's `EventBus` and `JsonLinesSink`
 - `src/partition_advice.rs` partition advice from the persisted history
 - `src/profile_history.rs` the persisted query history
@@ -51,7 +52,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/access.rs` `StatementInfo` / `Session::statement_info`, write/DDL checks, `Session::authorize_privilege`, the `krishiv::audit` denial record
 - `src/egress.rs` the runtime's egress policy from `krishiv.io.egress.*`, the store clients' scope from the admin-set `fs.*` endpoints
 - `src/catalog_decl.rs` `CatalogDeclarations::parse`
-- `src/catalog_registry.rs` `CatalogFactory`, `CatalogDeps`, `CatalogSetup`, `CatalogRegistry`, `DeclaredView`
+- `src/catalog_registry.rs` `CatalogFactory`, `CatalogDeps` (`catalog_registry/deps.rs`), `CatalogSetup`, `CatalogRegistry`, `DeclaredView`
 - `src/system_catalogs.rs` `system.catalogs`: visible catalogs only, never a URI or credential
 - `src/analyze.rs` `Session::analyze` / `analyze_plan` and `Analysis::to_json`, the `krishiv.analyze.v1` document
 - `src/auth/` server authentication: `Role`, `Credentials` / `Authenticated` / `AuthFailure`, `basic.rs` `basic_header`
@@ -70,6 +71,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/table_commands/merge.rs` copy-on-write `MERGE INTO` over the same `RowLevelTable`, generic over the table
 - `src/table_commands/ingest.rs` `Session::ingest`
 - `src/table_commands/files.rs` a managed table's directory
+- `src/table_commands/iceberg_path.rs` `Session::save_iceberg`, `format("iceberg").save(path)` on an existing table
 - `src/table_commands/assign.rs` an `INSERT`'s column matching, `can_store` and `overflow_in_table_insert`
 - `src/char_write.rs` the write side of `CHAR(n)` / `VARCHAR(n)` columns and `output_columns`
 - `src/result_cache.rs` the result cache of an engine runtime

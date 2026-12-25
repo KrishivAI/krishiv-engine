@@ -46,6 +46,21 @@ fn delta_and_catalog_limit_entries_parse_and_default() {
     }
 }
 
+/// Writes to an Iceberg table opened by its path are off unless the cluster turns them on.
+#[test]
+fn iceberg_path_table_writes_are_off_by_default_and_set_by_the_cluster() {
+    let mut c = Config::new();
+    let get = |c: &Config| {
+        c.get(&ICEBERG_PATH_TABLES_WRITES)
+            .and_then(ConfigValue::as_bool)
+    };
+    assert_eq!(get(&c), Some(false));
+    c.set("krishiv.iceberg.pathTables.writes", "true").unwrap();
+    assert_eq!(get(&c), Some(true));
+    assert!(c.set("krishiv.iceberg.pathTables.writes", "maybe").is_err());
+    assert_eq!(ICEBERG_PATH_TABLES_WRITES.scope, Scope::Cluster);
+}
+
 /// P3-T021 PR-37a: the bounds of the Delta commit loop, `maxCommitAttempts` under Spark's name
 /// too.
 #[test]

@@ -827,16 +827,30 @@ impl Session {
     /// `path` in the qualified form reads and writes use (`file:/a/b`),
     /// which the access policy is asked about.
     pub(crate) fn qualify_path(&self, path: &str) -> Result<String, KrishivError> {
-        // No store is built here: cloud paths qualify through their canonical
-        // display (as reads qualify them), local paths through `LocalPaths`.
-        if let Ok(url) = parse_object_url(path) {
-            return Ok(url.display);
+        qualify_path_in(&self.state.cwd, path)
+    }
+
+    /// How this session qualifies the path of an Iceberg table, or `None` when it opens none by path.
+    pub(super) fn path_qualifier(&self) -> Option<Arc<crate::sql_functions::QualifyPathFn>> {
+        self.declared_catalogs().opens_paths().then(|| {
+            let cwd = self.state.cwd.clone();
+            Arc::new(move |path: &str| qualify_path_in(&cwd, path)) as _
+        })
+    }
+
+    /// How the permanent views in a SQL function's body are read, for a query parsed with `parser`.
+    pub(super) fn view_source(
+        &self,
+        parser: krishiv_sql::ParserOptions,
+    ) -> crate::sql_functions::ViewSource {
+        let state = Arc::clone(&self.state);
+        crate::sql_functions::ViewSource {
+            parser,
+            iceberg_paths: self.path_qualifier(),
+            next_source: Arc::new(move || {
+                SourceId(state.sql_sources.fetch_add(1, Ordering::Relaxed))
+            }),
         }
-        Ok(
-            LocalPaths::new(StoreId::new(LOCAL_STORE), self.state.cwd.clone())
-                .locate(path)?
-                .display,
-        )
     }
 
     /// Registers `batches` (of `schema`) as the temporary table `name`,
@@ -1033,4 +1047,16 @@ impl Session {
             .with_run(krishiv_exec::query_run(&self.state.runtime.executor));
         Ok(Admitted::new(Arc::clone(&self.state), log_id, permit))
     }
+}
+
+/// `path` in its qualified form, a relative one under the working directory `cwd`.
+pub(crate) fn qualify_path_in(cwd: &str, path: &str) -> Result<String, KrishivError> {
+    // No store is built here: cloud paths qualify through their canonical
+    // display (as reads qualify them), local paths through `LocalPaths`.
+    if let Ok(url) = parse_object_url(path) {
+        return Ok(url.display);
+    }
+    Ok(LocalPaths::new(StoreId::new(LOCAL_STORE), cwd.to_owned())
+        .locate(path)?
+        .display)
 }

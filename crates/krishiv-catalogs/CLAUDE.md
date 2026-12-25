@@ -33,6 +33,9 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/declared/hadoop.rs` `IcebergHadoopFactory`, the `hadoop` factory
 - `src/declared/hadoop_commit.rs` `HadoopPointerStore`, the connector's `PointerStore` over `HadoopWarehouse::commit`, and its procedures' tables
 - `src/declared/local_iceberg.rs` what `sql.rs` and `hadoop.rs` share: `MetadataReader`, `loaded`
+- `src/declared/path_tables.rs` `PathCatalog`, Iceberg tables opened by their path (`load(path)`), every file confined to the table's directory
+- `src/declared/path_commit.rs` `PathPointerStore`, the connector's `PointerStore` for a table opened by its path
+- `src/declared/path_objects.rs` tables opened by their path on an object store: find, probe for conditional puts, commit
 - `src/declared/unity.rs` `UnityFactory`, the registry's `unity` factory
 - `src/declared/hive_commit.rs` `HmsPointerStore`, the connector's `PointerStore` over `HiveCatalog`'s pool
 - `src/declared/glue_commit.rs` `GluePointerStore`, the connector's `PointerStore` over `GlueCatalog`'s client

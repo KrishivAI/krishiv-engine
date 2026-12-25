@@ -25,16 +25,11 @@
 //!   `SET`/`RESET` of one, or a session builder's, is `CANNOT_MODIFY_STATIC_CONFIG` for every
 //!   role (`conf.rs`, `runtime.rs`). Embedded sessions are unchanged.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
-use krishiv_common::config::{
-    CATALOG_DELEGATION_MAX_DISTINCT_EXCHANGES_PER_MINUTE,
-    CATALOG_DELEGATION_MAX_EXCHANGES_PER_MINUTE, CATALOG_MAX_METADATA_BYTES,
-    CATALOG_REQUEST_TIMEOUT, CATALOG_VENDED_DEFAULT_TTL, Config, ConfigValue,
-};
+use krishiv_common::config::{CATALOG_VENDED_DEFAULT_TTL, Config, ConfigValue};
 use krishiv_common::error::KrishivError;
 use krishiv_common::principal::Principal;
 use krishiv_exec::files::PathLocator;
@@ -53,6 +48,10 @@ use crate::catalog_decl::{
     CATALOG_PREFIX, CatalogAuth, CatalogDecl, CatalogDeclarations, CatalogStorage, CatalogType,
     DeclMode, Delegation,
 };
+
+mod deps;
+
+pub use deps::CatalogDeps;
 
 /// Who a declared catalog answers: for a `delegated` catalog, and for an `auth = token` catalog with
 /// `option.actAsUser` (which gets the principal's key and name, never a user token), the catalog,
@@ -304,6 +303,16 @@ pub trait DeclaredTable: fmt::Debug + Send + Sync {
         inputs: ScanInputs,
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
         self.open(inputs)
+    }
+
+    /// Refuses a table that cannot be the target of a write, before anything is written. Called for the target
+    /// only: [`open_for_write`](Self::open_for_write) also opens the tables a writing statement reads. The default
+    /// accepts every table.
+    ///
+    /// # Errors
+    /// Why the table cannot be written.
+    fn check_write_target(&self) -> Result<(), KrishivError> {
+        Ok(())
     }
 }
 
@@ -712,121 +721,20 @@ pub trait CatalogFactory: fmt::Debug + Send + Sync {
         decl: &CatalogDecl,
         deps: &CatalogDeps,
     ) -> Result<Arc<dyn CallerCatalog>, KrishivError>;
-}
 
-/// What a factory builds a catalog with: the mode, the runtime's egress policy (a catalog's
-/// clients scope it to its declared hosts, `CatalogDecl::declared_hosts`), the admin's egress
-/// proxy and the catalog client limits (`krishiv.catalog.requestTimeout`,
-/// `krishiv.catalog.maxMetadataBytes`). `Debug` never shows the proxy URL.
-#[derive(Clone)]
-#[non_exhaustive]
-pub struct CatalogDeps {
-    /// Server or embedded.
-    pub mode: DeclMode,
-    /// The runtime's egress policy.
-    pub egress: Arc<EgressPolicy>,
-    /// `krishiv.io.egress.proxy`, when the admin set one.
-    pub proxy: Option<String>,
-    /// The longest one catalog call may take.
-    pub request_timeout: Duration,
-    /// The largest response a catalog call may read.
-    pub max_response_bytes: u64,
-    /// `krishiv.catalog.delegation.maxExchangesPerMinute`.
-    pub max_exchanges_per_minute: usize,
-    /// `krishiv.catalog.delegation.maxDistinctExchangesPerMinute`.
-    pub max_distinct_exchanges_per_minute: usize,
-    /// In server mode, `krishiv.io.local.allowedRoots`, canonical: the local directories under
-    /// which a declared catalog with `storage = allowed-prefixes` may name `file://` locations.
-    /// Empty in embedded mode, when unset, or when a root is invalid (the runtime refuses that
-    /// at startup): a remote catalog's `file://` location is then refused.
-    pub local_roots: Vec<std::path::PathBuf>,
-}
-
-impl fmt::Debug for CatalogDeps {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CatalogDeps")
-            .field("mode", &self.mode)
-            .field("egress_enforced", &self.egress.enforced())
-            .field("proxy", &self.proxy.is_some())
-            .field("request_timeout", &self.request_timeout)
-            .field("max_response_bytes", &self.max_response_bytes)
-            .field("max_exchanges_per_minute", &self.max_exchanges_per_minute)
-            .field(
-                "max_distinct_exchanges_per_minute",
-                &self.max_distinct_exchanges_per_minute,
-            )
-            .field("local_roots", &self.local_roots.len())
-            .finish()
-    }
-}
-
-impl CatalogDeps {
-    /// Dependencies with the default limits and no proxy.
+    /// The catalog that opens tables by their path under the internal name `name`, or `None` when
+    /// this kind has none (the default). The session asks it for a relation with an empty
+    /// namespace whose name is the qualified path (`file:/a/b`, `s3://bucket/a/b`).
     ///
-    /// Dependencies with the default limits (30 s, 256 MiB, 60 and 20 exchanges a minute) and no
-    /// proxy.
-    #[must_use]
-    pub fn new(mode: DeclMode, egress: Arc<EgressPolicy>) -> Self {
-        Self {
-            mode,
-            egress,
-            proxy: None,
-            request_timeout: Duration::from_secs(30),
-            max_response_bytes: 256 << 20,
-            max_exchanges_per_minute: 60,
-            max_distinct_exchanges_per_minute: 20,
-            local_roots: Vec::new(),
-        }
-    }
-
-    /// The same with `roots` as the server's canonical local roots ([`Self::local_roots`]).
-    #[must_use]
-    pub fn with_local_roots(mut self, roots: Vec<std::path::PathBuf>) -> Self {
-        self.local_roots = roots;
-        self
-    }
-
-    /// The same with the admin's egress proxy.
-    #[must_use]
-    pub fn with_proxy(mut self, proxy: Option<String>) -> Self {
-        self.proxy = proxy;
-        self
-    }
-
-    /// The dependencies of a runtime with `config` and `egress`.
-    fn of(mode: DeclMode, egress: &Arc<EgressPolicy>, config: &Config) -> Self {
-        let mut deps =
-            Self::new(mode, Arc::clone(egress)).with_proxy(crate::egress::egress_proxy(config));
-        if let Some(t) = config
-            .get(&CATALOG_REQUEST_TIMEOUT)
-            .and_then(ConfigValue::as_duration)
-        {
-            deps.request_timeout = t;
-        }
-        if let Some(n) = config
-            .get(&CATALOG_MAX_METADATA_BYTES)
-            .and_then(ConfigValue::as_size)
-        {
-            deps.max_response_bytes = n;
-        }
-        let count = |entry| {
-            config
-                .get(entry)
-                .and_then(ConfigValue::as_int)
-                .and_then(|n| usize::try_from(n).ok())
-        };
-        if let Some(n) = count(&CATALOG_DELEGATION_MAX_EXCHANGES_PER_MINUTE) {
-            deps.max_exchanges_per_minute = n;
-        }
-        if let Some(n) = count(&CATALOG_DELEGATION_MAX_DISTINCT_EXCHANGES_PER_MINUTE) {
-            deps.max_distinct_exchanges_per_minute = n;
-        }
-        if mode == DeclMode::Server {
-            // An invalid root fails the runtime's start (`allowed_roots` there); here it only
-            // keeps the list empty, which refuses every `file://` location.
-            deps.local_roots = crate::access::allowed_roots(config).unwrap_or_default();
-        }
-        deps
+    /// # Errors
+    /// What the catalog says when the session's configuration does not allow it.
+    fn build_paths(
+        &self,
+        name: &str,
+        deps: &CatalogDeps,
+    ) -> Result<Option<Arc<dyn CallerCatalog>>, KrishivError> {
+        let _ = (name, deps);
+        Ok(None)
     }
 }
 
@@ -899,12 +807,48 @@ impl CatalogSetup {
     }
 }
 
+/// The internal name of the catalog that opens Iceberg tables by their path. No listing shows
+/// it. A declared catalog of the same name wins, and then no table is opened by its path.
+pub(crate) const PATH_CATALOG: &str = "default_iceberg";
+
 /// One declared catalog: its declaration, its factory and, once used, the built catalog.
 struct Declared {
     decl: CatalogDecl,
     factory: Arc<dyn CatalogFactory>,
     deps: Arc<CatalogDeps>,
     built: Mutex<Option<Arc<dyn CallerCatalog>>>,
+    /// Whether this is [`PATH_CATALOG`]: a relation with an empty namespace is a path, and the
+    /// access policy is asked about that path.
+    by_path: bool,
+}
+
+impl Declared {
+    /// [`PATH_CATALOG`] over `catalog`, which `factory` built for paths.
+    fn of_paths(
+        catalog: Arc<dyn CallerCatalog>,
+        factory: &Arc<dyn CatalogFactory>,
+        deps: &Arc<CatalogDeps>,
+    ) -> Self {
+        Self {
+            decl: CatalogDecl {
+                name: PATH_CATALOG.to_owned(),
+                kind: CatalogType::Hadoop,
+                uri: None,
+                warehouse: None,
+                auth: CatalogAuth::None,
+                storage: CatalogStorage::AllowedPrefixes,
+                tenants: None,
+                allow_config_keys: BTreeSet::new(),
+                allow_insecure: false,
+                // Read-only: no `write` option.
+                options: BTreeMap::new(),
+            },
+            factory: Arc::clone(factory),
+            deps: Arc::clone(deps),
+            built: Mutex::new(Some(catalog)),
+            by_path: true,
+        }
+    }
 }
 
 impl fmt::Debug for Declared {
@@ -1054,6 +998,11 @@ impl Catalog for DeclaredCatalog {
         &self.0.decl.name
     }
 
+    fn path_of(&self, id: &TableIdent) -> Option<String> {
+        (self.0.by_path && id.namespace.is_empty() && crate::iceberg_paths::is_qualified(&id.name))
+            .then(|| id.name.clone())
+    }
+
     fn epoch(&self) -> u64 {
         self.0
             .built
@@ -1070,6 +1019,10 @@ impl Catalog for DeclaredCatalog {
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
+            // Bind asks the policy about a path only for a name that is one: no other is opened.
+            if self.0.by_path && self.path_of(id).is_none() {
+                return Ok(None);
+            }
             let catalog = self.0.catalog()?;
             let inputs = match self.2.inputs() {
                 Some(query) => {
@@ -1319,6 +1272,8 @@ pub struct CatalogRegistry {
     warnings: Vec<String>,
     /// By name, sorted.
     catalogs: BTreeMap<String, Arc<Declared>>,
+    /// [`PATH_CATALOG`], when a factory opens tables by path. Never listed.
+    paths: Option<Arc<Declared>>,
 }
 
 impl fmt::Debug for CatalogRegistry {
@@ -1348,6 +1303,7 @@ impl CatalogRegistry {
             default: None,
             warnings: Vec::new(),
             catalogs: BTreeMap::new(),
+            paths: None,
         }
     }
 
@@ -1396,6 +1352,7 @@ impl CatalogRegistry {
                     factory: Arc::clone(factory),
                     deps: Arc::clone(&deps),
                     built: Mutex::new(None),
+                    by_path: false,
                 }),
             );
         }
@@ -1412,6 +1369,12 @@ impl CatalogRegistry {
                 );
             }
         }
+        let paths = match factories.get(&CatalogType::Hadoop) {
+            Some(factory) if !catalogs.contains_key(PATH_CATALOG) => factory
+                .build_paths(PATH_CATALOG, &deps)?
+                .map(|catalog| Arc::new(Declared::of_paths(catalog, factory, &deps))),
+            _ => None,
+        };
         Ok(Self {
             mode: setup.mode,
             default: declarations
@@ -1419,6 +1382,7 @@ impl CatalogRegistry {
                 .filter(|d| d != crate::catalog::CATALOG),
             warnings: declarations.warnings,
             catalogs,
+            paths,
         })
     }
 
@@ -1461,6 +1425,20 @@ impl CatalogRegistry {
         self.catalog_for(name, tenant, None, None, &Arc::default())
     }
 
+    /// The catalog `name` (any letter case), [`PATH_CATALOG`] included.
+    fn declared(&self, name: &str) -> Option<&Arc<Declared>> {
+        self.catalogs.get(&name.to_ascii_lowercase()).or_else(|| {
+            self.paths
+                .as_ref()
+                .filter(|paths| paths.decl.name.eq_ignore_ascii_case(name))
+        })
+    }
+
+    /// Whether this registry opens Iceberg tables by their path.
+    pub(crate) fn opens_paths(&self) -> bool {
+        self.paths.is_some()
+    }
+
     /// [`Self::catalog`] for `principal` with its session's latest authentication `inbound`.
     fn catalog_for(
         &self,
@@ -1470,7 +1448,16 @@ impl CatalogRegistry {
         inbound: Option<&Inbound>,
         loads: &Arc<DeclaredLoads>,
     ) -> Option<Arc<dyn Catalog>> {
-        let declared = self.catalogs.get(&name.to_ascii_lowercase())?;
+        let declared = self.declared(name)?;
+        // Only a query opens tables by path: a command names a catalog, and this one is no catalog of the user's. A
+        // catalog the user declared under that name is an ordinary one.
+        let by_path = self
+            .paths
+            .as_ref()
+            .is_some_and(|paths| Arc::ptr_eq(paths, declared));
+        if by_path && loads.inputs().is_none() {
+            return None;
+        }
         if !declared.decl.visible_to(tenant) {
             return None;
         }
@@ -1493,6 +1480,7 @@ impl CatalogRegistry {
         principal: Option<&Principal>,
         inbound: Option<&Inbound>,
     ) -> Option<Result<BuiltCatalog, KrishivError>> {
+        // Not the path catalog: it has nothing to list or refresh by name.
         let declared = self.catalogs.get(&name.to_ascii_lowercase())?;
         if !declared.decl.visible_to(tenant) {
             return None;
@@ -1640,6 +1628,11 @@ impl DeclaredView {
             self.inbound.as_ref(),
             &self.loads,
         )
+    }
+
+    /// Whether a query may open Iceberg tables by their path.
+    pub(crate) fn opens_paths(&self) -> bool {
+        self.registry.opens_paths()
     }
 
     /// The visible catalog `name`, built, with this view's caller (refresh, listings).

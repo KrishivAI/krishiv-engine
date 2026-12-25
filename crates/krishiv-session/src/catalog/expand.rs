@@ -441,6 +441,10 @@ impl Expander<'_> {
                 };
                 #[cfg(not(feature = "delta"))]
                 let definition = Arc::clone(definition);
+                let definition = match self.stored.and_then(|s| s.iceberg_paths) {
+                    Some(qualify) => crate::iceberg_paths::rewrite(&definition, qualify)?,
+                    None => definition,
+                };
                 self.path.push(key);
                 // A view's definitions are its own: outer `WITH` names do not
                 // reach into it.
@@ -849,6 +853,11 @@ impl Expander<'_> {
         // Its `table_changes` calls are the reads they stand for before they are qualified.
         #[cfg(feature = "delta")]
         let text = crate::delta::rewrite_table_changes(&text, &parser)?;
+        // Its text may not name the internal catalog of the Iceberg paths.
+        let text = match stored.iceberg_paths {
+            Some(qualify) => crate::iceberg_paths::rewrite(&text, qualify)?,
+            None => text,
+        };
         let name = vec![
             CATALOG.to_owned(),
             namespace.to_owned(),

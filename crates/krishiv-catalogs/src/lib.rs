@@ -43,7 +43,7 @@ mod s3_test_server;
 /// Test helpers for other crates' tests (feature `testing`; never in a product build).
 #[cfg(feature = "testing")]
 pub mod testing {
-    pub use crate::s3_test_server::{S3Seen, S3Server, serve_s3, write_s3_table};
+    pub use crate::s3_test_server::{S3Create, S3Seen, S3Server, serve_s3, write_s3_table};
 }
 #[cfg(feature = "sqlite")]
 pub mod iceberg_sql;

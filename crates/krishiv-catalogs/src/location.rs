@@ -41,6 +41,8 @@ pub enum LocationRule {
     /// `file://` from a remote catalog of a server, outside every `krishiv.io.local.allowedRoots` directory (or
     /// written in a way the comparison would not read as the path it names: `%`, a relative path).
     OutsideAllowedRoots,
+    /// A table opened by its path: a file of it lies outside the directory the caller named and was authorized for.
+    OutsideTableRoot,
 }
 
 impl LocationRule {
@@ -59,6 +61,7 @@ impl LocationRule {
             Self::NoVendedCredential => "no vended credential",
             Self::OutsideVendedPrefixes => "outside the vended credential prefixes",
             Self::OutsideAllowedRoots => "file location outside the allowed roots",
+            Self::OutsideTableRoot => "outside the table's directory",
         }
     }
 }

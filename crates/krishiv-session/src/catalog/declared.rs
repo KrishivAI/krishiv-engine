@@ -146,6 +146,9 @@ impl QueryCatalog {
         let (Some(table), Some(query)) = (loads.loaded(&key), loads.inputs()) else {
             return Ok(());
         };
+        if target {
+            table.check_write_target()?;
+        }
         let mut inputs: ScanInputs = query.inputs.clone();
         if query.confine {
             inputs.paths = Arc::new(ConfinedPaths::new(

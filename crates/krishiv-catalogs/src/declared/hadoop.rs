@@ -33,6 +33,7 @@ use krishiv_session::catalog_registry::{
 
 use super::hadoop_commit::{HadoopPointerStore, HadoopProcedureTables};
 use super::local_iceberg::{Found, MetadataReader, loaded};
+use super::path_tables::PathCatalog;
 use super::table::EmbeddedLocations;
 use super::{key_of, unsupported, writes};
 use crate::iceberg_hadoop::HadoopWarehouse;
@@ -134,6 +135,19 @@ impl CatalogFactory for IcebergHadoopFactory {
             epoch: Arc::new(AtomicU64::new(0)),
             writes: writes(decl)?,
         }))
+    }
+
+    fn build_paths(
+        &self,
+        name: &str,
+        deps: &CatalogDeps,
+    ) -> Result<Option<Arc<dyn CallerCatalog>>, KrishivError> {
+        Ok(Some(Arc::new(PathCatalog::new(
+            name,
+            Self::policy(deps),
+            deps.max_response_bytes,
+            deps.iceberg_path_writes,
+        ))))
     }
 }
 

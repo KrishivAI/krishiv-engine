@@ -74,7 +74,7 @@ impl Session {
         env: &crate::session::QueryEnv,
     ) -> Result<Arc<crate::store::CatalogTable>, KrishivError> {
         // Loaded in this analysis, so the open below finds the table.
-        let loaded = self.load_declared_target(&declared.parts, env).await?;
+        let loaded = self.reload_target(declared, env).await?;
         let mut table = (*declared.entry().1).clone();
         let name = loaded.meta.ident.parts();
         let version = loaded.meta.version;

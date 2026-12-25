@@ -1953,6 +1953,7 @@ mod declared_refs;
 pub(crate) use bucket::bucket_spec;
 mod declared_ddl;
 mod declared_writes;
+mod iceberg_path;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;
 mod view_insert;

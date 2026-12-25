@@ -13,7 +13,8 @@
 //! `AppendData.byName`). Not here yet: a static `PARTITION` spec, a dynamic partition overwrite
 //! (the table's partitioning is not known to the session), `REPLACE WHERE|ON|USING`, a
 //! multi-table insert, a writer's create (an append `saveAsTable` of a missing table included),
-//! replace or overwrite `saveAsTable`.
+//! replace or overwrite `saveAsTable`. An Iceberg table saved to by its path takes the same write
+//! (`iceberg_path.rs`), with its own access check.
 //!
 //! A table without the capability is refused with Spark's error; a WARN line on
 //! `krishiv::catalog` names the catalog's `option.write` (design `0.4-commit-protocol` §12.2).
@@ -35,6 +36,7 @@ use krishiv_types::{DataType, StructField};
 
 use super::{TableName, unsupported};
 use crate::catalog::CATALOG;
+use crate::catalog_registry::PATH_CATALOG;
 use crate::dataframe::{Analysis, DataFrame};
 use crate::session::{QueryEnv, Session};
 
@@ -46,10 +48,32 @@ pub(crate) struct DeclaredTarget {
     pub(crate) meta: TableMeta,
 }
 
+/// [`DeclaredTarget::is_path`] of the table `id`.
+fn is_path(id: &TableIdent) -> bool {
+    id.catalog == PATH_CATALOG && id.namespace.is_empty()
+}
+
+/// [`DeclaredTarget::quoted`] of the table `id`, which a statement names `parts`.
+fn quoted(id: &TableIdent, parts: &[String]) -> String {
+    if is_path(id) {
+        let mut parts = vec![PATH_CATALOG.to_owned()];
+        parts.extend(crate::iceberg_paths::relation(&id.name));
+        return krishiv_common::names::quote_parts(&parts);
+    }
+    krishiv_common::names::quote_parts(parts)
+}
+
 impl DeclaredTarget {
-    /// The table as Spark names it in errors: every part quoted.
+    /// The table as Spark names it in errors: every part quoted. A table opened by its path is
+    /// `default_iceberg`, its directory's parent and its directory's name, as Iceberg names it.
     pub(crate) fn quoted(&self) -> String {
-        krishiv_common::names::quote_parts(&self.parts)
+        quoted(&self.meta.ident, &self.parts)
+    }
+
+    /// Whether this is an Iceberg table opened by its path (`save(path)`). Only
+    /// [`Session::path_target`] makes one: every other target has a namespace ([`ident`]).
+    fn is_path(&self) -> bool {
+        is_path(&self.meta.ident)
     }
 
     /// A catalog entry standing for the table while its rows are matched to its columns
@@ -100,7 +124,9 @@ impl DeclaredTarget {
 }
 
 /// The table `parts` (catalog first) as its catalog knows it; `None` for a name with no
-/// namespace (`t` under `USE cat`), which names no table, as in Spark.
+/// namespace (`t` under `USE cat`), which names no table, as in Spark. So an `INSERT` never
+/// reaches a table of the path catalog by name: its access check would ask for a table, not
+/// for the path.
 fn ident(parts: &[String]) -> Option<TableIdent> {
     match parts {
         [catalog, namespace @ .., name] if !namespace.is_empty() => Some(TableIdent {
@@ -385,9 +411,61 @@ impl Session {
         parts: &[String],
         env: &QueryEnv,
     ) -> Result<Option<DeclaredTarget>, KrishivError> {
-        let Some(id) = ident(parts) else {
-            return Ok(None);
+        match ident(parts) {
+            Some(id) => self.find_target(&id, env).await,
+            None => Ok(None),
+        }
+    }
+
+    /// The Iceberg table at the qualified path `path`, or `None` when there is none. The caller
+    /// has authorized the path.
+    ///
+    /// # Errors
+    /// The catalog's failures.
+    pub(super) async fn path_target(
+        &self,
+        path: &str,
+        env: &QueryEnv,
+    ) -> Result<Option<DeclaredTarget>, KrishivError> {
+        let id = TableIdent {
+            catalog: PATH_CATALOG.to_owned(),
+            namespace: Vec::new(),
+            name: path.to_owned(),
         };
+        let by_path = env
+            .catalog
+            .declared_catalog(PATH_CATALOG)
+            .is_some_and(|c| c.path_of(&id).is_some());
+        if !by_path {
+            return Err(unsupported("writing an iceberg table by its path"));
+        }
+        self.find_target(&id, env).await
+    }
+
+    /// `target` loaded again, through `env`'s catalogs.
+    ///
+    /// # Errors
+    /// `TABLE_OR_VIEW_NOT_FOUND` when it is gone; the catalog's failures.
+    pub(super) async fn reload_target(
+        &self,
+        target: &DeclaredTarget,
+        env: &QueryEnv,
+    ) -> Result<DeclaredTarget, KrishivError> {
+        if !target.is_path() {
+            return self.load_declared_target(&target.parts, env).await;
+        }
+        let path = &target.meta.ident.name;
+        self.path_target(path, env)
+            .await?
+            .ok_or_else(|| self.declared_not_found(&crate::iceberg_paths::relation(path)))
+    }
+
+    /// The table `id` of a declared catalog.
+    async fn find_target(
+        &self,
+        id: &TableIdent,
+        env: &QueryEnv,
+    ) -> Result<Option<DeclaredTarget>, KrishivError> {
         let Some(catalog) = env.catalog.declared_catalog(&id.catalog) else {
             return Ok(None);
         };
@@ -397,7 +475,7 @@ impl Session {
             temporary_only: false,
         };
         Ok(catalog
-            .load_table(&id, None, form)
+            .load_table(id, None, form)
             .await?
             .map(|meta| DeclaredTarget {
                 parts: meta.ident.parts(),
@@ -406,7 +484,7 @@ impl Session {
     }
 
     /// `TABLE_OR_VIEW_NOT_FOUND` for the declared name `parts`.
-    fn declared_not_found(&self, parts: &[String]) -> KrishivError {
+    pub(super) fn declared_not_found(&self, parts: &[String]) -> KrishivError {
         TableOrViewNotFound {
             relation_name: krishiv_common::names::quote_parts(parts),
             search_path: self.search_path(),
@@ -450,7 +528,7 @@ impl Session {
         target: &DeclaredTarget,
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
-        let loaded = self.load_declared_target(&target.parts, env).await?;
+        let loaded = self.reload_target(target, env).await?;
         env.catalog
             .open_write_target(&loaded.meta.ident.parts(), loaded.meta.version)
             .await
@@ -492,6 +570,10 @@ impl Session {
         // later one a concurrent `SET` could have changed.
         let mode = if !overwrite {
             WriteMode::Append
+        } else if target.is_path() {
+            // As Spark's `save` to a V2 table: `spark.sql.sources.partitionOverwriteMode` is not
+            // read, and the connector reads Iceberg's own `overwrite-mode` option.
+            WriteMode::Truncate
         } else if crate::session::partition_overwrite_is_dynamic(&analysis.env.config, options)? {
             // The session does not know the table's partitioning, and a truncate would drop the
             // partitions the rows do not reach.
@@ -501,9 +583,7 @@ impl Session {
         } else {
             WriteMode::Truncate
         };
-        let loaded = self
-            .load_declared_target(&target.parts, &analysis.env)
-            .await?;
+        let loaded = self.reload_target(target, &analysis.env).await?;
         // The rows follow the columns of `target`; a table whose columns changed since then
         // (a concurrent schema change) would take them in another order.
         refuse_changed_columns(
@@ -532,7 +612,7 @@ impl Session {
     ) -> Result<(), KrishivError> {
         let name = meta.ident.parts();
         let version = meta.version;
-        let quoted = krishiv_common::names::quote_parts(&name);
+        let quoted = quoted(&meta.ident, &name);
         let catalog = &analysis.env.catalog;
         catalog.open_write_target(&name, version).await?;
         let provider = catalog.declared_provider(&name, version).ok_or_else(|| {
@@ -542,6 +622,15 @@ impl Session {
             ))
         })?;
         if let Err(e) = provider.capabilities().check(&mode, &quoted) {
+            if is_path(&meta.ident) {
+                tracing::warn!(
+                    target: "krishiv::catalog",
+                    "the Iceberg table {quoted} cannot be written by its path: set \
+                     krishiv.iceberg.pathTables.writes = true on the cluster (error class \
+                     UNSUPPORTED_FEATURE.TABLE_OPERATION)"
+                );
+                return Err(e);
+            }
             tracing::warn!(
                 target: "krishiv::catalog",
                 catalog = %meta.ident.catalog,

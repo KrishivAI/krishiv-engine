@@ -153,6 +153,15 @@ pub trait Catalog: Send + Sync {
     fn single_part_namespace(&self) -> bool {
         false
     }
+    /// The path a table identifier of this catalog stands for, when the
+    /// catalog reads tables by path and not by name. The analyzer then asks
+    /// the access policy for the path (`Securable::Path`) in place of a
+    /// table name, so a table read by path is under the same rules as files
+    /// read by path. `None` for every catalog of names.
+    fn path_of(&self, id: &TableIdent) -> Option<String> {
+        let _ = id;
+        None
+    }
     /// What the catalog supports; the DDL commands check it before calling a
     /// method. A catalog that declares nothing is read-only.
     fn capabilities(&self) -> super::CatalogCapabilities {

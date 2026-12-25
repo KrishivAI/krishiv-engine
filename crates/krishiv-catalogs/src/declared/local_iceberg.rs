@@ -20,6 +20,8 @@ use krishiv_plan::analyzer::{
 };
 use krishiv_session::catalog_registry::{DeclaredTable, LoadedDeclared, ScanInputs};
 
+use super::hadoop_commit::METADATA_PATH;
+use super::path_tables::{Root, RootedPaths};
 use super::table::{OpenTable, open_iceberg};
 use super::{quoted, unsupported};
 use crate::location::{LocationPolicy, check_location};
@@ -47,7 +49,7 @@ pub(super) struct MetadataReader<'a> {
     pub(super) catalog: &'a str,
     /// The catalog kind as errors name it ("SQL catalog").
     pub(super) kind: &'a str,
-    pub(super) policy: &'a dyn LocationPolicy,
+    pub(super) policy: &'a (dyn LocationPolicy + Send + Sync),
     pub(super) max_bytes: u64,
 }
 
@@ -91,19 +93,33 @@ impl MetadataReader<'_> {
         file.take(self.max_bytes.saturating_add(1))
             .read_to_end(&mut bytes)
             .map_err(|e| fail(format!("its metadata file cannot be read ({})", e.kind())))?;
+        self.parse(&bytes, relation)
+    }
+
+    /// The metadata document in `bytes`, the whole of a metadata file.
+    ///
+    /// # Errors
+    /// [`Self::read`]'s for what the file holds.
+    pub(super) fn parse(
+        &self,
+        bytes: &[u8],
+        relation: &str,
+    ) -> Result<IcebergMetadata, KrishivError> {
+        let fail = |reason: String| failure(self.catalog, relation, reason);
         self.check_size(bytes.len(), relation)?;
+        let mut json = Cow::Borrowed(bytes);
         // `write.metadata.compression-codec = gzip` (PyIceberg and Iceberg Java write `*.gz.metadata.json`). The cap
         // holds for the document too: a small file can expand without bound.
         if bytes.starts_with(&[0x1f, 0x8b]) {
-            let mut json = Vec::new();
-            flate2::read::GzDecoder::new(bytes.as_slice())
+            let mut document = Vec::new();
+            flate2::read::GzDecoder::new(bytes)
                 .take(self.max_bytes.saturating_add(1))
-                .read_to_end(&mut json)
+                .read_to_end(&mut document)
                 .map_err(|e| fail(format!("its metadata file does not decompress ({e})")))?;
-            self.check_size(json.len(), relation)?;
-            bytes = json;
+            self.check_size(document.len(), relation)?;
+            json = Cow::Owned(document);
         }
-        let value = serde_json::from_slice(&bytes)
+        let value = serde_json::from_slice(&json)
             .map_err(|e| fail(format!("its metadata file is not JSON ({e})")))?;
         IcebergMetadata::from_json(value)
     }
@@ -113,7 +129,12 @@ impl MetadataReader<'_> {
         if u64::try_from(len).unwrap_or(u64::MAX) <= self.max_bytes {
             return Ok(());
         }
-        Err(KrishivCatalogLimitExceeded {
+        Err(self.too_large(relation))
+    }
+
+    /// The refusal of a metadata file past `max_bytes`.
+    pub(super) fn too_large(&self, relation: &str) -> KrishivError {
+        KrishivCatalogLimitExceeded {
             source: format!(
                 "The metadata file of {relation} in the {} {}",
                 self.kind,
@@ -123,7 +144,7 @@ impl MetadataReader<'_> {
             value: self.max_bytes.to_string(),
             config: "krishiv.catalog.maxMetadataBytes".to_owned(),
         }
-        .into())
+        .into()
     }
 }
 
@@ -222,9 +243,29 @@ pub(super) fn loaded(
     what: &'static str,
     committer: Option<Arc<dyn PointerStore>>,
 ) -> Result<LoadedDeclared, KrishivError> {
+    loaded_within(catalog, id, version, found, relation, what, committer, None)
+}
+
+/// [`loaded`], with every file of the table confined to `root` when there is one (a table opened by its path).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "`loaded`'s, which names each of them, and the root"
+)]
+pub(super) fn loaded_within(
+    catalog: &str,
+    id: &TableIdent,
+    version: Option<TableVersion>,
+    found: Found,
+    relation: String,
+    what: &'static str,
+    committer: Option<Arc<dyn PointerStore>>,
+    root: Option<Arc<dyn Root>>,
+) -> Result<LoadedDeclared, KrishivError> {
     let spec = version.map_or(VersionSpec::Current, |v| VersionSpec::Id(v.0));
     let (meta, snapshot_id) = described(catalog, id, &found.metadata, &spec)?;
     let table = LocalTable {
+        catalog: catalog.to_owned(),
+        root,
         relation,
         namespace: id.namespace.clone(),
         name: id.name.clone(),
@@ -265,6 +306,8 @@ pub(super) fn staged(
         metadata.location().trim_end_matches('/')
     );
     let table = LocalTable {
+        catalog: catalog.to_owned(),
+        root: None,
         relation,
         namespace: id.namespace.clone(),
         name: id.name.clone(),
@@ -283,6 +326,9 @@ pub(super) fn staged(
 
 /// One loaded table of a catalog without a server, read at the version it was loaded at.
 struct LocalTable {
+    catalog: String,
+    /// The directory every file of the table has to lie in, for a table opened by its path.
+    root: Option<Arc<dyn Root>>,
     relation: String,
     namespace: Vec<String>,
     name: String,
@@ -306,12 +352,81 @@ impl std::fmt::Debug for LocalTable {
     }
 }
 
+/// The properties that place a table's data files.
+const DATA_PATHS: [&str; 3] = [
+    "write.data.path",
+    "write.object-storage.path",
+    "write.folder-storage.path",
+];
+
+impl LocalTable {
+    /// Refuses a write to a table opened by its path that would leave its directory `root`, or that the commit there
+    /// does not carry out.
+    fn check_path_write(&self, root: &dyn Root) -> Result<(), KrishivError> {
+        let metadata = &self.found.metadata;
+        let location = as_uri(metadata.location());
+        check_location(&self.catalog, &self.relation, &location, root)?;
+        let fail = |reason: &str| Err(failure(&self.catalog, &self.relation, reason.to_owned()));
+        if !root.is_at(&location) {
+            return fail("its metadata names another directory as the table's location");
+        }
+        let properties = metadata.properties();
+        for path in DATA_PATHS.iter().filter_map(|p| properties.get(*p)) {
+            check_location(&self.catalog, &self.relation, &as_uri(path), root)?;
+        }
+        if properties.contains_key(METADATA_PATH) {
+            return Err(unsupported(format!(
+                "writing the Iceberg table {} by its path while it sets {METADATA_PATH}",
+                self.relation
+            )));
+        }
+        let on = |key: &str, off: &str| {
+            properties
+                .get(key)
+                .is_some_and(|v| !v.trim().eq_ignore_ascii_case(off))
+        };
+        for (key, off) in [
+            ("write.metadata.compression-codec", "none"),
+            // The clean-up after a commit does not run for a table opened by its path.
+            ("write.metadata.delete-after-commit.enabled", "false"),
+        ] {
+            if on(key, off) {
+                return Err(unsupported(format!(
+                    "writing the Iceberg table {} by its path while its property {key} is not {off}",
+                    self.relation
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl DeclaredTable for LocalTable {
+    fn check_write_target(&self) -> Result<(), KrishivError> {
+        match &self.root {
+            None => Ok(()),
+            Some(_) if self.committer.is_none() => Err(unsupported(
+                "writing an Iceberg table by its path (krishiv.iceberg.pathTables.writes is off; only the \
+                 cluster's configuration sets it)"
+                    .to_owned(),
+            )),
+            Some(root) => self.check_path_write(&**root),
+        }
+    }
+
     fn open(
         self: Arc<Self>,
-        inputs: ScanInputs,
+        mut inputs: ScanInputs,
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
         Box::pin(async move {
+            if let Some(root) = &self.root {
+                inputs.paths = Arc::new(RootedPaths::new(
+                    Arc::clone(&inputs.paths),
+                    Arc::clone(root),
+                    &self.catalog,
+                    &self.relation,
+                ));
+            }
             let registration =
                 StorageRegistration::new(inputs.io.clone(), Arc::clone(&inputs.paths));
             let table = OpenTable {

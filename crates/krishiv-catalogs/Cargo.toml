@@ -46,6 +46,7 @@ session = [
     "dep:krishiv-types",
     "dep:krishiv-exec",
     "dep:krishiv-connectors-iceberg",
+    "dep:krishiv-io",
     "dep:async-trait",
     "dep:flate2",
     "dep:libc",
