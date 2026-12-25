@@ -19,8 +19,10 @@ use krishiv_stream::sinks::foreach::{
 };
 use krishiv_stream::sinks::memory::{MemorySink, OutputMode as MemoryMode};
 use krishiv_stream::sources::rate::RateMicroBatchSource;
+use krishiv_stream::sources::rate_per_second::RateSource;
+use krishiv_stream::sources::socket::SocketSource;
 use krishiv_stream::trigger::StreamTrigger;
-use krishiv_stream::{ReadLimit, StreamSink};
+use krishiv_stream::{ReadLimit, StreamSink, StreamSource};
 use krishiv_types::stream::{SinkId, SourceId};
 
 use super::StreamingQuery;
@@ -162,23 +164,46 @@ fn source(
     scan: &StreamSourcePlan,
 ) -> Result<(SourceBinding, SourceFacts), KrishivError> {
     let id = SourceId(0);
+    let bound = |source: Arc<dyn StreamSource>, format: &str| {
+        (
+            SourceBinding {
+                source,
+                columns: (0..scan.output.len()).collect(),
+            },
+            SourceFacts {
+                id,
+                name: format.to_owned(),
+                supports_available_now: false,
+                read_limit: None,
+            },
+        )
+    };
     match &scan.source {
         ReadSource::Files {
             format, options, ..
         } if format == "rate-micro-batch" => {
             let source = RateMicroBatchSource::try_new(id, &plain(options)?)?;
-            Ok((
-                SourceBinding {
-                    source: Arc::new(source),
-                    columns: (0..scan.output.len()).collect(),
-                },
-                SourceFacts {
-                    id,
-                    name: format.clone(),
-                    supports_available_now: false,
-                    read_limit: None,
-                },
-            ))
+            Ok(bound(Arc::new(source), format))
+        }
+        ReadSource::Files {
+            format, options, ..
+        } if format == "rate" => {
+            let source = RateSource::try_new(id, &plain(options)?)?;
+            Ok(bound(Arc::new(source), format))
+        }
+        ReadSource::Files {
+            format, options, ..
+        } if format == "socket" => {
+            // The source opens a plain TCP connection, which the policy's connector never sees.
+            if session.state.runtime.egress_policy().enforced() {
+                return Err(crate::streaming::unsupported(
+                    "the `socket` source while an egress policy (krishiv.io.egress.*) is enforced: it connects to \
+                     its host directly and cannot follow the policy"
+                        .into(),
+                ));
+            }
+            let source = SocketSource::try_new(id, &plain(options)?)?;
+            Ok(bound(Arc::new(source), format))
         }
         ReadSource::Files { format, .. } => Err(crate::streaming::unsupported(format!(
             "running a streaming query over the `{format}` source"
@@ -309,7 +334,7 @@ fn print(text: &str) {
 }
 
 /// Options as text. No source or sink here takes a secret, so one is refused, not shown.
-fn plain(
+pub(crate) fn plain(
     options: &BTreeMap<String, OptionValue>,
 ) -> Result<BTreeMap<String, String>, KrishivError> {
     options

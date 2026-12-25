@@ -7,6 +7,7 @@ use krishiv_common::error::{InternalError, InvalidLogVersionMaxSupportedVersion,
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_file::{self, CheckpointFileError, WriterId};
+use crate::source_ids::{SourceEntry, check_sources};
 
 /// The format version of the three generation files.
 pub const GENERATION_FORMAT_VERSION: u16 = 1;
@@ -85,6 +86,12 @@ pub struct GenerationRestore {
     pub restored_from: Option<u64>,
     /// Set after a fall-back.
     pub fall_back: Option<FallBack>,
+    /// The run's sources in plan order (design D9).
+    #[serde(with = "crate::source_ids::entries")]
+    pub sources: Vec<SourceEntry>,
+    /// The id the next new source gets: ids are never given twice, so the newest `.restore` is
+    /// never deleted.
+    pub next_source_id: u32,
 }
 
 /// Why a generation ended (S0 §5.1 r28).
@@ -137,7 +144,7 @@ pub struct GenerationEnd {
 }
 
 macro_rules! file_codec {
-    ($ty:ty, $kind:expr, $suffix:expr) => {
+    ($ty:ty, $kind:expr, $suffix:expr, $check:expr) => {
         impl $ty {
             /// The file's path under the checkpoint root.
             #[must_use]
@@ -156,22 +163,33 @@ macro_rules! file_codec {
             /// Reads the file.
             ///
             /// # Errors
-            /// [`CheckpointFileError`] for a damaged file or an unreadable version.
+            /// [`CheckpointFileError`] for a damaged file, an unreadable version or a content that
+            /// contradicts itself.
             pub fn decode(bytes: &[u8]) -> Result<Self, CheckpointFileError> {
                 checkpoint_file::decode(
                     $kind,
                     GENERATION_MIN_FORMAT_VERSION..=GENERATION_FORMAT_VERSION,
                     bytes,
                 )
-                .map(|(_, v)| v)
+                .and_then(|(_, v): (_, Self)| {
+                    let check: fn(&Self) -> Result<(), String> = $check;
+                    check(&v).map_err(|message| CheckpointFileError::Body {
+                        kind: $kind,
+                        message,
+                        written_by: None,
+                    })?;
+                    Ok(v)
+                })
             }
         }
     };
 }
 
-file_codec!(GenerationStart, START, "");
-file_codec!(GenerationRestore, RESTORE, ".restore");
-file_codec!(GenerationEnd, END, ".end");
+file_codec!(GenerationStart, START, "", |_| Ok(()));
+file_codec!(GenerationRestore, RESTORE, ".restore", |r| {
+    check_sources(&r.sources, Some(r.next_source_id))
+});
+file_codec!(GenerationEnd, END, ".end", |_| Ok(()));
 
 /// What a start read of one earlier generation, for [`check_downgrade`].
 #[derive(Debug, Clone, PartialEq, Eq)]

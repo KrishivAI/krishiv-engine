@@ -54,7 +54,7 @@ fn is_known(name: &str) -> bool {
 
 /// Whether the engine itself reads `name` as a stream, so that no connector can take the name.
 pub(crate) fn is_built_in(name: &str) -> bool {
-    matches!(name, "rate" | "rate-micro-batch") || is_file_format(name)
+    matches!(name, "rate" | "rate-micro-batch" | "socket") || is_file_format(name)
 }
 
 /// Whether `name` (from [`provider`]) is a file format.
