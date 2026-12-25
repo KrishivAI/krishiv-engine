@@ -288,9 +288,10 @@ impl AsOf {
         into: &mut BTreeMap<(Vec<u8>, Option<Vec<u8>>), i64>,
     ) -> Result<()> {
         for (entry, key_len) in affected {
-            let Some(weight) = self.left.set.weight(entry) else {
+            let weight = self.left.set.weight(entry);
+            if weight == 0 {
                 continue;
-            };
+            }
             let (key, rest) = entry.split_at_checked(*key_len).unwrap_or((entry, &[]));
             let left = split(rest)?;
             let right = self.best(key, left, accept)?;

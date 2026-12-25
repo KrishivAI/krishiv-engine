@@ -266,11 +266,6 @@ impl WeightedSet {
             .map(move |(k, &w)| (k.get(norm_key.len()..).unwrap_or(&[]), w))
     }
 
-    /// The stored weight of one full state key.
-    pub(super) fn weight(&self, key: &[u8]) -> Option<i64> {
-        self.entries.get(key).copied()
-    }
-
     /// The entries whose full state key is at least `from` and below `to` (`None`: to the end), in key order.
     /// Empty when `to` is not above `from`.
     pub(super) fn range<'a>(
