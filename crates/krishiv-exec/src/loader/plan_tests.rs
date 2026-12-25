@@ -70,7 +70,12 @@ fn edited(from: &str, to: &str) -> Vec<u8> {
 
 fn refusal(bytes: &[u8]) -> String {
     let error = LoaderPlan::from_bytes(bytes).unwrap_err();
-    error.to_string()
+    let text = error.to_string();
+    assert!(
+        text.contains("KRISHIV_ML_LOADER.INVALID_PLAN_FILE"),
+        "{text}"
+    );
+    text
 }
 
 #[test]
@@ -217,7 +222,9 @@ fn a_plan_is_outdated_when_the_query_reads_something_else() {
     plan.check_current(&[hash(2, "cd"), hash(1, "ab")], &settings)
         .unwrap();
     let reason = |now: &[ReadHash], settings: &BTreeMap<_, _>| {
-        plan.check_current(now, settings).unwrap_err().to_string()
+        let text = plan.check_current(now, settings).unwrap_err().to_string();
+        assert!(text.contains("KRISHIV_ML_LOADER.PLAN_OUTDATED"), "{text}");
+        text
     };
     assert!(reason(&[hash(1, "cd")], &settings).contains("reads other columns"));
     assert!(reason(&[hash(2, "ab")], &settings).contains("version 1"));
