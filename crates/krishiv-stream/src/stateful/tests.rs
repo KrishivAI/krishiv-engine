@@ -781,14 +781,19 @@ impl ProcessorCaller for Checks {
             state.define(variable("map", VariableKind::Map))?;
             let twice = condition(state.define(variable("list", VariableKind::Value)));
             assert!(
-                twice.contains("DUPLICATE_STATE_VARIABLE_DEFINED"),
+                twice.contains("STATEFUL_PROCESSOR_DUPLICATE_STATE_VARIABLE_DEFINED"),
                 "{twice}"
             );
             let mut no_key = variable("bad", VariableKind::Map);
             no_key.key_schema = None;
             assert!(state.define(no_key).is_err());
             let early = condition(state.register_timer(1).await);
-            assert!(early.contains("INVALID_HANDLE_STATE"), "{early}");
+            assert!(
+                early.contains(
+                    "STATEFUL_PROCESSOR_CANNOT_PERFORM_OPERATION_WITH_INVALID_HANDLE_STATE"
+                ),
+                "{early}"
+            );
             Ok(())
         })
     }
@@ -804,7 +809,12 @@ impl ProcessorCaller for Checks {
                 return Ok(CallStep::Done); // `Complete` has no keys.
             }
             let late = condition(state.define(variable("late", VariableKind::Value)));
-            assert!(late.contains("INVALID_HANDLE_STATE"), "{late}");
+            assert!(
+                late.contains(
+                    "STATEFUL_PROCESSOR_CANNOT_PERFORM_OPERATION_WITH_INVALID_HANDLE_STATE"
+                ),
+                "{late}"
+            );
             assert!(state.set_key(1).is_err());
             assert!(state.list_len(list).await.is_err(), "no current key");
             state.set_key(0)?;
@@ -822,9 +832,15 @@ impl ProcessorCaller for Checks {
             state.list_put(list, &items[1..]).await?;
             assert_eq!(state.list_len(list).await?, 1);
             let empty = condition(state.list_append(list, &[]).await);
-            assert!(empty.contains("EMPTY_LIST_VALUE"), "{empty}");
+            assert!(
+                empty.contains("ILLEGAL_STATE_STORE_VALUE.EMPTY_LIST_VALUE"),
+                "{empty}"
+            );
             let empty = condition(state.list_put(list, &[]).await);
-            assert!(empty.contains("EMPTY_LIST_VALUE"), "{empty}");
+            assert!(
+                empty.contains("ILLEGAL_STATE_STORE_VALUE.EMPTY_LIST_VALUE"),
+                "{empty}"
+            );
             assert_eq!(
                 state.list_len(list).await?,
                 1,
@@ -886,7 +902,10 @@ async fn timers_need_a_time_mode() {
     task.start(0, at_ms(1)).await;
     task.feed(0, &rows(&[(1, 1, None)]));
     let error = condition(task.end(0, BarrierKind::Checkpoint).await);
-    assert!(error.contains("INVALID_TIME_MODE"), "{error}");
+    assert!(
+        error.contains("STATEFUL_PROCESSOR_CANNOT_PERFORM_OPERATION_WITH_INVALID_TIME_MODE"),
+        "{error}"
+    );
 }
 
 #[tokio::test]
