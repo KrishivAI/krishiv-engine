@@ -13,6 +13,7 @@ use krishiv_state::{StateHandle, StateNamespace, VerifyDepth, VerifyError};
 use super::super::store::MemoryCheckpointStore;
 use super::*;
 use crate::checkpoint_file::WriterId;
+use crate::log_entry::{EntryBody, EntryHeader, StartBody, encode_entry, entry_path};
 use crate::manifest::tests::sample;
 use krishiv_types::stream::EpochId;
 
@@ -88,7 +89,8 @@ impl Clock for Jump {
     }
 }
 
-/// Lands the manifest of `epoch` by `generation`, naming the handles `names`.
+/// Lands the checkpoint of `epoch` by `generation` at the slot of the same number, naming the
+/// handles `names`.
 async fn land(store: &MemoryCheckpointStore, epoch: u64, generation: u32, names: &[&[u8]]) {
     let mut manifest = sample();
     manifest.epoch = EpochId(epoch);
@@ -100,9 +102,12 @@ async fn land(store: &MemoryCheckpointStore, epoch: u64, generation: u32, names:
             .map(|h| StateSnapshot::new(first.namespace.clone(), 0..4096, "memory", 1, h))
             .collect();
     }
-    let bytes = manifest.encode(WriterId::random()).unwrap();
+    let start = EntryHeader::start(None, None, generation);
+    let header = EntryHeader::checkpoint(&start, None, generation, EpochId(epoch));
+    let body = EntryBody::Checkpoint(Box::new(manifest));
+    let bytes = encode_entry(&header, &body, WriterId::random()).unwrap();
     store
-        .put_if_absent(&Manifest::path(EpochId(epoch)), &bytes)
+        .put_if_absent(&entry_path(epoch), &bytes)
         .await
         .unwrap();
 }
@@ -144,7 +149,7 @@ async fn a_sweep_waits_for_this_generations_manifest_and_names_every_one_on_file
 async fn an_unreadable_manifest_stops_the_sweep() {
     let (store, backend, sweeper) = sweeper(4);
     land(&store, 10, 4, &[b"a"]).await;
-    let torn = Manifest::path(EpochId(9));
+    let torn = entry_path(9);
     store.put_if_absent(&torn, b"torn").await.unwrap();
     match sweeper.sweep().await {
         SweepOutcome::UnreadableManifest(path) => assert_eq!(path, torn),
@@ -168,6 +173,25 @@ async fn an_older_generation_leaves_the_sweep_to_the_newer_one() {
 }
 
 #[tokio::test]
+async fn a_newer_generations_start_alone_ends_the_sweep() {
+    let (store, backend, sweeper) = sweeper(4);
+    land(&store, 10, 4, &[b"a"]).await;
+    let body = EntryBody::Start(StartBody {
+        update_id: None,
+        expected_checkpoint: None,
+    });
+    let bytes = encode_entry(
+        &EntryHeader::start(None, None, 5),
+        &body,
+        WriterId::random(),
+    )
+    .unwrap();
+    store.put_if_absent(&entry_path(11), &bytes).await.unwrap();
+    assert!(matches!(sweeper.sweep().await, SweepOutcome::Superseded));
+    assert!(backend.sweeps.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_failed_sweep_is_reported_and_tried_again_a_period_later() {
     let (store, backend, sweeper) = sweeper(4);
     land(&store, 10, 4, &[b"a"]).await;
@@ -175,7 +199,7 @@ async fn a_failed_sweep_is_reported_and_tried_again_a_period_later() {
     let next = {
         let other = MemoryCheckpointStore::new();
         land(&other, 11, 5, &[b"b"]).await;
-        other.get(&Manifest::path(EpochId(11))).unwrap()
+        other.get(&entry_path(11)).unwrap()
     };
     *backend.fail.lock().unwrap() = true;
     let start = Instant::now();
@@ -192,7 +216,7 @@ async fn a_failed_sweep_is_reported_and_tried_again_a_period_later() {
             *backend.fail.lock().unwrap() = false;
             if seen.len() == 2 {
                 store
-                    .put_if_absent(&Manifest::path(EpochId(11)), &next)
+                    .put_if_absent(&entry_path(11), &next)
                     .now_or_never()
                     .unwrap()
                     .unwrap();

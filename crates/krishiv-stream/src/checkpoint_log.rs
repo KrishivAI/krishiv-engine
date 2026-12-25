@@ -1,19 +1,40 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The typed layer over a [`CheckpointRoot`] (design D7): manifests and the three generation
-//! files, each created once by one generation's writer, listed and read back for a start
-//! (S0 §5.4). After S2 merges, S2's record and cut codec moves in here and the root becomes the
+//! The typed layer over a [`CheckpointRoot`] (design D7): the log's entries (`log/<n>.json`),
+//! the hints to its newest checkpoint and the three generation files, each created once by one
+//! generation's writer, listed and read back for a start (S0 §5.4), and the files a start plans
+//! its replay on. After S2 merges, S2's record and cut codec moves in here and the root becomes the
 //! object-store implementation of its `CheckpointStore`; this layer's API stays.
 //!
 //! A read keeps two failures apart: the store's error (the start fails, nothing is decided) and a
-//! file that does not decode (a [`CheckpointFileError`], which recovery weighs: a damaged manifest
-//! may be fallen back from, an intact newer one may not).
+//! file that does not decode (a [`CheckpointFileError`], which recovery weighs: a damaged
+//! checkpoint may be fallen back from, an intact newer one may not).
 
 use krishiv_common::error::KrishivError;
+use krishiv_types::stream::{EpochId, SourceSplit};
 
-use crate::checkpoint_file::{CheckpointFileError, WriterId};
+use crate::checkpoint_file::{CheckpointFileError, WriterId, concurrent_update};
 use crate::checkpoint_root::CheckpointRoot;
 use crate::generation::{self, GenerationEnd, GenerationFiles, GenerationRestore, GenerationStart};
+use crate::log_entry::{
+    EntryBody, EntryHeader, EntryKind, LOG_DIR, decode_entry, encode_entry, entry_path, entry_slot,
+};
+use crate::log_view::LogView;
 use crate::manifest::Manifest;
+use crate::record::{EpochCut, RecordHeader, cut_path, decode_record, record_path};
+use crate::recovery::{ReplayFiles, StoredRecord};
+
+/// The directory of the hints: empty files, named by the slot of a durable checkpoint.
+pub(crate) const HINT_DIR: &str = "log-hints";
+
+pub(crate) fn hint_path(slot: u64) -> String {
+    format!("{HINT_DIR}/{slot:020}")
+}
+
+pub(crate) fn hint_slot(name: &str) -> Option<u64> {
+    (name.len() == 20 && name.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| name.parse().ok())
+        .flatten()
+}
 
 /// A checkpoint root as one generation sees it: every file it creates carries `writer`.
 #[derive(Debug, Clone)]
@@ -35,43 +56,247 @@ impl CheckpointLog {
         self.writer
     }
 
-    /// Creates `manifests/<e>.json` (S0 §5.3).
+    /// Creates the log entry `slot`: `false` when another writer's entry is there. An entry with
+    /// identical bytes is this writer's own create.
     ///
     /// # Errors
-    /// `CONCURRENT_STREAM_LOG_UPDATE` when another writer created it; the store's error.
-    pub async fn create_manifest(&self, manifest: &Manifest) -> Result<(), KrishivError> {
-        let bytes = manifest.encode(self.writer)?;
-        self.root
-            .create(&Manifest::path(manifest.epoch), bytes)
-            .await
+    /// The store's error; an entry that does not encode.
+    pub async fn create_entry(
+        &self,
+        slot: u64,
+        header: &EntryHeader,
+        body: &EntryBody,
+    ) -> Result<bool, KrishivError> {
+        let bytes = encode_entry(header, body, self.writer)?;
+        self.root.create_if_free(&entry_path(slot), bytes).await
     }
 
-    /// The epochs that have a manifest file, ascending. Other names in `manifests/` are ignored.
+    /// The entries' slots from `from` on (`None`: all of them), ascending. Other names in `log/`
+    /// are ignored. Listed until two lists agree on the newest one: a local directory's listing
+    /// is not one moment's.
     ///
     /// # Errors
     /// The store's error.
-    pub async fn manifest_epochs(&self) -> Result<Vec<u64>, KrishivError> {
-        let mut epochs: Vec<u64> = self
+    pub async fn slots(&self, from: Option<u64>) -> Result<Vec<u64>, KrishivError> {
+        let mut last = self.list_slots(from).await?;
+        loop {
+            let again = self.list_slots(from).await?;
+            if again.last() == last.last() {
+                return Ok(again);
+            }
+            last = again;
+        }
+    }
+
+    async fn list_slots(&self, from: Option<u64>) -> Result<Vec<u64>, KrishivError> {
+        let names = match from.and_then(|slot| slot.checked_sub(1)) {
+            None => self.root.list(LOG_DIR).await?,
+            Some(before) => {
+                let path = entry_path(before);
+                let name = path.rsplit('/').next().unwrap_or_default();
+                self.root.list_after(LOG_DIR, name).await?
+            }
+        };
+        let mut slots: Vec<u64> = names.iter().filter_map(|name| entry_slot(name)).collect();
+        slots.sort_unstable();
+        Ok(slots)
+    }
+
+    /// The highest hint: the slot of a durable checkpoint, from which a start lists `log/`.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn hint(&self) -> Result<Option<u64>, KrishivError> {
+        Ok(self.hints().await?.into_iter().max())
+    }
+
+    async fn hints(&self) -> Result<Vec<u64>, KrishivError> {
+        Ok(self
             .root
-            .list("manifests")
+            .list(HINT_DIR)
             .await?
             .iter()
-            .filter_map(|name| name.strip_suffix(".json")?.parse().ok())
-            .collect();
-        epochs.sort_unstable();
-        Ok(epochs)
+            .filter_map(|name| hint_slot(name))
+            .collect())
     }
 
-    /// Reads `manifests/<epoch>.json`: `None` when absent, the decode error when it does not read.
+    /// Creates the hint of the durable checkpoint in entry `slot`. A hint only shortens a start's
+    /// listing, so a caller may ignore the error.
     ///
     /// # Errors
     /// The store's error.
-    pub async fn manifest(
+    pub async fn create_hint(&self, slot: u64) -> Result<(), KrishivError> {
+        self.root.create(&hint_path(slot), Vec::new()).await
+    }
+
+    /// Deletes the hints below `below`.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn clear_hints(&self, below: u64) -> Result<(), KrishivError> {
+        for slot in self.hints().await? {
+            if slot < below {
+                self.root.delete(&hint_path(slot)).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads the next entry of `view`, newest first: `false` when none is left.
+    ///
+    /// # Errors
+    /// `CONCURRENT_STREAM_LOG_UPDATE` when a listed entry is gone (a running query's retention
+    /// deleted it); the store's error.
+    pub async fn read_next(&self, view: &mut LogView) -> Result<bool, KrishivError> {
+        let Some(slot) = view.next_unread() else {
+            return Ok(false);
+        };
+        let path = entry_path(slot);
+        let Some(bytes) = self.root.get(&path).await? else {
+            return Err(concurrent_update(&path));
+        };
+        view.push(&bytes);
+        Ok(true)
+    }
+
+    /// The entry above `slot` that decides whether the start at `slot` stands: `true` with the
+    /// newest `start`, `fence` or `sealed` one, `false` when only others (or unreadable ones) are
+    /// there.
+    ///
+    /// # Errors
+    /// When the store fails.
+    pub async fn above(&self, slot: u64) -> Result<Option<(u64, bool)>, KrishivError> {
+        let mut other = None;
+        for s in self
+            .slots(Some(slot))
+            .await?
+            .into_iter()
+            .rev()
+            .filter(|s| *s > slot)
+        {
+            let entry = self
+                .root
+                .get(&entry_path(s))
+                .await?
+                .map(|b| decode_entry(&b));
+            if let Some(Ok(e)) = entry
+                && e.kind != EntryKind::Checkpoint
+            {
+                return Ok(Some((s, true)));
+            }
+            other.get_or_insert((s, false));
+        }
+        Ok(other)
+    }
+
+    /// The log as a start sees it: listed from the highest hint and read down to the newest
+    /// checkpoint, or from the first entry when the hint does not lead to a readable one.
+    ///
+    /// # Errors
+    /// As [`read_next`](Self::read_next).
+    pub async fn view(&self) -> Result<LogView, KrishivError> {
+        let hint = self.hint().await?;
+        let mut view = LogView::new(self.slots(hint).await?, hint);
+        self.read_to_checkpoint(&mut view).await?;
+        if view.needs_whole_log() && !self.extend(&mut view).await? {
+            view = LogView::new(self.slots(None).await?, None);
+        }
+        self.read_to_checkpoint(&mut view).await?;
+        Ok(view)
+    }
+
+    /// Lists the whole log for `view` and keeps what was read; `false` when the log has a newer
+    /// entry by now, so what `view` says is out of date.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn extend(&self, view: &mut LogView) -> Result<bool, KrishivError> {
+        Ok(view.extend(self.slots(None).await?))
+    }
+
+    async fn read_to_checkpoint(&self, view: &mut LogView) -> Result<(), KrishivError> {
+        while view.candidates().next().is_none() && self.read_next(view).await? {}
+        Ok(())
+    }
+
+    /// Reads the epoch record of `epoch`: `None` when absent, the decode error when it does not
+    /// read.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn record(
         &self,
-        epoch: u64,
-    ) -> Result<Option<Result<Manifest, CheckpointFileError>>, KrishivError> {
-        let path = format!("manifests/{epoch}.json");
-        Ok(self.root.get(&path).await?.map(|b| Manifest::decode(&b)))
+        epoch: EpochId,
+    ) -> Result<Option<Result<StoredRecord, CheckpointFileError>>, KrishivError> {
+        Ok(self.root.get(&record_path(epoch)).await?.map(|bytes| {
+            Ok(StoredRecord {
+                header: RecordHeader::decode(epoch, &bytes)?,
+                record: decode_record(epoch, &bytes)?.body,
+            })
+        }))
+    }
+
+    /// What a start from `restored` plans its replay on: the records, cuts and commit markers
+    /// above it. `required` is the newest checkpoint's epoch after a fall-back to an older one.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn replay_files(
+        &self,
+        restored: Option<&Manifest>,
+        required: Option<EpochId>,
+    ) -> Result<ReplayFiles, KrishivError> {
+        let from = restored.map(|m| m.epoch);
+        let above = |epoch: EpochId| from.is_none_or(|from| epoch > from);
+        let mut files = ReplayFiles {
+            restored: from,
+            required,
+            ..ReplayFiles::default()
+        };
+        if let Some(m) = restored {
+            files.positioned.extend(m.source_offsets.keys().cloned());
+            for (source, splits) in &m.ended_splits {
+                files
+                    .positioned
+                    .extend(splits.iter().map(|split| SourceSplit {
+                        source: source.clone(),
+                        split: split.clone(),
+                    }));
+            }
+        }
+        for name in self.root.list("epochs").await? {
+            let Some(stem) = name.strip_suffix(".json") else {
+                continue;
+            };
+            let (number, is_cut) = match stem.strip_suffix(".cut") {
+                Some(number) => (number, true),
+                None => (stem, false),
+            };
+            let Ok(epoch) = number.parse().map(EpochId) else {
+                continue;
+            };
+            files.newest_name = files.newest_name.max(Some(epoch));
+            if !above(epoch) {
+                continue;
+            }
+            // A file gone since the listing is left out: the plan refuses it if it is needed.
+            if is_cut {
+                if let Some(bytes) = self.root.get(&cut_path(epoch)).await? {
+                    let cut = EpochCut::decode(epoch, &bytes).map(|cut| cut.body);
+                    files.cuts.insert(epoch, cut);
+                }
+            } else if let Some(record) = self.record(epoch).await? {
+                files.records.insert(epoch, record);
+            }
+        }
+        files.markers = self
+            .commit_epochs()
+            .await?
+            .into_iter()
+            .map(EpochId)
+            .filter(|epoch| above(*epoch))
+            .collect();
+        Ok(files)
     }
 
     /// Creates `generations/<g>` (S0 §5.4 step 2).

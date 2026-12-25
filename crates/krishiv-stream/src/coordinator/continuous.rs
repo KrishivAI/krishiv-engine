@@ -66,9 +66,8 @@ use super::source_commit::SourceCommits;
 use super::store::CheckpointStore;
 use super::watermark::{TaskAck, WatermarkTracker};
 use super::write::{Write, WriteDone, WriteKind};
-use crate::manifest::Manifest;
 use crate::marker::{encode_marker, marker_path};
-use crate::record::{EpochCut, cut_path, encode_record, record_path};
+use crate::record::{EpochCut, RecordHeader, cut_path, encode_record, record_path};
 use crate::source::ReadUnit;
 use crate::task::{AckKind, SourceControl};
 use krishiv_types::stream::SourceOffset;
@@ -109,6 +108,9 @@ pub struct ContinuousLoop<'a> {
     start_timestamp_us: i64,
     /// The next epoch to open.
     next: EpochId,
+    /// The epoch the next record follows (its `prev_epoch`): the last one opened or replayed here,
+    /// at first the restored one.
+    prev_epoch: Option<EpochId>,
     /// The newest open epoch's context, sent in the request of the epoch before it (R10).
     contexts: BTreeMap<EpochId, Arc<EpochContext>>,
     /// Open epochs whose record landed (R10).
@@ -117,6 +119,15 @@ pub struct ContinuousLoop<'a> {
     injected: VecDeque<EpochId>,
     /// The oldest epoch not forgotten.
     oldest: EpochId,
+    /// A planned replay's epochs: its stored records and the first new epoch
+    /// ([`Resume::first_new`]). Epochs between them do not exist. Empty without a plan.
+    chain: BTreeSet<EpochId>,
+    /// [`Resume::b_max`]: no epoch up to it is a checkpoint again.
+    b_max: Option<EpochId>,
+    /// The first checkpoint epoch above `b_max`, once open: its manifest closes the commit group.
+    first_checkpoint: Option<EpochId>,
+    /// [`Resume::starts`].
+    starts: Offsets,
     /// Per open epoch, the units of the splits its record starts, per task: sent with the
     /// request that opens the epoch (R2).
     assigning: BTreeMap<EpochId, BTreeMap<TaskId, Vec<(SourceSplit, ReadUnit)>>>,
@@ -188,10 +199,15 @@ impl<'a> ContinuousLoop<'a> {
             elapsed: Duration::ZERO,
             start_timestamp_us: 0,
             next: first,
+            prev_epoch: None,
             contexts: BTreeMap::new(),
             landed: BTreeSet::new(),
             injected: VecDeque::new(),
             oldest: first,
+            chain: BTreeSet::new(),
+            b_max: None,
+            first_checkpoint: None,
+            starts: Offsets::new(),
             assigning: BTreeMap::new(),
             positions: Offsets::new(),
             moved: Offsets::new(),
@@ -222,7 +238,8 @@ impl<'a> ContinuousLoop<'a> {
     /// `INTERNAL_ERROR` when two stored records or cuts share an epoch, the cuts past d are not
     /// d+1..=c without a gap, or a record of d+1..=c+1 is missing.
     pub fn resume(mut self, resume: Resume) -> Result<Self, KrishivError> {
-        let next = match resume.durable {
+        resume.check_plan()?;
+        let mut next = match resume.durable {
             Some(durable) => durable
                 .next()
                 .ok_or_else(|| internal("the epoch id ran out".to_owned()))?,
@@ -240,6 +257,21 @@ impl<'a> ContinuousLoop<'a> {
                 return Err(internal(format!("two stored cuts of epoch {}", epoch.0)));
             }
         }
+        if let Some(first_new) = resume.first_new {
+            if let Some(stray) = self.cuts.keys().find(|e| !self.stored.contains_key(e)) {
+                return Err(internal(format!(
+                    "the cut of epoch {} has no record in the planned replay",
+                    stray.0
+                )));
+            }
+            self.chain = self.stored.keys().copied().chain([first_new]).collect();
+            for epoch in &self.chain {
+                self.core.tracker.allow_gap(*epoch);
+            }
+            next = self.chain.first().copied().unwrap_or(first_new);
+        }
+        self.b_max = resume.b_max;
+        self.starts = resume.starts;
         let newest_cut = self.cuts.keys().next_back().copied();
         if let Some(c) = newest_cut {
             let mut epoch = next;
@@ -250,7 +282,8 @@ impl<'a> ContinuousLoop<'a> {
                         epoch.0, c.0
                     )));
                 }
-                if !self.stored.contains_key(&epoch) {
+                let is_new = epoch > c && resume.first_new == Some(epoch);
+                if !self.stored.contains_key(&epoch) && !is_new {
                     return Err(internal(format!(
                         "the stored record of the replayed epoch {} is missing",
                         epoch.0
@@ -259,9 +292,7 @@ impl<'a> ContinuousLoop<'a> {
                 if epoch > c {
                     break;
                 }
-                epoch = epoch
-                    .next()
-                    .ok_or_else(|| internal("the epoch id ran out".to_owned()))?;
+                epoch = self.following(epoch)?;
             }
         }
         self.replay_through = newest_cut;
@@ -270,8 +301,22 @@ impl<'a> ContinuousLoop<'a> {
         self.core.source_commits =
             SourceCommits::resume(resume.durable, resume.committed, resume.manifests);
         self.next = next;
+        self.prev_epoch = resume.durable;
         self.oldest = next;
         Ok(self)
+    }
+
+    /// The epoch after `epoch`: the next one of a planned replay, else the next number.
+    fn following(&self, epoch: EpochId) -> Result<EpochId, KrishivError> {
+        let after = epoch
+            .next()
+            .ok_or_else(|| internal("the epoch id ran out".to_owned()))?;
+        Ok(self.chain.range(after..).next().copied().unwrap_or(after))
+    }
+
+    /// Whether the run fell back and has not opened a checkpoint epoch above `b_max` yet.
+    fn needs_checkpoint(&self) -> bool {
+        self.b_max.is_some() && self.first_checkpoint.is_none()
     }
 
     /// The run's manifest retention (R16 (b)); see [`super::run::EpochBatchedLoop::with_retention`].
@@ -381,15 +426,16 @@ impl<'a> ContinuousLoop<'a> {
                 // First's record is stored and cannot take it: the next record opened does.
                 let _new = self.core.found.insert(split);
             } else {
-                let start = raced!(self.core, io.initial_offset(&split, fresh), Ok(None));
+                let start = match self.starts.get(&split) {
+                    Some(start) => start.clone(),
+                    None => raced!(self.core, io.initial_offset(&split, fresh), Ok(None)),
+                };
                 let _new = new_starts.insert(split, start);
             }
         }
         // R10 replay: first..=c each read to their cut; c+1 (or `first`) reads open-ended.
         let live = match self.replay_through {
-            Some(c) => c
-                .next()
-                .ok_or_else(|| internal("the epoch id ran out".to_owned()))?,
+            Some(c) => self.following(c)?,
             None => first,
         };
         let mut start = None;
@@ -456,9 +502,7 @@ impl<'a> ContinuousLoop<'a> {
             if epoch >= live {
                 break;
             }
-            epoch = epoch
-                .next()
-                .ok_or_else(|| internal("the epoch id ran out".to_owned()))?;
+            epoch = self.following(epoch)?;
         }
         start.map_or_else(
             || Err(internal("the continuous start planned no epoch".to_owned())),
@@ -586,7 +630,12 @@ impl<'a> ContinuousLoop<'a> {
         epoch: EpochId,
         start_offsets: Offsets,
     ) -> Result<Arc<EpochContext>, KrishivError> {
-        let checkpoint = self.kinds.kind(self.elapsed) == BarrierKind::Checkpoint;
+        // After a fall-back the first new epoch is a checkpoint, unless a replayed one was.
+        let checkpoint =
+            self.kinds.kind(self.elapsed) == BarrierKind::Checkpoint || self.needs_checkpoint();
+        if checkpoint && self.needs_checkpoint() {
+            self.first_checkpoint = Some(epoch);
+        }
         let since_start = i64::try_from(self.elapsed.as_micros()).unwrap_or(i64::MAX);
         let record = EpochRecord {
             profile: krishiv_types::stream::ProfileKind::Continuous,
@@ -601,7 +650,8 @@ impl<'a> ContinuousLoop<'a> {
             checkpoint,
             conf: self.core.config.conf.clone(),
         };
-        let bytes = encode_record(&record, self.core.config.writer)
+        let header = RecordHeader::new(self.core.config.start_slot, self.prev_epoch);
+        let bytes = encode_record(&record, &header, self.core.config.writer)
             .map_err(|e| internal(format!("epoch {} record: {e}", epoch.0)))?;
         self.core.tracker.open(epoch, checkpoint)?;
         self.core.lane.push(Write {
@@ -610,9 +660,8 @@ impl<'a> ContinuousLoop<'a> {
             path: record_path(epoch),
             bytes,
         })?;
-        self.next = epoch
-            .next()
-            .ok_or_else(|| internal("the epoch id ran out".to_owned()))?;
+        self.prev_epoch = Some(epoch);
+        self.next = self.following(epoch)?;
         let context = Arc::new(record.context);
         let _old = self.contexts.insert(epoch, Arc::clone(&context));
         Ok(context)
@@ -621,10 +670,15 @@ impl<'a> ContinuousLoop<'a> {
     /// Opens a stored record's epoch as it is: not created again (R1, R13), so it has landed.
     fn reuse(&mut self, record: EpochRecord) -> Result<Arc<EpochContext>, KrishivError> {
         let epoch = record.context.epoch;
-        self.core.tracker.open(epoch, record.checkpoint)?;
-        self.next = epoch
-            .next()
-            .ok_or_else(|| internal("the epoch id ran out".to_owned()))?;
+        // An epoch up to `b_max` gets no manifest: its rows stay with the sink writers, which
+        // prepare them at the next checkpoint barrier.
+        let checkpoint = record.checkpoint && self.b_max.is_none_or(|b| epoch > b);
+        if checkpoint && self.needs_checkpoint() {
+            self.first_checkpoint = Some(epoch);
+        }
+        self.core.tracker.open(epoch, checkpoint)?;
+        self.prev_epoch = Some(epoch);
+        self.next = self.following(epoch)?;
         let context = Arc::new(record.context);
         let _old = self.contexts.insert(epoch, Arc::clone(&context));
         let _new = self.landed.insert(epoch);
@@ -718,7 +772,10 @@ impl<'a> ContinuousLoop<'a> {
             if self.core.assignment.owner(&split).is_some() {
                 continue;
             }
-            let at = raced!(self.core, io.initial_offset(&split, false), Ok(None));
+            let at = match self.starts.get(&split) {
+                Some(start) => start.clone(),
+                None => raced!(self.core, io.initial_offset(&split, false), Ok(None)),
+            };
             let task = self.core.assignment.assign(split.clone())?;
             for unit in raced!(self.core, io.read_units(&split, &at, None), Ok(None)) {
                 units.entry(task).or_default().push((split.clone(), unit));
@@ -767,9 +824,7 @@ impl<'a> ContinuousLoop<'a> {
         if self.core.tracker.is_checkpoint(epoch) == Some(true) && self.commits_behind() {
             return Ok(false);
         }
-        let following = epoch
-            .next()
-            .ok_or_else(|| internal("the epoch id ran out".to_owned()))?;
+        let following = self.following(epoch)?;
         if self.next == following && self.open_with_found(following).await?.is_none() {
             return Ok(false);
         }
@@ -878,7 +933,7 @@ impl<'a> ContinuousLoop<'a> {
                 positions,
                 ended,
             }
-            .encode(self.core.config.writer)
+            .encode(self.core.config.start_slot, self.core.config.writer)
             .map_err(|e| internal(format!("epoch {} cut: {e}", epoch.0)))?;
             self.core.lane.push(Write {
                 epoch,
@@ -890,13 +945,7 @@ impl<'a> ContinuousLoop<'a> {
         if checkpoint {
             // R16 (a): the close wait ran at the start; "tried" from before the create is sent.
             self.core.close.tried = true;
-            let manifest = self.core.manifest(epoch)?;
-            self.core.lane.push(Write {
-                epoch,
-                kind: WriteKind::Manifest,
-                path: Manifest::path(epoch),
-                bytes: manifest,
-            })?;
+            self.core.push_manifest(epoch)?;
         }
         self.core.prune_handovers(epoch);
         self.forget()
@@ -912,7 +961,9 @@ impl<'a> ContinuousLoop<'a> {
             WriteKind::Manifest => {
                 self.core.tracker.durable(epoch)?;
                 self.last_durable = Some(epoch);
-                if self.groups.durable() {
+                // The first checkpoint after a fall-back closes the restored one's open group.
+                let full = self.groups.durable();
+                if full || (self.first_checkpoint == Some(epoch) && self.groups.close()) {
                     self.uncommitted += 1;
                     self.to_commit.push_back(epoch);
                 } else {
@@ -983,7 +1034,9 @@ impl<'a> ContinuousLoop<'a> {
                 break;
             }
             through = Some(at);
-            let Some(after) = at.next() else { break };
+            let Ok(after) = self.following(at) else {
+                break;
+            };
             at = after;
         }
         if let Some(through) = through {

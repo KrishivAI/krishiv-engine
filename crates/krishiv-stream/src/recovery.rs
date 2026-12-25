@@ -7,6 +7,7 @@ use krishiv_common::error::{KrishivError, KrishivStreamFailedStartsLimit};
 use crate::generation::{EndReason, GenerationEnd, GenerationFiles};
 
 mod background;
+mod replay;
 #[cfg(feature = "slatedb")]
 mod slate;
 mod start;
@@ -15,12 +16,13 @@ mod state;
 pub use background::{
     BackgroundCheck, BackgroundOutcome, FullCheckFiles, StateFile, VerifiedFiles,
 };
+pub use replay::{ConfSource, Replay, ReplayError, ReplayFiles, StoredRecord, plan_replay};
 pub use start::{
     ANCESTRY_WARNING, StartChecks, StartConfig, Started, VerifyError, full_due_after, start,
 };
 pub use state::{
-    CheckpointLocation, OpenState, PartitionsKept, QueryState, StateClaim, StatePlan, StateStart,
-    instance_budget,
+    CheckpointLocation, FallBackFacts, OpenState, PartitionsKept, QueryState, StateClaim,
+    StatePlan, StateStart, instance_budget,
 };
 
 /// From this many failed starts a start warns (S0 §5.5 r30).

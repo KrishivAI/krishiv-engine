@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! R16 (b) (S0 §5.5): which manifests leave retention, pure.
+//! R16 (b) (S0 §5.5): which checkpoints leave retention, pure.
 //!
 //! [`Retention`] keeps the newest `krishiv.stream.minEpochsToRetain` usable manifests (a
 //! manifest that reads and passes its checksum), plus, while S0 §5.4 step 3a's background `Full`
@@ -8,7 +8,9 @@
 //! taken) until it is older than the oldest retained manifest. Each new `Durable` manifest
 //! ([`Retention::durable`]) returns what left: usable manifests the coordinator deletes first and
 //! then releases to the tasks, and unreadable ones it only deletes. A delete that failed is put
-//! back with [`Retention::retry`] and returned again with the next change. Spark keeps the
+//! back with [`Retention::retry`] and returned again with the next change. Only `checkpoint`
+//! entries of the log are given to it: the other kinds, and an entry whose header does not read,
+//! are never deleted. The newest checkpoint is always retained, so the log's head stays. Spark keeps the
 //! state of `minBatchesToRetain` batches the same way (its logs keep one entry more, the batch
 //! being planned); Spark 4.2.0 refuses a value below 1 when the query starts, and so does
 //! [`min_epochs_to_retain`].
@@ -19,7 +21,7 @@ use krishiv_common::config::{ConfigValue, STREAM_MIN_EPOCHS_TO_RETAIN};
 use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue};
 use krishiv_types::stream::EpochId;
 
-/// What a listing found at `manifests/<e>` (S0 §5.4 step 3).
+/// What a start found in a `checkpoint` entry of the log (S0 §5.4 step 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManifestState {
     /// It reads and passes its checksum.
@@ -28,13 +30,22 @@ pub enum ManifestState {
     Unreadable,
 }
 
+/// A `checkpoint` entry of the log: the epoch it closes and the slot it stands in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Checkpoint {
+    /// The epoch the checkpoint closes, unique among the log's checkpoints.
+    pub epoch: EpochId,
+    /// The entry's slot (`log/<slot>.json`).
+    pub slot: u64,
+}
+
 /// The manifests that left retention with one change.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Leaving {
     /// Usable manifests, oldest first: delete each file, then release its epoch to the tasks.
-    pub release: Vec<EpochId>,
+    pub release: Vec<Checkpoint>,
     /// Unreadable manifests, oldest first: delete the file only (they name nothing).
-    pub unreadable: Vec<EpochId>,
+    pub unreadable: Vec<Checkpoint>,
 }
 
 impl Leaving {
@@ -49,7 +60,7 @@ impl Leaving {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Retention {
     keep: usize,
-    manifests: BTreeMap<EpochId, ManifestState>,
+    manifests: BTreeMap<EpochId, (u64, ManifestState)>,
     pinned: BTreeSet<EpochId>,
     retry: Leaving,
 }
@@ -86,10 +97,13 @@ impl Retention {
     /// The retention of a run that keeps `keep` usable manifests (at least 1), starting from the
     /// settled listing's `found` manifests. Nothing leaves until the first [`Self::durable`].
     #[must_use]
-    pub fn new(keep: u32, found: impl IntoIterator<Item = (EpochId, ManifestState)>) -> Self {
+    pub fn new(keep: u32, found: impl IntoIterator<Item = (Checkpoint, ManifestState)>) -> Self {
         Self {
             keep: usize::try_from(keep.max(1)).unwrap_or(usize::MAX),
-            manifests: found.into_iter().collect(),
+            manifests: found
+                .into_iter()
+                .map(|(at, state)| (at.epoch, (at.slot, state)))
+                .collect(),
             pinned: BTreeSet::new(),
             retry: Leaving::default(),
         }
@@ -107,13 +121,14 @@ impl Retention {
         self.settle()
     }
 
-    /// `manifests/<epoch>` became `Durable`: it is retained, and what it pushes out leaves.
-    pub fn durable(&mut self, epoch: EpochId) -> Leaving {
-        self.manifests.insert(epoch, ManifestState::Usable);
+    /// The checkpoint entry `at` became `Durable`: it is retained, and what it pushes out leaves.
+    pub fn durable(&mut self, at: Checkpoint) -> Leaving {
+        self.manifests
+            .insert(at.epoch, (at.slot, ManifestState::Usable));
         self.settle()
     }
 
-    /// A delete of `leaving` failed: its epochs are returned again with the next change.
+    /// A delete of `leaving` failed: its checkpoints are returned again with the next change.
     pub fn retry(&mut self, leaving: Leaving) {
         self.retry.release.extend(leaving.release);
         self.retry.unreadable.extend(leaving.unreadable);
@@ -125,7 +140,7 @@ impl Retention {
             .manifests
             .iter()
             .rev()
-            .filter(|(_, state)| **state == ManifestState::Usable)
+            .filter(|(_, (_, state))| *state == ManifestState::Usable)
             .take(self.keep)
             .map(|(epoch, _)| *epoch)
             .collect();
@@ -146,20 +161,20 @@ impl Retention {
         let retained: BTreeSet<EpochId> = self.retained().collect();
         let oldest = retained.first().copied();
         let mut leaving = std::mem::take(&mut self.retry);
-        let gone: Vec<(EpochId, ManifestState)> = self
+        let gone: Vec<(Checkpoint, ManifestState)> = self
             .manifests
             .iter()
-            .filter(|(epoch, state)| match state {
+            .filter(|(epoch, (_, state))| match state {
                 ManifestState::Usable => !retained.contains(epoch),
                 ManifestState::Unreadable => oldest.is_some_and(|o| **epoch < o),
             })
-            .map(|(e, s)| (*e, *s))
+            .map(|(&epoch, &(slot, state))| (Checkpoint { epoch, slot }, state))
             .collect();
-        for (epoch, state) in gone {
-            self.manifests.remove(&epoch);
+        for (at, state) in gone {
+            self.manifests.remove(&at.epoch);
             match state {
-                ManifestState::Usable => leaving.release.push(epoch),
-                ManifestState::Unreadable => leaving.unreadable.push(epoch),
+                ManifestState::Usable => leaving.release.push(at),
+                ManifestState::Unreadable => leaving.unreadable.push(at),
             }
         }
         leaving.release.sort_unstable();

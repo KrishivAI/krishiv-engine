@@ -28,14 +28,14 @@
 //! ([`EpochBatchedLoop::wait_straggler`]).
 //!
 //! R16 (b) (S0 §5.5): after an epoch's manifest is durable (and its group committed), the
-//! manifests that leave [`Retention`] are deleted, each `manifests/<e>` **before** its state is
+//! manifests that leave [`Retention`] are deleted, each log entry **before** its state is
 //! released, then every live source task gets one `Release` naming the newest released epoch
 //! (each task knows its own instances; S7 targets the tasks that own each named instance). The
 //! deletes run in epoch order and stop at the first failure: that manifest and the later ones go
 //! back to the retention and are tried again with the next durable manifest, so a release never
 //! passes a manifest that can still be read.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -56,9 +56,9 @@ use super::store::CheckpointStore;
 use super::watermark::{TaskAck, WatermarkTracker};
 use super::write::{Write, WriteKind};
 use crate::checkpoint_file::WriterId;
-use crate::manifest::Manifest;
+use crate::log_entry::EntryHeader;
 use crate::marker::{encode_marker, marker_path};
-use crate::record::{encode_record, record_path};
+use crate::record::{RecordHeader, encode_record, record_path};
 use crate::released::ReleasedThrough;
 use crate::source::ReadLimit;
 use crate::task::{AckKind, SourceControl};
@@ -83,6 +83,10 @@ pub struct LoopConfig {
     pub generation: u32,
     /// This generation's writer id, in every file's header (R13).
     pub writer: WriterId,
+    /// The slot of this start's log entry, in the header of every record and cut it writes.
+    pub start_slot: u64,
+    /// The header of that entry: the first checkpoint entry's header follows from it.
+    pub start_header: EntryHeader,
     /// The query's streaming sources.
     pub sources: Vec<SourceId>,
     /// The live source tasks (R3).
@@ -156,6 +160,47 @@ pub struct Resume {
     /// The positions each retained usable manifest holds; the caller leaves unreadable ones
     /// out, and those past `durable` are ignored.
     pub manifests: BTreeMap<EpochId, Offsets>,
+    /// After a fall-back, the newest epoch a skipped checkpoint may have had: no epoch up to it
+    /// gets a manifest or a commit marker again. The restored checkpoint's lake-commit group stays
+    /// open and is closed by the first checkpoint epoch above it.
+    pub b_max: Option<EpochId>,
+    /// The first epoch to cut. Given, the caller planned the replay
+    /// ([`crate::recovery::replay::plan_replay`]): `records` holds only the chain's records and
+    /// `durable`'s, and epochs between them may be missing. `None`: at most the one record after
+    /// `durable` is replayed by the epoch-batched loop, and a gap is an error.
+    pub first_new: Option<EpochId>,
+    /// The starts that skipped records resolved (R2): used, not asked again, when a new record
+    /// first lists the split.
+    pub starts: Offsets,
+}
+
+impl Resume {
+    /// Checks a planned replay: `records` in order, all of them between `durable` and `first_new`.
+    pub(crate) fn check_plan(&self) -> Result<(), KrishivError> {
+        let Some(first_new) = self.first_new else {
+            return if self.b_max.is_some() {
+                Err(internal(
+                    "a fall-back resumes without a planned replay".to_owned(),
+                ))
+            } else {
+                Ok(())
+            };
+        };
+        let newest = self
+            .records
+            .iter()
+            .map(|r| r.context.epoch)
+            .chain(self.durable)
+            .chain(self.b_max)
+            .max();
+        match newest {
+            Some(newest) if newest >= first_new => Err(internal(format!(
+                "the first new epoch {} is not after epoch {}",
+                first_new.0, newest.0
+            ))),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// What bounds each cut (S4 §2, §3).
@@ -184,11 +229,18 @@ pub struct EpochBatchedLoop<'a> {
     no_data: NoDataRule,
     /// The next epoch to cut.
     next: EpochId,
+    /// The epoch the next record follows (its `prev_epoch`): the last one opened or replayed here,
+    /// at first the restored one.
+    prev_epoch: Option<EpochId>,
     /// The newest record's end offsets (the next epoch's starts), and every start resolved (R2).
     previous_end: Option<Offsets>,
     resolved: Offsets,
-    /// A restart's record of the next epoch, replayed as it is.
-    replay: Option<EpochRecord>,
+    /// A restart's records still to replay as they are, in epoch order.
+    replay: VecDeque<EpochRecord>,
+    /// The first epoch to cut after a planned replay ([`Resume::first_new`]).
+    first_new: Option<EpochId>,
+    /// After a fall-back, until its first checkpoint epoch is committed: [`Resume::b_max`].
+    b_max: Option<EpochId>,
     last_eviction_us: i64,
     /// The durable epochs of the open lake-commit group (S0 §2.5).
     open_in_group: u32,
@@ -237,9 +289,12 @@ impl<'a> EpochBatchedLoop<'a> {
             watermarks,
             no_data,
             next: first,
+            prev_epoch: None,
             previous_end: None,
             resolved: Offsets::new(),
-            replay: None,
+            replay: VecDeque::new(),
+            first_new: None,
+            b_max: None,
             last_eviction_us: 0,
             open_in_group: 0,
             last_durable: None,
@@ -272,7 +327,14 @@ impl<'a> EpochBatchedLoop<'a> {
     /// runs only it (S4 §3.1), `AvailableNow` runs it first (§3.2).
     #[must_use]
     pub fn has_replay(&self) -> bool {
-        self.replay.is_some()
+        !self.replay.is_empty()
+    }
+
+    /// Whether the run fell back and has not yet committed its first checkpoint above the skipped
+    /// ones: it runs epochs until then, an empty one when there is no new data.
+    #[must_use]
+    pub fn is_recovering(&self) -> bool {
+        self.b_max.is_some()
     }
 
     /// `AvailableNow`'s targets (S4 §3.2, Spark's `prepareForTriggerAvailableNow`, asked once per
@@ -305,7 +367,7 @@ impl<'a> EpochBatchedLoop<'a> {
             listed.extend(raced!(self.core, io.splits(*source), Ok(None)));
         }
         let mut known = self.resolved.clone();
-        if let Some(record) = &self.replay {
+        for record in &self.replay {
             known.extend(
                 record
                     .start_offsets
@@ -318,13 +380,13 @@ impl<'a> EpochBatchedLoop<'a> {
                 .iter()
                 .map(|(s, o)| (s.clone(), o.clone())),
         );
-        let at_start = self.previous_end.is_none() && self.replay.is_none();
+        let at_start = self.previous_end.is_none() && self.replay.is_empty();
         for split in first_seen(&known, &self.core.ended_splits, listed) {
             let start = raced!(self.core, io.initial_offset(&split, at_start), Ok(None));
             known.insert(split.clone(), start.clone());
             self.pending_starts.insert(split, start);
         }
-        let from_end = match &self.replay {
+        let from_end = match self.replay.back() {
             Some(record) => record.end_offsets.clone().unwrap_or_default(),
             None => self.previous_end.clone().unwrap_or_default(),
         };
@@ -356,7 +418,8 @@ impl<'a> EpochBatchedLoop<'a> {
     /// `INTERNAL_ERROR` when `durable`'s record is missing, a record has no end offsets, or a
     /// record is past the next epoch.
     pub fn resume(mut self, resume: Resume) -> Result<Self, KrishivError> {
-        let next = match resume.durable {
+        resume.check_plan()?;
+        let after_durable = match resume.durable {
             Some(durable) => durable
                 .next()
                 .ok_or_else(|| internal("the epoch id ran out".to_owned()))?,
@@ -366,7 +429,7 @@ impl<'a> EpochBatchedLoop<'a> {
         records.sort_by_key(|r| r.context.epoch);
         let mut resolved = Offsets::new();
         let mut previous_end = None;
-        let mut replay = None;
+        let mut replay = VecDeque::new();
         let mut last_eviction_us = None;
         for record in records {
             let epoch = record.context.epoch;
@@ -376,10 +439,10 @@ impl<'a> EpochBatchedLoop<'a> {
                     epoch.0
                 )));
             };
-            if epoch > next {
+            if epoch > after_durable && resume.first_new.is_none() {
                 return Err(internal(format!(
                     "the stored record of epoch {} is past the next epoch {}",
-                    epoch.0, next.0
+                    epoch.0, after_durable.0
                 )));
             }
             for (split, start) in &record.start_offsets {
@@ -391,8 +454,8 @@ impl<'a> EpochBatchedLoop<'a> {
                 previous_end = Some(ends.clone());
                 // R8: the last record's eviction value, as the run before the failure had it.
                 last_eviction_us = Some(record.context.watermark.for_eviction_us);
-            } else if epoch == next {
-                replay = Some(record);
+            } else if epoch >= after_durable {
+                replay.push_back(record);
             }
         }
         if let (Some(durable), None) = (resume.durable, &previous_end) {
@@ -407,12 +470,38 @@ impl<'a> EpochBatchedLoop<'a> {
         self.core.ended_splits = resume.ended_splits;
         self.core.source_commits =
             SourceCommits::resume(resume.durable, resume.committed, resume.manifests);
+        self.pending_starts.extend(
+            resume
+                .starts
+                .into_iter()
+                .filter(|(split, _)| !resolved.contains_key(split)),
+        );
         self.resolved = resolved;
         self.previous_end = previous_end;
+        if resume.first_new.is_some() {
+            for epoch in replay
+                .iter()
+                .map(|r: &EpochRecord| r.context.epoch)
+                .chain(resume.first_new)
+            {
+                self.core.tracker.allow_gap(epoch);
+            }
+        }
+        self.next = replay
+            .front()
+            .map(|r| r.context.epoch)
+            .or(resume.first_new)
+            .unwrap_or(after_durable);
         self.replay = replay;
+        self.first_new = resume.first_new;
+        self.b_max = resume.b_max;
         self.last_eviction_us = last_eviction_us.unwrap_or(self.last_eviction_us);
-        self.next = next;
-        if let Some(durable) = resume.durable {
+        self.prev_epoch = resume.durable;
+        // After a fall-back the restored checkpoint's group stays open: the first checkpoint epoch
+        // above `b_max` closes it (S0 §5.4 step 3a).
+        if let Some(durable) = resume.durable
+            && resume.b_max.is_none()
+        {
             let after = resume.committed.map_or(0, |c| c.0.saturating_add(1));
             if durable.0 >= after {
                 self.open_in_group = u32::try_from(durable.0 - after + 1).unwrap_or(u32::MAX);
@@ -642,7 +731,7 @@ impl<'a> EpochBatchedLoop<'a> {
         }
         // A restart's pending record is replayed as it is (R2: no start asked again, no new cut,
         // its batch timestamp and watermark kept); otherwise the epoch is cut now.
-        let (record, written) = match self.replay.take() {
+        let (record, written) = match self.replay.pop_front() {
             Some(record) => (record, true),
             None => match self.cut(epoch, batch_timestamp_us, operators).await? {
                 Ok(record) => (record, false),
@@ -662,10 +751,14 @@ impl<'a> EpochBatchedLoop<'a> {
             &self.resolved,
             &self.core.ended_splits,
         );
-        self.core.tracker.open(epoch, record.checkpoint)?;
+        // An epoch up to `b_max` gets no manifest: its rows stay with the sink writers, which
+        // prepare them at the next checkpoint barrier.
+        let checkpoint = record.checkpoint && self.b_max.is_none_or(|b| epoch > b);
+        self.core.tracker.open(epoch, checkpoint)?;
         if !written {
             // R1: the record, created once.
-            let bytes = encode_record(&record, self.core.config.writer)
+            let header = RecordHeader::new(self.core.config.start_slot, self.prev_epoch);
+            let bytes = encode_record(&record, &header, self.core.config.writer)
                 .map_err(|e| internal(format!("epoch {} record: {e}", epoch.0)))?;
             self.core.lane.push(Write {
                 epoch,
@@ -714,7 +807,11 @@ impl<'a> EpochBatchedLoop<'a> {
             let start = SourceControl::StartEpoch {
                 context: Arc::clone(&context),
                 units,
-                kind: BarrierKind::Checkpoint,
+                kind: if checkpoint {
+                    BarrierKind::Checkpoint
+                } else {
+                    BarrierKind::EpochOnly
+                },
             };
             raced!(
                 self.core,
@@ -750,8 +847,16 @@ impl<'a> EpochBatchedLoop<'a> {
             self.core.assignment.retire(split);
         }
         self.last_eviction_us = view.for_eviction_us;
-        self.core.source_commits.note(epoch, ends.clone());
+        if checkpoint {
+            self.core.source_commits.note(epoch, ends.clone());
+        }
         self.previous_end = Some(ends);
+        if !checkpoint {
+            // Finished at `Aligned`.
+            self.core.tracker.forget_through(epoch)?;
+            self.advance(epoch)?;
+            return Ok(EpochOutcome::Ran(epoch));
+        }
         // R16 (a): the first manifest create of the generation waits for the tasks' close, and
         // is "tried" from before it is sent.
         if !self.core.close.tried {
@@ -764,13 +869,7 @@ impl<'a> EpochBatchedLoop<'a> {
             };
         }
         // `Durable`.
-        let manifest = self.core.manifest(epoch)?;
-        self.core.lane.push(Write {
-            epoch,
-            kind: WriteKind::Manifest,
-            path: Manifest::path(epoch),
-            bytes: manifest,
-        })?;
+        self.core.push_manifest(epoch)?;
         let Some(()) = self.core.wait_write(epoch, WriteKind::Manifest).await? else {
             return Ok(EpochOutcome::Cancelled);
         };
@@ -779,23 +878,35 @@ impl<'a> EpochBatchedLoop<'a> {
         // `Committed` when the group closes.
         self.open_in_group += 1;
         self.last_durable = Some(epoch);
-        if self.open_in_group >= self.core.config.commit_every.max(1)
-            && self.commit_group(epoch).await?.is_none()
-        {
-            return Ok(EpochOutcome::Cancelled);
+        if self.is_recovering() || self.open_in_group >= self.core.config.commit_every.max(1) {
+            if self.commit_group(epoch).await?.is_none() {
+                return Ok(EpochOutcome::Cancelled);
+            }
+            self.b_max = None;
         }
         let released = self.core.release(epoch).await?;
         if self.core.tracker.phase(epoch) == Some(EpochPhase::Committed) {
             // Every epoch up to `epoch` is committed: their acks are no longer kept.
             self.core.tracker.forget_through(epoch)?;
         }
-        self.next = epoch
-            .next()
-            .ok_or_else(|| internal("the epoch id ran out".to_owned()))?;
+        self.advance(epoch)?;
         if released.is_none() {
             return Ok(EpochOutcome::Cancelled);
         }
         Ok(EpochOutcome::Ran(epoch))
+    }
+
+    /// Moves on from the finished `epoch`: to the next stored record, else to the next new epoch.
+    fn advance(&mut self, epoch: EpochId) -> Result<(), KrishivError> {
+        let after = epoch
+            .next()
+            .ok_or_else(|| internal("the epoch id ran out".to_owned()))?;
+        self.prev_epoch = Some(epoch);
+        self.next = match self.replay.front() {
+            Some(record) => record.context.epoch,
+            None => self.first_new.map_or(after, |first| first.max(after)),
+        };
+        Ok(())
     }
 
     /// Cuts epoch `epoch` (R2, R9, R8): the record to create, else `NoData` when no epoch runs
@@ -851,7 +962,8 @@ impl<'a> EpochBatchedLoop<'a> {
         let first_epoch = self.previous_end.is_none() && epoch == EpochId::FIRST;
         let data = has_new_data(first_epoch, &new_starts, &starts, &ends);
         let wanted_no_data = !data && self.no_data.wants(operators, self.last_eviction_us);
-        if !data && !wanted_no_data {
+        // A run that fell back needs a checkpoint above the skipped ones, also with no new data.
+        if !data && !wanted_no_data && !self.is_recovering() {
             return Ok(Err(EpochOutcome::NoData));
         }
         Ok(Ok(EpochRecord {

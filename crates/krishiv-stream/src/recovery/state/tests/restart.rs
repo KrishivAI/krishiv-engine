@@ -25,6 +25,7 @@ use crate::coordinator::run::{EpochBatchedLoop, EpochOutcome, LoopConfig, Resume
 use crate::coordinator::store::{CheckpointStore, PutOutcome};
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use crate::generation::FallBack;
+use crate::log_entry::decode_entry;
 use crate::record::decode_record;
 use crate::source::{ReadLimit, ReadUnit};
 use crate::task::SourceControl;
@@ -161,6 +162,18 @@ impl Cluster {
         operator
     }
 
+    /// The path of the head of the checkpoint log.
+    async fn newest_entry(&self) -> String {
+        let entries: Vec<String> = self
+            .store
+            .list(Some(&Path::from("q/log")))
+            .map_ok(|o| o.location.to_string())
+            .try_collect()
+            .await
+            .unwrap();
+        entries.into_iter().max().expect("the log has entries")
+    }
+
     async fn state_files(&self) -> BTreeSet<String> {
         self.store
             .list(Some(&Path::from("q/state")))
@@ -238,6 +251,8 @@ impl Cluster {
         let config = LoopConfig {
             generation: started.generation,
             writer,
+            start_slot: started.start_slot,
+            start_header: started.start_header.clone(),
             sources: vec![SourceId(0)],
             tasks: vec![TASK],
             aligned_tasks: Vec::new(),
@@ -323,11 +338,13 @@ struct Files<'a> {
 impl Files<'_> {
     /// After a fall-back no manifest and no marker is created at an epoch the skipped manifests reached (S0 r16). The
     /// loop has no such rule until S2 adds it, so this store keeps it.
-    fn withheld(&self, path: &str) -> bool {
-        let epoch = path
-            .strip_prefix("manifests/")
-            .or_else(|| path.strip_prefix("commits/"))
-            .and_then(|name| name.trim_end_matches(".json").parse::<u64>().ok());
+    fn withheld(&self, path: &str, bytes: &[u8]) -> bool {
+        let epoch = if path.starts_with("log/") {
+            decode_entry(bytes).unwrap().header.epoch
+        } else {
+            path.strip_prefix("commits/")
+                .and_then(|name| name.parse::<u64>().ok())
+        };
         matches!((epoch, self.b_max), (Some(e), Some(b)) if e <= b)
     }
 }
@@ -339,7 +356,7 @@ impl CheckpointStore for Files<'_> {
         bytes: &'a [u8],
     ) -> BoxFuture<'a, Result<PutOutcome, KrishivError>> {
         Box::pin(async move {
-            if self.withheld(path) {
+            if self.withheld(path, bytes) {
                 return Ok(PutOutcome::Written);
             }
             let payload = PutPayload::from(bytes.to_vec());
@@ -695,7 +712,7 @@ impl CheckpointWriter for Io<'_> {
         epoch: EpochId,
         acks: &[&BarrierAck],
         _ended: &BTreeSet<SourceSplit>,
-    ) -> Result<Vec<u8>, KrishivError> {
+    ) -> Result<Manifest, KrishivError> {
         let [ack] = acks else {
             panic!("one task acks an epoch");
         };
@@ -713,7 +730,7 @@ impl CheckpointWriter for Io<'_> {
             .iter()
             .map(|(split, _, end)| (split.clone(), end.clone()))
             .collect();
-        Ok(m.encode(self.writer)?)
+        Ok(m)
     }
 
     fn commit(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
@@ -757,7 +774,7 @@ async fn damaged(partitions: u32, damage: Damage) {
     let cluster = Cluster::new(Kind::Count, partitions).await;
     cluster.run(4, Kill::None).await;
     let file = match damage {
-        Damage::Manifest => "q/manifests/4.json".to_owned(),
+        Damage::Manifest => cluster.newest_entry().await,
         Damage::StateFileGone | Damage::StateFileCut => {
             let before = cluster.listed.lock().unwrap()[&4].clone();
             cluster
@@ -778,8 +795,11 @@ async fn damaged(partitions: u32, damage: Damage) {
     let bytes = bytes.bytes().await.unwrap();
     match damage {
         Damage::Manifest => {
-            let garbage = PutPayload::from_static(b"garbage");
-            cluster.store.put(&path, garbage).await.unwrap();
+            // One byte of the body: the header of the log's head must stay readable.
+            let mut bytes = bytes.to_vec();
+            let at = bytes.len() - 3;
+            bytes[at] ^= 1;
+            cluster.store.put(&path, bytes.into()).await.unwrap();
         }
         Damage::StateFileGone => cluster.store.delete(&path).await.unwrap(),
         Damage::StateFileCut => {
@@ -795,7 +815,7 @@ async fn damaged(partitions: u32, damage: Damage) {
     let [skipped] = fall_back.skipped.as_slice() else {
         panic!("one manifest is skipped: {fall_back:?}");
     };
-    assert_eq!(skipped.epoch, 4);
+    assert_eq!(skipped.epoch, Some(4));
     let name = file.rsplit('/').next().unwrap();
     assert!(
         skipped.reason.contains(name),

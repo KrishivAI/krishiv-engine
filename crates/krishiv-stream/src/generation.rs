@@ -44,12 +44,14 @@ pub struct GenerationStart {
     pub state_format_version: u16,
 }
 
-/// A manifest skipped by a fall-back, and why.
+/// A checkpoint entry skipped by a fall-back, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkippedManifest {
-    /// The manifest's checkpoint epoch.
-    pub epoch: u64,
+    /// The entry's log slot.
+    pub slot: u64,
+    /// The checkpoint's epoch; `None` when the entry's header cannot be read.
+    pub epoch: Option<u64>,
     /// Why it could not be used.
     pub reason: String,
 }
@@ -60,7 +62,7 @@ pub struct SkippedManifest {
 pub struct FallBack {
     /// The manifests above A that were skipped, highest first.
     pub skipped: Vec<SkippedManifest>,
-    /// The highest epoch among `manifests/` at step 3.
+    /// The newest checkpoint epoch of the log, readable or not.
     pub b_max: u64,
     /// The staged-cleanup floor.
     pub cleanup_floor: u64,

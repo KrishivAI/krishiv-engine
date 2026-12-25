@@ -117,7 +117,7 @@ async fn faults_apply_in_order_to_their_path_only() {
 #[tokio::test]
 async fn list_returns_the_paths_under_a_prefix_sorted() {
     let store = MemoryCheckpointStore::new();
-    for path in ["manifests/2.json", "epochs/10.json", "epochs/1.json"] {
+    for path in ["log/2.json", "epochs/10.json", "epochs/1.json"] {
         assert!(matches!(
             create(&store, path, b"x").await,
             CreateOutcome::Created

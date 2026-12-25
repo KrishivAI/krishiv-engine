@@ -26,7 +26,7 @@ use krishiv_state::{
 #[cfg(feature = "slatedb")]
 use krishiv_state::{SlateDbBackend, SlateDbOptions, StateStore};
 use krishiv_store::{ParsedUrl, StoreRegistry};
-use krishiv_types::stream::QueryId;
+use krishiv_types::stream::{EpochId, QueryId};
 
 use super::{StartChecks, Started, VerifyError};
 use crate::manifest::Manifest;
@@ -191,6 +191,18 @@ impl QueryState {
     }
 }
 
+/// What a plan says about running epochs again after a fall-back (S0 §5.4 step 3a). The default is
+/// a plan with nothing in the way.
+#[derive(Debug, Clone, Default)]
+pub struct FallBackFacts {
+    /// The first expression or operator that may give other rows on a second run.
+    pub non_deterministic: Option<String>,
+    /// The sources that remove their input after a commit.
+    pub destructive_sources: Vec<String>,
+    /// The sources that skip lost input, each with the option that allows it.
+    pub lossy_sources: Vec<(String, String)>,
+}
+
 /// The stateful part of the plan a query starts with.
 #[derive(Debug, Clone)]
 pub struct StatePlan {
@@ -205,6 +217,8 @@ pub struct StatePlan {
     /// The partitions of a stateful operator (`spark.sql.shuffle.partitions`). A checkpoint's
     /// count wins over it.
     pub partitions: u32,
+    /// What stands in the way of a fall-back.
+    pub fall_back: FallBackFacts,
 }
 
 impl StatePlan {
@@ -472,9 +486,9 @@ fn snapshot_of<'m>(
         .ok_or_else(|| {
             InternalError {
                 message: format!(
-                    "checkpoint file `{}` has no snapshot of state `{name}` of operator {} for \
+                    "the checkpoint of epoch {} has no snapshot of state `{name}` of operator {} for \
                      key groups {}..{}",
-                    Manifest::path(manifest.epoch),
+                    manifest.epoch.0,
                     id.0,
                     groups.start,
                     groups.end
@@ -482,6 +496,19 @@ fn snapshot_of<'m>(
             }
             .into()
         })
+}
+
+/// The refusal of a fall-back whose replay could give other results than the lost epochs did
+/// (S0 §5.4 step 3a).
+fn cannot_fall_back(epoch: EpochId, why: &str) -> KrishivError {
+    InternalError {
+        message: format!(
+            "the checkpoint of epoch {} is the newest usable one, but the query cannot fall back \
+             to it: {why}",
+            epoch.0
+        ),
+    }
+    .into()
 }
 
 impl StartChecks for StateStart {
@@ -501,6 +528,39 @@ impl StartChecks for StateStart {
 
     fn check_fresh(&self) -> Result<(), KrishivError> {
         self.claim(self.plan.partitions)
+    }
+
+    fn check_fall_back(&self, restored: &Manifest, cleaned_past: bool) -> Result<(), KrishivError> {
+        let facts = &self.plan.fall_back;
+        let refuse = |why: String| Err(cannot_fall_back(restored.epoch, &why));
+        if let Some(what) = &facts.non_deterministic {
+            return refuse(format!("`{what}` can give other rows when it runs again"));
+        }
+        if cleaned_past && let Some(source) = facts.destructive_sources.first() {
+            return refuse(format!(
+                "the source `{source}` may have removed its input after that epoch"
+            ));
+        }
+        if let Some((source, option)) = facts.lossy_sources.first() {
+            return refuse(format!(
+                "the source `{source}` skips lost input (option `{option}`)"
+            ));
+        }
+        let ids = self.restored_ids(restored)?;
+        if let Some((op, _)) = (self.plan.operators.iter().zip(&ids)).find(|(_, id)| id.is_none()) {
+            return refuse(format!(
+                "the stateful operator `{}` is new",
+                op.kind.spark_name()
+            ));
+        }
+        let dropped = (restored.operators.iter()).find(|(id, _)| !ids.contains(&Some(**id)));
+        if let Some((_, op)) = dropped {
+            return refuse(format!(
+                "the stateful operator `{}` is no longer in the query",
+                op.descriptor.kind.spark_name()
+            ));
+        }
+        Ok(())
     }
 
     fn ancestry_depth(&self, snapshot: &StateSnapshot) -> Option<u16> {

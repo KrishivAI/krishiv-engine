@@ -13,7 +13,7 @@ use krishiv_memory::{Clock, MemoryError};
 use krishiv_state::{StateBackend, StateSnapshot, SweepReport};
 
 use super::store::CheckpointStore;
-use crate::manifest::Manifest;
+use crate::log_entry::{EntryBody, EntryKind, decode_entry};
 
 /// The time between two sweeps (design DS D3).
 pub const SWEEP_PERIOD: Duration = Duration::from_secs(600);
@@ -21,7 +21,7 @@ pub const SWEEP_PERIOD: Duration = Duration::from_secs(600);
 /// The time between two looks for this generation's first manifest.
 pub const FIRST_MANIFEST_POLL: Duration = Duration::from_secs(10);
 
-const MANIFESTS: &str = "manifests/";
+const LOG: &str = "log/";
 
 /// What one [`Sweeper::sweep`] came to.
 #[derive(Debug)]
@@ -30,9 +30,9 @@ pub enum SweepOutcome {
     Swept(SweepReport),
     /// This generation has no manifest yet: an older one may still be restored from.
     NoManifestYet,
-    /// A newer generation has a manifest: the sweep is that generation's.
+    /// A newer generation has a log entry: the sweep is that generation's.
     Superseded,
-    /// The manifest at this path does not decode, so what it names is unknown and nothing was removed.
+    /// The log entry at this path does not decode, so what it names is unknown and nothing was removed.
     UnreadableManifest(String),
     /// The checkpoint store or the backend failed.
     Failed(KrishivError),
@@ -112,25 +112,35 @@ impl Sweeper {
         }
     }
 
-    /// The snapshots every manifest on file names.
+    /// The snapshots every checkpoint in the log names.
     async fn named(&self) -> Result<Named, KrishivError> {
         let mut snapshots = Vec::new();
         let mut newest = None;
-        for path in self.store.list(MANIFESTS).await? {
+        for path in self.store.list(LOG).await? {
             // Gone since the listing: retention deleted it, and nothing restores from it any more.
             let Some(bytes) = self.store.read(&path).await? else {
                 continue;
             };
-            let Ok(manifest) = Manifest::decode(&bytes) else {
+            let Ok(entry) = decode_entry(&bytes) else {
+                return Ok(Named::Not(SweepOutcome::UnreadableManifest(path)));
+            };
+            // Any entry of a newer generation, its start entry too, replaces this run.
+            if entry.header.generation > Some(self.generation) {
+                return Ok(Named::Not(SweepOutcome::Superseded));
+            }
+            if entry.kind != EntryKind::Checkpoint {
+                continue;
+            }
+            let Ok(EntryBody::Checkpoint(manifest)) = entry.body else {
                 return Ok(Named::Not(SweepOutcome::UnreadableManifest(path)));
             };
             newest = newest.max(Some(manifest.generation));
             snapshots.extend(manifest.state.into_values().flatten());
         }
-        Ok(match newest {
-            Some(g) if g > self.generation => Named::Not(SweepOutcome::Superseded),
-            Some(g) if g == self.generation => Named::Snapshots(snapshots),
-            _ => Named::Not(SweepOutcome::NoManifestYet),
+        Ok(if newest == Some(self.generation) {
+            Named::Snapshots(snapshots)
+        } else {
+            Named::Not(SweepOutcome::NoManifestYet)
         })
     }
 }

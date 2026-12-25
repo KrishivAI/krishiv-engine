@@ -19,6 +19,7 @@ use super::*;
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_log::CheckpointLog;
 use crate::checkpoint_root::CheckpointRoot;
+use crate::log_entry::{EntryBody, EntryHeader, StartBody};
 use crate::manifest::tests::sample;
 use crate::plan_check::{LINEAGE_VERSION, OperatorKind, StoredOperator};
 use crate::recovery::{StartConfig, start};
@@ -48,6 +49,7 @@ fn plan(partitions: u32) -> StatePlan {
         matching: Matching::Ordinal,
         schema_check: true,
         partitions,
+        fall_back: FallBackFacts::default(),
     }
 }
 
@@ -76,6 +78,27 @@ fn config(state: &QueryState) -> StartConfig {
 }
 
 /// An empty checkpoint that already has its `metadata` file.
+/// Appends the checkpoint `m` after the head of the log, as the coordinator does; a log without
+/// entries gets the `start` of `m`'s generation first.
+async fn append(log: &CheckpointLog, m: &Manifest) {
+    let view = log.view().await.unwrap();
+    let (slot, head) = match (view.head_slot(), view.head().unwrap()) {
+        (Some(slot), Some(head)) => (slot, head.clone()),
+        _ => {
+            let start = EntryHeader::start(None, None, m.generation);
+            let body = EntryBody::Start(StartBody {
+                update_id: None,
+                expected_checkpoint: None,
+            });
+            assert!(log.create_entry(0, &start, &body).await.unwrap());
+            (0, start)
+        }
+    };
+    let header = EntryHeader::checkpoint(&head, None, m.generation, m.epoch);
+    let body = EntryBody::Checkpoint(Box::new(m.clone()));
+    assert!(log.create_entry(slot + 1, &header, &body).await.unwrap());
+}
+
 async fn log() -> CheckpointLog {
     let store = Arc::new(InMemory::new());
     store
@@ -294,7 +317,7 @@ async fn a_restart_keeps_the_partition_count_of_the_checkpoint() {
         let mut open = checks.open(&started).await.unwrap();
         let snapshots = commit(&mut open, 1).await;
         let m = manifest(1, started.generation, before, snapshots);
-        log.create_manifest(&m).await.unwrap();
+        append(&log, &m).await;
         drop(open.close().await);
 
         let checks = starting(&state, plan(configured), &budget, &pool);
@@ -318,9 +341,7 @@ async fn a_first_stateful_operator_uses_the_configured_partition_count() {
     let state = QueryState::memory();
     let (budget, pool) = (InstanceBudget::new(1), pool(MIB));
     let log = log().await;
-    log.create_manifest(&manifest(1, 0, 0, Vec::new()))
-        .await
-        .unwrap();
+    append(&log, &manifest(1, 0, 0, Vec::new())).await;
     let checks = starting(&state, plan(5), &budget, &pool);
     let started = start(&log, &config(&state), &checks).await.unwrap();
     assert!(started.restored.is_some());
@@ -424,7 +445,7 @@ mod durable {
         assert!(pool.reserved() >= 4 * PER_INSTANCE);
         let snapshots = commit(&mut open, 1).await;
         let m = manifest(1, started.generation, 4, snapshots);
-        log.create_manifest(&m).await.unwrap();
+        append(&log, &m).await;
         // A second epoch no manifest names: the restore must not see it.
         commit(&mut open, 2).await;
 
@@ -459,7 +480,7 @@ mod durable {
         let mut open = checks.open(&started).await.unwrap();
         let snapshots = commit(&mut open, 1).await;
         let m = manifest(1, started.generation, 4, snapshots);
-        log.create_manifest(&m).await.unwrap();
+        append(&log, &m).await;
         drop(open.close().await);
         let files = state_files(&store).await;
 
@@ -513,9 +534,7 @@ mod durable {
                 )
             })
             .collect();
-        log.create_manifest(&manifest(1, 0, 4, snapshots))
-            .await
-            .unwrap();
+        append(&log, &manifest(1, 0, 4, snapshots)).await;
         let checks = starting(&state, plan(4), &budget, &pool);
         let r = start(&log, &config(&state), &checks).await;
         assert!(r.is_err());

@@ -204,6 +204,11 @@ pub trait EpochRunner {
     /// [`EpochBatchedLoop::has_replay`].
     fn has_replay(&self) -> bool;
 
+    /// [`EpochBatchedLoop::is_recovering`].
+    fn is_recovering(&self) -> bool {
+        false
+    }
+
     /// [`EpochBatchedLoop::set_bound`].
     fn set_bound(&mut self, bound: CutBound);
 
@@ -247,6 +252,10 @@ impl EpochRunner for EpochBatchedLoop<'_> {
 
     fn has_replay(&self) -> bool {
         EpochBatchedLoop::has_replay(self)
+    }
+
+    fn is_recovering(&self) -> bool {
+        EpochBatchedLoop::is_recovering(self)
     }
 
     fn set_bound(&mut self, bound: CutBound) {
@@ -424,15 +433,19 @@ async fn once(
             ));
         }
     }
-    // A restart's stored record runs alone, as recorded; no new cut (S4 §3.1, run item 5).
-    if !runner.has_replay() {
-        runner.set_bound(CutBound::All);
-    }
-    let (outcome, _) = one_epoch(runner, env).await?;
-    match outcome {
-        EpochOutcome::Cancelled => Ok(DriveEnd::Cancelled),
-        EpochOutcome::Stopped => Ok(DriveEnd::Stopped),
-        EpochOutcome::Ran(_) | EpochOutcome::NoData => terminate(runner).await,
+    // A restart's stored record runs alone, as recorded; no new cut (S4 §3.1, run item 5). After a
+    // fall-back all of them run, then a new epoch if none of them could be a checkpoint.
+    loop {
+        if !runner.has_replay() {
+            runner.set_bound(CutBound::All);
+        }
+        let (outcome, _) = one_epoch(runner, env).await?;
+        match outcome {
+            EpochOutcome::Cancelled => return Ok(DriveEnd::Cancelled),
+            EpochOutcome::Stopped => return Ok(DriveEnd::Stopped),
+            EpochOutcome::Ran(_) if runner.has_replay() || runner.is_recovering() => {}
+            EpochOutcome::Ran(_) | EpochOutcome::NoData => return terminate(runner).await,
+        }
     }
 }
 

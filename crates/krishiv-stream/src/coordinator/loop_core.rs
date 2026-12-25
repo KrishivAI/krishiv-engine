@@ -16,13 +16,14 @@ use krishiv_types::stream::{EpochId, SourceOffset, SourceSplit, TaskId};
 use super::cut::Assignment;
 use super::epoch::{AckOutcome, EpochTracker};
 use super::io::{BatchSinkHook, CoordinatorEvent, CoordinatorIo};
-use super::retention::{Leaving, Retention};
+use super::retention::{Checkpoint, Leaving, Retention};
 use super::run::{CloseOutcome, LoopConfig};
 use super::source_commit::SourceCommits;
-use super::store::{CheckpointStore, CreateOutcome};
-use super::write::{WriteDone, WriteKind, WriteLane};
+use super::store::{CheckpointStore, CreateOutcome, PutOutcome};
+use super::write::{Write, WriteDone, WriteKind, WriteLane};
 use crate::ack::BarrierAck;
-use crate::manifest::Manifest;
+use crate::checkpoint_log::{HINT_DIR, hint_path, hint_slot};
+use crate::log_entry::{EntryBody, EntryHeader, encode_entry, entry_path};
 use crate::source::ReadUnit;
 use crate::task::{AckKind, SourceControl};
 
@@ -97,6 +98,14 @@ pub(crate) struct LoopCore<'a> {
     pub(crate) lane: WriteLane<'a>,
     pub(crate) config: LoopConfig,
     pub(crate) retention: Retention,
+    /// The newest log entry this run made or handed to the write lane: its slot and its header.
+    /// The next checkpoint takes the slot after it.
+    pub(super) log_end: (u64, EntryHeader),
+    /// The slots of the hints in the store, listed with the first checkpoint of this run; `None`
+    /// before that and after a list that failed.
+    hints: Option<BTreeSet<u64>>,
+    /// The slots of the checkpoints handed to the write lane and not yet released.
+    slots: BTreeMap<EpochId, u64>,
     pub(crate) tracker: EpochTracker,
     pub(crate) assignment: Assignment,
     /// This generation's tasks that reported `Closed` (R16 (a)).
@@ -147,12 +156,16 @@ impl<'a> LoopCore<'a> {
     ) -> Self {
         let tracker = EpochTracker::new(config.generation, max_in_flight_checkpoints);
         let assignment = Assignment::new(config.tasks.iter().copied());
+        let log_end = (config.start_slot, config.start_header.clone());
         Self {
             io,
             store,
             lane: WriteLane::new(store),
             config,
             retention,
+            log_end,
+            hints: None,
+            slots: BTreeMap::new(),
             tracker,
             assignment,
             closed: BTreeSet::new(),
@@ -310,7 +323,17 @@ impl<'a> LoopCore<'a> {
     /// `Cancel` (read while a delete or a send runs, R12); a manifest whose delete was cut short
     /// goes back to the retention.
     pub(crate) async fn release(&mut self, epoch: EpochId) -> Result<Option<()>, KrishivError> {
-        let leaving = self.retention.durable(epoch);
+        let slot = self.slots.remove(&epoch).ok_or_else(|| {
+            internal(format!(
+                "epoch {} was released without a checkpoint",
+                epoch.0
+            ))
+        })?;
+        // Before the retention: a cancelled delete below ends this call.
+        if self.hint(slot).await?.is_none() {
+            return Ok(None);
+        }
+        let leaving = self.retention.durable(Checkpoint { epoch, slot });
         let mut back = Leaving::default();
         let mut stop = None;
         for gone in leaving.unreadable {
@@ -338,7 +361,7 @@ impl<'a> LoopCore<'a> {
                 continue;
             }
             match self.delete(gone).await {
-                Ok(Some(true)) => released = Some(gone),
+                Ok(Some(true)) => released = Some(gone.epoch),
                 Ok(Some(false)) => back.release.push(gone),
                 Ok(None) => {
                     back.release.push(gone);
@@ -372,10 +395,50 @@ impl<'a> LoopCore<'a> {
         Ok(Some(()))
     }
 
-    /// Deletes `gone`'s manifest while reading events: whether it went, `None` on `Cancel`.
-    async fn delete(&mut self, gone: EpochId) -> Result<Option<bool>, KrishivError> {
+    /// Creates the hint of the durable checkpoint in entry `slot`, then deletes the hints below the
+    /// one before it. A hint only shortens a start's list, so a store that fails here costs nothing
+    /// but that: the next checkpoint tries again. `None` on `Cancel`.
+    async fn hint(&mut self, slot: u64) -> Result<Option<()>, KrishivError> {
         let store = self.store;
-        let path = Manifest::path(gone);
+        let known = self.hints.take();
+        let call: BoxFuture<'_, Result<Option<BTreeSet<u64>>, KrishivError>> =
+            Box::pin(async move {
+                if !matches!(
+                    store.put_if_absent(&hint_path(slot), &[]).await,
+                    Ok(PutOutcome::Written | PutOutcome::Exists)
+                ) {
+                    return Ok(None);
+                }
+                let mut hints = match known {
+                    Some(hints) => hints,
+                    None => match store.list(&format!("{HINT_DIR}/")).await {
+                        Ok(paths) => paths
+                            .iter()
+                            .filter_map(|path| hint_slot(path.rsplit('/').next()?))
+                            .collect(),
+                        Err(_) => return Ok(None),
+                    },
+                };
+                let previous = hints.range(..slot).next_back().copied().unwrap_or(slot);
+                hints.insert(slot);
+                for old in hints.range(..previous).copied().collect::<Vec<_>>() {
+                    if store.delete(&hint_path(old)).await.is_ok() {
+                        hints.remove(&old);
+                    }
+                }
+                Ok(Some(hints))
+            });
+        let Some(hints) = self.race(call, false).await? else {
+            return Ok(None);
+        };
+        self.hints = hints;
+        Ok(Some(()))
+    }
+
+    /// Deletes `gone`'s manifest while reading events: whether it went, `None` on `Cancel`.
+    async fn delete(&mut self, gone: Checkpoint) -> Result<Option<bool>, KrishivError> {
+        let store = self.store;
+        let path = entry_path(gone.slot);
         let delete: BoxFuture<'_, Result<bool, KrishivError>> =
             Box::pin(async move { Ok(store.delete(&path).await.is_ok()) });
         self.race(delete, false).await
@@ -445,16 +508,38 @@ impl<'a> LoopCore<'a> {
         failure.map_or(Ok(None), Err)
     }
 
-    /// Checkpoint `epoch`'s manifest bytes: its acks and the ended tasks' carried ones (R15),
+    /// Hands checkpoint `epoch`'s log entry to the write lane, in the slot after this run's newest
+    /// entry. A slot is never tried twice: a create that finds another run's entry in it ends
+    /// this run. The manifest in it holds the epoch's acks and the ended tasks' carried ones (R15),
     /// and every split ended so far (S0 §5.5). An ended task's position of a split is carried
     /// while no other task holds the split, and for a moved split until its new owner reports
     /// it ([`Handover`]).
-    pub(crate) fn manifest(&self, epoch: EpochId) -> Result<Vec<u8>, KrishivError> {
+    pub(crate) fn push_manifest(&mut self, epoch: EpochId) -> Result<(), KrishivError> {
         let carried = self
             .tracker
             .carried_acks(epoch, |task, split| self.carries(task, split, epoch));
         let acks: Vec<&BarrierAck> = self.tracker.acks(epoch).chain(&carried).collect();
-        self.io.writer().manifest(epoch, &acks, &self.ended_splits)
+        let manifest = self
+            .io
+            .writer()
+            .manifest(epoch, &acks, &self.ended_splits)?;
+        let (last, previous) = &self.log_end;
+        let slot = last
+            .checked_add(1)
+            .ok_or_else(|| internal("the checkpoint log is full".to_string()))?;
+        let header = EntryHeader::checkpoint(previous, None, self.config.generation, epoch);
+        let body = EntryBody::Checkpoint(Box::new(manifest));
+        let bytes = encode_entry(&header, &body, self.config.writer)
+            .map_err(|e| internal(format!("epoch {} checkpoint: {e}", epoch.0)))?;
+        self.lane.push(Write {
+            epoch,
+            kind: WriteKind::Manifest,
+            path: entry_path(slot),
+            bytes,
+        })?;
+        self.log_end = (slot, header);
+        let _none = self.slots.insert(epoch, slot);
+        Ok(())
     }
 
     /// Whether `epoch`'s manifest carries ended task `task`'s position of `split`.
