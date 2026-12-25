@@ -72,6 +72,9 @@ pub(super) struct AggInfo {
     /// The aggregate of a metric-view read whose select list holds no aggregate yet: Spark rewrites
     /// it only once it does, so an `ORDER BY` or `HAVING` over it still reads the view's measures.
     pub(super) metric: Option<Arc<super::metric_view::Deferred>>,
+    /// [`PlanNode::Aggregate::unsorted_map_keys_from`]: set only on the first aggregate of
+    /// `RewriteDistinctAggregates` under profiles before 4.3.
+    pub(super) unsorted_map_keys_from: Option<usize>,
 }
 
 impl AggInfo {
@@ -319,6 +322,9 @@ pub(super) struct Resolver<'a> {
     /// The attributes that hold one `session_window` range per row (Spark's `spark.sessionWindow` column
     /// metadata), by id: see `refuse_session_range`.
     pub(super) session_ranges: std::collections::HashSet<AttrId>,
+    /// The attributes that rename a window column (Spark's `spark.timeWindow` column metadata), by id:
+    /// `window_time` takes them as it takes `window` itself.
+    pub(super) window_columns: std::collections::HashSet<AttrId>,
     /// A `Hint` relation was resolved in this analysis (or in the prefix a warm start seeded from), so
     /// the hint passes have something to do; without one they skip their walks of the whole plan.
     pub(super) saw_hint: bool,
@@ -389,6 +395,7 @@ pub(super) fn resolve(
         declared: HashMap::new(),
         comments: HashMap::new(),
         session_ranges: std::collections::HashSet::new(),
+        window_columns: std::collections::HashSet::new(),
         saw_hint: false,
     };
     // Fresh ids start past every id the input already holds (a plan that
@@ -1085,7 +1092,11 @@ impl Resolver<'_> {
         // out of line in `leaf_node`, so this frame (on the recursion path
         // of nested subqueries) stays small.
         match &p.node {
-            PlanNode::Read(ReadSource::Table { name, options }) => self.read(p, name, options, env),
+            PlanNode::Read(ReadSource::Table {
+                time_travel: _,
+                name,
+                options,
+            }) => self.read(p, name, options, env),
             PlanNode::OneRowRelation => Ok(self.wrap(Arc::clone(p), o.plan_id, Vec::new(), &[])),
             PlanNode::Project { input, exprs } => self.project(p, input, exprs, env),
             PlanNode::Generate {
@@ -1112,7 +1123,8 @@ impl Resolver<'_> {
                 input,
                 grouping,
                 aggregates,
-            } => self.aggregate_node(p, input, grouping, aggregates, env),
+                unsorted_map_keys_from,
+            } => self.aggregate_keyed(p, input, grouping, aggregates, *unsorted_map_keys_from, env),
             PlanNode::Join {
                 left,
                 right,
@@ -1221,7 +1233,9 @@ impl Resolver<'_> {
             } => self.metric_view_read(p, input, name, dimensions, measures, output, *ansi, env),
             // Listed, not wildcarded: a new `PlanNode` variant must be
             // placed here or in `leaf_node` to compile.
-            PlanNode::Read(ReadSource::Files { .. } | ReadSource::Local(_))
+            PlanNode::Read(
+                ReadSource::Files { .. } | ReadSource::Local(_) | ReadSource::Connector { .. },
+            )
             | PlanNode::Sql { .. }
             | PlanNode::Scan(_)
             | PlanNode::CteRef(_)
@@ -1268,6 +1282,13 @@ impl Resolver<'_> {
                 }
             }
             PlanNode::Read(ReadSource::Local(l)) => self.local(p, l),
+            // Resolved through the session's connector registry (IE-11d E-3).
+            PlanNode::Read(source @ ReadSource::Connector { .. }) => {
+                match self.b.connectors.iter().position(|c| c.source == *source) {
+                    Some(i) => Ok(self.connector(p, i)),
+                    None => Err(unsupported("reading through a connector", o)),
+                }
+            }
             PlanNode::Sql { .. } => {
                 let root = self.b.sql.get(&addr(&**p)).cloned();
                 let env0 = self.root_env.clone();
@@ -1281,7 +1302,9 @@ impl Resolver<'_> {
             PlanNode::Scan(s) => {
                 let name = match &s.source {
                     ReadSource::Table { name, .. } => name.clone(),
-                    ReadSource::Files { .. } | ReadSource::Local(_) => Vec::new(),
+                    ReadSource::Files { .. }
+                    | ReadSource::Local(_)
+                    | ReadSource::Connector { .. } => Vec::new(),
                 };
                 let source = self.b.scans.get(&name).copied();
                 // Bind checked every scan of a table; one it did not bind

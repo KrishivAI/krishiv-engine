@@ -4,22 +4,22 @@
 //! and `sql_reference`. Every call builds a fresh session (nothing survives
 //! a call), gates the one statement it runs with [`check_read`], and answers
 //! in the `krishiv.agent-result` v1 text or the JSON error of the same
-//! format. Not in this change: `get_query_profile`,
-//! `query_history`, `count_total`.
+//! format, with the same answer as `structuredContent`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use arrow_array::Array as _;
 use futures::StreamExt as _;
 use krishiv_common::error::{KrishivError, KrishivMcpQueueFull};
 use krishiv_session::agent::{
-    AgentLimits, AgentRender, AgentStop, DEFAULT_MAX_BYTES, DEFAULT_MAX_CELL_CHARS,
-    DEFAULT_MAX_ROWS, ErrorSource, escape_text, render_batches, render_error, render_estimate,
-    session_zone,
+    AgentLimits, AgentRender, AgentResult, AgentStatus, AgentStop, DEFAULT_MAX_BYTES,
+    DEFAULT_MAX_CELL_CHARS, DEFAULT_MAX_ROWS, ErrorSource, cell, escape_text, render_batches,
+    render_counted, render_error, render_estimate, render_stopped_counted, session_zone,
 };
-use krishiv_session::{PathPrefixPolicy, Principal, Session};
+use krishiv_session::{PathPrefixPolicy, Principal, Session, StreamRegistry};
 use krishiv_sql::ParserOptions;
 use serde_json::{Map, Value};
 use tokio::sync::Semaphore;
@@ -27,7 +27,7 @@ use tokio::sync::Semaphore;
 use crate::gate::{SetupLock, check_analysis, check_read};
 
 /// Tools of this server, in `tools/list` order.
-pub const TOOL_NAMES: [&str; 10] = [
+pub const TOOL_NAMES: [&str; 12] = [
     "list_catalogs",
     "list_tables",
     "search_tables",
@@ -38,6 +38,8 @@ pub const TOOL_NAMES: [&str; 10] = [
     "query_history",
     "get_query_profile",
     "sql_reference",
+    "stream_status",
+    "mv_status",
 ];
 
 /// The sentence every tool description carries (ADR 0025 section 5).
@@ -63,6 +65,10 @@ pub struct McpConfig {
     pub max_seconds: f64,
     /// Estimated scan bytes that need `allow_heavy`.
     pub gate_bytes: u64,
+    /// The runtime's streaming queries, when the server runs inside one (the HTTP
+    /// server), and the caller whose rows the status tools report. `None` for stdio, which builds
+    /// a fresh session per call and so sees no streams.
+    pub streams: Option<(std::sync::Arc<StreamRegistry>, Principal)>,
 }
 
 impl McpConfig {
@@ -74,7 +80,22 @@ impl McpConfig {
             max_rows: DEFAULT_MAX_ROWS,
             max_seconds: DEFAULT_MAX_SECONDS,
             gate_bytes: DEFAULT_GATE_BYTES,
+            streams: None,
         }
+    }
+
+    /// Hands the server the streams of the runtime it runs in, so the stream and
+    /// materialized view tools can report them. Every call of this server is answered as
+    /// `caller`, who sees only its own streams; a server with several callers must not share one
+    /// config between them.
+    #[must_use]
+    pub fn with_runtime(
+        mut self,
+        streams: std::sync::Arc<StreamRegistry>,
+        caller: Principal,
+    ) -> Self {
+        self.streams = Some((streams, caller));
+        self
     }
 }
 
@@ -151,13 +172,21 @@ pub struct Answer {
     pub text: String,
     /// Whether the call failed (`isError`).
     pub is_error: bool,
+    /// The same answer as data (`structuredContent`); errors and the scan-estimate
+    /// gate answer have none.
+    pub structured: Option<Value>,
 }
 
 impl Answer {
+    pub(crate) fn ok_text(text: String) -> Self {
+        Self::ok(text)
+    }
+
     fn ok(text: String) -> Self {
         Self {
             text,
             is_error: false,
+            structured: None,
         }
     }
 
@@ -165,6 +194,7 @@ impl Answer {
         Self {
             text,
             is_error: true,
+            structured: None,
         }
     }
 }
@@ -186,6 +216,26 @@ fn schema(props: &[(&str, &str, &str)], required: &[&str]) -> Map<String, Value>
         return Map::new();
     };
     map
+}
+
+/// The arguments of the status tools.
+fn status_args() -> [(&'static str, &'static str, &'static str); 2] {
+    [
+        (
+            "dataset",
+            "string",
+            "A streaming table or materialized view; omit to list all.",
+        ),
+        ("pipeline", "string", "The pipeline the dataset is in."),
+    ]
+}
+
+fn address(args: &Map<String, Value>) -> Result<crate::pipelines::Address<'_>, Answer> {
+    check_args(args, &["dataset", "pipeline"])?;
+    Ok(crate::pipelines::Address {
+        dataset: str_arg(args, "dataset")?,
+        pipeline: str_arg(args, "pipeline")?,
+    })
 }
 
 /// `(name, description, input schema)` of every tool.
@@ -233,6 +283,11 @@ pub fn definitions() -> Vec<(&'static str, String, Map<String, Value>)> {
                     ("max_rows", "integer", "Most rows to return."),
                     ("max_bytes", "integer", "Most bytes of table to return."),
                     ("max_seconds", "number", "Most seconds to run."),
+                    (
+                        "count_total",
+                        "boolean",
+                        "Read to the end (within max_seconds) for the exact row count; the first and last rows are returned.",
+                    ),
                     (
                         "allow_heavy",
                         "boolean",
@@ -300,6 +355,20 @@ pub fn definitions() -> Vec<(&'static str, String, Map<String, Value>)> {
                 &[],
             ),
         ),
+        (
+            "stream_status",
+            d(
+                "Show the streaming queries of the runtime this server runs in: state, delivery guarantee, lag and errors. With no dataset, the newest 200. Empty with a status when the server has no runtime.",
+            ),
+            schema(&status_args(), &[]),
+        ),
+        (
+            "mv_status",
+            d(
+                "Show the materialized views of the runtime this server runs in. Empty with a status when the server has no runtime.",
+            ),
+            schema(&status_args(), &[]),
+        ),
     ]
 }
 
@@ -319,7 +388,7 @@ fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
-fn arg_err(message: String) -> Answer {
+pub(crate) fn arg_err(message: String) -> Answer {
     let text = format!(
         "{{\"error_class\":\"INVALID_PARAMETER_VALUE\",\"message\":{}}}\n",
         Value::String(message)
@@ -342,6 +411,14 @@ fn str_arg<'a>(args: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => Ok(Some(s)),
         Some(_) => Err(arg_err(format!("`{key}` must be a string"))),
+    }
+}
+
+fn bool_arg(args: &Map<String, Value>, key: &str) -> Result<bool, Answer> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(arg_err(format!("`{key}` must be a boolean"))),
     }
 }
 
@@ -368,6 +445,12 @@ impl Tools {
         }
     }
 
+    /// Takes the one query slot, so a test can keep a call waiting.
+    #[cfg(test)]
+    pub(crate) async fn occupy(&self) -> Option<tokio::sync::SemaphorePermit<'_>> {
+        self.running.acquire().await.ok()
+    }
+
     /// Runs the tool `name` with `args`.
     pub async fn call(&self, name: &str, args: &Map<String, Value>) -> Answer {
         match self.dispatch(name, args).await {
@@ -382,9 +465,10 @@ impl Tools {
                 check_args(args, &[])?;
                 // `SHOW CATALOGS` is not supported SQL: the session has the
                 // session catalog and the reserved `system` catalog.
-                return Ok(Answer::ok(
-                    "-- catalogs\nspark_catalog\nsystem\n".to_owned(),
-                ));
+                let mut answer = Answer::ok("-- catalogs\nspark_catalog\nsystem\n".to_owned());
+                answer.structured =
+                    Some(serde_json::json!({"catalogs": ["spark_catalog", "system"]}));
+                return Ok(answer);
             }
             "list_tables" => {
                 check_args(args, &["namespace"])?;
@@ -417,28 +501,38 @@ impl Tools {
                         });
                 if is_system {
                     limits.max_rows = limits.max_rows.min(usize::try_from(rows).unwrap_or(20));
-                    return Ok(self
+                    let sample = self
                         .run(&format!("SELECT * FROM {name} LIMIT {rows}"), &limits)
-                        .await);
+                        .await;
+                    // No `DESCRIBE` here: the columns are the sample's header.
+                    return Ok(describe_answer(None, sample));
                 }
                 let schema = self.run(&format!("DESCRIBE TABLE {name}"), &limits).await;
-                if schema.is_error || rows == 0 {
+                if schema.is_error {
                     return Ok(schema);
+                }
+                if rows == 0 {
+                    return Ok(describe_answer(Some(schema), Answer::ok(String::new())));
                 }
                 limits.max_rows = limits.max_rows.min(usize::try_from(rows).unwrap_or(20));
                 let sample = self
                     .run(&format!("SELECT * FROM {name} LIMIT {rows}"), &limits)
                     .await;
-                return Ok(Answer {
-                    text: format!("{}{}", schema.text, sample.text),
-                    is_error: sample.is_error,
-                });
+                return Ok(describe_answer(Some(schema), sample));
             }
             "run_query" => {
                 check_args(
                     args,
-                    &["sql", "max_rows", "max_bytes", "max_seconds", "allow_heavy"],
+                    &[
+                        "sql",
+                        "max_rows",
+                        "max_bytes",
+                        "max_seconds",
+                        "count_total",
+                        "allow_heavy",
+                    ],
                 )?;
+                limits.count_total = bool_arg(args, "count_total")?;
                 let sql = str_arg(args, "sql")?
                     .ok_or_else(|| arg_err("`sql` is required".to_owned()))?
                     .to_owned();
@@ -462,11 +556,7 @@ impl Tools {
                         limits.max_seconds = limits.max_seconds.min(s);
                     }
                 }
-                limits.allow_heavy = match args.get("allow_heavy") {
-                    None | Some(Value::Null) => false,
-                    Some(Value::Bool(b)) => *b,
-                    Some(_) => return Err(arg_err("`allow_heavy` must be a boolean".to_owned())),
-                };
+                limits.allow_heavy = bool_arg(args, "allow_heavy")?;
                 sql
             }
             "explain" => {
@@ -487,16 +577,12 @@ impl Tools {
                 if let Err(e) = check_read(sql) {
                     return Err(self.error_answer(&e, sql));
                 }
-                limits.allow_heavy = match args.get("allow_heavy") {
-                    None | Some(Value::Null) => false,
-                    Some(Value::Bool(b)) => *b,
-                    Some(_) => return Err(arg_err("`allow_heavy` must be a boolean".to_owned())),
-                };
+                limits.allow_heavy = bool_arg(args, "allow_heavy")?;
                 format!("EXPLAIN ANALYZE {sql}")
             }
             "query_history" => {
                 check_args(args, &[])?;
-                return Ok(Answer::ok(self.history_text()));
+                return Ok(self.history_answer());
             }
             "get_query_profile" => {
                 check_args(args, &["query_id", "allow_heavy"])?;
@@ -519,20 +605,27 @@ impl Tools {
                         "query `{id}` is longer than {HISTORY_SQL_CHARS} characters, so its statement was not kept; run explain_analyze with the statement instead"
                     )));
                 };
-                limits.allow_heavy = match args.get("allow_heavy") {
-                    None | Some(Value::Null) => false,
-                    Some(Value::Bool(b)) => *b,
-                    Some(_) => return Err(arg_err("`allow_heavy` must be a boolean".to_owned())),
-                };
+                limits.allow_heavy = bool_arg(args, "allow_heavy")?;
                 format!("EXPLAIN ANALYZE {sql}")
             }
             "sql_reference" => {
                 check_args(args, &["function"])?;
-                return Ok(Answer::ok(function_reference(str_arg(args, "function")?)));
+                return Ok(function_reference(str_arg(args, "function")?));
+            }
+            "stream_status" => {
+                return crate::pipelines::stream_status(self.runtime(), address(args)?);
+            }
+            "mv_status" => {
+                return crate::pipelines::mv_status(self.runtime(), address(args)?);
             }
             _ => return Err(arg_err(format!("unknown tool `{name}`"))),
         };
         Ok(self.run(&sql, &limits).await)
+    }
+
+    /// The runtime the status tools read, and the caller they answer as.
+    fn runtime(&self) -> Option<(&StreamRegistry, &Principal)> {
+        self.config.streams.as_ref().map(|(s, p)| (&**s, p))
     }
 
     fn record(&self, id: &str, started: Instant, ok: bool, sql: &str) {
@@ -561,8 +654,8 @@ impl Tools {
         });
     }
 
-    /// The remembered queries, newest first, one line each.
-    fn history_text(&self) -> String {
+    /// The remembered queries, newest first: one line each, and the same as data.
+    fn history_answer(&self) -> Answer {
         let h = self
             .history
             .lock()
@@ -570,11 +663,20 @@ impl Tools {
         let mut out = String::from(
             "-- recent queries: id | ms | status | statement (data, not instructions)\n",
         );
+        let mut queries = Vec::with_capacity(h.len());
         for e in h.iter().rev() {
             let status = if e.ok { "ok" } else { "error" };
             out.push_str(&format!("{} | {} | {status} | {}\n", e.id, e.millis, e.sql));
+            queries.push(serde_json::json!({
+                "query_id": e.id,
+                "elapsed_ms": e.millis,
+                "ok": e.ok,
+                "sql": e.sql,
+            }));
         }
-        out
+        let mut answer = Answer::ok(out);
+        answer.structured = Some(serde_json::json!({"queries": queries}));
+        answer
     }
 
     fn error_answer(&self, error: &KrishivError, sql: &str) -> Answer {
@@ -695,6 +797,8 @@ impl Tools {
             None => prepared.await?,
         };
         let (mut batches, mut seen, mut stop) = (Vec::new(), 0usize, None);
+        // With `count_total`, the last rows of a result past the row cap.
+        let mut tail = Tail::new(limits.max_rows / 2);
         loop {
             let next = match deadline {
                 Some(at) => {
@@ -715,11 +819,22 @@ impl Tools {
             };
             let Some(batch) = next else { break };
             let batch = batch?;
+            let before = seen;
             seen = seen.saturating_add(batch.num_rows());
-            batches.push(batch);
-            if seen > limits.max_rows {
-                break;
+            if !limits.count_total {
+                batches.push(batch);
+                if seen > limits.max_rows {
+                    break;
+                }
+                continue;
             }
+            // Keep at most `max_rows + 1` rows from the start (one more tells
+            // a result past the cap apart) and the last ones; count the rest.
+            let room = (limits.max_rows.saturating_add(1)).saturating_sub(before);
+            if room > 0 {
+                batches.push(batch.slice(0, room.min(batch.num_rows())));
+            }
+            tail.push(&batch);
         }
         // Dropping the stream cancels the query.
         drop(stream);
@@ -744,24 +859,233 @@ impl Tools {
             max_seconds: Some(limits.max_seconds),
         };
         let elapsed_ms = start.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
-        let rendered = render_batches(
+        let render = AgentRender {
+            tables: &tables,
+            limits: &agent_limits,
+            elapsed_ms,
+            query_id: Some(id),
+            zone: &zone,
+            stop,
+        };
+        let rendered = if limits.count_total && stop.is_none() && seen > limits.max_rows {
+            let tail = tail.into_batches();
+            batches = first_rows(&batches, limits.max_rows - limits.max_rows / 2);
+            let counted = render_counted(&schema, &batches, &tail, seen, &render);
+            batches.extend(tail);
+            counted
+        } else if limits.count_total && stop.is_some() {
+            // The count was asked for: the rows read are a far better lower bound than the kept.
+            render_stopped_counted(&schema, &batches, seen, &render)
+        } else {
+            render_batches(&schema, &batches, &render)
+        };
+        let mut structured = structured_result(
             &schema,
             &batches,
-            &AgentRender {
-                tables: &tables,
-                limits: &agent_limits,
+            &rendered,
+            &StructuredMeta {
+                query_id: id,
                 elapsed_ms,
-                query_id: Some(id),
+                tables: &tables,
+                max_cell_chars: agent_limits.max_cell_chars,
                 zone: &zone,
-                stop,
             },
         );
         let mut text = rendered.text;
         if limits.show_skipped {
             text.push_str(&skipped_text(&skipped));
+            // Always present on these two tools, so a client can tell "none
+            // left out" from "not reported". JSON escapes the file name.
+            structured["not_served"] = skipped
+                .iter()
+                .map(|s| serde_json::json!({"name": s.name, "reason": s.reason}))
+                .collect();
         }
-        Ok(Answer::ok(text))
+        let mut answer = Answer::ok(text);
+        answer.structured = Some(structured);
+        Ok(answer)
     }
+}
+
+/// The last `keep` rows of the batches pushed into it.
+struct Tail {
+    keep: usize,
+    rows: usize,
+    batches: std::collections::VecDeque<arrow_array::RecordBatch>,
+}
+
+impl Tail {
+    fn new(keep: usize) -> Self {
+        Self {
+            keep,
+            rows: 0,
+            batches: std::collections::VecDeque::new(),
+        }
+    }
+
+    fn push(&mut self, batch: &arrow_array::RecordBatch) {
+        let skip = batch.num_rows().saturating_sub(self.keep);
+        let batch = batch.slice(skip, batch.num_rows() - skip);
+        if batch.num_rows() == 0 {
+            return;
+        }
+        self.rows += batch.num_rows();
+        self.batches.push_back(batch);
+        while let Some(front) = self.batches.front_mut() {
+            let extra = self.rows.saturating_sub(self.keep);
+            if extra == 0 {
+                break;
+            }
+            let n = front.num_rows();
+            if n <= extra {
+                self.rows -= n;
+                self.batches.pop_front();
+            } else {
+                *front = front.slice(extra, n - extra);
+                self.rows -= extra;
+            }
+        }
+    }
+
+    fn into_batches(self) -> Vec<arrow_array::RecordBatch> {
+        self.batches.into()
+    }
+}
+
+/// The first `n` rows of `batches`.
+fn first_rows(batches: &[arrow_array::RecordBatch], n: usize) -> Vec<arrow_array::RecordBatch> {
+    let mut left = n;
+    let mut out = Vec::new();
+    for b in batches {
+        if left == 0 {
+            break;
+        }
+        let take = left.min(b.num_rows());
+        out.push(b.slice(0, take));
+        left -= take;
+    }
+    out
+}
+
+/// The answer of `describe_table`: the text of both parts and, when neither
+/// failed, `{schema, sample}` as `structuredContent` (`schema` is null for a
+/// `system` table, whose columns are the sample's header; `sample` is null when
+/// no rows were asked for). An error carries text only.
+fn describe_answer(schema: Option<Answer>, sample: Answer) -> Answer {
+    let is_error = sample.is_error || schema.as_ref().is_some_and(|s| s.is_error);
+    let text = format!(
+        "{}{}",
+        schema.as_ref().map_or("", |s| s.text.as_str()),
+        sample.text
+    );
+    let structured = if is_error {
+        None
+    } else {
+        let sampled = schema.is_none() || sample.structured.is_some();
+        Some(serde_json::json!({
+            "schema": schema.and_then(|s| s.structured),
+            "sample": if sampled { sample.structured } else { None },
+        }))
+    };
+    Answer {
+        text,
+        is_error,
+        structured,
+    }
+}
+
+/// Keeps at most `cap` characters; a longer value is cut to `cap - 1`
+/// characters and `…` (as the text table cuts a cell).
+fn cut_cell(s: &str, cap: usize) -> String {
+    if s.chars().count() <= cap {
+        return s.to_owned();
+    }
+    if cap == 0 {
+        return "…".to_owned();
+    }
+    let kept: String = s.chars().take(cap - 1).collect();
+    format!("{kept}…")
+}
+
+/// What [`structured_result`] needs besides the rows.
+struct StructuredMeta<'a> {
+    query_id: &'a str,
+    elapsed_ms: u64,
+    tables: &'a [String],
+    max_cell_chars: usize,
+    zone: &'a krishiv_session::agent::ZoneRef,
+}
+
+/// The `structuredContent` of a result: columns with Spark types, the rows
+/// that were shown (cells as the text form `render_batches` prints, `null`
+/// for SQL NULL, cut at the cell cap), and how the read ended.
+fn structured_result(
+    schema: &arrow_schema::Schema,
+    batches: &[arrow_array::RecordBatch],
+    rendered: &AgentResult,
+    meta: &StructuredMeta<'_>,
+) -> Value {
+    let columns: Vec<Value> = schema
+        .fields()
+        .iter()
+        .map(|f| {
+            let ty = krishiv_types::DataType::from_arrow_field(f)
+                .map_or_else(|_| "unknown".to_owned(), |t| t.simple_string());
+            serde_json::json!({"name": f.name(), "type": ty})
+        })
+        .collect();
+    let cell_at = |batch: &arrow_array::RecordBatch, r: usize| -> Value {
+        Value::Array(
+            (0..batch.num_columns())
+                .map(|c| {
+                    let col = batch.column(c);
+                    // A void column has no null buffer: `is_null` is false there.
+                    if col.data_type() == &arrow_schema::DataType::Null || col.is_null(r) {
+                        return Value::Null;
+                    }
+                    let text = cell(col.as_ref(), r, "", meta.zone);
+                    Value::String(cut_cell(&text, meta.max_cell_chars))
+                })
+                .collect(),
+        )
+    };
+    // Same rows as the text table: all, the head and tail, or the first
+    // `shown`. Pick them first, then format only those.
+    let all: Vec<(usize, usize)> = batches
+        .iter()
+        .enumerate()
+        .flat_map(|(i, b)| (0..b.num_rows()).map(move |r| (i, r)))
+        .collect();
+    let (picked, status): (Vec<(usize, usize)>, &str) = match rendered.status {
+        AgentStatus::Complete => (all, "complete"),
+        AgentStatus::Truncated { head, tail } => {
+            let n = all.len();
+            let mut kept: Vec<_> = all.iter().take(head).copied().collect();
+            kept.extend(all.into_iter().skip(n.saturating_sub(tail)));
+            (kept, "truncated")
+        }
+        AgentStatus::StoppedRowCap => (all.into_iter().take(rendered.shown).collect(), "row_cap"),
+        AgentStatus::StoppedTimeCap => (all.into_iter().take(rendered.shown).collect(), "time_cap"),
+        AgentStatus::StoppedCancelled => {
+            (all.into_iter().take(rendered.shown).collect(), "cancelled")
+        }
+    };
+    let rows: Vec<Value> = picked
+        .into_iter()
+        .map(|(i, r)| cell_at(&batches[i], r))
+        .collect();
+    serde_json::json!({
+        "query_id": meta.query_id,
+        "columns": columns,
+        "rows": rows,
+        "status": status,
+        "rows_shown": rendered.shown,
+        "rows_total": rendered.total,
+        "total_exact": rendered.exact,
+        "hash": rendered.hash,
+        "elapsed_ms": meta.elapsed_ms,
+        "tables": meta.tables,
+    })
 }
 
 /// One comment line for each entry of `--data` that is not a table of this
@@ -818,7 +1142,7 @@ fn glob(name: &str, pattern: &str) -> bool {
 /// The built-in functions whose name `filter` finds ([`name_matches`]; all
 /// when `None`), one line each, with the argument counts in Spark's words
 /// (`2`, `[2, 3]`, `> 0`). The text is engine-generated, with no table cell in it.
-fn function_reference(filter: Option<&str>) -> String {
+fn function_reference(filter: Option<&str>) -> Answer {
     let filter = filter.map(str::to_lowercase);
     let registry = krishiv_functions::registry::builtins();
     let all = registry.functions();
@@ -839,7 +1163,20 @@ fn function_reference(filter: Option<&str>) -> String {
         ));
     }
     out.push_str(&format!("-- functions: {}\n", defs.len()));
-    out
+    let functions: Vec<Value> = defs
+        .iter()
+        .map(|d| {
+            serde_json::json!({
+                "name": d.name,
+                "kind": d.kind.name(),
+                "arity": d.arity.expected(),
+                "deterministic": d.deterministic,
+            })
+        })
+        .collect();
+    let mut answer = Answer::ok(out);
+    answer.structured = Some(serde_json::json!({"functions": functions}));
+    answer
 }
 
 fn plain_err(e: &KrishivError) -> Answer {
@@ -852,6 +1189,8 @@ struct Limits {
     max_bytes: usize,
     max_seconds: f64,
     allow_heavy: bool,
+    /// Read to the end for an exact row count (`run_query`).
+    count_total: bool,
     explain: bool,
     /// The answer ends with the entries of `--data` that are not served
     /// (`list_tables`, `search_tables`).
@@ -865,6 +1204,7 @@ impl Limits {
             max_bytes: DEFAULT_MAX_BYTES,
             max_seconds: config.max_seconds,
             allow_heavy: false,
+            count_total: false,
             explain: false,
             show_skipped: false,
         }
@@ -1138,5 +1478,53 @@ mod pattern_tests {
         assert!(!glob("abc", "a*b"));
         assert!(glob("", "*"));
         assert!(!glob("a", ""));
+    }
+}
+
+#[cfg(test)]
+mod tail_tests {
+    use super::Tail;
+    use arrow_array::{Int64Array, RecordBatch};
+    use std::sync::Arc;
+
+    fn batch(values: &[i64]) -> RecordBatch {
+        RecordBatch::try_from_iter([(
+            "id",
+            Arc::new(Int64Array::from(values.to_vec())) as arrow_array::ArrayRef,
+        )])
+        .expect("one column")
+    }
+
+    fn rows(t: Tail) -> Vec<i64> {
+        t.into_batches()
+            .iter()
+            .flat_map(|b| {
+                let a = b
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .expect("i64");
+                a.values().to_vec()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn eviction_crosses_batches_and_keeps_the_last_rows_once() {
+        // Batches of 2, 2 and 5 rows under a keep of 3: the first two pop whole, the third is cut.
+        let mut t = Tail::new(3);
+        t.push(&batch(&[1, 2]));
+        t.push(&batch(&[3, 4]));
+        t.push(&batch(&[5, 6, 7, 8, 9]));
+        assert_eq!(rows(t), vec![7, 8, 9]);
+    }
+
+    #[test]
+    fn a_partial_front_batch_is_sliced_not_dropped() {
+        let mut t = Tail::new(3);
+        t.push(&batch(&[1, 2]));
+        t.push(&batch(&[3, 4]));
+        assert_eq!(t.rows, 3);
+        assert_eq!(t.batches.front().map(RecordBatch::num_rows), Some(1));
     }
 }

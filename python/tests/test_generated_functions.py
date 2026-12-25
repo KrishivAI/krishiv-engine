@@ -365,6 +365,18 @@ PYSPARK_CALLS = [
         lambda: F.approx_count_distinct("v", 0.05),
         ("call", "approx_count_distinct", (("col", "v"), ("lit", 0.05))),
     ),
+    # An optional left out before a later one gets Spark's default, as PySpark Connect sends it.
+    (lambda: F.mask("s"), ("call", "mask", (("col", "s"),))),
+    (lambda: F.mask("s", lowerChar=F.lit("y")), ("call", "mask", (("col", "s"), ("lit", "X"), ("lit", "y")))),
+    (
+        lambda: F.mask("s", otherChar=F.lit("*")),
+        ("call", "mask", (("col", "s"), ("lit", "X"), ("lit", "x"), ("lit", "n"), ("lit", "*"))),
+    ),
+    (lambda: F.instr("s", "a"), ("call", "instr", (("col", "s"), ("lit", "a")))),
+    (
+        lambda: F.instr("s", "a", occurrence=2),
+        ("call", "instr", (("col", "s"), ("lit", "a"), ("lit", 1), ("lit", 2))),
+    ),
 ]
 
 

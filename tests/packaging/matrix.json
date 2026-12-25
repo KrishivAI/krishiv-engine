@@ -1,48 +1,56 @@
 {
   "artifacts": [
     {
+      "budget": "bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`)",
       "flags": "",
       "key": "wheel",
       "package": "krishiv-python",
       "title": "Python wheel (`pip install krishiv`)"
     },
     {
-      "flags": "--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest",
+      "budget": "bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`)",
+      "flags": "--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp",
       "key": "wheel-cp314t",
       "package": "krishiv-python",
       "title": "Free-threaded wheel (cp314t)"
     },
     {
-      "flags": "--features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest",
+      "budget": "third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated",
+      "flags": "--features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity",
       "key": "cli-release",
       "package": "krishiv-cli",
       "title": "CLI release binaries (install.sh, GitHub releases)"
     },
     {
-      "flags": "--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest",
+      "budget": "third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated",
+      "flags": "--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest,catalog-unity",
       "key": "docker",
       "package": "krishiv-cli",
       "title": "Container image"
     },
     {
+      "budget": "`dist` binary bytes, third-party crates (`budgets`)",
       "flags": "",
       "key": "cargo-install",
       "package": "krishiv-cli",
       "title": "`cargo install krishiv-cli`"
     },
     {
+      "budget": "third-party crates (`budgets`)",
       "flags": "",
       "key": "crate",
       "package": "krishiv",
       "title": "`krishiv` crate (default features)"
     },
     {
+      "budget": "third-party crates (`budgets`)",
       "flags": "--features full",
       "key": "crate-full",
       "package": "krishiv",
       "title": "`krishiv` crate (`full`)"
     },
     {
+      "budget": "third-party crates (`budgets`)",
       "flags": "",
       "key": "npm",
       "package": "krishiv-node",
@@ -126,12 +134,12 @@
         {
           "artifact": "crate",
           "available": false,
-          "reason": "the facade has no catalog feature (its `iceberg` feature is reserved); depend on `krishiv-catalogs` with `session`"
+          "reason": "opt-in feature `iceberg`"
         },
         {
           "artifact": "crate-full",
-          "available": false,
-          "reason": "the facade has no catalog feature (its `iceberg` feature is reserved); depend on `krishiv-catalogs` with `session`"
+          "available": true,
+          "reason": null
         },
         {
           "artifact": "npm",
@@ -146,43 +154,89 @@
       "cells": [
         {
           "artifact": "wheel",
-          "available": false,
-          "reason": "no artifact enables `krishiv-catalogs/unity` yet"
+          "available": true,
+          "reason": null
         },
         {
           "artifact": "wheel-cp314t",
-          "available": false,
-          "reason": "no artifact enables `krishiv-catalogs/unity` yet"
+          "available": true,
+          "reason": null
         },
         {
           "artifact": "cli-release",
-          "available": false,
-          "reason": "no artifact enables `krishiv-catalogs/unity` yet"
+          "available": true,
+          "reason": null
         },
         {
           "artifact": "docker",
-          "available": false,
-          "reason": "no artifact enables `krishiv-catalogs/unity` yet"
+          "available": true,
+          "reason": null
         },
         {
           "artifact": "cargo-install",
           "available": false,
-          "reason": "no artifact enables `krishiv-catalogs/unity` yet"
+          "reason": "the CLI's default features have no `catalog-sql`; `cargo install krishiv-cli --features catalog-sql`"
         },
         {
           "artifact": "crate",
           "available": false,
-          "reason": "no artifact enables `krishiv-catalogs/unity` yet"
+          "reason": "the facade does not build SQLite; depend on `krishiv-catalogs` with features `sqlite` and `session` and register `IcebergSqlFactory`"
         },
         {
           "artifact": "crate-full",
           "available": false,
-          "reason": "no artifact enables `krishiv-catalogs/unity` yet"
+          "reason": "the facade does not build SQLite; depend on `krishiv-catalogs` with features `sqlite` and `session` and register `IcebergSqlFactory`"
         },
         {
           "artifact": "npm",
           "available": false,
-          "reason": "no artifact enables `krishiv-catalogs/unity` yet"
+          "reason": "the addon has no catalog support yet"
+        }
+      ],
+      "key": "iceberg-sql",
+      "name": "Iceberg tables through declared `sql` catalogs (a SQLite file shared with PyIceberg)"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "cli-release",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "docker",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "the CLI's default features have no `catalog-unity`; `cargo install krishiv-cli --features catalog-unity`"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "opt-in feature `unity`"
+        },
+        {
+          "artifact": "crate-full",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "the addon has no catalog support yet"
         }
       ],
       "key": "unity",
@@ -239,42 +293,42 @@
         {
           "artifact": "wheel",
           "available": false,
-          "reason": "no artifact links `krishiv-connectors-kafka` yet; the `kafka` features of the facade and the CLI are reserved"
+          "reason": "no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066)"
         },
         {
           "artifact": "wheel-cp314t",
           "available": false,
-          "reason": "no artifact links `krishiv-connectors-kafka` yet; the `kafka` features of the facade and the CLI are reserved"
+          "reason": "no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066)"
         },
         {
           "artifact": "cli-release",
           "available": false,
-          "reason": "no artifact links `krishiv-connectors-kafka` yet; the `kafka` features of the facade and the CLI are reserved"
+          "reason": "no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066)"
         },
         {
           "artifact": "docker",
           "available": false,
-          "reason": "no artifact links `krishiv-connectors-kafka` yet; the `kafka` features of the facade and the CLI are reserved"
+          "reason": "no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066)"
         },
         {
           "artifact": "cargo-install",
           "available": false,
-          "reason": "no artifact links `krishiv-connectors-kafka` yet; the `kafka` features of the facade and the CLI are reserved"
+          "reason": "no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066)"
         },
         {
           "artifact": "crate",
           "available": false,
-          "reason": "no artifact links `krishiv-connectors-kafka` yet; the `kafka` features of the facade and the CLI are reserved"
+          "reason": "no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066)"
         },
         {
           "artifact": "crate-full",
           "available": false,
-          "reason": "no artifact links `krishiv-connectors-kafka` yet; the `kafka` features of the facade and the CLI are reserved"
+          "reason": "no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066)"
         },
         {
           "artifact": "npm",
           "available": false,
-          "reason": "no artifact links `krishiv-connectors-kafka` yet; the `kafka` features of the facade and the CLI are reserved"
+          "reason": "no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066)"
         }
       ],
       "key": "kafka",
@@ -285,42 +339,42 @@
         {
           "artifact": "wheel",
           "available": false,
-          "reason": "no artifact links `krishiv-connectors-cdc` yet; the `cdc` features of the facade and the CLI are reserved"
+          "reason": "no artifact links `krishiv-connectors-cdc` yet; the facade and the CLI have no `cdc` feature until the connector does something (ADR 0066)"
         },
         {
           "artifact": "wheel-cp314t",
           "available": false,
-          "reason": "no artifact links `krishiv-connectors-cdc` yet; the `cdc` features of the facade and the CLI are reserved"
+          "reason": "no artifact links `krishiv-connectors-cdc` yet; the facade and the CLI have no `cdc` feature until the connector does something (ADR 0066)"
         },
         {
           "artifact": "cli-release",
           "available": false,
-          "reason": "no artifact links `krishiv-connectors-cdc` yet; the `cdc` features of the facade and the CLI are reserved"
+          "reason": "no artifact links `krishiv-connectors-cdc` yet; the facade and the CLI have no `cdc` feature until the connector does something (ADR 0066)"
         },
         {
           "artifact": "docker",
           "available": false,
-          "reason": "no artifact links `krishiv-connectors-cdc` yet; the `cdc` features of the facade and the CLI are reserved"
+          "reason": "no artifact links `krishiv-connectors-cdc` yet; the facade and the CLI have no `cdc` feature until the connector does something (ADR 0066)"
         },
         {
           "artifact": "cargo-install",
           "available": false,
-          "reason": "no artifact links `krishiv-connectors-cdc` yet; the `cdc` features of the facade and the CLI are reserved"
+          "reason": "no artifact links `krishiv-connectors-cdc` yet; the facade and the CLI have no `cdc` feature until the connector does something (ADR 0066)"
         },
         {
           "artifact": "crate",
           "available": false,
-          "reason": "no artifact links `krishiv-connectors-cdc` yet; the `cdc` features of the facade and the CLI are reserved"
+          "reason": "no artifact links `krishiv-connectors-cdc` yet; the facade and the CLI have no `cdc` feature until the connector does something (ADR 0066)"
         },
         {
           "artifact": "crate-full",
           "available": false,
-          "reason": "no artifact links `krishiv-connectors-cdc` yet; the `cdc` features of the facade and the CLI are reserved"
+          "reason": "no artifact links `krishiv-connectors-cdc` yet; the facade and the CLI have no `cdc` feature until the connector does something (ADR 0066)"
         },
         {
           "artifact": "npm",
           "available": false,
-          "reason": "no artifact links `krishiv-connectors-cdc` yet; the `cdc` features of the facade and the CLI are reserved"
+          "reason": "no artifact links `krishiv-connectors-cdc` yet; the facade and the CLI have no `cdc` feature until the connector does something (ADR 0066)"
         }
       ],
       "key": "cdc",
@@ -356,12 +410,12 @@
         {
           "artifact": "crate",
           "available": false,
-          "reason": "the facade has no server (its `connect` feature is reserved); depend on `krishiv-connect-server`"
+          "reason": "opt-in feature `connect`"
         },
         {
           "artifact": "crate-full",
-          "available": false,
-          "reason": "the facade has no server (its `connect` feature is reserved); depend on `krishiv-connect-server`"
+          "available": true,
+          "reason": null
         },
         {
           "artifact": "npm",
@@ -402,12 +456,12 @@
         {
           "artifact": "crate",
           "available": false,
-          "reason": "the facade's `flight-sql` feature is reserved; depend on `krishiv-flight-sql`"
+          "reason": "opt-in feature `flight-sql`"
         },
         {
           "artifact": "crate-full",
-          "available": false,
-          "reason": "the facade's `flight-sql` feature is reserved; depend on `krishiv-flight-sql`"
+          "available": true,
+          "reason": null
         },
         {
           "artifact": "npm",
@@ -422,13 +476,13 @@
       "cells": [
         {
           "artifact": "wheel",
-          "available": false,
-          "reason": "the MCP server is a CLI command"
+          "available": true,
+          "reason": null
         },
         {
           "artifact": "wheel-cp314t",
-          "available": false,
-          "reason": "the MCP server is a CLI command"
+          "available": true,
+          "reason": null
         },
         {
           "artifact": "cli-release",
@@ -448,12 +502,12 @@
         {
           "artifact": "crate",
           "available": false,
-          "reason": "the facade's `mcp` feature is reserved; depend on `krishiv-mcp`"
+          "reason": "opt-in feature `mcp`"
         },
         {
           "artifact": "crate-full",
-          "available": false,
-          "reason": "the facade's `mcp` feature is reserved; depend on `krishiv-mcp`"
+          "available": true,
+          "reason": null
         },
         {
           "artifact": "npm",
@@ -632,12 +686,12 @@
         {
           "artifact": "crate",
           "available": false,
-          "reason": "the facade's `python` feature is reserved; Rust code registers Rust UDFs"
+          "reason": "opt-in feature `connect` (the Connect server hosts the Python UDF pool; an embedder also depends on `krishiv-udf-pool` and calls `run_trampoline_if_requested` first in `main`)"
         },
         {
           "artifact": "crate-full",
-          "available": false,
-          "reason": "the facade's `python` feature is reserved; Rust code registers Rust UDFs"
+          "available": true,
+          "reason": null
         },
         {
           "artifact": "npm",
@@ -699,42 +753,42 @@
         {
           "artifact": "wheel",
           "available": false,
-          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+          "reason": "no crate implements WASM UDFs yet, so no feature of the facade or the CLI names them (ADR 0066)"
         },
         {
           "artifact": "wheel-cp314t",
           "available": false,
-          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+          "reason": "no crate implements WASM UDFs yet, so no feature of the facade or the CLI names them (ADR 0066)"
         },
         {
           "artifact": "cli-release",
           "available": false,
-          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+          "reason": "no crate implements WASM UDFs yet, so no feature of the facade or the CLI names them (ADR 0066)"
         },
         {
           "artifact": "docker",
           "available": false,
-          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+          "reason": "no crate implements WASM UDFs yet, so no feature of the facade or the CLI names them (ADR 0066)"
         },
         {
           "artifact": "cargo-install",
           "available": false,
-          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+          "reason": "no crate implements WASM UDFs yet, so no feature of the facade or the CLI names them (ADR 0066)"
         },
         {
           "artifact": "crate",
           "available": false,
-          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+          "reason": "no crate implements WASM UDFs yet, so no feature of the facade or the CLI names them (ADR 0066)"
         },
         {
           "artifact": "crate-full",
           "available": false,
-          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+          "reason": "no crate implements WASM UDFs yet, so no feature of the facade or the CLI names them (ADR 0066)"
         },
         {
           "artifact": "npm",
           "available": false,
-          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+          "reason": "no crate implements WASM UDFs yet, so no feature of the facade or the CLI names them (ADR 0066)"
         }
       ],
       "key": "wasm-udf",

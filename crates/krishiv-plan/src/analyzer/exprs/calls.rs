@@ -95,6 +95,25 @@ pub(super) fn tuple_defaults(name: &str, n: usize, origin: Origin) -> Vec<Bound>
     }
 }
 
+/// The omitted trailing constants of the `approx_top_k` family, as Spark's constructors write them: `k` 5 and
+/// `maxItemsTracked` 10000 (`approx_top_k(x[, k[, max]])`, `approx_top_k_accumulate(x[, max])`,
+/// `approx_top_k_estimate(state[, k])`) and the combine's `-1`, "no size given" (`approx_top_k_combine(state[, max])`).
+pub(super) fn top_k_defaults(name: &str, n: usize, origin: Origin) -> Vec<Bound> {
+    use krishiv_functions::registry::approx_top_k::{
+        DEFAULT_K, DEFAULT_MAX_ITEMS_TRACKED, VOID_MAX_ITEMS_TRACKED,
+    };
+    let int = |v: i32| default_argument(Literal::Integer(v), DataType::Integer, false, origin);
+    match (name, n) {
+        ("approx_top_k", 1) => vec![int(DEFAULT_K), int(DEFAULT_MAX_ITEMS_TRACKED)],
+        ("approx_top_k", 2) | ("approx_top_k_accumulate", 1) => {
+            vec![int(DEFAULT_MAX_ITEMS_TRACKED)]
+        }
+        ("approx_top_k_estimate", 1) => vec![int(DEFAULT_K)],
+        ("approx_top_k_combine", 1) => vec![int(VOID_MAX_ITEMS_TRACKED)],
+        _ => Vec::new(),
+    }
+}
+
 /// The arguments of a Tuple sketch call whose size or mode is omitted: the written ones, the defaults, then the
 /// aggregate's `FILTER` (kept after them), and how many precede the filter. Out of line: the recursive resolver
 /// calls it, and its frame must stay small.
@@ -105,10 +124,13 @@ pub(super) fn tuple_args(
     n: usize,
     origin: Origin,
 ) -> Option<(Vec<Bound>, usize)> {
-    if !name.starts_with("tuple_") {
+    let defaults = if name.starts_with("tuple_") {
+        tuple_defaults(name, n, origin)
+    } else if name.starts_with("approx_top_k") {
+        top_k_defaults(name, n, origin)
+    } else {
         return None;
-    }
-    let defaults = tuple_defaults(name, n, origin);
+    };
     if defaults.is_empty() {
         return None;
     }
@@ -449,7 +471,16 @@ impl Resolver<'_> {
             .collect();
         // Rendered only if a rule's error quotes an argument.
         let zone = self.ctx.conf.session_zone;
-        let sql = |i: usize| kids.get(i).map(|k| pretty(&k.shown(), zone));
+        // `window_time` of a renamed window column: its rule reads the name the window rules gave.
+        let renamed_window = entry.id.name() == "__window_time"
+            && matches!(kids.first().map(|k| &k.expr.node),
+                Some(ExprNode::Resolved(ResolvedExpr::Column(c))) if self.is_window_attr(c));
+        let sql = |i: usize| {
+            if i == 0 && renamed_window {
+                return Some("window".to_owned());
+            }
+            kids.get(i).map(|k| pretty(&k.shown(), zone))
+        };
         let given: Vec<ArgType> = kids.iter().map(|k| k.ty.clone()).collect();
         let ansi = self.ctx.conf.ansi;
         let loss = self.ctx.conf.decimal_precision_loss;
@@ -461,7 +492,8 @@ impl Resolver<'_> {
             .with_nanos_types(self.ctx.conf.timestamp_nanos_types)
             .with_decimal_loss(loss)
             .with_case_sensitive(self.ctx.conf.case_sensitive)
-            .with_concat_binary_as_string(self.ctx.conf.concat_binary_as_string);
+            .with_concat_binary_as_string(self.ctx.conf.concat_binary_as_string)
+            .with_allow_hash_on_map(self.ctx.conf.allow_hash_on_map);
         let coerced: Vec<Arg<'_>> = kids.iter().map(arg_of).collect();
         let casts = coerce::inputs(&entry.inputs, &coerced, &call).map_err(|m| {
             // `nullif` and `nullifzero` fail on the comparison Spark rewrites them to.
@@ -494,7 +526,8 @@ impl Resolver<'_> {
             .with_nanos_types(self.ctx.conf.timestamp_nanos_types)
             .with_decimal_loss(loss)
             .with_case_sensitive(self.ctx.conf.case_sensitive)
-            .with_concat_binary_as_string(self.ctx.conf.concat_binary_as_string);
+            .with_concat_binary_as_string(self.ctx.conf.concat_binary_as_string)
+            .with_allow_hash_on_map(self.ctx.conf.allow_hash_on_map);
         let ty = (entry.result)(&call).map_err(|err| {
             // An error folding an argument is Spark's, cited at the argument.
             let origin = constants
@@ -751,18 +784,22 @@ impl Resolver<'_> {
             return kids;
         }
         let name = entry.id.name();
-        let (ints, strings): (&[usize], &[usize]) =
-            if name.starts_with("kll_sketch_agg_") || name.starts_with("kll_merge_agg_") {
-                (&[1], &[])
-            } else if name.starts_with("tuple_sketch_agg_") {
-                (&[2], &[3])
-            } else if name.starts_with("tuple_union_agg_") {
-                (&[1], &[2])
-            } else if name.starts_with("tuple_intersection_agg_") {
-                (&[], &[1])
-            } else {
-                return kids;
-            };
+        let (ints, strings): (&[usize], &[usize]) = if name.starts_with("kll_sketch_agg_")
+            || name.starts_with("kll_merge_agg_")
+            || matches!(name, "approx_top_k_accumulate" | "approx_top_k_combine")
+        {
+            (&[1], &[])
+        } else if name == "approx_top_k" {
+            (&[1, 2], &[])
+        } else if name.starts_with("tuple_sketch_agg_") {
+            (&[2], &[3])
+        } else if name.starts_with("tuple_union_agg_") {
+            (&[1], &[2])
+        } else if name.starts_with("tuple_intersection_agg_") {
+            (&[], &[1])
+        } else {
+            return kids;
+        };
         for (at, constant) in constants.iter().enumerate() {
             let literal = match constant {
                 // A fractional constant (`24.0D / 2.0D`) was cast to `INT` by the rule's check as well.
@@ -772,6 +809,10 @@ impl Resolver<'_> {
                 // A string size (`concat('1', '2')`) is cast to `INT` as the rule's check did.
                 Some(Constant::String(m)) if ints.contains(&at) => {
                     m.trim().parse::<i32>().ok().map(Literal::Integer)
+                }
+                // `approx_top_k` checks a NULL size when it runs (`APPROX_TOP_K_NULL_ARG`).
+                Some(Constant::Null) if ints.contains(&at) && name.starts_with("approx_top_k") => {
+                    Some(Literal::Null(Some(DataType::Integer)))
                 }
                 Some(Constant::String(m)) if strings.contains(&at) => {
                     Some(Literal::String(m.clone()))
@@ -844,7 +885,7 @@ impl Resolver<'_> {
                     }
                 },
             };
-            krishiv_functions::scalar::schema_of_xml_ddl(&csv, &pairs)
+            krishiv_functions::scalar::schema_of_xml_ddl(&csv, &pairs, self.infers_time())
                 .map_err(|err| AnalysisError::new(err, e.origin))?
         } else {
             // Options other than a map literal keep the call (the signature
@@ -861,10 +902,16 @@ impl Resolver<'_> {
         Ok(())
     }
 
+    /// Whether schema inference over a JSON or XML text knows `TIME`: `spark.sql.timeType.enabled`
+    /// under the 4.3 profile (Spark 4.2.1 runs infer no `TIME` with it on:
+    /// `tests/fixtures/spark-4.2.1/{time-text-profiles,xml-time-infer}.json`).
+    fn infers_time(&self) -> bool {
+        self.ctx.conf.time_type && self.ctx.profile >= crate::analyzer::SparkProfile::V4_3
+    }
+
     /// The DDL `schema_of_json(json, options)` folds to, under the session
     /// settings Spark's `JsonInferSchema` reads from `SQLConf`: the `TIME`
-    /// gate (inference knows `TIME` only under the 4.3 profile, Spark 4.2.1
-    /// run in `tests/fixtures/spark-4.2.1/time-text-profiles.json`), the
+    /// gate ([`Self::infers_time`]), the
     /// default timestamp type, the parser policy and the zone (the options'
     /// `timeZone`, else the session's).
     fn json_ddl(
@@ -894,7 +941,7 @@ impl Resolver<'_> {
             .and_then(|d| i64::try_from(d.as_micros()).ok())
             .unwrap_or(0);
         let session = krishiv_kernels::json::InferSession {
-            time_type: conf.time_type && self.ctx.profile >= crate::analyzer::SparkProfile::V4_3,
+            time_type: self.infers_time(),
             default_ntz: conf.timestamp_ntz,
             zone,
             today: krishiv_kernels::text::today_in(now, zone),

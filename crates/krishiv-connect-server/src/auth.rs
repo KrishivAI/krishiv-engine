@@ -35,7 +35,8 @@
 
 mod act_as;
 mod layer;
-mod read_only;
+pub(crate) mod read_only;
+pub mod session_open;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -61,6 +62,7 @@ use tonic::{Request, Status};
 
 pub use act_as::{ACT_AS_GROUPS, ACT_AS_TENANT, ACT_AS_TOKEN, ACT_AS_USER};
 pub use layer::{AuthLayer, AuthService, surface_of_path};
+pub use session_open::{SessionOpenCheck, SessionOpenGate};
 
 use crate::manager::SessionFactory;
 use crate::status::status_of;
@@ -168,6 +170,25 @@ impl ConnectAuth {
         peer_leaf: Option<&[u8]>,
         surface: Surface,
     ) -> Result<Authenticated, Status> {
+        self.authenticate_refusal(headers, peer, peer_leaf, surface)
+            .await
+            .map_err(|r| r.status())
+    }
+
+    /// [`Self::authenticate`] with the refusal kept as what it is (an authentication failure, or
+    /// an error for a caller whose credentials were good), for a surface that answers in its own
+    /// terms (the statement API's HTTP answers). On [`Surface::Statement`] act-as metadata is
+    /// refused (ADR 0067 §1: no statement on behalf of another principal in v1).
+    ///
+    /// # Errors
+    /// The [`Refusal`].
+    pub(crate) async fn authenticate_refusal(
+        &self,
+        headers: &HeaderMap,
+        peer: Option<SocketAddr>,
+        peer_leaf: Option<&[u8]>,
+        surface: Surface,
+    ) -> Result<Authenticated, Refusal> {
         // The caller first, so a request with no credentials is unauthenticated whatever its
         // headers say, and counted as such.
         let caller = self
@@ -184,10 +205,22 @@ impl ConnectAuth {
                     ),
                 }
                 .into();
-                return Err(status_of(&error));
+                return Err(Refusal::Invalid(error));
             }
         };
-        Ok(caller.with_read_only(read_only))
+        let no_paths = match read_only::asks_header(headers, read_only::NO_PATHS) {
+            read_only::Asked::Absent => false,
+            read_only::Asked::ReadOnly => true,
+            read_only::Asked::Unreadable => {
+                let error: KrishivError = krishiv_common::error::KrishivSessionModeNotAllowed {
+                    mode: "no-paths".to_owned(),
+                    what: format!("a {} header that is not exactly true", read_only::NO_PATHS),
+                }
+                .into();
+                return Err(Refusal::Invalid(error));
+            }
+        };
+        Ok(caller.with_read_only(read_only).with_no_paths(no_paths))
     }
 
     /// [`Self::authenticate`] before the read-only header is applied.
@@ -197,7 +230,7 @@ impl ConnectAuth {
         peer: Option<SocketAddr>,
         peer_leaf: Option<&[u8]>,
         surface: Surface,
-    ) -> Result<Authenticated, Status> {
+    ) -> Result<Authenticated, Refusal> {
         let Some(authenticator) = &self.authenticator else {
             if act_as::asks(headers) {
                 return Err(self.no_impersonation(&self.local(), peer, surface));
@@ -210,7 +243,7 @@ impl ConnectAuth {
                 surface = surface.as_str(),
                 "refused a request without a peer address"
             );
-            return Err(failure_status(AuthFailure::Missing));
+            return Err(Refusal::Failure(AuthFailure::Missing));
         };
         let mut values = headers.get_all(AUTHORIZATION).iter();
         // `Ok(None)`: no header; `Err(())`: one that cannot be used (two entries: which one a
@@ -241,7 +274,19 @@ impl ConnectAuth {
         let caller = authenticator
             .authenticate(&credentials)
             .await
-            .map_err(failure_status)?;
+            .map_err(Refusal::Failure)?;
+        if caller.program.is_some() {
+            // A confirmed program never acts as itself: it names a person and an agent, and the
+            // platform answers who they are when the session opens. The statement API takes none,
+            // as it takes no act-as: a kept statement is read back without a session opening.
+            let server = self.impersonation.as_ref();
+            return match server.filter(|_| surface != Surface::Statement) {
+                Some(server) => {
+                    act_as::named(server, headers, peer, caller, surface).map_err(Refusal::Error)
+                }
+                None => Err(self.no_impersonation(&caller, Some(peer), surface)),
+            };
+        }
         if caller.role.is_none() {
             // ADR 0046 §2: no role, no session. `Browse` is the least any role holds.
             let error = insufficient_permissions(
@@ -260,27 +305,33 @@ impl ConnectAuth {
             if let Some(d) = &self.denials {
                 d.record(surface, Privilege::Browse);
             }
-            return Err(status_of(&error));
+            return Err(Refusal::Error(error));
         }
         if !act_as::asks(headers) {
             return Ok(caller);
         }
-        let Some(server) = &self.impersonation else {
+        // The statement API takes no act-as in v1 (ADR 0067 §1, design HQ17).
+        let Some(server) = self
+            .impersonation
+            .as_ref()
+            .filter(|_| surface != Surface::Statement)
+        else {
             return Err(self.no_impersonation(&caller, Some(peer), surface));
         };
         act_as::resolve(server, headers, peer, caller, surface)
             .await
-            .map_err(|e| status_of(&e))
+            .map_err(Refusal::Error)
     }
 
     /// The refusal of act-as metadata on a listener that decides none (authentication off, or
-    /// no [`ConnectAuth::with_impersonation`]): never ignored (P3-T061 §4.2 rule 1).
+    /// no [`ConnectAuth::with_impersonation`]) or on a surface that takes none
+    /// ([`Surface::Statement`]): never ignored (P3-T061 §4.2 rule 1).
     fn no_impersonation(
         &self,
         caller: &Authenticated,
         peer: Option<SocketAddr>,
         surface: Surface,
-    ) -> Status {
+    ) -> Refusal {
         tracing::warn!(
             target: "krishiv::audit",
             listener = surface.as_str(),
@@ -290,7 +341,7 @@ impl ConnectAuth {
             remote_addr = peer.map(tracing::field::display),
             "impersonation"
         );
-        status_of(&krishiv_session::auth::Denial::NoPrivilege.error())
+        Refusal::Error(krishiv_session::auth::Denial::NoPrivilege.error())
     }
 
     /// The caller of `request`: what [`AuthLayer`] attached to it, or the local user with
@@ -328,6 +379,29 @@ pub fn request_surface<T>(request: &Request<T>) -> Surface {
         .get::<Surface>()
         .copied()
         .unwrap_or(Surface::Connect)
+}
+
+/// Why [`ConnectAuth::authenticate_refusal`] refused a request.
+#[derive(Debug)]
+pub(crate) enum Refusal {
+    /// The credentials: missing or bad (`UNAUTHENTICATED`), or not checkable now (retryable).
+    Failure(AuthFailure),
+    /// A caller whose credentials were good, refused for who it is or asks to be: no role,
+    /// act-as. The error's class and SQLSTATE are the answer's.
+    Error(KrishivError),
+    /// A caller whose credentials were good, refused for a malformed request header (an
+    /// unreadable read-only header): the client's request is wrong, not its identity.
+    Invalid(KrishivError),
+}
+
+impl Refusal {
+    /// The gRPC status of the refusal.
+    pub(crate) fn status(&self) -> Status {
+        match self {
+            Self::Failure(f) => failure_status(*f),
+            Self::Error(e) | Self::Invalid(e) => status_of(e),
+        }
+    }
 }
 
 /// The gRPC status of an authentication failure (the failure is logged and counted by the
@@ -414,6 +488,9 @@ pub fn provider_sessions(
             // ON-E1: a caller that asked for less gets a session that only reads, for its life.
             let session = if caller.read_only {
                 base.new_read_only_session_as_with_profile(principal, policy, profile)
+            } else if caller.no_paths {
+                // WR-1: reads and writes under its grants, no path, no client code.
+                base.new_no_paths_session_as_with_profile(principal, policy, profile)
             } else {
                 base.new_session_as_with_profile(principal, policy, profile)
             };
@@ -442,6 +519,13 @@ pub struct SessionOwner {
     /// Whether the session only reads (ON-E1): a read-only and a writable session of one caller
     /// never share a session id.
     read_only: bool,
+    /// Whether the session is a no-paths one (WR-1), for the same reason.
+    no_paths: bool,
+    /// The agent a confirmed program acts for: two agents of one person never share a session.
+    actor: Option<String>,
+    /// The id of the token a confirmed program checked: a new token is a new session, and a new
+    /// check with the platform.
+    token_id: Option<String>,
 }
 
 impl SessionOwner {
@@ -463,6 +547,10 @@ impl SessionOwner {
                 Vec::new()
             },
             read_only: caller.read_only,
+            no_paths: caller.no_paths,
+            actor: caller.principal.actor.clone(),
+            // Other callers have a token id too, which changes at each refresh of one session.
+            token_id: caller.program.as_ref().and(caller.token_id.clone()),
         }
     }
 
@@ -476,6 +564,9 @@ impl SessionOwner {
         Self {
             act_as_groups: Vec::new(),
             read_only: false,
+            no_paths: false,
+            actor: None,
+            token_id: None,
             ..self.clone()
         }
     }

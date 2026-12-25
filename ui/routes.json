@@ -7,6 +7,7 @@
     { "path": "/queries/{id}/profile", "embeddable": true },
     { "path": "/history", "embeddable": false },
     { "path": "/sessions", "embeddable": false },
+    { "path": "/streams", "embeddable": false },
     { "path": "/workload", "embeddable": false },
     { "path": "/advisor", "embeddable": false },
     { "path": "/resources", "embeddable": false },

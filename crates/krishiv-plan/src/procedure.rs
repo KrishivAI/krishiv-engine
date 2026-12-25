@@ -126,6 +126,13 @@ pub trait Procedure: fmt::Debug + Send + Sync {
     /// (Spark's `modifyIcebergTable`, against `withIcebergTable`).
     fn modifies_table(&self) -> bool;
 
+    /// Whether its rows tell the caller about the table it names, so the session asks for the read
+    /// privilege on that table. Only asked of a procedure that does not
+    /// [modify](Self::modifies_table) it.
+    fn reads_table(&self) -> bool {
+        false
+    }
+
     /// The table the arguments name (`table`), for the session's cache refresh and access check.
     fn table(&self, args: &[ProcedureValue]) -> Option<String>;
 

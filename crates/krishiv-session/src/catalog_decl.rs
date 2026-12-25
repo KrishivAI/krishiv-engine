@@ -5,8 +5,9 @@
 //! connects: a catalog that is down does not stop the server.
 //!
 //! ```text
-//! krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sqlite | memory
+//! krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | memory
 //! krishiv.catalog.<name>.uri             = https://catalog.example.com/api/catalog
+//!                                          (sql: sqlite:///path/to/catalog.db or jdbc:sqlite:/path/to/catalog.db)
 //! krishiv.catalog.<name>.warehouse       = analytics
 //! krishiv.catalog.<name>.auth            = none | token | client-credentials | delegated (default none)
 //! krishiv.catalog.<name>.token           = env:NAME | file:/path               (auth=token)
@@ -21,10 +22,17 @@
 //! krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 //! krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 //! krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest; default false: read-only)
+//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue; default false: read-only)
+//! krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 //! krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
 //!                                                                                  principal's name only: for a catalog that binds each session's user itself;
 //!                                                                                  with auth off or in the server's base session it is the local OS user's name, which nobody authenticated)
+//! krishiv.catalog.<name>.option.region / .endpoint / .catalogId                  (glue)
+//! krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue; the secrets env:NAME | file:/path)
+//! krishiv.catalog.<name>.option.glue.skip-archive = true | false             (glue with option.write; UpdateTable SkipArchive, default true)
+//! krishiv.catalog.<name>.option.requestTimeout = 30s                             (hive)
+//! krishiv.catalog.<name>.option.lock-enabled = true                              (hive, with write)
+//! krishiv.catalog.<name>.option.engine.hive.enabled = false                      (hive, with write)
 //! krishiv.catalog.default                = <name>
 //! ```
 //!
@@ -109,7 +117,8 @@ pub enum CatalogType {
     Unity,
     /// AWS Glue.
     Glue,
-    /// A SQLite catalog file.
+    /// Iceberg's JDBC ("SQL") catalog on a SQLite file, the one PyIceberg's `SqlCatalog` opens
+    /// (`type = sql`, or `sqlite`).
     Sqlite,
     /// An in-memory catalog.
     Memory,
@@ -135,7 +144,7 @@ impl CatalogType {
             "hive" => Self::Hive,
             "unity" => Self::Unity,
             "glue" => Self::Glue,
-            "sqlite" => Self::Sqlite,
+            "sql" | "sqlite" => Self::Sqlite,
             "memory" => Self::Memory,
             _ => return None,
         })
@@ -145,14 +154,33 @@ impl CatalogType {
     fn options(self) -> &'static [&'static str] {
         match self {
             Self::IcebergRest => &["prefix", "write", "actAsUser"],
-            Self::Hive => &["requestTimeout"],
-            Self::Glue => &["region", "endpoint", "catalogId"],
-            Self::Unity | Self::Sqlite | Self::Memory => &[],
+            Self::Hive => &[
+                "requestTimeout",
+                "write",
+                "lock-enabled",
+                "engine.hive.enabled",
+            ],
+            Self::Glue => &[
+                "region",
+                "endpoint",
+                "catalogId",
+                "accessKeyId",
+                "secretAccessKey",
+                "sessionToken",
+                "write",
+                "glue.skip-archive",
+            ],
+            Self::Unity => &["write"],
+            Self::Sqlite => &["catalogName"],
+            Self::Memory => &[],
         }
     }
 
     fn needs_uri(self) -> bool {
-        matches!(self, Self::IcebergRest | Self::Unity | Self::Hive)
+        matches!(
+            self,
+            Self::IcebergRest | Self::Unity | Self::Hive | Self::Sqlite
+        )
     }
 }
 
@@ -401,9 +429,11 @@ impl CatalogDecl {
     /// `uri` and token endpoint, and nothing a catalog response names.
     #[must_use]
     pub fn declared_hosts(&self) -> Vec<String> {
+        // A SQL catalog's uri names a local file, no host.
         let mut hosts: Vec<String> = self
             .uri
             .iter()
+            .filter(|_| self.kind != CatalogType::Sqlite)
             .map(String::as_str)
             .chain(self.auth.token_endpoint())
             .filter_map(krishiv_io::egress::host_of)
@@ -641,6 +671,11 @@ fn map_spark(
         ));
     };
     let mut auth_set = entry.fields.contains_key("auth");
+    let uri = spark
+        .iter()
+        .find(|(f, _)| f == "spark:uri")
+        .map(|(_, (_, v))| v.clone())
+        .or_else(|| entry.fields.get("uri").map(|(_, v)| v.clone()));
     // A field a `krishiv.catalog.` key also sets is one field under two spellings (review 58a2
     // N4); the alias's own options may set one field together (`token` and `rest.auth.type` both
     // set `auth`).
@@ -671,6 +706,10 @@ fn map_spark(
         put("type", &class_key, "unity");
     }
     let mut credential = None;
+    // Unity's `token` / `auth.token` and `auth.type`, resolved after the loop (UC's `AuthConfigUtils`: both token
+    // spellings set is an error).
+    let mut uc_token: Option<(String, String)> = None;
+    let mut uc_auth_type: Option<(String, String)> = None;
     for (field, (key, value)) in &spark {
         let opt = field.trim_start_matches("spark:");
         if opt == "rest.auth.type" {
@@ -682,20 +721,36 @@ fn map_spark(
                     "rest" => "iceberg-rest",
                     "hive" => "hive",
                     "glue" => "glue",
-                    _ => return Err(invalid(key, value, "expected rest, hive or glue")),
+                    "jdbc" => "sql",
+                    _ => return Err(invalid(key, value, "expected rest, hive, glue or jdbc")),
                 };
                 put("type", key, kind);
             }
             (_, "uri") => put("uri", key, value),
             (false, "warehouse") => put("warehouse", key, value),
-            (_, "token") => {
+            (true, "token" | "auth.token") => {
+                if let Some((earlier, _)) = &uc_token {
+                    return Err(invalid(
+                        key,
+                        krishiv_common::secret::REDACTED,
+                        &format!("set twice: also as {earlier}"),
+                    ));
+                }
+                uc_token = Some((key.clone(), value.clone()));
+            }
+            (true, "auth.type") => uc_auth_type = Some((key.clone(), value.clone())),
+            (true, "auth.oauth.clientId") => put("clientId", key, value),
+            (true, "auth.oauth.clientSecret") => put("clientSecret", key, value),
+            (false, "token") => {
                 auth_set = true;
                 put("auth", key, "token");
                 put("token", key, value);
             }
             (false, "credential") => credential = Some((key.clone(), value.clone())),
-            (false, "oauth2-server-uri") => put("tokenEndpoint", key, value),
-            (false, "scope") => put("scope", key, value),
+            (false, "oauth2-server-uri") | (true, "auth.oauth.uri") => {
+                put("tokenEndpoint", key, value);
+            }
+            (false, "scope") | (true, "auth.oauth.scope") => put("scope", key, value),
             (false, "rest.auth.type") => match value.as_str() {
                 "oauth2" => put("auth", key, "client-credentials"),
                 "none" => put("auth", key, "none"),
@@ -736,6 +791,9 @@ fn map_spark(
             }
         }
     }
+    if unity {
+        map_unity_auth(name, uc_token, uc_auth_type, mode, uri.as_deref(), &mut put)?;
+    }
     if let Some((key, value)) = credential {
         // `client_id:client_secret` in one string: a reference in server mode.
         let secret = match SecretRef::parse(&key, &value, mode == DeclMode::Embedded)? {
@@ -774,6 +832,86 @@ fn map_spark(
     }
     entry.fields.retain(|k, _| !k.starts_with("spark:"));
     Ok(())
+}
+
+/// Unity's Spark auth options (design `0.4-unity.md` §2): `auth.type` `static` is `auth = token`, `oauth` is
+/// `auth = client-credentials` (the `auth.oauth.*` options already set its fields); with no `auth.type`, a token
+/// means `static`. An empty token is UC's static auth with no token (a server with authorization off): `auth = none`,
+/// accepted only in embedded mode and for a loopback `uri`.
+fn map_unity_auth(
+    name: &str,
+    token: Option<(String, String)>,
+    auth_type: Option<(String, String)>,
+    mode: DeclMode,
+    uri: Option<&str>,
+    put: &mut impl FnMut(&str, &str, &str),
+) -> Result<(), KrishivError> {
+    let oauth = match &auth_type {
+        None => false,
+        Some((_, t)) if t.eq_ignore_ascii_case("static") => false,
+        Some((_, t)) if t.eq_ignore_ascii_case("oauth") => true,
+        Some((key, t)) => return Err(invalid(key, t, "expected static or oauth")),
+    };
+    match (oauth, token) {
+        (true, Some((key, _))) => Err(invalid(
+            &key,
+            krishiv_common::secret::REDACTED,
+            &format!("catalog `{name}` sets auth.type = oauth, which takes no token"),
+        )),
+        (true, None) => {
+            let (key, _) = auth_type.unwrap_or_default();
+            put("auth", &key, "client-credentials");
+            Ok(())
+        }
+        (false, Some((key, value))) if value.trim().is_empty() => {
+            let loopback = uri.is_some_and(is_loopback_uri);
+            if mode != DeclMode::Embedded || !loopback {
+                return Err(invalid(
+                    &key,
+                    "",
+                    &format!(
+                        "an empty token (no authentication) for catalog `{name}` is accepted only in \
+                         embedded use against a loopback uri"
+                    ),
+                ));
+            }
+            put("auth", &key, "none");
+            Ok(())
+        }
+        (false, Some((key, value))) => {
+            put("auth", &key, "token");
+            put("token", &key, &value);
+            Ok(())
+        }
+        (false, None) => match auth_type {
+            Some((key, _)) => {
+                put("auth", &key, "token");
+                Ok(())
+            }
+            None => Ok(()),
+        },
+    }
+}
+
+/// Whether `uri` is `http(s)://` to `localhost` or a loopback address, with no credentials.
+fn is_loopback_uri(uri: &str) -> bool {
+    let uri = uri.trim();
+    let Some(rest) = strip_prefix_ci(uri, "http://").or_else(|| strip_prefix_ci(uri, "https://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|a| a.is_loopback())
 }
 
 fn decl(
@@ -817,7 +955,7 @@ fn decl(
         invalid(
             type_key,
             type_text,
-            "expected iceberg-rest, hive, unity, glue, sqlite or memory",
+            "expected iceberg-rest, hive, unity, glue, sql, sqlite or memory",
         )
     })?;
     if !compiled.contains(&kind) {
@@ -881,6 +1019,9 @@ fn decl(
         let lower = u.to_ascii_lowercase();
         let scheme_ok = match kind {
             CatalogType::Hive => lower.starts_with("thrift://"),
+            CatalogType::Sqlite => {
+                lower.starts_with("sqlite:") || lower.starts_with("jdbc:sqlite:")
+            }
             _ => lower.starts_with("https://") || lower.starts_with("http://"),
         };
         if !scheme_ok {
@@ -895,6 +1036,30 @@ fn decl(
                 k,
                 &shown_uri(u),
                 "an http:// catalog uri needs allowInsecure = true in server mode",
+            ));
+        }
+        if lower.starts_with("http://") && allow_insecure {
+            warnings.push(format!(
+                "catalog `{name}` is reached over plain http (allowInsecure)"
+            ));
+        }
+    }
+    // A Glue endpoint carries the request signature and the session token: the same transport rule
+    // as a catalog uri.
+    if kind == CatalogType::Glue
+        && let Some(endpoint) = options.get("endpoint")
+    {
+        let k =
+            get("option.endpoint").map_or_else(|| key_of("option.endpoint"), |(k, _)| k.to_owned());
+        let lower = endpoint.to_ascii_lowercase();
+        if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+            return Err(invalid(&k, &shown_uri(endpoint), "expected an http(s) URL"));
+        }
+        if lower.starts_with("http://") && mode == DeclMode::Server && !allow_insecure {
+            return Err(invalid(
+                &k,
+                &shown_uri(endpoint),
+                "an http:// Glue endpoint needs allowInsecure = true in server mode",
             ));
         }
         if lower.starts_with("http://") && allow_insecure {
@@ -984,6 +1149,12 @@ fn decl(
             ));
         }
     };
+    // A token no request would carry is a mistake in the declaration, not something to drop.
+    if !matches!(auth, CatalogAuth::Token(_))
+        && let Some((k, _)) = get("token")
+    {
+        return Err(invalid(k, "", "this setting applies to auth = token only"));
+    }
     if auth.delegation().is_none() {
         for f in ["delegation", "actorToken"] {
             if let Some((k, _)) = get(f) {

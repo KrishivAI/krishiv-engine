@@ -833,8 +833,9 @@ async fn cancel_during_setup(reason: krishiv_session::CancelReason, class: &str)
         .observe(&obs, [count(lit(1)).alias("n")])
         .unwrap();
     let action = tokio::spawn(async move { df.count().await });
-    // Queued behind `held`, so the kill finds the action in its setup.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Queued behind `held`, so the kill finds the action in its setup. Waited for, not slept
+    // for: a kill that lands before the action starts is answered `SESSION_CLOSED`, rightly.
+    wait_until_queued(&s).await;
     assert!(!action.is_finished(), "admitted past a full slot");
     let rt = Arc::clone(s.runtime());
     rt.kill_session(&id, reason).unwrap();
@@ -842,6 +843,29 @@ async fn cancel_during_setup(reason: krishiv_session::CancelReason, class: &str)
     assert_eq!(err.error_class().name(), class, "{err}");
     assert_eq!(failed_with(&obs), class);
     drop(held);
+}
+
+/// Waits until a query of `s` shows `queued` in `system.queries` (a `system.*` read is never
+/// queued itself), for at most 30 s.
+async fn wait_until_queued(s: &Session) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let rows = s
+            .sql("SELECT count(*) FROM system.queries WHERE state = 'queued'")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        if rows[0].column(0).as_primitive::<Int64Type>().value(0) > 0 {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no query reached `queued` in 30 s"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 /// A query whose only read of an observed temporary view is inside a SQL function's body

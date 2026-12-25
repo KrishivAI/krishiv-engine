@@ -173,6 +173,8 @@ pub(crate) struct IcebergWriteSink {
     /// Files roll over at this size instead of the table's `write.target-file-size-bytes`
     /// (`rewrite_data_files`' `write-max-file-size`).
     target_file_bytes: Option<u64>,
+    /// The table sort order the rows come sorted by, recorded on every file.
+    sort_order_id: Option<i32>,
 }
 
 impl std::fmt::Debug for IcebergWriteSink {
@@ -311,6 +313,13 @@ impl IcebergWriteSink {
         self
     }
 
+    /// This sink's files recorded as sorted by the table's sort order `id`.
+    #[must_use]
+    pub(crate) fn with_sort_order_id(mut self, id: i32) -> Self {
+        self.sort_order_id = Some(id);
+        self
+    }
+
     /// Records the caller's idempotency key in the snapshot's summary; a table that already has a
     /// snapshot with it gets no commit (E34).
     #[must_use]
@@ -383,6 +392,7 @@ impl IcebergWriteSink {
             sketch_columns,
             overwrite,
             target_file_bytes: None,
+            sort_order_id: None,
         })
     }
 
@@ -452,6 +462,15 @@ impl IcebergWriteSink {
             }
         };
         let mut overwrite = self.overwrite.clone();
+        // Spark's `deleteWhere` skips an always-false delete (`SparkTable.java:266-269`): the
+        // converted filter, whose `and`/`or`/`not` fold constants, is `alwaysFalse()`.
+        if overwrite.as_ref().is_some_and(|o| {
+            o.removals.streaming_delete
+                && o.removals.row_filter.as_ref().and_then(folded_constant) == Some(false)
+        }) {
+            written.delete().await;
+            return Ok(());
+        }
         if let Some(o) = overwrite.as_mut().filter(|o| o.removals.replace_partitions) {
             // Spark skips an empty dynamic overwrite (`SparkWrite.java:341-344`).
             if entries.is_empty() {
@@ -513,6 +532,7 @@ impl IcebergWriteSink {
             write_id: &self.write_id,
             query_id: Some(&query_id),
             idempotency_key: self.idempotency_key.as_deref(),
+            extra: &[],
         };
         match &overwrite {
             None => commit_append(t.committer.as_ref(), cx, &t.base, &mut new, ids)
@@ -707,6 +727,9 @@ impl Sink for IcebergWriteSink {
         }
         if let Some(bytes) = self.target_file_bytes {
             writer = writer.with_target_file_bytes(bytes)?;
+        }
+        if let Some(id) = self.sort_order_id {
+            writer = writer.with_sort_order_id(id);
         }
         let (batches_tx, batches_rx) = mpsc::channel(QUEUED_BATCHES);
         let (commit_tx, commit_rx) = oneshot::channel();
@@ -1076,6 +1099,34 @@ impl CommitClock for IoClock {
 
 fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
+}
+
+/// The constant `e` folds to as Iceberg's `Expressions.and`, `or` and `not` fold one while a
+/// Spark filter is converted (`and` with an `alwaysFalse()` side is `alwaysFalse()`, `or` with
+/// an `alwaysTrue()` side is `alwaysTrue()`, a constant side of the other value drops out), or
+/// `None` when it does not fold. A leaf never folds: Java's unbound `in` of no value is not
+/// `alwaysFalse()`.
+fn folded_constant(e: &krishiv_io::PushdownExpr) -> Option<bool> {
+    use krishiv_io::PushdownExpr as E;
+    match e {
+        E::Constant(b) => Some(*b),
+        E::Not(c) => folded_constant(c).map(|b| !b),
+        E::And(cs) | E::Or(cs) => {
+            // `and` folds to false on a false side, `or` to true on a true side; with every
+            // side the other constant, to that constant.
+            let absorbing = matches!(e, E::Or(_));
+            let mut all = true;
+            for c in cs {
+                match folded_constant(c) {
+                    Some(b) if b == absorbing => return Some(absorbing),
+                    Some(_) => {}
+                    None => all = false,
+                }
+            }
+            all.then_some(!absorbing)
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]

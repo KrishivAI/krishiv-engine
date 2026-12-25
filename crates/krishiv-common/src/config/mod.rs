@@ -30,6 +30,7 @@ mod agg_top_n_bound;
 mod build_projection;
 mod direct_keys;
 mod distinct_count;
+mod ivm_late_retraction;
 mod join_cost;
 mod legacy;
 mod partition_types;
@@ -37,6 +38,7 @@ mod registry;
 mod registry_join;
 mod scan_instance;
 mod spark_defaults;
+mod spark_empty_text;
 mod spark_errors;
 #[cfg(test)]
 mod text_charsets_tests;
@@ -49,6 +51,7 @@ pub use agg_top_n_bound::EXEC_AGG_TOP_N_BOUND;
 pub use build_projection::EXEC_JOIN_BUILD_PROJECTION;
 pub use direct_keys::EXEC_AGG_DIRECT_KEYS;
 pub use distinct_count::EXEC_AGG_DISTINCT_COUNT_AT_MERGE;
+pub use ivm_late_retraction::IVM_LATE_RETRACTION;
 pub use join_cost::JOIN_COST;
 pub use partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION;
 pub use registry::*;
@@ -57,6 +60,7 @@ pub use scan_instance::EXEC_SCAN_INSTANCE_PROJECTION;
 pub use spark_defaults::{
     CoreType, MAX_FALLBACK_HOPS, SparkDefault, SparkEntry, is_spark_core_key, spark_default,
 };
+pub use spark_empty_text::{EmptyRefusal, spark_empty_text};
 
 /// Spark's `TIME` gate, `spark.sql.timeType.enabled` (default off): the
 /// analyzer and the CSV / JSON sources read it under this one name.

@@ -33,9 +33,10 @@
 //! - a residual `value` next to a scalar or array `typed_value` is parsed
 //!   here (Spark ignores it), so malformed residual bytes raise here.
 //!
-//! **Writing** is unshredded, as Spark 4.2 writes by default: the group
-//! `{metadata, value}` (both required binary) annotated `VARIANT(1)` at any
-//! depth ([`annotate`]); the footer's Spark schema says `variant` too. With
+//! **Writing** shreds variants at the top level and inside structs from
+//! the 4.1 profile on (`write/shred.rs`), and writes the unshredded group
+//! `{metadata, value}` otherwise. Either group is annotated `VARIANT(1)` at
+//! any depth ([`annotate`]); the footer's Spark schema says `variant` too. With
 //! `spark.sql.parquet.variant.annotateLogicalType.enabled` off (the 4.0
 //! profile's default: Spark 4.0.0 writes no annotation and fails reading
 //! one) the group is written plain and only the footer types it.
@@ -63,11 +64,11 @@ use crate::error::{FormatError, FormatResult};
 /// Footer key of Spark's schema JSON.
 const ROW_METADATA_KEY: &str = "org.apache.spark.sql.parquet.row.metadata";
 
-fn corrupt(what: &str) -> FormatError {
+pub(super) fn corrupt(what: &str) -> FormatError {
     FormatError::Corrupt(format!("a VARIANT column {what}"))
 }
 
-fn other(e: KrishivError) -> FormatError {
+pub(super) fn other(e: KrishivError) -> FormatError {
     FormatError::Other(e)
 }
 
@@ -276,7 +277,11 @@ fn engine_field(field: &FieldRef, spark: Option<&SparkType>) -> FieldRef {
         return Arc::clone(field);
     }
     if krishiv_types::arrow::is_variant_struct(&t) {
-        return Arc::new(SparkType::Variant.to_arrow_field(field.name(), field.is_nullable()));
+        // The file field's own metadata stays: a shredded column is still found by its field id.
+        let variant = SparkType::Variant.to_arrow_field(field.name(), field.is_nullable());
+        let mut metadata = field.metadata().clone();
+        metadata.extend(variant.metadata().clone());
+        return Arc::new(variant.with_metadata(metadata));
     }
     Arc::new(field.as_ref().clone().with_data_type(t))
 }
@@ -403,12 +408,12 @@ pub(super) fn to_engine(a: &ArrayRef, target: &DataType) -> FormatResult<ArrayRe
 }
 
 /// The child `name` of `s`, if any.
-fn child<'a>(s: &'a StructArray, name: &str) -> Option<&'a ArrayRef> {
+pub(super) fn child<'a>(s: &'a StructArray, name: &str) -> Option<&'a ArrayRef> {
     s.column_by_name(name)
 }
 
 /// The bytes of row `i` of a binary child, `None` when NULL.
-fn bytes(a: &ArrayRef, i: usize) -> FormatResult<Option<&[u8]>> {
+pub(super) fn bytes(a: &ArrayRef, i: usize) -> FormatResult<Option<&[u8]>> {
     if a.is_null(i) {
         return Ok(None);
     }
@@ -499,7 +504,7 @@ fn has_typed(col: &ArrayRef) -> bool {
 
 /// Appends the value of row `i` of a `(value, typed_value)` pair to `w`;
 /// `false` (nothing written) when both are NULL (a missing value).
-fn rebuild(
+pub(super) fn rebuild(
     w: &mut VariantWriter,
     metadata: &[u8],
     value: Option<&ArrayRef>,
@@ -598,7 +603,7 @@ fn rebuild(
     Ok(true)
 }
 
-fn to_usize<T: TryInto<usize>>(v: T) -> FormatResult<usize> {
+pub(super) fn to_usize<T: TryInto<usize>>(v: T) -> FormatResult<usize> {
     v.try_into()
         .map_err(|_| corrupt("with a negative list offset"))
 }
@@ -968,6 +973,27 @@ mod tests {
             assert_eq!(got.data_type(), want.data_type(), "{}", want.name());
         }
         assert_eq!(variants.roots.len(), 3);
+    }
+
+    /// A shredded group's arrow type changes; its field id must not go with it.
+    #[test]
+    fn a_shredded_column_keeps_its_field_metadata() {
+        let group = DataType::Struct(
+            vec![
+                Field::new("metadata", DataType::Binary, false),
+                Field::new("value", DataType::Binary, true),
+                Field::new("typed_value", DataType::Int64, true),
+            ]
+            .into(),
+        );
+        let id = ("PARQUET:field_id".to_owned(), "2".to_owned());
+        let file: FieldRef = Arc::new(
+            Field::new("v", group, true)
+                .with_metadata(std::collections::HashMap::from([id.clone()])),
+        );
+        let got = engine_field(&file, Some(&SparkType::Variant));
+        assert!(krishiv_types::arrow::is_variant_struct(got.data_type()));
+        assert_eq!(got.metadata().get(&id.0), Some(&id.1));
     }
 
     /// PY-043: parquet-mr's legacy two-level list (Spark's own

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Writing rows: INSERT, INSERT OVERWRITE, saveAsTable, the v2 writer and their authorization.
 
+use super::view_insert::Target;
 use super::*;
 
 impl Session {
@@ -107,22 +108,32 @@ impl Session {
         Err(name.not_found(path))
     }
 
-    /// The table an `INSERT` into `written` (resolved as `name`) writes: a Delta table by path
-    /// (`` delta.`/p` ``, with the name delta-spark's errors give it), else the permanent table
+    /// What an `INSERT` into `written` (resolved as `name`) writes: a Delta table by path
+    /// (`` delta.`/p` ``, with the name delta-spark's errors give it), the folder of a file-backed
+    /// temporary view, else the permanent table
     /// [`Self::table_for_write`] allows.
     async fn insert_target(
         &self,
         written: &krishiv_sql::ast::DdlName,
         name: &TableName,
         env: &QueryEnv,
-    ) -> Result<(Arc<CatalogTable>, Option<String>), KrishivError> {
+    ) -> Result<Target, KrishivError> {
         #[cfg(feature = "delta")]
         if let Some((table, shown)) = self.delta_path_table(written, name, env).await? {
-            return Ok((table, Some(shown)));
+            return Ok(Target {
+                delta_name: Some(shown),
+                ..Target::table(table)
+            });
         }
         #[cfg(not(feature = "delta"))]
         let _ = written;
-        Ok((self.table_for_write(name, "INSERT", env)?, None))
+        if let Some(view) = self.file_view_target(name, env).await? {
+            return Ok(view);
+        }
+        if self.frame_view_entry(name, env) {
+            return Err(krishiv_common::error::UnsupportedInsertRddBased {}.into());
+        }
+        Ok(Target::table(self.table_for_write(name, "INSERT", env)?))
     }
 
     /// `INSERT INTO|OVERWRITE [TABLE] name [(columns)] [BY NAME] query`, or the multi-table
@@ -155,44 +166,69 @@ impl Session {
                     || clause.replace_on.is_some()
                     || clause.replace_using.is_some()
                 {
-                    self.refuse_replace_into_view(&name, &env)?;
+                    self.refuse_replace_into_view(&name, clause.replace_where.is_some(), &env)?;
                 }
                 targets.push(self.insert_target(&clause.name, &name, &env).await?);
             }
             // The checks reuse those targets (one access check and one log read a clause); each
             // write below resolves its own again, after the clauses written before it.
             for (clause, target) in clauses.iter().zip(targets) {
-                self.insert_clause(clause, original, ids, Some(target))
-                    .await?;
+                Box::pin(self.insert_clause(clause, original, ids, Some(target))).await?;
             }
         }
         for clause in &clauses {
-            self.insert_clause(clause, original, ids, None).await?;
+            Box::pin(self.insert_clause(clause, original, ids, None)).await?;
         }
         self.empty_frame().await
     }
 
-    /// Spark checks the target before the capability of a `REPLACE` write: a view is not writable at all.
+    /// Spark checks the target before the capability of a `REPLACE` write: no view is replaced into. `REPLACE
+    /// WHERE` (`where_form`) says the view is not writable, `REPLACE ON|USING` that it is no table; a file-backed
+    /// temporary view passes the second check, and then lacks the capability.
     fn refuse_replace_into_view(
         &self,
         name: &TableName,
+        where_form: bool,
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
-        let permanent_view = !name.session_view
+        let temporary = self.temp_entry_of(name, env) || self.global_entry_of(name, env);
+        let permanent_view = !temporary
+            && !name.session_view
             && self
                 .state
                 .catalog
                 .store
                 .table(&name.namespace, &name.name)
-                .is_some_and(|t| t.view.is_some())
-            && !self.temp_entry_of(name, env);
-        if permanent_view {
-            return Err(krishiv_common::error::ViewWriteNotAllowed {
-                name: name.quoted(),
-            }
-            .into());
+                .is_some_and(|t| t.view.is_some());
+        if !temporary && !permanent_view {
+            return Ok(());
         }
-        Ok(())
+        // Spark sees the plan of a view over files or a DataFrame, not a view.
+        let plan_view =
+            self.file_view_entry(name, env).is_some() || self.frame_view_entry(name, env);
+        let shown = if permanent_view {
+            name.quoted()
+        } else if plan_view {
+            // Spark prints these without quotes.
+            if name.bare {
+                name.name.clone()
+            } else {
+                format!("{}.{}", crate::catalog::GLOBAL_NAMESPACE, name.name)
+            }
+        } else {
+            name.written.clone()
+        };
+        if where_form {
+            return Err(krishiv_common::error::ViewWriteNotAllowed { name: shown }.into());
+        }
+        if plan_view {
+            return Ok(());
+        }
+        Err(krishiv_common::error::ExpectTableNotViewNoAlternative {
+            view_name: shown,
+            operation: "INSERT".to_owned(),
+        }
+        .into())
     }
 
     /// `c` checked through to the rows it would write (a dry run, given the target it resolved
@@ -202,20 +238,47 @@ impl Session {
         c: &InsertClause,
         original: &str,
         ids: &[krishiv_sql::ast::Span],
-        target: Option<(Arc<CatalogTable>, Option<String>)>,
+        target: Option<Target>,
     ) -> Result<(), KrishivError> {
         let dry = target.is_some();
         let env = self.query_env();
         let replace =
             c.replace_where.is_some() || c.replace_on.is_some() || c.replace_using.is_some();
-        let name = self.table_or_session_view(&c.name, &env)?;
-        if replace {
-            self.refuse_replace_into_view(&name, &env)?;
-        }
-        let (table, delta_name) = match target {
-            Some(target) => target,
-            None => self.insert_target(&c.name, &name, &env).await?,
+        // A declared catalog's table (W1 step 2) is written by its own writer.
+        let declared = match target {
+            None => match self.declared_write_parts(&c.name, &env)? {
+                Some(parts) => Some(self.declared_insert_target(&parts).await?),
+                None => None,
+            },
+            Some(_) => None,
         };
+        if declared.is_some() && (replace || c.partition.is_some()) {
+            return Err(unsupported(
+                "INSERT ... PARTITION or REPLACE into a declared catalog's table",
+            ));
+        }
+        // Asked before the defaults or the source are read, so a refused write reads no file.
+        if let Some(d) = &declared {
+            self.ensure_declared_writable(d, &env).await?;
+        }
+        let name = match &declared {
+            Some(d) => d.entry().0,
+            None => self.table_or_session_view(&c.name, &env)?,
+        };
+        if replace {
+            self.refuse_replace_into_view(&name, c.replace_where.is_some(), &env)?;
+        }
+        let Target {
+            table,
+            delta_name,
+            view,
+        } = match (target, &declared) {
+            (_, Some(d)) => Target::table(self.with_declared_defaults(d, &env).await?),
+            (Some(target), None) => target,
+            (None, None) => self.insert_target(&c.name, &name, &env).await?,
+        };
+        // A Delta table's defaults are the log's now, not the entry's copy (and a table by path has none).
+        let table = self.with_logged_defaults(table, &env).await?;
         if replace {
             if c.replace_where.is_some() {
                 // Spark 4.3.0 runs REPLACE WHERE on DSv2 tables only; a Parquet or Hive table (every table
@@ -234,14 +297,19 @@ impl Session {
                 );
             }
             // A session-catalog table has no replace-by-condition write (Spark: the table lacks the capability).
-            return Err(table_operation(&name, "INSERT INTO ... REPLACE ON/USING"));
+            let operation = "INSERT INTO ... REPLACE ON/USING";
+            if view.is_some() {
+                return Err(view_insert::unknown_operation(operation));
+            }
+            return Err(table_operation(&name, operation));
         }
         let statics = match &c.partition {
             None => Vec::new(),
             Some(spec) => {
                 // A Delta table overwrites a static partition by filter; for any other see
                 // `static_overwrite`.
-                if c.if_not_exists {
+                // Spark ignores `IF NOT EXISTS` when the target is a view's folder.
+                if c.if_not_exists && view.is_none() {
                     return Err(unsupported("INSERT OVERWRITE ... PARTITION"));
                 }
                 self.insert_partition_values(&table, spec, original).await?
@@ -275,8 +343,25 @@ impl Session {
                 );
             }
         }
+        let defaulted = {
+            let listed_names: Vec<String> = c
+                .columns
+                .iter()
+                .filter_map(|n| match n {
+                    ColumnName::Ident(i) => Some(i.value.clone()),
+                    _ => None,
+                })
+                .collect();
+            let data_columns: Vec<StoreColumn> = table
+                .columns
+                .iter()
+                .filter(|col| !statics.iter().any(|(k, _)| *k == col.name))
+                .cloned()
+                .collect();
+            self.fill_default_keywords(&c.query, &listed_names, &data_columns)?
+        };
         let plan = krishiv_sql::lower_identified(
-            &c.query,
+            defaulted.as_ref().unwrap_or(&c.query),
             self.next_source_id(),
             self.parser_options().case_sensitive,
             ids,
@@ -308,6 +393,8 @@ impl Session {
                 delta_name: delta_name.as_deref(),
                 delta_writer_options: false,
                 sql_options: &options,
+                declared: declared.as_ref(),
+                view: view.as_ref(),
             },
         )
         .await
@@ -332,6 +419,12 @@ impl Session {
             ..
         } = *target;
         let env = self.query_env();
+        // The defaults are the table's now, on every write path (`writeTo` and `insertInto`
+        // included), not the entry's copy.
+        let table = &match target.declared {
+            Some(declared) => self.with_declared_defaults(declared, &env).await?,
+            None => self.with_logged_defaults(Arc::clone(table), &env).await?,
+        };
         let analysis = source.analyzed_in(self.query_env()).await?;
         #[cfg(feature = "delta")]
         let delta = is_delta_table(table);
@@ -360,21 +453,6 @@ impl Session {
                             &analysis.env.catalog,
                         )
                     }));
-        // delta-spark overwrites a table the query reads (it reads the snapshot it commits on).
-        if overwrite
-            && !delta
-            && crate::catalog::reads_stored_table(
-                analysis.analyzed.plan.root(),
-                &name.namespace,
-                &name.name,
-                crate::catalog::NAMESPACE,
-            )
-        {
-            return Err(UnsupportedOverwriteTable {
-                table: name.quoted(),
-            }
-            .into());
-        }
         let output: Vec<TableColumn> = analysis
             .analyzed
             .output
@@ -425,7 +503,13 @@ impl Session {
         let spark_name = target
             .delta_name
             .and_then(|d| d.strip_prefix("delta.`")?.strip_suffix('`'))
-            .map(|root| format!("`delta`.`{}`", root.replace('`', "``")));
+            .map(|root| format!("`delta`.`{}`", root.replace('`', "``")))
+            .or_else(|| {
+                target
+                    .declared
+                    .map(super::declared_writes::DeclaredTarget::quoted)
+            })
+            .or_else(|| target.view.map(|_| view_insert::UNKNOWN.to_owned()));
         let legacy_store = env
             .config
             .get(&krishiv_common::config::STORE_ASSIGNMENT_POLICY)
@@ -441,6 +525,45 @@ impl Session {
             legacy_store,
             self.state.profile,
         )?;
+        // After the arity check, as Spark's `PreprocessTableInsertion` runs before `DataSourceAnalysis`.
+        // How an overwrite of a partitioned file table replaces, decided once from the statement's
+        // configuration and the merged options; the write takes that decision.
+        // A declared catalog's table decides that in its own write.
+        let replacing =
+            if overwrite && !delta && target.declared.is_none() && table.is_partitioned() {
+                static_overwrite(&env, table, statics, target.options)?
+            } else {
+                None
+            };
+        // delta-spark overwrites a table the query reads (it reads the snapshot it commits on). Spark
+        // overwrites one too when the overwrite is dynamic (`DataSourceAnalysis` checks
+        // `verifyNotReadPath` only without `dynamicPartitionOverwrite`): it replaces only the
+        // partitions written, at commit, after the read (`DirectoryWrite::begin` deletes nothing then).
+        let dynamic = overwrite && table.is_partitioned() && replacing.is_none();
+        if let Some(view) = target.view {
+            let root = view.single_root()?;
+            if overwrite && !dynamic {
+                let plan = analysis.analyzed.plan.root();
+                self.refuse_overwrite_of_read_path(plan, root, &env).await?;
+            }
+        }
+        if overwrite
+            && !delta
+            && !dynamic
+            && target.declared.is_none()
+            && target.view.is_none()
+            && crate::catalog::reads_stored_table(
+                analysis.analyzed.plan.root(),
+                &name.namespace,
+                &name.name,
+                crate::catalog::NAMESPACE,
+            )
+        {
+            return Err(UnsupportedOverwriteTable {
+                table: name.quoted(),
+            }
+            .into());
+        }
         let renamed: Vec<String> = (0..output.len())
             .map(|i| format!("__krishiv_c{i}"))
             .collect();
@@ -524,6 +647,23 @@ impl Session {
             select.push(checked.alias(&column.name));
         }
         let df = computed.select(select);
+        if let Some(declared) = target.declared {
+            if dry {
+                return Ok(());
+            }
+            let mut options: BTreeMap<String, OptionValue> = target
+                .sql_options
+                .iter()
+                .map(|(k, v)| (k.clone(), OptionValue::from_user(k, v)))
+                .collect();
+            if let Some(writer) = target.options {
+                options.extend(writer.iter().map(|(k, v)| (k.clone(), v.clone())));
+            }
+            return self
+                .write_declared(declared, &df, overwrite, statics, &options)
+                .await
+                .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment));
+        }
         #[cfg(feature = "delta")]
         if delta {
             if dry {
@@ -546,11 +686,6 @@ impl Session {
         if let Some(o) = target.options {
             crate::session::writes::write_idempotency_key(&self.state.runtime.config, o)?;
         }
-        let replacing = if overwrite && table.is_partitioned() {
-            static_overwrite(&env, table, statics, target.options)?
-        } else {
-            None
-        };
         if dry {
             // Every check of the write, without writing.
             return self.check_table_write(table, &df, overwrite, key).await;
@@ -569,16 +704,21 @@ impl Session {
         } else {
             None
         };
-        // The overwrite mode is decided once, above, from the statement's configuration and the merged
-        // options; the write takes that decision.
+        // The overwrite mode decided above.
         let decided = (overwrite && table.is_partitioned()).then_some(replacing.as_ref());
         let written = self
             .write_table_rows(table, &df, mode, key, decided, &mut None)
             .await;
         // Data may have changed even when the write failed late.
+        self.forget_cached(name);
+        if target.view.is_some() {
+            // The folder is no table of the catalog: it has no statistics or partitions there.
+            return written
+                .map(|_| ())
+                .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment));
+        }
         self.state.catalog.store.bump();
         self.forget_column_stats(name);
-        self.forget_cached(name);
         let dirs =
             written.map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment))?;
         // The partitions written (`AlterTableAddPartitionCommand` after an insert).
@@ -660,7 +800,7 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<TableName, KrishivError> {
         let parts = self.writer_parts(table)?;
-        self.refuse_declared_table(&parts)?;
+        self.refuse_declared_ddl(&parts)?;
         TableName::resolve(&parts, &self.namespace_for_stored(&parts, env)?, env)
     }
 
@@ -673,7 +813,7 @@ impl Session {
         }
     }
 
-    fn writer_parts(&self, table: &str) -> Result<Vec<String>, KrishivError> {
+    pub(super) fn writer_parts(&self, table: &str) -> Result<Vec<String>, KrishivError> {
         let parsed = krishiv_sql::parse_multipart_identifier(table, &self.parser_options())
             .map_err(|e| e.error)?;
         Ok(parsed.parts.iter().map(|p| p.value.clone()).collect())
@@ -758,6 +898,16 @@ impl Session {
     ) -> Result<(), KrishivError> {
         use krishiv_io::SaveMode;
         let env = self.query_env();
+        // An append to a declared catalog's table that exists is Spark's `AppendData.byName`; a
+        // missing one goes on to the create, which a declared catalog refuses (IW-2).
+        if mode == SaveMode::Append
+            && let Some(parts) = self.writer_declared_parts(&spec.table, &env)?
+            && self
+                .writer_insert_declared(&parts, df, true, false, &spec.options, &env)
+                .await?
+        {
+            return Ok(());
+        }
         let name = self.writer_table_name(&spec.table, &env)?;
         let exists = self
             .state
@@ -1082,13 +1232,13 @@ impl Session {
                     self.admit_query(&analysis.env, false, krishiv_sql::StatementClass::Write)
                         .await?,
                 );
-                let done = async {
+                let done = Box::pin(async {
                     // From the drop on, a cancel waits for the write's query
                     // instead of dropping the statement half-way (`action.rs`).
                     crate::action::commit_point();
                     self.drop_named_table(&name, &env, true).await?;
                     self.exec_write_v2(df, spec, V2Mode::Create, &mut pre).await
-                }
+                })
                 .await;
                 // Not taken by a write (the drop or the create failed first): settle its row. A
                 // statement dropped meanwhile drops `pre`, which closes its row `cancelled`.
@@ -1122,6 +1272,13 @@ impl Session {
     ) -> Result<(), KrishivError> {
         let overwrite = mode == krishiv_io::SaveMode::Overwrite;
         let env = self.query_env();
+        if let Some(parts) = self.writer_declared_parts(table, &env)? {
+            // Boxed: the declared write keeps this future under clippy's large_futures limit.
+            return Box::pin(
+                self.writer_insert_declared_existing(&parts, df, false, overwrite, options, &env),
+            )
+            .await;
+        }
         let name = self.writer_insert_target(table, &env)?;
         self.authorize_equivalent(
             &name,
@@ -1133,15 +1290,21 @@ impl Session {
             &env,
         )
         .await?;
-        let found = self.table_for_write(
-            &name,
-            if overwrite {
-                "INSERT OVERWRITE"
-            } else {
-                "INSERT"
-            },
-            &env,
-        )?;
+        let found = match self.file_view_target(&name, &env).await? {
+            Some(view) => view,
+            None if self.frame_view_entry(&name, &env) => {
+                return Err(krishiv_common::error::UnsupportedInsertRddBased {}.into());
+            }
+            None => Target::table(self.table_for_write(
+                &name,
+                if overwrite {
+                    "INSERT OVERWRITE"
+                } else {
+                    "INSERT"
+                },
+                &env,
+            )?),
+        };
         let target = InsertTarget {
             listed: &[],
             by_name: false,
@@ -1152,8 +1315,10 @@ impl Session {
             delta_name: None,
             delta_writer_options: false,
             sql_options: &[],
+            declared: None,
+            view: found.view.as_ref(),
         };
-        self.insert_rows(&name, &found, df, &target).await
+        self.insert_rows(&name, &found.table, df, &target).await
     }
 
     /// Runs a [`DataFrameWriterV2`](crate::DataFrameWriterV2) request: `Create`
@@ -1172,6 +1337,21 @@ impl Session {
         pre: &mut Option<Admitted>,
     ) -> Result<(), KrishivError> {
         let env = self.query_env();
+        if mode == V2Mode::Append
+            && let Some(parts) = self.writer_declared_parts(&spec.table, &env)?
+        {
+            // An append ignores the layout the builder was given, as below.
+            // Boxed: the declared write keeps the callers' futures under clippy's large_futures limit.
+            return Box::pin(self.writer_insert_declared_existing(
+                &parts,
+                df,
+                true,
+                false,
+                &spec.options,
+                &env,
+            ))
+            .await;
+        }
         let name = self.writer_table_name(&spec.table, &env)?;
         self.authorize_table_write(&name, mode != V2Mode::Append, &env)
             .await?;
@@ -1190,6 +1370,8 @@ impl Session {
                     delta_name: None,
                     delta_writer_options: true,
                     sql_options: &[],
+                    declared: None,
+                    view: None,
                 };
                 return self.insert_rows(&name, &table, df, &target).await;
             }
@@ -1303,7 +1485,12 @@ impl Session {
         writer.overwrite_dynamic = decided.map(|r| r.is_none());
         // Boxed: every statement that writes a table holds this future.
         let location = table.location.display().to_string();
-        Box::pin(writer.save_reporting(&location, pre.take())).await
+        Box::pin(crate::grants::engine_dir(
+            table.managed,
+            &table.location,
+            writer.save_reporting(&location, pre.take()),
+        ))
+        .await
     }
 
     /// The checks [`Self::write_table_rows`] makes before it writes, without writing.
@@ -1315,9 +1502,13 @@ impl Session {
         key: Option<&str>,
     ) -> Result<(), KrishivError> {
         let mode = if overwrite { "overwrite" } else { "append" };
-        table_writer(table, df, mode, key)?
-            .check_save(&table.location.display().to_string())
-            .await
+        let location = table.location.display().to_string();
+        Box::pin(crate::grants::engine_dir(
+            table.managed,
+            &table.location,
+            table_writer(table, df, mode, key)?.check_save(&location),
+        ))
+        .await
     }
 }
 
@@ -1447,4 +1638,36 @@ fn datasource_class(provider: &str) -> String {
 /// The table's name as Spark prints it in `_LEGACY_ERROR_TEMP` parameters (`unquotedString`).
 fn spark_name(name: &TableName) -> String {
     format!("spark_catalog.{}.{}", name.namespace, name.name)
+}
+
+/// The writer of `df` into `table` with `mode` and the write's own idempotency `key` (never the stored options'); into a bucketed table each row goes to its bucket's file.
+fn table_writer(
+    table: &CatalogTable,
+    df: &DataFrame,
+    mode: &str,
+    key: Option<&str>,
+) -> Result<crate::dataframe::DataFrameWriter, KrishivError> {
+    let mut writer = df.write().format(&table.provider).mode(mode);
+    if let Some(bucket) = &table.layout.bucket {
+        writer = writer.for_table_bucket(bucket);
+    }
+    if table.is_partitioned() {
+        writer = writer.partition_by(&table.layout.partition_columns);
+    }
+    for (k, v) in &table.options {
+        // A key stored before this rule would deduplicate every later write.
+        if k.eq_ignore_ascii_case(krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION) {
+            continue;
+        }
+        writer = writer.option(k, v);
+    }
+    if let Some(key) = key {
+        writer = writer.option(krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION, key);
+    }
+    // The options of a file-backed temporary view are its creator's, asked about like any write's.
+    if table.namespace.is_empty() {
+        return Ok(writer);
+    }
+    // Stored when an admin (or a `Manage` holder) created or altered the table: not asked again.
+    Ok(writer.options_are_the_tables())
 }

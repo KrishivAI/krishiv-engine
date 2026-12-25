@@ -3,11 +3,12 @@
 //! 4.4.1's (Spark 4.2.0 run, 2026-12-03), the protocol, a lost race, a retried task and the
 //! in-commit-timestamp refusal.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType as ArrowType, Field, Schema, SchemaRef};
+use krishiv_common::error::ErrorClass;
 use krishiv_exec::planner::WriteMode;
 use serde_json::{Value, json};
 
@@ -126,6 +127,33 @@ fn a_replace_commits_new_metadata_removes_and_adds_as_delta_spark() {
     assert_eq!(ids(&env.read(&env.open_at(Some(1)))), vec![1, 2, 3]);
     // The old files stay (time travel reads them).
     assert_eq!(data_files(&env.dir), 4);
+}
+
+/// A comment set before or after `replacing` is the replacement's `description`.
+#[test]
+fn a_replacement_takes_its_comment_whichever_call_comes_first() {
+    for (case, after) in [("after", true), ("before", false)] {
+        let env = Env::new();
+        two_versions(&env);
+        let table = if after {
+            replacing(&env, &[], true).with_description(Some("a comment".to_owned()))
+        } else {
+            NewDeltaTable::new(
+                env.engine.clone(),
+                &cd_schema(),
+                Vec::new(),
+                BTreeMap::new(),
+                None,
+            )
+            .unwrap()
+            .with_description(Some("a comment".to_owned()))
+            .replacing(env.open().unwrap(), true, true)
+        };
+        env.write(&table, WriteMode::Append, cd_rows(&[10]), &[])
+            .unwrap();
+        let meta = action(&env.log(2), "metaData").unwrap().clone();
+        assert_eq!(meta["description"], "a comment", "{case}");
+    }
 }
 
 /// `REPLACE TABLE` without a query: the operation's name, no metrics, an empty table.
@@ -262,4 +290,80 @@ fn a_replace_with_in_commit_timestamps_is_refused() {
     assert!(e.to_string().contains("in-commit timestamps"), "{e}");
     assert_eq!(env.latest(), 1);
     assert_eq!(data_files(&env.dir), 3);
+}
+
+fn one(v: i64) -> Vec<RecordBatch> {
+    vec![
+        RecordBatch::try_new(
+            defaulted_schema(),
+            vec![Arc::new(Int64Array::from(vec![v])) as ArrayRef],
+        )
+        .unwrap(),
+    ]
+}
+
+fn defaulted_schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![
+        Field::new("c", ArrowType::Int64, true).with_metadata(HashMap::from([(
+            "CURRENT_DEFAULT".to_owned(),
+            "1".to_owned(),
+        )])),
+    ]))
+}
+
+fn defaulted(env: &Env, supported: bool) -> NewDeltaTable {
+    let properties = if supported {
+        BTreeMap::from([(
+            "delta.feature.allowColumnDefaults".to_owned(),
+            "supported".to_owned(),
+        )])
+    } else {
+        BTreeMap::new()
+    };
+    NewDeltaTable::new(
+        env.engine.clone(),
+        &defaulted_schema(),
+        Vec::new(),
+        properties,
+        None,
+    )
+    .unwrap()
+}
+
+/// A new table declaring a column default needs `allowColumnDefaults` (D5, DF-7); the property
+/// gives it the writer feature (and is no table property), also when it replaces a table.
+#[test]
+fn a_new_table_with_column_defaults_needs_the_feature() {
+    let env = Env::new();
+    let e = env
+        .write(&defaulted(&env, false), WriteMode::Append, one(1), &[])
+        .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::WrongColumnDefaultsForDeltaFeatureNotEnabled
+    );
+    env.write(&defaulted(&env, true), WriteMode::Append, one(1), &[])
+        .unwrap();
+    let log = env.log(0);
+    let protocol = action(&log, "protocol").unwrap();
+    assert!(
+        protocol["writerFeatures"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("allowColumnDefaults")),
+        "{protocol}"
+    );
+    let meta = action(&log, "metaData").unwrap();
+    assert!(
+        !meta["configuration"]
+            .to_string()
+            .contains("allowColumnDefaults"),
+        "{meta}"
+    );
+    // A replace of that table with defaults keeps the feature.
+    let replace = defaulted(&env, true).replacing(env.open().unwrap(), true, true);
+    env.write(&replace, WriteMode::Append, one(2), &[]).unwrap();
+    // A replaced table that already supports the feature covers a replacement without the property.
+    let bare = defaulted(&env, false).replacing(env.open().unwrap(), true, true);
+    env.write(&bare, WriteMode::Append, one(3), &[]).unwrap();
 }

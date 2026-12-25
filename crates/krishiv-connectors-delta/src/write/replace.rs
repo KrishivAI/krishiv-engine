@@ -70,6 +70,13 @@ pub(super) fn plan_replace(
     check_create(name, &new.properties, &new.schema)?;
     let snapshot = rep.old.snapshot();
     check_write(name, &WriteProtocol::of(snapshot))?;
+    // A replace never drops a feature: the read table's `allowColumnDefaults` stays supported.
+    let column_defaults = new.column_defaults
+        || WriteProtocol::of(snapshot)
+            .read
+            .writer_features
+            .is_some_and(|f| f.iter().any(|f| f == "allowColumnDefaults"));
+    super::sink::check_defaults(new, column_defaults)?;
     let ict = snapshot.table_properties().enable_in_commit_timestamps == Some(true)
         || new
             .properties
@@ -90,6 +97,8 @@ pub(super) fn plan_replace(
         e.table_root().clone(),
         snapshot.version(),
         ProtocolSummary::of_snapshot(snapshot),
+        new.description.clone(),
+        column_defaults,
     );
     if landed_at(e, state.version(), write_id, name)? {
         return Ok(Planned::Landed);

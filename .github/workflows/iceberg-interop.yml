@@ -1,0 +1,120 @@
+name: Iceberg interop (PyIceberg)
+
+# PyIceberg creates and writes Iceberg tables in the Apache REST fixture; Krishiv (the embedded Python session built
+# here) reads, joins, aggregates them and is checked against PyIceberg's own scan (tests/iceberg-interop).
+# Nightly, and on pull requests only when the Iceberg catalog or connector paths change. The suite runs against the
+# PyIceberg version tests/iceberg-interop/uv.lock pins and against the previous minor; the table in the job summary
+# is the published version matrix.
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - crates/krishiv-connectors-iceberg/**
+      - crates/krishiv-catalogs/**
+      - crates/krishiv-session/src/catalog/**
+      - crates/krishiv-session/src/catalog_decl.rs
+      - tests/iceberg-interop/**
+      - .github/workflows/iceberg-interop.yml
+  schedule:
+    - cron: "41 1 * * *"
+
+concurrency:
+  group: iceberg-interop-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: always
+  # The digest nightly.yml pins for the REST fixture (1.10.0).
+  ICEBERG_REST_IMAGE: apache/iceberg-rest-fixture@sha256:df2e9dd421928b7aab01557678ce8e2bb73064d0e253baebd72adad3439ffc2e
+
+jobs:
+  # A scheduled run that GitHub delayed into the working day exits at once (window 18:00-06:00 UTC, start only).
+  guard:
+    if: github.repository == 'KrishivAI/krishiv-engine' && github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      go: ${{ steps.g.outputs.go }}
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - id: g
+        run: |
+          hour=$((10#$(date -u +%H)))
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$hour" -ge 6 ] && [ "$hour" -lt 18 ]; then
+            echo "go=false" >> "$GITHUB_OUTPUT"
+            echo "A scheduled run that starts at $hour:xx UTC is outside the night window (18:00-06:00): skipped." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+  interop:
+    if: needs.guard.outputs.go == 'true'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: $/.github/actions/setup-mold
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+      - name: Build the Python extension (default features include the Iceberg REST catalog)
+        run: |
+          uv venv --python 3.12 "$RUNNER_TEMP/venv"
+          uv pip install --python "$RUNNER_TEMP/venv/bin/python" "maturin>=1.9.4,<2"
+          # shellcheck source=/dev/null
+          source "$RUNNER_TEMP/venv/bin/activate"
+          (cd python && maturin develop)
+      - name: Suite against the locked PyIceberg and the previous minor
+        working-directory: tests/iceberg-interop
+        env:
+          # The fixture leaves its container for the next step, which prints the server's log and removes it.
+          KRISHIV_INTEROP_KEEP: "1"
+        run: |
+          py="$RUNNER_TEMP/venv/bin/python"
+          uv pip install --python "$py" "pyarrow>=21" "pytest>=9"
+          {
+            echo "### PyIceberg version matrix"
+            echo
+            echo "| PyIceberg | result |"
+            echo "|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          # 1. the version in uv.lock
+          uv export --frozen --no-hashes --no-emit-project -o "$RUNNER_TEMP/locked.txt" >/dev/null
+          uv pip install --python "$py" -r "$RUNNER_TEMP/locked.txt"
+          v="$("$py" -c 'import pyiceberg; print(pyiceberg.__version__)')"
+          if "$py" -m pytest -q -m docker -p no:cacheprovider; then r=pass; else r=FAIL; status=1; fi
+          echo "| $v (locked) | $r |" >> "$GITHUB_STEP_SUMMARY"
+          # 2. the previous minor
+          uv pip install --python "$py" "pyiceberg[pyarrow]==0.11.*"
+          v="$("$py" -c 'import pyiceberg; print(pyiceberg.__version__)')"
+          if "$py" -m pytest -q -m docker -p no:cacheprovider; then r=pass; else r=FAIL; status=1; fi
+          echo "| $v (previous minor) | $r |" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: REST fixture, Polaris and Lakekeeper logs, then remove the containers this run started
+        if: always()
+        run: |
+          for c in $(docker ps -aq --filter name=krishiv-pyi-interop- --filter name=krishiv-polaris-interop- --filter name=krishiv-lk-interop-); do
+            echo "--- $(docker inspect -f '{{.Name}} user={{.Config.User}}' "$c"); runner is $(id) ---"
+            docker exec "$c" sh -c 'id; grep -n "$(id -u)" /etc/passwd' 2>&1 || true
+            echo "--- last 150 lines ---"
+            docker logs --tail 150 "$c" 2>&1 || true
+            docker rm -f "$c" >/dev/null 2>&1 || true
+          done

@@ -81,14 +81,18 @@ fn absolute(path: &str) -> bool {
 
 /// The field a new table's log holds for the declared column `c`: its type in the client form
 /// (a decimal on `Decimal128`, as the log's `decimal(p,s)` reads back; the engine's narrower
-/// decimal carriers have no Delta type), its comment and its `CHAR`/`VARCHAR` type as Spark's
-/// field metadata (`comment`, `__CHAR_VARCHAR_TYPE_STRING`).
-fn log_field(c: &StoreColumn) -> arrow_schema::Field {
+/// decimal carriers have no Delta type), its comment, its default and its `CHAR`/`VARCHAR` type
+/// as Spark's field metadata (`comment`, `CURRENT_DEFAULT`, `__CHAR_VARCHAR_TYPE_STRING`).
+pub(super) fn log_field(c: &StoreColumn) -> arrow_schema::Field {
     let field = c.data_type.to_arrow_field(&c.name, c.nullable);
     let data_type = krishiv_types::arrow::client_arrow_type(field.data_type());
     let mut metadata = field.metadata().clone();
     if let Some(comment) = &c.comment {
         metadata.insert("comment".to_owned(), comment.clone());
+    }
+    // A column default is its SQL text as written (delta-spark stores no `EXISTS_DEFAULT`).
+    if let Some(default) = &c.default {
+        metadata.insert("CURRENT_DEFAULT".to_owned(), default.clone());
     }
     if let Some(declared) = &c.char_varchar {
         metadata.insert("__CHAR_VARCHAR_TYPE_STRING".to_owned(), declared.clone());
@@ -163,30 +167,6 @@ impl Session {
         self.authorize_qualified_root(&qualified, &[Privilege::Select], StatementClass::Ddl)
             .await?;
         Ok(qualified)
-    }
-
-    /// Asks `privileges` on the already qualified Delta table root `qualified`: a `file:` root
-    /// through [`Self::authorize_path`] (links resolved), an object-store root as its qualified
-    /// path.
-    pub(super) async fn authorize_qualified_root(
-        &self,
-        qualified: &str,
-        privileges: &[Privilege],
-        class: StatementClass,
-    ) -> Result<(), KrishivError> {
-        match qualified.strip_prefix("file:") {
-            Some(local) => {
-                self.authorize_path(&krishiv_exec::files::native_path(local), privileges, class)
-                    .await?;
-            }
-            None => {
-                let securable =
-                    Securable::Path(OptionValue::from_user("path", qualified.to_owned()));
-                self.authorize_securable(&securable, privileges, class)
-                    .await?;
-            }
-        }
-        Ok(())
     }
 
     /// `CREATE TABLE t [(columns)] USING delta [PARTITIONED BY (..)] LOCATION 'p'`: registers the
@@ -307,10 +287,23 @@ impl Session {
                 "CREATE TABLE ... OPTIONS over an existing Delta table",
             ));
         }
+        let defaults = env
+            .catalog
+            .delta
+            .column_defaults(&source, Some(format!("{}.{}", name.namespace, name.name)))
+            .await?;
         table.columns = shape
             .columns
             .iter()
-            .map(|c| StoreColumn::plain(c.name.clone(), c.data_type.clone(), c.nullable))
+            .map(|c| {
+                let mut column =
+                    StoreColumn::plain(c.name.clone(), c.data_type.clone(), c.nullable);
+                column.default = defaults
+                    .iter()
+                    .find(|(n, _)| *n == c.name)
+                    .and_then(|(_, d)| d.clone());
+                column
+            })
             .collect();
         table.layout = TableLayout {
             partition_columns: shape.partition_columns.clone(),
@@ -365,28 +358,29 @@ impl Session {
                 "CREATE TABLE without columns where there is no Delta table",
             ));
         }
-        // delta-spark writes the comment as the log's `description`; the kernel's create writes
-        // none (delta_kernel 0.30.1), so it is refused rather than kept in the catalog alone.
-        if table.comment.is_some() {
-            return Err(delta_write_refused(
-                name.quoted(),
-                "CREATE TABLE ... COMMENT on a new Delta table",
-            ));
-        }
-        self.authorize_path(&table.location, &[Privilege::Create], StatementClass::Ddl)
-            .await?;
+        crate::grants::engine_dir(
+            table.managed,
+            &table.location,
+            self.authorize_path(&table.location, &[Privilege::Create], StatementClass::Ddl),
+        )
+        .await?;
         let fields: Vec<_> = specified.iter().map(log_field).collect();
         let schema = std::sync::Arc::new(arrow_schema::Schema::new(fields));
         let source =
             super::delta_source(&self.qualify_path(&table.location.display().to_string())?);
         let env = self.query_env();
-        let new = env.catalog.delta.new_table(
-            &source,
-            &schema,
-            partition_names.to_vec(),
-            table.properties.clone(),
-            Some(format!("{}.{}", name.namespace, name.name)),
-        )?;
+        let new = env
+            .catalog
+            .delta
+            .new_table(
+                &source,
+                &schema,
+                partition_names.to_vec(),
+                table.properties.clone(),
+                Some(format!("{}.{}", name.namespace, name.name)),
+            )?
+            // delta-spark writes the comment as the log's `description`.
+            .with_description(table.comment.clone());
         super::delta_writes::create_local_root(&source).await?;
         let user_metadata = crate::conf::get(&env.config, super::row_level::USER_METADATA_CONF);
         new.create_empty(&crate::session::job_uuid(), user_metadata.as_deref())
@@ -469,14 +463,12 @@ impl Session {
         if t.bucket.is_some() {
             return Err(delta_write_refused(quoted, "CREATE TABLE ... CLUSTERED BY"));
         }
-        if table.comment.is_some() {
-            return Err(delta_write_refused(
-                quoted,
-                "CREATE TABLE ... COMMENT on a new Delta table",
-            ));
-        }
-        self.authorize_path(&table.location, &[Privilege::Modify], StatementClass::Ddl)
-            .await?;
+        crate::grants::engine_dir(
+            table.managed,
+            &table.location,
+            self.authorize_path(&table.location, &[Privilege::Modify], StatementClass::Ddl),
+        )
+        .await?;
         let fields: Vec<_> = specified.iter().map(log_field).collect();
         let schema = std::sync::Arc::new(arrow_schema::Schema::new(fields));
         let source =
@@ -494,6 +486,7 @@ impl Session {
                 table.properties.clone(),
                 label,
             )?
+            .with_description(table.comment.clone())
             .replacing((*old).clone(), replaced.or_create, table.managed);
         let user_metadata = crate::conf::get(&env.config, super::row_level::USER_METADATA_CONF);
         new.create_empty(&crate::session::job_uuid(), user_metadata.as_deref())
@@ -628,6 +621,7 @@ impl Session {
             }
             .into());
         }
+        self.check_delta_create(t, &shown, &shown, original).await?;
         let (partition_names, typed_partitions) = partition_fields(&t.partitioned_by)?;
         let mut declared = self.declared_columns(t, original, &typed_partitions)?;
         keep_not_null(&mut declared, t, &typed_partitions);
@@ -715,8 +709,11 @@ impl Session {
                 permanent: false,
                 partitions: Some(Default::default()),
             },
+            env.analysis.conf.case_sensitive,
         );
-        self.state.cache.invalidate_table(name);
+        self.state
+            .cache
+            .forget_view(name, env.analysis.conf.case_sensitive);
         Ok(())
     }
 }

@@ -65,7 +65,7 @@ PUBLISHED: dict[str, dict[str, Any]] = {
     "h2o-join": {"runs": 2, "timeout_s": 600.0, "source": "db-benchmark: each question twice; 600 s limit is ours"},
     "micro": {"runs": 2, "timeout_s": 300.0, "source": "operator microbenchmarks: ours; no published method"},
 }
-LIBS = ["duckdb", "polars", "datafusion", "pysail", "pyspark", "pyarrow", "chdb"]
+LIBS = ["duckdb", "polars", "datafusion", "pysail", "pyspark", "pyarrow", "chdb", "quixote-engine"]
 
 
 def resolve_dataset(suite: str, dataset: str | None, sf: float) -> Dataset:
@@ -507,6 +507,13 @@ def theirs_query(
         eng.teardown()
 
 
+def _write_record(path: Path, record: dict) -> None:
+    """The record as it stands, written whole through a rename so a reader never sees half a file."""
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(record, indent=2))
+    tmp.replace(path)
+
+
 def run_reproduce(
     suite: str,
     sf: float,
@@ -555,9 +562,13 @@ def run_reproduce(
         print(f"bench lock acquired (waited {waited:.0f}s)")
         wait_idle()
         started = dt.datetime.now(dt.UTC)
+        out = results_dir()
+        out.mkdir(parents=True, exist_ok=True)
+        f = out / f"{started.strftime('%Y%m%dT%H%M%SZ')}_reproduce_{suite}_sf{fmt_sf(sf)}.json"
         record: dict[str, Any] = {
             "schema": 1,
             "kind": "reproduce",
+            "complete": False,  # False until the run ends: a cut run keeps the queries measured so far
             "suite": suite,
             "started_utc": started.isoformat(),
             "machine": machine_info(),
@@ -610,6 +621,7 @@ def run_reproduce(
                     record["engines"].setdefault(n, info)
                 record["queries"][qid] = ent
                 print(_line(qid, ent), flush=True)
+                _write_record(f, record)
             names = list(record["engines"])
         else:
             engs: dict[str, Engine] = {n: ProcessEngine(n, threads, memory_gb, timeout_s) for n in names}
@@ -626,6 +638,7 @@ def run_reproduce(
                     )
                     record["queries"][qid] = ent
                     print(_line(qid, ent), flush=True)
+                    _write_record(f, record)
             finally:
                 for e in engs.values():
                     e.teardown()
@@ -635,10 +648,8 @@ def run_reproduce(
     record["finished_utc"] = dt.datetime.now(dt.UTC).isoformat()
     record["reference_cache"] = cache.summary() if cache is not None else {"enabled": False}
     record["summary"] = summarize(record)
-    out = results_dir()
-    out.mkdir(parents=True, exist_ok=True)
-    f = out / f"{started.strftime('%Y%m%dT%H%M%SZ')}_reproduce_{suite}_sf{fmt_sf(sf)}.json"
-    f.write_text(json.dumps(record, indent=2))
+    record["complete"] = True
+    _write_record(f, record)
     print(markdown(record))
     print(f"result: {f}")
     return f

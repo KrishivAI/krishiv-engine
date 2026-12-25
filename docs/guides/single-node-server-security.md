@@ -82,5 +82,5 @@ It is part of 0.3 (see [Deployment](deploy.md)). The authentication and TLS sett
 
 ## What is not in this release
 
-- **OpenID Connect (OIDC) sign-in.** No released build enables the `oidc` feature, so the OIDC settings are refused
-  at start-up. Use static tokens.
+- **OpenID Connect (OIDC) access tokens, up to 0.3.2.** Those builds refuse the `krishiv.auth.oidc.*` settings at
+  start-up: use static tokens there. Later builds accept them (see [Deployment](deploy.md)).

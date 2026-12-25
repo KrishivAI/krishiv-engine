@@ -126,6 +126,149 @@ fn spark_catalog_alias_maps() {
     assert_eq!(unity.catalogs[0].auth.name(), "token");
 }
 
+fn uc(
+    extra: &[(&'static str, &'static str)],
+    uri: &'static str,
+) -> Vec<(&'static str, &'static str)> {
+    let mut v = vec![
+        (
+            "spark.sql.catalog.uc",
+            "io.unitycatalog.spark.UCSingleCatalog",
+        ),
+        ("spark.sql.catalog.uc.uri", uri),
+    ];
+    v.extend_from_slice(extra);
+    v
+}
+
+const UC_URI: &str = "https://uc.example.com";
+
+/// UC's Spark auth options (design `0.4-unity.md` §2, UC-5; `AuthConfigUtils` at UC v0.7.0).
+#[test]
+fn unity_spark_auth_options_map() {
+    // `auth.token` is `token`'s new spelling; `auth.type = static` is the same.
+    for extra in [
+        &[("spark.sql.catalog.uc.auth.token", "env:UC_TOKEN")][..],
+        &[
+            ("spark.sql.catalog.uc.auth.type", "static"),
+            ("spark.sql.catalog.uc.auth.token", "env:UC_TOKEN"),
+        ][..],
+        &[
+            ("spark.sql.catalog.uc.auth.type", "STATIC"),
+            ("spark.sql.catalog.uc.token", "env:UC_TOKEN"),
+        ][..],
+    ] {
+        let d = parse(&uc(extra, UC_URI), DeclMode::Server).unwrap();
+        assert_eq!(d.catalogs[0].kind, CatalogType::Unity);
+        assert_eq!(d.catalogs[0].auth.name(), "token", "{extra:?}");
+    }
+    // `auth.type = oauth` is client-credentials with the `auth.oauth.*` fields.
+    let d = parse(
+        &uc(
+            &[
+                ("spark.sql.catalog.uc.auth.type", "oauth"),
+                (
+                    "spark.sql.catalog.uc.auth.oauth.uri",
+                    "https://idp.example.com/token",
+                ),
+                ("spark.sql.catalog.uc.auth.oauth.clientId", "krishiv"),
+                (
+                    "spark.sql.catalog.uc.auth.oauth.clientSecret",
+                    "env:UC_SECRET",
+                ),
+                ("spark.sql.catalog.uc.auth.oauth.scope", "sql"),
+            ],
+            UC_URI,
+        ),
+        DeclMode::Server,
+    )
+    .unwrap();
+    match &d.catalogs[0].auth {
+        CatalogAuth::ClientCredentials {
+            client_id,
+            token_endpoint,
+            scope,
+            ..
+        } => {
+            assert_eq!(client_id, "krishiv");
+            assert_eq!(token_endpoint, "https://idp.example.com/token");
+            assert_eq!(scope.as_deref(), Some("sql"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn unity_spark_auth_refusals_name_the_key() {
+    // Both token spellings: an error, as UC's `AuthConfigUtils`.
+    let text = err(
+        &uc(
+            &[
+                ("spark.sql.catalog.uc.token", "env:A"),
+                ("spark.sql.catalog.uc.auth.token", "env:B"),
+            ],
+            UC_URI,
+        ),
+        DeclMode::Embedded,
+    );
+    assert!(text.contains("set twice"), "{text}");
+    assert!(
+        text.contains("spark.sql.catalog.uc.auth.token")
+            && text.contains("spark.sql.catalog.uc.token"),
+        "{text}"
+    );
+    let text = err(
+        &uc(&[("spark.sql.catalog.uc.auth.type", "pat")], UC_URI),
+        DeclMode::Embedded,
+    );
+    assert!(
+        text.contains("auth.type") && text.contains("static or oauth"),
+        "{text}"
+    );
+    let text = err(
+        &uc(
+            &[
+                ("spark.sql.catalog.uc.auth.type", "oauth"),
+                ("spark.sql.catalog.uc.token", "env:A"),
+            ],
+            UC_URI,
+        ),
+        DeclMode::Embedded,
+    );
+    assert!(text.contains("takes no token"), "{text}");
+    // An option of the Iceberg class is no Unity option.
+    let text = err(
+        &uc(&[("spark.sql.catalog.uc.credential", "id:secret")], UC_URI),
+        DeclMode::Embedded,
+    );
+    assert!(text.contains("no option `credential`"), "{text}");
+}
+
+#[test]
+fn unity_empty_token_is_no_auth_only_embedded_on_loopback() {
+    for uri in [
+        "http://localhost:8080",
+        "http://127.0.0.1:8080/",
+        "http://[::1]:8080",
+    ] {
+        let d = parse(
+            &uc(&[("spark.sql.catalog.uc.token", "")], uri),
+            DeclMode::Embedded,
+        )
+        .unwrap();
+        assert_eq!(d.catalogs[0].auth.name(), "none", "{uri}");
+    }
+    for (uri, mode) in [
+        ("http://localhost:8080", DeclMode::Server),
+        ("https://uc.example.com", DeclMode::Embedded),
+        ("http://user@localhost:8080", DeclMode::Embedded),
+        ("http://localhost.example.com", DeclMode::Embedded),
+    ] {
+        let text = err(&uc(&[("spark.sql.catalog.uc.auth.token", " ")], uri), mode);
+        assert!(text.contains("empty token"), "{uri} {mode:?}: {text}");
+    }
+}
+
 #[test]
 fn unknown_catalog_class_fails_startup() {
     let text = err(
@@ -338,6 +481,22 @@ fn missing_keys_and_bad_values_fail_startup() {
     assert!(text.contains("krishiv.catalog.default"), "{text}");
 }
 
+/// A `token` no request would carry is refused, not dropped (`auth` unset or `none`).
+#[test]
+fn a_token_without_auth_token_fails_startup() {
+    for auth in [None, Some("none")] {
+        let mut pairs = vec![
+            ("krishiv.catalog.r.type", "iceberg-rest"),
+            ("krishiv.catalog.r.uri", "https://h"),
+            ("krishiv.catalog.r.token", "env:PATH"),
+        ];
+        pairs.extend(auth.map(|a| ("krishiv.catalog.r.auth", a)));
+        let text = err(&pairs, DeclMode::Server);
+        assert!(text.contains("krishiv.catalog.r.token"), "{text}");
+        assert!(text.contains("auth = token only"), "{text}");
+    }
+}
+
 const DELEGATED: [(&str, &str); 4] = [
     ("krishiv.catalog.r.type", "iceberg-rest"),
     ("krishiv.catalog.r.uri", "https://h"),
@@ -485,7 +644,7 @@ fn glue_endpoint_checked_when_set() {
         ("krishiv.catalog.g.type", "glue"),
         (
             "krishiv.catalog.g.option.endpoint",
-            "http://169.254.169.254",
+            "https://169.254.169.254",
         ),
     ];
     assert!(parse(&pairs, DeclMode::Server).is_ok());
@@ -495,7 +654,7 @@ fn glue_endpoint_checked_when_set() {
     // A private on-premises endpoint is exempt by name for the Glue client.
     let pairs = [
         ("krishiv.catalog.g.type", "glue"),
-        ("krishiv.catalog.g.option.endpoint", "http://10.0.0.7:4566"),
+        ("krishiv.catalog.g.option.endpoint", "https://10.0.0.7:4566"),
     ];
     let decls = checked(&pairs).unwrap();
     assert_eq!(
@@ -503,7 +662,7 @@ fn glue_endpoint_checked_when_set() {
             .options
             .get("endpoint")
             .map(String::as_str),
-        Some("http://10.0.0.7:4566")
+        Some("https://10.0.0.7:4566")
     );
 }
 
@@ -882,4 +1041,86 @@ fn delegated_debug_hides_userinfo_and_secret() {
     );
     assert_eq!(Delegation::Exchange.name(), "exchange");
     assert_eq!(Delegation::Forward.name(), "forward");
+}
+
+/// Iceberg's JDBC ("SQL") catalog on a SQLite file (IF-2a): `type = sql` as PyIceberg names it, `sqlite`, and Spark's
+/// `type = jdbc`, each with a SQLite URI in SQLAlchemy's or Java's form; `catalogName` is its one option.
+#[test]
+fn sql_catalogs_parse_from_every_spelling() {
+    for pairs in [
+        vec![
+            ("krishiv.catalog.lake.type", "sql"),
+            (
+                "krishiv.catalog.lake.uri",
+                "sqlite:////var/lib/k/catalog.db",
+            ),
+            ("krishiv.catalog.lake.option.catalogName", "warehouse"),
+        ],
+        vec![
+            ("krishiv.catalog.lake.type", "sqlite"),
+            (
+                "krishiv.catalog.lake.uri",
+                "jdbc:sqlite:/var/lib/k/catalog.db",
+            ),
+        ],
+        vec![
+            (
+                "spark.sql.catalog.lake",
+                "org.apache.iceberg.spark.SparkCatalog",
+            ),
+            ("spark.sql.catalog.lake.type", "jdbc"),
+            (
+                "spark.sql.catalog.lake.uri",
+                "jdbc:sqlite:/var/lib/k/catalog.db",
+            ),
+        ],
+    ] {
+        let d = parse(&pairs, DeclMode::Server).unwrap();
+        assert_eq!(d.catalogs[0].kind, CatalogType::Sqlite, "{pairs:?}");
+    }
+    let mut refused: Vec<(Vec<(&str, &str)>, &str)> = Vec::new();
+    for uri in [None, Some("https://example.com/catalog.db")] {
+        let mut pairs = vec![("krishiv.catalog.lake.type", "sql")];
+        if let Some(u) = uri {
+            pairs.push(("krishiv.catalog.lake.uri", u));
+        }
+        refused.push((pairs, "krishiv.catalog.lake.uri"));
+    }
+    refused.push((
+        vec![
+            ("krishiv.catalog.lake.type", "sql"),
+            ("krishiv.catalog.lake.uri", "sqlite:////x.db"),
+            ("krishiv.catalog.lake.option.write", "true"),
+        ],
+        "krishiv.catalog.lake.option.write",
+    ));
+    for (pairs, key) in refused {
+        let e = parse(&pairs, DeclMode::Embedded).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_INVALID_CONFIG_VALUE",
+            "{pairs:?}: {e}"
+        );
+        assert!(e.to_string().contains(key), "{pairs:?}: {e}");
+    }
+}
+
+#[test]
+fn option_write_is_a_unity_option_and_no_memory_option() {
+    let unity = [
+        ("krishiv.catalog.lake.type", "unity"),
+        ("krishiv.catalog.lake.uri", "https://uc.example.com"),
+        ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+        ("krishiv.catalog.lake.option.write", "true"),
+    ];
+    let d = parse(&unity, DeclMode::Embedded).unwrap();
+    assert_eq!(d.catalogs[0].kind, CatalogType::Unity);
+    let e = err(
+        &[
+            ("krishiv.catalog.lake.type", "memory"),
+            ("krishiv.catalog.lake.option.write", "true"),
+        ],
+        DeclMode::Embedded,
+    );
+    assert!(e.contains("krishiv.catalog.lake.option.write"), "{e}");
 }

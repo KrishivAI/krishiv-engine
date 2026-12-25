@@ -14,7 +14,6 @@ publish = true
 [dependencies]
 arrow-array.workspace = true
 arrow-buffer.workspace = true
-serde_json = { workspace = true, features = ["std"] }
 arrow-schema.workspace = true
 arrow-select.workspace = true
 fancy-regex = { workspace = true, features = ["std"] }
@@ -46,6 +45,7 @@ datasketches = { workspace = true, features = ["hll", "theta", "tuple", "kll"] }
 [dev-dependencies]
 arrow-buffer.workspace = true
 serde_json = { workspace = true, features = ["std"] }
+sha2.workspace = true
 
 [lints]
 workspace = true

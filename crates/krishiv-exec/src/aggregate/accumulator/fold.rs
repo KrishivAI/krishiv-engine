@@ -66,6 +66,7 @@ impl Accumulator {
                     | Kind::HllSketch(_)
                     | Kind::ThetaSketch(_)
                     | Kind::KllSketch(_)
+                    | Kind::ApproxTopK(_)
                     | Kind::TupleSketch(_)
             ))
             && !is_unit(w)
@@ -112,6 +113,7 @@ impl Accumulator {
                     | Kind::HllSketch(_)
                     | Kind::ThetaSketch(_)
                     | Kind::KllSketch(_)
+                    | Kind::ApproxTopK(_)
                     | Kind::TupleSketch(_)
                     | Kind::MinMax {
                         values: Values::Bytes(_),
@@ -918,47 +920,12 @@ impl Accumulator {
                         "a mode column of another length than the group ids".to_owned(),
                     ));
                 }
-                if let Some(r) = run {
-                    // A running fold keeps the state after chosen rows:
-                    // fold one row at a time, snapshotting after each row
-                    // the frame keeps.
-                    for (i, &g) in groups.iter().enumerate() {
-                        let col = a.slice(i, 1);
-                        m.fold(&[g], &col, &|_| valid(i))?;
-                        let to = r.snapshots[i];
-                        if to != Running::NONE {
-                            m.snapshot(r.parts[i] as usize, to as usize);
-                        }
-                    }
-                } else {
-                    m.fold(groups, a, &valid)?;
-                }
+                m.fold(groups, a, &valid, run)?;
             }
             (Kind::Mode(m), true) => {
                 m.merge(groups, args)?;
             }
-            (Kind::ListAgg(l), false) => {
-                if args.iter().any(|a| a.len() != groups.len()) {
-                    return Err(internal(
-                        "a listagg column of another length than the group ids".to_owned(),
-                    ));
-                }
-                if let Some(r) = run {
-                    // As for `mode`: fold one row at a time, snapshotting
-                    // after each row the frame keeps.
-                    for (i, &g) in groups.iter().enumerate() {
-                        let row: Vec<ArrayRef> = args.iter().map(|a| a.slice(i, 1)).collect();
-                        let refs: Vec<&ArrayRef> = row.iter().collect();
-                        l.fold(&[g], &refs, &|_| valid(i))?;
-                        let to = r.snapshots[i];
-                        if to != Running::NONE {
-                            l.snapshot(r.parts[i] as usize, to as usize);
-                        }
-                    }
-                } else {
-                    l.fold(groups, args, &valid)?;
-                }
-            }
+            (Kind::ListAgg(l), false) => l.fold(groups, args, &valid, run)?,
             (Kind::ListAgg(l), true) => {
                 l.merge(groups, args)?;
             }
@@ -1196,6 +1163,21 @@ impl Accumulator {
                 let Some(states) = states.as_any().downcast_ref::<BinaryArray>() else {
                     return Err(internal(
                         "a Tuple sketch state of another type than binary".to_owned(),
+                    ));
+                };
+                h.merge(groups, states)?;
+            }
+            // Spark counts a NULL item (and a combine skips a NULL state itself): only the mask drops rows.
+            (Kind::ApproxTopK(h), false) => h.update(groups, args[0], active)?,
+            (Kind::ApproxTopK(h), true) => {
+                let [states] = args else {
+                    return Err(internal(
+                        "an approx_top_k state of another column than its bytes".to_owned(),
+                    ));
+                };
+                let Some(states) = states.as_any().downcast_ref::<BinaryArray>() else {
+                    return Err(internal(
+                        "an approx_top_k state of another type than binary".to_owned(),
                     ));
                 };
                 h.merge(groups, states)?;

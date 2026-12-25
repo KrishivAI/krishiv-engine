@@ -24,6 +24,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(feature = "metrics-prometheus")]
 pub mod metrics;
 
+#[cfg(feature = "access-check")]
+pub mod access_check;
 #[cfg(feature = "access-external")]
 pub mod access_external;
 pub mod admin;
@@ -36,6 +38,7 @@ pub mod guard;
 pub mod internal;
 pub mod pages;
 pub mod readiness;
+mod streams;
 #[cfg(feature = "tls")]
 pub mod tls;
 pub mod udf_workers;

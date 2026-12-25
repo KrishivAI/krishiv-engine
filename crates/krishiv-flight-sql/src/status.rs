@@ -78,14 +78,21 @@ fn capped(message: String, error_id: &str) -> String {
 #[must_use]
 pub fn code_of(class: &str, sql_state: Option<&str>) -> Code {
     match class {
-        "KRISHIV_INSUFFICIENT_PERMISSIONS" => return Code::PermissionDenied,
+        "KRISHIV_INSUFFICIENT_PERMISSIONS" | "KRISHIV_COMPUTE_RUN_REQUIRED" => {
+            return Code::PermissionDenied;
+        }
+        "KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE" => return Code::Unavailable,
         "OPERATION_CANCELED" | "KRISHIV_QUERY_KILLED" => return Code::Cancelled,
         "KRISHIV_QUERY_TIMEOUT"
         | "KRISHIV_FLIGHT_SQL_FETCH_IDLE"
         | "KRISHIV_FLIGHT_SQL_METADATA_TIMEOUT" => return Code::DeadlineExceeded,
         "INVALID_HANDLE.FORMAT" => return Code::InvalidArgument,
         "INVALID_HANDLE.OPERATION_ALREADY_EXISTS" => return Code::AlreadyExists,
-        "KRISHIV_SESSION_LIMIT" | "KRISHIV_OPERATION_LIMIT" | "KRISHIV_FLIGHT_SQL_HANDLE_LIMIT" => {
+        "KRISHIV_SESSION_LIMIT"
+        | "KRISHIV_OPERATION_LIMIT"
+        | "KRISHIV_FLIGHT_SQL_HANDLE_LIMIT"
+        | "KRISHIV_QUERY_SCAN_LIMIT"
+        | "KRISHIV_QUERY_RESULT_LIMIT" => {
             return Code::ResourceExhausted;
         }
         "KRISHIV_FLIGHT_SQL_SCHEMA_CHANGED" | "KRISHIV_SERVER_DRAINING" => {
@@ -157,6 +164,16 @@ mod tests {
             ),
             ("OPERATION_CANCELED", Some("HY008"), Code::Cancelled),
             ("KRISHIV_QUERY_KILLED", Some("HY008"), Code::Cancelled),
+            (
+                "KRISHIV_QUERY_SCAN_LIMIT",
+                Some("HY008"),
+                Code::ResourceExhausted,
+            ),
+            (
+                "KRISHIV_QUERY_RESULT_LIMIT",
+                Some("HY008"),
+                Code::ResourceExhausted,
+            ),
             (
                 "KRISHIV_QUERY_TIMEOUT",
                 Some("HY008"),

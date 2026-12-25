@@ -32,6 +32,15 @@ def spark() -> Iterator[SparkSession]:
     gc.collect()
 
 
+# A later ``repartition`` ends the one-partition request: each branch of the union writes its own file,
+# as the SQL form ``REPARTITION(3)`` over ``COALESCE(1)`` does.
+_SEVERAL: dict[str, Callable[[SparkSession], DataFrame]] = {
+    "repartition_count": lambda s: s.sql(_UNION).coalesce(1).repartition(3),
+    "repartition_count_and_column": lambda s: s.sql(_UNION).repartition(1).repartition(3, "a"),
+    "repartition_columns": lambda s: s.sql(_UNION).coalesce(1).repartition("a"),
+}
+
+
 def _parts(path: Path) -> list[str]:
     return sorted(p.name for p in path.rglob("part-*"))
 
@@ -44,6 +53,21 @@ def test_one_partition_writes_one_file(spark: SparkSession, tmp_path: Path, name
     frame = spark.read.option("header", True).csv(str(out))
     expected = [2, 3, 4] if name == "coalesce_then_projection" else [1, 2, 3]
     assert sorted(int(r[0]) for r in frame.collect()) == expected
+
+
+@pytest.mark.parametrize("name", sorted(_SEVERAL))
+def test_a_later_repartition_ends_the_one_partition_request(spark: SparkSession, tmp_path: Path, name: str) -> None:
+    out = tmp_path / name
+    _SEVERAL[name](spark).write.option("header", True).csv(str(out))
+    assert len(_parts(out)) > 1, _parts(out)
+    frame = spark.read.option("header", True).csv(str(out))
+    assert sorted(int(r[0]) for r in frame.collect()) == [1, 2, 3]
+
+
+def test_a_later_coalesce_to_more_partitions_keeps_the_one_file(spark: SparkSession, tmp_path: Path) -> None:
+    out = tmp_path / "one"
+    spark.sql(_UNION).repartition(3).coalesce(1).coalesce(4).write.csv(str(out))
+    assert len(_parts(out)) == 1, _parts(out)
 
 
 def test_a_one_partition_parquet_scan_writes_one_file(spark: SparkSession, tmp_path: Path) -> None:

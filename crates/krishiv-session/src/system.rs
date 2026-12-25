@@ -43,7 +43,7 @@ const SCHEMA_VERSION: &str = "1";
 const LOCAL_WORKER: &str = "local";
 
 /// Every table of the catalog.
-const TABLES: [&str; 10] = [
+const TABLES: [&str; 11] = [
     "capabilities",
     "caches",
     "catalogs",
@@ -54,6 +54,7 @@ const TABLES: [&str; 10] = [
     "queries",
     "resource_groups",
     "sessions",
+    "streams",
 ];
 
 /// The names of the tables of the catalog.
@@ -239,11 +240,13 @@ fn layout(table: &str) -> Option<Vec<(&'static str, Kind, bool)>> {
             ("delegated_by", Text, true),
             ("hints", Hints, true),
             ("planning_ns", Long, true),
+            ("actor", Text, true),
         ],
         "partition_advice" => crate::partition_advice::layout(),
         "resource_groups" => crate::system_groups::layout(),
         "catalogs" => crate::system_catalogs::layout(),
         "sessions" => crate::sessions::layout(),
+        "streams" => crate::streams::layout(),
         _ => return None,
     })
 }
@@ -475,6 +478,9 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
     if table.eq_ignore_ascii_case("sessions") {
         return crate::sessions::columns(sources);
     }
+    if table.eq_ignore_ascii_case("streams") {
+        return crate::streams::columns(sources);
+    }
     if table.eq_ignore_ascii_case("partition_advice") {
         return crate::partition_advice::columns(sources);
     }
@@ -548,6 +554,7 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
             text(rows.iter().map(|r| r.delegated_by.as_deref())),
             columns::hints_column(&rows.iter().map(|r| r.hints.as_deref()).collect::<Vec<_>>()),
             long(rows.iter().map(|r| r.planning_ns)),
+            text(rows.iter().map(|r| r.actor.as_deref())),
         ];
     }
     let rows = capability_rows();
@@ -638,6 +645,8 @@ pub(crate) struct QueryRow {
     pub(crate) principal: String,
     /// The service principal that ran the query for `principal` (trusted impersonation, P3-T061).
     pub(crate) delegated_by: Option<String>,
+    /// The agent or token that acted for the principal, as the platform named it, if any (MCP-E3).
+    pub(crate) actor: Option<String>,
     /// [`crate::sessions::owner_key`] of the principal: what the own-rows filter compares.
     pub(crate) owner: String,
     pub(crate) tags: Vec<(String, String)>,
@@ -854,6 +863,8 @@ pub(crate) struct QueryLog {
     principal: String,
     /// The service principal acting for `principal`, if any (fixed for life, as the principal).
     delegated_by: Option<String>,
+    /// The agent or token that acted for the principal, if any (fixed for life).
+    actor: Option<String>,
     /// [`crate::sessions::owner_key`] of the principal.
     owner: String,
     /// The W3C trace the session's next queries belong to, and the caller's
@@ -882,6 +893,7 @@ impl QueryLog {
             session_id: history.mint(now_ms()),
             principal: principal.name.clone(),
             delegated_by: principal.delegated_by.clone(),
+            actor: principal.actor.clone(),
             owner: crate::sessions::owner_key(principal),
             history,
             ..Self::default()
@@ -975,6 +987,7 @@ impl QueryLog {
             session_id: self.session_id.clone(),
             principal: self.principal.clone(),
             delegated_by: self.delegated_by.clone(),
+            actor: self.actor.clone(),
             owner: self.owner.clone(),
             tags: self.tags(),
             trace_id: self.trace_id(),
@@ -1019,6 +1032,12 @@ impl QueryLog {
     #[cfg(test)]
     pub(crate) fn snapshot_row_for_tests(&self, id: &str) -> QueryRow {
         self.row(TextPolicy::default(), id.to_owned(), 0, None, None)
+    }
+
+    /// The rows this session's queries `id` wrote ([`QueryHistory::rows_written`]).
+    #[cfg(feature = "unstable-ir")]
+    pub(crate) fn rows_written(&self, id: &str) -> i64 {
+        self.history.rows_written(&self.session_id, id)
     }
 
     /// The session's operation ids.
@@ -1264,7 +1283,11 @@ impl QueryLog {
 pub(crate) fn outcome_state(class: &str) -> &'static str {
     match class {
         "KRISHIV_INSUFFICIENT_PERMISSIONS" => "denied",
-        "OPERATION_CANCELED" | "KRISHIV_QUERY_TIMEOUT" | "KRISHIV_QUERY_KILLED" => "cancelled",
+        "OPERATION_CANCELED"
+        | "KRISHIV_QUERY_TIMEOUT"
+        | "KRISHIV_QUERY_KILLED"
+        | "KRISHIV_QUERY_SCAN_LIMIT"
+        | "KRISHIV_QUERY_RESULT_LIMIT" => "cancelled",
         _ => "failed",
     }
 }
@@ -1380,6 +1403,7 @@ impl Catalog for SystemCatalog {
                 "queries",
                 "operators",
                 "sessions",
+                "streams",
                 "resource_groups",
                 "partition_advice",
             ]
@@ -1434,6 +1458,7 @@ impl QueryRow {
             + self.session_id.len()
             + self.principal.len()
             + self.delegated_by.as_ref().map_or(0, String::len)
+            + self.actor.as_ref().map_or(0, String::len)
             + self.owner.len()
             + self
                 .tags

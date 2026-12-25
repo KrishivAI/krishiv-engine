@@ -92,6 +92,10 @@ const ANY_404: &[&str] = &["*"];
 /// listener reads for plain act-as).
 pub const ACT_AS_USER: &str = "x-krishiv-act-as-user";
 
+/// The `loadCredentials` header asking a Krishiv catalog for a key that writes (value `write`); the Iceberg REST
+/// specification has no such request.
+const KRISHIV_ACCESS: &str = "x-krishiv-access";
+
 /// The longest `next-page-token` accepted; a token is an opaque cursor, not a payload.
 const MAX_PAGE_TOKEN_BYTES: usize = 4096;
 
@@ -281,17 +285,55 @@ impl RestClient {
         config: RestConfig,
         policy: Arc<dyn LocationPolicy + Send + Sync>,
     ) -> Result<Self, KrishivError> {
-        let name = name.into();
+        Self::with_default_scope(name.into(), config, policy, super::config::DEFAULT_SCOPE)
+    }
+
+    /// The client of Unity Catalog's Iceberg REST endpoint (design `0.4-unity.md` §0.2): a grant that names no
+    /// scope asks for Unity's. A token exchange takes Unity Catalog's own form only when `own_exchange` (the server's
+    /// own control-plane route, `UnityConfig::own_exchange`); a declared `tokenEndpoint` keeps RFC 8693's form
+    /// (design §2 v3, review 58e797d8d F3).
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    #[cfg(feature = "unity-session")]
+    pub(crate) fn for_unity(
+        name: String,
+        config: RestConfig,
+        policy: Arc<dyn LocationPolicy + Send + Sync>,
+        own_exchange: bool,
+    ) -> Result<Self, KrishivError> {
+        let mut client =
+            Self::with_default_scope(name, config, policy, crate::unity::config::DEFAULT_SCOPE)?;
+        if own_exchange {
+            client
+                .tokens
+                .set_exchange_form(crate::auth::delegated::ExchangeForm::UnityControl);
+        }
+        Ok(client)
+    }
+
+    fn with_default_scope(
+        name: String,
+        config: RestConfig,
+        policy: Arc<dyn LocationPolicy + Send + Sync>,
+        default_scope: &str,
+    ) -> Result<Self, KrishivError> {
         config.validate()?;
         let start = || -> Result<(Transport, Tokens), RestError> {
             let http = Transport::start(
+                "krishiv-iceberg-rest",
                 &config.connector(),
                 config.allow_http,
                 config.limits.request_timeout,
                 config.limits.max_response_bytes,
             )?;
-            let mut tokens =
-                Tokens::new(&name, &config.auth, &config.uri, config.limits.max_depth)?;
+            let mut tokens = Tokens::new(
+                &name,
+                &config.auth,
+                &|| join(&config.uri, &["v1", "oauth", "tokens"]),
+                default_scope,
+                config.limits.max_depth,
+            )?;
             tokens.set_actor_timeout(config.limits.request_timeout);
             Ok((http, tokens))
         };
@@ -689,6 +731,7 @@ impl RestClient {
 
     /// [`load_table_as`](Self::load_table_as), sent with the catalog-supplied `table_token` of this table when given
     /// (design P3-T067 §4.1; a 401 or 419 for it falls back to the caller's token and sets `table_token` to `None`).
+    #[cfg(feature = "session")]
     pub(crate) fn load_table_for(
         &self,
         caller: &RestCaller,
@@ -839,7 +882,7 @@ impl RestClient {
             let bearer = self
                 .tokens
                 .token(caller, &self.http, deadline)
-                .map_err(|e| unsent(format!("no token: {}", e.detail())))?;
+                .map_err(|e| unsent(format!("no token: {}", RestError::from(e).detail())))?;
             let mut request = Request::get(url.clone());
             request.post = true;
             request.json = Some(body.to_vec());
@@ -848,17 +891,18 @@ impl RestClient {
             let response = match self.http.call_tracked(request, deadline) {
                 Ok(r) => r,
                 Err(f) => {
+                    let detail = RestError::from(f.error).detail();
                     tracing::warn!(
                         target: "krishiv::catalog",
                         catalog = self.name.as_str(),
                         table = what.as_str(),
                         sent = f.sent,
-                        detail = f.error.detail().as_str(),
+                        detail = detail.as_str(),
                         "an Iceberg REST commit request got no answer"
                     );
                     return Err(CommitFailure {
                         sent: f.sent,
-                        reason: f.error.detail(),
+                        reason: detail,
                     });
                 }
             };
@@ -933,23 +977,31 @@ impl RestClient {
         namespace: &[String],
         table: &str,
     ) -> Result<Option<Vec<StorageCredential>>, KrishivError> {
-        self.load_credentials_for(caller, &mut None, namespace, table)
+        self.load_credentials_for(caller, &mut None, namespace, table, false)
     }
 
     /// [`load_credentials_as`](Self::load_credentials_as), sent with the catalog-supplied `table_token` of this table
     /// when given (design P3-T067 §4.1; a 401 or 419 for it falls back to the caller's token and sets `table_token` to
-    /// `None`).
+    /// `None`). With `write`, the request carries [`KRISHIV_ACCESS`]`: write`: a Krishiv catalog answers a read key
+    /// unless it is asked for a write one, and refuses that to a caller who may not write the table; every other
+    /// catalog ignores the header and answers by the caller's grants, as the specification has it.
     pub(crate) fn load_credentials_for(
         &self,
         caller: &RestCaller,
         table_token: &mut Option<&SecretString>,
         namespace: &[String],
         table: &str,
+        write: bool,
     ) -> Result<Option<Vec<StorageCredential>>, KrishivError> {
         // One deadline for the whole call: the config fetch on first use, every page, the token.
         let deadline = self.deadline();
         let server = self.server(caller, deadline)?;
         let what = relation(namespace, Some(table));
+        let access: &[(&'static str, String)] = if write {
+            &[(KRISHIV_ACCESS, "write".to_owned())]
+        } else {
+            &[]
+        };
         if !server.config.supports(LOAD_CREDENTIALS) {
             return Err(KrishivUnsupportedFeature {
                 feature: format!(
@@ -972,7 +1024,7 @@ impl RestClient {
                 caller,
                 &mut *table_token,
                 &url,
-                &[],
+                access,
                 deadline,
                 // Any 404 of the credentials route itself is `None`, not only a `NoSuch*` one: the caller reloads
                 // the table, which tells whether it is really gone (a catalog may advertise the route and answer it

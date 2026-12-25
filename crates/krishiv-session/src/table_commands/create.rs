@@ -15,6 +15,9 @@ impl Session {
         original: &str,
         ids: &[krishiv_sql::ast::Span],
     ) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_create_table(t, original).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         #[cfg(feature = "delta")]
         if let Some(path) = self.delta_path_target(t, &env)? {
@@ -94,6 +97,11 @@ impl Session {
             None => None,
         };
         #[cfg(feature = "delta")]
+        if (replacing.is_some() || is_delta_table(&table)) && t.as_query.is_none() {
+            self.check_delta_create(t, &name.quoted(), &name.quoted(), original)
+                .await?;
+        }
+        #[cfg(feature = "delta")]
         if let Some(replaced) = &replacing
             && t.as_query.is_none()
         {
@@ -128,7 +136,13 @@ impl Session {
                 table.columns = self.declared_columns(t, original, &typed_partitions)?;
                 // `CREATE TABLE t USING fmt LOCATION 'dir'` without columns: Spark reads the schema, and the partition
                 // columns of `key=value` directories, from the files (SQL-19).
-                let discovered: Vec<String> = if table.columns.is_empty() {
+                let fixed = fixed_columns(&table.provider)
+                    .filter(|_| table.columns.is_empty() && !external)
+                    .filter(|_| layout.partition_by.is_empty() && layout.bucket.is_none());
+                let discovered: Vec<String> = if let Some(columns) = fixed {
+                    table.columns = columns;
+                    Vec::new()
+                } else if table.columns.is_empty() {
                     check_inferable(&layout, external, &table.provider_written)?;
                     let unable = || -> KrishivError {
                         krishiv_common::error::UnableToInferSchema {
@@ -271,8 +285,8 @@ impl Session {
         }))
     }
 
-    /// The table a `CREATE OR REPLACE TABLE` or `REPLACE TABLE` replaces, as delta-spark 4.4.1 decides
-    /// (`~/krishiv-data/tmp/opus-2/rtas/spark-findings.md`): only a `USING delta` statement replaces, and
+    /// The table a `CREATE OR REPLACE TABLE` or `REPLACE TABLE` replaces, as delta-spark 4.4.1 decides:
+    /// only a `USING delta` statement replaces, and
     /// only a Delta table; `None` when there is no table and the statement creates one (`OR REPLACE`).
     ///
     /// # Errors
@@ -474,9 +488,12 @@ impl Session {
         if table.managed {
             self.allow_managed_location(&table.namespace, &table.name, &table.location);
         }
-        let checked = self
-            .authorize_location(&table.location, table.managed)
-            .await?;
+        let checked = crate::grants::engine_dir(
+            table.managed,
+            &table.location,
+            self.authorize_location(&table.location, table.managed),
+        )
+        .await?;
         // Spark creates the directory of a managed table only; an external table's location is
         // made by its first write. The directory made is the canonical one checked, verified level by
         // level, so a link swapped in after the check makes nothing outside it.
@@ -578,18 +595,25 @@ impl Session {
         // the table directory on the way to being refused (the writer asks again for the files it writes).
         let owned = if replace.is_some() {
             // The replaced table's directory: written, never made.
-            self.authorize_path(&table.location, &[Privilege::Modify], StatementClass::Write)
-                .await?;
+            crate::grants::engine_dir(
+                table.managed,
+                &table.location,
+                self.authorize_path(&table.location, &[Privilege::Modify], StatementClass::Write),
+            )
+            .await?;
             None
         } else if table.managed {
             self.allow_managed_location(&table.namespace, &table.name, &table.location);
-            let checked = self
-                .authorize_path(
+            let checked = crate::grants::engine_dir(
+                true,
+                &table.location,
+                self.authorize_path(
                     &table.location,
                     &[Privilege::Modify, Privilege::Create],
                     StatementClass::Write,
-                )
-                .await?;
+                ),
+            )
+            .await?;
             // The canonical directory checked is the one made: its parents level by level, each verified,
             // then the directory itself, verified again (a link swapped in after the check makes nothing
             // that stays outside; the writer re-checks every path it writes).
@@ -625,13 +649,6 @@ impl Session {
                 return Err(super::delta::delta_write_refused(
                     quoted(&table.namespace, &table.name),
                     "bucketBy",
-                ));
-            }
-            // The kernel's create writes no `description`, where delta-spark writes the comment.
-            if table.comment.is_some() {
-                return Err(super::delta::delta_write_refused(
-                    quoted(&table.namespace, &table.name),
-                    "CREATE TABLE ... COMMENT on a new Delta table",
                 ));
             }
             // Version 0 of a new Delta table with the rows (design section 4.1, "CTAS").
@@ -675,6 +692,7 @@ impl Session {
                     name,
                     partition_by,
                     properties,
+                    description: table.comment.clone(),
                     or_create: r.or_create,
                     managed: table.managed,
                 },
@@ -683,6 +701,7 @@ impl Session {
                     name,
                     partition_by,
                     properties,
+                    description: table.comment.clone(),
                 },
             };
             self.write_delta(
@@ -865,6 +884,9 @@ impl Session {
 
     /// `DROP TABLE [IF EXISTS] name [PURGE]`.
     pub(crate) async fn exec_drop_table(&self, d: &DropTable) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_drop_table(d).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         let name = self.table_or_session_view(&d.name, &env)?;
         self.drop_named_table(&name, &env, d.if_exists).await?;
@@ -902,10 +924,14 @@ impl Session {
         if_exists: bool,
     ) -> Result<bool, KrishivError> {
         // `DROP TABLE` on a permanent view is refused as Spark's `DropTableCommand` does.
-        if self.temp_entry_of(name, env) {
+        if self.drops_temp_entry(name, env) {
             // A temporary view shadows a table of the same bare name, and `DROP TABLE` drops it, as in Spark.
-            self.state.catalog.drop_table(&name.name);
-            self.state.cache.invalidate_table(&name.name);
+            self.state
+                .catalog
+                .drop_table(&name.name, env.analysis.conf.case_sensitive);
+            self.state
+                .cache
+                .forget_view(&name.name, env.analysis.conf.case_sensitive);
         } else if name.session_view {
             // The view the statement named is gone since: as a missing one.
             if !if_exists {
@@ -970,8 +996,8 @@ impl Session {
         let name = self.table_name(&t.table, &env)?;
         let table = self.table_for_write(&name, "TRUNCATE TABLE", &env)?;
         if !table.managed {
-            return Err(KrishivUnsupportedFeature {
-                feature: "TRUNCATE TABLE on an external table".to_owned(),
+            return Err(krishiv_common::error::CannotTruncateExternalTable {
+                table_name: name.quoted(),
             }
             .into());
         }
@@ -1132,7 +1158,7 @@ impl Session {
         let target = self
             .row_level_target_checked(table, operation, &env, changes, original)
             .await?;
-        self.exec_row_level_change_on(target, alias, operation, changes, original)
+        self.exec_row_level_change_on(table, target, alias, operation, changes, original)
             .await
     }
 
@@ -1140,6 +1166,7 @@ impl Session {
     /// and checked (`MERGE INTO` falls back here after its own check).
     pub(crate) async fn exec_row_level_change_on(
         &self,
+        table: &DdlName,
         (name, quoted): (TableName, String),
         alias: Option<&krishiv_sql::ast::Ident>,
         operation: &str,
@@ -1205,6 +1232,15 @@ impl Session {
             _ => None,
         };
         if let Some(op) = op {
+            let env = self.query_env();
+            let target_columns = self
+                .target_columns(
+                    &name,
+                    &quoted,
+                    self.declared_write_parts(table, &env)?,
+                    &env,
+                )
+                .await?;
             let alias = alias.map_or_else(|| name.name.clone(), |a| a.value.clone());
             let assignments: Vec<super::row_level::Assignment> = changes
                 .targets
@@ -1223,7 +1259,28 @@ impl Session {
                     super::row_level::Assignment {
                         nested: parts.len() > 1,
                         column: parts.join("."),
-                        value: (!crate::command::is_bare_default(value)).then(|| slice(value)),
+                        value: if crate::command::is_bare_default(value) {
+                            // `SET c = DEFAULT` takes the column's default (a typed NULL when it has
+                            // none); a nested field has no default of its own and stays refused.
+                            (parts.len() == 1)
+                                .then(|| {
+                                    target_columns.as_ref().and_then(|columns| {
+                                        columns
+                                            .iter()
+                                            .find(|c| c.name.eq_ignore_ascii_case(parts[0]))
+                                            .map(|c| {
+                                                let ty = c.data_type.sql();
+                                                c.default.as_ref().map_or_else(
+                                                    || format!("CAST(NULL AS {ty})"),
+                                                    |d| format!("CAST(({d}) AS {ty})"),
+                                                )
+                                            })
+                                    })
+                                })
+                                .flatten()
+                        } else {
+                            Some(slice(value))
+                        },
                     }
                 })
                 .collect();
@@ -1260,6 +1317,17 @@ impl Session {
         operation: &str,
         env: &QueryEnv,
     ) -> Result<Result<(TableName, String), KrishivError>, KrishivError> {
+        // A declared catalog's table (W1 step 3): its row-level table is its provider's; the
+        // statement's own check asked `Modify` on it.
+        if let Some(parts) = self.declared_write_parts(table, env)? {
+            let target = match self.load_declared_target(&parts, env).await {
+                Ok(target) => target,
+                Err(refusal) => return Ok(Err(refusal)),
+            };
+            // Asked before the statement reads anything, so a refused write reads no file.
+            self.ensure_declared_writable(&target, env).await?;
+            return Ok(Ok((target.entry().0, target.quoted())));
+        }
         let name = self.table_name(table, env)?;
         // `delta.`/path``: a Delta table by path (no catalog entry), read as its scans read it.
         // The raw path beside its quoted form.
@@ -1302,6 +1370,9 @@ impl Session {
                 quoted
             }
             None => {
+                if let Some(refusal) = self.row_level_view_refusal(&name, operation, env).await? {
+                    return Ok(Err(refusal));
+                }
                 if let Err(refusal) = self.table_for_write(&name, operation, env) {
                     return Ok(Err(refusal));
                 }
@@ -1445,6 +1516,29 @@ pub(super) fn new_table_location(
         None => managed_location(warehouse, &name.namespace, &name.name),
     };
     Ok((external, location))
+}
+
+/// The columns of a source whose schema does not come from its files: Spark creates a
+/// `binaryFile` table with them even when it names no location.
+fn fixed_columns(provider: &str) -> Option<Vec<StoreColumn>> {
+    use krishiv_types::DataType;
+    let column = |name: &str, data_type| StoreColumn {
+        name: name.to_owned(),
+        data_type,
+        nullable: true,
+        default: None,
+        comment: None,
+        char_varchar: None,
+        metric: None,
+    };
+    provider.eq_ignore_ascii_case("binaryfile").then(|| {
+        vec![
+            column("path", DataType::String),
+            column("modificationTime", DataType::Timestamp),
+            column("length", DataType::Long),
+            column("content", DataType::Binary),
+        ]
+    })
 }
 
 /// The refusals of a `CREATE TABLE` without columns before its schema is read from the files: Spark infers

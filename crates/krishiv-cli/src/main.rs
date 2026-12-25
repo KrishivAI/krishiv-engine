@@ -3,10 +3,6 @@
 
 // `deny` rather than `forbid`: the allocator test must call a C API (see `tests`).
 #![deny(unsafe_code)]
-#![cfg_attr(
-    feature = "mcp",
-    expect(clippy::print_stderr, reason = "CLI binary: stderr is its interface")
-)]
 
 mod archive;
 mod bundle;
@@ -82,6 +78,15 @@ enum Command {
     CheckCompat(check_compat::CheckArgs),
     /// Run SQL from `-e`, `-f` or stdin and print the result.
     Sql(sql::SqlArgs),
+    /// Sign in to a Krishiv platform (device code, or `--token-stdin`) and store the token.
+    #[cfg(feature = "platform")]
+    Login(krishiv_client::commands::LoginArgs),
+    /// Show who the stored platform token belongs to.
+    #[cfg(feature = "platform")]
+    Whoami(krishiv_client::commands::WhoamiArgs),
+    /// Revoke the stored platform token and forget it here.
+    #[cfg(feature = "platform")]
+    Logout(krishiv_client::commands::LogoutArgs),
     /// Collect a redacted diagnostic archive.
     ///
     /// Per-statement failures are recorded in the bundle and the exit status
@@ -200,9 +205,17 @@ fn run() {
     match cli.command {
         Command::CheckCompat(args) => std::process::exit(check_compat::run(&args)),
         Command::Sql(args) => std::process::exit(sql::run(&args)),
+        #[cfg(feature = "platform")]
+        Command::Login(args) => std::process::exit(krishiv_client::commands::run_login(&args)),
+        #[cfg(feature = "platform")]
+        Command::Whoami(args) => std::process::exit(krishiv_client::commands::run_whoami(&args)),
+        #[cfg(feature = "platform")]
+        Command::Logout(args) => std::process::exit(krishiv_client::commands::run_logout(&args)),
         Command::DebugBundle(args) => std::process::exit(bundle::run(&args)),
         #[cfg(feature = "mcp")]
-        Command::Mcp { data, allow_root } => std::process::exit(run_mcp(data, allow_root)),
+        Command::Mcp { data, allow_root } => {
+            std::process::exit(krishiv_mcp::run_stdio(data, allow_root))
+        }
         // Returns only after the engine runtime is dropped (spill directory removed).
         #[cfg(feature = "server")]
         Command::Server(args) => std::process::exit(server::run(&args)),
@@ -212,42 +225,6 @@ fn run() {
         Command::Health(args) => std::process::exit(health::run(&args)),
         #[cfg(feature = "ui")]
         Command::Ui(args) => std::process::exit(ui::run(&args)),
-    }
-}
-
-/// `krishiv mcp`: stdio until the client closes it. Exit 0 ok, 1 failure.
-#[cfg(feature = "mcp")]
-fn run_mcp(data: std::path::PathBuf, allow_root: bool) -> i32 {
-    if krishiv_mcp::gate::is_root() && !allow_root {
-        eprintln!("krishiv mcp: refusing to run as root; pass --allow-root to override");
-        return 1;
-    }
-    if !data.is_dir() {
-        eprintln!("krishiv mcp: --data {} is not a directory", data.display());
-        return 1;
-    }
-    let runtime = match tokio::runtime::Runtime::new() {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("krishiv mcp: {e}");
-            return 1;
-        }
-    };
-    let server = krishiv_mcp::KrishivMcpServer::with_tools(krishiv_mcp::McpConfig::new(data));
-    let result = runtime.block_on(async {
-        let running = server.serve_stdio().await.map_err(|e| e.to_string())?;
-        running
-            .waiting()
-            .await
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    });
-    match result {
-        Ok(()) => 0,
-        Err(e) => {
-            eprintln!("krishiv mcp: {e}");
-            1
-        }
     }
 }
 

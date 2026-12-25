@@ -31,7 +31,7 @@ pub(crate) struct CandidateFile {
     /// How many delete files apply to the file (`task.deletes().size()`).
     pub delete_files: usize,
     /// The sum of record counts of the applying deletes that are file-scoped (DVs and position
-    /// deletes naming one data file).
+    /// deletes naming one data file, explicitly or by equal path bounds; never equality deletes).
     pub file_scoped_deleted_records: i64,
 }
 

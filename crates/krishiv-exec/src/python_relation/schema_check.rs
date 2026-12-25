@@ -61,14 +61,14 @@ impl SchemaCheck {
                 if compatible(&actual, &self.expected) {
                     return Ok(());
                 }
-                scala_string(&actual)
+                actual.scala_string()
             }
             // A column with no Spark type: never compatible.
             None => format!("{actual}"),
         };
         Err(ArrowTypeMismatch {
             operation: self.operation.to_owned(),
-            output_types: scala_string(&self.expected),
+            output_types: self.expected.scala_string(),
             actual_data_types: actual_text,
         }
         .into())
@@ -96,60 +96,6 @@ fn compatible(from: &DataType, to: &DataType) -> bool {
                 })
         }
         (f, t) => f == t,
-    }
-}
-
-/// A type as Spark's Scala `toString` prints it (`LongType`, `DecimalType(10,2)`,
-/// `StructType(StructField(a,LongType,true))`): the case objects' names and the case classes' fields, as the
-/// `org.apache.spark.sql.types` sources at v4.2.0 define them. A type Spark's Arrow reader has no form for
-/// prints as its SQL name.
-fn scala_string(t: &DataType) -> String {
-    match t {
-        DataType::Null => "NullType".to_owned(),
-        DataType::Boolean => "BooleanType".to_owned(),
-        DataType::Byte => "ByteType".to_owned(),
-        DataType::Short => "ShortType".to_owned(),
-        DataType::Integer => "IntegerType".to_owned(),
-        DataType::Long => "LongType".to_owned(),
-        DataType::Float => "FloatType".to_owned(),
-        DataType::Double => "DoubleType".to_owned(),
-        DataType::String => "StringType".to_owned(),
-        DataType::CollatedString(c) if c.is_utf8_binary() => "StringType".to_owned(),
-        DataType::CollatedString(c) => format!("StringType({c})"),
-        DataType::Binary => "BinaryType".to_owned(),
-        DataType::Decimal(d) => format!("DecimalType({},{})", d.precision(), d.scale()),
-        DataType::Date => "DateType".to_owned(),
-        DataType::Timestamp => "TimestampType".to_owned(),
-        DataType::TimestampNtz => "TimestampNTZType".to_owned(),
-        DataType::CalendarInterval => "CalendarIntervalType".to_owned(),
-        DataType::Variant => "VariantType".to_owned(),
-        DataType::Array(a) => format!(
-            "ArrayType({},{})",
-            scala_string(a.element_type()),
-            a.contains_null()
-        ),
-        DataType::Map(m) => format!(
-            "MapType({},{},{})",
-            scala_string(m.key_type()),
-            scala_string(m.value_type()),
-            m.value_contains_null()
-        ),
-        DataType::Struct(s) => {
-            let fields: Vec<String> = s
-                .fields()
-                .iter()
-                .map(|f| {
-                    format!(
-                        "StructField({},{},{})",
-                        f.name(),
-                        scala_string(f.data_type()),
-                        f.nullable()
-                    )
-                })
-                .collect();
-            format!("StructType({})", fields.join(","))
-        }
-        other => other.sql(),
     }
 }
 

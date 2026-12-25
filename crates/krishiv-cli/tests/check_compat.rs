@@ -127,7 +127,7 @@ fn handwritten_notebook_findings_carry_file_line_and_cell() {
     assert_eq!(
         f,
         [
-            (Some(27), Some(2), Some("xpath_float")),
+            (Some(27), Some(2), Some("java_method")),
             (Some(37), Some(3), Some("legacy_score"))
         ]
     );
@@ -364,11 +364,11 @@ fn directory_symlink_cycles_are_not_followed() {
 
 #[test]
 fn findings_carry_an_alternative_where_one_is_listed() {
-    const ALT: &str = "exact top k, one row per value: SELECT x, count(*) AS c FROM t GROUP BY x ORDER BY c DESC LIMIT k (a full count, not a sketch)";
+    const ALT: &str = "Krishiv has no JVM to call into; register a UDF instead (see the Native Rust UDFs reference)";
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(
         dir.path().join("a.sql"),
-        "SELECT approx_top_k(c), collations(s) FROM t\n",
+        "SELECT java_method(c), collations(s) FROM t\n",
     )
     .expect("write");
     let (_, rep) = report(dir.path());
@@ -379,13 +379,13 @@ fn findings_carry_an_alternative_where_one_is_listed() {
             .cloned()
             .expect("finding")
     };
-    let alt = by_name("approx_top_k")["alternative"].clone();
+    let alt = by_name("java_method")["alternative"].clone();
     assert_eq!(alt.as_str(), Some(ALT), "{alt}");
     assert!(by_name("collations").get("alternative").is_none());
     let text = run(&[], dir.path());
     let out = String::from_utf8_lossy(&text.stdout);
     assert!(
-        out.contains(&format!("approx_top_k: not yet (alternative: {ALT}")),
+        out.contains(&format!("java_method: not yet (alternative: {ALT}")),
         "{out}"
     );
 }

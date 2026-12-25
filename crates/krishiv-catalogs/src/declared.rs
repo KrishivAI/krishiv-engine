@@ -9,7 +9,8 @@
 //! declared hosts with no redirect followed (§5.2). `table` maps a loaded table to the
 //! analyzer's metadata and opens its scans through the Iceberg connector (PR-58b), and, with
 //! `option.write = true` (default `false`), commits its writes through the catalog (PR-36c
-//! part 2).
+//! part 2). `UnityFactory` (`unity-session`), `HiveFactory` (`hive-session`) and `GlueFactory`
+//! (`glue-session`) build the other declared types.
 
 use std::sync::Arc;
 
@@ -41,10 +42,15 @@ fn unsupported(feature: String) -> KrishivError {
     KrishivUnsupportedFeature { feature }.into()
 }
 
-/// The boolean `option.<name>` of `decl`, `false` when unset.
-fn flag(decl: &CatalogDecl, name: &str) -> Result<bool, KrishivError> {
+/// `option.write` of `decl` (default `false`: the catalog's tables are read-only; PR-36c part 2).
+fn writes(decl: &CatalogDecl) -> Result<bool, KrishivError> {
+    bool_option(decl, "write", false)
+}
+
+/// `option.<name>` as `true` / `false` (any case), `default` when absent; anything else is refused.
+fn bool_option(decl: &CatalogDecl, name: &str, default: bool) -> Result<bool, KrishivError> {
     match decl.options.get(name).map(|v| v.trim()) {
-        None => Ok(false),
+        None => Ok(default),
         Some(v) if v.eq_ignore_ascii_case("true") => Ok(true),
         Some(v) if v.eq_ignore_ascii_case("false") => Ok(false),
         Some(v) => Err(KrishivInvalidConfigValue {
@@ -56,9 +62,86 @@ fn flag(decl: &CatalogDecl, name: &str) -> Result<bool, KrishivError> {
     }
 }
 
-/// `option.write` of `decl` (default `false`: the catalog's tables are read-only; PR-36c part 2).
-fn writes(decl: &CatalogDecl) -> Result<bool, KrishivError> {
-    flag(decl, "write")
+/// The REST authentication `decl` declares, the same for every REST catalog type; secrets are
+/// resolved only with `resolve`.
+fn rest_auth(
+    decl: &CatalogDecl,
+    deps: &CatalogDeps,
+    resolve: bool,
+) -> Result<RestAuth, KrishivError> {
+    let endpoint = |e: &str| -> Result<Url, KrishivError> {
+        Url::parse(e).map_err(|_| -> KrishivError {
+            KrishivInvalidConfigValue {
+                value: "(not shown)".to_owned(),
+                key: format!("\"{}\"", key_of(decl, "tokenEndpoint")),
+                reason: "it is not a URL".to_owned(),
+            }
+            .into()
+        })
+    };
+    let secret = |r: &krishiv_session::auth::SecretRef, field: &str| {
+        if resolve {
+            r.resolve(&key_of(decl, field))
+        } else {
+            Ok(krishiv_common::secret::SecretString::new(""))
+        }
+    };
+    Ok(match &decl.auth {
+        CatalogAuth::None => RestAuth::None,
+        // A token file is read again for every request, so a token its issuer rotates is used at
+        // once; it is read here too, so a missing or unreadable file still stops the start.
+        CatalogAuth::Token(r @ krishiv_session::auth::SecretRef::File(path)) => {
+            secret(r, "token")?;
+            let (r, key) = (r.clone(), key_of(decl, "token"));
+            // The reason goes to the log and, on a commit, into the user's error: the server's
+            // secret path is replaced, the reason (missing, not private, too long) kept.
+            let shown = format!("file:{}", path.display());
+            RestAuth::Reread(crate::iceberg_rest::TokenSource::new(move || {
+                r.resolve(&key)
+                    .map_err(|e| e.to_string().replace(&shown, "(the token file)"))
+            }))
+        }
+        CatalogAuth::Token(r) => RestAuth::Token(secret(r, "token")?),
+        CatalogAuth::ClientCredentials {
+            client_id,
+            client_secret,
+            token_endpoint,
+            scope,
+            audience,
+        } => RestAuth::ClientCredentials {
+            client_id: Some(client_id.clone()),
+            client_secret: secret(client_secret, "clientSecret")?,
+            token_endpoint: Some(endpoint(token_endpoint)?),
+            scope: scope.clone(),
+            extra: audience
+                .iter()
+                .map(|a| ("audience".to_owned(), a.clone()))
+                .collect(),
+        },
+        CatalogAuth::Delegated {
+            delegation,
+            audience,
+            token_endpoint,
+            scope,
+            actor,
+        } => RestAuth::Delegated {
+            forward: *delegation == Delegation::Forward,
+            audience: audience.clone(),
+            token_endpoint: token_endpoint.as_deref().map(endpoint).transpose()?,
+            scope: scope.clone(),
+            actor: match actor {
+                Some(a) => Some((
+                    a.client_id.clone(),
+                    secret(&a.client_secret, "clientSecret")?,
+                )),
+                None => None,
+            },
+            limits: DelegationLimits {
+                max_exchanges_per_minute: deps.max_exchanges_per_minute,
+                max_distinct_exchanges_per_minute: deps.max_distinct_exchanges_per_minute,
+            },
+        },
+    })
 }
 
 /// `option.actAsUser` of `decl` (default `false`): every request names the call's end user in
@@ -73,7 +156,7 @@ fn writes(decl: &CatalogDecl) -> Result<bool, KrishivError> {
 /// is the local OS user's (`Principal::local_user`), which nobody authenticated: the catalog must
 /// not hold a user of that name it would trust.
 fn acts_as_user(decl: &CatalogDecl) -> Result<bool, KrishivError> {
-    let on = flag(decl, "actAsUser")?;
+    let on = bool_option(decl, "actAsUser", false)?;
     if on && !matches!(decl.auth, CatalogAuth::Token(_)) {
         return Err(KrishivInvalidConfigValue {
             value: "'true'".to_owned(),
@@ -113,80 +196,7 @@ impl IcebergRestFactory {
         })?;
         let mut config = RestConfig::new(uri)?;
         config.warehouse.clone_from(&decl.warehouse);
-        let endpoint = |e: &str| -> Result<Url, KrishivError> {
-            Url::parse(e).map_err(|_| -> KrishivError {
-                KrishivInvalidConfigValue {
-                    value: "(not shown)".to_owned(),
-                    key: format!("\"{}\"", key_of(decl, "tokenEndpoint")),
-                    reason: "it is not a URL".to_owned(),
-                }
-                .into()
-            })
-        };
-        let secret = |r: &krishiv_session::auth::SecretRef, field: &str| {
-            if resolve {
-                r.resolve(&key_of(decl, field))
-            } else {
-                Ok(krishiv_common::secret::SecretString::new(""))
-            }
-        };
-        config.auth = match &decl.auth {
-            CatalogAuth::None => RestAuth::None,
-            // A token file is read again for every request, so a token its issuer rotates is
-            // used at once; it is read here too, so a missing or
-            // unreadable file still stops the start.
-            CatalogAuth::Token(r @ krishiv_session::auth::SecretRef::File(path)) => {
-                secret(r, "token")?;
-                let (r, key) = (r.clone(), key_of(decl, "token"));
-                // The reason goes to the log and, on a commit, into the user's error: the
-                // server's secret path is replaced, the reason (missing, not private, too long) kept.
-                let shown = format!("file:{}", path.display());
-                RestAuth::Reread(crate::iceberg_rest::TokenSource::new(move || {
-                    r.resolve(&key)
-                        .map_err(|e| e.to_string().replace(&shown, "(the token file)"))
-                }))
-            }
-            CatalogAuth::Token(r) => RestAuth::Token(secret(r, "token")?),
-            CatalogAuth::ClientCredentials {
-                client_id,
-                client_secret,
-                token_endpoint,
-                scope,
-                audience,
-            } => RestAuth::ClientCredentials {
-                client_id: Some(client_id.clone()),
-                client_secret: secret(client_secret, "clientSecret")?,
-                token_endpoint: Some(endpoint(token_endpoint)?),
-                scope: scope.clone(),
-                extra: audience
-                    .iter()
-                    .map(|a| ("audience".to_owned(), a.clone()))
-                    .collect(),
-            },
-            CatalogAuth::Delegated {
-                delegation,
-                audience,
-                token_endpoint,
-                scope,
-                actor,
-            } => RestAuth::Delegated {
-                forward: *delegation == Delegation::Forward,
-                audience: audience.clone(),
-                token_endpoint: token_endpoint.as_deref().map(endpoint).transpose()?,
-                scope: scope.clone(),
-                actor: match actor {
-                    Some(a) => Some((
-                        a.client_id.clone(),
-                        secret(&a.client_secret, "clientSecret")?,
-                    )),
-                    None => None,
-                },
-                limits: DelegationLimits {
-                    max_exchanges_per_minute: deps.max_exchanges_per_minute,
-                    max_distinct_exchanges_per_minute: deps.max_distinct_exchanges_per_minute,
-                },
-            },
-        };
+        config.auth = rest_auth(decl, deps, resolve)?;
         config.vended_credentials = decl.storage == CatalogStorage::Vended;
         config.act_as_user = act_as_user;
         // The declarations allow `http://` only in embedded mode or with `allowInsecure`.
@@ -311,27 +321,97 @@ pub(crate) fn rest_caller(caller: &CatalogCaller) -> RestCaller {
         caller.identity.delegated_by.clone(),
         caller.authenticated_with(),
         subject,
-    );
+    )
+    .with_actor(caller.identity.actor.clone());
     match &caller.identity.name {
         Some(name) => user.with_act_as_user(name.clone()),
         None => user,
     }
 }
 
+#[cfg(any(feature = "hive-session", feature = "glue-session"))]
+mod file_scan;
+#[cfg(feature = "glue-session")]
+mod glue;
+#[cfg(feature = "glue-session")]
+mod glue_commit;
+#[cfg(all(test, feature = "glue-session"))]
+mod glue_commit_tests;
+#[cfg(all(test, feature = "glue-session"))]
+mod glue_write_tests;
+#[cfg(feature = "hive-session")]
+mod hive;
+#[cfg(feature = "hive-session")]
+mod hive_commit;
+#[cfg(all(test, feature = "hive-session"))]
+mod hive_commit_tests;
+#[cfg(all(test, feature = "hive-session"))]
+mod hive_write_tests;
+#[cfg(any(feature = "hive-session", feature = "glue-session"))]
+mod metastore;
+#[cfg(feature = "sqlite")]
+mod sql;
 mod table;
+#[cfg(feature = "unity-session")]
+mod unity;
+#[cfg(feature = "unity-session")]
+mod unity_iceberg;
+#[cfg(feature = "unity-session")]
+mod unity_scan;
+#[cfg(feature = "unity-session")]
+mod unity_vended;
 mod vended;
 
+#[cfg(feature = "glue-session")]
+pub use glue::GlueFactory;
+#[cfg(feature = "hive-session")]
+pub use hive::HiveFactory;
+#[cfg(feature = "sqlite")]
+pub use sql::IcebergSqlFactory;
 pub(crate) use table::RestCatalog;
+#[cfg(feature = "unity-session")]
+pub use unity::UnityFactory;
 
 #[cfg(all(test, unix))]
 mod act_as_tests;
 #[cfg(test)]
 mod call_tests;
+#[cfg(all(test, any(feature = "unity-session", feature = "hive-session")))]
+mod delta_test_tables;
+#[cfg(test)]
+mod dml_tests;
+#[cfg(all(test, feature = "glue-session"))]
+mod glue_tests;
+#[cfg(all(test, feature = "hive-session"))]
+mod hive_tests;
+#[cfg(all(test, any(feature = "hive-session", feature = "glue-session")))]
+mod metastore_test_tables;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]
+mod rewrite_sort_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod sql_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_ddl_tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_iceberg_tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_read_tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_vended_read_tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_vended_tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_write_tests;
 #[cfg(test)]
 mod vended_read_tests;
+#[cfg(test)]
+mod vended_write_tests;
 #[cfg(test)]
 mod write_tests;

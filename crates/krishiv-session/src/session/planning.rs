@@ -16,6 +16,25 @@ fn query_start_micros() -> i64 {
         .unwrap_or_default()
 }
 
+/// What a plan is made for.
+#[derive(Clone, Copy, Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent switches, named at each use"
+)]
+struct PlanFor {
+    /// Also every optimizer rule application that changed the plan.
+    trace: bool,
+    /// Statistics and planning hints are withheld.
+    withheld: bool,
+    /// The plan is shown, never run.
+    inspected: bool,
+    /// Scans that decide once run user code to do so.
+    decisions: bool,
+    /// Aggregates may be answered from table metadata (`krishiv.optimizer.metadataAnswers`).
+    answers: bool,
+}
+
 impl Session {
     /// The physical plan of `analyzed`, once the files it scans are
     /// listed and their footers read.
@@ -23,9 +42,38 @@ impl Session {
         &self,
         analyzed: &AnalyzedPlan,
         env: &QueryEnv,
-    ) -> Result<(Plan, PhysicalPlan), KrishivError> {
+    ) -> Result<(Plan, Planned), KrishivError> {
         let (optimized, physical, _) = self
-            .physical_with(analyzed, env, false, false, false, true)
+            .physical_with(
+                analyzed,
+                env,
+                PlanFor {
+                    decisions: true,
+                    ..PlanFor::default()
+                },
+            )
+            .await?;
+        Ok((optimized, physical))
+    }
+
+    /// As [`Self::physical`] for a query that only reads: its aggregates may be answered from table
+    /// metadata. A statement that writes uses [`Self::physical`], so that it scans what its
+    /// commit's conflict check must know it read.
+    pub(crate) async fn physical_read(
+        &self,
+        analyzed: &AnalyzedPlan,
+        env: &QueryEnv,
+    ) -> Result<(Plan, Planned), KrishivError> {
+        let (optimized, physical, _) = self
+            .physical_with(
+                analyzed,
+                env,
+                PlanFor {
+                    decisions: true,
+                    answers: true,
+                    ..PlanFor::default()
+                },
+            )
             .await?;
         Ok((optimized, physical))
     }
@@ -36,25 +84,44 @@ impl Session {
         &self,
         analyzed: &AnalyzedPlan,
         env: &QueryEnv,
-    ) -> Result<(Plan, PhysicalPlan), KrishivError> {
+    ) -> Result<(Plan, Planned), KrishivError> {
         // A plan that is shown shows the queries of its definer views (P3-T062 §2.4).
         self.authorize_shown_definer_reads(analyzed).await?;
         let (optimized, physical, _) = self
-            .physical_with(analyzed, env, false, false, true, true)
+            .physical_with(
+                analyzed,
+                env,
+                PlanFor {
+                    inspected: true,
+                    decisions: true,
+                    answers: true,
+                    ..PlanFor::default()
+                },
+            )
             .await?;
         Ok((optimized, physical))
     }
 
     /// As [`Self::physical_inspected`] for a plan that only feeds a number or a list
     /// (`DataFrame::warnings`, `DataFrame::estimate`): no scan that decides once runs user code.
+    /// `reads` is as in [`Self::physical_read`]: false for the source of a write.
     pub(crate) async fn physical_counted(
         &self,
         analyzed: &AnalyzedPlan,
         env: &QueryEnv,
-    ) -> Result<(Plan, PhysicalPlan), KrishivError> {
+        reads: bool,
+    ) -> Result<(Plan, Planned), KrishivError> {
         self.authorize_shown_definer_reads(analyzed).await?;
         let (optimized, physical, _) = self
-            .physical_with(analyzed, env, false, false, true, false)
+            .physical_with(
+                analyzed,
+                env,
+                PlanFor {
+                    inspected: true,
+                    answers: reads,
+                    ..PlanFor::default()
+                },
+            )
             .await?;
         Ok((optimized, physical))
     }
@@ -67,10 +134,20 @@ impl Session {
         analyzed: &AnalyzedPlan,
         env: &QueryEnv,
         trace: bool,
-    ) -> Result<(Plan, PhysicalPlan, Vec<krishiv_optimizer::RuleStep>), KrishivError> {
+    ) -> Result<(Plan, Planned, Vec<krishiv_optimizer::RuleStep>), KrishivError> {
         self.authorize_shown_definer_reads(analyzed).await?;
-        self.physical_with(analyzed, env, trace, false, true, true)
-            .await
+        self.physical_with(
+            analyzed,
+            env,
+            PlanFor {
+                trace,
+                inspected: true,
+                decisions: true,
+                answers: true,
+                ..PlanFor::default()
+            },
+        )
+        .await
     }
 
     /// As [`Self::physical_inspected`] with every table's statistics and planning hints withheld
@@ -80,10 +157,18 @@ impl Session {
         &self,
         analyzed: &AnalyzedPlan,
         env: &QueryEnv,
-    ) -> Result<(Plan, PhysicalPlan), KrishivError> {
+    ) -> Result<(Plan, Planned), KrishivError> {
         self.authorize_shown_definer_reads(analyzed).await?;
         let (optimized, physical, _) = self
-            .physical_with(analyzed, env, false, true, true, false)
+            .physical_with(
+                analyzed,
+                env,
+                PlanFor {
+                    withheld: true,
+                    inspected: true,
+                    ..PlanFor::default()
+                },
+            )
             .await?;
         Ok((optimized, physical))
     }
@@ -94,9 +179,9 @@ impl Session {
         &self,
         analyzed: &AnalyzedPlan,
         env: &QueryEnv,
-    ) -> Result<(Plan, PhysicalPlan), KrishivError> {
+    ) -> Result<(Plan, Planned), KrishivError> {
         let (optimized, physical, _) = self
-            .physical_with(analyzed, env, false, false, false, false)
+            .physical_with(analyzed, env, PlanFor::default())
             .await?;
         Ok((optimized, physical))
     }
@@ -107,11 +192,14 @@ impl Session {
         &self,
         analyzed: &AnalyzedPlan,
         env: &QueryEnv,
-        trace: bool,
-        withheld: bool,
-        inspected: bool,
-        decisions: bool,
-    ) -> Result<(Plan, PhysicalPlan, Vec<krishiv_optimizer::RuleStep>), KrishivError> {
+        PlanFor {
+            trace,
+            withheld,
+            inspected,
+            decisions,
+            answers,
+        }: PlanFor,
+    ) -> Result<(Plan, Planned, Vec<krishiv_optimizer::RuleStep>), KrishivError> {
         let began = std::time::Instant::now();
         let start = self.query_start.unwrap_or_else(query_start_micros);
         // A metric-view read no aggregate rewrote, or a `measure(..)` left over, is analyzable but
@@ -141,15 +229,38 @@ impl Session {
             }
             None => analyzed,
         };
+        // A planning that fails or is cancelled clears the samples' reads it kept.
+        let held = env.io.clear_held_unless_bound();
+        // A planning that fails or is dropped leaves no footers with the tables.
+        let _release = ReleaseFooters(&env.catalog);
         let tables = if withheld {
             env.catalog
                 .open_files_unsampled(analyzed.plan.root())
+                .await?;
+            env.catalog
+                .open_connectors(
+                    analyzed.plan.root(),
+                    &self.state.connectors,
+                    krishiv_common::experimental::is_enabled(&env.config, "connectorSdk"),
+                )
                 .await?;
             crate::explain::withheld::resolver(
                 Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
             )
         } else {
-            env.catalog.open_files(analyzed.plan.root()).await?;
+            // Only a plan that is run keeps its samples' reads for its scan; its query
+            // clears them when it ends (an inspected or probe plan would hold them for
+            // as long as its analysis lives).
+            env.catalog
+                .open_files(analyzed.plan.root(), !inspected && decisions)
+                .await?;
+            env.catalog
+                .open_connectors(
+                    analyzed.plan.root(),
+                    &self.state.connectors,
+                    krishiv_common::experimental::is_enabled(&env.config, "connectorSdk"),
+                )
+                .await?;
             Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
         };
         let stats = ProviderStatistics(Arc::clone(&tables));
@@ -201,7 +312,8 @@ impl Session {
             .with_udfs(Arc::clone(&self.state.udfs))
             .with_inspection(inspected)
             .with_spark_version(self.state.profile.kernel_version())
-            .with_decisions(decisions);
+            .with_decisions(decisions)
+            .with_metadata_answers(answers);
         // Planning recurses on a `krishiv-deep` thread this worker joins, and a data source's
         // `decide` may run user code there: tell the runtime the worker is blocked so its core
         // goes to another task (a one-thread executor would otherwise stall every other query).
@@ -234,6 +346,71 @@ impl Session {
         if !inspected {
             env.planning.add(began.elapsed());
         }
-        Ok((optimized, physical, steps))
+        // The run's from here (`Session::start_query` guards them up to its query's bind).
+        held.bound();
+        let planned = Planned {
+            plan: physical,
+            _footers: env.catalog.take_footers(),
+        };
+        Ok((optimized, planned, steps))
+    }
+}
+
+/// A physical plan and the footers its file tables were opened with. The plan is data: its scans
+/// are built when it runs, and find the footers as long as this is held. Keep it until the run
+/// started (then the scans hold them), or with its rows when the plan builds scans as it runs
+/// ([`Self::hold`]); dropped without a run, nothing keeps them.
+pub(crate) struct Planned {
+    plan: PhysicalPlan,
+    _footers: Vec<Arc<krishiv_io::MetadataPins>>,
+}
+
+impl Planned {
+    /// The plan `f` makes of this one, with the same footers.
+    pub(crate) fn map(self, f: impl FnOnce(PhysicalPlan) -> PhysicalPlan) -> Self {
+        Self {
+            plan: f(self.plan),
+            ..self
+        }
+    }
+
+    /// `stream` keeping the footers until it is dropped: for a plan that builds scans while it
+    /// runs (a recursive CTE, once a round), not only when the run starts.
+    pub(crate) fn hold(self, stream: RecordBatchStream) -> RecordBatchStream {
+        let footers = self._footers;
+        if footers.is_empty() {
+            return stream;
+        }
+        Box::pin(stream.inspect(move |_| {
+            let _held = &footers;
+        }))
+    }
+
+    /// [`Self::map`] with an `f` that can fail.
+    pub(crate) fn try_map<E>(
+        self,
+        f: impl FnOnce(PhysicalPlan) -> Result<PhysicalPlan, E>,
+    ) -> Result<Self, E> {
+        Ok(Self {
+            plan: f(self.plan)?,
+            ..self
+        })
+    }
+}
+
+impl std::ops::Deref for Planned {
+    type Target = PhysicalPlan;
+
+    fn deref(&self) -> &PhysicalPlan {
+        &self.plan
+    }
+}
+
+/// Drops the footers the catalog's tables still own: none after a planning that succeeded.
+struct ReleaseFooters<'a>(&'a crate::catalog::QueryCatalog);
+
+impl Drop for ReleaseFooters<'_> {
+    fn drop(&mut self) {
+        drop(self.0.take_footers());
     }
 }

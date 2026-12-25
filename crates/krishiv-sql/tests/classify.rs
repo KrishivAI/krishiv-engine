@@ -420,3 +420,29 @@ fn dynamic_sql_needs_no_cluster_manage() {
         }
     }
 }
+
+#[test]
+fn replacing_a_materialized_view_asks_for_drop() {
+    let privileges = |sql: &str| {
+        let statement = parse_statement(sql, &krishiv_sql::ParserOptions::default()).expect(sql);
+        format!("{:?}", krishiv_sql::statement_targets(&statement))
+    };
+    assert!(privileges("CREATE OR REPLACE MATERIALIZED VIEW mv AS SELECT 1").contains("Drop"));
+    assert!(!privileges("CREATE MATERIALIZED VIEW mv AS SELECT 1").contains("Drop"));
+}
+
+/// A bare `DEFAULT` in the select list of an `INSERT` reads nothing: the reads see a `NULL`.
+#[test]
+fn an_insert_select_default_reads_as_null() {
+    use krishiv_sql::ast::{ExprKind, Literal, SetExprKind};
+    let statement =
+        parse_statement("INSERT INTO t SELECT 5, DEFAULT", &ParserOptions::default()).unwrap();
+    let reads = statement_reads(&statement).expect("reads");
+    let SetExprKind::Select(select) = &reads[0].body.kind else {
+        panic!("a select");
+    };
+    assert!(matches!(
+        select.projection[1].expr.kind,
+        ExprKind::Literal(Literal::Null)
+    ));
+}

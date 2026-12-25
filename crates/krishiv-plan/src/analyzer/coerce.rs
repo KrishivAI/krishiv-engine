@@ -1091,7 +1091,12 @@ pub(super) fn inputs(
                     false,
                 ));
             }
-            common_casts(args, args, Rules::of(call))
+            let casts = common_casts(args, args, Rules::of(call))?;
+            // `greatest`/`least` order their arguments: a map does not (`INVALID_ORDERING_TYPE`).
+            if let Some(t) = unorderable(args, &casts) {
+                return Err(Mismatch::InvalidOrdering(t));
+            }
+            Ok(casts)
         }
         Inputs::CommonWithZero => {
             let all: Vec<Arg<'_>> = args.iter().copied().chain([hidden_zero()]).collect();
@@ -1527,6 +1532,10 @@ fn implicit(from: Option<&DataType>, want: &InputType, ansi: bool) -> Option<Opt
         (None, InputType::Exact(t) | InputType::Strict(t)) => Some(Some(t.clone())),
         (Some(f), InputType::Strict(t)) => (f == t).then(|| Some(t.clone())),
         (None, InputType::Map) => Some(Some(null_map())),
+        (Some(T::Date | T::Timestamp | T::TimestampNtz), InputType::DatetimeBound(t)) => {
+            Some(Some(t.clone()))
+        }
+        (_, InputType::DatetimeBound(t)) => implicit(from, &InputType::Exact(t.clone()), ansi),
         // `date_add`/`date_sub` cast their start as a `DATE` parameter does, except a `TIME`.
         (Some(T::Time { .. }), InputType::StartDate) => None,
         (_, InputType::StartDate) => implicit(from, &InputType::Exact(T::Date), ansi),

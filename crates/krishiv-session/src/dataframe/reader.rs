@@ -79,6 +79,7 @@ impl DataFrameReader {
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// ```
     pub fn option(mut self, key: &str, value: &str) -> Self {
+        self.options.retain(|k, _| !k.eq_ignore_ascii_case(key));
         self.options
             .insert(key.to_owned(), OptionValue::from_user(key, value));
         self
@@ -93,11 +94,111 @@ impl DataFrameReader {
     /// ```
     #[must_use]
     pub fn load<S: AsRef<str>>(self, paths: impl IntoIterator<Item = S>) -> DataFrame {
+        // A registered connector (IE-11d) answers to its name. As in Spark its paths are the
+        // `path` option (one path) or `paths` (a JSON array), so two reads of different paths
+        // are different reads.
+        if self.session.state.connectors.get(&self.format).is_ok() {
+            let mut options = self.options;
+            let paths: Vec<String> = paths.into_iter().map(|p| p.as_ref().to_owned()).collect();
+            if !paths.is_empty() {
+                let has = |key: &str| options.keys().any(|k| k.eq_ignore_ascii_case(key));
+                // A `path` or `paths` option is never overwritten: the argument goes under the
+                // other key, and the two together are refused when the connector is opened.
+                let key = if has("path") || (!has("paths") && paths.len() > 1) {
+                    "paths"
+                } else {
+                    "path"
+                };
+                let value = match paths.as_slice() {
+                    [one, ..] if key == "path" => one.clone(),
+                    many => serde_json::to_string(many).unwrap_or_default(),
+                };
+                options.insert(key.to_owned(), OptionValue::from_user(key, &value));
+            }
+            let mut source = ReadSource::connector(self.format.to_lowercase(), options);
+            if let Some(schema) = self.schema {
+                source = source.with_schema(schema);
+            }
+            let plan = LogicalPlan::new(PlanNode::Read(source));
+            return DataFrame::new(self.session, Arc::new(plan));
+        }
         let mut plan = read_files(&self.format, typed_paths(paths), self.options);
         if let PlanNode::Read(ReadSource::Files { schema, .. }) = &mut plan.node {
             *schema = self.schema;
         }
         DataFrame::new(self.session, Arc::new(plan))
+    }
+
+    /// Several read options at once (PySpark's `options`).
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let df = s.read().options([("header", "true"), ("sep", ";")]).csv(["/data/t"]);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    pub fn options<'a>(self, options: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
+        options
+            .into_iter()
+            .fold(self, |reader, (key, value)| reader.option(key, value))
+    }
+
+    /// Reads CSV files (PySpark's `read.csv`).
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let df = s.read().csv(["/data/t.csv"]);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    #[must_use]
+    pub fn csv<S: AsRef<str>>(self, paths: impl IntoIterator<Item = S>) -> DataFrame {
+        self.format("csv").load(paths)
+    }
+
+    /// Reads JSON files (PySpark's `read.json`).
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let df = s.read().json(["/data/t.json"]);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    #[must_use]
+    pub fn json<S: AsRef<str>>(self, paths: impl IntoIterator<Item = S>) -> DataFrame {
+        self.format("json").load(paths)
+    }
+
+    /// Reads text files as one string column, `value` (PySpark's `read.text`).
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let df = s.read().text(["/data/t.txt"]);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    #[must_use]
+    pub fn text<S: AsRef<str>>(self, paths: impl IntoIterator<Item = S>) -> DataFrame {
+        self.format("text").load(paths)
+    }
+
+    /// The table or view `name` (PySpark's `read.table`), read with this reader's options: a
+    /// table that cannot honour one refuses it (`versionAsOf`, `snapshot-id`, `readChangeFeed`).
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let df = s.read().table("t");
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    #[must_use]
+    pub fn table(self, name: &str) -> DataFrame {
+        let mut df = self.session.table_with(name, self.options);
+        // Spark's `assertNoSpecifiedSchema`: a table has its own schema.
+        if self.schema.is_some() {
+            df.invalid = Some(
+                krishiv_common::error::LegacyErrorTemp1189 {
+                    operation: "table".to_owned(),
+                }
+                .into(),
+            );
+        }
+        df
     }
 
     /// Reads Parquet files (PySpark's `read.parquet`).
@@ -110,6 +211,18 @@ impl DataFrameReader {
     #[must_use]
     pub fn parquet<S: AsRef<str>>(self, paths: impl IntoIterator<Item = S>) -> DataFrame {
         self.format("parquet").load(paths)
+    }
+
+    /// Reads XML files (PySpark's `read.xml`); set `rowTag` with `option`.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let df = s.read().option("rowTag", "row").xml(["/data/t.xml"]);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    #[must_use]
+    pub fn xml<S: AsRef<str>>(self, paths: impl IntoIterator<Item = S>) -> DataFrame {
+        self.format("xml").load(paths)
     }
 }
 

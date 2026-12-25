@@ -402,6 +402,10 @@ impl MemoryPool for NoAbortPool {
         self.0.try_reserve_scratch(id, bytes)
     }
 
+    fn spill_wait_timeout(&self) -> std::time::Duration {
+        self.0.spill_wait_timeout()
+    }
+
     fn try_reserve_unguarded(&self, id: ConsumerId, bytes: usize) -> Result<(), MemoryError> {
         self.0.try_reserve_unguarded(id, bytes)
     }
@@ -971,6 +975,20 @@ mod tests {
         let other = query.register("other", None);
         query.try_reserve(other, 768 << 10).unwrap();
         (root, query, other)
+    }
+
+    /// The no-abort wrapper keeps its pool's spill write wait
+    /// (`krishiv.memory.spillWaitTimeout`), not the trait's default.
+    #[test]
+    fn the_no_abort_pool_keeps_its_pools_spill_wait() {
+        let wait = std::time::Duration::from_millis(250);
+        let root: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig {
+            limit: Some(1 << 20),
+            spill_wait_timeout: wait,
+            ..MemoryConfig::default()
+        });
+        let pool = NoAbortPool(root.child("broadcast-0", None));
+        assert_eq!(pool.spill_wait_timeout(), wait);
     }
 
     /// A decision of a task over the slot `key` of `tables`, whose build

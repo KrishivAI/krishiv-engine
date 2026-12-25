@@ -5,6 +5,12 @@
     ],
     "sqlState" : "42809"
   },
+  "DELTA_CANNOT_VACUUM_LITE" : {
+    "message" : [
+      "VACUUM LITE cannot delete all eligible files as some files are not referenced by the Delta log. Please run VACUUM FULL."
+    ],
+    "sqlState" : "55000"
+  },
   "DELTA_CANNOT_WRITE_INTO_VIEW" : {
     "message" : [
       "<table> is a view. Writes to a view are not supported."
@@ -16,6 +22,18 @@
       "Failed to write a value of <sourceType> type into the <targetType> type column <columnName> due to an overflow.",
       "Use `try_cast` on the input value to tolerate overflow and return NULL instead.",
       "If necessary, set <storeAssignmentPolicyFlag> to \"LEGACY\" to bypass this error or set <updateAndMergeCastingFollowsAnsiEnabledFlag> to true to revert to the old behaviour and follow <ansiEnabledFlag> in UPDATE and MERGE."
+    ],
+    "sqlState" : "22003"
+  },
+  "DELTA_CDC_READ_NULL_RANGE_BOUNDARY" : {
+    "message" : [
+      "CDC read start/end parameters cannot be null. Please provide a valid version or timestamp."
+    ],
+    "sqlState" : "22004"
+  },
+  "DELTA_CDC_START_VERSION_AFTER_LATEST" : {
+    "message" : [
+      "Start version <start> for change data feed exceeds the latest table version <latest>."
     ],
     "sqlState" : "22003"
   },
@@ -147,6 +165,21 @@
     ],
     "sqlState" : "42802"
   },
+  "DELTA_INVALID_CDC_RANGE" : {
+    "message" : [
+      "CDC range from start <start> to end <end> was invalid. End cannot be before start."
+    ],
+    "sqlState" : "22003"
+  },
+  "DELTA_INVALID_CHARACTERS_IN_COLUMN_NAMES" : {
+    "message" : [
+      "Found invalid character(s) among ' ,;{}()\\n\\t=' in the column names of your schema.",
+      "Invalid column names: <invalidColumnNames>.",
+      "Please use other characters and try again.",
+      "Alternatively, enable Column Mapping to keep using these characters."
+    ],
+    "sqlState" : "42K05"
+  },
   "DELTA_INVALID_IDEMPOTENT_WRITES_OPTIONS" : {
     "message" : [
       "Invalid options for idempotent Dataframe writes: <reason>"
@@ -164,6 +197,12 @@
       "Unsupported Delta protocol version: table \"<tableNameOrPath>\" requires reader version <readerRequired> and writer version <writerRequired>, but Delta Lake \"<deltaVersion>\" supports reader versions <supportedReaders> and writer versions <supportedWriters>. Please upgrade to a newer release."
     ],
     "sqlState" : "KD004"
+  },
+  "DELTA_LOG_FILE_NOT_FOUND" : {
+    "message" : [
+      "Unable to retrieve the delta log files to construct table version <version> starting from checkpoint version <checkpointVersion> at <logPath>."
+    ],
+    "sqlState" : "42K03"
   },
   "DELTA_MAX_COMMIT_RETRIES_EXCEEDED" : {
     "message" : [
@@ -220,6 +259,22 @@
     },
     "sqlState" : "42KDG"
   },
+  "DELTA_MISSING_CHANGE_DATA" : {
+    "message" : [
+      "Error getting change data for range [<startVersion> , <endVersion>] as change data was not",
+      "recorded for version [<version>]. If you've enabled change data feed on this table,",
+      "use `DESCRIBE HISTORY` to see when it was first enabled.",
+      "Otherwise, to start recording change data, use `ALTER TABLE table_name SET TBLPROPERTIES",
+      "(<key>=true)`."
+    ],
+    "sqlState" : "KD002"
+  },
+  "DELTA_MULTIPLE_CDC_BOUNDARY" : {
+    "message" : [
+      "Multiple <startingOrEnding> arguments provided for CDC read. Please provide one of either <startingOrEnding>Timestamp or <startingOrEnding>Version."
+    ],
+    "sqlState" : "42614"
+  },
   "DELTA_MULTIPLE_SOURCE_ROW_MATCHING_TARGET_ROW_IN_MERGE" : {
     "message" : [
       "Cannot perform Merge as multiple source rows matched and attempted to modify the same",
@@ -250,6 +305,18 @@
       ""
     ],
     "sqlState" : "23502"
+  },
+  "DELTA_NO_START_FOR_CDC_READ" : {
+    "message" : [
+      "No startingVersion or startingTimestamp provided for CDC read."
+    ],
+    "sqlState" : "42601"
+  },
+  "DELTA_OPERATION_NOT_ALLOWED" : {
+    "message" : [
+      "Operation not allowed: `<operation>` is not supported for Delta tables"
+    ],
+    "sqlState" : "0AKDC"
   },
   "DELTA_PATH_EXISTS" : {
     "message" : [
@@ -301,6 +368,18 @@
     ],
     "sqlState" : "42816"
   },
+  "DELTA_UNSUPPORTED_DROP_COLUMN" : {
+    "message" : [
+      "DROP COLUMN is not supported for your Delta table. <advice>"
+    ],
+    "sqlState" : "0AKDC"
+  },
+  "DELTA_UNSUPPORTED_EXPRESSION" : {
+    "message" : [
+      "Unsupported expression type(<expType>) for <causedBy>. The supported types are [<supportedTypes>]."
+    ],
+    "sqlState" : "0A000"
+  },
   "DELTA_UNSUPPORTED_FEATURES_FOR_READ" : {
     "message" : [
       "Unsupported Delta read feature: table \"<tableNameOrPath>\" requires reader table feature(s) that are unsupported by Delta Lake \"<deltaVersion>\": <unsupported>."
@@ -313,16 +392,63 @@
     ],
     "sqlState" : "56038"
   },
+  "DELTA_UNSUPPORTED_RENAME_COLUMN" : {
+    "message" : [
+      "Column rename is not supported for your Delta table. <advice>"
+    ],
+    "sqlState" : "0AKDC"
+  },
   "DELTA_UNSUPPORTED_SUBQUERY" : {
     "message" : [
       "Subqueries are not supported in the <operation> (condition = <cond>)."
     ],
     "sqlState" : "0AKDC"
   },
+  "DELTA_VACUUM_RETENTION_PERIOD_NEGATIVE" : {
+    "message" : [
+      "Retention period for Vacuum can't be less than 0 hours."
+    ],
+    "sqlState" : "22003"
+  },
+  "DELTA_VACUUM_RETENTION_PERIOD_TOO_SHORT" : {
+    "message" : [
+      "The specified VACUUM retention period is too low and may corrupt this Delta table if any writes are in progress.",
+      "",
+      "If no operations (insert, upsert, delete, optimize) are running, you can disable this safety check by setting:",
+      "delta.retentionDurationCheck.enabled = false",
+      "",
+      "Otherwise, use a retention period of at least <configuredRetentionHours> hours."
+    ],
+    "sqlState" : "22003"
+  },
+  "DELTA_VERSION_INVALID" : {
+    "message" : [
+      "The provided version (<version>) is not a valid version."
+    ],
+    "sqlState" : "42815"
+  },
   "DELTA_VERSION_NOT_FOUND" : {
     "message" : [
       "Cannot time travel Delta table to version <userVersion>. Available versions: [<earliest>, <latest>]."
     ],
     "sqlState" : "22003"
+  },
+  "WRONG_COLUMN_DEFAULTS_FOR_DELTA_ALTER_TABLE_ADD_COLUMN_NOT_SUPPORTED" : {
+    "message" : [
+      "Failed to execute the command because DEFAULT values are not supported when adding new",
+      "columns to previously existing Delta tables; please add the column without a default",
+      "value first, then run a second ALTER TABLE ALTER COLUMN SET DEFAULT command to apply",
+      "for future inserted rows instead."
+    ],
+    "sqlState" : "0AKDC"
+  },
+  "WRONG_COLUMN_DEFAULTS_FOR_DELTA_FEATURE_NOT_ENABLED" : {
+    "message" : [
+      "Failed to execute <commandType> command because it assigned a column DEFAULT value,",
+      "but the corresponding table feature was not enabled. Please retry the command again",
+      "after executing ALTER TABLE tableName SET",
+      "TBLPROPERTIES('delta.feature.allowColumnDefaults' = 'supported')."
+    ],
+    "sqlState" : "0AKDE"
   }
 }

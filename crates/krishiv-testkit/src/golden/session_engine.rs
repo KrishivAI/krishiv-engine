@@ -196,8 +196,9 @@ impl SessionEngine {
         let mut options = ParserOptions::from_conf(|k| self.conf_value(k));
         // As the session does (`session/env.rs`): grammar that differs by Spark version follows the
         // profile, not a conf, so the parse check reads `UNNEST(..) WITH ORDINALITY` as the run does.
-        options.spark_4_3_grammar =
+        options.spark_4_3 =
             self.profile.unwrap_or_default() >= krishiv_plan::analyzer::SparkProfile::V4_3;
+        options.spark_4_3_grammar = options.spark_4_3;
         options.spark_3_5_grammar =
             self.profile.unwrap_or_default() == krishiv_plan::analyzer::SparkProfile::V3_5;
         options
@@ -409,7 +410,8 @@ impl Engine for SessionEngine {
         let text = self
             .session
             .as_ref()
-            .map_or_else(|| sql.to_owned(), |s| s.substitute_variables(sql));
+            .map_or_else(|| Ok(sql.to_owned()), |s| s.substitute_variables(sql))
+            .map_err(|e| engine_error(&e))?;
         krishiv_sql::parse_statement(&text, &self.options())
             .map(drop)
             .map_err(|e| engine_error(&e.error))
@@ -472,7 +474,9 @@ impl Engine for SessionEngine {
         // `HiveResult.formatDescribeTableOutput`: the rows of DESCRIBE TABLE / COLUMN / QUERY print
         // each of their three cells left-aligned in 20 characters (`DESCRIBE SCHEMA` is not padded).
         // The classification parses the text after `${name}` substitution, as `parse` does.
-        let parsed_text = session.substitute_variables(sql);
+        let parsed_text = session
+            .substitute_variables(sql)
+            .map_err(|e| engine_error(&e))?;
         let describe = match krishiv_sql::parse_statement(&parsed_text, &self.options()) {
             Ok(Statement::Describe(d)) => Some(matches!(
                 d.kind,

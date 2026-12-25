@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://krishiv.ai">
-    <img src="docs/assets/krishiv-banner.svg" alt="Krishiv: One Engine. Every Workload. Batch, streaming, incremental, SQL, Rust-native" width="100%">
+    <img src="docs/assets/krishiv-banner.svg" alt="Krishiv: One Engine. Every Workload." width="100%">
   </a>
 </p>
 
@@ -31,6 +31,12 @@
 **Krishiv** is an Apache Spark™ alternative written in Rust: run the PySpark and Spark SQL you already write without
 the JVM, on a vectorized, Arrow-native engine. It runs in your own process or as a single-node server (`krishiv server`, Spark Connect), and on a cluster as the
 next releases land, with one engine for batch, streaming and always-fresh views.
+
+| | |
+|---|---|
+| **What** | A Spark-compatible engine in Rust. Your PySpark and Spark SQL run without the JVM: in your own process, or as a server over Spark Connect, with [known differences](docs/concepts/compatibility.md). |
+| **Why** | Spark needs the JVM even for jobs that fit on one machine. Krishiv keeps your code and runs it on a vectorized, Arrow-native core: 10× faster than Spark on TPC-H SF100 on one laptop ([method](#benchmarks)). |
+| **How** | `pip install krishiv`, then run the PySpark you already have ([Quickstart](#quickstart)), or start `krishiv server` from a server-enabled CLI build (a release binary, or `cargo install krishiv-cli --features server`) and connect any Spark Connect client. |
 
 > [!NOTE]
 > **Krishiv 0.3 is out** ([release notes](https://github.com/KrishivAI/krishiv-engine/releases/tag/v0.3.0)): the

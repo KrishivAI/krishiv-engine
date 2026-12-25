@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `SessionCatalog`'s methods: temporary tables and views, the current catalog, namespace and SQL path.
 
+use std::borrow::Cow;
+
 use super::*;
+use crate::python_sources::is_python_source_name;
 
 /// What renaming a temporary entry did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,6 +17,22 @@ pub(crate) enum TempRename {
     Taken,
 }
 
+/// The key of a temporary view or table named `name`, as Spark's `SessionCatalog.formatTableName`:
+/// the name as written when `case_sensitive`, else lower-cased. Entries are found by exact key and
+/// listed by it, so what a name reaches depends on the setting at both the create and the lookup
+/// (Spark 4.2.0 run, `tests/temp_view_case.rs`). Each entry also keeps the name it was created
+/// with ([`SessionCatalog::registered_name`]).
+pub(crate) fn key_of(name: &str, case_sensitive: bool) -> Cow<'_, str> {
+    if case_sensitive {
+        Cow::Borrowed(name)
+    } else {
+        Cow::Owned(name.to_lowercase())
+    }
+}
+
+/// Entries taken out of a map, for the caller to drop once it holds no lock.
+type Garbage = Vec<(String, Arc<TempTable>)>;
+
 impl SessionCatalog {
     /// A session's catalog over the runtime's permanent `store` and
     /// `warehouse`, with its principal's `global` temporary views.
@@ -24,6 +43,7 @@ impl SessionCatalog {
     ) -> Self {
         Self {
             tables: RwLock::default(),
+            sources: std::sync::Mutex::default(),
             epoch: AtomicU64::new(0),
             hidden: AtomicU64::new(0),
             global,
@@ -48,6 +68,9 @@ impl SessionCatalog {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         script_results::leave_out(&mut tables);
+        // The operations that hold a source's derived name are this session's; a copied view reads
+        // the source through its own pin.
+        tables.retain(|key, _| !is_python_source_name(key));
         let position = self
             .position
             .read()
@@ -60,6 +83,7 @@ impl SessionCatalog {
             .clone();
         Self {
             tables: RwLock::new(tables),
+            sources: std::sync::Mutex::default(),
             epoch: AtomicU64::new(0),
             hidden: AtomicU64::new(self.hidden.load(Ordering::Acquire)),
             global: Arc::clone(&self.global),
@@ -73,8 +97,8 @@ impl SessionCatalog {
 
     /// Adds or replaces `name`, removing the snapshot pins the old entry
     /// owned that no other live view still owns.
-    pub(crate) fn put(&self, name: &str, table: TempTable) {
-        self.put_with_pins(name, table, Vec::new(), None);
+    pub(crate) fn put(&self, name: &str, table: TempTable, case_sensitive: bool) {
+        self.put_with_pins(name, table, Vec::new(), false, case_sensitive);
     }
 
     /// The map and epoch `name` lives in: the shared global views for a global key or a global
@@ -90,14 +114,14 @@ impl SessionCatalog {
     /// [`put`](Self::put) for a create that must not replace: false, with nothing changed, when
     /// `name` [`exists`](Self::exists).
     pub(crate) fn put_new(&self, name: &str, table: TempTable, case_sensitive: bool) -> bool {
-        self.put_with_pins(name, table, Vec::new(), Some(case_sensitive))
+        self.put_with_pins(name, table, Vec::new(), true, case_sensitive)
     }
 
     /// Adds or replaces `name`, inserting `new_pins` (the hidden entries a view pins) in the
     /// same critical section: no concurrent `put` or `drop_table` can collect a new pin between
     /// its insert and the view's, which would leave the view reading a missing entry. With
-    /// `only_new` (the session's case sensitivity), an existing `name` is kept and the answer is
-    /// false; the test and the insert share that critical section, so of two creates one fails.
+    /// `only_new`, an existing `name` is kept and the answer is false; the test and the insert
+    /// share that critical section, so of two creates one fails.
     /// A global view goes into the shared map with its pins, which are global pins
     /// ([`pin_temp_tables`] with `global`).
     pub(crate) fn put_with_pins(
@@ -105,20 +129,43 @@ impl SessionCatalog {
         name: &str,
         table: TempTable,
         new_pins: Vec<(String, Arc<TempTable>)>,
-        only_new: Option<bool>,
+        only_new: bool,
+        case_sensitive: bool,
     ) -> bool {
+        let (put, dropped) = self.put_collecting(name, table, new_pins, only_new, case_sensitive);
+        drop(dropped);
+        put
+    }
+
+    /// [`put_with_pins`](Self::put_with_pins) that hands back what the inserts displaced and the collection
+    /// removed instead of dropping it: a caller holding another lock drops it after releasing that one.
+    #[must_use = "drop the entries after releasing every lock"]
+    fn put_collecting(
+        &self,
+        name: &str,
+        table: TempTable,
+        new_pins: Vec<(String, Arc<TempTable>)>,
+        only_new: bool,
+        case_sensitive: bool,
+    ) -> (bool, Garbage) {
         let (map, epoch) = self.map_of(name);
         let mut tables = map.write().unwrap_or_else(PoisonError::into_inner);
-        if only_new.is_some_and(|case_sensitive| Self::holds(&tables, name, case_sensitive)) {
-            return false;
+        if only_new && Self::holds(&tables, name, case_sensitive) {
+            return (false, Vec::new());
         }
+        // What the inserts displace and the collection removes is dropped after the lock goes: a dropped
+        // entry can run arbitrary drops (a Python source's closure owns the guards of the sources it reads,
+        // whose drop takes this lock again).
+        let mut dropped = Vec::new();
         for (hidden, table) in new_pins {
-            tables.insert(hidden.clone(), (hidden, table));
+            dropped.extend(tables.insert(hidden.clone(), (hidden, table)));
         }
-        tables.insert(name.to_lowercase(), (name.to_owned(), Arc::new(table)));
-        Self::collect_garbage(&mut tables);
+        let key = key_of(name, case_sensitive).into_owned();
+        dropped.extend(tables.insert(key, (name.to_owned(), Arc::new(table))));
+        dropped.extend(Self::collect_garbage(&mut tables));
         epoch.fetch_add(1, Ordering::AcqRel);
-        true
+        drop(tables);
+        (true, dropped)
     }
 
     /// [`exists`](Self::exists) under a lock the caller holds.
@@ -127,21 +174,22 @@ impl SessionCatalog {
         name: &str,
         case_sensitive: bool,
     ) -> bool {
-        !is_hidden_name(name)
-            && tables
-                .get(&name.to_lowercase())
-                .is_some_and(|(registered, _)| !case_sensitive || registered == name)
+        !is_hidden_name(name) && tables.contains_key(key_of(name, case_sensitive).as_ref())
     }
 
-    /// Removes the hidden entries nothing needs; the caller holds the write lock and bumps the epoch.
-    pub(super) fn collect_garbage(tables: &mut BTreeMap<String, (String, Arc<TempTable>)>) {
+    /// Takes out the hidden entries nothing needs; the caller holds the write lock, bumps the epoch, and
+    /// drops what comes back after releasing the lock.
+    #[must_use = "drop the entries after releasing the map's lock"]
+    pub(super) fn collect_garbage(
+        tables: &mut BTreeMap<String, (String, Arc<TempTable>)>,
+    ) -> Vec<(String, Arc<TempTable>)> {
         let mut live = BTreeSet::new();
         for (_, table) in tables.values() {
             if let TempTable::View { pins, .. } = &**table {
                 live.extend(pins.iter().cloned());
             }
         }
-        script_results::retain(tables, &live);
+        script_results::retain(tables, &live)
     }
 
     /// Hands out the next hidden name snapshot pins use: no SQL text
@@ -162,28 +210,92 @@ impl SessionCatalog {
 
     /// Removes `name` (and the snapshot pins it owned that no other live
     /// view still owns); whether it existed. Hidden names are never
-    /// removed this way: dropping one behaves as if it did not exist.
-    pub(crate) fn drop_table(&self, name: &str) -> bool {
-        if is_hidden_name(name) {
+    /// removed this way: dropping one behaves as if it did not exist. Nor is a Python data source's
+    /// derived name, which goes with its last holder ([`Self::release_source`]).
+    pub(crate) fn drop_table(&self, name: &str, case_sensitive: bool) -> bool {
+        if is_hidden_name(name) || is_python_source_name(name) {
             return false;
         }
+        let (removed, dropped) = self.remove_entry(name, case_sensitive);
+        drop(dropped);
+        removed.is_some()
+    }
+
+    /// Takes a hold on the derived name `name` of a Python data source, putting the entry `table`
+    /// gives when nothing holds it yet: the holders share the first one's entry.
+    pub(crate) fn hold_source(&self, name: &str, table: TempTable) {
+        let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = sources.entry(name.to_lowercase()).or_insert(0);
+        *held += 1;
+        let dropped = if *held == 1 {
+            self.put_collecting(name, table, Vec::new(), false, false).1
+        } else {
+            Vec::new()
+        };
+        // Dropped after `sources` is released: a displaced entry's drop can be a `release_source`.
+        drop(sources);
+        drop(dropped);
+    }
+
+    /// Gives one hold of [`Self::hold_source`] back; the entry goes with the last.
+    pub(crate) fn release_source(&self, name: &str) {
+        let key = name.to_lowercase();
+        let (removed, dropped) = {
+            let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(held) = sources.get_mut(&key) else {
+                return;
+            };
+            *held -= 1;
+            if *held != 0 {
+                return;
+            }
+            sources.remove(&key);
+            // Removed under the lock, so a racing `hold_source` of the name never loses its new entry.
+            self.remove_entry(name, false)
+        };
+        // Dropped with no lock held: the entry's source may own a guard of another derived name, whose drop
+        // is a `release_source` that takes `sources` (and the table map) again.
+        drop(removed);
+        drop(dropped);
+    }
+
+    /// The derived names held now: tests only.
+    #[cfg(test)]
+    pub(crate) fn sources_held(&self) -> usize {
+        self.sources
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    /// Removes the entry `name`, whatever it is, and hands it back (`None` when there was none). The caller
+    /// drops it: a dropped entry can run arbitrary drops (a Python source's closure owns the guards of the
+    /// sources it reads), which must not run while this map's lock is held.
+    /// The garbage the removal collected comes back too, for the caller to drop under no lock.
+    #[must_use = "drop the entries after releasing every lock"]
+    fn remove_entry(&self, name: &str, case_sensitive: bool) -> (Option<Arc<TempTable>>, Garbage) {
         let (map, epoch) = self.map_of(name);
         let mut tables = map.write().unwrap_or_else(PoisonError::into_inner);
-        let removed = tables.remove(&name.to_lowercase()).is_some();
-        if removed {
-            Self::collect_garbage(&mut tables);
+        let removed = tables.remove(key_of(name, case_sensitive).as_ref());
+        let mut dropped = Vec::new();
+        if removed.is_some() {
+            dropped = Self::collect_garbage(&mut tables);
             epoch.fetch_add(1, Ordering::AcqRel);
         }
-        removed
+        drop(tables);
+        (removed.map(|(_, table)| table), dropped)
     }
 
     /// Renames the temporary entry `from` to `to` (`SessionCatalog.renameTempView`): the entry keeps its
     /// definition and pins; nothing changes unless it is [`TempRename::Renamed`]. Hidden names never exist for
-    /// this call.
+    /// this call, nor does a Python data source's derived name.
     pub(crate) fn rename_table(&self, from: &str, to: &str, case_sensitive: bool) -> TempRename {
         // A global view moves within the shared set and a local one within the session's: an entry never
         // crosses between them.
-        if is_hidden_name(from) || is_hidden_name(to) || is_shared_name(from) != is_shared_name(to)
+        if [from, to]
+            .iter()
+            .any(|n| is_hidden_name(n) || is_python_source_name(n))
+            || is_shared_name(from) != is_shared_name(to)
         {
             return TempRename::Missing;
         }
@@ -195,35 +307,36 @@ impl SessionCatalog {
         if Self::holds(&tables, to, case_sensitive) {
             return TempRename::Taken;
         }
-        let Some((_, table)) = tables.remove(&from.to_lowercase()) else {
+        let Some(entry) = tables.remove(key_of(from, case_sensitive).as_ref()) else {
             // `holds` said it exists and the write lock is held: unreachable, but the honest answer.
             return TempRename::Missing;
         };
-        tables.insert(to.to_lowercase(), (to.to_owned(), table));
+        tables.insert(key_of(to, case_sensitive).into_owned(), entry);
         epoch.fetch_add(1, Ordering::AcqRel);
         TempRename::Renamed
     }
 
-    /// The names, as registered, in order, without snapshot pins.
+    /// The names the views are listed by ([`key_of`]), in order, without snapshot pins and Python
+    /// data sources' derived names.
     pub(crate) fn names(&self) -> Vec<String> {
         self.tables
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .values()
-            .map(|(n, _)| n.clone())
-            .filter(|n| !n.starts_with(HIDDEN_PREFIX))
+            .keys()
+            .filter(|n| !n.starts_with(HIDDEN_PREFIX) && !is_python_source_name(n))
+            .cloned()
             .collect()
     }
 
-    /// The names of the global temporary views, as registered, in order: the principal's, made
+    /// The names the global temporary views are listed by, in order: the principal's, made
     /// in any of its sessions.
     pub(crate) fn global_names(&self) -> Vec<String> {
         self.global
             .tables
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .values()
-            .filter_map(|(n, _)| n.strip_prefix(GLOBAL_PREFIX).map(str::to_owned))
+            .keys()
+            .filter_map(|n| n.strip_prefix(GLOBAL_PREFIX).map(str::to_owned))
             .collect()
     }
 
@@ -238,6 +351,35 @@ impl SessionCatalog {
         let catalog = if p.0.is_empty() { CATALOG } else { &p.0 };
         let namespace = if p.1.is_empty() { NAMESPACE } else { &p.1 };
         (catalog.to_owned(), namespace.to_owned())
+    }
+
+    /// The current catalog's canonical name and its namespace as parts, read together: none for
+    /// `system`, the current database for `spark_catalog`, and for a declared catalog the
+    /// namespace `USE` named in it (none after `USE <catalog>`, as Spark 4.1 shows `''`).
+    pub(crate) fn position_parts(&self) -> (String, Vec<String>) {
+        let p = self.position.read().unwrap_or_else(PoisonError::into_inner);
+        if p.0.is_empty() || p.0 == CATALOG {
+            let namespace = if p.1.is_empty() { NAMESPACE } else { &p.1 };
+            (CATALOG.to_owned(), vec![namespace.to_owned()])
+        } else if crate::system::is_system(&p.0) {
+            (p.0.clone(), Vec::new())
+        } else {
+            (p.0.clone(), p.2.clone())
+        }
+    }
+
+    /// [`Self::position_pair`] and the declared namespace's parts (none unless the current
+    /// catalog is a declared one), read together so a concurrent `USE` cannot split them.
+    pub(crate) fn position_with_declared(&self) -> (String, String, Vec<String>) {
+        let p = self.position.read().unwrap_or_else(PoisonError::into_inner);
+        let catalog = if p.0.is_empty() { CATALOG } else { &p.0 };
+        let namespace = if p.1.is_empty() { NAMESPACE } else { &p.1 };
+        let declared = if catalog == CATALOG || crate::system::is_system(&p.0) {
+            Vec::new()
+        } else {
+            p.2.clone()
+        };
+        (catalog.to_owned(), namespace.to_owned(), declared)
     }
 
     /// The stored path entries, `None` for the default.
@@ -267,12 +409,8 @@ impl SessionCatalog {
     /// The current catalog and namespace as path parts: `[spark_catalog,
     /// db]`, or `[system]`.
     pub(crate) fn current_position(&self) -> Vec<String> {
-        let (catalog, namespace) = self.position_pair();
-        if crate::system::is_system(&catalog) {
-            vec![catalog]
-        } else {
-            vec![catalog, namespace]
-        }
+        let (catalog, namespace) = self.position_parts();
+        std::iter::once(catalog).chain(namespace).collect()
     }
 
     /// The current catalog's canonical name.
@@ -296,7 +434,7 @@ impl SessionCatalog {
             if current == catalog {
                 return;
             }
-            *p = (catalog.to_owned(), String::new());
+            *p = (catalog.to_owned(), String::new(), Vec::new());
         }
         self.epoch.fetch_add(1, Ordering::AcqRel);
     }
@@ -321,8 +459,7 @@ impl SessionCatalog {
             + self.store.epoch()
     }
 
-    /// The entry `name`: case-insensitively unless `case_sensitive`, when
-    /// the name must be as registered. Unlike [`exists`](Self::exists),
+    /// The entry `name` ([`key_of`]). Unlike [`exists`](Self::exists),
     /// hidden names resolve here: snapshot views read their pins through
     /// this. User input never reaches a pin: [`expand_temp_views`]
     /// reports a read of one as a missing table before analysis loads
@@ -333,12 +470,12 @@ impl SessionCatalog {
             .0
             .read()
             .unwrap_or_else(PoisonError::into_inner);
-        let (registered, table) = tables.get(&name.to_lowercase())?;
-        (!case_sensitive || registered == name).then(|| Arc::clone(table))
+        tables
+            .get(key_of(name, case_sensitive).as_ref())
+            .map(|(_, table)| Arc::clone(table))
     }
 
-    /// Whether an entry `name` exists: case-insensitively unless
-    /// `case_sensitive`, when the name must be as registered. Hidden
+    /// Whether an entry `name` exists ([`key_of`]). Hidden
     /// names never exist for user input, however they are spelled.
     pub(crate) fn exists(&self, name: &str, case_sensitive: bool) -> bool {
         let tables = self
@@ -349,7 +486,8 @@ impl SessionCatalog {
         Self::holds(&tables, name, case_sensitive)
     }
 
-    /// The name `name` was registered under, when an entry it names [`exists`](Self::exists).
+    /// The name the entry `name` finds was created with, when it [`exists`](Self::exists): what
+    /// errors call it, as Spark's view description does. A rename keeps it.
     pub(crate) fn registered_name(&self, name: &str, case_sensitive: bool) -> Option<String> {
         let tables = self
             .map_of(name)
@@ -359,7 +497,9 @@ impl SessionCatalog {
         if !Self::holds(&tables, name, case_sensitive) {
             return None;
         }
-        tables.get(&name.to_lowercase()).map(|(n, _)| n.clone())
+        tables
+            .get(key_of(name, case_sensitive).as_ref())
+            .map(|(n, _)| n.clone())
     }
 
     /// The number of catalog entries, snapshot pins included: tests only.

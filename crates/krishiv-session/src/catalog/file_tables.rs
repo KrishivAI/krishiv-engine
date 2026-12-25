@@ -9,8 +9,10 @@ use std::sync::{Arc, PoisonError};
 
 use arrow_schema::{Schema, SchemaRef};
 use krishiv_common::error::KrishivError;
+use krishiv_common::secret::OptionValue;
 use krishiv_exec::planner::FileTable;
 use krishiv_plan::{LogicalPlan, ReadSource};
+use krishiv_types::StructType;
 
 use super::scans::collect_scans;
 use super::{FileScans, FilesKey, QueryCatalog, TempTable, run_on};
@@ -27,6 +29,23 @@ pub(super) type FileScanOf = (
 );
 
 impl QueryCatalog {
+    /// The files of a read of `paths`, its columns those of `schema` when given (nothing is
+    /// inferred then, and an empty folder is no error).
+    ///
+    /// # Errors
+    /// Listing errors (`PATH_NOT_FOUND`, ...).
+    pub(crate) async fn view_listing(
+        &self,
+        format: &str,
+        paths: &[OptionValue],
+        options: &BTreeMap<String, OptionValue>,
+        schema: Option<&StructType>,
+    ) -> Result<Arc<krishiv_exec::files::FileListing>, KrishivError> {
+        self.files
+            .listing_with_schema(format, paths, options, schema)
+            .await
+    }
+
     /// Lists the files of every read by path and file view that the
     /// analyzed `plan` scans (subqueries included), and opens them as file
     /// tables for the planner. A read the analyzer listed keeps that
@@ -35,8 +54,15 @@ impl QueryCatalog {
     /// # Errors
     /// Listing errors (`PATH_NOT_FOUND` once a view's files are gone, ...)
     /// and errors reading the files' footers.
-    pub(crate) async fn open_files(&self, plan: &LogicalPlan) -> Result<(), KrishivError> {
-        self.open_files_with(plan, true).await
+    ///
+    /// With `hold` (a plan that is run), the ranges a distinct-value sample
+    /// fetched are kept for the table's scan until the query ends.
+    pub(crate) async fn open_files(
+        &self,
+        plan: &LogicalPlan,
+        hold: bool,
+    ) -> Result<(), KrishivError> {
+        self.open_files_with(plan, true, hold).await
     }
 
     /// As [`Self::open_files`], taking no distinct-value samples: they read column values, which a
@@ -45,10 +71,15 @@ impl QueryCatalog {
         &self,
         plan: &LogicalPlan,
     ) -> Result<(), KrishivError> {
-        self.open_files_with(plan, false).await
+        self.open_files_with(plan, false, false).await
     }
 
-    async fn open_files_with(&self, plan: &LogicalPlan, sample: bool) -> Result<(), KrishivError> {
+    async fn open_files_with(
+        &self,
+        plan: &LogicalPlan,
+        sample: bool,
+        hold: bool,
+    ) -> Result<(), KrishivError> {
         self.check_reference_options(plan)?;
         let scans = self.file_scans(plan);
         for (key, source, table, _, partitions) in &scans {
@@ -138,7 +169,7 @@ impl QueryCatalog {
         // Boxed: the sample's future would otherwise nest inside every
         // caller's state machine (the MCP server's overflows the layout depth).
         if sample {
-            Box::pin(self.sample_distinct(plan, &scans)).await;
+            Box::pin(self.sample_distinct(plan, &scans, hold)).await;
         }
         Ok(())
     }
@@ -150,7 +181,12 @@ impl QueryCatalog {
         let mut scans = Vec::new();
         collect_scans(plan, &mut scans);
         for scan in scans {
-            let ReadSource::Table { name, options } = &scan.source else {
+            let ReadSource::Table {
+                name,
+                options,
+                time_travel,
+            } = &scan.source
+            else {
                 continue;
             };
             // Analysis-only calls (`df.schema`, `DESCRIBE QUERY`, Connect `AnalyzePlan`) never
@@ -158,30 +194,38 @@ impl QueryCatalog {
             if self.is_declared_scan(name, scan.version) {
                 super::declared::refuse_snapshot_options(name, options)?;
             }
-            if options.contains_key(krishiv_plan::TIME_TRAVEL_OPTION) {
+            let travel = time_travel.is_some()
+                || super::declared::option_travel_refusal(options, String::new).is_some();
+            if travel {
                 // The relation resolved (a missing one failed in analysis): Spark's
                 // `V2SessionCatalog.failTimeTravel` names it in full. A name with its catalog
                 // (a declared catalog's table) is named as written, never as `spark_catalog`'s.
-                if name.len() >= 3 && !name[0].eq_ignore_ascii_case("spark_catalog") {
-                    return Err(krishiv_common::error::UnsupportedFeatureTimeTravel {
-                        relation_id: super::declared::relation_id(name),
-                    }
-                    .into());
-                }
-                let (namespace, table) = match &name[..] {
-                    [table] => (
-                        self.namespace()
-                            .first()
-                            .map_or_else(|| "default".to_owned(), |n| n.to_lowercase()),
-                        table.to_lowercase(),
-                    ),
-                    [.., namespace, table] => (namespace.to_lowercase(), table.to_lowercase()),
-                    [] => continue,
+                let relation_id = if name.len() >= 3
+                    && !name[0].eq_ignore_ascii_case("spark_catalog")
+                {
+                    super::declared::relation_id(name)
+                } else {
+                    let (namespace, table) = match &name[..] {
+                        [table] => (
+                            self.namespace()
+                                .first()
+                                .map_or_else(|| "default".to_owned(), |n| n.to_lowercase()),
+                            table.to_lowercase(),
+                        ),
+                        [.., namespace, table] => (namespace.to_lowercase(), table.to_lowercase()),
+                        [] => continue,
+                    };
+                    format!("`spark_catalog`.`{namespace}`.`{table}`")
                 };
-                return Err(krishiv_common::error::UnsupportedFeatureTimeTravel {
-                    relation_id: format!("`spark_catalog`.`{namespace}`.`{table}`"),
+                let error = match time_travel {
+                    Some(_) => Some(
+                        krishiv_common::error::UnsupportedFeatureTimeTravel { relation_id }.into(),
+                    ),
+                    None => super::declared::option_travel_refusal(options, || relation_id),
+                };
+                if let Some(error) = error {
+                    return Err(error);
                 }
-                .into());
             }
             let Some((_, table)) = self.entry_of(name) else {
                 continue;
@@ -254,7 +298,11 @@ impl QueryCatalog {
             .into_iter()
             .filter_map(|scan| {
                 let (key, source, partitions) = match &scan.source {
-                    ReadSource::Table { name, options } => {
+                    ReadSource::Table {
+                        time_travel: _,
+                        name,
+                        options,
+                    } => {
                         let (key, table) = self.entry_of(name)?;
                         let TempTable::Files {
                             source,
@@ -292,6 +340,14 @@ impl QueryCatalog {
     }
 }
 
+/// The read options that filter the files a path read lists.
+const LISTING_OPTIONS: &[&str] = &[
+    "pathGlobFilter",
+    "recursiveFileLookup",
+    "modifiedBefore",
+    "modifiedAfter",
+];
+
 /// The key a reference to a file table scans under, and what it reads. A reference that carries
 /// read options (`FROM t WITH ('k' = 'v')`) is a read of the table's files with those options over
 /// the table's own, so two references with different options keep their own listing, decoder
@@ -306,10 +362,26 @@ pub(super) fn reference_key(
     // Spark applies a reference's options to a catalog table's scan only (`resolveTempView`
     // drops them for a temporary view), and a key the table already stores keeps the table's
     // spelling and value: a different value is an error (`check_reference_options`).
+    // Listing options choose the files of a path read; Spark ignores them on a catalog table's scan.
+    let options: BTreeMap<_, _> = options
+        .iter()
+        .filter(|(k, _)| !LISTING_OPTIONS.iter().any(|l| l.eq_ignore_ascii_case(k)))
+        .collect();
+    // Spark ignores `readChangeFeed` on a table that is not Delta's.
+    #[cfg(feature = "delta")]
+    let options = {
+        let mut options = options;
+        if !crate::delta::is_delta(source)
+            && !crate::delta::names_change_range(options.keys().copied())
+        {
+            options.retain(|k, _| !crate::delta::is_change_feed_key(k));
+        }
+        options
+    };
     if let (false, true, ReadSource::Files { .. }) = (options.is_empty(), permanent, source) {
         let mut merged = source.clone();
         if let ReadSource::Files { options: base, .. } = &mut merged {
-            for (k, v) in options {
+            for (&k, &v) in &options {
                 if !base.keys().any(|b| b.eq_ignore_ascii_case(k)) {
                     base.insert(k.clone(), v.clone());
                 }

@@ -49,7 +49,7 @@ use krishiv_common::config::{
 };
 use krishiv_common::error::{
     InvalidHandleSessionChanged, InvalidHandleSessionClosed, InvalidHandleSessionNotFound,
-    KrishivError, KrishivSessionLimit,
+    KrishivComputeAccessCheckUnavailable, KrishivError, KrishivSessionLimit,
 };
 use krishiv_connect::wire::ClientVersion;
 use krishiv_plan::analyzer::SparkProfile;
@@ -58,6 +58,7 @@ use krishiv_session::{DataFrame, QueryId, Session, Transport};
 
 use crate::artifacts::SessionArtifacts;
 use crate::auth::SessionOwner;
+use crate::auth::session_open::SessionOpenGate;
 use crate::errors::SessionErrors;
 use crate::operation::{Operation, Operations};
 use crate::udf::{FunctionStore, SessionPython, UdfHost};
@@ -207,14 +208,55 @@ pub struct SessionEntry {
     /// `remove_cached_remote_relation_command` or with the session. A frame's rows and files end
     /// when the last frame that reads them is dropped.
     cached_frames: Mutex<HashMap<String, DataFrame>>,
+    /// The relations of `Catalog.createTable` the session ran (by `plan_id`): a client sends the
+    /// relation again with every action, and the table is created once per relation.
+    created_tables: tokio::sync::Mutex<crate::execute::catalog_call::CreatedTables>,
     /// Milliseconds since the manager's epoch at the last lookup.
     last_access: AtomicU64,
     /// Held shared by the RPCs that change the session's state while they
     /// do, exclusively by `CloneSession` around its copy.
     gate: tokio::sync::RwLock<()>,
+    /// The aliases (lower-cased) of the DataFrame arguments that are temporary views right now.
+    /// A statement holds its aliases from the moment its arguments become views until they are
+    /// dropped: the views live in the session's one catalog, so two statements naming the same
+    /// alias would otherwise replace and drop each other's. Statements with different aliases
+    /// (what PySpark always sends: one fresh name per argument) do not wait for each other.
+    /// A client that creates a view of the same name itself (`createOrReplaceTempView`, `dropTempView`)
+    /// is not covered: that is the replace-and-drop rule seen concurrently.
+    argument_views: Mutex<std::collections::HashSet<String>>,
+    /// Woken when aliases are released.
+    argument_views_freed: tokio::sync::Notify,
+}
+
+/// The aliases a statement holds (`SessionEntry::argument_views`); freed on drop.
+pub(crate) struct ArgumentViews<'a> {
+    entry: &'a SessionEntry,
+    aliases: Vec<String>,
+}
+
+impl Drop for ArgumentViews<'_> {
+    fn drop(&mut self) {
+        let mut in_use = self
+            .entry
+            .argument_views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for a in &self.aliases {
+            in_use.remove(a);
+        }
+        drop(in_use);
+        self.entry.argument_views_freed.notify_waiters();
+    }
 }
 
 impl SessionEntry {
+    /// The `Catalog.createTable` relations this session ran.
+    pub(crate) fn created_tables(
+        &self,
+    ) -> &tokio::sync::Mutex<crate::execute::catalog_call::CreatedTables> {
+        &self.created_tables
+    }
+
     /// Holds `frame` under `id` (a checkpoint's result).
     pub(crate) fn cache_frame(&self, id: String, frame: DataFrame) {
         self.cached_frames
@@ -263,6 +305,13 @@ impl SessionEntry {
         &self.caller
     }
 
+    /// Whether the session was built for what `caller` may do now: the same role. A confirmed program's caller
+    /// (MCP-E3) has no role of its own until the platform answers, and its key already pins the program, the
+    /// user, the actor and the token, so its session stays the one the platform's answer built.
+    fn built_for(&self, caller: &Authenticated) -> bool {
+        caller.program.is_some() || self.caller.role == caller.role
+    }
+
     /// The session id the client sent (Spark's `sessionId`, as opposed to the server-side one).
     #[must_use]
     pub fn client_session_id(&self) -> &str {
@@ -303,6 +352,35 @@ impl SessionEntry {
     /// other lock while it waits for it, so it cannot deadlock.
     pub async fn shared(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
         self.gate.read().await
+    }
+
+    /// Waits until none of `aliases` is in use by another statement and takes them all (see the
+    /// field). One alias named twice is taken once. The guard frees them when dropped, also when
+    /// the statement is cancelled; cancelling the wait takes nothing.
+    pub(crate) async fn argument_views(&self, aliases: &[&str]) -> ArgumentViews<'_> {
+        let mut wanted: Vec<String> = aliases.iter().map(|a| a.to_lowercase()).collect();
+        wanted.sort();
+        wanted.dedup();
+        loop {
+            let freed = self.argument_views_freed.notified();
+            tokio::pin!(freed);
+            // Registered before the check, so a release in between is not missed.
+            freed.as_mut().enable();
+            {
+                let mut in_use = self
+                    .argument_views
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if wanted.iter().all(|a| !in_use.contains(a)) {
+                    in_use.extend(wanted.iter().cloned());
+                    return ArgumentViews {
+                        entry: self,
+                        aliases: wanted,
+                    };
+                }
+            }
+            freed.await;
+        }
     }
 
     /// The statement gate, exclusively (`CloneSession` around its copy).
@@ -430,6 +508,8 @@ pub struct SessionManager {
     /// The catalog of persisted Python UDFs; `None`: nothing is persisted.
     function_store: Option<Arc<dyn FunctionStore>>,
     limits: SessionLimits,
+    /// The platform's session-open check (MCP-E3); `None`: sessions open without one.
+    open_gate: Option<Arc<SessionOpenGate>>,
     inner: Mutex<Inner>,
     epoch: Instant,
 }
@@ -453,6 +533,7 @@ impl SessionManager {
             udfs: None,
             function_store: None,
             limits,
+            open_gate: None,
             inner: Mutex::new(Inner::default()),
             epoch: Instant::now(),
         }
@@ -471,6 +552,8 @@ impl SessionManager {
                 // ON-E1: a caller that asked for less gets the base session's rights read-only.
                 Ok(if caller.read_only {
                     base.new_read_only_session_with_profile(profile)
+                } else if caller.no_paths {
+                    base.new_no_paths_session_with_profile(profile)
                 } else {
                     base.new_session_with_profile(profile)
                 })
@@ -501,6 +584,16 @@ impl SessionManager {
     #[must_use]
     pub fn with_function_store(mut self, store: Arc<dyn FunctionStore>) -> Self {
         self.function_store = Some(store);
+        self
+    }
+
+    /// Asks `gate` before every new session opens (MCP-E3, SES-E1a): [`Self::open_declared`] and
+    /// [`Self::open_with`] run the check; a create that did not (the synchronous
+    /// `get_or_create*`) is refused with `KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE`, fail closed.
+    /// An existing session is returned without a check.
+    #[must_use]
+    pub fn with_open_gate(mut self, gate: Arc<SessionOpenGate>) -> Self {
+        self.open_gate = Some(gate);
         self
     }
 
@@ -542,8 +635,11 @@ impl SessionManager {
             operations: Arc::default(),
             python,
             cached_frames: Mutex::default(),
+            created_tables: tokio::sync::Mutex::default(),
             last_access: AtomicU64::new(self.now_ms()),
             gate: tokio::sync::RwLock::new(()),
+            argument_views: Mutex::default(),
+            argument_views_freed: tokio::sync::Notify::new(),
         })
     }
 
@@ -567,7 +663,7 @@ impl SessionManager {
         retired: &mut Option<Arc<SessionEntry>>,
     ) -> Option<Arc<SessionEntry>> {
         let entry = inner.live.get(key).map(Arc::clone)?;
-        if entry.caller.role == caller.role {
+        if entry.built_for(caller) {
             entry.last_access.store(self.now_ms(), Ordering::Relaxed);
             return Some(entry);
         }
@@ -626,6 +722,7 @@ impl SessionManager {
             (session_id, observed, client_user_id),
             Transport::Connect,
             client_type,
+            None,
         )
     }
 
@@ -650,7 +747,90 @@ impl SessionManager {
             (session_id, observed, client_user_id),
             transport,
             None,
+            None,
         )
+    }
+
+    /// [`Self::get_or_create_declared`] behind the platform's session-open check: when a gate is
+    /// set ([`Self::with_open_gate`]) and `caller` has no live session `session_id`, the gate is
+    /// asked first. Without a gate, the same as [`Self::get_or_create_declared`].
+    ///
+    /// # Errors
+    /// As [`Self::get_or_create`], plus the gate's: `KRISHIV_COMPUTE_RUN_REQUIRED`,
+    /// `KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE`.
+    pub async fn open_declared(
+        &self,
+        caller: &Authenticated,
+        session_id: &str,
+        observed: Option<&str>,
+        client_user_id: &str,
+        client_type: Option<&str>,
+    ) -> Result<Arc<SessionEntry>, KrishivError> {
+        let admitted = self.admit_open(caller, session_id).await?;
+        self.get_or_create_inner(
+            caller,
+            (session_id, observed, client_user_id),
+            Transport::Connect,
+            client_type,
+            admitted.as_ref(),
+        )
+    }
+
+    /// [`Self::get_or_create_with`] behind the platform's session-open check, as
+    /// [`Self::open_declared`].
+    ///
+    /// # Errors
+    /// As [`Self::open_declared`].
+    pub async fn open_with(
+        &self,
+        caller: &Authenticated,
+        session_id: &str,
+        observed: Option<&str>,
+        client_user_id: &str,
+        transport: Transport,
+    ) -> Result<Arc<SessionEntry>, KrishivError> {
+        let admitted = self.admit_open(caller, session_id).await?;
+        self.get_or_create_inner(
+            caller,
+            (session_id, observed, client_user_id),
+            transport,
+            None,
+            admitted.as_ref(),
+        )
+    }
+
+    /// Runs the gate when `caller` would create session `session_id`; the identity the session is built for (a
+    /// confirmed program's is the platform's answer), `None` when nothing was asked.
+    /// No gate, or an id that would not be created here (live for the caller's role, released, a
+    /// shut manager, a malformed id), needs no call: the create path answers those itself.
+    async fn admit_open(
+        &self,
+        caller: &Authenticated,
+        session_id: &str,
+    ) -> Result<Option<Authenticated>, KrishivError> {
+        let Some(gate) = &self.open_gate else {
+            return Ok(None);
+        };
+        if QueryId::parse(session_id).is_err() || !self.would_create(caller, session_id) {
+            return Ok(None);
+        }
+        gate.admit(caller, session_id).await.map(Some)
+    }
+
+    /// Whether `caller` has no live session `session_id` built for its role and may create one
+    /// (not released, manager not shut, not another owner's id, within the session caps). Read
+    /// only: nothing is stamped or retired. A create the caps or the id would refuse asks the
+    /// platform nothing (review of 27cbed3d2, P3-1: a caller at its cap must not cost one
+    /// uncached call per attempt); the create path then answers it with its own error.
+    fn would_create(&self, caller: &Authenticated, session_id: &str) -> bool {
+        let key = Self::key(caller, session_id);
+        let mut inner = self.lock();
+        match inner.live.get(&key) {
+            // A live session of another role is retired by the create, which frees its slot:
+            // the caps are checked again there.
+            Some(entry) => !entry.built_for(caller) && !inner.shut,
+            None => Self::check_create_locked(&mut inner, &key, &self.limits).is_ok(),
+        }
     }
 
     fn get_or_create_inner(
@@ -659,6 +839,7 @@ impl SessionManager {
         (session_id, observed, client_user_id): (&str, Option<&str>, &str),
         transport: Transport,
         client_type: Option<&str>,
+        admitted: Option<&Authenticated>,
     ) -> Result<Arc<SessionEntry>, KrishivError> {
         let surface = Surface::of(transport).unwrap_or(Surface::Connect);
         let key = Self::key(caller, session_id);
@@ -671,26 +852,48 @@ impl SessionManager {
             Self::check_observed(&key, &existing, observed)?;
             return Ok(existing);
         }
+        // MCP-E3, fail closed: with a gate, only a create the gate admitted builds a session.
+        if let Some(gate) = &self.open_gate
+            && admitted.is_none()
+        {
+            tracing::warn!(
+                target: "krishiv::connect",
+                compute_id = gate.compute_id(),
+                "a session create skipped the platform's session-open check; refused"
+            );
+            return Err(KrishivComputeAccessCheckUnavailable {
+                compute_id: gate.compute_id().to_owned(),
+            }
+            .into());
+        }
+        if self.open_gate.is_none() {
+            refuse_unchecked_program(caller)?;
+        }
+        // The lookups above and below use what the connection asked for (`caller`); the session is
+        // built for the identity the platform answered.
+        let identity = admitted.unwrap_or(caller);
         // Built without the lock; a racing create of the same key wins and
         // this one is closed unused.
-        let session = (self.factory)(caller, transport, self.profiles.for_client(client_type))?;
+        let session = (self.factory)(identity, transport, self.profiles.for_client(client_type))?;
         // ON-E1, fail closed: a factory that does not read `caller.read_only` (an embedder's own)
         // still hands a read-only caller a read-only session, with the factory session's rights.
-        let session = if caller.read_only && !session.is_read_only() {
+        let session = if identity.read_only && !session.is_read_only() {
             session.new_read_only_session_with_profile(session.spark_profile())
+        } else if identity.no_paths && !session.is_restricted() {
+            session.new_no_paths_session_with_profile(session.spark_profile())
         } else {
             session
         };
         let python = SessionPython::new(
             self.udfs.as_ref(),
-            &principal_id(caller),
-            caller.principal.tenant.as_deref(),
-            caller.method != Method::None,
+            &principal_id(identity),
+            identity.principal.tenant.as_deref(),
+            identity.method != Method::None,
             &session,
         )
         .with_store(self.function_store.as_ref());
         let entry = self.new_entry(
-            caller,
+            identity,
             session,
             (client_user_id, session_id),
             python,
@@ -1295,10 +1498,28 @@ fn write_foreign_record(caller: &Authenticated, handle: &'static str, surface: S
         method = caller.method.as_str(),
         role = caller.role.map_or("none", Role::as_str),
         delegated_by = caller.principal.delegated_by.as_deref(),
+        actor = caller.principal.actor.as_deref(),
         surface = surface.as_str(),
         handle,
         "refused an id another principal holds, answered as unknown"
     );
+}
+
+/// Refuses a confirmed program's session where no session-open check is set (MCP-E3): only the platform's
+/// answer gives such a session its identity. The server's start refuses that configuration; this holds for an
+/// embedder's own manager.
+fn refuse_unchecked_program(caller: &Authenticated) -> Result<(), KrishivError> {
+    if caller.program.is_none() {
+        return Ok(());
+    }
+    tracing::warn!(
+        target: "krishiv::connect",
+        "a confirmed program asked for a session on a server without a session-open check; refused"
+    );
+    Err(KrishivComputeAccessCheckUnavailable {
+        compute_id: String::new(),
+    }
+    .into())
 }
 
 #[cfg(test)]

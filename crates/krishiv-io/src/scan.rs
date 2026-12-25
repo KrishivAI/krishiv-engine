@@ -21,6 +21,9 @@
 //! bytes the decoder needs to progress (one unit's column chunks, in
 //! dependency order) are reserved with waiting ([`Reservation::grow`],
 //! which may arbitrate) and the unit being decoded is not counted.
+//! A decoder whose fetched bytes become its batch's
+//! ([`Decoder::holds_batches`]) has them reserved before the fetch, without
+//! over-commit, and kept until the next [`ScanStream::next_batch`] call.
 //! Dropping the stream returns everything.
 //!
 //! **Cancellation.** Every await is drop-safe: dropping a pending
@@ -41,10 +44,11 @@ use krishiv_memory::Reservation;
 
 use crate::error::{Result, internal};
 use crate::format::{Decoder, FileFormat, MetadataNeeds, ScanUnitMetrics, Step};
+use crate::held_reads::HeldReads;
 use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::FormatOptions;
 use crate::request::ScanRequest;
-use crate::scan_gate::ScanGate;
+use crate::scan_gate::{ScanGate, ScanTurn};
 use crate::schema_map::SchemaMapper;
 
 /// Per-scan settings.
@@ -245,6 +249,19 @@ pub struct ScanStream {
     mem: Reservation,
     options: ScanOptions,
     ready: Ready,
+    /// The whole file, when its metadata read fetched all of it
+    /// ([`crate::FileMetadata::whole_file`]): ranges come from it, never
+    /// from the store. Not in the stream's reservation: the cache's pool
+    /// covers the bytes while the metadata is cached, and an entry evicted
+    /// or refused meanwhile stays with its readers uncharged, as any held
+    /// metadata does (`io/cache.rs`, "Held entries"). At most one
+    /// footer tail read per open stream.
+    whole: Option<Bytes>,
+    /// Ranges an earlier read of this file fetched ([`Self::serving_from`]):
+    /// taken from there, never fetched.
+    held: Option<Arc<HeldReads>>,
+    /// Where this stream keeps the ranges it fetches ([`Self::recording_into`]).
+    record: Option<Arc<HeldReads>>,
     in_flight: Option<Pending>,
     /// The last prefetch attempt found nothing to fetch within the budget
     /// and nothing it depends on (the held chunks, the decoder's position)
@@ -254,6 +271,9 @@ pub struct ScanStream {
     done: bool,
     /// The query's gate and this stream's id in it (module docs).
     gate: Option<(Arc<ScanGate>, u64)>,
+    /// Whether this stream's driver holds an ordered result's turn
+    /// ([`ScanGate`], turns): only then does it pass parked shares.
+    turn: Option<Arc<ScanTurn>>,
     /// A unit's share was asked for and the unit has not ended.
     unit_open: bool,
     /// The open unit's reader holds data (its working bytes were seen).
@@ -264,6 +284,9 @@ pub struct ScanStream {
     gate_wait_ns: u64,
     /// What the stream's reads cost.
     reads: ReadStats,
+    /// Bytes the last batch holds, or the next one will
+    /// ([`Decoder::holds_batches`]): kept reserved until the next call.
+    pinned: usize,
 }
 
 impl Drop for ScanStream {
@@ -324,15 +347,20 @@ impl ScanStream {
             mem,
             options,
             ready: Ready::default(),
+            whole: None,
+            held: None,
+            record: None,
             in_flight: None,
             settled: false,
             done: false,
             gate: None,
+            turn: None,
             unit_open: false,
             reading: false,
             overcommitted: 0,
             gate_wait_ns: 0,
             reads: ReadStats::default(),
+            pinned: 0,
         };
         match stream.open_inner(format, split, req, format_options).await {
             Ok(()) => Ok(stream),
@@ -364,6 +392,7 @@ impl ScanStream {
             .io
             .read_metadata(format, &self.file, self.options.needs, o)
             .await?;
+        self.whole = meta.whole_file().cloned();
         let file_schema = if format.capabilities(o).self_describing {
             meta.schema()
         } else {
@@ -400,6 +429,11 @@ impl ScanStream {
         if self.done {
             return Ok(None);
         }
+        // The caller is done with the last batch.
+        if self.pinned > 0 {
+            self.pinned = 0;
+            self.account();
+        }
         match self.next_inner().await {
             Ok(Some(b)) => Ok(Some(b)),
             Ok(None) => {
@@ -421,6 +455,41 @@ impl ScanStream {
         let id = gate.stream_id();
         self.gate = Some((gate, id));
         self
+    }
+
+    /// The same stream taking the ranges `held` holds of its file from
+    /// there instead of the store (a planning read's bytes, see
+    /// [`HeldReads`]).
+    #[must_use]
+    pub fn serving_from(mut self, held: Arc<HeldReads>) -> Self {
+        self.held = Some(held);
+        self
+    }
+
+    /// The same stream keeping a copy of every range it fetches in `into`,
+    /// within its cap ([`HeldReads`]), for a later stream over the file.
+    #[must_use]
+    pub fn recording_into(mut self, into: Arc<HeldReads>) -> Self {
+        self.record = Some(into);
+        self
+    }
+
+    /// Waits for a gate share with `turn` (its driver's turn in an ordered
+    /// result): while it is on, parked shares are not waited for
+    /// ([`ScanGate`], turns).
+    #[must_use]
+    pub fn with_turn(mut self, turn: Option<Arc<ScanTurn>>) -> Self {
+        self.turn = turn;
+        self
+    }
+
+    /// Marks this stream's gate share parked while its driver waits for an
+    /// ordered result's turn, and not parked once it goes on: a stream whose
+    /// own turn is on does not wait for a parked share ([`ScanGate`], turns).
+    pub fn park(&self, parked: bool) {
+        if let Some((gate, id)) = &self.gate {
+            gate.park(*id, parked);
+        }
     }
 
     /// Bytes of decode working sets that ended a unit over-committed
@@ -448,7 +517,7 @@ impl ScanStream {
             0 if self.unit_open => d.next_decode_bytes(),
             w => w,
         };
-        d.buffered_bytes().saturating_add(unit)
+        d.buffered_bytes().saturating_add(unit).max(self.pinned)
     }
 
     /// Grows the gate share by what the decoder is about to hold: `incoming`
@@ -470,12 +539,38 @@ impl ScanStream {
             // (`decode_gate_wait_ns`).
             if !gate.try_acquire(id, target - held) {
                 let waiting = tokio::time::Instant::now();
-                let got = gate.acquire(id, target - held).await;
+                let got = gate.acquire(id, target - held, self.turn.as_deref()).await;
                 let waited = u64::try_from(waiting.elapsed().as_nanos()).unwrap_or(u64::MAX);
                 self.gate_wait_ns = self.gate_wait_ns.saturating_add(waited);
                 got?;
             }
         }
+        Ok(())
+    }
+
+    /// Reserves `incoming` bytes that become the next batch's
+    /// ([`Decoder::holds_batches`]), before they are fetched.
+    async fn hold(&mut self, incoming: u64) -> Result<()> {
+        let bytes = usize::try_from(incoming).unwrap_or(usize::MAX);
+        match self.gate.clone() {
+            Some((gate, id)) => {
+                let more = bytes.saturating_sub(gate.share(id));
+                if more > 0 {
+                    let waiting = tokio::time::Instant::now();
+                    let got = gate.acquire_held(id, more, self.turn.as_deref()).await;
+                    let waited = u64::try_from(waiting.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                    self.gate_wait_ns = self.gate_wait_ns.saturating_add(waited);
+                    got?;
+                }
+            }
+            None => {
+                let more = bytes.saturating_sub(self.mem.size());
+                if more > 0 {
+                    self.mem.grow_without_abort(more).await?;
+                }
+            }
+        }
+        self.pinned = bytes;
         Ok(())
     }
 
@@ -601,16 +696,27 @@ impl ScanStream {
         // With a gate, everything pushed into the decoder is the share's,
         // asked for before anything is fetched.
         let incoming = ranges.iter().map(|r| r.end - r.start).sum();
-        self.grow_share(incoming).await?;
+        let holds = self.decoder.as_ref().is_some_and(|d| d.holds_batches());
+        if holds {
+            self.hold(incoming).await?;
+        } else {
+            self.grow_share(incoming).await?;
+        }
         let no_ranges = ranges.is_empty();
         let mut out = Vec::with_capacity(ranges.len());
         let mut missing = Vec::new();
+        let mut local = 0;
         for r in ranges {
-            match self.ready.take(&r) {
-                Some(b) => out.push((r, b)),
-                None => missing.push(r),
+            if let Some(b) = self.ready.take(&r) {
+                out.push((r, b));
+            } else if let Some(b) = self.local_range(&r) {
+                local += b.len() as u64;
+                out.push((r, b));
+            } else {
+                missing.push(r);
             }
         }
+        self.charge_local(local);
         if no_ranges && self.gate.is_none() {
             // A step without ranges reserves what the decoder reports it
             // will build (`Decoder::buffered_bytes`), which a gate's share
@@ -657,7 +763,44 @@ impl ScanStream {
             self.reads.record(&missing, waiting.elapsed(), took);
             out.extend(missing.into_iter().zip(fetched));
         }
+        // A file the metadata holds whole needs no copy.
+        if let Some(into) = self.record.as_ref().filter(|_| self.whole.is_none()) {
+            for (r, b) in &out {
+                into.keep(&self.file, r.clone(), b);
+            }
+        }
         Ok(out)
+    }
+
+    /// The bytes of `r` without a request: from the whole file the
+    /// metadata holds, or from an earlier read's held ranges.
+    fn local_range(&self, r: &Range<u64>) -> Option<Bytes> {
+        self.whole_range(r)
+            .or_else(|| self.held.as_ref()?.get(&self.file, r))
+    }
+
+    /// Charges the query's read budget `bytes` of file data taken from memory
+    /// instead of the store (an earlier read, this query's planning or another
+    /// query's, fetched them), as a fetch charges them: what a query may read
+    /// does not depend on what is cached. A file this query's own footer read
+    /// fetched whole was charged then.
+    fn charge_local(&self, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        if let Some(budget) = self.io.read_budget()
+            && !(self.whole.is_some() && budget.has_read_whole(&self.file))
+        {
+            budget.charge(bytes);
+        }
+    }
+
+    /// The bytes of `r` from the whole file, when the metadata holds it.
+    fn whole_range(&self, r: &Range<u64>) -> Option<Bytes> {
+        let whole = self.whole.as_ref()?;
+        let a = usize::try_from(r.start).ok()?;
+        let b = usize::try_from(r.end).ok()?;
+        (a <= b && b <= whole.len()).then(|| whole.slice(a..b))
     }
 
     /// Prefetched bytes held or in flight.
@@ -670,7 +813,11 @@ impl ScanStream {
     fn held_bytes(&self) -> u64 {
         let buffered = match &self.gate {
             Some(_) => 0,
-            None => self.decoder.as_ref().map_or(0, |d| d.buffered_bytes()) as u64,
+            None => self
+                .decoder
+                .as_ref()
+                .map_or(0, |d| d.buffered_bytes())
+                .max(self.pinned) as u64,
         };
         buffered + self.prefetched()
     }
@@ -704,7 +851,7 @@ impl ScanStream {
             .upcoming(budget)
             .into_iter()
             .filter(|r| r.start < r.end)
-            .filter(|r| !self.ready.holds(r))
+            .filter(|r| !self.ready.holds(r) && self.local_range(r).is_none())
             .collect();
         let bytes: u64 = ranges.iter().map(|r| r.end - r.start).sum();
         if bytes == 0 || bytes > budget {

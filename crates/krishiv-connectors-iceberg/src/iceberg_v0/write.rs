@@ -78,8 +78,8 @@ use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
-    Date32Type, Decimal128Type, Float32Type, Float64Type, Int32Type, Int64Type,
-    TimestampMicrosecondType,
+    Date32Type, Decimal128Type, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type,
+    Int64Type, TimestampMicrosecondType,
 };
 use arrow_array::{
     Array, ArrayRef, LargeListArray, ListArray, MapArray, RecordBatch, StructArray, UInt32Array,
@@ -188,6 +188,8 @@ pub(crate) struct DataFileWriter {
     locations: DataLocations,
     options: FormatOptions,
     target_file_bytes: u64,
+    /// The table sort order the batches come sorted by.
+    sort_order_id: Option<i32>,
     max_open_files: usize,
     partition_id: u32,
     attempt_id: u64,
@@ -287,6 +289,7 @@ impl DataFileWriter {
             ),
             locations: DataLocations::for_table(metadata)?,
             target_file_bytes: target_file_bytes(props)?,
+            sort_order_id: None,
             schema,
             arrow,
             spec,
@@ -326,6 +329,13 @@ impl DataFileWriter {
         }
         self.target_file_bytes = bytes;
         Ok(self)
+    }
+
+    /// Records the table's sort order `id` on every file: the caller hands the rows in sorted.
+    #[must_use]
+    pub(crate) fn with_sort_order_id(mut self, id: i32) -> Self {
+        self.sort_order_id = Some(id);
+        self
     }
 
     /// The task's sketches; `None` when it has none or dropped them.
@@ -490,7 +500,7 @@ impl DataFileWriter {
             .map(|f| {
                 f.source
                     .as_ref()
-                    .map(|(i, path, _)| source_chain(batch, *i, path))
+                    .map(|(i, path, _)| source_chain(batch.column(*i), path))
                     .transpose()
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -640,7 +650,7 @@ impl DataFileWriter {
                 partition,
                 spec_id: self.spec.spec_id(),
                 split_offsets: None,
-                sort_order_id: None,
+                sort_order_id: self.sort_order_id,
             },
             at,
             store,
@@ -856,12 +866,8 @@ fn field_plan(
 }
 
 /// The arrays from the top-level column `top` down `path` (structs).
-fn source_chain(
-    batch: &RecordBatch,
-    top: usize,
-    path: &[String],
-) -> Result<Vec<ArrayRef>, KrishivError> {
-    let mut chain = vec![Arc::clone(batch.column(top))];
+pub(super) fn source_chain(top: &ArrayRef, path: &[String]) -> Result<Vec<ArrayRef>, KrishivError> {
+    let mut chain = vec![Arc::clone(top)];
     for name in path {
         let parent = chain.last().map(AsArray::as_struct_opt);
         let child = parent
@@ -875,7 +881,10 @@ fn source_chain(
 
 /// The value of the last array of `chain` at `row`; `None` when it or a
 /// struct above it is null.
-fn value_at(chain: &[ArrayRef], row: usize) -> Result<Option<ScalarValue>, KrishivError> {
+pub(super) fn value_at(
+    chain: &[ArrayRef],
+    row: usize,
+) -> Result<Option<ScalarValue>, KrishivError> {
     if chain.iter().any(|a| a.is_null(row)) {
         return Ok(None);
     }
@@ -1021,6 +1030,17 @@ fn retype(array: &ArrayRef, target: &DataType) -> Result<ArrayRef, KrishivError>
                 .map_err(arrow_err)?,
             )
         }
+        // Spark's byte and short are Iceberg ints (an MV's Q, design `0.4-M3-lake-mvs.md` §2.5).
+        (DataType::Int8, DataType::Int32) => Arc::new(
+            array
+                .as_primitive::<Int8Type>()
+                .unary::<_, Int32Type>(i32::from),
+        ),
+        (DataType::Int16, DataType::Int32) => Arc::new(
+            array
+                .as_primitive::<Int16Type>()
+                .unary::<_, Int32Type>(i32::from),
+        ),
         _ => return Err(mismatch()),
     })
 }

@@ -25,7 +25,8 @@ Status per surface. Anything not listed here is unknown and not supported.
 | Surface | Status | Notes |
 | --- | --- | --- |
 | Delta Lake: read, `INSERT`, CTAS, `DELETE`, `UPDATE`, `MERGE INTO` | supported | Copy-on-write; a table feature Krishiv cannot read is refused with DELTA_UNSUPPORTED_FEATURES_FOR_READ. In the Python wheel and the Docker image. See [Iceberg and Delta tables](../guides/lakehouse-tables.md) and [Delta DML](../guides/delta-dml.md). |
-| Delta Lake: time travel, change data feed reads, deletion vectors on write | not yet | A `versionAsOf` or `timestampAsOf` read is refused. Tables with deletion vectors are read correctly but a change rewrites the whole file. |
+| Delta Lake: time travel, deletion vectors on write | not yet | A `versionAsOf` or `timestampAsOf` read is refused. Tables with deletion vectors are read correctly but a change rewrites the whole file. |
+| Delta Lake: change data feed reads | supported | `readChangeFeed` with the four range options, `table_changes` and `table_changes_by_path`, as delta-spark 4.4.1; what is refused is in [Known differences](known-differences.md#delta-change-data-feed-reads). |
 | Apache Iceberg reads and REST catalogs | partial | Reads and REST catalogs work in a build with the `catalog-iceberg-rest` feature (the Python wheel from 0.3.1 has it); what is refused is listed in [Iceberg and Delta tables](../guides/lakehouse-tables.md). |
 
 ## Language APIs
@@ -64,7 +65,7 @@ Status per surface. Anything not listed here is unknown and not supported.
 | Subqueries (scalar, IN, EXISTS, correlated) | partial | Common shapes are supported; remaining gaps appear as failures in the golden suite. |
 | DDL and DML (CREATE/INSERT/DELETE on file-backed tables and views) | partial | Statements the golden suite covers are counted in its pass rates. |
 | `bucketBy` on writes | not yet | Fails with a clear unsupported-feature error. |
-| DataFrameWriterV2 (`writeTo`) | partial | `create` and `append` work in a Python session. `createOrReplace` and `replace` fail as REPLACE TABLE AS SELECT does; `overwrite(condition)` and `overwritePartitions` always fail with KRISHIV_UNSUPPORTED_FEATURE; `partitionedBy` and `clusterBy` fail when the write runs. Spark Connect clients cannot use `writeTo` yet. |
+| DataFrameWriterV2 (`writeTo`) | partial | `create`, `append` and `partitionedBy` on columns work, from a Python session and from Spark Connect clients. `replace` and `createOrReplace` replace a Delta table in place and are refused for a table of another format; `overwrite(condition)` and `overwritePartitions` always fail with KRISHIV_UNSUPPORTED_FEATURE; `clusterBy` fails when the write runs. |
 | Spark version | partial | `krishiv server` gives each Spark Connect session the behaviour of the Spark release its client declares (`--spark-profile auto`, the default: a PySpark 3.5 client gets Spark 3.5 behaviour, ANSI mode off), or one release for every session (`--spark-profile 3.5` to `4.3`, also `krishiv.connect.sparkProfile`). Embedded sessions choose one with `SessionBuilder::profile`. Differences between releases are covered where the goldens show them, the ANSI default first. |
 
 ## Spark Connect

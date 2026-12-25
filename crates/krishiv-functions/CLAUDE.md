@@ -29,11 +29,23 @@ Spark-compatible function library: scalar, aggregate, window and generator funct
 
 - `from_protobuf` / `to_protobuf` (P3-T087): `registry/protobuf.rs` (Spark's argument rules and result types: the descriptor and options are constants, read through `Constant::Binary`/`StringMap`; a string path's `Constant::Binary` is the file the analyzer read under the access policy, `DescriptorArg::File`, and its `Constant::Error` the read failure, raised after the argument checks) and `scalar/protobuf.rs` (the binding), both on `krishiv_io::protobuf::Call`. A call with no descriptor is Spark's Java-class form (`CANNOT_LOAD_PROTOBUF_CLASS`); a first argument that is not binary is a type mismatch where Spark raises `INTERNAL_ERROR`. Goldens: `krishiv-session/tests/protobuf_goldens.rs`.
 
-- `python_wrappers`: generates `python/krishiv/sql/_generated_functions.py` and `.pyi` (PySpark names and parameters) from the
-  registry. Test-only code (not in the library): `the_checked_in_wrappers_match_the_registry` fails when they are stale and
-  `KRISHIV_REGENERATE_PYTHON=1 cargo test -p krishiv-functions python_wrappers` rewrites them. `python_wrappers/table.rs` is the PySpark
-  signature table (data) and `table_catalog.rs` its second half: functions added later, including the ones only Spark's catalog lists (sketches, bitmaps, `xpath`, ...), whose wrapper raises the unsupported-feature error when called (listed in `_ENGINE_UNSUPPORTED`). Generators and the lambda functions are hand-written in `python/krishiv/sql/functions.py` (`HANDWRITTEN`). Every registered function must have a row, or be listed as not exported / hand-written there, or
-  generation fails (and with it the crate's tests). Never edit the generated files by hand.
+- `surfaces` (ADR 0063, IE-1): the generated function surfaces. One signature table (`surfaces/table.rs` and its second
+  half `table_catalog.rs`: PySpark's name and parameters per registry function, including the ones only Spark's catalog
+  lists, whose wrapper raises the unsupported-feature error when called, listed in `_ENGINE_UNSUPPORTED`) is parsed into
+  surface-neutral `Param { name, kind, optional, default }` (`surfaces/mod.rs`); a back end per surface renders it
+  (`surfaces/python.rs`: `python/krishiv/sql/_generated_functions.py` and `.pyi`; `surfaces/rust.rs`:
+  `crates/krishiv-session/src/functions/generated/<module>.rs`, one builder per snake-case, non-deprecated row of an
+  implemented function, types per design D3, run through `rustfmt`, plus the test-only `dispatch.rs` that the session's
+  `functions/conformance.rs` (design D6) calls with each Spark function-matrix seed; `table.rs` `RUST_RENAMES` for
+  keyword names, `RUST_HAND_WRITTEN` for the builders `functions.rs` keeps; `surfaces/js.rs`:
+  `js/src/functions/generated/<module>.ts`, the same rows as camelCase builders of SQL text over the hand-written
+  `js/src/functions/support.ts`). `table.rs` `EXCLUSIONS` lists, per
+  surface, the registry names a surface does not generate, each with a reason (operators, internal names, generators and
+  lambda functions hand-written in `python/krishiv/sql/functions.py`, TIME/GEOMETRY for Python only). Every registered
+  function must, for each surface, have a row or an exclusion, or generation fails (and with it the crate's tests).
+  Test-only code (not in the library): `the_checked_in_surfaces_match_the_registry` fails when a generated file is stale
+  and `KRISHIV_REGENERATE_SURFACES=1 cargo test -p krishiv-functions surfaces` rewrites them (`KRISHIV_REGENERATE_PYTHON`
+  is an alias for one release). Never edit the generated files by hand.
 
 ## Key files
 Paths are relative to this crate.
@@ -56,7 +68,7 @@ Paths are relative to this crate.
 
 ## Extension points
 - New scalar function: a signature in `src/registry/`, a catalog row (regenerate with `tests/scripts/gen_function_registry.py`), a binding in its family module under `src/scalar/`, tests in `src/scalar/tests/`.
-- A new registry function also needs a row in `src/python_wrappers/table.rs` (PySpark's parameters, from `pyspark/sql/functions/builtin.py`), then regenerate the Python wrappers (`F.__all__` follows by itself; add the name to `python/tests/_pyspark_signatures.py`); a function PySpark lacks goes in `NOT_EXPORTED`.
+- A new registry function also needs a row in `src/surfaces/table.rs` (PySpark's parameters, from `pyspark/sql/functions/builtin.py`), then regenerate the surfaces (`F.__all__` follows by itself; add the name to `python/tests/_pyspark_signatures.py`); a function PySpark lacks gets an `Exclusion` with a reason in `EXCLUSIONS`.
 - New function family: a `src/scalar/<family>.rs` with `NAMES` and `bind`, wired into `bind_scalar` in `src/scalar/mod.rs`.
 
 - `scalar/datetime`: the field accessors (`year` ... `second`, `dayofweek`, `weekday`, `weekofyear`, `quarter`), `monthname`/`dayname`,
@@ -70,7 +82,7 @@ Paths are relative to this crate.
   default is the machine's zone, as in Spark: `krishiv-session/src/conf.rs`). The
   database is `jiff-tzdb` 0.1.9 as pinned in `Cargo.lock`; the crate does not record its IANA release. `spark.sql.legacy.timeParserPolicy=LEGACY`
   (the `SimpleDateFormat` parser) switches the pattern functions to `LegacyPattern` (`BindOptions::legacy_time_parser`, plan data
-  through the `legacy_time_parser` codec feature; the `from_json`/`to_json`/`from_csv`/`to_csv`/`from_xml`/`to_xml` functions read it to build their `dateFormat` and `timestampFormat` options (and Spark's default patterns) as the lenient `FastDateFormat` of `DateTimePattern::new_fast`, with Spark's date/timestamp parsing fallback on; `timestampNTZFormat` and `timeFormat` never take it; the file readers do not read it yet; goldens in `scalar/tests/legacy_fast.rs`). A literal zone reads every row with one lookup (`Zones::One`; a NULL literal zone is
+  through the `legacy_time_parser` codec feature; the `from_json`/`to_json`/`from_csv`/`to_csv`/`from_xml`/`to_xml` functions read it to build their `dateFormat` and `timestampFormat` options (and Spark's default patterns) as the lenient `FastDateFormat` of `DateTimePattern::new_fast`, with Spark's date/timestamp parsing fallback on; `timestampNTZFormat` and `timeFormat` never take it; the file readers do not read it yet; goldens in `scalar/tests/legacy_fast.rs`). `spark.sql.legacy.timeParserPolicy=EXCEPTION` (`BindOptions::exception_time_parser`, codec feature `exception_time_parser`, listed only for a plan calling `from_json`/`from_csv`/`from_xml`) makes those three check a datetime text nothing read against the legacy formatters (`krishiv_kernels::datetime_pattern::ExceptionCheck`) and raise `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER` (a `from_json` map value is NULL instead; `from_xml`'s unnamed date read is the strict `yyyy-MM-dd`); goldens `krishiv-session/tests/time_parser_exception.rs`. A literal zone reads every row with one lookup (`Zones::One`; a NULL literal zone is
   NULL for every row), a column resolves per row (the resolution itself is cached per thread). Out-of-range results raise `DATETIME_OVERFLOW` with ANSI on and are NULL
   with it off (as `next_day`'s bad name and `make_date`'s bad field already do). A literal pattern compiles once per bind;
   a column pattern compiles per distinct value behind a small bounded cache. Parse failures are `CANNOT_PARSE_TIMESTAMP`
@@ -97,7 +109,7 @@ Paths are relative to this crate.
 
 - `spark.sql.binaryOutputStyle` (`BindOptions::binary_style`, `krishiv_kernels::binary_style::BinaryStyle`; plan data through the `binary_output_style` codec feature, only when it differs from the unset default `HEX_DISCRETE`) sets how `to_csv` and `to_xml` print `BINARY` fields; `from_xml` reads a binary field back with Spark 4.1+'s `getBinaryParser` (`BinaryStyle::parse`, lenient as Java's decoders are: optional brackets, `Byte.parseByte`, odd-length hex, unpadded base64; SOURCE-DERIVED, no Spark run yet). A text the style's decoder refuses is a miss like any other leaf (NULL under PERMISSIVE, `MALFORMED_RECORD_IN_PARSING` under FAILFAST), there is no UTF-8 fallback; an empty element is NULL; Spark 4.0.x has no BINARY read-back, so every non-empty text misses there. `from_csv` reads the field text's UTF-8 bytes; `cast(binary as string)` ignores the setting (Spark 4.2.0 run). Goldens: `krishiv-session/tests/binary_output_style.rs`.
 
-- `sketch` (P3-T086): the DataSketches layer over the `datasketches` crate (pinned `=0.6.0`). `sketch/hll.rs` has the lgConfigK check, per-type update encodings, serialize/deserialize with Spark's error classes and the union rules; `registry/hll.rs` + `scalar/hll.rs` are `hll_sketch_estimate` and `hll_union`; `hll_sketch_agg` and `hll_union_agg` are registry aggregates run by `krishiv-exec`. Bytes are the compact form, Spark writes the updatable one (`length`/`hex` differ; both read both). The catalog TSV lists `hll_sketch_estimate`/`hll_union` as aggregates (a generator artifact), which `every_definition_is_in_sparks_catalog` exempts.
+- `sketch` (P3-T086): the DataSketches layer over the `datasketches` crate (pinned `=0.7.1`). `sketch/hll.rs` has the lgConfigK check, per-type update encodings, serialize/deserialize with Spark's error classes and the union rules; `registry/hll.rs` + `scalar/hll.rs` are `hll_sketch_estimate` and `hll_union`; `hll_sketch_agg` and `hll_union_agg` are registry aggregates run by `krishiv-exec`. Bytes are the compact form, Spark writes the updatable one (`length`/`hex` differ; both read both). The catalog TSV lists `hll_sketch_estimate`/`hll_union` as aggregates (a generator artifact), which `every_definition_is_in_sparks_catalog` exempts.
 
 ## Invariants
 - Behaviour keyed by Spark version (3.5, 4.0, 4.1, 4.2), never ad-hoc flags.
@@ -125,7 +137,7 @@ Paths are relative to this crate.
   (`BindOptions::charsets`, plan data through the `legacy_charset_switches` codec feature); by default they report unmappable input. `split_part`/`substring_index`
   with `Int.MIN` return the algorithm's value where the JVM raises; `initcap`/`mask` classify non-ASCII with the toolchain's Unicode
   data (pinned by `toolchain_unicode_is_pinned`). A string is always valid UTF-8 here, so the validators only fail on `binary` input.
-  `format_string`/`printf` (`scalar/format.rs`) is Java's `Formatter` over string, boolean, integral, float/double and decimal arguments (a decimal only for `%s` and `%h`, as in Spark), `%h` (Java's `hashCode()`; a decimal hashes as Scala's `BigDecimal`) and `%a` included; no `%t` (Spark formats a timestamp's epoch microseconds: a listed divergence); Java's format exceptions are `KRISHIV_INVALID_FORMAT_STRING` with Java's exception class and exact message (checks in Java 21's order, every specifier before any argument; the Spark 4.2.0 grid `tests/fixtures/spark-4.2.0/format-string-grid.json`), sent over Connect and raised in Python as Spark's classless `IllegalArgumentException`. The `decode(expr, search, result, ...)` form is a CASE the analyzer builds (`decode_case`).
+  `format_string`/`printf` (`scalar/format.rs`) is Java's `Formatter` over string, boolean, integral, float/double and decimal arguments (a decimal only for `%s` and `%h`, as in Spark) (a date, timestamp, `TIME` or ANSI interval is the integer Spark holds it as), `%h` (Java's `hashCode()`; a decimal hashes as Scala's `BigDecimal`) and `%a` included; no `%t` (Spark formats a timestamp's epoch microseconds: a listed divergence); Java's format exceptions are `KRISHIV_INVALID_FORMAT_STRING` with Java's exception class and exact message (checks in Java 21's order, every specifier before any argument; the Spark 4.2.0 grid `tests/fixtures/spark-4.2.0/format-string-grid.json`), sent over Connect and raised in Python as Spark's classless `IllegalArgumentException`. The `decode(expr, search, result, ...)` form is a CASE the analyzer builds (`decode_case`).). The `decode(expr, search, result, ...)` form is a CASE the analyzer builds (`decode_case`).
   `collation(x)` is a literal the analyzer writes (like `typeof`); `collate(x, 'name')` is lowered to the `COLLATE` expression before the registry.
   Not implemented (`KnownUnsupported`): `parse_url`/`try_parse_url`, `sentences`, `split`
   (array results), `collations` (the table function), `randstr` (no seeded random source).
@@ -141,3 +153,4 @@ text as Spark's do; the key argument prints as `***` in plans, errors and derive
 Files split to stay under 2,000 lines; the parent file keeps the types and the entry points.
 - `registry/defs/aggregates.rs` (aggregate result types and specs); `registry/tests/signatures{1,2,3}.rs` (signature tests; helpers stay in `registry/tests.rs`).
 - Theta sketches (P3 PR-49 part 2): `sketch/theta.rs` (a sketch trimmed after each batch to the entries Spark's `rebuild` keeps; update encodings as `hll.rs`), `registry/theta.rs`, `scalar/theta.rs` (`theta_sketch_estimate`, `theta_union`, `theta_intersection`, `theta_difference`) and the aggregates `theta_sketch_agg`, `theta_union_agg`, `theta_intersection_agg` (`lgNomEntries` 12 when omitted); a collated string input is refused.
+- KLL and Tuple sketches (`sketch/kll.rs`, `sketch/tuple.rs`): bytes cross with Spark both ways (`tests/spark-golden/functions/{kll,tuple}_interop/`), but the same rows do not give Spark's sketch. KLL stores values in another order and compacts at random; Tuple cuts a full table at other rows than Spark, so above `lgNomEntries` its theta and estimate differ from Spark's within the sketch's error.

@@ -69,7 +69,9 @@ mod tests {
         let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
         let table: Arc<dyn TableProvider> = Arc::new(MemoryTable::new(schema, Vec::new()));
         let scan = Scan {
+            variant_requests: Vec::new(),
             source: krishiv_plan::ReadSource::Table {
+                time_travel: None,
                 name: vec!["t".to_owned()],
                 options: std::collections::BTreeMap::new(),
             },

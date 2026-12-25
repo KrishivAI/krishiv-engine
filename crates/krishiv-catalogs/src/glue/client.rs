@@ -136,9 +136,19 @@ impl GlueClient {
         &self.config.limits
     }
 
+    /// The declared `catalogId`, which every request names when it is set.
+    pub(super) fn catalog_id(&self) -> Option<&str> {
+        self.config.catalog_id.as_deref()
+    }
+
     /// One signed call of `action` with `body`; the answer is parsed as JSON when the status is 200, and any other
     /// status is the `Err` it deserves, with the body's error type kept for the caller's absence rule.
-    fn call(&self, action: &str, body: &Value, deadline: Instant) -> Result<Value, GlueError> {
+    pub(super) fn call(
+        &self,
+        action: &str,
+        body: &Value,
+        deadline: Instant,
+    ) -> Result<Value, GlueError> {
         let body = serde_json::to_vec(body).map_err(|e| GlueError::Protocol(e.to_string()))?;
         let date = now_amz_date();
         let target = format!("AWSGlue.{action}");
@@ -212,6 +222,11 @@ impl GlueClient {
         }
         if !json_depth_within(&body, limits.max_depth) {
             return Err(GlueError::Limit(GlueLimit::Depth));
+        }
+        // An empty 200 is a success for a mutation (AWS documents it for `UpdateTable`); a read
+        // answers with `Null`, which its caller refuses as "not a JSON object".
+        if body.iter().all(u8::is_ascii_whitespace) {
+            return Ok(Value::Null);
         }
         serde_json::from_slice(&body).map_err(|e| GlueError::Protocol(format!("not JSON: {e}")))
     }
@@ -332,20 +347,20 @@ impl GlueClient {
         run().map_err(|e| self.fail(e, &relation))
     }
 
-    fn fail(&self, e: GlueError, relation: &str) -> KrishivError {
+    pub(super) fn fail(&self, e: GlueError, relation: &str) -> KrishivError {
         e.into_error(&self.name, relation, &self.config.limits)
     }
 }
 
 /// `now + timeout`, or a timeout when that cannot be represented.
-fn deadline_in(timeout: Duration) -> Result<Instant, GlueError> {
+pub(super) fn deadline_in(timeout: Duration) -> Result<Instant, GlueError> {
     Instant::now()
         .checked_add(timeout)
         .ok_or(GlueError::Timeout)
 }
 
 /// A call that finished after its deadline timed out, whatever it returned.
-fn within(deadline: Instant) -> Result<(), GlueError> {
+pub(super) fn within(deadline: Instant) -> Result<(), GlueError> {
     if Instant::now() > deadline {
         Err(GlueError::Timeout)
     } else {
@@ -357,7 +372,11 @@ fn opt_str(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
-fn parse_columns(v: Option<&Value>, max: usize) -> Result<Vec<GlueColumn>, GlueError> {
+fn parse_columns(
+    v: Option<&Value>,
+    max: usize,
+    iceberg: bool,
+) -> Result<Vec<GlueColumn>, GlueError> {
     let raw = match v {
         None | Some(Value::Null) => &[][..],
         Some(Value::Array(a)) => a.as_slice(),
@@ -367,6 +386,15 @@ fn parse_columns(v: Option<&Value>, max: usize) -> Result<Vec<GlueColumn>, GlueE
         return Err(GlueError::Limit(GlueLimit::Columns));
     }
     raw.iter()
+        // Java's `IcebergToGlueConverter` also writes the columns of an Iceberg table's earlier
+        // schemas, marked `iceberg.field.current = false`: they are not the table's.
+        .filter(|c| {
+            !iceberg
+                || c.get("Parameters")
+                    .and_then(|p| p.get("iceberg.field.current"))
+                    .and_then(Value::as_str)
+                    != Some("false")
+        })
         .map(|c| {
             let name = opt_str(c, "Name")
                 .filter(|n| {
@@ -390,8 +418,14 @@ fn parse_table(v: &Value, max_columns: usize) -> Result<GlueTableRaw, GlueError>
         .filter(|t| t.is_object())
         .ok_or_else(|| protocol("an answer without a table"))?;
     let sd = t.get("StorageDescriptor").filter(|s| s.is_object());
-    let columns = parse_columns(sd.and_then(|s| s.get("Columns")), max_columns)?;
-    let partition_keys = parse_columns(t.get("PartitionKeys"), max_columns)?;
+    // Only an Iceberg table carries `iceberg.field.current`: another table's column keeps its entry.
+    let iceberg = t
+        .get("Parameters")
+        .and_then(|p| p.get("table_type"))
+        .and_then(Value::as_str)
+        .is_some_and(|k| k.eq_ignore_ascii_case("iceberg"));
+    let columns = parse_columns(sd.and_then(|s| s.get("Columns")), max_columns, iceberg)?;
+    let partition_keys = parse_columns(t.get("PartitionKeys"), max_columns, iceberg)?;
     if columns.len().saturating_add(partition_keys.len()) > max_columns {
         return Err(GlueError::Limit(GlueLimit::Columns));
     }

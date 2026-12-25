@@ -173,6 +173,7 @@ fn env_data() -> ExprEnv {
         legacy_java_charsets: false,
         legacy_coding_error_action: false,
         legacy_time_parser: false,
+        exception_time_parser: false,
         no_second_offsets: false,
         binary_output_style: None,
         spark_version: None,
@@ -248,6 +249,7 @@ fn inconsistent_plans_are_internal_errors() {
         id: FilterId(7),
         column: ColumnPath::new("a"),
         key_type: ArrowType::Int32,
+        spark_dpp: false,
     };
     check(
         instantiate_err(join(Vec::new(), 7), scan_schema.clone(), &worker),

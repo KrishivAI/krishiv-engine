@@ -49,7 +49,9 @@ impl TableProviderResolver for Stub {
 /// A single-column (`id`, non-null `INT`) scan plan over `table`.
 fn scan_plan(table: Arc<dyn TableProvider>, nullable: bool) -> (PhysicalPlan, Arc<Stub>) {
     let scan = Scan {
+        variant_requests: Vec::new(),
         source: ReadSource::Table {
+            time_travel: None,
             name: vec![
                 "spark_catalog".to_owned(),
                 "default".to_owned(),
@@ -95,6 +97,7 @@ fn scan_plan(table: Arc<dyn TableProvider>, nullable: bool) -> (PhysicalPlan, Ar
             legacy_java_charsets: false,
             legacy_coding_error_action: false,
             legacy_time_parser: false,
+            exception_time_parser: false,
             no_second_offsets: false,
             binary_output_style: None,
             spark_version: None,

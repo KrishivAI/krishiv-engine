@@ -1,0 +1,16 @@
+# Captured 2026-12-17 from apache/spark 4.1.0 running `probe_sdp.py plain` (see README.md).
+
+===== 4. CREATE MATERIALIZED VIEW outside a pipeline
+$ spark-sql -e 'CREATE MATERIALIZED VIEW m AS SELECT 1 AS id'
+  [UNSUPPORTED_FEATURE.CREATE_PIPELINE_DATASET_QUERY_EXECUTION] The feature is not supported: Direct execution of a CREATE ... MATERIALIZED VIEW query. To create a pipeline dataset, create and execute a pipeline with a SQL file containing your query attached in the pipeline definition. SQLSTATE: 0A000
+  exit 1
+$ spark-sql -e 'CREATE OR REPLACE MATERIALIZED VIEW m AS SELECT 1 AS id'
+  [PARSE_SYNTAX_ERROR] Syntax error at or near 'MATERIALIZED'. SQLSTATE: 42601 (line 1, pos 18)
+  exit 1
+$ spark-sql -e 'REFRESH MATERIALIZED VIEW m'
+  REFRESH statements cannot contain ' ', '\n', '\r', '\t' inside unquoted resource paths.
+  == SQL (line 1, position 1) ==
+  exit 1
+$ spark-sql -e 'CREATE STREAMING TABLE st AS SELECT 1 AS id'
+  [UNSUPPORTED_FEATURE.CREATE_PIPELINE_DATASET_QUERY_EXECUTION] The feature is not supported: Direct execution of a CREATE ... STREAMING TABLE query. To create a pipeline dataset, create and execute a pipeline with a SQL file containing your query attached in the pipeline definition. SQLSTATE: 0A000
+  exit 1

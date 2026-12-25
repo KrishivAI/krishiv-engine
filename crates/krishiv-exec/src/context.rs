@@ -20,7 +20,7 @@ use krishiv_memory::{
 use crate::cancel::CancellationToken;
 use crate::error::{Result, cancelled};
 use crate::executor::{Executor, WorkloadClass, run_blocking};
-use crate::metrics::{PipelineMetrics, QueryMemory, QueryMetrics};
+use crate::metrics::{OperatorMetrics, PipelineMetrics, QueryMemory, QueryMetrics};
 use crate::morsel::Lane;
 use crate::operator::GlobalState;
 use crate::sync::{AtomicBool, AtomicUsize, Event, Mutex, Ordering, lock};
@@ -268,6 +268,9 @@ pub struct QueryContext {
     /// The scans' decode working sets (`krishiv_io::ScanGate`), made on
     /// first use with a budget of a quarter of the query's memory limit.
     scan_gate: OnceLock<Arc<krishiv_io::ScanGate>>,
+    /// The query's budget of bytes read from storage (`krishiv.query.maxScanBytes`), when it has
+    /// one: its own reads charge it through the I/O context, a coordinator its tasks' reads.
+    read_budget: OnceLock<Arc<krishiv_io::ReadBudget>>,
     /// The partial states of each observing node (`Dataset.observe`), by name
     /// and the planner's instance number (see [`Self::observe_partial`]).
     observed: Mutex<BTreeMap<(String, u32), Observed>>,
@@ -485,6 +488,7 @@ impl QueryContext {
             threads: Mutex::new(BTreeMap::new()),
             spills: Mutex::new(BTreeMap::new()),
             scan_gate: OnceLock::new(),
+            read_budget: OnceLock::new(),
             observed: Mutex::new(BTreeMap::new()),
             observed_memory: Mutex::new(None),
             finished: AtomicBool::new(false),
@@ -492,6 +496,18 @@ impl QueryContext {
             blocking: AtomicUsize::new(0),
             blocking_idle: Event::default(),
         })
+    }
+
+    /// Gives the query its read budget (`krishiv.query.maxScanBytes`); `false` if it had one.
+    pub fn set_read_budget(&self, budget: Arc<krishiv_io::ReadBudget>) -> bool {
+        self.read_budget.set(budget).is_ok()
+    }
+
+    /// The query's read budget, when it has one: where a coordinator charges the bytes its
+    /// tasks on other workers read, so they count toward the same per-query total.
+    #[must_use]
+    pub fn read_budget(&self) -> Option<&Arc<krishiv_io::ReadBudget>> {
+        self.read_budget.get()
     }
 
     /// A driver's partial states of an observation: its task metric, sent
@@ -778,9 +794,12 @@ impl QueryContext {
             // pass the query limit; the shared stats saw them together.
             om.peak_reserved = stats.peak_held() as u64;
         }
+        let gate = self.scan_gate.get();
         m.memory = QueryMemory {
             limit: self.pool.effective_limit().map(|l| l as u64),
             peak_reserved: self.pool.peak_reserved() as u64,
+            scan_unreserved_peak: gate.map_or(0, |g| g.peak_unreserved() as u64),
+            scan_revoked: gate.map_or(0, |g| g.revoked()),
         };
         m
     }
@@ -805,6 +824,15 @@ impl QueryContext {
 
     pub(crate) fn merge_metrics(&self, f: impl FnOnce(&mut QueryMetrics)) {
         f(&mut lock(&self.metrics));
+    }
+
+    /// Adds the counters of one task that ran operator `op` outside a
+    /// driver (a streaming task's step) as one driver's contribution, as a
+    /// driver merges its own when it ends.
+    pub fn merge_operator_metrics(&self, op: OperatorId, metrics: &OperatorMetrics) {
+        let mut om = metrics.clone();
+        om.as_driver();
+        self.merge_metrics(|m| m.operators.entry(op).or_default().metrics.merge(&om));
     }
 
     /// Marks the start of execution at `now` (once; later calls keep it).

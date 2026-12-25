@@ -1,5 +1,6 @@
 ---
 description: "Delta Lake error classes (names starting DELTA_): SQLSTATE and message of each."
+hide: true
 ---
 
 # Delta Lake error classes
@@ -14,6 +15,14 @@ SQLSTATE `42809`.
 
 ~~~text
 This table is configured to only allow appends. If you would like to permit updates or deletes, use 'ALTER TABLE <table_name> SET TBLPROPERTIES (<config>=false)'.
+~~~
+
+## DELTA_CANNOT_VACUUM_LITE
+
+SQLSTATE `55000`.
+
+~~~text
+VACUUM LITE cannot delete all eligible files as some files are not referenced by the Delta log. Please run VACUUM FULL.
 ~~~
 
 ## DELTA_CANNOT_WRITE_INTO_VIEW
@@ -32,6 +41,22 @@ SQLSTATE `22003`.
 Failed to write a value of <sourceType> type into the <targetType> type column <columnName> due to an overflow.
 Use `try_cast` on the input value to tolerate overflow and return NULL instead.
 If necessary, set <storeAssignmentPolicyFlag> to "LEGACY" to bypass this error or set <updateAndMergeCastingFollowsAnsiEnabledFlag> to true to revert to the old behaviour and follow <ansiEnabledFlag> in UPDATE and MERGE.
+~~~
+
+## DELTA_CDC_READ_NULL_RANGE_BOUNDARY
+
+SQLSTATE `22004`.
+
+~~~text
+CDC read start/end parameters cannot be null. Please provide a valid version or timestamp.
+~~~
+
+## DELTA_CDC_START_VERSION_AFTER_LATEST
+
+SQLSTATE `22003`.
+
+~~~text
+Start version <start> for change data feed exceeds the latest table version <latest>.
 ~~~
 
 ## DELTA_CONCURRENT_APPEND
@@ -198,6 +223,25 @@ SQLSTATE `42802`.
 Cannot write to '<tableName>', <columnName>; target table has <numColumns> column(s) but the inserted data has <insertColumns> column(s)
 ~~~
 
+## DELTA_INVALID_CDC_RANGE
+
+SQLSTATE `22003`.
+
+~~~text
+CDC range from start <start> to end <end> was invalid. End cannot be before start.
+~~~
+
+## DELTA_INVALID_CHARACTERS_IN_COLUMN_NAMES
+
+SQLSTATE `42K05`.
+
+~~~text
+Found invalid character(s) among ' ,;{}()\n\t=' in the column names of your schema.
+Invalid column names: <invalidColumnNames>.
+Please use other characters and try again.
+Alternatively, enable Column Mapping to keep using these characters.
+~~~
+
 ## DELTA_INVALID_IDEMPOTENT_WRITES_OPTIONS
 
 SQLSTATE `42616`.
@@ -220,6 +264,14 @@ SQLSTATE `KD004`.
 
 ~~~text
 Unsupported Delta protocol version: table "<tableNameOrPath>" requires reader version <readerRequired> and writer version <writerRequired>, but Delta Lake "<deltaVersion>" supports reader versions <supportedReaders> and writer versions <supportedWriters>. Please upgrade to a newer release.
+~~~
+
+## DELTA_LOG_FILE_NOT_FOUND
+
+SQLSTATE `42K03`.
+
+~~~text
+Unable to retrieve the delta log files to construct table version <version> starting from checkpoint version <checkpointVersion> at <logPath>.
 ~~~
 
 ## DELTA_MAX_COMMIT_RETRIES_EXCEEDED
@@ -289,6 +341,26 @@ Data schema:
 <dataSchema>
 ~~~
 
+## DELTA_MISSING_CHANGE_DATA
+
+SQLSTATE `KD002`.
+
+~~~text
+Error getting change data for range [<startVersion> , <endVersion>] as change data was not
+recorded for version [<version>]. If you've enabled change data feed on this table,
+use `DESCRIBE HISTORY` to see when it was first enabled.
+Otherwise, to start recording change data, use `ALTER TABLE table_name SET TBLPROPERTIES
+(<key>=true)`.
+~~~
+
+## DELTA_MULTIPLE_CDC_BOUNDARY
+
+SQLSTATE `42614`.
+
+~~~text
+Multiple <startingOrEnding> arguments provided for CDC read. Please provide one of either <startingOrEnding>Timestamp or <startingOrEnding>Version.
+~~~
+
 ## DELTA_MULTIPLE_SOURCE_ROW_MATCHING_TARGET_ROW_IN_MERGE
 
 SQLSTATE `21506`.
@@ -325,6 +397,22 @@ SQLSTATE `23502`.
 
 ~~~text
 NOT NULL constraint violated for column: <columnName>.
+~~~
+
+## DELTA_NO_START_FOR_CDC_READ
+
+SQLSTATE `42601`.
+
+~~~text
+No startingVersion or startingTimestamp provided for CDC read.
+~~~
+
+## DELTA_OPERATION_NOT_ALLOWED
+
+SQLSTATE `0AKDC`.
+
+~~~text
+Operation not allowed: `<operation>` is not supported for Delta tables
 ~~~
 
 ## DELTA_PATH_EXISTS
@@ -394,6 +482,22 @@ SQLSTATE `42816`.
 The provided timestamp (<expr>) cannot be converted to a valid timestamp.
 ~~~
 
+## DELTA_UNSUPPORTED_DROP_COLUMN
+
+SQLSTATE `0AKDC`.
+
+~~~text
+DROP COLUMN is not supported for your Delta table. <advice>
+~~~
+
+## DELTA_UNSUPPORTED_EXPRESSION
+
+SQLSTATE `0A000`.
+
+~~~text
+Unsupported expression type(<expType>) for <causedBy>. The supported types are [<supportedTypes>].
+~~~
+
 ## DELTA_UNSUPPORTED_FEATURES_FOR_READ
 
 SQLSTATE `56038`.
@@ -410,12 +514,49 @@ SQLSTATE `56038`.
 Unsupported Delta write feature: table "<tableNameOrPath>" requires writer table feature(s) that are unsupported by Delta Lake "<deltaVersion>": <unsupported>.
 ~~~
 
+## DELTA_UNSUPPORTED_RENAME_COLUMN
+
+SQLSTATE `0AKDC`.
+
+~~~text
+Column rename is not supported for your Delta table. <advice>
+~~~
+
 ## DELTA_UNSUPPORTED_SUBQUERY
 
 SQLSTATE `0AKDC`.
 
 ~~~text
 Subqueries are not supported in the <operation> (condition = <cond>).
+~~~
+
+## DELTA_VACUUM_RETENTION_PERIOD_NEGATIVE
+
+SQLSTATE `22003`.
+
+~~~text
+Retention period for Vacuum can't be less than 0 hours.
+~~~
+
+## DELTA_VACUUM_RETENTION_PERIOD_TOO_SHORT
+
+SQLSTATE `22003`.
+
+~~~text
+The specified VACUUM retention period is too low and may corrupt this Delta table if any writes are in progress.
+
+If no operations (insert, upsert, delete, optimize) are running, you can disable this safety check by setting:
+delta.retentionDurationCheck.enabled = false
+
+Otherwise, use a retention period of at least <configuredRetentionHours> hours.
+~~~
+
+## DELTA_VERSION_INVALID
+
+SQLSTATE `42815`.
+
+~~~text
+The provided version (<version>) is not a valid version.
 ~~~
 
 ## DELTA_VERSION_NOT_FOUND

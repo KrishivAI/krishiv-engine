@@ -14,6 +14,38 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
+/// The released builder names of the generated function surfaces (ADR 0063, design D7).
+const RELEASED_NAMES: &str = "crates/krishiv-functions/src/surfaces/released-names.json";
+
+/// The test of the released names file, run in strict mode (every builder listed, none changed). The write
+/// switch is removed from the environment: a shell that kept it from release step 1 would make the test
+/// rewrite the file and pass without checking.
+fn released_names_command(root: &Path) -> Command {
+    let mut cmd = Command::new("cargo");
+    cmd.args([
+        "test",
+        "--locked",
+        "-p",
+        "krishiv-functions",
+        "released_names_match_the_tree",
+        "--",
+        "--exact",
+        "surfaces::released::tests::released_names_match_the_tree",
+    ])
+    .env("KRISHIV_RELEASE_CHECK", "1")
+    .env_remove("KRISHIV_WRITE_RELEASED_NAMES")
+    .current_dir(root);
+    cmd
+}
+
+/// Whether that test ran (exactly one) and passed; a filter that matches nothing exits 0, so a renamed test
+/// would otherwise turn the check green.
+fn released_names_match(root: &Path) -> bool {
+    released_names_command(root).output().is_ok_and(|o| {
+        o.status.success() && String::from_utf8_lossy(&o.stdout).contains("1 passed")
+    })
+}
+
 /// Files a release depends on; a missing one is a failed check.
 const REQUIRED_FILES: &[&str] = &[
     "RELEASING.md",
@@ -100,9 +132,12 @@ pub(crate) fn js_versions(text: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// The npm scope of the platform packages (`@krishivai/engine-<platform>`, one per `js/npm/<platform>`); the
-/// main package is unscoped `krishiv` (the `@krishiv` scope belongs to someone else).
+/// The npm scope of every package (the `@krishiv` scope belongs to someone else): the platform packages are
+/// `@krishivai/engine-<platform>`, one per `js/npm/<platform>`.
 pub(crate) const NPM_SCOPE: &str = "@krishivai";
+
+/// The main npm package: npm refuses the unscoped name `krishiv` as too similar to another package.
+const NPM_MAIN_PACKAGE: &str = "@krishivai/krishiv";
 
 /// The `name` of an npm `package.json`.
 fn npm_name(text: &str) -> Result<String, String> {
@@ -122,6 +157,100 @@ pub(crate) fn workspace_version(root_manifest: &str) -> Result<String, String> {
         .and_then(toml::Value::as_str)
         .map(str::to_owned)
         .ok_or_else(|| "Cargo.toml: no [workspace.package] version".to_owned())
+}
+
+/// Crates published as experimental under their own `0.0.x` version, with no semver promise (owner decision
+/// 2026-12-21 11:35): they need not inherit the workspace version. Their dependents pin them with `=`.
+const EXPERIMENTAL_VERSION: &[&str] = &["krishiv-connector-sdk"];
+
+/// The crates whose manifest names an experimental crate without `version = "=<its version>"`: a release
+/// builds a dependent against the version it pins, so a pin that lags the crate's source ships a mismatch.
+/// Every dependency table is read as TOML (`[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`,
+/// their target-specific forms and the workspace root's `[workspace.dependencies]`, named `(workspace)`),
+/// in the short, inline-table and `[dependencies.name]` forms. An entry of `workspace = true` is checked
+/// at the root's entry.
+fn unpinned_experimental(manifests: &BTreeMap<String, String>, root: Option<&str>) -> Vec<String> {
+    let mut bad = Vec::new();
+    let parse = |m: &str| toml::from_str::<toml::Table>(m).ok();
+    for name in EXPERIMENTAL_VERSION {
+        let Some(version) = manifests.get(*name).and_then(|m| own_version(m)) else {
+            continue;
+        };
+        let want = format!("={version}");
+        // The short form is `name = "=0.0.2"`; the long ones carry `version = "=0.0.2"`.
+        let pinned = |dep: &toml::Value| {
+            dep.as_str().or_else(|| {
+                dep.as_table()
+                    .and_then(|t| t.get("version"))
+                    .and_then(toml::Value::as_str)
+            }) == Some(want.as_str())
+        };
+        // A dependency is the crate by its key or, renamed, by its `package` value.
+        let names_it = |key: &str, dep: &toml::Value| {
+            key == *name
+                || dep
+                    .as_table()
+                    .and_then(|t| t.get("package"))
+                    .and_then(toml::Value::as_str)
+                    == Some(*name)
+        };
+        let root_table = root.and_then(parse);
+        let root_dep = root_table
+            .as_ref()
+            .and_then(|r| r.get("workspace")?.get("dependencies")?.as_table())
+            .and_then(|deps| deps.iter().find(|(k, d)| names_it(k, d)).map(|(_, d)| d));
+        if root_dep.is_some_and(|d| !pinned(d)) {
+            bad.push(format!("(workspace) -> {name}"));
+        }
+        for (dependent, manifest) in manifests {
+            if dependent == name {
+                continue;
+            }
+            let Some(doc) = parse(manifest) else {
+                continue;
+            };
+            let mut tables = Vec::new();
+            for key in ["dependencies", "dev-dependencies", "build-dependencies"] {
+                tables.extend(doc.get(key).and_then(toml::Value::as_table));
+                for target in doc
+                    .get("target")
+                    .and_then(toml::Value::as_table)
+                    .into_iter()
+                    .flat_map(toml::map::Map::values)
+                {
+                    tables.extend(target.get(key).and_then(toml::Value::as_table));
+                }
+            }
+            let uses_loosely = tables.iter().any(|t| {
+                t.iter().filter(|(k, d)| names_it(k, d)).any(|(_, dep)| {
+                    let inherits = dep
+                        .as_table()
+                        .and_then(|d| d.get("workspace"))
+                        .and_then(toml::Value::as_bool)
+                        == Some(true);
+                    if inherits {
+                        root_dep.is_none_or(|d| !pinned(d))
+                    } else {
+                        !pinned(dep)
+                    }
+                })
+            });
+            if uses_loosely {
+                bad.push(format!("{dependent} -> {name}"));
+            }
+        }
+    }
+    bad
+}
+
+/// A crate's own `package.version`.
+fn own_version(manifest: &str) -> Option<String> {
+    toml::from_str::<toml::Table>(manifest)
+        .ok()?
+        .get("package")?
+        .get("version")?
+        .as_str()
+        .map(str::to_owned)
 }
 
 /// True when a crate manifest takes its version from the workspace.
@@ -275,8 +404,8 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
         let name =
             npm_name(&read("js/package.json")?).map_err(|e| format!("js/package.json: {e}"))?;
         r.check(
-            name == "krishiv",
-            format!("js/package.json is the unscoped package krishiv (found {name})"),
+            name == NPM_MAIN_PACKAGE,
+            format!("js/package.json is the package {NPM_MAIN_PACKAGE} (found {name})"),
         );
     }
     // `js/npm` is optional (no npm packages yet); any other failure to list it is an error, not a pass.
@@ -316,12 +445,20 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
     }
     let loose: Vec<_> = manifests
         .iter()
-        .filter(|(_, m)| !inherits_version(m))
+        .filter(|(n, m)| !EXPERIMENTAL_VERSION.contains(&n.as_str()) && !inherits_version(m))
         .map(|(n, _)| n.as_str())
         .collect();
     r.check(
         loose.is_empty(),
         format!("every crate inherits the workspace version (not: {loose:?})"),
+    );
+    let root_manifest = read("Cargo.toml").ok();
+    let unpinned = unpinned_experimental(&manifests, root_manifest.as_deref());
+    r.check(
+        unpinned.is_empty(),
+        format!(
+            "every dependent of an experimental crate pins its own version with `=` (not: {unpinned:?})"
+        ),
     );
 
     let list = read(".github/scripts/publish-crates.txt").unwrap_or_default();
@@ -389,6 +526,15 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
         );
     }
 
+    if root.join(RELEASED_NAMES).is_file() {
+        r.check(
+            released_names_match(root),
+            format!(
+                "{RELEASED_NAMES} lists exactly the generated builders (fix: KRISHIV_WRITE_RELEASED_NAMES={version} cargo test -p krishiv-functions released_names)"
+            ),
+        );
+    }
+
     let tag = format!("v{version}");
     let listed = Command::new("git")
         .args(["tag", "--list", &tag])
@@ -417,6 +563,15 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_released_names_check_never_writes() {
+        let cmd = released_names_command(Path::new("."));
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(envs.contains(&(std::ffi::OsStr::new("KRISHIV_WRITE_RELEASED_NAMES"), None)));
+        let args: Vec<_> = cmd.get_args().collect();
+        assert!(args.contains(&std::ffi::OsStr::new("--exact")));
+    }
 
     #[test]
     fn versions() {
@@ -569,7 +724,7 @@ mod tests {
             )
             .expect("write");
         };
-        w("js/package.json", "krishiv");
+        w("js/package.json", "@krishivai/krishiv");
         w(
             "js/npm/linux-x64-gnu/package.json",
             "@krishivai/engine-linux-x64-gnu",
@@ -593,10 +748,14 @@ mod tests {
             "js/npm/darwin-arm64/package.json",
             "@krishivai/engine-darwin-arm64",
         );
-        w("js/package.json", "@krishivai/krishiv");
+        // The unscoped name npm refused fails.
+        w("js/package.json", "krishiv");
         let fails = failures(&d);
         assert_eq!(fails.len(), 1, "{fails:?}");
-        assert!(fails[0].contains("unscoped package krishiv"), "{fails:?}");
+        assert!(
+            fails[0].contains("is the package @krishivai/krishiv"),
+            "{fails:?}"
+        );
     }
 
     #[test]
@@ -649,6 +808,80 @@ mod tests {
         )
         .expect("write");
         one(failures(&d), "inherits the workspace version");
+        // A dependent of the experimental crate must pin the crate's own version with `=`.
+        let sdk = "[package]\nname = \"krishiv-connector-sdk\"\nversion = \"0.0.2\"\n".to_owned();
+        let pinned = |v: &str| {
+            format!(
+                "[dependencies]\nkrishiv-connector-sdk = {{ path = \"../x\", version = \"={v}\" }}\n"
+            )
+        };
+        let mut m = BTreeMap::new();
+        m.insert("krishiv-connector-sdk".to_owned(), sdk);
+        m.insert("krishiv-exec".to_owned(), pinned("0.0.2"));
+        assert!(unpinned_experimental(&m, None).is_empty());
+        m.insert("krishiv-exec".to_owned(), pinned("0.0.1"));
+        assert_eq!(
+            unpinned_experimental(&m, None),
+            ["krishiv-exec -> krishiv-connector-sdk"]
+        );
+        // The workspace form is checked at the root's entry, and a `[dependencies.name]` table is read.
+        let ws = "[dependencies]\nkrishiv-connector-sdk.workspace = true\n".to_owned();
+        m.insert("krishiv-exec".to_owned(), ws);
+        let root = |v: &str| {
+            format!(
+                "[workspace.dependencies]\nkrishiv-connector-sdk = {{ path = \"x\", version = \"={v}\" }}\n"
+            )
+        };
+        assert!(unpinned_experimental(&m, Some(&root("0.0.2"))).is_empty());
+        assert_eq!(
+            unpinned_experimental(&m, Some(&root("0.0.1"))),
+            [
+                "(workspace) -> krishiv-connector-sdk",
+                "krishiv-exec -> krishiv-connector-sdk"
+            ]
+        );
+        assert_eq!(
+            unpinned_experimental(&m, None),
+            ["krishiv-exec -> krishiv-connector-sdk"]
+        );
+        m.insert(
+            "krishiv-exec".to_owned(),
+            "[dependencies.krishiv-connector-sdk]\npath = \"x\"\nversion = \"0.0.2\"\n".to_owned(),
+        );
+        assert_eq!(
+            unpinned_experimental(&m, None),
+            ["krishiv-exec -> krishiv-connector-sdk"]
+        );
+        // The short form with the pin is pinned; a renamed dependency is checked by its package.
+        m.insert(
+            "krishiv-exec".to_owned(),
+            "[dependencies]\nkrishiv-connector-sdk = \"=0.0.2\"\n".to_owned(),
+        );
+        assert!(unpinned_experimental(&m, None).is_empty());
+        m.insert(
+            "krishiv-exec".to_owned(),
+            "[dependencies]\nsdk = { package = \"krishiv-connector-sdk\", path = \"x\", version = \"0.0.2\" }\n"
+                .to_owned(),
+        );
+        assert_eq!(
+            unpinned_experimental(&m, None),
+            ["krishiv-exec -> krishiv-connector-sdk"]
+        );
+        // An experimental crate keeps its own version.
+        let d = fixture("0.3.0", "krishiv-a\nkrishiv-b\n", "krishiv-a = \"1\"");
+        std::fs::create_dir_all(d.path().join("crates/krishiv-connector-sdk")).expect("mkdir");
+        std::fs::write(
+            d.path().join("crates/krishiv-connector-sdk/Cargo.toml"),
+            "[package]\nname = \"krishiv-connector-sdk\"\nversion = \"0.0.2\"\n",
+        )
+        .expect("write");
+        assert!(
+            failures(&d)
+                .iter()
+                .all(|f| !f.contains("inherits the workspace version")),
+            "{:?}",
+            failures(&d)
+        );
         let d = fixture("0.3.0", "krishiv-a\nkrishiv-b\n", "krishiv-a = \"1\"");
         std::fs::remove_file(d.path().join("RELEASING.md")).expect("rm");
         one(failures(&d), "RELEASING.md exists");
@@ -669,7 +902,7 @@ mod tests {
         std::fs::create_dir_all(d.path().join("js")).expect("mkdir");
         std::fs::write(
             d.path().join("js/package.json"),
-            r#"{"name": "krishiv", "version": "0.3.0"}"#,
+            r#"{"name": "@krishivai/krishiv", "version": "0.3.0"}"#,
         )
         .expect("write");
         std::fs::write(

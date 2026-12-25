@@ -71,6 +71,8 @@ impl Parser<'_> {
                 "ANALYZE" => Some(ExplainMode::Analyze),
                 // A syntax error in Spark; Krishiv's `EXPLAIN VERBOSE`.
                 "VERBOSE" => Some(ExplainMode::Verbose),
+                // Krishiv's `EXPLAIN INCREMENTAL` (P4-T046); a syntax error in Spark.
+                "INCREMENTAL" => Some(ExplainMode::Incremental),
                 // Krishiv's `EXPLAIN FORMAT JSON` (a syntax error in Spark):
                 // only with `JSON` next, so any other `FORMAT` starts the
                 // explained statement and fails as in Spark.
@@ -112,6 +114,9 @@ impl Parser<'_> {
             } else {
                 self.set_command()?
             }
+        } else if explains.is_empty() && self.at_undrop() {
+            // Databricks' soft-delete statements (a Krishiv extension): never explained.
+            self.undrop_command()?
         } else if explains.is_empty() && self.at_access_control() {
             // Krishiv's access-control statements (P3-T062): never explained.
             self.access_control_command()?

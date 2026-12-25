@@ -323,7 +323,8 @@ fn a_column_list_must_match_the_log() {
 }
 
 /// The writes Spark + delta-spark runs (`SESSION.json`): INSERT, CTAS and a `CREATE` of a new
-/// table now write (PR-37a part 2); `ALTER` stays refused by name.
+/// table now write (PR-37a part 2); an `ALTER` that is not metadata DDL (`delta_ddl.rs`) stays
+/// refused by name.
 #[test]
 fn writes_run_and_ddl_is_refused_by_name() {
     let t = Table::copy("session-table");
@@ -333,12 +334,6 @@ fn writes_run_and_ddl_is_refused_by_name() {
     let missing = tempfile::tempdir().unwrap();
     let gone = missing.path().join("gone").to_string_lossy().into_owned();
     for (probe, sql, table, operation) in [
-        (
-            "alter_add_columns",
-            "ALTER TABLE d ADD COLUMNS (extra INT)".to_owned(),
-            "d",
-            "ALTER TABLE",
-        ),
         (
             "alter_set_properties",
             "ALTER TABLE d SET TBLPROPERTIES ('k' = 'v')".to_owned(),
@@ -443,76 +438,129 @@ fn table_properties_on_a_delta_create_are_refused_by_name() {
 /// delta-spark writes a table `COMMENT` as the log's `description`; delta_kernel 0.30.1's create
 /// writes none, so a comment on a new table (declared or CTAS), or over an existing one, is refused
 /// by name rather than kept in the catalog alone. Nothing is written at the location.
+/// The comment of a new Delta table is the log's `description`, as delta-spark writes it
+/// (`CREATE-PATH.json` `not_null_comments`); over an existing table delta-spark compares it with
+/// the log's, a rule no probe has pinned, so that stays refused by name.
 #[test]
-fn a_table_comment_on_a_delta_create_is_refused_by_name() {
+fn a_table_comment_on_a_delta_create_is_the_logs_description() {
     let t = Table::copy("session-table");
     let s = Session::new().unwrap();
     let path = t.path();
     let fresh = tempfile::tempdir().unwrap();
     let new_dir = fresh.path().join("new");
     let ctas_dir = fresh.path().join("ctas");
-    for (sql, table, operation) in [
-        (
-            format!(
-                "CREATE TABLE n (id INT) USING delta COMMENT 'a table' LOCATION '{}'",
-                new_dir.display()
-            ),
-            "n",
-            "CREATE TABLE ... COMMENT on a new Delta table",
-        ),
-        (
-            "CREATE TABLE m (id INT) USING delta COMMENT 'a table'".to_owned(),
-            "m",
-            "CREATE TABLE ... COMMENT on a new Delta table",
-        ),
-        (
-            format!(
-                "CREATE TABLE c USING delta COMMENT 'a table' LOCATION '{}' AS SELECT 1 AS id",
-                ctas_dir.display()
-            ),
-            "c",
-            "CREATE TABLE ... COMMENT on a new Delta table",
-        ),
-        (
-            format!("CREATE TABLE p USING delta COMMENT 'a table' LOCATION '{path}'"),
-            "p",
-            "CREATE TABLE ... COMMENT over an existing Delta table",
-        ),
-    ] {
-        let e = error(&s, &sql);
-        assert_eq!(
-            e.error_class(),
-            ErrorClass::UnsupportedFeatureTableOperation,
-            "{sql}: {e}"
-        );
-        assert_eq!(param(&e, "operation"), refused(operation), "{sql}: {e}");
-        assert_eq!(
-            param(&e, "tableName"),
-            format!("`spark_catalog`.`default`.`{table}`"),
-            "{sql}: {e}"
-        );
-        assert_eq!(
-            error(&s, &format!("SELECT * FROM {table}")).error_class(),
-            ErrorClass::TableOrViewNotFound,
-            "{sql}"
-        );
-    }
-    for dir in [&new_dir, &ctas_dir] {
-        assert!(
-            !dir.join("_delta_log").exists(),
-            "{} has a log",
-            dir.display()
-        );
-    }
+    let managed_dir = fresh.path().join("managed");
+    let want = {
+        let record: Value = serde_json::from_str(
+            &std::fs::read_to_string(fixtures().join("CREATE-PATH.json")).unwrap(),
+        )
+        .unwrap();
+        let case = record["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["case"] == "not_null_comments")
+            .unwrap();
+        let actions = case["commits"][0]["actions"].as_array().unwrap();
+        actions.iter().find_map(|a| a.get("metaData")).unwrap()["description"].clone()
+    };
+    assert_eq!(want, "a table");
+    let description = |dir: &Path| -> Value {
+        let log =
+            std::fs::read_to_string(dir.join("_delta_log/00000000000000000000.json")).unwrap();
+        log.lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .find_map(|a| a.get("metaData").cloned())
+            .unwrap()["description"]
+            .clone()
+    };
+    block_on(s.sql(&format!(
+        "CREATE TABLE n (id INT COMMENT 'the key') USING delta COMMENT 'a table' LOCATION '{}'",
+        new_dir.display()
+    )))
+    .unwrap();
+    assert_eq!(description(&new_dir), want);
+    block_on(s.sql(&format!(
+        "CREATE TABLE c USING delta COMMENT 'a table' LOCATION '{}' AS SELECT 1 AS id",
+        ctas_dir.display()
+    )))
+    .unwrap();
+    assert_eq!(description(&ctas_dir), want);
+    // A managed table's location is under the warehouse.
+    let warehouse = tempfile::tempdir().unwrap();
+    let w = Session::builder()
+        .config(
+            "spark.sql.warehouse.dir",
+            warehouse.path().to_str().unwrap(),
+        )
+        .build()
+        .unwrap();
+    block_on(w.sql("CREATE TABLE m (id INT) USING delta COMMENT 'a table'")).unwrap();
+    assert_eq!(description(&warehouse.path().join("m")), want);
+    assert!(!managed_dir.exists());
+    let comment_of = |session: &Session, table: &str| -> Option<String> {
+        query_text(session, &format!("DESCRIBE TABLE EXTENDED {table}"))
+            .into_iter()
+            .find(|r| r[0].as_deref() == Some("Comment"))
+            .and_then(|r| r[1].clone())
+    };
+    assert_eq!(comment_of(&s, "n").as_deref(), Some("a table"));
+    assert_eq!(comment_of(&w, "m").as_deref(), Some("a table"));
+    let e = error(
+        &s,
+        &format!("CREATE TABLE p USING delta COMMENT 'a table' LOCATION '{path}'"),
+    );
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::UnsupportedFeatureTableOperation,
+        "{e}"
+    );
+    assert_eq!(
+        param(&e, "operation"),
+        refused("CREATE TABLE ... COMMENT over an existing Delta table")
+    );
+    assert_eq!(
+        param(&e, "tableName"),
+        "`spark_catalog`.`default`.`p`".to_owned()
+    );
+    assert_eq!(
+        error(&s, "SELECT * FROM p").error_class(),
+        ErrorClass::TableOrViewNotFound
+    );
     // `IF NOT EXISTS` over a name that exists does nothing, comment or not.
     block_on(s.sql(&format!("CREATE TABLE p USING delta LOCATION '{path}'"))).unwrap();
     block_on(s.sql(&format!(
         "CREATE TABLE IF NOT EXISTS p (id INT) USING delta COMMENT 'a table' LOCATION '{}'",
-        new_dir.display()
+        fresh.path().join("never").display()
     )))
     .unwrap();
-    assert!(!new_dir.join("_delta_log").exists());
+    assert!(!fresh.path().join("never/_delta_log").exists());
     assert_eq!(ids(&query(&s, "SELECT id FROM p ORDER BY id")), [1, 2]);
+}
+
+/// The text rows of `sql`.
+fn query_text(s: &Session, sql: &str) -> Vec<Vec<Option<String>>> {
+    let batches = block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+    let mut out = Vec::new();
+    for b in &batches {
+        for r in 0..b.num_rows() {
+            out.push(
+                b.columns()
+                    .iter()
+                    .map(|c| {
+                        if c.is_null(r) {
+                            None
+                        } else if let Some(a) = c.as_string_opt::<i32>() {
+                            Some(a.value(r).to_owned())
+                        } else {
+                            Some(c.as_string_view().value(r).to_owned())
+                        }
+                    })
+                    .collect(),
+            );
+        }
+    }
+    out
 }
 
 #[test]

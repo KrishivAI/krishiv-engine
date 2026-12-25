@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import math
+import statistics
 from pathlib import Path
 
 from . import compare
 from .paths import fmt_sf, results_dir
+from .resources import MIN_CPU_RATIO_S, cpu_cell
 
 
 def latest_results(suite: str, sf: float, dataset: str | None = None, directory: Path | None = None) -> dict[str, dict]:
@@ -87,6 +89,45 @@ def invalid_sample_lines(results: dict[str, dict], qids) -> list[str]:
         "| query | engine | invalid runs | lowest MemAvailable GB | engine growth GB | threshold GB |",
         "|---|---|---|---|---|---|",
         *rows,
+        "",
+    ]
+
+
+def cpu_table(results: dict[str, dict], engines: list[str], baseline: str, qids: list[str]) -> list[str]:
+    """CPU seconds of every query next to the latency table: median per engine, and the ratio to ``baseline``.
+
+    A query has a ratio when both engines measured at least ``MIN_CPU_RATIO_S``; nothing at all was measured: no table.
+    """
+
+    def cpu(engine: str, q: str) -> float | None:
+        return results[engine]["queries"].get(q, {}).get("cpu_seconds_median")
+
+    if all(cpu(e, q) is None for e in engines for q in qids):
+        return []
+    others = [e for e in engines if e != baseline]
+    ratios: dict[str, list[float]] = {e: [] for e in others}
+    rows = []
+    for q in qids:
+        base = cpu(baseline, q)
+        cells = []
+        for e in others:
+            x = cpu(e, q)
+            r = x / base if x is not None and base is not None and min(x, base) >= MIN_CPU_RATIO_S else None
+            if r is not None:
+                ratios[e].append(r)
+            cells.append("-" if r is None else f"{r:.2f}x")
+        rows.append(f"| {q} | " + " | ".join([*(cpu_cell(cpu(e, q)) for e in engines), *cells]) + " |")
+    foot = [f"**{statistics.geometric_mean(ratios[e]):.2f}x** ({len(ratios[e])})" if ratios[e] else "-" for e in others]
+    return [
+        "## Per-query CPU time (ms)",
+        "",
+        "User + system CPU milliseconds of the engine's process, median over the timed runs. Counted in ticks of 10 ms: a "
+        f"ratio needs {MIN_CPU_RATIO_S * 1000:.0f} ms on both sides.",
+        "",
+        "| Query | " + " | ".join([*engines, *(f"{e} / {baseline}" for e in others)]) + " |",
+        "|---" + "|---:" * (len(engines) + len(others)) + "|",
+        *rows,
+        "| **geomean (queries)** | " + " | ".join(["" for _ in engines] + foot) + " |",
         "",
     ]
 
@@ -174,6 +215,7 @@ def render(results: dict[str, dict], baseline: str | None = None) -> str:
         "",
     ]
 
+    L += cpu_table(results, engines, baseline, qids)
     L += [
         "## Resource use",
         "",

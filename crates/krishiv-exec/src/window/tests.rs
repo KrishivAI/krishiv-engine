@@ -537,6 +537,9 @@ fn reference(
                         | AggregateFunction::ThetaIntersectionAgg
                         | AggregateFunction::KllSketchAgg { .. }
                         | AggregateFunction::KllMergeAgg { .. }
+                        | AggregateFunction::ApproxTopK { .. }
+                        | AggregateFunction::ApproxTopKAccumulate { .. }
+                        | AggregateFunction::ApproxTopKCombine { .. }
                         | AggregateFunction::TupleSketchAgg { .. }
                         | AggregateFunction::TupleUnionAgg { .. }
                         | AggregateFunction::TupleIntersectionAgg { .. }

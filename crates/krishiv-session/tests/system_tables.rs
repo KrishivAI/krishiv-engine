@@ -749,7 +749,8 @@ fn show_tables_in_system_lists_the_tables() {
             "partition_advice",
             "queries",
             "resource_groups",
-            "sessions"
+            "sessions",
+            "streams"
         ]
     );
     assert_eq!(
@@ -966,7 +967,7 @@ fn a_scan_records_the_files_it_opened() {
             .await
     })
     .unwrap();
-    let q = format!("SELECT count(*) FROM parquet.`{}`", out.display());
+    let q = format!("SELECT max(id) FROM parquet.`{}`", out.display());
     block_on(async { s.sql(&q).await?.collect().await }).unwrap();
     let r = strings_in(
         &s,
@@ -1004,7 +1005,8 @@ fn use_system_shows_no_default_database() {
             "partition_advice",
             "queries",
             "resource_groups",
-            "sessions"
+            "sessions",
+            "streams"
         ]
     );
 }

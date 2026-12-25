@@ -49,7 +49,7 @@ env:
   # with the UDF worker pool (connect), Arrow Flight SQL, cloud object stores, Delta and Iceberg tables, and declared
   # Iceberg REST catalogs. The crate's default features stay the embedded build the size and dependency budgets
   # measure; the release binary is larger (its size is printed by each build step).
-  RELEASE_FEATURES: server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest
+  RELEASE_FEATURES: server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity
 
 jobs:
   # Not for the pull-request run of this file. The merge queue skips Miri, the fuzz-target build and
@@ -346,4 +346,47 @@ jobs:
           path: |
             out/krishiv-windows-x86_64.exe
             out/krishiv-windows-x86_64.exe.THIRD-PARTY-NOTICES.txt
+          if-no-files-found: error
+
+  # The bytes of every CLI release binary (0.4 IE-13c, `cargo xtask artifact-sizes`), uploaded as
+  # `artifact-sizes-cli-release` (key `cli-release:<platform>`, the artifact name without `krishiv-` and `.exe`).
+  # Report only: main has no measurement of these binaries yet, so the comparison lists them as "no baseline yet".
+  # Not a `krishiv-*` artifact, so release.yml's download of the binaries does not pick it up.
+  sizes:
+    needs: [cli-x86_64, cli-aarch64, cli-macos-arm64, cli-windows-x86_64]
+    if: ${{ !cancelled() && needs.cli-x86_64.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: krishiv-*
+          path: dist
+          merge-multiple: true
+      - uses: $/.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: artifact-sizes
+      - uses: $/.github/actions/setup-mold
+      - name: Measure the binaries
+        run: |
+          pairs=()
+          for f in dist/krishiv-*; do
+            case "$f" in *.THIRD-PARTY-NOTICES.txt) continue ;; esac
+            platform=${f#dist/krishiv-}
+            pairs+=("cli-release:${platform%.exe}=$f")
+          done
+          cargo xtask artifact-sizes --measure-only "$RUNNER_TEMP/artifact-sizes/cli-release.json" "${pairs[@]}"
+          cargo xtask artifact-sizes --compare "$RUNNER_TEMP/artifact-sizes"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: artifact-sizes-cli-release
+          path: ${{ runner.temp }}/artifact-sizes/cli-release.json
           if-no-files-found: error

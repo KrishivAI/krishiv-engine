@@ -1,0 +1,16 @@
+DataFrame()
++---+--------------------------------------------+
+| k | s                                          |
++---+--------------------------------------------+
+| 0 |                                            |
+| 1 | url|with|bars http://example.com/x         |
+| 2 | url|with|bars http://example.com/xx        |
+| 3 | url|with|bars http://example.com/xxx       |
+| 4 | url|with|bars http://example.com/xxxx      |
+| 5 | url|with|bars http://example.com/xxxxx     |
+| 6 | url|with|bars http://example.com/xxxxxx    |
+| 7 |                                            |
+| 8 | url|with|bars http://example.com/xxxxxxxx  |
+| 9 | url|with|bars http://example.com/xxxxxxxxx |
++---+--------------------------------------------+
+Data truncated.

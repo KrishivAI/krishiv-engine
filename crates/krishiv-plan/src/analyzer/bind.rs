@@ -55,6 +55,14 @@ pub(super) struct BoundFiles {
     pub(super) columns: Vec<TableColumn>,
 }
 
+/// A read through a connector and the columns it reported (IE-11d).
+#[derive(Debug)]
+pub(super) struct BoundConnector {
+    /// The read as the plan states it.
+    pub(super) source: ReadSource,
+    pub(super) columns: Vec<TableColumn>,
+}
+
 /// What Bind found: the input of Resolve besides the plan and context.
 #[derive(Debug, Default)]
 pub(super) struct Bindings {
@@ -62,6 +70,8 @@ pub(super) struct Bindings {
     pub(super) tables: HashMap<Vec<String>, BoundTable>,
     /// Reads by path, each once.
     pub(super) files: Vec<BoundFiles>,
+    /// Reads through a connector, each once.
+    pub(super) connectors: Vec<BoundConnector>,
     /// Whether the plan reads files by path.
     pub(super) reads_files: bool,
     /// The protobuf descriptor files the plan names, by path as written: their bytes, read after the access check, or why they
@@ -239,6 +249,8 @@ enum Found<'a> {
     ),
     /// A read by path.
     Files(&'a ReadSource, Origin),
+    /// A read through a connector.
+    Connector(&'a ReadSource, Origin),
     /// An already-resolved scan of files.
     FileScan(&'a ReadSource, &'a [BoundColumn], Origin),
     /// The scopes of the secret references in a table read's options (E12).
@@ -284,7 +296,11 @@ fn visit<'a>(
     match node {
         Node::Plan(p) => {
             match &p.node {
-                PlanNode::Read(ReadSource::Table { name, options }) => {
+                PlanNode::Read(ReadSource::Table {
+                    time_travel: _,
+                    name,
+                    options,
+                }) => {
                     let scopes = super::access::secret_scopes(options.values());
                     if !scopes.is_empty() {
                         found.push(Found::Secrets(scopes, p.origin));
@@ -300,12 +316,19 @@ fn visit<'a>(
                 PlanNode::Read(source @ ReadSource::Files { .. }) => {
                     found.push(Found::Files(source, p.origin));
                 }
+                PlanNode::Read(source @ ReadSource::Connector { .. }) => {
+                    found.push(Found::Connector(source, p.origin));
+                }
                 // `Read(Local)` falls to the wildcard below on purpose:
                 // content-addressed data in the session's store has nothing
                 // to load and no securable to check.
                 // A plan resolved elsewhere is checked like a fresh one.
                 PlanNode::Scan(s) => match &s.source {
-                    ReadSource::Table { name, options } => {
+                    ReadSource::Table {
+                        time_travel: _,
+                        name,
+                        options,
+                    } => {
                         let scopes = super::access::secret_scopes(options.values());
                         if !scopes.is_empty() {
                             found.push(Found::Secrets(scopes, p.origin));
@@ -317,6 +340,18 @@ fn visit<'a>(
                     }
                     source @ ReadSource::Files { .. } => {
                         found.push(Found::FileScan(source, &s.output, p.origin));
+                    }
+                    // A connector scan (a stored view's plan) is checked like a fresh read:
+                    // a secret needs `USAGE` on its scope and a server-scoped option `Manage`, on
+                    // every analysis. Its columns stay as resolved.
+                    ReadSource::Connector { options, .. } => {
+                        let scopes = super::access::secret_scopes(options.values());
+                        if !scopes.is_empty() {
+                            found.push(Found::Secrets(scopes, p.origin));
+                        }
+                        if server_scoped(options) {
+                            found.push(Found::StoreOptions(p.origin));
+                        }
                     }
                     ReadSource::Local(_) => {}
                 },
@@ -1098,6 +1133,18 @@ fn form(parts: &[String], case_sensitive: bool, temporary_only: bool) -> NameFor
     }
 }
 
+/// The name a table is authorized under. A catalog names a temporary table that shadows a stored
+/// one in the [`crate::SHADOWING_TEMPORARY_NAMESPACE`] to tell their scans apart; rules are
+/// written for the name a user knows, in the session catalog's `default` namespace.
+fn securable_ident(ident: &TableIdent) -> TableIdent {
+    let mut ident = ident.clone();
+    if ident.catalog == "spark_catalog" && ident.namespace == [crate::SHADOWING_TEMPORARY_NAMESPACE]
+    {
+        ident.namespace = vec!["default".to_owned()];
+    }
+    ident
+}
+
 /// `ident` as a catalog resolving case-insensitively sees it.
 fn fold(ident: &TableIdent, case_sensitive: bool) -> TableIdent {
     if case_sensitive {
@@ -1257,6 +1304,10 @@ async fn load(
     let mut validated: HashMap<&[String], Vec<Seen<'_>>> = HashMap::new();
     for f in found {
         let (name, version, columns, origin, scan) = match f {
+            Found::Connector(source, origin) => {
+                bind_connector(ctx, b, &mut checked, source, origin).await?;
+                continue;
+            }
             Found::Files(source, origin) => {
                 if origin.sql.is_some()
                     && let ReadSource::Files { format, paths, .. } = source
@@ -1394,7 +1445,7 @@ async fn load(
             // Asked as written, and folded the way a case-insensitive catalog
             // folds, so no spelling of a name dodges a rule on another (the
             // catalog's own identifier is asked below once the table is loaded).
-            for first in [ident.clone(), fold(&ident, cs)] {
+            for first in [securable_ident(&ident), securable_ident(&fold(&ident, cs))] {
                 authorize(ctx, b, &mut checked, Securable::Table(first), origin).await?;
             }
             let failed = |e: krishiv_common::error::KrishivError| {
@@ -1458,8 +1509,8 @@ async fn load(
             continue;
         };
         let securable = match meta.kind {
-            TableKind::Table => Securable::Table(meta.ident.clone()),
-            TableKind::View => Securable::View(meta.ident.clone()),
+            TableKind::Table => Securable::Table(securable_ident(&meta.ident)),
+            TableKind::View => Securable::View(securable_ident(&meta.ident)),
         };
         let securable = authorize(ctx, b, &mut checked, securable, origin).await?;
         if let Some(v) = meta.version {
@@ -1601,6 +1652,7 @@ async fn bind_files(
     }
     let (
         ReadSource::Files {
+            time_travel,
             format,
             paths,
             options,
@@ -1664,6 +1716,7 @@ async fn bind_files(
     b.files.push(BoundFiles {
         source: source.clone(),
         read: ReadSource::Files {
+            time_travel: time_travel.clone(),
             format: format.to_lowercase(),
             paths: qualified,
             options: options.clone(),
@@ -1672,6 +1725,47 @@ async fn bind_files(
         columns,
     });
     Ok(b.files.len() - 1)
+}
+
+/// Asks the connector registry for the columns of a read through a connector, once per read
+/// (the analyzer never names a connector's data to the policy: the session's resolver checks
+/// the experimental key). A secret in the options needs `USAGE` on its scope first.
+async fn bind_connector(
+    ctx: &AnalysisContext,
+    b: &mut Bindings,
+    checked: &mut Vec<(Securable, usize)>,
+    source: &ReadSource,
+    origin: Origin,
+) -> Result<(), AnalysisError> {
+    b.reads_files = true;
+    if b.connectors.iter().any(|c| c.source == *source) {
+        return Ok(());
+    }
+    let (
+        ReadSource::Connector {
+            name,
+            options,
+            user_schema,
+        },
+        Some(connectors),
+    ) = (source, &ctx.connectors)
+    else {
+        return Err(unsupported("reading through a connector", origin));
+    };
+    let scopes = super::access::secret_scopes(options.values());
+    authorize_usage(ctx, b, checked, &scopes, origin).await?;
+    if server_scoped(options) {
+        authorize_store_options(ctx, b, checked, origin).await?;
+    }
+    let columns = connectors
+        .schema(name, options, user_schema.as_ref())
+        .await
+        .map_err(|e| AnalysisError::new(e, origin))?;
+    b.connectors.push(BoundConnector {
+        source: source.clone(),
+        columns,
+    });
+    Ok(())
 }
 
 /// Whether `name` is a built-in Spark 4.2 registers as a table function only

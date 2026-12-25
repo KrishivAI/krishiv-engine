@@ -37,7 +37,8 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use krishiv_common::error::{
-    IncomparablePivotColumn, LegacyErrorTemp1006, NonLiteralPivotValues, PivotValueDataTypeMismatch,
+    IncomparablePivotColumn, LegacyErrorTemp1006, NonLiteralPivotValues,
+    PivotValueDataTypeMismatch, UnsupportedFeaturePandasUdafInPivot,
 };
 use krishiv_types::DataType;
 
@@ -988,7 +989,8 @@ fn if_expr(cond: &Cond, then: Arc<Expr>, origin: Origin) -> Arc<Expr> {
 
 /// Spark's `checkValidAggregateExpression` on a bound aggregate: an
 /// aggregate call is fine (its arguments are not visited, so a nested
-/// aggregate stays for the aggregate machinery to reject); a bare column
+/// aggregate stays for the aggregate machinery to reject), but a Python one
+/// is `UNSUPPORTED_FEATURE.PANDAS_UDAF_IN_PIVOT`; a bare column
 /// is `aggregateExpressionRequiredForPivotError`, with the attribute as
 /// Spark's `sql` prints it; anything else is visited.
 fn check_aggregate(e: &Arc<Expr>, scope: &[Attr]) -> Result<(), AnalysisError> {
@@ -999,7 +1001,14 @@ fn check_aggregate(e: &Arc<Expr>, scope: &[Attr]) -> Result<(), AnalysisError> {
             continue;
         }
         match &x.node {
-            ExprNode::Resolved(ResolvedExpr::Function(f)) if f.kind == FunctionKind::Aggregate => {}
+            ExprNode::Resolved(ResolvedExpr::Function(f)) if f.kind == FunctionKind::Aggregate => {
+                if crate::python::is_python_udaf(&x) {
+                    return Err(AnalysisError::new(
+                        UnsupportedFeaturePandasUdafInPivot {},
+                        x.origin,
+                    ));
+                }
+            }
             ExprNode::Resolved(ResolvedExpr::Column(c) | ResolvedExpr::OuterColumn(c)) => {
                 let sql = scope
                     .iter()
