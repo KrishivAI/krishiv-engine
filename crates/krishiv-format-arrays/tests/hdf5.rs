@@ -192,6 +192,9 @@ fn what_is_not_supported_is_named() {
         ("/external", "other.raw"),
         ("/blosc2", "32026"),
         ("/twelve_bits", "bit layout"),
+        ("/twelve_bits_in_struct", "bit layout"),
+        ("/twelve_bits_in_array", "bit layout"),
+        ("/twelve_bits_in_list", "bit layout"),
         ("/lists_of_text", "variable length"),
     ] {
         let e = (file.dataset(path).and_then(|d| d.read())).unwrap_err();

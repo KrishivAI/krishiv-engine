@@ -590,6 +590,19 @@
 3
 ]
 },
+"/type/of_named": {
+"columns": {
+"x": {
+"fixed": "01000000feffffff"
+},
+"y": {
+"fixed": "0000003f00009643"
+}
+},
+"shape": [
+2
+]
+},
 "/type/opaque": {
 "columns": {
 "opaque": {
@@ -1349,6 +1362,19 @@
 },
 "shape": [
 3
+]
+},
+"/type/of_named": {
+"columns": {
+"x": {
+"fixed": "01000000feffffff"
+},
+"y": {
+"fixed": "0000003f00009643"
+}
+},
+"shape": [
+2
 ]
 },
 "/type/opaque": {

@@ -106,6 +106,11 @@ def types(f: h5py.File) -> None:
     )
     rows = [(1, -5, b"ab", 1 + 2j, (0.5, b"x"), "first"), (2, 1 << 40, b"abc", -1j, (-0.5, b"yz"), "zweite ü")]
     f["type/rows"] = np.array(rows, dtype=row)
+    # A type with a name of its own, which the dataset refers to.
+    f["type/named"] = np.dtype([("x", ">i4"), ("y", "<f4")])
+    f.create_dataset(
+        "type/of_named", data=np.array([(1, 0.5), (-2, 300)], dtype=f["type/named"].dtype), dtype=f["type/named"]
+    )
 
 
 def links(f: h5py.File) -> None:
@@ -128,6 +133,16 @@ def refused(path: Path) -> None:
         narrow = h5py.h5t.STD_U16LE.copy()
         narrow.set_precision(12)
         h5py.h5d.create(f.id, b"twelve_bits", narrow, h5py.h5s.create_simple((4,)))
+        field = h5py.h5t.create(h5py.h5t.COMPOUND, 8)
+        field.insert(b"whole", 0, h5py.h5t.STD_I32LE)
+        field.insert(b"narrow", 4, narrow)
+        inside = {
+            b"twelve_bits_in_struct": field,
+            b"twelve_bits_in_array": h5py.h5t.array_create(narrow, (3,)),
+            b"twelve_bits_in_list": h5py.h5t.vlen_create(narrow),
+        }
+        for name, kind in inside.items():
+            h5py.h5d.create(f.id, name, kind, h5py.h5s.create_simple((4,)))
         nested = h5py.vlen_dtype(h5py.string_dtype())
         f.create_dataset("lists_of_text", (1,), nested)
 

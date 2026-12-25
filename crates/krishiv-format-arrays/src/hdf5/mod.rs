@@ -14,6 +14,7 @@
 
 mod dataset;
 mod filters;
+mod layout;
 mod storage;
 mod types;
 

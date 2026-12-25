@@ -4,9 +4,9 @@
 use hdf5_reader::Datatype;
 use krishiv_io::{FormatError, FormatResult};
 
-use super::Limits;
 use super::storage::lower;
 use super::types::{Hdf5Type, Stored, column, complex, fixed, pack, slice, stored_size};
+use super::{Limits, layout};
 use crate::Elements;
 use crate::error::{bad_chunk, bad_metadata, too_large, unsupported};
 
@@ -65,7 +65,7 @@ impl Hdf5Dataset {
     pub(super) fn new(raw: hdf5_reader::Dataset, name: &str, limits: Limits) -> FormatResult<Self> {
         let heap = raw.vlen_reference_size();
         let dt = raw.dtype();
-        standard_number(&raw)?;
+        layout::check(&raw.raw_datatype().map_err(lower)?)?;
         let element_size = stored_size(dt, heap)?;
         if element_size == 0 {
             return Err(bad_metadata("an HDF5 element has no size"));
@@ -279,33 +279,4 @@ fn is_complex(dt: &Datatype) -> bool {
         .map(|f| Ok((f.name.clone(), fixed(&f.datatype, 0)?)))
         .collect::<FormatResult<Vec<_>>>();
     fields.is_ok_and(|f| complex(&f).is_some())
-}
-
-/// Refuses numbers that do not use all their bits the usual way.
-/// `hdf5-reader` drops that part of the datatype, and the values would be
-/// wrong. Only for the dataset's own type, not for fields.
-fn standard_number(raw: &hdf5_reader::Dataset) -> FormatResult<()> {
-    let (size, float) = match raw.dtype() {
-        Datatype::FixedPoint { size, .. } | Datatype::Bitfield { size, .. } => (*size, false),
-        Datatype::FloatingPoint { size, .. } => (*size, true),
-        _ => return Ok(()),
-    };
-    let message = raw.raw_datatype().map_err(lower)?;
-    // Class and version, 3 bytes of flags, the size; then the properties: bit
-    // offset and precision, and for floats where the exponent and mantissa are.
-    let properties = message.get(8..).unwrap_or_default();
-    let bits = u16::from(size) * 8;
-    let whole = properties.first_chunk::<4>().is_some_and(|p| {
-        u16::from_le_bytes([p[0], p[1]]) == 0 && u16::from_le_bytes([p[2], p[3]]) == bits
-    });
-    let ieee: Option<[u8; 4]> = match size {
-        2 => Some([10, 5, 0, 10]),
-        4 => Some([23, 8, 0, 23]),
-        8 => Some([52, 11, 0, 52]),
-        _ => None,
-    };
-    if !whole || (float && properties.get(4..8) != ieee.as_ref().map(<[u8; 4]>::as_slice)) {
-        return Err(unsupported("HDF5 numbers of a non-standard bit layout"));
-    }
-    Ok(())
 }

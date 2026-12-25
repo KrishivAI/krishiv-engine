@@ -29,6 +29,7 @@ memory accounting.
 - `hdf5/mod.rs` `Hdf5File`, `Limits`: open a file, list its datasets
 - `hdf5/storage.rs` the blocking bridge from `ReadAt` to `hdf5-reader`, its block cache, links to other files, errors
 - `hdf5/filters.rs` the filters `hdf5-reader` leaves out
+- `hdf5/layout.rs` refuses numbers with an unusual bit layout, at any depth of a type
 - `hdf5/types.rs` `Hdf5Type`, and stored values to packed little-endian ones
 - `hdf5/dataset.rs` `Hdf5Dataset`: columns, whole reads, chunks
 - `json.rs` JSON with the bare `NaN` and `Infinity` that Python writes
