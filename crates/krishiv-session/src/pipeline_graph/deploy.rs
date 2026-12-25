@@ -16,7 +16,7 @@ use super::{
 use crate::Session;
 use crate::pipelines::{
     self, AnalysisInputs, Definition, DeployRequest, FlowSpec, MemberKind, MemberSpec,
-    PipelineGraph, PipelineKey, RunEvent, RunRequest, RunStatus, Surface,
+    PipelineGraph, PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, Surface,
 };
 
 /// A checked start of a graph's run. Building it changes nothing; [`execute`](Self::execute) deploys
@@ -93,14 +93,18 @@ impl PipelineStart {
             });
             return Ok(());
         };
-        let run = pipelines.run(run, events).await?;
-        match run.status {
-            RunStatus::Succeeded => Ok(()),
-            status => Err(PipelineRunFailed {
-                message: format!("The pipeline run {} ended as {status:?}.", run.run_id),
-            }
-            .into()),
+        outcome(&pipelines.run(run, events).await?)
+    }
+}
+
+/// `PIPELINE_RUN_FAILED` for a run that ended in any way but success.
+fn outcome(run: &PipelineRun) -> Result<(), KrishivError> {
+    match run.status {
+        RunStatus::Succeeded => Ok(()),
+        status => Err(PipelineRunFailed {
+            message: format!("The pipeline run {} ended as {status:?}.", run.run_id),
         }
+        .into()),
     }
 }
 
@@ -295,6 +299,22 @@ mod tests {
 
     fn class(result: Result<PipelineStart, KrishivError>) -> String {
         result.unwrap_err().error_class().name().to_owned()
+    }
+
+    #[test]
+    fn a_run_that_did_not_succeed_fails_the_start() {
+        let ended = |status| {
+            outcome(&PipelineRun {
+                run_id: "r1".to_owned(),
+                status,
+            })
+        };
+        ended(RunStatus::Succeeded).unwrap();
+        for status in [RunStatus::Failed, RunStatus::Cancelled] {
+            let error = ended(status).unwrap_err();
+            assert_eq!(error.error_class().name(), "PIPELINE_RUN_FAILED");
+            assert!(error.to_string().contains("r1"), "{error}");
+        }
     }
 
     #[test]
