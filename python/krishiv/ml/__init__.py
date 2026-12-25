@@ -222,7 +222,8 @@ def torch_dataset(
 
         def state_dict(self) -> dict[str, Any]:
             """The position after the last batch handed out."""
-            return json.loads(loader.state_dict())
+            state: dict[str, Any] = json.loads(loader.state_dict())
+            return state
 
         def load_state_dict(self, state_dict: Mapping[str, Any]) -> None:
             """Continues at a position that :meth:`state_dict` returned, on any number of ranks."""

@@ -644,6 +644,86 @@ SQLSTATE `42501`.
 A read-only session runs read statements only; this statement is of class <statementClass>.
 ~~~
 
+## KRISHIV_ML_LOADER.BATCH_NOT_DIVISIBLE
+
+SQLSTATE `22023`.
+
+~~~text
+The ML data loader cannot run: The batch size <batchSize> does not divide over <ranks> ranks. Use a batch size of <nearest>.
+~~~
+
+## KRISHIV_ML_LOADER.INVALID_ARGUMENT
+
+SQLSTATE `22023`.
+
+~~~text
+The ML data loader cannot run: The argument "<argument>" is not usable: <reason>.
+~~~
+
+## KRISHIV_ML_LOADER.INVALID_PLAN_FILE
+
+SQLSTATE `22023`.
+
+~~~text
+The ML data loader cannot run: The loader plan file cannot be used: <reason>.
+~~~
+
+## KRISHIV_ML_LOADER.INVALID_STATE
+
+SQLSTATE `22023`.
+
+~~~text
+The ML data loader cannot run: The loader state cannot be used: <reason>. Load a state that this loader's state_dict() returned.
+~~~
+
+## KRISHIV_ML_LOADER.MEMORY
+
+SQLSTATE `22023`.
+
+~~~text
+The ML data loader cannot run: A rank needs up to <needed> bytes with window_units=<windowUnits>, more than its memory limit of <limit> bytes; <hint>. The window is never made smaller silently, because that changes the order.
+~~~
+
+## KRISHIV_ML_LOADER.OTHER_PLAN
+
+SQLSTATE `22023`.
+
+~~~text
+The ML data loader cannot run: The loader state belongs to the plan <statePlan>, but this loader runs the plan <plan>. Open the plan file the state was saved with.
+~~~
+
+## KRISHIV_ML_LOADER.PLAN_OUTDATED
+
+SQLSTATE `22023`.
+
+~~~text
+The ML data loader cannot run: The loader plan no longer fits its query: <reason>. Make a new plan; `like` keeps its order settings.
+~~~
+
+## KRISHIV_ML_LOADER.RANKS_NOT_DIVIDING_LANES
+
+SQLSTATE `22023`.
+
+~~~text
+The ML data loader cannot run: <ranks> ranks cannot share <lanes> lanes equally. This plan runs on these numbers of ranks: <working>.
+~~~
+
+## KRISHIV_ML_LOADER.TOO_FEW_UNITS
+
+SQLSTATE `22023`.
+
+~~~text
+The ML data loader cannot run: The plan has <units> row groups with rows, fewer than the <lanes> lanes. The largest number of lanes that works is <largest>; write the table with smaller row groups for more.
+~~~
+
+## KRISHIV_ML_LOADER.UNIT_CHANGED
+
+SQLSTATE `22023`.
+
+~~~text
+The ML data loader cannot run: The table no longer matches the plan at <path>: <reason>. Make a new plan; `like` keeps its order settings.
+~~~
+
 ## KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR
 
 SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.

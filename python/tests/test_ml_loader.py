@@ -10,13 +10,14 @@ import sys
 from itertools import chain
 from typing import Any
 
-import numpy as np
-import pyarrow as pa
-import pyarrow.parquet as pq
 import pytest
 
 from krishiv import _native
 from krishiv.ml import LoaderPlan, loader_plan, torch_dataset
+
+np = pytest.importorskip("numpy")
+pa = pytest.importorskip("pyarrow")
+pq = pytest.importorskip("pyarrow.parquet")
 
 ROWS = 4096
 GROUP = 128
@@ -35,7 +36,7 @@ class _Capsule:
         return (1, 0)
 
 
-def _array(capsule: Any) -> np.ndarray:
+def _array(capsule: Any) -> Any:
     return np.from_dlpack(_Capsule(capsule))
 
 

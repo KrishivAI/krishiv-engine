@@ -142,8 +142,9 @@ exclude = [
 
 [tool.ty.analysis]
 # The compiled extension only exists after `maturin develop`; when it is missing
-# (or its stub is), the import is allowed to stay unresolved.
-allowed-unresolved-imports = ["krishiv._native", "pandas"]
+# (or its stub is), the import is allowed to stay unresolved. `torch` is needed by
+# `krishiv.ml.torch_dataset` only and is not a development dependency.
+allowed-unresolved-imports = ["krishiv._native", "pandas", "torch.**"]
 
 # pyspark-client is optional: this test skips without it, so ty may not resolve its imports.
 [[tool.ty.overrides]]
@@ -184,6 +185,15 @@ ignore_errors = true
 module = ["pyspark.*"]
 follow_imports = "skip"
 ignore_missing_imports = true
+
+# PyTorch is optional (`krishiv.ml.torch_dataset`); without it the dataset's base class is untyped.
+[[tool.mypy.overrides]]
+module = ["torch.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["krishiv.ml"]
+disallow_subclassing_any = false
 
 [tool.coverage.paths]
 # The wheel is tested from its installed location; map it back to the source tree so
