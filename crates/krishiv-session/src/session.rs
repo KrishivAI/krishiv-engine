@@ -63,6 +63,7 @@ use crate::sql_functions::{QueryFunctions, SqlFunctions};
 use crate::variables::SessionVariables;
 
 mod builtins_only;
+mod connectors;
 mod context;
 mod lifecycle;
 mod mode;
@@ -168,6 +169,8 @@ pub(crate) struct SessionState {
     pub(crate) python_runtime: Mutex<Option<Arc<dyn krishiv_exec::python_eval::UdfRuntime>>>,
     /// Where persisted Python UDFs are kept (a Connect server's catalog); none for a session alone.
     pub(crate) persisted_functions: Mutex<Option<Arc<dyn crate::python_udfs::PersistedFunctions>>>,
+    /// The connectors written against `krishiv-connector-sdk` this session knows (IE-11d, experimental).
+    pub(crate) connectors: Arc<krishiv_exec::connector::ConnectorRegistry>,
     /// The SQL-bodied functions the session defines.
     pub(crate) sql_functions: SqlFunctions,
     /// The process-wide part of the engine this session runs on.
@@ -1306,6 +1309,10 @@ impl Session {
             ),
             sql: Some(Arc::new(BindingFrontend(Frontend { options: parser }))),
             files: Some(Arc::new(crate::delta::SessionFiles { files, delta })),
+            connectors: Some(Arc::new(krishiv_exec::connector::ConnectorSchemas::new(
+                Arc::clone(&self.state.connectors),
+                krishiv_common::experimental::is_enabled(&config, "connectorSdk"),
+            ))),
             variables: Arc::clone(&variables),
             // `DataFrame::analyzed_for_metadata` / `schema_for_metadata` switch one analysis to
             // `Metadata`; every other analysis may run the plan.

@@ -21,12 +21,8 @@ pub type OpenSession = dyn Fn(Principal, Role) -> Result<Session, KrishivError> 
 /// How long the tools of a caller that sends nothing are kept, and with them its query history.
 const IDLE: Duration = Duration::from_secs(60 * 60);
 
-/// How often idle callers are looked for.
-const SWEEP: Duration = Duration::from_secs(60);
-
-/// The most callers whose tools are kept: one more drops those of the caller longest without a call.
-/// Its running calls finish, and its next call starts a new query history.
-const MAX_CALLERS: usize = 1024;
+/// How many callers' tools are kept. Beyond it the least recently used go first, with their query history.
+const MOST_KEPT: usize = 1024;
 
 /// Whose tools they are: another role or other groups are another caller, so a query history never
 /// crosses a change of rights.
@@ -55,38 +51,11 @@ struct Kept {
     used: Instant,
 }
 
-/// The callers' tools, and when idle ones were last looked for.
-#[derive(Default)]
-struct Callers {
-    kept: HashMap<Key, Kept>,
-    swept: Option<Instant>,
-}
-
-impl Callers {
-    fn tools(&mut self, key: Key, now: Instant, make: impl FnOnce() -> Tools) -> Arc<Tools> {
-        let due = |at: Instant| now.saturating_duration_since(at) >= SWEEP;
-        if self.swept.is_none_or(due) {
-            self.swept = Some(now);
-            self.kept
-                .retain(|_, k| now.saturating_duration_since(k.used) < IDLE);
-        }
-        if let Some(entry) = self.kept.get_mut(&key) {
-            entry.used = now;
-            return Arc::clone(&entry.tools);
-        }
-        if self.kept.len() >= MAX_CALLERS {
-            let oldest = self.kept.iter().min_by_key(|(_, k)| k.used);
-            if let Some(oldest) = oldest.map(|(key, _)| key.clone()) {
-                self.kept.remove(&oldest);
-            }
-        }
-        let tools = Arc::new(make());
-        let entry = Kept {
-            tools: Arc::clone(&tools),
-            used: now,
-        };
-        self.kept.insert(key, entry);
-        tools
+impl Kept {
+    /// Whether a call holds the tools now. Such tools stay: new ones would count the caller's running
+    /// calls from zero.
+    fn in_use(&self) -> bool {
+        Arc::strong_count(&self.tools) > 1
     }
 }
 
@@ -95,7 +64,7 @@ impl Callers {
 pub struct SessionTools {
     sessions: Arc<OpenSession>,
     limits: SessionLimits,
-    callers: Mutex<Callers>,
+    kept: Mutex<HashMap<Key, Kept>>,
 }
 
 impl std::fmt::Debug for SessionTools {
@@ -120,15 +89,31 @@ impl SessionTools {
                 max_cost: limits.max_cost,
                 running: count(limits.concurrent),
             },
-            callers: Mutex::default(),
+            kept: Mutex::default(),
         }
     }
 
     fn of(&self, caller: &McpCaller, now: Instant) -> Arc<Tools> {
-        let mut callers = self.callers.lock().unwrap_or_else(PoisonError::into_inner);
-        callers.tools(Key::of(caller), now, || {
-            Tools::over_sessions(self.source(caller), self.limits)
-        })
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.retain(|_, k| k.in_use() || now.saturating_duration_since(k.used) < IDLE);
+        let key = Key::of(caller);
+        if kept.len() >= MOST_KEPT && !kept.contains_key(&key) {
+            let oldest = kept
+                .iter()
+                .filter(|(_, k)| !k.in_use())
+                .min_by_key(|(_, k)| k.used)
+                .map(|(key, _)| key.clone());
+            // None when a call holds every entry: the map then grows with the running calls only.
+            if let Some(oldest) = oldest {
+                kept.remove(&oldest);
+            }
+        }
+        let entry = kept.entry(key).or_insert_with(|| Kept {
+            tools: Arc::new(Tools::over_sessions(self.source(caller), self.limits)),
+            used: now,
+        });
+        entry.used = now;
+        Arc::clone(&entry.tools)
     }
 
     fn source(&self, caller: &McpCaller) -> SessionSource {
@@ -153,59 +138,71 @@ impl PrincipalTools for SessionTools {
 
 #[cfg(test)]
 mod tests {
-    use krishiv_common::error::InternalError;
-
     use super::*;
+    use krishiv_session::auth::McpIssuer;
 
-    fn key(principal: &str) -> Key {
-        Key {
+    fn caller(principal: &str) -> McpCaller {
+        McpCaller {
             principal: principal.to_owned(),
-            role: Role::Operator,
+            role: Role::Viewer,
             groups: Vec::new(),
+            token_id: "t".to_owned(),
+            issued_at: 0.0,
+            expires_at: 0,
+            issuer: McpIssuer::Local,
         }
     }
 
-    fn tools() -> Tools {
-        let limits = SessionLimits {
-            max_rows: 1,
-            max_bytes: 1,
-            max_seconds: 1.0,
-            max_cost: None,
-            running: 1,
-        };
-        Tools::over_sessions(
-            Arc::new(|| {
-                Err(InternalError {
-                    message: "no session".to_owned(),
-                }
-                .into())
-            }),
-            limits,
-        )
-    }
-
-    #[test]
-    fn a_full_map_drops_the_caller_longest_without_a_call() {
-        let mut callers = Callers::default();
-        let start = Instant::now();
-        let first = callers.tools(key("0"), start, tools);
-        for n in 1..MAX_CALLERS {
-            callers.tools(key(&n.to_string()), start + Duration::from_millis(1), tools);
+    fn tools() -> SessionTools {
+        SessionTools {
+            sessions: Arc::new(|_, _| unreachable!("no call is made")),
+            limits: SessionLimits {
+                max_rows: 1,
+                max_bytes: 1,
+                max_seconds: 1.0,
+                max_cost: None,
+                running: 1,
+            },
+            kept: Mutex::default(),
         }
-        let later = start + Duration::from_secs(1);
-        assert!(Arc::ptr_eq(&first, &callers.tools(key("0"), later, tools)));
-        callers.tools(key("one more"), later, tools);
-        assert_eq!(callers.kept.len(), MAX_CALLERS);
-        assert!(Arc::ptr_eq(&first, &callers.tools(key("0"), later, tools)));
+    }
+
+    fn keeps(tools: &SessionTools, principal: &str) -> bool {
+        let kept = tools.kept.lock().unwrap();
+        kept.contains_key(&Key::of(&caller(principal)))
     }
 
     #[test]
-    fn idle_callers_are_dropped_at_the_next_sweep() {
-        let mut callers = Callers::default();
+    fn the_least_recently_used_tools_not_in_use_go_first() {
+        let tools = tools();
         let start = Instant::now();
-        callers.tools(key("ann"), start, tools);
-        callers.tools(key("bo"), start + IDLE, tools);
-        assert_eq!(callers.kept.len(), 1);
-        assert!(callers.kept.contains_key(&key("bo")));
+        let at = |ms: usize| start + Duration::from_millis(ms as u64);
+        let running = tools.of(&caller("u0"), at(0));
+        for i in 1..MOST_KEPT {
+            tools.of(&caller(&format!("u{i}")), at(i));
+        }
+        // A caller already kept drops nobody, and is now the most recent.
+        tools.of(&caller("u1"), at(MOST_KEPT));
+        assert!(keeps(&tools, "u2"));
+
+        tools.of(&caller("new"), at(MOST_KEPT + 1));
+        assert_eq!(tools.kept.lock().unwrap().len(), MOST_KEPT);
+        assert!(!keeps(&tools, "u2"));
+        for principal in ["u0", "u1", "u3", "new"] {
+            assert!(keeps(&tools, principal), "{principal}");
+        }
+        drop(running);
+    }
+
+    #[test]
+    fn idle_tools_go_unless_a_call_holds_them() {
+        let tools = tools();
+        let start = Instant::now();
+        let running = tools.of(&caller("running"), start);
+        tools.of(&caller("idle"), start);
+        tools.of(&caller("new"), start + IDLE);
+        assert!(keeps(&tools, "running"));
+        assert!(!keeps(&tools, "idle"));
+        drop(running);
     }
 }

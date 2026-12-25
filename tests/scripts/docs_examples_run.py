@@ -11,6 +11,8 @@
   (`spark` is `krishiv.session()` unless the page made one). A statement is a line that starts with `> `
   (Spark's documentation form, the output lines after it are ignored), or else the whole block split at `;`
   line ends. Lines that start with `--` are comments.
+- A ```text block right after a ```sql block (only blank lines between) is the printed result of its last
+  statement, as CSV with a header line and `NULL` for a null. It must equal the rows the run returns.
 - A block marked `<!-- no-run: <reason> -->` on the line before its fence is skipped and counted by reason.
   The bare `<!-- no-run -->` is accepted; its reason is "not given".
 - `tests/scripts/docs_examples_exceptions.txt` lists blocks of generated reference pages that cannot run yet
@@ -25,6 +27,7 @@ Needs `pip install "krishiv[pyarrow]"` in a clean virtualenv; no network.
 The last line of a run is `summary: pages=… blocks_run=… skipped=… failures=…`, then the skip counts per reason.
 """
 
+import csv
 import json
 import os
 import pathlib
@@ -40,6 +43,8 @@ PAGES = [DOCS / "get-started" / "index.md", DOCS / "guides" / "pyspark-migration
 NO_RUN = re.compile(r"^<!-- no-run(?::\s*(.*?))?\s*-->\s*$")
 EXCEPTIONS = pathlib.Path(__file__).with_name("docs_examples_exceptions.txt")
 OPEN_FENCE = re.compile(r"^(\s*)(`{3,})(\S*)")
+# (kind, source, skip_reason, printed_result) of one runnable block.
+Step = tuple[str, str, str | None, str | None]
 
 
 def _closes(line: str, ticks: str) -> bool:
@@ -48,9 +53,10 @@ def _closes(line: str, ticks: str) -> bool:
     return bool(run) and set(run) == {"`"} and len(run) >= len(ticks)
 
 
-def steps(text: str) -> list[tuple[str, str, str | None]]:
-    """Return (kind, source, skip_reason) for each runnable fence, in page order. kind is 'python' or 'sql'."""
-    out: list[tuple[str, str, str | None]] = []
+def steps(text: str) -> list[Step]:
+    """Return a step for each runnable fence, in page order. kind is 'python' or 'sql'."""
+    out: list[Step] = []
+    after_sql = False  # the last thing on the page, blank lines aside, is a ```sql block
     lines = text.split("\n")
     pending: str | None = None
     i = 0
@@ -59,11 +65,13 @@ def steps(text: str) -> list[tuple[str, str, str | None]]:
         mark = NO_RUN.match(line)
         if mark:
             pending = (mark.group(1) or "not given").strip()
+            after_sql = False
             i += 1
             continue
         fence = OPEN_FENCE.match(line)
         if not fence:
             pending = None
+            after_sql = after_sql and not line.strip()
             i += 1
             continue
         indent, ticks, lang = fence.group(1), fence.group(2), fence.group(3)
@@ -77,7 +85,10 @@ def steps(text: str) -> list[tuple[str, str, str | None]]:
         i += 1  # the closing fence
         kind = "python" if lang in ("python", "py") else "sql" if lang == "sql" else None
         if kind:
-            out.append((kind, "\n".join(body), pending))
+            out.append((kind, "\n".join(body), pending, None))
+        elif lang == "text" and after_sql:
+            out[-1] = (*out[-1][:3], "\n".join(body))
+        after_sql = kind == "sql"
         pending = None
     return out
 
@@ -90,6 +101,21 @@ def sql_statements(body: str) -> list[str]:
         return [q.rstrip(";").strip() for q in quoted if q.strip()]
     parts = re.split(r";[ \t]*(?:--[^\n]*)?(?:\n|$)", "\n".join(doc))
     return [p.strip() for p in parts if p.strip()]
+
+
+def _cell(value: Any) -> str:
+    """A value as the docs print it."""
+    if value is None:
+        return "NULL"
+    return str(value).lower() if isinstance(value, bool) else str(value)
+
+
+def check_printed(printed: str, columns: list[str], rows: list[Any]) -> None:
+    """Fail when the result a page prints (CSV with a header) is not the result of the run."""
+    want = list(csv.reader(printed.strip().splitlines()))
+    got = [list(columns), *([_cell(v) for v in row] for row in rows)]
+    if want != got:
+        raise AssertionError(f"the page prints {want}, the run returned {got}")
 
 
 def notebook_cells(nb: pathlib.Path) -> list[str]:
@@ -122,7 +148,7 @@ def _session():
     return krishiv.session()
 
 
-def run_page(label: str, page: list[tuple[str, str, str | None]], exempt: dict[str, str]) -> dict[str, Any]:
+def run_page(label: str, page: list[Step], exempt: dict[str, str]) -> dict[str, Any]:
     """Run one page's steps in one namespace. Every failing block is reported and the rest still run.
 
     A block is exempt when it has an inline `no-run` marker, or when the exceptions file lists its number or `*`.
@@ -130,14 +156,14 @@ def run_page(label: str, page: list[tuple[str, str, str | None]], exempt: dict[s
     """
     result: dict[str, Any] = {"run": 0, "skipped": 0, "failed": 0, "reasons": {}, "stale": [], "failures": []}
     ns: dict = {"__name__": "__docs__"}
-    if any(inline is None for _, _, inline in page):
+    if any(inline is None for _, _, inline, _ in page):
         ns["spark"] = _session()
 
     def skip(reason: str) -> None:
         result["skipped"] += 1
         result["reasons"][reason] = result["reasons"].get(reason, 0) + 1
 
-    for n, (kind, body, inline) in enumerate(page, 1):
+    for n, (kind, body, inline, printed) in enumerate(page, 1):
         if inline is not None:
             skip(inline)
             continue
@@ -146,8 +172,12 @@ def run_page(label: str, page: list[tuple[str, str, str | None]], exempt: dict[s
             if kind == "python":
                 exec(compile(body, f"{label}#{n}", "exec"), ns)
             else:
+                columns, rows = [], []
                 for stmt in sql_statements(body):
-                    ns["spark"].sql(stmt).collect()
+                    df = ns["spark"].sql(stmt)
+                    columns, rows = df.columns, df.collect()
+                if printed is not None:
+                    check_printed(printed, columns, rows)
         except KeyboardInterrupt:
             raise
         except BaseException as exc:  # also SystemExit and a Rust panic, which are not `Exception`s
@@ -215,7 +245,7 @@ def run_one(path: pathlib.Path) -> dict[str, Any]:
 
 def run_child(path: pathlib.Path) -> tuple[dict[str, Any], int, list[str], str]:
     """One page in a fresh interpreter: (result, exit code, its other output lines, its stderr)."""
-    if path.suffix == ".md" and all(inline is not None for _, _, inline in steps(path.read_text(encoding="utf-8"))):
+    if path.suffix == ".md" and all(inline is not None for _, _, inline, _ in steps(path.read_text(encoding="utf-8"))):
         return run_one(path), 0, [], ""  # nothing to run: only its skips are counted
     proc = subprocess.run(
         [sys.executable, "-I", __file__, "--child", str(path)], capture_output=True, text=True, check=False

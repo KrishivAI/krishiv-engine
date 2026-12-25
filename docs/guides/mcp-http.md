@@ -8,6 +8,9 @@ description: "Serve the read-only MCP tools of krishiv server over HTTP: the tok
 (port 8080 by default). An agent then queries the tables of the server under its own principal, with that principal's
 grants. It is off until you turn it on.
 
+`stream_status` and `mv_status` do not see the server's streams and materialized views over HTTP yet: they answer empty
+with `status` `no_runtime`.
+
 Every request needs a signed bearer token that is valid for 15 minutes at most. The static tokens and client
 certificates of the other surfaces are not accepted at `/mcp`.
 
@@ -117,7 +120,8 @@ krishiv auth mcp-revoke --jti <jti>
 
 The first refuses every token of the principal issued up to now, whichever issuer signed it. The second refuses one
 token; `mcp-token` prints its `jti` on standard error. A revoked `jti` is refused from every issuer. Both work from the
-next request on. A call that is already running may finish.
+next request on. A call that is already running is not stopped: it ends normally, at the latest 30 seconds after the
+time limit of a call (`krishiv.mcp.limits.timeout`).
 
 The server has one list for all its endpoints. `--principal` therefore also refuses the principal's static token, client
 certificate and older OpenID Connect tokens on Spark Connect, Flight SQL and the HTTP endpoints. See

@@ -184,7 +184,7 @@ fn a_file_that_is_not_one_p256_key_is_refused() {
         ("two", format!("{good}{good}")),
         ("cut", good.replacen("MIG", "", 1)),
         ("public", good.replace("PRIVATE", "PUBLIC")),
-        ("p384", p384),
+        ("p384", p384.expose_secret().to_owned()),
     ] {
         // The mode of an existing private file is kept.
         let path = keys.make(name);
