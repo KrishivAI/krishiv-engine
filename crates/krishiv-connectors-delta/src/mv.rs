@@ -28,7 +28,8 @@ use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::mv_table::{
-    ConstraintChange, MetadataChange, MvTable, OwnCommit, SinkMark, TableCheck, TableVersion,
+    ConstraintChange, MetadataChange, MvTable, OwnCommit, SinkMark, StoredWriter, TableCheck,
+    TableVersion,
 };
 use serde_json::{Map, Value};
 use url::Url;
@@ -334,11 +335,11 @@ impl DeltaMvTable {
 
     async fn run_newest_own(&self, own: &SinkMark) -> Result<Option<OwnCommit>, KrishivError> {
         let root = self.label();
-        let app = own.delta_app_id();
+        let (app, mark) = (own.delta_app_id(), own.clone());
         let found = self
             .engine
             .delta_blocking(
-                move |e| -> Result<(u64, Option<i64>, String), KrishivError> {
+                move |e| -> Result<(u64, Option<i64>, String, Option<StoredWriter>), KrishivError> {
                     let s = Snapshot::builder_for(&root)
                         .with_cancellation_token(e.kernel_cancellation())
                         .build(e)
@@ -350,11 +351,12 @@ impl DeltaMvTable {
                         s.version(),
                         epoch,
                         s.table_configuration().metadata().id().to_owned(),
+                        crate::commit::writer::stored(e, &s, &mark, &root)?,
                     ))
                 },
             )
             .await??;
-        let (head, Some(epoch), table_id) = found else {
+        let (head, Some(epoch), table_id, writer) = found else {
             return Ok(None);
         };
         let epoch_u = u64::try_from(epoch).map_err(|_| {
@@ -376,7 +378,8 @@ impl DeltaMvTable {
             {
                 return Ok(Some(
                     OwnCommit::new(delta(v), epoch_u, krishiv_tags(&commit))
-                        .with_table_id(table_id),
+                        .with_table_id(table_id)
+                        .with_writer(writer),
                 ));
             }
             version = v.checked_sub(1);

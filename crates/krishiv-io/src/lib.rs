@@ -60,6 +60,7 @@ mod scan;
 mod scan_gate;
 mod schema_map;
 mod shown_path;
+pub mod spark_sink_log;
 pub mod split;
 mod stats;
 mod take;

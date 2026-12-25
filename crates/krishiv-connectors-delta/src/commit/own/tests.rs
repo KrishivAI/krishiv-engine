@@ -7,7 +7,7 @@
 //! ids are compared too. Two fields differ on purpose: `kernelVersion` (the kernel builds nothing
 //! on the own path) and `isBlindAppend` (the own path always writes it, as delta-spark does).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -22,6 +22,7 @@ use delta_kernel::{
     Engine, FilteredEngineData, KernelResult, KernelResultIterator, Snapshot, SnapshotRef,
 };
 use krishiv_exec::CancellationToken;
+use krishiv_exec::mv_table::{MvCommit, SinkLineage, SinkMark, SinkWriter};
 use krishiv_io::{IoConfig, IoScheduler, StoreId};
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use object_store::ObjectStore;
@@ -31,6 +32,7 @@ use url::Url;
 use super::{Stamp, build};
 use crate::commit::actions::{CdcFile, ProtocolChange, TableActions};
 use crate::commit::run::{Prepared, transaction};
+use crate::commit::writer::WriterTxn;
 use crate::commit::{CommitOperation, ReadSet, SinkTxn, StagedCommit, StagedRemoves};
 use crate::engine::eval::create_many;
 use crate::engine::json::encode;
@@ -499,6 +501,11 @@ fn append_is_the_kernels() {
 #[test]
 fn append_with_every_commit_info_field_is_the_kernels() {
     let env = Env::of("partitioned");
+    let mark = SinkMark::from_delta_app_id("00000000-0000-0000-0000-000000000001/s").unwrap();
+    let lineage = SinkLineage::new(SinkWriter::new(None, 7, 2).unwrap());
+    let writer = WriterTxn::of(&MvCommit::new(mark, 4, BTreeMap::new()).with_writer(lineage));
+    let writer = writer.unwrap();
+    let (writer_app, writer_stamp) = (writer.app_id(), writer.stamp());
     let staged = StagedCommit {
         adds: vec![partitioned_adds()],
         idempotency_key: Some("key".to_owned()),
@@ -508,11 +515,15 @@ fn append_with_every_commit_info_field_is_the_kernels() {
             app_id: "query".to_owned(),
             version: 4,
             tags: vec![("krishiv.sink".to_owned(), "s".to_owned())],
+            writer: Some(writer),
         }),
         ..staged()
     };
     let own = assert_parity(env.both(staged));
-    assert_eq!(count(&own, "txn"), 2);
+    // The key's, the sink's and the one that fences other writers of the sink.
+    assert_eq!(count(&own, "txn"), 3);
+    let fence = own.iter().find(|a| a["txn"]["appId"] == json!(writer_app));
+    assert_eq!(fence.unwrap()["txn"]["version"], json!(writer_stamp));
     // A streaming sink's append is blind, as delta-spark's is.
     assert!(is_blind(&own));
 }
@@ -606,7 +617,7 @@ fn injected_actions_are_written() {
             .map(|(k, v)| (k.to_owned(), v.map(str::to_owned)))
             .collect(),
         size: 5,
-        tags: std::collections::BTreeMap::new(),
+        tags: BTreeMap::new(),
     };
     let mut commit = overwrite(vec![partitioned_adds()], env.live());
     commit.actions = TableActions {
@@ -660,6 +671,7 @@ fn refusals_of_the_kernel_are_kept() {
             app_id: crate::commit::idempotency_app_id("k"),
             version: 1,
             tags: Vec::new(),
+            writer: None,
         }),
         ..staged()
     };

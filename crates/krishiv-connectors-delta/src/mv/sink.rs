@@ -61,6 +61,7 @@ use serde_json::Value;
 
 use super::delta_apply::FileGuard;
 use super::{DeltaMvTable, LogState, delta, internal};
+use crate::commit::writer::WriterTxn;
 use crate::commit::{CommitOperation, ReadSet, RetryLimits, SinkTxn, StagedCommit, commit};
 use crate::engine::DeltaEngine;
 use crate::engine::schema::to_kernel_schema;
@@ -486,15 +487,19 @@ impl DeltaMvTable {
     }
 
     /// Whether `snapshot` already holds this sink's mark at its epoch or above (a duplicate).
+    /// Another run's newest commit is refused first.
     async fn holds_mark(
         &self,
         snapshot: &SnapshotRef,
         txn: &SinkTxn,
     ) -> Result<bool, KrishivError> {
         let (s, app, name) = (Arc::clone(snapshot), txn.app_id.clone(), self.label());
-        let epoch = txn.version;
+        let (epoch, writer) = (txn.version, txn.writer.clone());
         self.engine
             .delta_blocking(move |e| {
+                if let Some(writer) = &writer {
+                    writer.check_snapshot(e, &s, &name)?;
+                }
                 s.get_app_id_version(&app, e)
                     .map(|v| v.is_some_and(|v| v >= epoch))
                     .map_err(|err| from_kernel(&err, &name))
@@ -560,13 +565,17 @@ pub(super) fn sink_txn(commit_of: &MvCommit) -> Result<SinkTxn, KrishivError> {
             commit_of.epoch()
         ))
     })?;
+    let writer = WriterTxn::of(commit_of);
+    let mut tags = vec![(
+        DELTA_MV_SOURCE_VERSIONS.to_owned(),
+        commit_of.source_versions_json(),
+    )];
+    tags.extend(writer.as_ref().map(WriterTxn::tag));
     Ok(SinkTxn {
         app_id: commit_of.mark().delta_app_id(),
         version,
-        tags: vec![(
-            DELTA_MV_SOURCE_VERSIONS.to_owned(),
-            commit_of.source_versions_json(),
-        )],
+        tags,
+        writer,
     })
 }
 

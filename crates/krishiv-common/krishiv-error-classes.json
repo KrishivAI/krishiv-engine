@@ -735,6 +735,13 @@
     ],
     "sqlState" : "42501"
   },
+  "KRISHIV_SINK_WRITER_CONFLICT" : {
+    "message" : [
+      "Another run of the query commits to the table <table> as the <sink>: the newest commit was written by <stored>, this run is <writer>. Nothing was committed. Stop one of the two runs; a restored copy that is to go on beside the original needs its own query id and table."
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
+  },
   "KRISHIV_SPILL_CAP_EXCEEDED" : {
     "message" : [
       "Spilling <requestedBytes> more bytes would exceed the spill limit of <capBytes> bytes (<usedBytes> bytes are in use). Increase \"krishiv.spill.maxBytes\" or run fewer spilling queries at once."

@@ -282,13 +282,16 @@ fn add(files: &RecordBatch, data_change: bool) -> KernelResult<RecordBatch> {
     f.action("add")
 }
 
-/// The `txn` actions: the idempotency key's, then the streaming sink's.
+/// The `txn` actions: the idempotency key's, the streaming sink's, then the sink's writer's.
 fn txns(p: &Prepared, stamp: &Stamp) -> KernelResult<Option<RecordBatch>> {
     let key = p.staged.idempotency_key.as_deref();
     let ids: Vec<(String, i64)> = key
         .map(|k| (idempotency_app_id(k), 1))
         .into_iter()
-        .chain(p.staged.sink.iter().map(|s| (s.app_id.clone(), s.version)))
+        .chain(p.staged.sink.iter().flat_map(|s| {
+            let writer = s.writer.as_ref().map(|w| (w.app_id(), w.stamp()));
+            std::iter::once((s.app_id.clone(), s.version)).chain(writer)
+        }))
         .collect();
     if ids.is_empty() {
         return Ok(None);

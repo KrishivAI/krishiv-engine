@@ -484,6 +484,7 @@ impl Loop<'_> {
             delete_all(self.cx.io, new, &[]).await;
             return Ok(current);
         }
+        self.check_writer(&current)?;
         // An explicit start validates the first attempt too (Java's
         // `validate` runs on every `apply`); S0 itself has nothing between.
         if self.validation.start.is_some() {
@@ -595,6 +596,7 @@ impl Loop<'_> {
                             return Ok(m);
                         }
                         self.resolve(&m);
+                        self.check_writer(&m)?;
                         self.check_rebase(&m)?;
                         self.validate(&m).await?;
                         current = m;
@@ -687,6 +689,7 @@ impl Loop<'_> {
                 return Ok(Probe::Found(m));
             }
             self.resolve(&m);
+            self.check_writer(&m)?;
             if matches!(self.head(&m), Some(head) if head != base) {
                 return Ok(Probe::Moved(m));
             }
@@ -701,7 +704,9 @@ impl Loop<'_> {
     /// replayed write, R:S1); an MV sink's replay by [`Validation::replay_in`]. Nothing in a replaced table (another UUID than
     /// S0's): a replacement carrying this write's key or id is not this
     /// table, and [`Self::check_rebase`] refuses it next. An MV sink's key
-    /// is its mark at its epoch or above ([`Validation::own_mark`]).
+    /// is its mark at its epoch or above ([`Validation::own_mark`]), and only while the sink's
+    /// newest commit is of its lineage: another run's commit is no replay
+    /// ([`Self::check_writer`] then refuses the write).
     ///
     /// # Errors
     /// `KRISHIV_ICEBERG_COMMIT_CONFLICT` when this write's snapshot id is
@@ -728,6 +733,9 @@ impl Loop<'_> {
         let by_id = m.snapshot_by_id(self.snapshot_id).map(AsRef::as_ref);
         if let Some(s) = by_id.filter(|s| ours(s)) {
             return Ok(Some(s));
+        }
+        if self.check_writer(m).is_err() {
+            return Ok(None);
         }
         // An MV sink's replay first (its epoch before a later one, design §3.2 step 5), else
         // the lowest id carrying this write's key.
@@ -805,6 +813,18 @@ impl Loop<'_> {
         if let Some(head) = self.head(m) {
             self.unresolved.retain(|base| *base == head);
         }
+    }
+
+    /// The sink's newest commit in `m` must be of this write's lineage
+    /// ([`Validation::admit_writer`]). Runs after [`Self::found`] and [`Self::resolve`]: this
+    /// write's own snapshot is absent, so an attempt whose base the branch left is settled.
+    fn check_writer(&self, m: &TableMetadata) -> Result<(), End> {
+        if m.uuid().to_string() != self.s0_uuid {
+            return Ok(());
+        }
+        self.validation
+            .admit_writer(m, self.ids.branch, &self.table.name())
+            .map_err(End::Error)
     }
 
     /// §7.3 step 4a.0 for an append: a rebase across a v2 → v3 upgrade only.

@@ -451,7 +451,10 @@ pub(crate) fn newest_own(
             tags.sort();
             return Ok(Some(
                 OwnCommit::new(at(metadata, ref_name, s.snapshot_id()), epoch, tags)
-                    .with_table_id(metadata.uuid().to_string()),
+                    .with_table_id(metadata.uuid().to_string())
+                    .with_writer(super::validate::stored_writer(
+                        &s.summary().additional_properties,
+                    )),
             ));
         }
         next = s
