@@ -20,7 +20,8 @@
 //!
 //! Large builds (lever J2): a build of more than [`SMALL_ROWS`] rows (J1's
 //! cap) is refused from the range of its key ([`KeyRange`], folded by the
-//! build sink as it stores rows) before any per-row work, and is indexed
+//! build sink as it stores rows: a span that does not fit, or whose slots
+//! exceed the [`DirectBudget`]) before any per-row work, and is indexed
 //! only once the probe drivers together have probed [`PROBE_FACTOR`] times
 //! its rows on the hashed path (`probe.rs` `direct_index`), so a short
 //! probe never pays for an index of a large build. The probe switches
@@ -36,10 +37,10 @@
 //! spill scope, a thirty-second of the query's memory limit (at least J1's
 //! 384 KiB, at most [`MAX_BUDGET_BYTES`], 72 MiB), so the index never holds
 //! more than a small share of what the query's spilling operators can use.
-//! A build without a spill scope (the broadcast build shared by a worker's
-//! tasks, `broadcast.rs`, which keeps its tables and memory for the job's
-//! life and cannot give them back) keeps J1's limits: at most
-//! [`SMALL_ROWS`] rows, 128 KiB of slots and 256 KiB of payload.
+//! Every build without a spill scope (such as the broadcast build shared by
+//! a worker's tasks, `broadcast.rs`, which keeps its tables and memory for
+//! the job's life and cannot give them back) keeps J1's limits: at most
+//! [`SMALL_ROWS`] rows and 384 KiB of slots and payload together.
 //!
 //! Build payload (perf lever P3): a direct build whose level-0 tables hold
 //! at most [`MAX_PAYLOAD_BYTES`] (and whose decoded payload fits the
@@ -196,7 +197,7 @@ impl Direct {
         }
         // Past lever J1's cap, refused from the build's key range before
         // any per-row work (lever J2).
-        if rows > SMALL_ROWS && !range.fits(rows) {
+        if rows > SMALL_ROWS && !range.fits(rows, budget) {
             return None;
         }
         let building = rows.saturating_mul(BUILD_BYTES_PER_ROW);
@@ -424,15 +425,19 @@ impl KeyRange {
     }
 
     /// Whether a direct index of `rows` build rows over this range may
-    /// fit ([`span_fits`]); an unknown or empty range does not.
-    pub(crate) fn fits(self, rows: usize) -> bool {
+    /// fit ([`span_fits`]) with its slots within `budget`'s bytes; an
+    /// unknown or empty range does not.
+    pub(crate) fn fits(self, rows: usize, budget: DirectBudget) -> bool {
         let Self::Span(lo, hi) = self else {
             return false;
         };
         hi.checked_sub(lo)
             .and_then(|d| usize::try_from(d).ok())
             .and_then(|d| d.checked_add(1))
-            .is_some_and(|span| span_fits(span, rows))
+            .is_some_and(|span| {
+                span_fits(span, rows)
+                    && span.saturating_mul(std::mem::size_of::<u64>()) <= budget.bytes
+            })
     }
 }
 
@@ -825,12 +830,24 @@ mod tests {
         assert_eq!(a.merge(KeyRange::Unknown), KeyRange::Unknown);
 
         // Four slots a row, at most MAX_SLOTS; unknown and empty never fit.
-        assert!(KeyRange::Span(0, 19_999).fits(5_000));
-        assert!(!KeyRange::Span(0, 20_000).fits(5_000));
-        assert!(!KeyRange::Span(0, 1 << 20).fits(1 << 20));
-        assert!(!KeyRange::Span(i64::MIN, i64::MAX).fits(1 << 20));
-        assert!(!KeyRange::Unknown.fits(10));
-        assert!(!KeyRange::Empty.fits(10));
+        let all = DirectBudget::of_limit(None);
+        assert!(KeyRange::Span(0, 19_999).fits(5_000, all));
+        assert!(!KeyRange::Span(0, 20_000).fits(5_000, all));
+        assert!(!KeyRange::Span(0, 1 << 20).fits(1 << 20, all));
+        assert!(!KeyRange::Span(i64::MIN, i64::MAX).fits(1 << 20, all));
+        assert!(!KeyRange::Unknown.fits(10, all));
+        assert!(!KeyRange::Empty.fits(10, all));
+        // 20,000 slots (160,000 bytes) fit the 384 KiB floor of a 1 MiB
+        // limit but not a 100 KiB budget; 12,800 slots (100 KiB) do.
+        let floor = DirectBudget::of_limit(Some(1 << 20));
+        assert_eq!(floor.bytes, 384 * 1024);
+        assert!(KeyRange::Span(0, 19_999).fits(5_000, floor));
+        let tight = DirectBudget {
+            rows: MAX_ROWS,
+            bytes: 100 * 1024,
+        };
+        assert!(!KeyRange::Span(0, 19_999).fits(5_000, tight));
+        assert!(KeyRange::Span(0, 12_799).fits(5_000, tight));
     }
 
     /// An empty index holding a reservation of a pool limited to `limit`.
