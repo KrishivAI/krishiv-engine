@@ -266,20 +266,19 @@ fn fields_missing_from_the_file_print_as_spark_converts_them() {
         .replace("\\n", "\n");
     let f = |n: &str, t: DataType| Field::new(n, t, true);
     let us = arrow_schema::TimeUnit::Microsecond;
-    // The legacy carriers and the canonical ones (`krishiv_types::arrow`:
-    // `BinaryView`, `Utf8View`, `Decimal64` up to 18 digits) print alike.
-    for canonical in [false, true] {
-        let (bin, utf8) = if canonical {
-            (DataType::BinaryView, DataType::Utf8View)
-        } else {
+    // The legacy carriers, the canonical ones (`krishiv_types::arrow`:
+    // `BinaryView`, `Utf8View`, `Decimal64` up to 18 digits) and `Decimal32`
+    // (up to 9 digits, which `krishiv_types::arrow` also accepts) print alike.
+    for carriers in ["legacy", "canonical", "decimal32"] {
+        let (bin, utf8) = if carriers == "legacy" {
             (DataType::Binary, DataType::Utf8)
+        } else {
+            (DataType::BinaryView, DataType::Utf8View)
         };
-        let dec = |p: u8, s: i8| {
-            if canonical && p <= 18 {
-                DataType::Decimal64(p, s)
-            } else {
-                DataType::Decimal128(p, s)
-            }
+        let dec = |p: u8, s: i8| match carriers {
+            "decimal32" if p <= 9 => DataType::Decimal32(p, s),
+            "canonical" | "decimal32" if p <= 18 => DataType::Decimal64(p, s),
+            _ => DataType::Decimal128(p, s),
         };
         let v = DataType::Struct(Fields::from(vec![
             f("value", bin),
@@ -308,7 +307,7 @@ fn fields_missing_from_the_file_print_as_spark_converts_them() {
         ]));
         let requested = Schema::new(vec![Field::new("v", v, true)]);
         let msg = message(check(&annotated_groups(&descr()), &requested, false).unwrap_err());
-        assert_eq!(msg, want, "canonical={canonical}");
+        assert_eq!(msg, want, "carriers={carriers}");
     }
 }
 
@@ -528,4 +527,84 @@ fn a_read_type_that_stops_before_the_path_is_not_checked() {
     let odd = Schema::new(vec![Field::new("a", map, true)]);
     let value = [Step::Field("a".to_owned()), Step::Value];
     assert_eq!(super::requested_at(&odd, &value, true), None);
+}
+
+/// The metadata cache weighs a footer by `heap_size`: the root names and the
+/// annotated groups' owned paths count, the shared schema nodes do not.
+#[test]
+fn variant_sets_count_their_owned_bytes() {
+    use crate::parquet::variant::Variants;
+    assert_eq!(Variants::default().heap_size(), 0);
+    let annotated = annotated_groups(&descr());
+    // `v`, `s.x`, `l.element`, `m.value`: at least one step each, and the
+    // field names `v`, `s`, `x`, `l`, `m` owned.
+    let lower = annotated.len() * std::mem::size_of::<super::Annotated>()
+        + 4 * std::mem::size_of::<Step>()
+        + "vsxlm".len();
+    let groups = Variants {
+        roots: std::collections::HashSet::new(),
+        annotated,
+    };
+    let only_groups = groups.heap_size();
+    assert!(only_groups >= lower, "{only_groups} < {lower}");
+    let mut with_roots = groups;
+    with_roots.roots.insert("v".repeat(40));
+    let more = with_roots.heap_size() - only_groups;
+    assert!(
+        more >= 40 + std::mem::size_of::<String>(),
+        "a 40-byte root name adds {more}"
+    );
+}
+
+/// An annotated footer weighs more in the cache than the same schema
+/// without the annotation, by at least its variants' own bytes.
+#[test]
+fn an_annotated_footer_weighs_its_variant_paths() {
+    use crate::format::FileMetadata;
+    use crate::options::FormatOptions;
+    use crate::parquet::ParquetFormat;
+    use parquet::file::metadata::ParquetMetaDataReader;
+    use parquet::file::writer::SerializedFileWriter;
+
+    let heap = |logical: Option<LogicalType>| {
+        let v = |name: &str| {
+            Arc::new(
+                Type::group_type_builder(name)
+                    .with_repetition(Repetition::OPTIONAL)
+                    .with_logical_type(logical.clone())
+                    .with_fields(vec![binary("value"), binary("metadata")])
+                    .build()
+                    .unwrap(),
+            )
+        };
+        let root = Type::group_type_builder("spark_schema")
+            .with_fields(vec![
+                v("v"),
+                group("a_long_struct_name", None, vec![v("x")]),
+            ])
+            .build()
+            .unwrap();
+        let mut buf = Vec::new();
+        SerializedFileWriter::new(&mut buf, Arc::new(root), Arc::default())
+            .unwrap()
+            .close()
+            .unwrap();
+        let bytes = bytes::Bytes::from(buf);
+        let meta = ParquetMetaDataReader::new()
+            .parse_and_finish(&bytes)
+            .unwrap();
+        let o = FormatOptions::defaults(crate::format::FileFormat::options(&ParquetFormat));
+        let described = ParquetFormat::describe(&Arc::new(meta), bytes.len() as u64, &o).unwrap();
+        (described.heap_size(), described.variants.heap_size())
+    };
+    let (plain, plain_variants) = heap(None);
+    let (annotated, variants) = heap(Some(LogicalType::Variant(VariantType {
+        specification_version: Some(1),
+    })));
+    assert_eq!(plain_variants, 0);
+    assert!(variants >= "a_long_struct_name".len(), "{variants}");
+    assert!(
+        annotated >= plain + variants,
+        "{annotated} < {plain} + {variants}"
+    );
 }
