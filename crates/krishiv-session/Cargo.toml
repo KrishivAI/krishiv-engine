@@ -168,7 +168,7 @@ name = "delta_tables"
 required-features = ["delta"]
 
 [[test]]
-name = "lance_alter"
+name = "lance_index"
 required-features = ["lance"]
 
 [[test]]

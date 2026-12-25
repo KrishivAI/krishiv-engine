@@ -50,7 +50,7 @@ fn names(table: &LanceTable) -> Vec<String> {
     schema.fields().iter().map(|f| f.name().clone()).collect()
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn existing_rows_read_added_columns_as_null() {
     let dir = tempfile::tempdir().unwrap();
     table(dir.path()).await;
@@ -80,7 +80,7 @@ async fn existing_rows_read_added_columns_as_null() {
     assert_eq!(names(&old), ["id", "s"]);
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn renames_moves_drops_and_comments_keep_the_values() {
     let dir = tempfile::tempdir().unwrap();
     table(dir.path()).await;
@@ -138,7 +138,7 @@ async fn renames_moves_drops_and_comments_keep_the_values() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn properties_and_the_table_comment_are_configuration() {
     let dir = tempfile::tempdir().unwrap();
     table(dir.path()).await;
@@ -167,7 +167,7 @@ async fn properties_and_the_table_comment_are_configuration() {
     assert_eq!(error.error_class(), expected);
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_change_planned_on_an_older_version_never_undoes_a_newer_one() {
     let dir = tempfile::tempdir().unwrap();
     table(dir.path()).await;
