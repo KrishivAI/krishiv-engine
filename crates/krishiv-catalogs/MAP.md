@@ -134,6 +134,14 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   again, a path read never signed with the vended key (`vended_prefix_does_not_open_path_reads`), remote signing
   refused, `vended_secrets_never_shown`; time moves by the cache's `VendedClock` (`VendedCache::with_clock`, the test factory `ClockedFactory`), never by sleeping). Feature `testing` exports the stand-in and `write_s3_table` for other crates' tests
   (krishiv-connect-server `tests/delegated_catalog.rs`: `vended_blocks_not_shared_across_delegated_users`, `catalog_mode_matrix`).
+- `src/declared/store_options.rs` `allowConfigKeys` of a declared Iceberg REST catalog with vended storage: `STORE_KEYS` maps the
+  three keys (`s3.endpoint`, `s3.path-style-access`, `client.region`) one by one onto `fs.s3a.*` read options, never a generic
+  pass-through; `check_allowed` refuses any other key at startup. `StoreOptions` is built per `loadTable` answer; highest first:
+  the config of the longest matching credential prefix, the table `config`, `/v1/config` `overrides`, the session's
+  `fs.s3a.*` (`StoreOptions::under`), the `/v1/config` `defaults`; an option given for the read wins over all. `loadCredentials` and refresh answers change none of it. `/v1/config` is
+  asked for only when keys are allowed. The egress rule still decides whether the endpoint may be dialled, and only
+  `VendedPaths` applies the options, so no other credential reaches a catalog's endpoint. Tests:
+  `declared/store_options_tests.rs`, the procedure in `declared/vended_write_tests.rs`
 - `src/declared/sql.rs` (features `session` + `sqlite`; IF-2a PR 1) `IcebergSqlFactory`, the `sql` factory (`CatalogType::Sqlite`, also
   spelled `sqlite`, Spark's `type = jdbc`): `uri` `sqlite:///path` or `jdbc:sqlite:path` (`iceberg_sql::sqlite_path`), in server mode
   absolute and under `allowedRoots`; `option.catalogName` (default the declared name); no `auth`, no vended storage. The file opens

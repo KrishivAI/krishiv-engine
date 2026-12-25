@@ -408,6 +408,43 @@ fn empty_tenants_fails_startup() {
     assert!(text.contains("krishiv.catalog.m.tenants"), "{text}");
 }
 
+/// `allowConfigKeys` is read only by an `iceberg-rest` catalog with vended storage; anywhere else it would be
+/// accepted and do nothing.
+#[test]
+fn allow_config_keys_needs_a_vended_iceberg_rest_catalog() {
+    let refused = |settings: &[(&str, &str)], keys: &str| {
+        let mut all = settings.to_vec();
+        all.push(("krishiv.catalog.m.allowConfigKeys", keys));
+        let text = err(&all, DeclMode::Embedded);
+        assert!(text.contains("krishiv.catalog.m.allowConfigKeys"), "{text}");
+    };
+    let rest = [
+        ("krishiv.catalog.m.type", "iceberg-rest"),
+        ("krishiv.catalog.m.uri", "http://localhost:1"),
+    ];
+    let vended = [rest[0], rest[1], ("krishiv.catalog.m.storage", "vended")];
+    refused(&[("krishiv.catalog.m.type", "memory")], "s3.endpoint");
+    refused(&rest, "s3.endpoint");
+    refused(
+        &[
+            ("krishiv.catalog.m.type", "unity"),
+            ("krishiv.catalog.m.uri", "http://localhost:1"),
+            ("krishiv.catalog.m.storage", "vended"),
+        ],
+        "s3.endpoint",
+    );
+    refused(&vended, " , ");
+
+    let mut accepted = vended.to_vec();
+    accepted.push((
+        "krishiv.catalog.m.allowConfigKeys",
+        " s3.endpoint , client.region",
+    ));
+    let decls = parse(&accepted, DeclMode::Embedded).unwrap();
+    let keys: Vec<_> = decls.catalogs[0].allow_config_keys.iter().collect();
+    assert_eq!(keys, ["client.region", "s3.endpoint"]);
+}
+
 #[test]
 fn catalog_hidden_from_other_tenant() {
     let decls = parse(
