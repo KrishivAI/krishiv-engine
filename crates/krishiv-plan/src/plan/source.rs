@@ -55,7 +55,8 @@ pub enum ReadSource {
     /// to a [`Scan`] with the Arrow schema's columns.
     Local(crate::LocalRelation),
     /// A table read through a connector registered with the experimental
-    /// connector SDK (`krishiv-connector-sdk`, `krishiv.experimental.connectorSdk`).
+    /// connector SDK (`krishiv-connector-sdk`, `krishiv.experimental.connectorSdk`),
+    /// or a stream read through a source registered on the engine runtime.
     /// Local only in 0.4: the plan codec refuses it
     /// (`KRISHIV_CONNECTOR_UNAVAILABLE`).
     #[non_exhaustive]

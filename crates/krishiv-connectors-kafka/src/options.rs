@@ -470,7 +470,7 @@ fn assign_partitions(text: &str) -> Result<Vec<(String, i32)>> {
 }
 
 /// The client's name of a `kafka.*` option; `None` for every other option.
-fn client_option(option: &str) -> Option<&str> {
+pub(crate) fn client_option(option: &str) -> Option<&str> {
     let (prefix, name) = (option.get(..6)?, option.get(6..)?);
     (prefix.eq_ignore_ascii_case("kafka.") && !name.is_empty()).then_some(name)
 }

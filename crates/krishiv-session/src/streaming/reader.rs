@@ -111,11 +111,15 @@ impl DataStreamReader {
     ///
     /// # Errors
     /// As Spark at `load`: `DATA_SOURCE_NOT_FOUND`; a file source with no path or no schema; a schema
-    /// for a source that has its own. `KRISHIV_UNSUPPORTED_FEATURE` for a source that cannot be
-    /// streamed yet.
+    /// for a source that has its own. The option errors of a connector's source
+    /// ([`crate::stream_sources`]). `KRISHIV_UNSUPPORTED_FEATURE` for a source that cannot be
+    /// streamed yet, or whose connector this runtime does not have.
     pub fn load(mut self) -> Result<DataFrame, KrishivError> {
         let name = super::provider(&self.format);
-        if !is_known(&name) {
+        // A connector's name is matched ignoring case, also one Spark does not know.
+        let lower = name.to_ascii_lowercase();
+        let connector = self.session.runtime().stream_sources.get(&lower).cloned();
+        if connector.is_none() && !is_known(&name) {
             return Err(DataSourceNotFound {
                 provider: self.format,
             }
@@ -141,6 +145,13 @@ impl DataStreamReader {
             self.options.retain(|k, _| !k.eq_ignore_ascii_case("path"));
             let source =
                 ReadSource::files(name, vec![path], self.options).with_schema(schema.clone());
+            (source, schema)
+        } else if let Some(factory) = connector {
+            let schema = factory.schema(&self.options, self.schema.as_ref())?;
+            let mut source = ReadSource::connector(lower, self.options);
+            if let Some(user) = self.schema {
+                source = source.with_schema(user);
+            }
             (source, schema)
         } else {
             return Err(super::unsupported(format!("reading a stream of `{name}`")));

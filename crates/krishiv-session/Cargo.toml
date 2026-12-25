@@ -160,6 +160,10 @@ name = "streaming_queries"
 required-features = ["streaming"]
 
 [[test]]
+name = "stream_sources"
+required-features = ["streaming"]
+
+[[test]]
 name = "delta_tables"
 required-features = ["delta"]
 

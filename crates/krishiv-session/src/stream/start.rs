@@ -87,13 +87,13 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     let plan = session.physical_stream(&analysis.analyzed, &analysis.env)?;
     let mut facts = None;
     let lowered = lower(&plan, &session.stream_worker(&analysis.env), |scan| {
-        let (binding, found) = source(scan)?;
+        let (binding, found) = source(&session, scan)?;
         facts = Some(found);
         Ok(binding)
     })?;
     let facts =
         facts.ok_or_else(|| crate::partitions::internal("a lowered query has no source".into()))?;
-    let schema = lowered.schema().clone();
+    let schema = Arc::clone(lowered.schema());
     let shown = matches!(request.target, Target::Memory)
         .then(|| request.name.clone())
         .flatten();
@@ -157,7 +157,10 @@ fn recheck(df: &DataFrame, reads: &Arc<OnceLock<Vec<SecurableUse>>>) -> Recheck 
 }
 
 /// The running source of a scan. A source this build cannot run is refused by its name.
-fn source(scan: &StreamSourcePlan) -> Result<(SourceBinding, SourceFacts), KrishivError> {
+fn source(
+    session: &Session,
+    scan: &StreamSourcePlan,
+) -> Result<(SourceBinding, SourceFacts), KrishivError> {
     let id = SourceId(0);
     match &scan.source {
         ReadSource::Files {
@@ -183,10 +186,51 @@ fn source(scan: &StreamSourcePlan) -> Result<(SourceBinding, SourceFacts), Krish
         ReadSource::Table { .. } => Err(crate::streaming::unsupported(
             "running a streaming query over a table".into(),
         )),
+        ReadSource::Connector { name, options, .. } => {
+            let sources = &session.runtime().stream_sources;
+            let factory = sources.get(name).ok_or_else(|| {
+                crate::streaming::unsupported(format!(
+                    "running a streaming query over the `{name}` source"
+                ))
+            })?;
+            let built = factory.build(id, options, sources.deps())?;
+            let columns = columns(name, &built.source.schema(), scan)?;
+            let facts = SourceFacts {
+                id,
+                name: built.description,
+                supports_available_now: built.source.supports_available_now(),
+                read_limit: built.read_limit,
+            };
+            let source = built.source;
+            Ok((SourceBinding { source, columns }, facts))
+        }
         _ => Err(crate::streaming::unsupported(
             "running a streaming query over this source".into(),
         )),
     }
+}
+
+/// The place of each scanned column in the schema of the connector `name`'s source.
+fn columns(
+    name: &str,
+    schema: &SchemaRef,
+    scan: &StreamSourcePlan,
+) -> Result<Vec<usize>, KrishivError> {
+    scan.output
+        .iter()
+        .map(|column| {
+            let found = schema
+                .fields()
+                .iter()
+                .position(|f| f.name() == &*column.name);
+            found.ok_or_else(|| {
+                crate::partitions::internal(format!(
+                    "the `{name}` source has no column `{}` it declared",
+                    column.name
+                ))
+            })
+        })
+        .collect()
 }
 
 /// The sink of a request, made when the query has its id: a fresh memory sink replaces the table of its name.

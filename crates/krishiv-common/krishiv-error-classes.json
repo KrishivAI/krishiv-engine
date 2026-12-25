@@ -121,6 +121,12 @@
     ],
     "sqlState" : "57014"
   },
+  "KRISHIV_CONNECTOR_DUPLICATE" : {
+    "message" : [
+      "The connector <connector> cannot be registered as a <role>: that name is already taken. Give the connector another name, or register it once."
+    ],
+    "sqlState" : "42710"
+  },
   "KRISHIV_CONNECTOR_INVALID_OPTION" : {
     "message" : [
       "The connector <connector> rejected its options: <message>"
@@ -452,6 +458,12 @@
       "The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>"
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST" : {
+    "message" : [
+      "<message>"
+    ],
+    "sqlState" : "22000"
   },
   "KRISHIV_KAFKA_CLIENT_ERROR" : {
     "message" : [

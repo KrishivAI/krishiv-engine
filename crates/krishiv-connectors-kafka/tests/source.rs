@@ -489,6 +489,92 @@ async fn deleted_partitions_are_data_loss() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn available_now_reads_in_limited_batches_up_to_its_targets() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 2);
+    fill(&broker, "t", 0, 10).await;
+    fill(&broker, "t", 1, 30).await;
+    let source = source(
+        &broker,
+        &[("subscribe", "t"), ("maxOffsetsPerTrigger", "20")],
+    );
+    assert!(source.supports_available_now());
+    let mut at = BTreeMap::from([(split("t-0"), offset(0)), (split("t-1"), offset(0))]);
+    let targets = source.prepare_available_now(&at).await.expect("targets");
+    let ends = |o: &BTreeMap<SplitId, SourceOffset>| o.values().map(decode).collect::<Vec<_>>();
+    assert_eq!(ends(&targets), [10, 30], "the targets are not limited");
+
+    // Records that arrive after the start are not read.
+    fill(&broker, "t", 0, 5).await;
+    for expected in [[5, 15], [10, 30], [10, 30]] {
+        at = source
+            .latest_offset_until(&at, &ReadLimit::All, &targets)
+            .await
+            .expect("next batch");
+        assert_eq!(ends(&at), expected);
+    }
+
+    // A split without a target stays where it is.
+    let start = BTreeMap::from([(split("t-0"), offset(2)), (split("t-1"), offset(3))]);
+    let only = BTreeMap::from([(split("t-0"), offset(4))]);
+    let until = source
+        .latest_offset_until(&start, &ReadLimit::All, &only)
+        .await
+        .expect("next batch");
+    assert_eq!(ends(&until), [4, 3]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn available_now_fails_when_its_targets_are_lost() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    broker.create_topic("u", 1);
+    fill(&broker, "t", 0, 10).await;
+    // Spark fails here whatever `failOnDataLoss` says.
+    let source = source(
+        &broker,
+        &[
+            ("subscribe", "t,u"),
+            ("failOnDataLoss", "false"),
+            ("fetchOffset.numRetries", "1"),
+        ],
+    );
+    let start = BTreeMap::from([(split("t-0"), offset(0)), (split("u-0"), offset(0))]);
+    let targets = source.prepare_available_now(&start).await.expect("targets");
+
+    broker.truncate("t", 0, 4).expect("truncate");
+    let e = source
+        .latest_offset_until(&start, &ReadLimit::All, &targets)
+        .await
+        .expect_err("shorter than the target");
+    assert_eq!(class(&e), ErrorClass::KrishivKafkaAvailableNowOffsetsLost);
+    assert!(
+        e.message().contains(
+            "latest offset: Map(t-0 -> 4, u-0 -> 0), end offset: Map(t-0 -> 10, u-0 -> 0)"
+        ),
+        "{}",
+        e.message()
+    );
+
+    assert!(broker.delete_topic("t"));
+    broker.create_topic("t", 1);
+    let gone = BTreeMap::from([(split("t-1"), offset(0)), (split("u-0"), offset(0))]);
+    let e = source
+        .latest_offset_until(&gone, &ReadLimit::All, &gone)
+        .await
+        .expect_err("a partition is gone");
+    // KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST
+    assert_eq!(class(&e), ErrorClass::KrishivKafkaAvailableNowOffsetsLost);
+    assert!(
+        e.message().contains(
+            "latest offset: Set(t-0, u-0), topic-partitions for end offset: Set(t-1, u-0)"
+        ),
+        "{}",
+        e.message()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_truncated_partition_is_data_loss() {
     let broker = FakeBroker::start().await.expect("broker");
     broker.create_topic("t", 1);
