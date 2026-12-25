@@ -34,7 +34,8 @@ fn open(
     groups: Range<u32>,
     from: Option<&StateSnapshot>,
 ) -> Box<dyn StateHandle> {
-    block_on(be.open(n, groups, from)).unwrap_or_else(|e| panic!("open: {e}"))
+    block_on(be.open(n, groups, from.map_or(&[], std::slice::from_ref)))
+        .unwrap_or_else(|e| panic!("open: {e}"))
 }
 
 fn get(h: &dyn StateHandle, key: &Bytes, at: u64) -> Option<Bytes> {
@@ -194,7 +195,7 @@ fn restore_refuses_a_foreign_snapshot() {
     let mut h = open(&be, &n, 0..8, None);
     let snap = commit(&mut *h, 1);
     let refused = |s: &StateSnapshot, groups: Range<u32>, ns: &StateNamespace| {
-        block_on(be.open(ns, groups, Some(s))).is_err()
+        block_on(be.open(ns, groups, std::slice::from_ref(s))).is_err()
     };
     assert!(refused(&snap, 0..9, &n), "range wider than the snapshot");
     assert!(refused(&snap, 0..8, &ns("other")), "other namespace");
@@ -230,11 +231,11 @@ fn restore_refuses_a_foreign_snapshot() {
     assert!(refused(&short, 0..8, &n), "malformed handle");
     let (start, end) = (4, 3);
     assert!(
-        block_on(be.open(&n, start..end, None)).is_err(),
+        block_on(be.open(&n, start..end, &[])).is_err(),
         "reversed range"
     );
     assert!(
-        block_on(be.open(&n, 0..KEY_GROUPS + 1, None)).is_err(),
+        block_on(be.open(&n, 0..KEY_GROUPS + 1, &[])).is_err(),
         "range past KEY_GROUPS"
     );
 }

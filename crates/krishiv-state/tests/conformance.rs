@@ -57,7 +57,7 @@ fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
 }
 
 async fn open(be: &dyn StateBackend, groups: Range<u32>, from: Option<&StateSnapshot>) -> Handle {
-    be.open(&ns(), groups, from)
+    be.open(&ns(), groups, from.map_or(&[], std::slice::from_ref))
         .await
         .unwrap_or_else(|e| panic!("open: {e}"))
 }
@@ -222,11 +222,26 @@ async fn a_damaged_or_foreign_snapshot_is_a_hard_error() {
         let s = commit(&mut *h, 1).await;
         let mut bad = s.clone();
         bad.checksum ^= 1;
-        assert!(be.open(&ns(), 0..16, Some(&bad)).await.is_err(), "{name}");
+        assert!(
+            be.open(&ns(), 0..16, std::slice::from_ref(&bad))
+                .await
+                .is_err(),
+            "{name}"
+        );
         let mut wider = s.clone();
         wider.groups = 0..32;
-        assert!(be.open(&ns(), 0..32, Some(&wider)).await.is_err(), "{name}");
-        assert!(be.open(&ns(), 0..32, Some(&s)).await.is_err(), "{name}");
+        assert!(
+            be.open(&ns(), 0..32, std::slice::from_ref(&wider))
+                .await
+                .is_err(),
+            "{name}"
+        );
+        assert!(
+            be.open(&ns(), 0..32, std::slice::from_ref(&s))
+                .await
+                .is_err(),
+            "{name}"
+        );
     }
 }
 
@@ -257,6 +272,150 @@ fn mkey(group: u32, k: u8) -> Bytes {
 }
 
 type Model = BTreeMap<Bytes, Bytes>;
+
+/// Opens `groups` from several snapshots.
+async fn open_many(be: &dyn StateBackend, groups: Range<u32>, from: &[StateSnapshot]) -> Handle {
+    be.open(&ns(), groups.clone(), from)
+        .await
+        .unwrap_or_else(|e| panic!("open {groups:?}: {e}"))
+}
+
+/// The key groups of `parts` tasks over 64 key groups.
+fn split(parts: u32) -> Vec<Range<u32>> {
+    (0..parts)
+        .map(|i| i * 64 / parts..(i + 1) * 64 / parts)
+        .collect()
+}
+
+/// Moves the state in `from` to `parts` tasks, each given every snapshot, checks that each holds
+/// its part of `model`, writes one key per task in `epoch` and returns the new snapshots.
+async fn rescale(
+    be: &dyn StateBackend,
+    from: &[StateSnapshot],
+    parts: u32,
+    model: &mut Model,
+    epoch: u64,
+) -> Vec<StateSnapshot> {
+    let mut out = Vec::new();
+    for r in split(parts) {
+        let what = format!("epoch {epoch}, {r:?} of {parts}");
+        let mut h = open_many(be, r.clone(), from).await;
+        let part = |m: &Model| -> Vec<(Bytes, Bytes)> {
+            m.range(group_start(g(r.start))..group_start(g(r.end)))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        };
+        assert_eq!(all(&*h, epoch - 1).await, part(model), "{what}: restored");
+        // One key replaced, one deleted, one new.
+        let (put, gone) = (mkey(r.start, 0), mkey(r.end - 1, 1));
+        let fresh = encode_key(g(r.start), format!("new{epoch}").as_bytes());
+        let v = b(&format!("e{epoch}"));
+        for k in [put, fresh] {
+            h.put(k.clone(), v.clone());
+            model.insert(k, v.clone());
+        }
+        h.delete(gone.clone());
+        model.remove(&gone);
+        out.push(commit(&mut *h, epoch).await);
+        assert_eq!(all(&*h, epoch).await, part(model), "{what}: committed");
+    }
+    out
+}
+
+/// Two keys in every key group, written by `parts` tasks and committed as epoch 1.
+async fn seeded(be: &dyn StateBackend, parts: u32) -> (Vec<StateSnapshot>, Model) {
+    let (mut snaps, mut model) = (Vec::new(), Model::new());
+    for r in split(parts) {
+        let mut h = open(be, r.clone(), None).await;
+        for group in r {
+            for k in 0..2 {
+                let v = b(&format!("{group}/{k}"));
+                h.put(mkey(group, k), v.clone());
+                model.insert(mkey(group, k), v);
+            }
+        }
+        snaps.push(commit(&mut *h, 1).await);
+    }
+    (snaps, model)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rescale_moves_every_key_group() {
+    // Up, down, and rescales of an already rescaled query.
+    for steps in [[3, 8, 3, 5], [8, 3, 8, 1], [1, 7, 2, 2]] {
+        for (_, be) in backends() {
+            let (mut snaps, mut model) = seeded(&*be, steps[0]).await;
+            for (epoch, parts) in (2..).zip(&steps[1..]) {
+                snaps = rescale(&*be, &snaps, *parts, &mut model, epoch).await;
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rescale_starts_from_an_older_epoch() {
+    for (_, be) in backends() {
+        let (mut first, model) = seeded(&*be, 3).await;
+        // The query went on to epoch 2, which is then given up.
+        let mut later = model.clone();
+        rescale(&*be, &first, 3, &mut later, 2).await;
+        first.reverse(); // the order of the snapshots does not matter
+        rescale(&*be, &first, 8, &mut model.clone(), 2).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rescale_of_empty_state() {
+    for (name, be) in backends() {
+        // All of the tasks empty, then only one of them with a key.
+        for (epoch, filled) in [(1, None), (2, Some(40))] {
+            let mut snaps = Vec::new();
+            for r in split(3) {
+                let mut h = open(&*be, r.clone(), None).await;
+                if let Some(k) = filled.filter(|k| r.contains(k)) {
+                    h.put(mkey(k, 0), b("v"));
+                }
+                snaps.push(commit(&mut *h, epoch).await);
+            }
+            let mut h = open_many(&*be, 0..64, &snaps).await;
+            let want: Vec<_> = filled.map(|k| (mkey(k, 0), b("v"))).into_iter().collect();
+            assert_eq!(all(&*h, epoch).await, want, "{name}");
+            h.put(mkey(63, 0), b("w"));
+            commit(&mut *h, epoch + 1).await;
+            assert_eq!(all(&*h, epoch + 1).await.len(), want.len() + 1, "{name}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn snapshots_that_do_not_fit_together_are_refused() {
+    for (name, be) in backends() {
+        let mut snap = BTreeMap::new();
+        for (r, epoch) in [
+            (0..16, 1),
+            (16..32, 1),
+            (32..64, 1),
+            (8..32, 1),
+            (16..64, 2),
+        ] {
+            let mut h = open(&*be, r.clone(), None).await;
+            h.put(mkey(r.start, 0), b("v"));
+            snap.insert((r.start, r.end), commit(&mut *h, epoch).await);
+        }
+        let pick = |rs: &[(u32, u32)]| rs.iter().map(|r| snap[r].clone()).collect::<Vec<_>>();
+        for (groups, from, why) in [
+            (0..64, pick(&[(0, 16), (32, 64)]), "none of the snapshots"),
+            (0..33, pick(&[(0, 16), (16, 32)]), "none of the snapshots"),
+            (0..32, pick(&[(0, 16), (8, 32)]), "two snapshots own"),
+            (0..64, pick(&[(0, 16), (16, 64)]), "different epochs"),
+        ] {
+            let Err(e) = be.open(&ns(), groups.clone(), &from).await else {
+                panic!("{name}: {groups:?} opened, want: {why}");
+            };
+            assert!(e.to_string().contains(why), "{name}: {why}: {e}");
+        }
+    }
+}
 
 /// Runs `steps` on `be` and checks every committed epoch's state against a `BTreeMap` model.
 async fn run_model(be: &dyn StateBackend, steps: &[Step]) -> Result<(), String> {

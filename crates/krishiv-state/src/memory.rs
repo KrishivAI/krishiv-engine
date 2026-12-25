@@ -17,7 +17,7 @@ use krishiv_types::stream::EpochId;
 
 use crate::backend::{InvalidWrite, Result, StateBackend, StateHandle, internal};
 use crate::key::{KeyRef, in_groups};
-use crate::snapshot::{StateNamespace, StateSnapshot};
+use crate::snapshot::{StateNamespace, StateSnapshot, check_sources};
 
 /// The backend name a `Memory` snapshot carries.
 pub const MEMORY_BACKEND: &str = "memory";
@@ -79,8 +79,8 @@ fn decode_handle(h: &[u8]) -> Option<(EpochId, Range<u32>)> {
     (h.len() == 16).then_some((EpochId(epoch), start..end))
 }
 
-/// Checks `from` and returns its epoch.
-fn check_snapshot(ns: &StateNamespace, groups: &Range<u32>, s: &StateSnapshot) -> Result<EpochId> {
+/// Checks `s` on its own and returns its epoch.
+fn check_snapshot(ns: &StateNamespace, s: &StateSnapshot) -> Result<EpochId> {
     let fail = |why: &str| {
         Err(internal(format!(
             "cannot restore state {ns:?} from snapshot: {why}"
@@ -107,9 +107,9 @@ fn check_snapshot(ns: &StateNamespace, groups: &Range<u32>, s: &StateSnapshot) -
     let Some((epoch, written)) = decode_handle(&s.handle) else {
         return fail("malformed handle");
     };
-    if written != s.groups || groups.start < s.groups.start || groups.end > s.groups.end {
+    if written != s.groups {
         return fail(&format!(
-            "key groups {groups:?} not within the snapshot's {:?}",
+            "key groups {:?} are not the {written:?} the handle was written for",
             s.groups
         ));
     }
@@ -121,13 +121,18 @@ impl StateBackend for MemoryBackend {
         &'a self,
         ns: &'a StateNamespace,
         groups: Range<u32>,
-        from: Option<&'a StateSnapshot>,
+        from: &'a [StateSnapshot],
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>>> {
         let opened = (|| {
             if groups.start > groups.end || groups.end > KEY_GROUPS {
                 return Err(internal(format!("invalid key-group range {groups:?}")));
             }
-            let committed = from.map(|s| check_snapshot(ns, &groups, s)).transpose()?;
+            let sources = from
+                .iter()
+                .map(|s| Ok((check_snapshot(ns, s)?, s.groups.clone())))
+                .collect::<Result<Vec<_>>>()?;
+            let committed = check_sources(&groups, &sources)
+                .map_err(|why| internal(format!("cannot restore state {ns:?}: {why}")))?;
             let mut store = lock(&self.store)?;
             let id = store.next_open;
             store.next_open += 1;

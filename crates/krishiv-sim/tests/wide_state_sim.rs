@@ -377,7 +377,13 @@ async fn open(
         name: Arc::from("wide"),
     };
     let spill = lock(o).spill.clone();
-    WideKeyState::with_spill(be.open(&ns, 0..1, from).await.unwrap(), limits(), spill)
+    WideKeyState::with_spill(
+        be.open(&ns, 0..1, from.map_or(&[], std::slice::from_ref))
+            .await
+            .unwrap(),
+        limits(),
+        spill,
+    )
 }
 
 /// Runs epochs `from + 1 ..= to`, each recorded once its commit returns.

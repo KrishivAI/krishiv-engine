@@ -434,7 +434,7 @@ async fn state_of_a_nested_key_restores_where_the_exchange_sends_it() {
     };
     let backend = MemoryBackend::new();
     let rows = with_nested(&batch(0..300));
-    let mut state = backend.open(&ns, 0..KEY_GROUPS, None).await.unwrap();
+    let mut state = backend.open(&ns, 0..KEY_GROUPS, &[]).await.unwrap();
     for (key, k) in state_keys(rows.data().column(1)).into_iter().zip(0_i64..) {
         state.put(key, Bytes::copy_from_slice(&k.to_be_bytes()));
     }
@@ -449,7 +449,11 @@ async fn state_of_a_nested_key_restores_where_the_exchange_sends_it() {
         let mut found = 0;
         for task in 0..n {
             let state = backend
-                .open(&ns, key_group_range(task, n), Some(&checkpoint))
+                .open(
+                    &ns,
+                    key_group_range(task, n),
+                    std::slice::from_ref(&checkpoint),
+                )
                 .await
                 .unwrap();
             let held: BTreeMap<Bytes, Bytes> = state
