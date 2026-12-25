@@ -337,6 +337,10 @@ fn comes_back(session: &VortexSession, field: &Field) -> bool {
     let Ok(ours) = SparkType::from_arrow_field(field) else {
         return false;
     };
+    // A file could hold it, but vortex-spark does not write it.
+    if has_void(&ours) {
+        return false;
+    }
     let one = Schema::new(vec![field.clone()]);
     let stored = caught(|| {
         let arrow = session.arrow();
@@ -348,6 +352,16 @@ fn comes_back(session: &VortexSession, field: &Field) -> bool {
     };
     let (_, read) = read_types(&stored);
     SparkType::from_arrow_field(read.field(0)).is_ok_and(|read| same(&ours, &read))
+}
+
+fn has_void(t: &SparkType) -> bool {
+    match t {
+        SparkType::Null => true,
+        SparkType::Array(a) => has_void(a.element_type()),
+        SparkType::Map(m) => has_void(m.key_type()) || has_void(m.value_type()),
+        SparkType::Struct(s) => s.fields().iter().any(|f| has_void(f.data_type())),
+        _ => false,
+    }
 }
 
 /// Whether two types hold the same values. A string's collation belongs to the

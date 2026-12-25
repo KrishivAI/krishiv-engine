@@ -216,7 +216,9 @@ fn types_a_file_would_not_give_back_are_refused_when_the_write_is_planned() {
     let interval = Field::new("v", DataType::Interval(IntervalUnit::MonthDayNano), true);
     let nested = Field::new("v", DataType::Struct(vec![variant.clone()].into()), true);
     let options = FormatOptions::defaults(VortexFormat.options());
-    for field in [variant, interval, nested] {
+    let void = Field::new("v", DataType::Null, true);
+    let nested_void = Field::new("v", DataType::Struct(vec![void.clone()].into()), true);
+    for field in [variant, interval, nested, void, nested_void] {
         let schema = Arc::new(Schema::new(vec![
             Field::new("id", DataType::Int64, false),
             field.clone(),

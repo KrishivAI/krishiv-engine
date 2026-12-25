@@ -226,10 +226,11 @@ impl Run {
 }
 
 /// The folder and extension of each data file, and the marker files. Hadoop's
-/// checksum files are not written here.
+/// checksum files are not written here, and Spark knows no `_krishiv_log`
+/// (docs/concepts/known-differences.md).
 fn shape<'a>(files: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut out: Vec<String> = files
-        .filter(|f| !f.ends_with(".crc"))
+        .filter(|f| !f.ends_with(".crc") && !f.contains("/_krishiv_log/"))
         .map(|f| match f.rsplit_once('/') {
             Some((folder, name)) if name.starts_with("part-") => {
                 let extension = name.rsplit_once('.').map_or("", |(_, e)| e);
