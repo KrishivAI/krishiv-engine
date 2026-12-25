@@ -1768,7 +1768,13 @@ Krishiv raises.
 | [`KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE`](krishiv.md#krishiv_compute_access_check_unavailable) | `08004` |
 | [`KRISHIV_COMPUTE_RUN_REQUIRED`](krishiv.md#krishiv_compute_run_required) | `42501` |
 | [`KRISHIV_CONCURRENT_COMMIT`](krishiv.md#krishiv_concurrent_commit) | `40001` |
+| [`KRISHIV_CONNECTOR_CANCELLED`](krishiv.md#krishiv_connector_cancelled) | `57014` |
+| [`KRISHIV_CONNECTOR_INVALID_OPTION`](krishiv.md#krishiv_connector_invalid_option) | `42000` |
+| [`KRISHIV_CONNECTOR_IO`](krishiv.md#krishiv_connector_io) | `58030` |
+| [`KRISHIV_CONNECTOR_NOT_FOUND`](krishiv.md#krishiv_connector_not_found) | `42704` |
+| [`KRISHIV_CONNECTOR_UNAVAILABLE`](krishiv.md#krishiv_connector_unavailable) | `0A000` |
 | [`KRISHIV_DECIMAL_REMAINDER_IMPOSSIBLE`](krishiv.md#krishiv_decimal_remainder_impossible) | `22003` |
+| [`KRISHIV_EXPERIMENTAL_FEATURE_DISABLED`](krishiv.md#krishiv_experimental_feature_disabled) | `0A000` |
 | [`KRISHIV_FILE_CHANGED_DURING_READ`](krishiv.md#krishiv_file_changed_during_read) | `KD001` |
 | [`KRISHIV_FLIGHT_SQL_FETCH_IDLE`](krishiv.md#krishiv_flight_sql_fetch_idle) | `HY008` |
 | [`KRISHIV_FLIGHT_SQL_HANDLE_LIMIT`](krishiv.md#krishiv_flight_sql_handle_limit) | `53400` |
@@ -1861,6 +1867,7 @@ Krishiv raises.
 | [`KRISHIV_SERVER_DRAINING`](krishiv.md#krishiv_server_draining) | `08004` |
 | [`KRISHIV_SESSION_LIMIT`](krishiv.md#krishiv_session_limit) | `53400` |
 | [`KRISHIV_SESSION_MODE_NOT_ALLOWED`](krishiv.md#krishiv_session_mode_not_allowed) | `42501` |
+| [`KRISHIV_SINK_WRITER_CONFLICT`](krishiv.md#krishiv_sink_writer_conflict) | `55000` |
 | [`KRISHIV_SPILL_CAP_EXCEEDED`](krishiv.md#krishiv_spill_cap_exceeded) | `53100` |
 | [`KRISHIV_SPILL_FILE_CORRUPT`](krishiv.md#krishiv_spill_file_corrupt) | `XX001` |
 | [`KRISHIV_SPILL_IO_ERROR`](krishiv.md#krishiv_spill_io_error) | `58030` |

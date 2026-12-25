@@ -50,7 +50,7 @@ use krishiv_common::error::{ErrorClass, KrishivError, KrishivIcebergCommitConfli
 use krishiv_exec::Executor;
 use krishiv_exec::mv_table::{
     ConstraintChange, DeltaAttempt, ICEBERG_MV_SOURCE_VERSIONS, MetadataChange, MvCommit, MvDelta,
-    MvSink, SinkCommit, TableCheck, TableVersion,
+    MvSink, SINK_WRITER, SinkCommit, TableCheck, TableVersion,
 };
 use krishiv_io::PushdownExpr;
 use krishiv_memory::{ConsumerHandle, MemoryPool};
@@ -139,6 +139,23 @@ impl IcebergTable {
     }
 }
 
+/// The summary of `commit`'s snapshot: the mark's query id, and the other `krishiv.*` entries
+/// (sink id, epoch, source versions, and the writer when the commit names one).
+pub(super) fn summary_of(commit: &MvCommit) -> (String, Vec<(&'static str, String)>) {
+    let [(_, query_id), sink, epoch] = commit.mark().iceberg_summary(commit.epoch());
+    let mut extra = vec![
+        sink,
+        epoch,
+        (ICEBERG_MV_SOURCE_VERSIONS, commit.source_versions_json()),
+    ];
+    extra.extend(
+        commit
+            .writer()
+            .map(|w| (SINK_WRITER, w.current().to_text())),
+    );
+    (query_id, extra)
+}
+
 /// §3.2 step 6's validation from `head`: any data-changing snapshot after it that is not the
 /// sink's own (step 5: its own group below `c` passes, at `c` or above is this group, landed).
 pub(super) fn data_changed_since(commit: &MvCommit, head: Option<i64>) -> Validation {
@@ -151,6 +168,7 @@ pub(super) fn data_changed_since(commit: &MvCommit, head: Option<i64>) -> Valida
         },
         start: Some(head),
         own_mark: Some((commit.mark().clone(), commit.epoch())),
+        writer: commit.writer().cloned(),
         // The MV table keeps every field optional: the rows were not checked for NULLs, so a head
         // with a `required` field is refused, and the request asserts the schema it was built on.
         no_required_fields: true,
@@ -166,6 +184,7 @@ fn overwrite_validation(commit: &MvCommit) -> Validation {
     Validation {
         no_required_fields: true,
         own_mark: Some((commit.mark().clone(), commit.epoch())),
+        writer: commit.writer().cloned(),
         ..Validation::none()
     }
 }
@@ -547,16 +566,11 @@ impl IcebergMvTable {
         }
         // From here the commit loop owns cleanup.
         written.armed = false;
-        let [query, sink, epoch] = commit.mark().iceberg_summary(commit.epoch());
-        let extra = [
-            sink,
-            epoch,
-            (ICEBERG_MV_SOURCE_VERSIONS, commit.source_versions_json()),
-        ];
+        let (query_id, extra) = summary_of(commit);
         let ids = WriteIds {
             branch: &self.ref_name,
             write_id: &write_id,
-            query_id: Some(&query.1),
+            query_id: Some(&query_id),
             idempotency_key: None,
             extra: &extra,
         };

@@ -22,6 +22,7 @@ use super::actions::{self, SchemaOp};
 use super::committer::KrishivCommitter;
 use super::conflict::{Checker, CurrentTxn, PartitionColumn};
 use super::winner::{self, FileAction, WinningCommit};
+use super::writer::WriterTxn;
 use super::{Committed, ReadSet, RetryLimits, StagedCommit, StagedRemoves, WRITE_ID_TAG};
 use crate::engine::eval::create_many;
 use crate::engine::{DeltaEngine, KrishivEngineData};
@@ -279,6 +280,10 @@ fn check_winners(
     {
         return Ok(Round::Landed(w.version));
     }
+    // Before the epoch: another run's commit of this group is no deduplicated write.
+    if let Some(writer) = p.sink_writer() {
+        writer.check_winners(&winners, &p.staged.table)?;
+    }
     if let Some(w) = winners.iter().find(|w| p.keyed_by(w)) {
         return Ok(Round::Keyed(w.version));
     }
@@ -313,7 +318,8 @@ fn deduplicated(version: u64) -> Committed {
 }
 
 /// The version of `snapshot` when it already has this statement's idempotency key, or its
-/// sink's `txn` at the sink's version or above.
+/// sink's `txn` at the sink's version or above. A sink's writer is checked first
+/// ([`WriterTxn::check_snapshot`]).
 async fn keyed_version(
     engine: &DeltaEngine,
     snapshot: &SnapshotRef,
@@ -324,8 +330,12 @@ async fn keyed_version(
         return Ok(None);
     }
     let (s, table) = (Arc::clone(snapshot), p.staged.table.clone());
+    let writer = p.sink_writer().cloned();
     let found = engine
         .delta_blocking(move |e| -> Result<Option<u64>, KrishivError> {
+            if let Some(writer) = &writer {
+                writer.check_snapshot(e, &s, &table)?;
+            }
             for (app, min) in &keys {
                 let v = s
                     .get_app_id_version(app, e)
@@ -352,6 +362,10 @@ impl Prepared {
             keys.push((sink.app_id.clone(), sink.version));
         }
         keys
+    }
+
+    fn sink_writer(&self) -> Option<&WriterTxn> {
+        self.staged.sink.as_ref()?.writer.as_ref()
     }
 
     /// Whether winner `w` already committed this statement's key or sink group.
@@ -441,6 +455,9 @@ fn transaction(
     }
     if let Some(sink) = &p.staged.sink {
         txn = txn.with_transaction_id(sink.app_id.clone(), sink.version);
+        if let Some(writer) = &sink.writer {
+            txn = txn.with_transaction_id(writer.app_id(), writer.stamp());
+        }
     }
     for add in &p.staged.adds {
         txn.add_files(Box::new(KrishivEngineData::new(add.clone())));

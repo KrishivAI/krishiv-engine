@@ -153,12 +153,60 @@ SQLSTATE `40001`. Only operators see its details: a server sends a client the me
 The write to <root> conflicts with a commit made after it started (log version <version>). Another writer changed the directory; retry the write.
 ~~~
 
+## KRISHIV_CONNECTOR_CANCELLED
+
+SQLSTATE `57014`.
+
+~~~text
+The connector <connector> stopped because the query was cancelled.
+~~~
+
+## KRISHIV_CONNECTOR_INVALID_OPTION
+
+SQLSTATE `42000`.
+
+~~~text
+The connector <connector> rejected its options: <message>
+~~~
+
+## KRISHIV_CONNECTOR_IO
+
+SQLSTATE `58030`.
+
+~~~text
+The connector <connector> failed while reading or writing: <message>
+~~~
+
+## KRISHIV_CONNECTOR_NOT_FOUND
+
+SQLSTATE `42704`.
+
+~~~text
+The connector <connector> did not find what was asked for: <message>
+~~~
+
+## KRISHIV_CONNECTOR_UNAVAILABLE
+
+SQLSTATE `0A000`.
+
+~~~text
+The connector <connector> cannot be used here: <reason> Connectors run only in embedded and single-process server mode.
+~~~
+
 ## KRISHIV_DECIMAL_REMAINDER_IMPOSSIBLE
 
 SQLSTATE `22003`.
 
 ~~~text
 The remainder of <dividend> divided by <divisor> needs an integral quotient of more than 39 significant digits, so it cannot be computed (Spark raises `ArithmeticException: Division impossible` here in every mode).
+~~~
+
+## KRISHIV_EXPERIMENTAL_FEATURE_DISABLED
+
+SQLSTATE `0A000`.
+
+~~~text
+The feature <feature> is experimental and off. Set "<key>" to "true" to use it.
 ~~~
 
 ## KRISHIV_FILE_CHANGED_DURING_READ
@@ -898,6 +946,14 @@ SQLSTATE `42501`.
 
 ~~~text
 This session runs in <mode> mode, which does not allow <what>. Ask for a session without this mode, or run something the mode allows.
+~~~
+
+## KRISHIV_SINK_WRITER_CONFLICT
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+Another run of the query commits to the table <table> as the <sink>: the newest commit was written by <stored>, this run is <writer>. Nothing was committed. Stop one of the two runs; a restored copy that is to go on beside the original needs its own query id and table.
 ~~~
 
 ## KRISHIV_SPILL_CAP_EXCEEDED

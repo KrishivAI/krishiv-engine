@@ -104,6 +104,8 @@ mod mv_schema_tests;
 mod mv_sink_tests;
 #[cfg(test)]
 mod mv_tests;
+#[cfg(test)]
+mod mv_writer_tests;
 // The fixtures name `file:/wh/...`, a rooted path that on Windows is on the working drive, not under the fixture directory.
 #[cfg(test)]
 #[cfg(unix)]
