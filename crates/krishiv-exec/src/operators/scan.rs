@@ -274,6 +274,12 @@ pub trait ScanPushdown: Send + Sync {
     fn supports_take(&self) -> bool {
         false
     }
+    /// Whether a scan of this table can name its rows ([`ScanPushdowns::row_id`]) and read only
+    /// chosen ones ([`ScanPushdowns::selection`]), as a search through an index needs. A table
+    /// that can take rows by position can.
+    fn supports_row_id(&self) -> bool {
+        self.supports_take()
+    }
     /// Whether `column` is read from the files, so [`Self::take`] can read
     /// it (a partition column comes from the path).
     fn in_files(&self, column: &str) -> bool {

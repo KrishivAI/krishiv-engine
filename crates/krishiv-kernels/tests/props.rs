@@ -1194,4 +1194,23 @@ proptest! {
         prop_assert!((fast - slow).abs() <= 1e-9 * slow.max(1e-3), "{fast} != {slow}");
         prop_assert!((0.0..=term.max_score()).contains(&fast));
     }
+
+    /// Every row's list is a nearest centroid. The kernel sums `f32` lanes,
+    /// so of two centroids closer together than its rounding either is right.
+    #[test]
+    fn kmeans_assign_picks_a_nearest_centroid(
+        dim in 1_usize..40,
+        rows in 0_usize..20,
+        lists in 1_usize..12,
+        values in prop::collection::vec(-1000.0_f32..1000.0, 32 * 40),
+    ) {
+        let (data, centroids) = (&values[..rows * dim], &values[20 * 40..][..lists * dim]);
+        let mut got = vec![u32::MAX; rows];
+        krishiv_kernels::kmeans::assign(data, dim, centroids, &mut got);
+        for (row, &list) in data.chunks_exact(dim).zip(&got) {
+            let all = reference::centroid_distances(row, centroids);
+            let best = all.iter().copied().fold(f64::INFINITY, f64::min);
+            prop_assert!(all[list as usize] <= best * (1.0 + 1e-5), "{all:?} {list}");
+        }
+    }
 }

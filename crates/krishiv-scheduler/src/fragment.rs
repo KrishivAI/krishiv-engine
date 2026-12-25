@@ -74,7 +74,9 @@ pub fn streaming_scans(n: &PhysNode) -> Vec<&ScanNode> {
             PhysNode::HashJoin(j) => walk(&j.probe, out),
             PhysNode::SortMergeJoin(j) => walk(&j.probe, out),
             PhysNode::NestedLoopJoin(j) => walk(&j.probe, out),
-            PhysNode::UnionLoop { .. } | PhysNode::LateFetch { .. } => {}
+            PhysNode::UnionLoop { .. }
+            | PhysNode::VectorSearchLoop(_)
+            | PhysNode::LateFetch { .. } => {}
             // The children after the input are subqueries' plans.
             PhysNode::Filter { input, .. }
             | PhysNode::Project { input, .. }
@@ -100,12 +102,16 @@ type Result<T> = std::result::Result<T, KrishivError>;
 /// function (a plan written before it was named, design P2-T171 I4), or a
 /// nondeterministic shared plan read by several stages (each would compute
 /// it again); `INTERNAL_ERROR` for an exchange without a schema, or a plan
-/// that already reads an exchange source (a fragment).
+/// that already reads an exchange source (a fragment);
+/// `KRISHIV_AI_INDEX.NOT_IN_CLUSTER` for a search through an AI index, which
+/// only the process that planned it can run.
 pub fn fragment(
     plan: &PhysicalPlan,
     schemas: &BTreeMap<ExchangeId, SchemaRef>,
 ) -> Result<Vec<Stage>> {
     let run = || {
+        // Before anything is cut, so no stage has read a row.
+        refuse_index_search(plan)?;
         let mut root = plan.root().clone();
         let crossing = cross_stage_filters(&mut root);
         let mut cx = Cutter {
@@ -135,6 +141,19 @@ pub fn fragment(
             message: "cannot start a fragmenter thread".to_owned(),
         })
     })?
+}
+
+/// Refuses a search through an AI index anywhere in `plan`, shared plans and loop bodies included.
+fn refuse_index_search(plan: &PhysicalPlan) -> Result<()> {
+    let mut stack: Vec<&PhysNode> = vec![plan.root()];
+    stack.extend(plan.shared().iter().map(|s| &s.plan));
+    while let Some(n) = stack.pop() {
+        if let PhysNode::VectorSearchLoop(p) = n {
+            return Err(p.not_in_cluster());
+        }
+        stack.extend(n.children());
+    }
+    Ok(())
 }
 
 struct Cutter<'a> {
@@ -279,6 +298,7 @@ impl Cutter<'_> {
                     schema: self.schema(e)?,
                 });
             }
+            PhysNode::VectorSearchLoop(p) => return Err(p.not_in_cluster()),
             PhysNode::UnionLoop { .. } => {
                 // Run whole, as on one worker: its exchanges are lowered.
                 holds.single = true;

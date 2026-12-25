@@ -810,6 +810,8 @@ pub enum PhysNode {
         /// The attribute id of each of its output columns here.
         layout: Vec<AttrId>,
     },
+    /// The nearest rows of a vector column, found through an AI index in rounds.
+    VectorSearchLoop(Box<VectorSearchPlan>),
     /// A source's change feed between two versions (`ivm_v1`).
     StreamDeltaScan(Box<StreamDeltaScanPlan>),
     /// The n-way delta join on one key tuple (`ivm_v1`).
@@ -820,6 +822,49 @@ pub enum PhysNode {
     StreamDistinct(StreamDistinctPlan),
     /// An aggregate recomputed per touched group from its stored input (`ivm_v1`).
     StreamRecomputeGroups(StreamAggregatePlan),
+}
+
+/// A [`PhysNode::VectorSearchLoop`]: `input` is the exact search, and each run of the loop reads
+/// it with the rows of one scan narrowed to those the index proposes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VectorSearchPlan {
+    /// The node's number, which keeps the values of its runs apart.
+    pub id: u32,
+    /// The exact search: the table's columns, the score, the row's file and its position there.
+    pub input: Box<PhysNode>,
+    /// The scan of `input` the index narrows.
+    pub scan: ScanId,
+    /// The table's scan and the column searched, by which the index is looked up again.
+    pub table: krishiv_plan::Scan,
+    /// See `table`.
+    pub column: String,
+    /// The index's name, for messages: what `table` and `column` find is what is read.
+    pub index: String,
+    /// The query vector.
+    pub query: std::sync::Arc<[f32]>,
+    /// The rows wanted.
+    pub top_k: u32,
+    /// The lists the first round reads.
+    pub probe: u32,
+    /// The score's column in `input`; the file and the position follow it.
+    pub score: usize,
+    /// Whether a policy hides rows of the table, so the metrics must not count them.
+    pub quiet: bool,
+    /// The attribute of each output column: `input`'s, without the file and the position.
+    pub layout: Vec<AttrId>,
+}
+
+impl VectorSearchPlan {
+    /// The refusal of this search on more than one worker: the index is opened, and the rows to
+    /// fetch are chosen, by the process that planned the query.
+    #[must_use]
+    pub fn not_in_cluster(&self) -> krishiv_common::error::KrishivError {
+        krishiv_common::error::KrishivAiIndexNotInCluster {
+            index: self.index.clone(),
+            table: crate::planner::source_name(&self.table),
+        }
+        .into()
+    }
 }
 
 /// The bounds on a [`PhysNode::UnionLoop`], decided at planning from the

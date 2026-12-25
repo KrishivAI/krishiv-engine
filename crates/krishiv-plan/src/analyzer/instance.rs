@@ -160,6 +160,21 @@ pub(super) fn renumbered(
                 input: renumbered(input, s, memo)?,
                 offset: Arc::clone(offset),
             },
+            PlanNode::VectorSearch {
+                input,
+                column,
+                query,
+                top_k,
+                exact,
+                output,
+            } => PlanNode::VectorSearch {
+                input: renumbered(input, s, memo)?,
+                column: ex(column)?,
+                query: query.clone(),
+                top_k: *top_k,
+                exact: *exact,
+                output: s.column(output),
+            },
             PlanNode::Sample {
                 input,
                 bounds,

@@ -80,12 +80,14 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/window/mod.rs` window operator and plan types
 - `src/operators/file_scan.rs` and `file_write.rs` file scan and write operators over `krishiv-io`
 - `operators/vector_topk.rs` `VectorTopK`: a scan's nearest-neighbour request, answered per source by `vector_top_k`; planned by `planner/vector_topk.rs`
+- `src/vector_search.rs` the loop of a search through an AI index; planned by `src/planner/vector_search.rs`
 - `src/planner/write.rs` `WriteMode`, `WriteRequest` and `TableCapabilities`
 - `src/python_udtf.rs` the UDTF call data a relation call carries and the `analyze` seam
 - `src/python_relation.rs` the Python relation seam
 - `src/planner/row_level.rs` the row-level interface
 - `src/physical/mod.rs` `PhysNode::TableWrite`: the rows of its input written into a table provider's sink
 - `src/planner/ndv_sample.rs` `FileTable::sample_distinct`
+- `src/planner/data_files.rs` `DataFiles` / `DataFileIdentity`: a table version's data files with a text per file for its deletes
 - `src/planner/key_count.rs` `FileTable::discover_unique`
 
 ## Extension points

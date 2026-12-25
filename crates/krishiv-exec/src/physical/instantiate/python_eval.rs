@@ -173,7 +173,7 @@ fn scalar_iter(call: &Expr) -> bool {
 /// order, so a breaker over it keeps that order (one driver above it).
 fn ends_in_sort(n: &PhysNode) -> bool {
     match n {
-        PhysNode::Sort { .. } | PhysNode::TopN { .. } => true,
+        PhysNode::Sort { .. } | PhysNode::TopN { .. } | PhysNode::VectorSearchLoop(_) => true,
         PhysNode::Project { input, .. }
         | PhysNode::Filter { input, .. }
         | PhysNode::LateFetch { input, .. }

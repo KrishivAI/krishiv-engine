@@ -214,7 +214,16 @@ impl Session {
         let Some(write) = catalog.as_write() else {
             return Err(refused(&id.catalog, "DROP TABLE"));
         };
+        // Without PURGE the files stay, and the index with them.
+        let index = if d.purge {
+            Box::pin(self.ai_index_of_dropped_declared(&parts)).await
+        } else {
+            None
+        };
         let dropped = write.drop_table(&id, d.purge).await?;
+        if let (true, Some(index)) = (dropped, index) {
+            index.remove().await;
+        }
         if !dropped && !d.if_exists {
             return Err(krishiv_common::error::TableOrViewNotFound {
                 relation_name: krishiv_common::names::quote_parts(&parts),

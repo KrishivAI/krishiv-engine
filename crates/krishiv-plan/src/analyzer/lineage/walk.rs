@@ -562,6 +562,28 @@ impl<'a> Walker<'a> {
                     .collect::<Result<_, _>>()
                     .map(Rule::New)
             }
+            // The rows kept depend on the vector column, and so does the score.
+            PlanNode::VectorSearch {
+                input,
+                column,
+                query: _,
+                top_k: _,
+                exact: _,
+                output,
+            } => {
+                let mut out = self.plan(input, offset)?.to_vec();
+                self.filter_by(FilterKind::Sort, column, offset)?;
+                let v = self.value(column, offset)?;
+                let kept = out.len();
+                out.push((
+                    shifted(output.id, offset)?,
+                    Arc::new(ColInfo {
+                        sources: v.sources.clone(),
+                        transform: v.transform.max(Transform::Expression),
+                    }),
+                ));
+                Ok(Rule::Extend(out, kept))
+            }
             PlanNode::Generate {
                 input,
                 kind,

@@ -382,7 +382,7 @@ impl Resolver<'_> {
     /// The value of a constant argument as `analyze` sees it (Spark sends
     /// `value.eval()` of a `foldable` argument): a one-row array of the
     /// type's Arrow form, `None` when the argument is not constant.
-    fn constant_value(
+    pub(super) fn constant_value(
         &self,
         e: &Arc<Expr>,
         ty: Option<&DataType>,

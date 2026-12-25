@@ -103,6 +103,17 @@ pub enum AlterAction {
     /// table's implied features are listed); the configuration keeps no `delta.feature.*` key.
     /// The key as written (the commit's `operationParameters` name it in lower case).
     SupportColumnDefaults(String),
+    /// `SET TBLPROPERTIES ('key' = 'value')` of a key the engine itself owns (an AI index's
+    /// pointer). A statement's own keys do not come here: the log's protocol may give them a
+    /// meaning.
+    SetProperty {
+        /// The key, as the log's `configuration` has it.
+        key: String,
+        /// Its value.
+        value: String,
+    },
+    /// `UNSET TBLPROPERTIES IF EXISTS ('key')` of such a key.
+    UnsetProperty(String),
     /// `ALTER COLUMN path ..`, with the path as written.
     ChangeColumn {
         /// The column path as written, one entry per part.
@@ -130,6 +141,8 @@ struct Plan {
     operation: &'static str,
     parameters: Map<String, Value>,
     description: Option<Option<String>>,
+    /// The table property to set, or to remove with `None`.
+    property: Option<(String, Option<String>)>,
     schema: Option<StructType>,
     /// The body of the `protocol` action the commit writes too.
     protocol: Option<Value>,
@@ -180,6 +193,21 @@ impl DeltaTable {
                 None => body.remove("description"),
             };
         }
+        if let Some((key, value)) = &plan.property {
+            let configuration = body
+                .entry("configuration")
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Some(configuration) = configuration.as_object_mut() {
+                match value {
+                    Some(value) => {
+                        configuration.insert(key.clone(), Value::from(value.clone()));
+                    }
+                    None => {
+                        configuration.remove(key);
+                    }
+                }
+            }
+        }
         if let Some(schema) = &plan.schema {
             let text = serde_json::to_string(schema).map_err(|e| {
                 from_kernel(&delta_kernel::KernelError::generic(e.to_string()), table)
@@ -226,6 +254,7 @@ fn plan(
                 operation: "SET TBLPROPERTIES",
                 parameters,
                 description: Some(Some(text.clone())),
+                property: None,
                 schema: None,
                 protocol: None,
             })
@@ -238,6 +267,38 @@ fn plan(
                 operation: "UNSET TBLPROPERTIES",
                 parameters,
                 description: Some(None),
+                property: None,
+                schema: None,
+                protocol: None,
+            })
+        }
+        AlterAction::SetProperty { key, value } => {
+            let mut parameters = Map::new();
+            parameters.insert(
+                "properties".to_owned(),
+                Value::from(format!("{{{}:{}}}", json_string(key), json_string(value))),
+            );
+            Ok(Plan {
+                operation: "SET TBLPROPERTIES",
+                parameters,
+                description: None,
+                property: Some((key.clone(), Some(value.clone()))),
+                schema: None,
+                protocol: None,
+            })
+        }
+        AlterAction::UnsetProperty(key) => {
+            let mut parameters = Map::new();
+            parameters.insert("ifExists".to_owned(), Value::Bool(true));
+            parameters.insert(
+                "properties".to_owned(),
+                Value::from(format!("[{}]", json_string(key))),
+            );
+            Ok(Plan {
+                operation: "UNSET TBLPROPERTIES",
+                parameters,
+                description: None,
+                property: Some((key.clone(), None)),
                 schema: None,
                 protocol: None,
             })
@@ -262,6 +323,7 @@ fn plan(
                 operation: "SET TBLPROPERTIES",
                 parameters,
                 description: None,
+                property: None,
                 schema: None,
                 protocol,
             })
@@ -306,6 +368,7 @@ fn finish(
         operation,
         parameters,
         description: None,
+        property: None,
         schema: Some(schema),
         protocol: None,
     })

@@ -562,6 +562,14 @@ impl<'a> Planner<'a> {
                 self.sort(input, order, *global)
             }
             PlanNode::SecurityBarrier { input, .. } => self.barrier(input),
+            PlanNode::VectorSearch {
+                input,
+                column,
+                query,
+                top_k,
+                exact,
+                output,
+            } => self.vector_search(input, column, query, (*top_k, *exact), output),
             PlanNode::JoinHint { input, strategy } => {
                 if !self.consumed_hints.contains(&(Arc::as_ptr(p) as usize)) {
                     self.warnings.push(format!(

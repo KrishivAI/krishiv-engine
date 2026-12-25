@@ -273,6 +273,11 @@ impl Encoder {
                 id: id.0,
                 layout: layout.iter().map(|a| a.0).collect(),
             }),
+            PhysNode::VectorSearchLoop(_) => {
+                return Err(CodecError::Unsupported(
+                    "a vector search through an AI index".to_owned(),
+                ));
+            }
             PhysNode::UnionLoop {
                 id,
                 anchor,

@@ -84,8 +84,22 @@ impl Detached {
     pub(crate) fn instantiate(
         &self,
         node: &PhysNode,
+        loops: HashMap<u32, Arc<Output>>,
+        run: (u32, LoopRun, u32),
+    ) -> Result<(Arc<dyn ExecNode>, SchemaRef)> {
+        self.instantiate_selecting(node, loops, run, HashMap::new())
+    }
+
+    /// [`Detached::instantiate`] with the rows of some scans narrowed to `selections`.
+    ///
+    /// # Errors
+    /// As [`instantiate_task`].
+    pub(crate) fn instantiate_selecting(
+        &self,
+        node: &PhysNode,
         mut loops: HashMap<u32, Arc<Output>>,
         (id, run, partition_shift): (u32, LoopRun, u32),
+        selections: HashMap<super::super::ScanId, Arc<dyn crate::operators::FileSelections>>,
     ) -> Result<(Arc<dyn ExecNode>, SchemaRef)> {
         for (id, table) in &self.loops {
             loops.entry(*id).or_insert_with(|| Arc::clone(table));
@@ -114,6 +128,7 @@ impl Detached {
                 stages: HashMap::new(),
                 partition_ordered: std::collections::HashSet::new(),
                 sorted_scans: std::collections::HashMap::new(),
+                selections,
                 range_ordered: super::range_ordered_evals([node], None),
             };
             cx.declare_filters(node)?;

@@ -233,7 +233,11 @@ impl DeleteState {
 /// The position selections of a [`DeleteState`], as the file scan reads
 /// them when it opens a split (after the state loaded: see the module docs).
 #[derive(Debug)]
-pub(super) struct LazySelections(pub(super) Arc<DeleteState>);
+pub(super) struct LazySelections {
+    /// The rows the caller chose; the deleted ones among them are not read.
+    pub(super) chosen: Option<Arc<dyn FileSelections>>,
+    pub(super) deletes: Arc<DeleteState>,
+}
 
 /// Invariant (review 25d N3): the file scan asks only when it opens a split,
 /// inside the inner source's `get_data`, which [`DeleteSource`] calls only
@@ -242,10 +246,21 @@ pub(super) struct LazySelections(pub(super) Arc<DeleteState>);
 impl FileSelections for LazySelections {
     fn selection(&self, file: &FileRef) -> Option<RowSelection> {
         debug_assert!(
-            self.0.loaded().is_some(),
+            self.deletes.loaded().is_some(),
             "an Iceberg split opened before its deletes loaded"
         );
-        self.0.loaded().and_then(|l| l.selections.selection(file))
+        let chosen = self.chosen.as_ref().and_then(|c| c.selection(file));
+        if chosen.as_ref().is_some_and(|c| c.ranges().is_empty()) {
+            return chosen;
+        }
+        let kept = self
+            .deletes
+            .loaded()
+            .and_then(|l| l.selections.selection(file));
+        match (chosen, kept) {
+            (Some(chosen), Some(kept)) => Some(chosen.intersect(&kept)),
+            (chosen, kept) => chosen.or(kept),
+        }
     }
 }
 

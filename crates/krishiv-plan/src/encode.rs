@@ -139,6 +139,7 @@ pub(crate) fn plan_tag(node: &PlanNode) -> u8 {
         PlanNode::AsOfJoin { .. } => 45,
         PlanNode::SecurityBarrier { .. } => 46,
         PlanNode::Zip { .. } => 47,
+        PlanNode::VectorSearch { .. } => 48,
     }
 }
 
@@ -1184,6 +1185,23 @@ impl<'k, 'a> Encoder<'k, 'a> {
             }
             PlanNode::Offset { offset, .. } => {
                 self.expr(offset);
+            }
+            PlanNode::VectorSearch {
+                column,
+                query,
+                top_k,
+                exact,
+                output,
+                ..
+            } => {
+                self.expr(column);
+                self.len(query.0.len());
+                for v in query.0.iter() {
+                    self.i64(i64::from(v.to_bits()));
+                }
+                self.i64(i64::from(*top_k));
+                self.bool(*exact);
+                self.bound(output);
             }
             PlanNode::Window {
                 exprs,

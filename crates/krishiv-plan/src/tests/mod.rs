@@ -43,3 +43,4 @@ mod sqlfn;
 mod time_travel;
 mod time_window;
 mod tpch;
+mod vector_search;

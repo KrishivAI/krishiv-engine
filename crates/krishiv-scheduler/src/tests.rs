@@ -7,10 +7,10 @@ use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use krishiv_common::error::ErrorClass;
 use krishiv_exec::physical::{
     ExchangeId, ExchangePlan, ExprEnv, HashScheme, Partitioning, PhysNode, PhysicalPlan, RangeNode,
-    SharedId, SharedPlan,
+    ScanId, SharedId, SharedPlan, VectorSearchPlan,
 };
 use krishiv_exec::planner::ExplainNode;
-use krishiv_plan::AttrId;
+use krishiv_plan::{AttrId, ReadSource, Scan};
 
 use crate::{Stage, fragment};
 
@@ -442,4 +442,49 @@ fn a_build_preserving_nested_loop_runs_as_one_task() {
     assert!(stage(JoinType::FullOuter));
     assert!(!stage(JoinType::Inner));
     assert!(!stage(JoinType::LeftOuter));
+}
+
+#[test]
+fn a_search_through_an_ai_index_is_refused_wherever_it_is() {
+    let search = || {
+        PhysNode::VectorSearchLoop(Box::new(VectorSearchPlan {
+            id: 0,
+            input: Box::new(range()),
+            scan: ScanId(0),
+            table: Scan {
+                source: ReadSource::table(
+                    vec!["db".to_owned(), "docs".to_owned()],
+                    BTreeMap::new(),
+                ),
+                output: Vec::new(),
+                version: None,
+                variant_requests: Vec::new(),
+                approx_nearest: None,
+            },
+            column: "v".to_owned(),
+            index: "by_v".to_owned(),
+            query: Arc::from([1.0_f32]),
+            top_k: 1,
+            probe: 1,
+            score: 0,
+            quiet: false,
+            layout: vec![AttrId(1)],
+        }))
+    };
+    let mut body = shared(7, true);
+    body.plan = search();
+    for plan in [
+        plan(search()),
+        plan(exchange(1, search(), Partitioning::Single)),
+        plan(read(7)).with_shared(vec![body]).unwrap(),
+    ] {
+        let e = fragment(&plan, &schemas(&[1])).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivAiIndexNotInCluster,
+            "{e}"
+        );
+        let text = e.to_string();
+        assert!(text.contains("by_v") && text.contains("docs"), "{text}");
+    }
 }

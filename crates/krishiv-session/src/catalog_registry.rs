@@ -1550,6 +1550,14 @@ impl DeclaredView {
             .map(|d| d.name.clone())
     }
 
+    /// Where the table data credentials of the visible catalog `name` come from.
+    pub(crate) fn storage(&self, name: &str) -> Option<crate::catalog_decl::CatalogStorage> {
+        self.registry
+            .visible(self.tenant.as_deref())
+            .find(|d| d.name.eq_ignore_ascii_case(name))
+            .map(|d| d.storage)
+    }
+
     /// The visible catalogs' names, sorted.
     pub(crate) fn names(&self) -> Vec<String> {
         self.registry

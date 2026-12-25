@@ -16,6 +16,7 @@ use krishiv_types::batch::Batch;
 use crate::error::Result;
 use crate::operator::Sink;
 use crate::operators::{MemoryScan, ScanPushdown, SpilledScan};
+use crate::planner::data_files::DataFiles;
 use crate::planner::metadata_answer::{MetadataAnswer, MetadataQuestion};
 use crate::planner::row_level::{RowLevelOperation, RowLevelTable};
 use crate::planner::write::{TableCapabilities, WriteRequest};
@@ -43,6 +44,16 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
     fn answer(&self, question: &MetadataQuestion) -> Option<MetadataAnswer> {
         let _ = question;
         None
+    }
+
+    /// The data files of the opened version with the deletes of each, for an index over the table.
+    /// `None` (the default) for a table that is not a set of immutable data files of a versioned
+    /// table format; such a table cannot be indexed.
+    ///
+    /// # Errors
+    /// Deletes that cannot be assigned to a file, or a file path outside the table.
+    fn data_files(&self) -> Result<Option<DataFiles>> {
+        Ok(None)
     }
 
     /// How many units (row groups) a whole read of the table touches, when
@@ -173,6 +184,17 @@ pub trait TableProviderResolver: Send + Sync + fmt::Debug {
         Err(crate::error::internal(
             "no bound scan in this context".to_owned(),
         ))
+    }
+
+    /// The AI index `vector_search` may use over `column` of `scan`'s table, already matched to
+    /// the version the scan reads; `None` searches exactly.
+    fn vector_index(
+        &self,
+        scan: &Scan,
+        column: &str,
+    ) -> Option<Arc<dyn crate::vector_search::VectorIndex>> {
+        let _ = (scan, column);
+        None
     }
 }
 

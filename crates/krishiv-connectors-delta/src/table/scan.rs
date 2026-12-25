@@ -34,8 +34,9 @@ use arrow_schema::{DataType as ArrowType, Field, FieldRef, Schema, SchemaRef};
 use delta_kernel::expressions::{Predicate, PredicateRef};
 use krishiv_common::error::{FailedReadFileNoHint, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::{
-    FilterPushdown, GlobalState, LocalState, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN,
-    RuntimeFilters, ScanPushdown, ScanPushdowns, Source, SourceRows, TaskContext,
+    FileSelections, FilterPushdown, GlobalState, LocalState, PushedFilter, ROW_FILE_COLUMN,
+    ROW_POSITION_COLUMN, RuntimeFilters, ScanPushdown, ScanPushdowns, Source, SourceRows,
+    TaskContext,
 };
 use krishiv_io::{
     ByteRange, ColumnPath, FileRef, FormatOptions, MetadataCols, MetadataNeeds, RowLevel,
@@ -60,8 +61,7 @@ const DV_PEAK_BYTES_PER_ROW: usize = 2 * std::mem::size_of::<u64>() + RANGE_BYTE
 #[derive(Debug, Clone)]
 pub struct DeltaScan {
     inner: Arc<Inner>,
-    /// The scan of a row-level statement: it reads the row id
-    /// ([`ScanPushdowns::row_id`]) and says it [`supports_take`](ScanPushdown::supports_take),
+    /// The scan of a row-level statement, which says it [`supports_take`](ScanPushdown::supports_take),
     /// so [`krishiv_exec::planner::RowIdScan`] can wrap it (it never takes rows by position).
     row_ids: bool,
 }
@@ -108,9 +108,6 @@ impl DeltaScan {
     pub fn source(&self, p: &ScanPushdowns) -> Result<DeltaScanSource, KrishivError> {
         // TODO(08b-2): Delta row-tracking columns, once `MetadataCols` can name them, are refused
         // with `crate::features::row_tracking_refused` (UNSUPPORTED_FEATURE.TABLE_OPERATION).
-        if p.selection.is_some() || (p.row_id && !self.row_ids) {
-            return Err(unsupported("row selections and row ids over a Delta scan"));
-        }
         if p.metadata != MetadataCols::default() {
             return Err(unsupported("_metadata columns of a Delta table"));
         }
@@ -217,6 +214,7 @@ impl DeltaScan {
             output: Arc::new(Schema::new(fields)),
             pushed: self.kernel_predicate(&p.filters).map(Arc::new),
             runtime: p.dynamic.clone(),
+            chosen: p.selection.clone(),
         })
     }
 }
@@ -281,6 +279,10 @@ impl ScanPushdown for DeltaScan {
         self.row_ids
     }
 
+    fn supports_row_id(&self) -> bool {
+        true
+    }
+
     fn output_schema(&self, pushdowns: &ScanPushdowns) -> krishiv_exec::Result<SchemaRef> {
         Ok(Arc::clone(&self.source(pushdowns)?.output))
     }
@@ -309,9 +311,21 @@ pub struct DeltaScanSource {
     /// The join's runtime filters, applied last to each batch (or by the probe above when the
     /// planner handed the row stage to it).
     runtime: RuntimeFilters,
+    /// The rows to read of each file (a search through an index); a file it doesn't know is
+    /// read whole.
+    chosen: Option<Arc<dyn FileSelections>>,
 }
 
 impl DeltaScanSource {
+    /// Whether the caller chose no row of `unit`, so the file is not opened.
+    fn passes_over(&self, engine: &DeltaEngine, unit: &ScanUnit) -> Result<bool, KrishivError> {
+        let Some(chosen) = &self.chosen else {
+            return Ok(false);
+        };
+        let selection = chosen.selection(&unit_file(engine, unit)?);
+        Ok(selection.is_some_and(|s| s.ranges().is_empty()))
+    }
+
     /// The kernel predicate the scan pruned files with (the read set of a write, section 5.1).
     #[must_use]
     pub fn pushed_predicate(&self) -> Option<&PredicateRef> {
@@ -373,23 +387,8 @@ impl DeltaScanSource {
         memory: &mut Reservation,
         unit: &ScanUnit,
     ) -> Result<Current, KrishivError> {
-        let url = engine.table_root().join(&unit.path).map_err(|e| {
-            KrishivError::from(FailedReadFileNoHint {
-                path: unit.path.clone(),
-            })
-            .with_cause(internal(format!(
-                "the Delta log names an unresolvable path: {e}"
-            )))
-        })?;
-        let path = engine.root().confine(&url)?;
-        let file = FileRef {
-            store: engine.store().clone(),
-            path,
-            size: unit.size,
-            // Delta data files are never rewritten in place.
-            version: VersionToken::Immutable,
-            modified_micros: unit.modification_time.checked_mul(1000),
-        };
+        let file = unit_file(engine, unit)?;
+        let chosen = self.chosen.as_ref().and_then(|c| c.selection(&file));
         let fmt = format()?;
         let options: FormatOptions = format_options()?;
         // A refusal fails the query, so the growth is unguarded (krishiv-memory's rule).
@@ -447,7 +446,10 @@ impl DeltaScanSource {
                         unsupported("a Delta deletion vector on a file of unknown row count")
                     })?;
                 footer = Some(meta);
-                let selection = RowSelection::excluding(rows, deleted);
+                let mut selection = RowSelection::excluding(rows, deleted);
+                if let Some(chosen) = &chosen {
+                    selection = selection.intersect(chosen);
+                }
                 // What stays held while the file is read: the selection's range vector, whose
                 // capacity `RowSelection::excluding` sizes for one more range than deleted rows,
                 // however few ranges a contiguous delete leaves.
@@ -457,6 +459,10 @@ impl DeltaScanSource {
                 request.selection = Some(selection);
                 &request
             }
+        } else if chosen.is_some() {
+            request = self.request.clone();
+            request.selection = chosen;
+            &request
         } else {
             &self.request
         };
@@ -577,6 +583,9 @@ impl DeltaScanSource {
                 return Ok(None);
             };
             local.claimed += 1;
+            if self.passes_over(&global.engine, unit)? {
+                continue;
+            }
             // Runtime filter decisions are per file.
             local.rows.start_partition();
             self.open(&global.engine, local, unit).await?;
@@ -673,6 +682,27 @@ impl Source for DeltaScanSource {
     fn morsels_claimed(&self, local: &LocalState) -> u64 {
         local.downcast_ref::<Local>().map_or(0, |l| l.claimed)
     }
+}
+
+/// The data file of `unit`, inside the table's root.
+pub(crate) fn unit_file(engine: &DeltaEngine, unit: &ScanUnit) -> Result<FileRef, KrishivError> {
+    let url = engine.table_root().join(&unit.path).map_err(|e| {
+        KrishivError::from(FailedReadFileNoHint {
+            path: unit.path.clone(),
+        })
+        .with_cause(internal(format!(
+            "the Delta log names an unresolvable path: {e}"
+        )))
+    })?;
+    let path = engine.root().confine(&url)?;
+    Ok(FileRef {
+        store: engine.store().clone(),
+        path,
+        size: unit.size,
+        // Delta data files are never rewritten in place.
+        version: VersionToken::Immutable,
+        modified_micros: unit.modification_time.checked_mul(1000),
+    })
 }
 
 #[cfg(test)]

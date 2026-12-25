@@ -80,6 +80,10 @@ name = "vector"
 harness = false
 
 [[bench]]
+name = "kmeans"
+harness = false
+
+[[bench]]
 name = "datetime_zone"
 harness = false
 

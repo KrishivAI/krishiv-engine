@@ -4,6 +4,13 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 
 ## Layout (kernel specialization framework, P2-T020)
 - `vector` (P3-T076): `vector_inner_product`/`l2_distance`/`cosine_similarity`/`l1,l2,inf` norms over `&[f32]`, bit for bit Spark 4.2.0's `VectorFunctionImplUtils` (blocks of 8 summed left to right, then added to the accumulator, `float`, no FMA, no reassociation). Goldens: `tests/fixtures/spark-4.2.0/vector-goldens.json` (`crates/krishiv-session/tests/vector_goldens.rs`). 4.3.0 accumulates in `double`: a separate kernel set once a 4.3 profile exists.
+- `kmeans` (ai-index-1): `train` (k-means++ over the first `16 * k` rows, then rounds of assign and average) and `assign` (nearest
+  centroid), for the lists of an IVF-flat AI index. Not Spark-observable, so `squared_l2` sums 16 lanes and is **not** `vector`'s
+  order; a score shown to a user comes from `vector`. **The thread count never changes a bit of the result**: a row's list depends on
+  that row only, and one thread sums a whole list in row order (`sum_lists`), so never split a list's sum between threads.
+  `spherical` wants rows scaled by `normalize`. An empty list takes the farthest row of the largest list. `stop` is asked every 256
+  rows and once per seeded centroid. `train_bytes` is what a caller reserves next to the sample. Tests `src/kmeans/tests.rs`,
+  `reference::centroid_distances` in `tests/props.rs`; bench `kmeans`.
 - `policy` (4 overflow policies as ZSTs), `ops` (`Operand`, `BinaryOp`), `dispatch` (`Target`, `KernelCtx`; `KRISHIV_KERNEL_TARGET`
   caps `Target::best` for the whole process, read once, only ever lowering it: `Target::cap_from_env`, `tests/target_cap.rs`).
 - `chunk`: the generic 64-row chunk engine; monomorphs `<L_SCALAR, R_SCALAR>` × policy, chosen once per batch. No

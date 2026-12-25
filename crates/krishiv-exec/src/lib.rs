@@ -117,6 +117,7 @@ pub(crate) mod shared;
 mod sync;
 pub mod testing;
 pub mod values;
+mod vector_search;
 mod views;
 pub mod window;
 
@@ -168,6 +169,7 @@ pub use operators::{
 };
 pub use pipeline::{ExecNode, PipelineBuilder};
 pub use runner::{QueryRunner, Scheduler};
+pub use vector_search::{CandidateCursor, RowAt, VectorIndex};
 
 #[cfg(all(test, not(loom)))]
 mod tests;

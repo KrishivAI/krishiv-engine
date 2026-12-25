@@ -242,6 +242,7 @@ impl Walk {
                 | PlanNode::JoinHint { .. }
                 | PlanNode::Repartition { .. }
                 | PlanNode::Sample { .. }
+                | PlanNode::VectorSearch { .. }
                 | PlanNode::Window { .. }
                 | PlanNode::ReplicateRows { .. }
                 | PlanNode::Expand { .. }

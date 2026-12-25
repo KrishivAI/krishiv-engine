@@ -889,7 +889,8 @@ impl Session {
         }
         let env = self.query_env();
         let name = self.table_or_session_view(&d.name, &env)?;
-        self.drop_named_table(&name, &env, d.if_exists).await?;
+        self.drop_named_table(&name, &env, d.if_exists, d.purge)
+            .await?;
         self.empty_frame().await
     }
 
@@ -900,12 +901,16 @@ impl Session {
         name: &TableName,
         env: &QueryEnv,
         if_exists: bool,
+        purge: bool,
     ) -> Result<(), KrishivError> {
         // The directory check awaits the access policy: another session may drop and create the name
         // meanwhile. The drop then removes nothing of the new table, and the statement runs again
         // against what the name is now (its own checks, its own files).
         for _ in 0..DROP_ATTEMPTS {
-            if self.drop_named_table_once(name, env, if_exists).await? {
+            if self
+                .drop_named_table_once(name, env, if_exists, purge)
+                .await?
+            {
                 return Ok(());
             }
         }
@@ -922,6 +927,7 @@ impl Session {
         name: &TableName,
         env: &QueryEnv,
         if_exists: bool,
+        purge: bool,
     ) -> Result<bool, KrishivError> {
         // `DROP TABLE` on a permanent view is refused as Spark's `DropTableCommand` does.
         if self.drops_temp_entry(name, env) {
@@ -970,11 +976,24 @@ impl Session {
             }
             // Checked before the metadata goes: a refused delete must not orphan the files.
             let dir = self.deletable_dir(&table).await?;
+            // Its AI index lies beside the table; an external table keeps it with its files.
+            #[cfg(feature = "delta")]
+            let index = if table.managed || purge {
+                Box::pin(self.ai_index_of_dropped(Arc::clone(&table))).await
+            } else {
+                None
+            };
+            #[cfg(not(feature = "delta"))]
+            let _ = purge;
             self.forget_cached(name);
             // The entry that was checked, no other: a name dropped and created again while the policy
             // was asked keeps its new table and its files.
             if self.state.catalog.store.drop_table_entry(&table).is_none() {
                 return Ok(false);
+            }
+            #[cfg(feature = "delta")]
+            if let Some(index) = index {
+                index.remove().await;
             }
             if let Some(dir) = dir {
                 remove_dir(&dir)?;
