@@ -105,8 +105,9 @@ def write_dbt_project(program: Program, out: Path) -> None:
     )
     # A smaller program written over a larger one must not keep the larger one's models.
     names = {view.name for view in program.views}
+    # Its names have at least six digits (`generate`); any other file is the user's.
     for model in (out / "models").glob("v*.sql"):
-        if re.fullmatch(r"v\d+", model.stem) and model.stem not in names:
+        if re.fullmatch(r"v\d{6,}", model.stem) and model.stem not in names:
             model.unlink()
     for view in program.views:
         sql = select_sql(

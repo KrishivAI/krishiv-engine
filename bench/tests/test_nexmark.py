@@ -46,12 +46,32 @@ def test_generate_never_regenerates_in_place(tmp_path, monkeypatch):
     assert [line.split()[1] for line in checksums.splitlines()] == ["events.jsonl", "manifest.json", "side_input.csv"]
 
 
+def test_a_kept_backlog_without_checksums_gets_them(tmp_path, monkeypatch):
+    monkeypatch.setenv("KRISHIV_DATA", str(tmp_path))
+    out = nexmark_data.generate(tmp_path, 100)
+    checksums = tmp_path / "manifests" / f"nexmark-v{nexmark_data.VERSION}-{out.name}.sha256"
+    expected = checksums.read_text()
+    checksums.unlink()
+    nexmark_data.generate(tmp_path, 100)
+    assert checksums.read_text() == expected
+
+    checksums.unlink()
+    (out / "events.jsonl").write_text("changed")
+    with pytest.raises(RuntimeError, match="not the generated file"):
+        nexmark_data.generate(tmp_path, 100)
+    assert not checksums.exists()
+
+
 def test_each_backlog_has_an_input_topic_of_its_own(tmp_path, monkeypatch):
     monkeypatch.setenv("KRISHIV_DATA", str(tmp_path))
     data = [nexmark_data.generate(tmp_path, 100, seed) for seed in (0, 1)]
     topics = [nexmark.input_topic(d) for d in data]
     assert topics[0] != topics[1]
     assert topics[0] == nexmark.input_topic(data[0])
+    # Digests that differ only at the end still give two topics.
+    for directory, last in zip(data, "ab", strict=True):
+        (directory / "manifest.json").write_text(json.dumps({"events_sha256": "0" * 63 + last}))
+    assert nexmark.input_topic(data[0]) != nexmark.input_topic(data[1])
 
 
 def _fake_offsets(monkeypatch, earliest, latest):
@@ -68,6 +88,24 @@ def test_topic_rows_needs_an_offset_for_every_partition(monkeypatch):
         _fake_offsets(monkeypatch, "t:0:0\nt:1:0\n", latest)
         with pytest.raises(RuntimeError, match="latest offsets"):
             nexmark.topic_rows("t")
+
+
+def test_topic_rows_refuses_a_partition_listed_twice(monkeypatch):
+    _fake_offsets(monkeypatch, "t:0:0\nt:1:0\n", "t:0:50\nt:0:60\nt:1:50\n")
+    with pytest.raises(RuntimeError, match="two latest offsets for partition 0"):
+        nexmark.topic_rows("t")
+
+
+@pytest.mark.parametrize("latest", [50, 80])
+def test_a_backlog_that_lost_records_is_not_reused(tmp_path, monkeypatch, latest):
+    """All records gone (50 to 50) or some of them (50 to 80): the offsets no longer count records."""
+    monkeypatch.setenv("KRISHIV_DATA", str(tmp_path))
+    data = nexmark_data.generate(tmp_path, 100)
+    topic = nexmark.input_topic(data)
+    monkeypatch.setattr(nexmark, "_topics", lambda *args: topic)
+    _fake_offsets(monkeypatch, f"{topic}:0:50\n{topic}:1:50\n", f"{topic}:0:{latest}\n{topic}:1:{latest}\n")
+    with pytest.raises(SystemExit, match="lost records"):
+        nexmark.load_backlog(data, 100)
 
 
 def test_every_nexmark_query_has_a_file_or_a_reason():

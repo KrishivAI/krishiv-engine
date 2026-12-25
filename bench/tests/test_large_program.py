@@ -47,11 +47,12 @@ def test_dbt_project_uses_refs_sources_and_a_macro(tmp_path):
 
 def test_a_smaller_dbt_project_replaces_a_larger_one(tmp_path):
     lp.write_dbt_project(lp.generate(20), tmp_path)
-    (tmp_path / "models" / "vendors.sql").write_text("SELECT 1")
+    for name in ("vendors", "v1"):
+        (tmp_path / "models" / f"{name}.sql").write_text("SELECT 1")
     small = lp.generate(5)
     lp.write_dbt_project(small, tmp_path)
     models = {path.stem for path in (tmp_path / "models").glob("*.sql")}
-    assert models == {view.name for view in small.views} | {"vendors"}
+    assert models == {view.name for view in small.views} | {"vendors", "v1"}
 
 
 class _Session:

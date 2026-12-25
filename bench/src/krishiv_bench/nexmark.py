@@ -131,6 +131,8 @@ def _offsets(name: str, when: str) -> dict[int, int]:
     for line in out.split():
         topic, partition, offset = line.rsplit(":", 2)
         if topic == name and offset:
+            if int(partition) in offsets:
+                raise RuntimeError(f"topic {name}: two {when} offsets for partition {partition}")
             offsets[int(partition)] = int(offset)
     if offsets.keys() != set(range(PARTITIONS)):
         raise RuntimeError(f"topic {name}: {when} offsets for partitions {sorted(offsets)}, not all {PARTITIONS}")
@@ -145,7 +147,7 @@ def topic_rows(name: str) -> int:
 
 def input_topic(data: Path) -> str:
     """The input topic of a backlog, named by its content: another backlog never shares it."""
-    return f"nexmark-in-{json.loads((data / 'manifest.json').read_text())['events_sha256'][:12]}"
+    return f"nexmark-in-{json.loads((data / 'manifest.json').read_text())['events_sha256']}"
 
 
 def load_backlog(data: Path, events: int) -> str:
@@ -153,6 +155,9 @@ def load_backlog(data: Path, events: int) -> str:
     topic = input_topic(data)
     if topic not in _topics("--list").split():
         create_topic(topic)
+    # `read_progress` takes an offset as the number of records read, so the topic must still start at 0.
+    if any(_offsets(topic, "earliest").values()):
+        raise SystemExit(f"topic {topic} lost records to retention: recreate the nexmark-kafka container")
     have = topic_rows(topic)
     if have == events:
         return topic

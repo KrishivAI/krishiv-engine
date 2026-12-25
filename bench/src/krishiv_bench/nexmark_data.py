@@ -122,12 +122,19 @@ def generate(root: Path, events: int, seed: int = 0, events_per_second: int = 10
     """Write `events.jsonl`, `side_input.csv` and `manifest.json` under a versioned directory.
 
     An existing complete directory is returned as it is: data is never regenerated in place. The checksums go to
-    `$KRISHIV_DATA/manifests/`, like every other dataset's.
+    `$KRISHIV_DATA/manifests/`, like every other dataset's; a directory without them gets them if its events are
+    still the generated ones.
     """
     from . import datasets
 
     out = root / "nexmark" / f"v{VERSION}" / f"e{events}_r{events_per_second}_s{seed}"
+    checksums = f"nexmark-v{VERSION}-{out.name}"
     if (out / "manifest.json").exists():
+        if not (datasets.data_root() / "manifests" / f"{checksums}.sha256").exists():
+            generated = json.loads((out / "manifest.json").read_text())["events_sha256"]
+            if datasets.sha256_file(out / "events.jsonl") != generated:
+                raise RuntimeError(f"{out}/events.jsonl is not the generated file: delete the directory")
+            datasets.write_manifest(out, checksums)
         return out
     out.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256()
@@ -145,5 +152,5 @@ def generate(root: Path, events: int, seed: int = 0, events_per_second: int = 10
         "events_sha256": digest.hexdigest(),
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    datasets.write_manifest(out, f"nexmark-v{VERSION}-{out.name}")
+    datasets.write_manifest(out, checksums)
     return out
