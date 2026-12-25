@@ -571,6 +571,7 @@ impl QueryCatalog {
 
     /// The permanent session-catalog table a scan of `name` reads, as `namespace.table` in lower
     /// case; `None` for a temporary entry.
+    #[cfg(feature = "delta")]
     pub(crate) fn permanent_entry(&self, name: &[String]) -> Option<String> {
         self.entry_of(name)
             .map(|(key, _)| key)

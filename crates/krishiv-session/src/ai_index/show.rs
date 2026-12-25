@@ -12,6 +12,7 @@ use crate::analyze::command_schema::CommandColumn;
 use crate::dataframe::DataFrame;
 use crate::functions::col;
 use crate::session::{QueryEnv, Session};
+#[cfg(feature = "delta")]
 use crate::store::CatalogStore as _;
 
 const SHOW: &[CommandColumn] = &[

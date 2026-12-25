@@ -22,6 +22,7 @@ use super::Result;
 use super::manifest::{Folder, Pointer};
 use crate::catalog_decl::CatalogStorage;
 use crate::session::{QueryEnv, Session, internal};
+#[cfg(feature = "delta")]
 use crate::store::CatalogTable;
 
 /// The table property that names the index.

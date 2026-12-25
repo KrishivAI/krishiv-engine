@@ -37,6 +37,7 @@ use super::property::{Held, On, Op};
 use super::show::has_no_index;
 use crate::catalog_decl::CatalogStorage;
 use crate::session::{QueryEnv, Session};
+#[cfg(feature = "delta")]
 use crate::store::CatalogStore as _;
 
 /// Why an index cannot be used, or the failure of the query.
