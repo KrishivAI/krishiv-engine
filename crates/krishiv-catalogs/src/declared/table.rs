@@ -637,31 +637,32 @@ impl std::fmt::Debug for RestProcedureTables {
     }
 }
 
-impl RestProcedureTables {
-    /// `(namespace, table)` of a call's table argument; `None` for a bare name.
-    ///
-    /// # Errors
-    /// Iceberg 1.12.0's argument error for text that is not an identifier.
-    fn split_name(&self, name: &str) -> Result<Option<(Vec<String>, String)>, KrishivError> {
-        // A multipart identifier, as the session's `MODIFY` check parsed it (`` db.`t.v1` ``).
-        let Ok(parsed) =
-            krishiv_sql::parse_multipart_identifier(name, &krishiv_sql::ParserOptions::default())
-        else {
-            return Err(krishiv_common::error::KrishivIcebergProcedureArgument {
-                message: format!("Cannot parse identifier for arg table: {name}"),
-            }
-            .into());
-        };
-        let mut parts: Vec<String> = parsed.parts.into_iter().map(|p| p.value).collect();
-        // `cat.ns.t` names the catalog the call runs in; any other first part is a namespace.
-        if parts.len() > 2 && parts[0].eq_ignore_ascii_case(&self.catalog.name) {
-            parts.remove(0);
+/// `(namespace, table)` of a procedure call's table argument in the catalog named `catalog`; `None` for a bare name.
+///
+/// # Errors
+/// Iceberg 1.12.0's argument error for text that is not an identifier.
+pub(super) fn split_name(
+    catalog: &str,
+    name: &str,
+) -> Result<Option<(Vec<String>, String)>, KrishivError> {
+    // A multipart identifier, as the session's `MODIFY` check parsed it (`` db.`t.v1` ``).
+    let Ok(parsed) =
+        krishiv_sql::parse_multipart_identifier(name, &krishiv_sql::ParserOptions::default())
+    else {
+        return Err(krishiv_common::error::KrishivIcebergProcedureArgument {
+            message: format!("Cannot parse identifier for arg table: {name}"),
         }
-        Ok(parts
-            .pop()
-            .filter(|_| !parts.is_empty())
-            .map(|table| (parts, table)))
+        .into());
+    };
+    let mut parts: Vec<String> = parsed.parts.into_iter().map(|p| p.value).collect();
+    // `cat.ns.t` names the catalog the call runs in; any other first part is a namespace.
+    if parts.len() > 2 && parts[0].eq_ignore_ascii_case(catalog) {
+        parts.remove(0);
     }
+    Ok(parts
+        .pop()
+        .filter(|_| !parts.is_empty())
+        .map(|table| (parts, table)))
 }
 
 impl ProcedureTables for RestProcedureTables {
@@ -671,7 +672,7 @@ impl ProcedureTables for RestProcedureTables {
     ) -> BoxFuture<'a, Result<Option<krishiv_connectors_iceberg::SiblingLocations>, KrishivError>>
     {
         Box::pin(async move {
-            let Some((namespace, table)) = self.split_name(name)? else {
+            let Some((namespace, table)) = split_name(&self.catalog.name, name)? else {
                 return Ok(None);
             };
             let Some(names) = self.catalog.list_tables(&self.caller, &namespace).await? else {
@@ -704,7 +705,7 @@ impl ProcedureTables for RestProcedureTables {
                 }
                 .into()
             };
-            let (namespace, table) = self.split_name(name)?.ok_or_else(not_found)?;
+            let (namespace, table) = split_name(&self.catalog.name, name)?.ok_or_else(not_found)?;
             let Some(loaded) = catalog.loaded(&self.caller, &namespace, &table).await? else {
                 return Err(not_found());
             };

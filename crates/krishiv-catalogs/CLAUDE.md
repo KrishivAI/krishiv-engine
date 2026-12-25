@@ -19,7 +19,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/iceberg_rest/` the Iceberg REST read client, wire forms from the spec and the Java client at `apache-iceberg-1.12.0`
 - `src/http/` and `src/auth/` the layer the REST catalogs share
 - `src/iceberg_sql/` Iceberg's JDBC catalog on a SQLite file, the one PyIceberg's `SqlCatalog` and Java's `JdbcCatalog` read
-- `src/iceberg_hadoop/` `HadoopWarehouse`, Iceberg's file-system ("Hadoop") catalog layout, read-only
+- `src/iceberg_hadoop/` `HadoopWarehouse`, Iceberg's file-system ("Hadoop") catalog layout; `commit.rs` its commit
 - `src/opened.rs` the file or directory that is open goes through the location policy (`check_opened`, `anchored`)
 - `src/sqlite/` the embedded catalog: `mod.rs` `SqliteCatalog`, `store.rs` the schema, rows and their JSON columns
 - `src/unity/` the Unity Catalog client for the OSS UC REST API; a drop renames to a private name first, never deletes by the table's own
@@ -31,6 +31,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/declared/sql_ddl.rs` the DDL of a `sql` catalog; `src/declared/iceberg_ddl.rs` what CREATE and REPLACE TABLE, plain and `AS SELECT`, share with Hive and Glue
 - `src/declared/table/staged.rs` `StagedCommit`, the one commit of a CTAS or REPLACE on a REST catalog
 - `src/declared/hadoop.rs` `IcebergHadoopFactory`, the `hadoop` factory
+- `src/declared/hadoop_commit.rs` `HadoopPointerStore`, the connector's `PointerStore` over `HadoopWarehouse::commit`, and its procedures' tables
 - `src/declared/local_iceberg.rs` what `sql.rs` and `hadoop.rs` share: `MetadataReader`, `loaded`
 - `src/declared/unity.rs` `UnityFactory`, the registry's `unity` factory
 - `src/declared/hive_commit.rs` `HmsPointerStore`, the connector's `PointerStore` over `HiveCatalog`'s pool

@@ -345,6 +345,13 @@ mod glue_ddl_tests;
 #[cfg(all(test, feature = "glue-session"))]
 mod glue_write_tests;
 mod hadoop;
+mod hadoop_commit;
+#[cfg(test)]
+#[cfg(unix)]
+mod hadoop_commit_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod hadoop_spark_tests;
 #[cfg(feature = "hive-session")]
 mod hive;
 #[cfg(feature = "hive-session")]

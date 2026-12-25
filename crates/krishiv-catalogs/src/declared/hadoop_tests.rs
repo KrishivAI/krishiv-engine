@@ -40,7 +40,7 @@ fn previous_metadata(table: &WrittenTable) -> String {
 
 /// `dir/db/t/metadata` as Spark's Hadoop catalog leaves the table at its first snapshot: `v1.metadata.json` and
 /// the hint `1`. Returns the table and its metadata directory.
-fn hadoop_table(dir: &Path) -> (WrittenTable, std::path::PathBuf) {
+pub(super) fn hadoop_table(dir: &Path) -> (WrittenTable, std::path::PathBuf) {
     let table = write_table(dir).unwrap();
     let meta = dir.join("db").join("t").join("metadata");
     std::fs::copy(
@@ -81,7 +81,7 @@ fn embedded(dir: &Path) -> Arc<dyn CallerCatalog> {
     .unwrap()
 }
 
-fn session(mode: DeclMode, pairs: &[(&str, &str)], config: &[(&str, &str)]) -> Session {
+pub(super) fn session(mode: DeclMode, pairs: &[(&str, &str)], config: &[(&str, &str)]) -> Session {
     let mut setup = CatalogSetup::new(mode).factory(Arc::new(IcebergHadoopFactory));
     for (k, v) in pairs {
         setup = setup.setting(*k, *v);
@@ -96,11 +96,11 @@ fn session(mode: DeclMode, pairs: &[(&str, &str)], config: &[(&str, &str)]) -> S
         .unwrap()
 }
 
-fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
+pub(super) fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
     block_on(async { s.sql(sql).await?.collect().await })
 }
 
-fn class(e: &KrishivError) -> &'static str {
+pub(super) fn class(e: &KrishivError) -> &'static str {
     e.error_class().name()
 }
 
@@ -139,7 +139,7 @@ fn a_session_reads_a_table_of_the_warehouse_and_sees_the_next_commit() {
         let e = run(&s, q).unwrap_err();
         assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{q}: {e}");
     }
-    // The catalog is read-only (K6): nothing is written.
+    // The catalog is read-only unless `option.write = true`: nothing is written.
     let e = run(&s, "INSERT INTO lake.db.t VALUES (4, 'd')").unwrap_err();
     assert_eq!(class(&e), "UNSUPPORTED_FEATURE.TABLE_OPERATION", "{e}");
     assert!(!meta.join("v3.metadata.json").exists());

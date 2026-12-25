@@ -75,12 +75,12 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   mode left as the file has it), `schema.rs` the two tables (made as Java's V0 when missing, checked otherwise, never altered; a V1 file's `iceberg_type`
   skips views and is written `TABLE`; both sources cited), `uri.rs` `sqlite_path` (SQLAlchemy's `sqlite:///path`; memory, drivers, query, fragment and
   `%` refused), `tests.rs` (a PyIceberg-made file, two writers and eight racing threads, odd names, missing and read-only files).
-- `src/iceberg_hadoop/` (feature `session`; IF-2a PR 2, design `0.4-hms-glue.md` §6, K6 default) `HadoopWarehouse`, Iceberg's
+- `src/iceberg_hadoop/` (feature `session`; IF-2a PR 2, design `0.4-hms-glue.md` §6) `HadoopWarehouse`, Iceberg's
   file-system ("Hadoop") catalog layout as Spark's `HadoopCatalog` leaves it: a namespace a directory per level, a table a directory whose `metadata` directory
   holds a `*.metadata.json`; the current version from `version-hint.text`, else the highest `v<N>.metadata.json`, then any later `v<N+1>` followed
-  (`HadoopTableOperations`). Read-only (K6): no commit. A local warehouse only: an object-store one is refused with `KRISHIV_UNSUPPORTED_FEATURE` naming the `sql` and
+  (`HadoopTableOperations`). `commit.rs`: `HadoopWarehouse::commit` hard links a staged file to `v<N+1>.metadata.json`, then raises the hint, never lowers it. A local warehouse only: an object-store one is refused with `KRISHIV_UNSUPPORTED_FEATURE` naming the `sql` and
   `iceberg-rest` catalogs. Every directory and file is opened once and checked as what was opened (`opened.rs`), entries below an open directory
-  reached through its descriptor on Linux. `tests.rs` (listings, hints, links out of the roots, a FIFO).
+  reached through its descriptor on Linux. `tests.rs` (listings, hints, links out of the roots, a FIFO), `commit_tests.rs`.
 - `src/opened.rs` (feature `session`; #1324) `check_opened` (the file or directory that is open goes through the location policy: on Linux its
   real path from `/proc/self/fd`, elsewhere the path's device and inode must be the open one's) and `anchored` (`/proc/self/fd/<fd>` on Linux).
 - `src/sqlite/` (feature `sqlite`; PB-07, ADR 0014 item 6, ADR 0037 `per_query`; `rusqlite` with the bundled C amalgamation, default features off) the embedded catalog:
@@ -167,8 +167,15 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `src/declared/hadoop.rs` (feature `session`; IF-2a PR 2) `IcebergHadoopFactory`, the `hadoop` factory (`CatalogType::Hadoop`, Spark's
   `type = hadoop`; `krishiv-cli`/`krishiv-python` register it with `catalog-iceberg-rest` or `catalog-sql`): `warehouse` an absolute path,
   `file:/` or `file:///` (in server mode under `allowedRoots`), an object store refused at startup (`KRISHIV_UNSUPPORTED_FEATURE`, pointing to
-  `sql`/`iceberg-rest`); no `uri`, option, `auth` or vended storage. Each call walks the warehouse afresh through `iceberg_hadoop`; the metadata
-  file is read as the SQL catalog reads it; no committer yet (writes refused as `UNSUPPORTED_FEATURE.TABLE_OPERATION`). `hadoop_tests.rs`.
+  `sql`/`iceberg-rest`); `option.write` (default `false`) is the only option; no `uri`, `auth` or vended storage. Each call walks the warehouse afresh through `iceberg_hadoop`; the metadata
+  file is read as the SQL catalog reads it; without the option writes are
+  refused as `UNSUPPORTED_FEATURE.TABLE_OPERATION`; with it a table loaded at its current version gets a `HadoopPointerStore`. `hadoop_tests.rs`.
+- `src/declared/hadoop_commit.rs` (feature `session`) `HadoopPointerStore`, the connector's `PointerStore` over `HadoopWarehouse::commit`, and
+  `HadoopProcedureTables`, the tables of `CALL cat.system.*`. The swap runs in `spawn_blocking` and moves the catalog's epoch inside that task, so
+  a dropped swap future cannot leave a stale plan. Refused before anything changes: a moved table location, `write.metadata.path`, a
+  `.gz.metadata.json` staged file. The commit point is one hard link to `v<N+1>.metadata.json` (`iceberg_hadoop/commit.rs`): never a rename, which
+  would replace another writer's version. Limit: Spark commits by a rename, which on a local file system can replace a version made here.
+  `hadoop_commit_tests.rs`, `hadoop_spark_tests.rs` (steps of `iceberg_hadoop_catalog.sh`), `iceberg_hadoop/commit_tests.rs`.
 - `src/declared/local_iceberg.rs` (feature `session`) what `sql.rs` and `hadoop.rs` share: `MetadataReader` (a local metadata file through the
   policy, then `check_opened`, capped at `max_response_bytes` as stored and as decompressed; object stores `KRISHIV_UNSUPPORTED_FEATURE`), `read_remote` (the `sql`
   catalog's metadata file on an object store, through the connector), `loaded` (the

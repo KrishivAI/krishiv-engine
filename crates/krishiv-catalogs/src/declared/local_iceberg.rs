@@ -4,6 +4,7 @@
 //! table, read through the Iceberg connector at the version it was loaded at. The `sql` catalog also reads a metadata
 //! file on an object store, with the query's I/O ([`read_remote`]).
 
+use std::borrow::Cow;
 use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -28,6 +29,16 @@ use crate::opened::{check_opened, failure, open_nonblocking};
 pub(super) struct Found {
     pub(super) metadata: IcebergMetadata,
     pub(super) metadata_location: String,
+}
+
+/// `location` as the location policy reads one: a bare absolute path (PyIceberg and Spark record one for a table
+/// whose location was given as one) as a `file:` URI, anything else unchanged.
+pub(super) fn as_uri(location: &str) -> Cow<'_, str> {
+    if location.starts_with('/') {
+        Cow::Owned(format!("file://{location}"))
+    } else {
+        Cow::Borrowed(location)
+    }
 }
 
 /// Reads metadata files from the local disk for one catalog.
@@ -169,16 +180,6 @@ pub(super) async fn read_remote(
     })
     .await
     .map_err(|e| unfinished(&e))?
-}
-
-/// `location` as the location policy reads it: PyIceberg writes a bare absolute path for a warehouse given as one,
-/// and the policy reads `file:` URIs.
-pub(super) fn as_uri(location: &str) -> String {
-    if location.starts_with('/') {
-        format!("file://{location}")
-    } else {
-        location.to_owned()
-    }
 }
 
 /// What the analyzer sees of table `id` of the catalog named `catalog` at `spec`, and the snapshot that is.
