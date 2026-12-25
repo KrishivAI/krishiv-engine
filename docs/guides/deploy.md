@@ -78,7 +78,9 @@ A viewer sees metadata and its own queries and sessions, an operator also reads 
 work, an admin may also write, create, drop and change the cluster. A caller with no role is refused.
 
 TLS: `krishiv.server.tls.certFile` and `keyFile` (the key file must not be readable by group or others) turn on TLS for
-both ports; clients then connect with `sc://host:15002/;use_ssl=true` and `https://`. The server refuses to start
+both ports; clients then connect with `sc://host:15002/;use_ssl=true` and `https://`. Both ports accept
+TLS 1.3 only and prefer the post-quantum key exchange X25519MLKEM768; set `krishiv.server.tls.minVersion=1.2` for
+clients that have only TLS 1.2. The server refuses to start
 when the settings do not fit: a non-loopback address without an authentication method, a token or OIDC on a
 non-loopback address without TLS, or client certificates without TLS. On Unix, `SIGHUP` reloads the certificate, the
 key and the client CA file (`krishiv.auth.clientCa`); new connections get the new ones, open connections keep theirs,

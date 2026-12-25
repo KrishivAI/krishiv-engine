@@ -3,7 +3,7 @@
 //! on the `aws-lc-rs` provider (no OpenSSL, ADR 0028).
 //!
 //! - `krishiv.server.tls.certFile` / `keyFile`: PEM files; the key file must not be readable by
-//!   group or others. `krishiv.server.tls.minVersion`: `1.2` (default) or `1.3`.
+//!   group or others. `krishiv.server.tls.minVersion`: `1.3` (default) or `1.2`.
 //! - Client certificates ([`MtlsConfig`]): rustls checks the chain against the client CA and
 //!   the validity dates at the handshake; with `optional` a client may present none.
 //! - [`ServerTls::reload`] re-reads the certificate and key, and the CA file that client

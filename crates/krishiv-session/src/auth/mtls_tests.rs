@@ -497,7 +497,7 @@ fn startup_incoherent_configs() {
     let tls = TlsConfig {
         cert_file: Some(fixture("server.pem").into()),
         key_file: Some(fixture("server.key").into()),
-        tls13_only: false,
+        tls13_only: true,
     };
     let plain = TlsConfig::default();
     let public: SocketAddr = "0.0.0.0:15002".parse().unwrap();
@@ -539,6 +539,10 @@ fn tls_settings_are_checked() {
     assert!(invalid_config(&e), "{e}");
     let only = TlsConfig::from_settings([("krishiv.server.tls.minVersion", "1.3")]).unwrap();
     assert!(!only.is_on() && only.tls13_only);
+    // TLS 1.3 only unless the setting asks for 1.2.
+    assert!(TlsConfig::from_settings([]).unwrap().tls13_only);
+    let old = TlsConfig::from_settings([("krishiv.server.tls.minVersion", "1.2")]).unwrap();
+    assert!(!old.tls13_only);
 }
 
 #[cfg(not(feature = "tls"))]
@@ -596,7 +600,7 @@ mod tls {
         TlsConfig {
             cert_file: Some(cert.to_owned()),
             key_file: Some(key.to_owned()),
-            tls13_only: false,
+            tls13_only: true,
         }
     }
 
@@ -802,13 +806,15 @@ mod tls {
                 .unwrap()
                 .is_none()
         );
-        // TLS 1.3 only refuses a 1.2-only client.
+        // A 1.2-only client is refused by default and accepted with `minVersion = 1.2`.
         server_files(dir.path(), "server");
-        let mut only13 = tls_config(&cert, &key);
-        only13.tls13_only = true;
-        let server = ServerTls::new(&only13, &MtlsConfig::default())
-            .unwrap()
-            .unwrap();
+        let server = |tls13_only| {
+            let mut config = tls_config(&cert, &key);
+            config.tls13_only = tls13_only;
+            ServerTls::new(&config, &MtlsConfig::default())
+                .unwrap()
+                .unwrap()
+        };
         let mut roots = RootCertStore::empty();
         roots
             .add(CertificateDer::from_pem_file(fixture("ca.pem")).unwrap())
@@ -818,7 +824,10 @@ mod tls {
             .unwrap()
             .with_root_certificates(roots)
             .with_no_client_auth();
-        assert!(handshake(&server, Arc::new(old)).is_err());
+        let old = Arc::new(old);
+        assert!(tls_config(&cert, &key).tls13_only);
+        assert!(handshake(&server(true), Arc::clone(&old)).is_err());
+        assert!(handshake(&server(false), old).is_ok());
     }
 
     /// `SIGHUP` also replaces the CA that client certificates are checked against.

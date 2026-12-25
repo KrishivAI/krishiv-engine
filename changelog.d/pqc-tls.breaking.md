@@ -1,1 +1,1 @@
-TLS listeners and clients prefer the post-quantum key exchange X25519MLKEM768 (rustls `prefer-post-quantum` on aws-lc-rs); a handshake test pins it, and cargo-deny refuses new `ring` dependents.
+The server's ports accept TLS 1.3 only by default: a client that has only TLS 1.2 is refused. To accept such clients, set `krishiv.server.tls.minVersion=1.2`. TLS connections, from the server and to other services, now prefer the post-quantum key exchange X25519MLKEM768 and fall back to X25519 when the other side does not have it.
