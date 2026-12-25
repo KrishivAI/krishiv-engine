@@ -24,6 +24,7 @@ use crate::raw::RawScan;
 use crate::{PaimonReadOptions, PaimonTable};
 
 mod changes;
+mod stream;
 mod writes;
 
 struct Leaf(Arc<dyn Source>);

@@ -20,7 +20,7 @@ use crate::table::PaimonTable;
 /// one with its key, as in Spark.
 ///
 /// A table opened at a snapshot, a tag, a time or a branch takes none. Neither does a primary-key
-/// table whose readers skip files that no compaction has seen.
+/// table whose readers skip new files until a compaction, when the library would not compact it.
 #[derive(Clone, Debug)]
 pub struct WritablePaimonTable {
     table: PaimonTable,
@@ -38,24 +38,33 @@ impl PaimonTable {
     }
 }
 
-/// Refuses a table whose readers would not see the new rows. With deletion vectors or the
-/// first-row merge engine, a batch read skips the files of level 0, which are the ones we write;
-/// Spark's writer compacts them before it commits.
-fn check_visible(table: &Table, name: &str) -> krishiv_exec::Result<()> {
+/// Whether readers skip the rows of a write until a compaction has seen them. With deletion vectors
+/// or the first-row merge engine, a batch read skips the files of level 0, which are the ones we
+/// write. The library compacts them in a second snapshot right after the commit; a table for which
+/// it would not do so is refused.
+fn hidden_until_compacted(table: &Table, name: &str) -> krishiv_exec::Result<bool> {
     if table.schema().primary_keys().is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let options = CoreOptions::new(table.schema().options());
     let vectors = options.deletion_vectors_enabled() && !options.deletion_vectors_merge_on_read();
     let engine = options.merge_engine().map_err(|e| from_paimon(&e, name))?;
-    if vectors || engine == MergeEngine::FirstRow {
+    if !vectors && engine != MergeEngine::FirstRow {
+        return Ok(false);
+    }
+    if options.write_only().map_err(|e| from_paimon(&e, name))? {
         return Err(unsupported(
             name,
-            "writing to a Paimon primary-key table with deletion vectors or the first-row merge \
-             engine, which needs a compaction before the commit",
+            "writing to a Paimon table with `write-only` and deletion vectors or the first-row \
+             merge engine, whose readers skip the rows until another job compacts them",
         ));
     }
-    Ok(())
+    // Making the planner checks that the library can compact this table.
+    table
+        .new_compact_builder()
+        .new_planner()
+        .map_err(|e| from_paimon(&e, name))?;
+    Ok(true)
 }
 
 impl TableProvider for WritablePaimonTable {
@@ -91,7 +100,7 @@ impl TableProvider for WritablePaimonTable {
         let Some(table) = &inner.latest else {
             return Err(internal("a Paimon snapshot takes no writes"));
         };
-        check_visible(table, &request.table_name)?;
+        let hidden = hidden_until_compacted(table, &request.table_name)?;
         let mode = match request.mode {
             WriteMode::Append => Mode::Append,
             WriteMode::Truncate => Mode::Truncate,
@@ -109,6 +118,7 @@ impl TableProvider for WritablePaimonTable {
             name: request.table_name.clone(),
             root: table.location().to_owned(),
             mode,
+            hidden,
             rows,
             idempotency_key: request.idempotency_key(),
         })))

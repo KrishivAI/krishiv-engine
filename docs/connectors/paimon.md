@@ -40,8 +40,14 @@ df.write.format("paimon").mode("append").save("s3://bucket/lake/sales.db/orders"
 The table must exist. `append` adds rows, and `overwrite` replaces the whole table. Columns are matched by position, as in Spark. A commit that
 loses against another writer in a way that cannot be repeated safely fails with `KRISHIV_CONCURRENT_COMMIT`.
 
-Refused by name: a write to a branch, `write.merge-schema`, and a write whose rows a reader would not see until the table is compacted (tables with
-the `first-row` merge engine or with deletion vectors), because Krishiv does not compact Paimon tables yet.
+After a write to a primary-key table, Krishiv compacts the buckets it wrote when Paimon's rules ask for it, unless the table has `write-only` set. The
+compaction is a second snapshot. Readers of tables with the `first-row` merge engine or with deletion vectors see the new rows only from that second
+snapshot on (Spark compacts before it commits). If the compaction of such a table fails, the write fails with an error that says the rows are committed.
+A write with an idempotency key can then be repeated: it adds no rows and finishes the compaction.
+
+Structured Streaming does not read or write Paimon tables yet.
+
+Refused by name: a write to a branch, `write.merge-schema`, and a write to a table with `write-only` whose readers skip new rows until a compaction.
 
 ## Declare a warehouse
 

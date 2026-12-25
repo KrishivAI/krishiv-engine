@@ -407,12 +407,117 @@ async fn tables_that_take_no_writes() {
     let pinned = pinned.writable(Handle::current());
     assert!(!pinned.capabilities().batch_write);
     assert!(pinned.writer(&request).is_err());
-    // Readers would not see the rows before a compaction.
-    let vectors = open("dv", &[]).await.unwrap().writable(Handle::current());
-    let error = vectors.writer(&request).err().unwrap();
+    // Readers would not see the rows, and nothing here compacts them.
+    let (_dir, folder) = fresh(&[("deletion-vectors.enabled", "true"), ("write-only", "true")]);
+    let error = store(&folder, WriteMode::Append, vec![kv(0..1, "x")])
+        .await
+        .unwrap_err();
     assert_eq!(
         error.error_class(),
         ErrorClass::UnsupportedFeatureTableOperation,
         "{error}"
     );
+}
+
+/// Rows of the tables with the columns `k` and `v`.
+fn kv(keys: Range<i32>, v: &str) -> RecordBatch {
+    let rows = keys.len();
+    batch(vec![
+        ("k", Arc::new(Int32Array::from_iter_values(keys))),
+        ("v", Arc::new(StringArray::from(vec![Some(v); rows]))),
+    ])
+}
+
+/// An empty table with the schema of the fixture `dv` and these options.
+fn fresh(options: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("fresh");
+    std::fs::create_dir_all(folder.join("schema")).unwrap();
+    set_options(&folder, options);
+    (dir, folder)
+}
+
+/// Writes the schema file of a table made by [`fresh`], with these options.
+fn set_options(folder: &Path, options: &[(&str, &str)]) {
+    let options: String = options
+        .iter()
+        .map(|(key, value)| format!(r#", "{key}": "{value}""#))
+        .collect();
+    let schema = format!(
+        r#"{{"version": 3, "id": 0, "fields": [{{"id": 0, "name": "k", "type": "INT NOT NULL"}},
+        {{"id": 1, "name": "v", "type": "STRING"}}], "highestFieldId": 1, "partitionKeys": [],
+        "primaryKeys": ["k"], "options": {{"bucket": "1"{options}}}, "timeMillis": 1797953539266}}"#
+    );
+    std::fs::write(folder.join("schema/schema-0"), schema).unwrap();
+}
+
+/// The number of rows whose `v` is `text`.
+async fn with_text(table: &PaimonTable, text: &str) -> usize {
+    let batches = run(table, Some(&["v"])).await.unwrap();
+    let count = |batch: &Batch| {
+        let column = arrow_cast::cast(batch.data().column(0), &DataType::Utf8).unwrap();
+        let column = column.as_any().downcast_ref::<StringArray>().unwrap();
+        column.iter().filter(|v| *v == Some(text)).count()
+    };
+    batches.iter().map(count).sum()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_of_a_table_with_deletion_vectors_are_seen_at_once() {
+    // Spark wrote this one: 1200 rows, one per key.
+    let (_dir, folder) = copy("dv");
+    let old = latest(&folder).await;
+    let (rows, sum) = sums(&old, &["k"]).await;
+    assert_eq!((rows, sum.as_slice()), (1200, [719_400.0].as_slice()));
+    let batches = vec![kv(0..50, "ours"), kv(90_000..90_010, "ours")];
+    store(&folder, WriteMode::Append, batches).await.unwrap();
+    let new = latest(&folder).await;
+    // The rows, then the compaction.
+    assert_eq!(new.snapshot_id(), old.snapshot_id().map(|id| id + 2));
+    let added = f64::from((90_000..90_010).sum::<i32>());
+    assert_eq!(sums(&new, &["k"]).await, (1210, vec![719_400.0 + added]));
+    assert_eq!(with_text(&new, "ours").await, 60);
+    store(&folder, WriteMode::Truncate, vec![kv(0..3, "last")])
+        .await
+        .unwrap();
+    assert_eq!(sums(&latest(&folder).await, &["k"]).await, (3, vec![3.0]));
+}
+
+/// The first attempt committed its rows and stopped before the compaction that shows them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeated_write_finishes_the_compaction() {
+    for mode in [WriteMode::Append, WriteMode::Truncate] {
+        // `write-only` leaves the compaction out, and without `first-row` it is no reason to refuse.
+        let (_dir, folder) = fresh(&[("write-only", "true")]);
+        let write = || {
+            let rows = vec![kv(0..10, "a")];
+            store_with(&folder, mode.clone(), rows, End::Done, Some("job/1"))
+        };
+        write().await.unwrap();
+        assert_eq!(latest(&folder).await.snapshot_id(), Some(1));
+        set_options(&folder, &[("merge-engine", "first-row")]);
+        assert_eq!(with_text(&latest(&folder).await, "a").await, 0, "hidden");
+        write().await.unwrap();
+        let table = latest(&folder).await;
+        assert_eq!(table.snapshot_id(), Some(2), "only the compaction");
+        assert_eq!(with_text(&table, "a").await, 10);
+        let stored = files(&folder);
+        write().await.unwrap();
+        assert_eq!(files(&folder), stored, "nothing is left to do");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_row_of_a_key_stays() {
+    let (_dir, folder) = fresh(&[("merge-engine", "first-row")]);
+    for (keys, text) in [(0..10, "a"), (5..15, "b"), (0..20, "c")] {
+        store(&folder, WriteMode::Append, vec![kv(keys, text)])
+            .await
+            .unwrap();
+    }
+    let table = latest(&folder).await;
+    assert_eq!(sums(&table, &["k"]).await, (20, vec![190.0]));
+    for (text, rows) in [("a", 10), ("b", 5), ("c", 5)] {
+        assert_eq!(with_text(&table, text).await, rows, "{text}");
+    }
 }

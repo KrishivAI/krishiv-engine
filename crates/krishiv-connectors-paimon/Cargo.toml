@@ -30,6 +30,7 @@ krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
 krishiv-io = { path = "../krishiv-io", version = "=0.3.0" }
 krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
 krishiv-optimizer = { path = "../krishiv-optimizer", version = "=0.3.0" }
+krishiv-stream = { path = "../krishiv-stream", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 object_store.workspace = true
 opendal-core.workspace = true
@@ -37,6 +38,7 @@ paimon.workspace = true
 roaring = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }
+tracing = { workspace = true, features = ["std"] }
 url.workspace = true
 
 [dev-dependencies]

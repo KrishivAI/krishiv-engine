@@ -142,7 +142,7 @@ fn two(text: &str) -> Option<(&str, &str)> {
 }
 
 /// A time as milliseconds since 1970, or as a date with an optional time in the system's zone.
-fn millis(text: &str) -> Option<i64> {
+pub(crate) fn millis(text: &str) -> Option<i64> {
     if let Ok(millis) = text.parse() {
         return Some(millis);
     }

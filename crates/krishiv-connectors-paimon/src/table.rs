@@ -50,6 +50,14 @@ pub struct PaimonReadOptions {
 }
 
 impl PaimonReadOptions {
+    /// The newest snapshot of `branch`.
+    pub(crate) fn of_branch(branch: Option<String>) -> Self {
+        Self {
+            branch,
+            ..Self::default()
+        }
+    }
+
     /// The options among `options`, whose keys match in any case. Others are left to the caller.
     ///
     /// # Errors
@@ -127,6 +135,23 @@ pub(crate) struct Opener {
 }
 
 impl Opener {
+    pub(crate) fn new(
+        ctx: IoContext,
+        registry: Arc<StoreRegistry>,
+        options: BTreeMap<String, OptionValue>,
+        url: &Url,
+        elsewhere: ElsewhereCheck,
+    ) -> Self {
+        Self {
+            ctx,
+            registry,
+            options,
+            root: root(url),
+            elsewhere,
+            name: shown(url),
+        }
+    }
+
     fn files(&self, ctx: IoContext) -> PaimonFiles {
         PaimonFiles::new(
             ctx,
@@ -147,9 +172,9 @@ impl Opener {
         from_paimon(error, &self.name)
     }
 
-    /// The table as `read` asks for it, at the snapshot that is current now, and the table that
-    /// writes go to, as [`Inner::latest`] says.
-    async fn open(&self, read: &PaimonReadOptions) -> Result<Opened, KrishivError> {
+    /// The table with the branch and selectors of `read`; its changes are not looked at, and
+    /// without a selector no snapshot is pinned.
+    pub(crate) async fn unpinned(&self, read: &PaimonReadOptions) -> Result<Table, KrishivError> {
         let files = self.files(self.ctx.clone()).file_io()?;
         let schema = SchemaManager::new(files.clone(), self.root.clone())
             .latest()
@@ -167,11 +192,16 @@ impl Opener {
                 &format!("reading a Paimon table of type {kind:?}"),
             ));
         }
-        let table = self
-            .table(files, schema.as_ref().clone())
+        self.table(files, schema.as_ref().clone())
             .copy_with_time_travel_strict(read.selectors())
             .await
-            .map_err(|e| self.error(&e))?;
+            .map_err(|e| self.error(&e))
+    }
+
+    /// The table as `read` asks for it, at the snapshot that is current now, and the table that
+    /// writes go to, as [`Inner::latest`] says.
+    async fn open(&self, read: &PaimonReadOptions) -> Result<Opened, KrishivError> {
+        let table = self.unpinned(read).await?;
         if let Some(between) = &read.between {
             let changes = between.resolve(&table, &self.name).await?;
             return Ok(Opened {
@@ -253,14 +283,7 @@ impl PaimonTable {
         elsewhere: ElsewhereCheck,
         read: &PaimonReadOptions,
     ) -> Result<Self, KrishivError> {
-        let opener = Opener {
-            ctx,
-            registry,
-            options,
-            root: root(url),
-            elsewhere,
-            name: shown(url),
-        };
+        let opener = Opener::new(ctx, registry, options, url, elsewhere);
         let opened = opener.open(read).await?;
         let Opened {
             table,

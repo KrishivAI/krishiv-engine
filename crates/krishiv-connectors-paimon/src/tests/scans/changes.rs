@@ -9,7 +9,7 @@ const TIMES: &str = "incremental-between-timestamp";
 const MODE: &str = "incremental-between-scan-mode";
 
 /// The rows as `<k><v>`, sorted.
-fn texts(batches: &[Batch]) -> String {
+pub(super) fn texts(batches: &[Batch]) -> String {
     let mut rows = Vec::new();
     for batch in batches {
         let text = |i: usize| arrow_cast::cast(batch.data().column(i), &DataType::Utf8).unwrap();

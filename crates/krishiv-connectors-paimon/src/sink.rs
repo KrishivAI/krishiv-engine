@@ -63,6 +63,8 @@ pub(crate) struct Job {
     /// The table's root in the error of a conflicting commit.
     pub(crate) root: String,
     pub(crate) mode: Mode,
+    /// Readers skip the new rows until the compaction that follows the commit.
+    pub(crate) hidden: bool,
     pub(crate) rows: StoredRows,
     pub(crate) idempotency_key: Option<String>,
 }
@@ -119,11 +121,11 @@ impl Job {
         })
     }
 
-    /// Whether a snapshot of the table comes from an earlier write with this idempotency key.
+    /// The newest snapshot of the table that comes from a write with this idempotency key.
     /// Snapshots that have expired cannot be asked.
-    async fn repeated(&self) -> Result<bool, KrishivError> {
+    async fn repeated(&self) -> Result<Option<i64>, KrishivError> {
         let Some(key) = &self.idempotency_key else {
-            return Ok(false);
+            return Ok(None);
         };
         let user = keyed_user(key);
         let snapshots = self.table.snapshot_manager();
@@ -131,7 +133,7 @@ impl Job {
         // The newest first: a repeated write follows soon after the one it repeats.
         for id in ids.into_iter().rev() {
             match snapshots.get_snapshot(id).await {
-                Ok(snapshot) if snapshot.commit_user() == user => return Ok(true),
+                Ok(snapshot) if snapshot.commit_user() == user => return Ok(Some(id)),
                 Ok(_) => {}
                 Err(e) => {
                     // Another job may have expired it since the listing.
@@ -142,7 +144,7 @@ impl Job {
                 }
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     /// Commits everything the drivers wrote as one snapshot.
@@ -154,15 +156,28 @@ impl Job {
         let commit = self.committer()?;
         // Nothing has seen the files yet, so they may go when this fails or finds a repeat.
         match self.repeated().await {
-            Ok(false) => {}
+            Ok(None) => self.send(&commit, written).await,
+            Ok(Some(first)) if self.hidden => self.recover(&commit, written, first).await,
             other => {
                 let aborted = commit.abort(&written).await;
                 other?;
-                return aborted.map_err(|e| self.error(&e));
+                aborted.map_err(|e| self.error(&e))
             }
         }
+    }
+
+    /// Hands the files to the library, which compacts after the commit. With an idempotency key it
+    /// commits nothing when it finds the key's snapshot, and finishes a compaction that is missing.
+    async fn send(
+        &self,
+        commit: &TableCommit,
+        written: Vec<CommitMessage>,
+    ) -> Result<(), KrishivError> {
         // Boxed: the library's commits are large futures (`clippy::large_futures`).
-        match self.mode {
+        let result = match self.mode {
+            Mode::Append if self.idempotency_key.is_some() => {
+                Box::pin(commit.filter_and_commit_with_identifier(written, COMMIT_IDENTIFIER)).await
+            }
             Mode::Append => {
                 Box::pin(commit.commit_with_identifier(written, COMMIT_IDENTIFIER)).await
             }
@@ -178,8 +193,50 @@ impl Job {
             Mode::Dynamic => {
                 Box::pin(commit.overwrite_with_identifier(written, None, COMMIT_IDENTIFIER)).await
             }
+        };
+        match result {
+            Err(e) if is_compaction_failure(&e) => self.compaction_failed(&e),
+            other => other.map_err(|e| self.commit_error(&e)),
         }
-        .map_err(|e| self.commit_error(&e))
+    }
+
+    /// Repeats a write whose rows the snapshot `first` holds. Its compaction may have failed, and
+    /// readers skip the rows until there is one.
+    async fn recover(
+        &self,
+        commit: &TableCommit,
+        written: Vec<CommitMessage>,
+        first: i64,
+    ) -> Result<(), KrishivError> {
+        let sent = self.send(commit, written.clone()).await;
+        // Had `first` expired in between, the library would have committed these files: they go only
+        // when `first` is still the key's snapshot.
+        if self.repeated().await? == Some(first) {
+            let aborted = commit.abort(&written).await;
+            sent?;
+            return aborted.map_err(|e| self.error(&e));
+        }
+        sent
+    }
+
+    /// The rows are committed, the compaction after them failed. Where readers see the rows anyway,
+    /// the write has succeeded: a caller that ran it again would add them twice.
+    fn compaction_failed(&self, error: &paimon::Error) -> Result<(), KrishivError> {
+        if !self.hidden {
+            tracing::warn!(table = %self.name, %error, "Paimon compaction after a commit failed");
+            return Ok(());
+        }
+        let remedy = if self.idempotency_key.is_some() {
+            "repeat the write with the same idempotency key to compact them"
+        } else {
+            "do not write them again: the next write to their buckets compacts them too"
+        };
+        Err(internal(&format!(
+            "the rows are committed to {}, but readers skip them until the table is compacted, and \
+             that failed; {remedy}",
+            self.name
+        ))
+        .with_cause(self.error(error)))
     }
 
     /// The library has no error of its own for a lost race.
@@ -196,6 +253,15 @@ impl Job {
         })
         .with_cause(ours)
     }
+}
+
+/// Whether the library committed the rows and then failed to compact them. It has no error of its own
+/// for this, only the text.
+fn is_compaction_failure(error: &paimon::Error) -> bool {
+    matches!(error, paimon::Error::UnexpectedError { message, .. }
+        if message.starts_with("Data commit ")
+            && (message.contains("succeeded, but automatic compaction failed")
+                || message.contains("succeeded, but automatic maintenance recovery failed")))
 }
 
 /// The library's writer and the files it has finished.

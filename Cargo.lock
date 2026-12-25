@@ -4061,6 +4061,7 @@ dependencies = [
  "krishiv-io",
  "krishiv-memory",
  "krishiv-optimizer",
+ "krishiv-stream",
  "krishiv-types",
  "object_store",
  "opendal-core",
@@ -4069,6 +4070,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tracing",
  "url",
 ]
 

@@ -15,6 +15,7 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 | Unity Catalog | yes | yes | yes | yes | no | no | yes | no |
 | Hive metastore catalogs | no | no | no | no | no | no | no | no |
 | Lance Namespace catalogs | no | no | no | no | no | no | no | no |
+| Paimon catalogs | no | no | no | no | no | no | no | no |
 | Kafka sources and sinks | no | no | no | no | no | no | no | no |
 | Change data capture sources | no | no | no | no | no | no | no | no |
 | Spark Connect server | yes | yes | yes | yes | no | no | yes | no |
@@ -61,6 +62,10 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 ### Lance Namespace catalogs
 
 - Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact enables `krishiv-catalogs/lance-namespace` until Krishiv reads Lance tables; `cargo install krishiv-cli --features catalog-lance` lists and registers them.
+
+### Paimon catalogs
+
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact enables `krishiv-catalogs/paimon-session` yet; `cargo install krishiv-cli --features catalog-paimon` serves them.
 
 ### Kafka sources and sinks
 
