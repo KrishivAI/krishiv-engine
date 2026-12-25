@@ -150,6 +150,14 @@ pub struct RowLevelWrite {
     /// What the statement read from its own target at the base; `None`: no scan of the
     /// target, so no conflict validation.
     pub read: Option<ReadContext>,
+    /// The statement's condition as its analysis resolved it, for a table that validates a
+    /// commit against concurrent ones by it (Iceberg): the condition itself, not the
+    /// `coalesce((condition), false)` a rewrite filters by. `None`: the statement may have read
+    /// any row.
+    pub conflict_filter: Option<Arc<Expr>>,
+    /// The target's columns as [`Self::conflict_filter`] reads them, matched by id, each under
+    /// the table's own name for it at planning (never the statement's spelling).
+    pub conflict_columns: Vec<krishiv_plan::BoundColumn>,
 }
 
 impl RowLevelWrite {
@@ -173,7 +181,24 @@ impl RowLevelWrite {
             write_id: None,
             base: TableBase::new(TableVersion::Absent),
             read: None,
+            conflict_filter: None,
+            conflict_columns: Vec::new(),
         }
+    }
+
+    /// This rewrite with its resolved condition and the target's columns it reads
+    /// ([`Self::conflict_filter`], [`Self::conflict_columns`]); without either, neither.
+    #[must_use]
+    pub fn with_conflict_filter(
+        mut self,
+        filter: Option<Arc<Expr>>,
+        columns: Vec<krishiv_plan::BoundColumn>,
+    ) -> Self {
+        (self.conflict_filter, self.conflict_columns) = match filter {
+            Some(filter) if !columns.is_empty() => (Some(filter), columns),
+            _ => (None, Vec::new()),
+        };
+        self
     }
 
     /// This rewrite against `base`.
@@ -259,6 +284,15 @@ impl RowLevelWrite {
                 .any(|f| f.name() == &c.name)
         });
         super::pushdown::translate(filter, &columns)
+    }
+
+    /// [`Self::conflict_filter`] as a typed predicate over the table's columns: a superset of
+    /// the rows the condition holds for. A conjunct reading any other column (a `MERGE`'s
+    /// source) or not understood (`a > rand()`) is left out, and under an `OR` or a `NOT` makes
+    /// the whole of it untranslatable. `None`: every row may have been read.
+    #[must_use]
+    pub fn conflict_filter_pushdown(&self) -> Option<krishiv_io::PushdownExpr> {
+        super::pushdown::translate(self.conflict_filter.as_ref()?, &self.conflict_columns)
     }
 
     /// [`Self::read_filter`] as the typed predicate a metadata-only `DELETE`
@@ -1035,61 +1069,134 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_read_filter_translates_over_the_input_columns() {
+    fn bound(name: &str, id: u64) -> krishiv_plan::BoundColumn {
+        krishiv_plan::BoundColumn {
+            id: krishiv_plan::AttrId(id),
+            name: name.to_owned(),
+            data_type: krishiv_types::DataType::Integer,
+            nullable: true,
+        }
+    }
+
+    fn column(name: &str, id: u64) -> Arc<Expr> {
+        use krishiv_plan::{ExprNode, ResolvedExpr};
+        Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Column(bound(
+            name, id,
+        )))))
+    }
+
+    fn call(id: krishiv_plan::FunctionId, args: Vec<Arc<Expr>>, deterministic: bool) -> Arc<Expr> {
+        use krishiv_plan::{ExprNode, FunctionKind, ResolvedExpr, ResolvedFunction};
+        Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+            ResolvedFunction {
+                id,
+                kind: FunctionKind::Scalar,
+                args,
+                distinct: false,
+                filter: None,
+                within_group: Vec::new(),
+                data_type: krishiv_types::DataType::Boolean,
+                nullable: true,
+                deterministic,
+            },
+        ))))
+    }
+
+    fn op(b: krishiv_plan::Builtin, l: Arc<Expr>, r: Arc<Expr>) -> Arc<Expr> {
+        call(krishiv_plan::FunctionId::Builtin(b), vec![l, r], true)
+    }
+
+    /// `c = 1`.
+    fn eq(c: Arc<Expr>) -> Arc<Expr> {
+        use krishiv_plan::{Builtin, ExprNode, Literal};
+        let one = Arc::new(Expr::new(ExprNode::Literal(Literal::Integer(1))));
+        op(Builtin::Eq, c, one)
+    }
+
+    /// `name = 1`, pushed down.
+    fn is_one(name: &str) -> Option<krishiv_io::PushdownExpr> {
         use krishiv_io::{CmpOp, PushdownExpr, ScalarValue};
-        use krishiv_plan::{
-            AttrId, BoundColumn, Builtin, ExprNode, FunctionId, FunctionKind, Literal,
-            ResolvedExpr, ResolvedFunction,
-        };
-        let column = |name: &str, id| {
-            Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Column(
-                BoundColumn {
-                    id: AttrId(id),
-                    name: name.to_owned(),
-                    data_type: krishiv_types::DataType::Integer,
-                    nullable: true,
-                },
-            ))))
-        };
-        let eq = |c: Arc<Expr>| {
-            Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
-                ResolvedFunction {
-                    id: FunctionId::Builtin(Builtin::Eq),
-                    kind: FunctionKind::Scalar,
-                    args: vec![
-                        c,
-                        Arc::new(Expr::new(ExprNode::Literal(Literal::Integer(1)))),
-                    ],
-                    distinct: false,
-                    filter: None,
-                    within_group: Vec::new(),
-                    data_type: krishiv_types::DataType::Boolean,
-                    nullable: true,
-                    deterministic: true,
-                },
-            ))))
-        };
-        let mut w = RowLevelWrite::new(
+        let one = ScalarValue::Int32(1);
+        Some(PushdownExpr::cmp(ColumnPath::new(name), CmpOp::Eq, one))
+    }
+
+    fn delete(read_filter: Option<Arc<Expr>>) -> RowLevelWrite {
+        RowLevelWrite::new(
             RowLevelOperation::Delete,
             "t",
             table_schema(),
             Vec::new(),
-            Some(eq(column("a", 1))),
-        );
-        assert_eq!(
-            w.read_filter_pushdown(),
-            Some(PushdownExpr::cmp(
-                ColumnPath::new("a"),
-                CmpOp::Eq,
-                ScalarValue::Int32(1)
-            ))
-        );
+            read_filter,
+        )
+    }
+
+    #[test]
+    fn the_read_filter_translates_over_the_input_columns() {
+        let mut w = delete(Some(eq(column("a", 1))));
+        assert_eq!(w.read_filter_pushdown(), is_one("a"));
         // A column the input lacks, or no filter: every row.
         w.read_filter = Some(eq(column("b", 2)));
         assert_eq!(w.read_filter_pushdown(), None);
         w.read_filter = None;
         assert_eq!(w.read_filter_pushdown(), None);
+    }
+
+    /// The columns are the target's by id: the table's own spelling is used whatever the
+    /// statement's, and another relation's column is no target column whatever its name.
+    #[test]
+    fn the_conflict_filter_translates_over_the_target_columns_by_id() {
+        use krishiv_plan::Builtin::{And, Or};
+        let pushed = |filter: Arc<Expr>| {
+            delete(None)
+                .with_conflict_filter(Some(filter), vec![bound("a", 1), bound("b", 2)])
+                .conflict_filter_pushdown()
+        };
+        assert_eq!(pushed(eq(column("a", 1))), is_one("a"));
+        assert_eq!(pushed(eq(column("A", 1))), is_one("a"));
+        // `a` of a `MERGE`'s source.
+        let source = eq(column("a", 9));
+        assert_eq!(pushed(Arc::clone(&source)), None);
+        assert_eq!(
+            pushed(op(And, Arc::clone(&source), eq(column("b", 2)))),
+            is_one("b")
+        );
+        assert_eq!(pushed(op(Or, source, eq(column("b", 2)))), None);
+    }
+
+    /// A conjunct that differs from one evaluation to the next never narrows the check.
+    #[test]
+    fn a_non_deterministic_conjunct_never_narrows_the_conflict_filter() {
+        use krishiv_plan::Builtin::{And, Gt, Or};
+        let pushed = |filter: Arc<Expr>| {
+            delete(None)
+                .with_conflict_filter(Some(filter), vec![bound("a", 1), bound("b", 2)])
+                .conflict_filter_pushdown()
+        };
+        let rand = krishiv_plan::FunctionId::Registry {
+            name: "rand".to_owned(),
+            id: 0,
+        };
+        let random = op(Gt, column("a", 1), call(rand, Vec::new(), false));
+        assert_eq!(pushed(Arc::clone(&random)), None);
+        assert_eq!(
+            pushed(op(And, eq(column("b", 2)), Arc::clone(&random))),
+            is_one("b")
+        );
+        assert_eq!(pushed(op(Or, eq(column("b", 2)), random)), None);
+    }
+
+    /// The condition and its columns travel together or not at all.
+    #[test]
+    fn a_conflict_filter_without_columns_is_dropped() {
+        for (filter, columns) in [
+            (Some(eq(column("a", 1))), Vec::new()),
+            (None, vec![bound("a", 1)]),
+        ] {
+            let w = delete(None).with_conflict_filter(filter, columns);
+            assert!(w.conflict_filter.is_none());
+            assert!(w.conflict_columns.is_empty());
+            assert_eq!(w.conflict_filter_pushdown(), None);
+        }
     }
 
     #[test]

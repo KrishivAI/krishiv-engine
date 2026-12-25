@@ -26,8 +26,9 @@
 //! - **Validation** on every rebase (`SparkWrite.java:495-536`, Java's
 //!   `BaseOverwriteFiles.validate` with no row filter, `:136-179`): from S0
 //!   (the snapshot the provider pinned), with the conflict filter the
-//!   statement's read filter ([`RowLevelWrite::read_filter_pushdown`]; none or
-//!   untranslatable: every row); `serializable` (the default of
+//!   statement's condition ([`RowLevelWrite::conflict_filter_pushdown`]; none,
+//!   untranslatable, or the table's current schema changed since planning:
+//!   every row); `serializable` (the default of
 //!   `write.{delete,update,merge}.isolation-level`) checks added data files
 //!   and new deletes for the replaced files, `snapshot` the deletes only. A
 //!   removed file no longer live is "Missing required files to delete"
@@ -203,7 +204,7 @@ impl RowLevelTable for IcebergRowLevel {
             let write = super::row_delta::MergeOnReadWrite::new(
                 &self.provider,
                 self.op,
-                request.read_filter_pushdown(),
+                request.conflict_filter_pushdown(),
                 request.write_id.clone(),
                 request.idempotency_key(),
             )?;
@@ -474,7 +475,7 @@ impl IcebergRowLevel {
             &touched,
             &target,
             isolation,
-            request.read_filter_pushdown(),
+            request.conflict_filter_pushdown(),
             compaction,
             self.lineage,
         );
@@ -566,6 +567,7 @@ pub(super) fn overwrite_of(
         isolation,
         filter,
         filter_text,
+        planned_schema_id: Some(target.base.current_schema_id()),
         // `removes` stays empty: it is `RewriteFiles`' set for the
         // removed-data-files check, which CoW's `OverwriteFiles` does not
         // run (notes 36b2 §1 item 3); the removed files' existence is

@@ -72,10 +72,11 @@
 //! - **Filter binding (finding 3, Java parity):** the conflict filter is
 //!   bound by name to Sn's current schema ([`Judge::of`]), as Java binds it
 //!   to the refreshed table. A rename between S0 and Sn (say `a` and `b`
-//!   swapped) binds a filter written against S0's names to other field ids,
-//!   so a file that matches may be pruned: a false "no conflict", an
-//!   exception to R:S11 kept for parity. Unit 2 should carry the filter's
-//!   field ids from planning, or treat a column whose id changed as unknown.
+//!   swapped) would bind a filter written against S0's names to other field
+//!   ids and prune a file that matches: a false "no conflict". A row-level
+//!   statement therefore drops its filter under a head whose current schema
+//!   is not the one it was planned with ([`Validation::planned_schema_id`]);
+//!   Java keeps it. `INSERT OVERWRITE` keeps Java's binding.
 //! - **The CoW check set (finding 4), settled in part 2a:** Java's
 //!   `BaseOverwriteFiles.validate` with Spark's CoW (no row filter,
 //!   `BaseOverwriteFiles.java:136-179`, notes-36b2 §1 and §6) runs
@@ -200,6 +201,10 @@ pub(crate) struct Validation {
     /// The filter as the error message shows it (Java prints its
     /// `Expression`; `true` for none).
     pub(crate) filter_text: String,
+    /// The current schema id of the metadata the statement resolved [`Self::filter`]'s names with. Under a head with
+    /// another current schema a name may mean another column, so the filter then counts as none: every row
+    /// ([`Self::under`]). `None`: the filter always holds.
+    pub(crate) planned_schema_id: Option<i32>,
     /// Data files this write removes (CoW's rewritten files, `RewriteFiles`).
     pub(crate) removes: BTreeSet<String>,
     /// Data files this write's deletes reference (position deletes, DVs).
@@ -253,6 +258,10 @@ pub(crate) struct Validation {
     /// What the write removes was derived from its base snapshot and may be wrong for any other (the dangling deletes
     /// of a rewrite): a rebase onto another head is a conflict, and the caller derives it again.
     pub(crate) pinned_head: bool,
+    /// A merge-on-read statement (design `0.4-iceberg-merge-on-read.md` §5): the table is loaded and checked against
+    /// S0 before the first attempt too, and any change of the format version since is a conflict, so that no
+    /// attempt is built for a version the table no longer has.
+    pub(crate) load_first: bool,
 }
 
 impl Default for Validation {
@@ -269,6 +278,7 @@ impl Validation {
             isolation: Isolation::default(),
             filter: None,
             filter_text: "true".to_owned(),
+            planned_schema_id: None,
             removes: BTreeSet::new(),
             references: BTreeSet::new(),
             references_skip_deletes: false,
@@ -284,7 +294,21 @@ impl Validation {
             own_mark: None,
             own_conflicts: false,
             pinned_head: false,
+            load_first: false,
         }
+    }
+
+    /// The checks under a head whose current schema is `schema_id`: without the filter when the statement was planned
+    /// under another schema ([`Self::planned_schema_id`]).
+    pub(super) fn under(&self, schema_id: i32) -> Cow<'_, Self> {
+        if self.filter.is_none() || self.planned_schema_id.is_none_or(|id| id == schema_id) {
+            return Cow::Borrowed(self);
+        }
+        Cow::Owned(Self {
+            filter: None,
+            filter_text: "true".to_owned(),
+            ..self.clone()
+        })
     }
 
     /// Whether `summary` carries this write's mark (any epoch).
@@ -1007,6 +1031,7 @@ pub(crate) async fn validate(
     if !v.runs() {
         return Ok(None);
     }
+    let v = &*v.under(m.current_schema_id());
     let parent_of = |id: i64| m.snapshot_by_id(id).map(|s| s.parent_snapshot_id());
     let walked = match walk(head, s0, v.max_intervening, parent_of) {
         Ok(w) => w,

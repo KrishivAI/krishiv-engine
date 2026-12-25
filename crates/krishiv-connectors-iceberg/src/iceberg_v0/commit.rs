@@ -492,6 +492,19 @@ impl Loop<'_> {
         if self.validation.start.is_some() {
             self.validate(&current).await?;
         }
+        // A merge-on-read statement ran for as long as its rows took: its base may be old, and an
+        // attempt built on it could carry delete files the table's present version refuses. The
+        // same steps as after a conflict, before any request.
+        if self.validation.load_first {
+            let m = self.refresh().await?;
+            if self.found(&m)?.is_some() {
+                delete_all(self.cx.io, new, &[]).await;
+                return Ok(m);
+            }
+            self.check_rebase(&m)?;
+            self.validate(&m).await?;
+            current = m;
+        }
         'attempts: loop {
             self.before_request().await?;
             let mut attempt = match prepare(
@@ -868,7 +881,10 @@ impl Loop<'_> {
                     m.last_column_id()
                 ),
             ))
-        } else if from != to && !(from == FormatVersion::V2 && to == FormatVersion::V3) {
+        } else if from != to
+            && (self.validation.load_first
+                || !(from == FormatVersion::V2 && to == FormatVersion::V3))
+        {
             Some((
                 "format version",
                 format!(

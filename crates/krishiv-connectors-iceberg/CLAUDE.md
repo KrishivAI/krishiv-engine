@@ -144,7 +144,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Row-level DML: the session's planner does not select the lineage columns, so DML on a v3 table through SQL is refused until it carries them (`table_commands/row_level.rs`)
 - Merge-on-read memory: `MorTask` charges the `iceberg-mor` consumer 8 bytes per deleted position, the absorbed positions, and each delete file before it is built; an estimate, as `delete_write.rs` builds each file whole in memory
 - Row-level DML through merge-on-read: the statement reports a hit count of 0
-- Merge-on-read v2 → v3 first attempt: the first commit attempt is built on the base pinned at open and `check_rebase` runs only on a rebase
+- Format upgrade v2 → v3 during a write: a merge-on-read statement loads the table before its first attempt and refuses it; an append or copy-on-write commit still checks only on a rebase
 - Merge-on-read drops: a `MorTask::finish` dropped midway deletes its delete files and finished data files in the background (`write.rs`)
 - Expire cleanup memory: `maintenance/expire.rs` `cleanup` holds the paths every removed snapshot reached
 - `remove_orphan_files`: `classify` is the pure decision (`maintenance/orphans.rs`, `paths.rs`)

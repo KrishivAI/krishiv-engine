@@ -1558,6 +1558,17 @@ Krishiv evaluates the short circuit lazily and answers the rows. The nightly exp
 (`krishiv-testkit`, `expr_diff`) skips a mismatch only when Spark raised an error class and the engine answered rows,
 and the first argument of a `nullif(` in the expression, run alone on the engine, raises that same class.
 
+## Conflicts of an Iceberg `DELETE` or `UPDATE` with a concurrent write
+
+Under `serializable` isolation Krishiv refuses two cases that Spark commits:
+
+- **The schema changed during the statement.** Krishiv then treats every file added meanwhile as a conflict. Spark keeps
+  the statement's condition and binds it by name to the new schema, which can miss a conflict when columns were renamed.
+- **A statement that changes nothing** (`WHERE false`). Spark's optimizer removes the scan and commits without the
+  check; Krishiv still checks, so the statement can fail against a concurrent append.
+
+Run the statement again. The rows-changed count of a merge-on-read statement is reported as 0.
+
 ## Features that the 3.5 and 4.0 profiles accept but Spark 3.5 and 4.0 refuse
 
 The 3.5 and 4.0 profiles accept some features that Spark 3.5 or 4.0 refuse, mostly ones from later Spark versions. Choose a profile with `--spark-profile`

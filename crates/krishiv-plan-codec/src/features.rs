@@ -197,6 +197,7 @@ registry! {
     (table_delete_where, TableDeleteWhere, POST_MIGRATION_READER_VERSION, Semantic, "A metadata-only `DELETE` (`RowLevelWrite` with the `__krishiv_delete_where` option, Spark's `SupportsDeleteV2.deleteWhere`, design 0.4-commit-protocol §3): the table removes the whole files its exactly translated read filter selects, with no input rows. A reader without it would run the table's rewriter over no rows and delete nothing."),
     (table_write, TableWrite, POST_MIGRATION_READER_VERSION, Semantic, "The `TableWrite` node: rows written into a table provider's sink (its writer, or the rewriter of its row-level table), resolved at instantiation; design P3-PR-DML §7."),
     (table_write_base, TableWriteBase, POST_MIGRATION_READER_VERSION, Semantic, "A `TableWrite` request's pinned table state and read context (`WriteRequest`/`RowLevelWrite` `base` and `read`, design 0.4-commit-protocol §4): the version, ids and isolation level the write was planned against, and what the statement read of its own target, for the commit's conflict check. A reader without it would commit against the table's head with no validation; a sink must read them in the same step that has the session pin a base."),
+    (table_write_conflict, TableWriteConflict, POST_MIGRATION_READER_VERSION, Optimization, "A row-level rewrite's resolved conflict filter and the target's columns it reads (`RowLevelWrite` `conflict_filter` and `conflict_columns`, design 0.4-iceberg-merge-on-read §4): the commit's conflict check looks only at files that may hold a row the filter keeps. The equivalent plan without them has neither, and the check takes every row as read."),
     (tail, Tail, POST_MIGRATION_READER_VERSION, Semantic, "The `Tail` node (the last rows of the input in plan order, Spark's `Dataset.tail`)."),
     (theta_sketch_aggregates, ThetaSketchAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The DataSketches Theta aggregates (`theta_sketch_agg` and `theta_union_agg` with their folded lgNomEntries, `theta_intersection_agg`): a sketch per group."),
     (time_precision_nanos, TimePrecisionNanos, POST_MIGRATION_READER_VERSION, Semantic, "A `TIME(p)` type with p in 7..9 (Spark 4.3's nanosecond `TIME`), alone or inside an array, map, struct or user-defined type: a reader that knows only `time_type` (p <= 6) would refuse it as corrupt. Such a type contributes this feature alone, not `time_type`; a `TIME(p <= 6)` elsewhere in the plan still adds `time_type` beside it."),
@@ -305,6 +306,8 @@ pub enum Construct<'a> {
     TableDeleteWhere,
     /// A table write's pinned base (a version other than absent, or any id) or read context.
     TableWriteBase,
+    /// A row-level write's conflict filter and its columns.
+    TableWriteConflict,
     /// A scan of a local relation (`ReadSource::Local`).
     LocalRelationSource,
     /// A declared schema's struct type, written as one nested type (so
@@ -699,6 +702,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::FileSourceSchema => Some(Feature::FileSourceSchema),
         Construct::TableDeleteWhere => Some(Feature::TableDeleteWhere),
         Construct::TableWriteBase => Some(Feature::TableWriteBase),
+        Construct::TableWriteConflict => Some(Feature::TableWriteConflict),
         Construct::LocalRelationSource => Some(Feature::LocalRelationSource),
         Construct::ProbeSelect => Some(Feature::FusedProbe),
         Construct::JoinFilterBound => Some(Feature::JoinFilterBound),
@@ -988,6 +992,11 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
             {
                 f(Construct::TableDeleteWhere);
             }
+            if let TableWriteRequest::RowLevel(r) = request
+                && (r.conflict_filter.is_some() || !r.conflict_columns.is_empty())
+            {
+                f(Construct::TableWriteConflict);
+            }
             request
                 .input_schema()
                 .fields()
@@ -1183,8 +1192,11 @@ fn types_of<'a>(node: &'a PhysNode) -> Vec<&'a DataType> {
     if let PhysNode::StreamDeltaScan(s) = node {
         out.extend(s.scan.scan.output.iter().map(|c| &c.data_type));
     }
-    if let PhysNode::TableWrite { table, .. } = node {
+    if let PhysNode::TableWrite { table, request, .. } = node {
         out.extend(table.output.iter().map(|c| &c.data_type));
+        if let TableWriteRequest::RowLevel(r) = request {
+            out.extend(r.conflict_columns.iter().map(|c| &c.data_type));
+        }
     }
     if let PhysNode::WriteFiles { write: Some(w), .. } = node {
         out.extend(w.column_types.values());
@@ -1291,7 +1303,9 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
                         roots.push(filter);
                     }
                 }
-                TableWriteRequest::RowLevel(r) => roots.extend(r.read_filter.iter()),
+                TableWriteRequest::RowLevel(r) => {
+                    roots.extend(r.read_filter.iter().chain(&r.conflict_filter));
+                }
             }
             roots.extend(request.read().and_then(|r| r.filter.as_ref()));
         }

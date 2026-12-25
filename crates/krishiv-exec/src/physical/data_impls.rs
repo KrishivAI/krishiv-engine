@@ -102,7 +102,10 @@ plan_data!(
     }
 );
 plan_data!(
-    struct RowLevelWrite { op, table_name, input_schema, touched, read_filter, options, write_id, base, read }
+    struct RowLevelWrite {
+        op, table_name, input_schema, touched, read_filter, options, write_id, base, read, conflict_filter,
+        conflict_columns,
+    }
 );
 plan_data!(enum PhysNode {
     Scan(scan),

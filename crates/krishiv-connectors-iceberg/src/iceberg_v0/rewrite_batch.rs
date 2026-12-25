@@ -408,7 +408,7 @@ impl RewriteBatch for IcebergRewriteBatch {
         let staged = Staged {
             slot,
             touched,
-            filter: request.read_filter_pushdown(),
+            filter: request.conflict_filter_pushdown(),
             compaction: compaction_of(&self.target, &request.options),
         };
         if lock(&self.staged).insert(group, staged).is_some() {

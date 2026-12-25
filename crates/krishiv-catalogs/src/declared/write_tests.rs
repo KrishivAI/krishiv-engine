@@ -46,9 +46,21 @@ pub(super) struct Lake {
     root: String,
     version: u32,
     script: VecDeque<Fault>,
+    /// Where another writer moves the table (metadata, its location) before the next commit.
+    overtaking: Option<(serde_json::Value, String)>,
 }
 
 impl Lake {
+    /// The table moves to `other`'s state just before the next commit is checked.
+    pub(super) fn overtake(&mut self, other: &Lake) {
+        self.overtaking = Some((other.metadata.clone(), other.location.clone()));
+    }
+
+    /// Whether a commit has arrived since [`Lake::overtake`].
+    pub(super) fn overtaken(&self) -> bool {
+        self.overtaking.is_none()
+    }
+
     fn load_body(&self) -> String {
         serde_json::json!({
             "metadata-location": self.location,
@@ -59,6 +71,10 @@ impl Lake {
     }
 
     fn commit(&mut self, body: &[u8]) -> Reply {
+        if let Some((metadata, location)) = self.overtaking.take() {
+            self.metadata = metadata;
+            self.location = location;
+        }
         let fault = self.script.pop_front().unwrap_or(Fault::Answer);
         self.version += 1;
         let next = format!(
@@ -81,13 +97,32 @@ impl Lake {
 
 /// A REST catalog over `table` with `script` for its commits.
 pub(super) fn catalog(table: &WrittenTable, script: &[Fault]) -> (Server, Arc<Mutex<Lake>>) {
-    let lake = Arc::new(Mutex::new(Lake {
+    serve_lake(Lake {
         metadata: table.metadata.clone(),
         location: table.metadata_location.clone(),
         root: table.location.clone(),
         version: 100,
         script: script.iter().copied().collect(),
-    }));
+        overtaking: None,
+    })
+}
+
+/// A second catalog that starts from the state of `lake` and commits on its own, over the same
+/// files: what it holds later is what another writer made of the table.
+pub(super) fn fork(lake: &Mutex<Lake>) -> (Server, Arc<Mutex<Lake>>) {
+    let lake = lake.lock().unwrap();
+    serve_lake(Lake {
+        metadata: lake.metadata.clone(),
+        location: lake.location.clone(),
+        root: lake.root.clone(),
+        version: lake.version + 1000,
+        script: VecDeque::new(),
+        overtaking: None,
+    })
+}
+
+fn serve_lake(lake: Lake) -> (Server, Arc<Mutex<Lake>>) {
+    let lake = Arc::new(Mutex::new(lake));
     let state = Arc::clone(&lake);
     let server = serve(move |r: &Seen| match (r.method.as_str(), path(r)) {
         (_, "/v1/config") => Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into()),
