@@ -41,7 +41,9 @@ def record(spark, sql: str) -> dict:
         err = error_record(e)
         # data-file names carry random UUIDs (and the message is cut mid-name): keep the text up to the file list
         err["message"] = re.sub(
-            r"(Missing required files to delete:|conflicting files[^:]*:)\s*\[?file:.*", r"\1 <files>", err["message"]
+            r"(Missing required files to delete:|missing data files:|conflicting (?:delete )?files[^:]*:)\s*\[?file:.*",
+            r"\1 <files>",
+            err["message"],
         )
         return {"sql": sql, "ok": False, "error": err}
 

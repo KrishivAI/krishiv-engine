@@ -6,7 +6,7 @@
 //! files it touches.
 
 use futures::executor::block_on;
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connectors_iceberg::testing::write_table;
 use krishiv_session::Session;
 
@@ -81,10 +81,9 @@ fn delete_from_a_declared_table() {
     assert_eq!(operations(&server), ["delete", "overwrite", "delete"]);
 }
 
-/// `UPDATE` rewrites the file it touches. `MERGE INTO` an Iceberg table is not built yet (Spark's
-/// own multiple-match rule): it is refused before anything is written.
+/// `UPDATE` rewrites the file it touches, and so does a `MERGE` that updates and inserts.
 #[test]
-fn update_rewrites_and_merge_is_refused_on_a_declared_table() {
+fn update_and_merge_rewrite_a_declared_table() {
     let dir = tempfile::tempdir().unwrap();
     let table = write_table(dir.path()).unwrap();
     let (server, _lake) = catalog(&table, &[]);
@@ -92,16 +91,505 @@ fn update_rewrites_and_merge_is_refused_on_a_declared_table() {
     run(&s, "UPDATE lake.db.t SET name = 'z' WHERE id = 1").unwrap();
     assert_eq!(read_back(&s), pairs(&[(1, "z"), (2, "b"), (3, "c")]));
     assert_eq!(operations(&server), ["overwrite"]);
-    let e = run(
+    run(
         &s,
-        "MERGE INTO lake.db.t t USING (SELECT 2L AS id, 'y' AS name) s ON t.id = s.id \
+        "MERGE INTO lake.db.t t USING (SELECT 2L AS id, 'y' AS name UNION ALL SELECT 4L, 'd') s \
+         ON t.id = s.id \
          WHEN MATCHED THEN UPDATE SET name = s.name \
          WHEN NOT MATCHED THEN INSERT *",
     )
+    .unwrap();
+    assert_eq!(
+        read_back(&s),
+        pairs(&[(1, "z"), (2, "y"), (3, "c"), (4, "d")])
+    );
+    assert_eq!(operations(&server), ["overwrite", "overwrite"]);
+}
+
+/// Spark's `MERGE` statements and races (`GEN=gen_iceberg_merge_goldens.py`).
+fn merge_golden() -> serde_json::Value {
+    serde_json::from_str(include_str!(
+        "../../../../tests/spark-golden/iceberg-oracle/merge.json"
+    ))
+    .unwrap()
+}
+
+/// The golden's rows by id (-1 for a `NULL` one), its seed values as the fixture names them.
+fn golden_rows(rows: &serde_json::Value) -> Vec<(i64, String)> {
+    let mut rows: Vec<(i64, String)> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let r: serde_json::Value = serde_json::from_str(r.as_str().unwrap()).unwrap();
+            let name = match r["v"].as_str().unwrap() {
+                "x" => "a",
+                "y" => "b",
+                "z" => "c",
+                other => other,
+            };
+            (r["id"].as_i64().unwrap_or(-1), name.to_owned())
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// A golden snapshot's operation and the delete files' counters it recorded.
+fn deletes_of(snapshot: &serde_json::Value) -> (String, Vec<Option<String>>) {
+    let text = |key: &str| snapshot[key].as_str().map(str::to_owned);
+    (
+        text("operation").unwrap(),
+        [
+            "added-position-deletes",
+            "added-position-delete-files",
+            "total-position-deletes",
+            "total-delete-files",
+        ]
+        .map(text)
+        .to_vec(),
+    )
+}
+
+/// The snapshots of `metadata` after the first `skip`, as [`deletes_of`] gives Spark's.
+fn snapshots_after(
+    metadata: &serde_json::Value,
+    skip: usize,
+) -> Vec<(String, Vec<Option<String>>)> {
+    let snapshots = metadata["snapshots"].as_array().unwrap();
+    snapshots
+        .iter()
+        .skip(skip)
+        .map(|s| deletes_of(&s["summary"]))
+        .collect()
+}
+
+/// Spark's `MERGE` over a source with two rows of one key, statement by statement
+/// (`iceberg-oracle/merge.json`, Spark 4.1 with Iceberg): which statements raise
+/// `MERGE_CARDINALITY_VIOLATION`, the rows the others leave (a `NOT MATCHED BY SOURCE` statement
+/// writes the matched row twice) and the operation of their snapshot. The golden's table has the
+/// fixture's rows and files under other names, and a partition column the statements lose here.
+/// Delta's `MERGE` settings change nothing. Both modes, and in merge-on-read the delete files'
+/// counters are Spark's too.
+#[test]
+fn merge_treats_duplicate_source_rows_as_spark_does() {
+    let golden = merge_golden();
+    for (mode, cases) in [
+        (MERGE_MODES[0], &golden["cardinality"]),
+        (MERGE_MODES[1], &golden["merge_on_read"]["cardinality"]),
+    ] {
+        let cases = cases.as_array().unwrap();
+        assert!(cases.len() >= 14, "{mode}: {}", cases.len());
+        for case in cases {
+            let name = format!("{mode} {}", case["name"].as_str().unwrap());
+            let sql = golden_merge(case);
+            for delta_settings in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut table = write_table(dir.path()).unwrap();
+                table.metadata["properties"]["write.merge.mode"] = mode.into();
+                let (server, lake) = catalog(&table, &[]);
+                let s = writable(&server);
+                if delta_settings {
+                    for (key, v) in [
+                        ("spark.databricks.delta.schema.autoMerge.enabled", "true"),
+                        (
+                            "spark.databricks.delta.merge.optimizeInsertOnlyMerge.enabled",
+                            "false",
+                        ),
+                    ] {
+                        s.conf().set(key, v).unwrap();
+                    }
+                }
+                let seeds = lake.lock().unwrap().metadata["snapshots"]
+                    .as_array()
+                    .unwrap()
+                    .len();
+                let result = run(&s, &sql);
+                let mut got = read_back(&s);
+                got.sort();
+                assert_eq!(got, golden_rows(&case["rows"]), "{name}: {result:?}");
+                if case["result"]["ok"] == true {
+                    result.unwrap_or_else(|e| panic!("{name}: {e}"));
+                } else {
+                    let e = result.expect_err(&name);
+                    let error = &case["result"]["error"];
+                    assert_eq!(e.error_class().name(), error["class"], "{name}: {e}");
+                    assert_eq!(e.sql_state(), error["sqlstate"].as_str(), "{name}");
+                }
+                let committed = snapshots_after(&lake.lock().unwrap().metadata, seeds);
+                assert_as_spark(mode, &name, &committed, &case["snapshots"]);
+            }
+        }
+    }
+}
+
+/// The golden statement over the fixture's table, which has no partition column.
+fn golden_merge(case: &serde_json::Value) -> String {
+    case["merge"]
+        .as_str()
+        .unwrap()
+        .replace("<t>", "lake.db.t")
+        .replace("'a' AS p, 'q' AS v", "'q' AS name")
+        .replace(", 'a', 'r'", ", 'r'")
+        .replace(", 'a', ", ", ")
+        .replace(", 'b', ", ", ")
+        .replace("v(id, p, v)", "v(id, name)")
+        .replace("SET v = ", "SET name = ")
+        .replace("s.v", "s.name")
+}
+
+/// `committed` are the snapshots Spark added; only the merge-on-read golden records the delete
+/// files' counters.
+fn assert_as_spark(
+    mode: &str,
+    name: &str,
+    committed: &[(String, Vec<Option<String>>)],
+    spark: &serde_json::Value,
+) {
+    let spark: Vec<_> = spark.as_array().unwrap().iter().map(deletes_of).collect();
+    if mode == "merge-on-read" {
+        assert_eq!(committed, spark, "{name}");
+    } else {
+        let operations = |s: &[(String, Vec<Option<String>>)]| -> Vec<String> {
+            s.iter().map(|(operation, _)| operation.clone()).collect()
+        };
+        assert_eq!(operations(committed), operations(&spark), "{name}");
+    }
+}
+
+/// Each kind of clause as Spark runs it in both modes (`clauses` of `iceberg-oracle/merge.json`),
+/// on a table whose first file already has a deleted row, with a `NULL` key in the source: the rows
+/// and the snapshot. `update_moves_partition` needs the partition column the fixture lacks.
+#[test]
+fn a_merge_after_a_delete_commits_as_in_spark() {
+    let golden = merge_golden();
+    for mode in MERGE_MODES {
+        let cases = golden["clauses"][mode].as_array().unwrap();
+        assert!(cases.len() >= 9, "{mode}: {}", cases.len());
+        for case in cases {
+            let case_name = case["name"].as_str().unwrap();
+            if case_name == "update_moves_partition" {
+                continue;
+            }
+            let name = format!("{mode} {case_name}");
+            let dir = tempfile::tempdir().unwrap();
+            let mut table = write_table(dir.path()).unwrap();
+            for key in ["write.merge.mode", "write.delete.mode"] {
+                table.metadata["properties"][key] = mode.into();
+            }
+            let (server, lake) = catalog(&table, &[]);
+            let s = writable(&server);
+            run(&s, "DELETE FROM lake.db.t WHERE id = 2").unwrap();
+            let seeds = lake.lock().unwrap().metadata["snapshots"]
+                .as_array()
+                .unwrap()
+                .len();
+            run(&s, &golden_merge(case)).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let mut got = rows(&s, "SELECT coalesce(id, -1L) AS id, name FROM lake.db.t");
+            got.sort();
+            assert_eq!(got, golden_rows(&case["rows"]), "{name}");
+            let committed = snapshots_after(&lake.lock().unwrap().metadata, seeds);
+            assert_as_spark(mode, &name, &committed, &case["snapshots"]);
+        }
+    }
+}
+
+/// Two writers of one key, as Spark leaves them (`races` of `iceberg-oracle/merge.json`): the
+/// `INSERT` commits between the `MERGE`'s read and its commit. An insert-only `MERGE` appends on
+/// top, so the key is there twice; an upsert fails with Spark's message and only the `INSERT`
+/// stays. Merge-on-read does the same, and under `snapshot` isolation its upsert lands as well.
+/// `file_races`: a merge-on-read upsert is refused under both levels when a `DELETE` of another
+/// row of its file, or a compaction, commits first.
+/// The golden holds the `MERGE` open with a slow function; here the catalog orders the
+/// two commits (`Lake::race_from`).
+#[test]
+fn a_merge_races_another_writer_as_in_spark() {
+    let golden = merge_golden();
+    let races = |v: &serde_json::Value| v.as_array().unwrap().clone();
+    let mut all = races(&golden["races"]);
+    all.extend(races(&golden["merge_on_read"]["races"]));
+    all.extend(races(&golden["merge_on_read"]["file_races"]));
+    assert_eq!(all.len(), 10);
+    for race in &all {
+        let name = race["name"].as_str().unwrap();
+        let sql = |field: &str| {
+            race[field]
+                .as_str()
+                .unwrap()
+                .replace("<t>", "lake.db.t")
+                .replace("CALL o.system", "CALL lake.system")
+                .replace(" AND slow(t.id)", "")
+                .replace("'a' AS p, 'held' AS v", "'held' AS name")
+                .replace("(9,'a','other')", "(9,'other')")
+                .replace("SET v = s.v", "SET name = s.name")
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut table = write_table(dir.path()).unwrap();
+        for prop in race["props"].as_str().unwrap().split(',') {
+            let (key, value) = prop.split_once('=').unwrap();
+            let (key, value) = (key.trim_matches('\''), value.trim_matches('\''));
+            if key != "format-version" {
+                table.metadata["properties"][key] = value.into();
+            }
+        }
+        let (server, lake) = catalog(&table, &[]);
+        let before = lake.lock().unwrap().version();
+        let seeds = before.0["snapshots"].as_array().unwrap().len();
+        // Each statement in its own session: none sees another's cached load.
+        run(&writable(&server), &sql("other")).unwrap();
+        lake.lock().unwrap().race_from(before);
+        let result = run(&writable(&server), &sql("held"));
+        assert!(
+            lake.lock().unwrap().rival.is_none(),
+            "{name}: no commit met the rival one"
+        );
+        if race["held_result"]["ok"] == true {
+            result.unwrap_or_else(|e| panic!("{name}: {e}"));
+        } else {
+            let e = result.expect_err(name);
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::KrishivIcebergCommitConflict,
+                "{name}: {e}"
+            );
+            let message = race["held_result"]["error"]["message"].as_str().unwrap();
+            let message = message.strip_suffix("<files>").unwrap();
+            assert!(e.to_string().contains(message), "{name}: {e}");
+        }
+        let mut got = read_back(&writable(&server));
+        got.sort();
+        assert_eq!(got, golden_rows(&race["rows"]), "{name}");
+        let operation = |s: &serde_json::Value| s.as_str().unwrap().to_owned();
+        let committed: Vec<String> = lake.lock().unwrap().metadata["snapshots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .skip(seeds)
+            .map(|s| operation(&s["summary"]["operation"]))
+            .collect();
+        let spark: Vec<String> = race["snapshots_after_seed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| operation(&s["operation"]))
+            .collect();
+        assert_eq!(committed, spark, "{name}");
+    }
+}
+
+/// The two values of `write.merge.mode`.
+const MERGE_MODES: [&str; 2] = ["copy-on-write", "merge-on-read"];
+
+/// E34 for `MERGE`: the append of an insert-only statement and the change of an upsert each
+/// record the key, and a retry writes nothing, in both modes.
+#[test]
+fn a_merge_repeated_with_the_same_idempotency_key_applies_once() {
+    for mode in MERGE_MODES {
+        let dir = tempfile::tempdir().unwrap();
+        let mut table = write_table(dir.path()).unwrap();
+        table.metadata["properties"]["write.merge.mode"] = mode.into();
+        let (server, _lake) = catalog(&table, &[]);
+        let s = writable(&server);
+        let source = "MERGE INTO lake.db.t t USING (SELECT 4L AS id, 'd' AS name) s ON t.id = s.id";
+        for (key, clauses, expected, commits) in [
+            ("ins", "WHEN NOT MATCHED THEN INSERT *", "d", vec!["append"]),
+            (
+                "ups",
+                "WHEN MATCHED THEN UPDATE SET name = concat(t.name, 'x') \
+                 WHEN NOT MATCHED THEN INSERT *",
+                "dx",
+                vec!["append", "overwrite"],
+            ),
+        ] {
+            s.conf().set("krishiv.write.idempotencyKey", key).unwrap();
+            for attempt in ["first", "retry"] {
+                run(&s, &format!("{source} {clauses}")).unwrap();
+                let mut got = read_back(&s);
+                got.sort();
+                assert_eq!(
+                    got,
+                    pairs(&[(1, "a"), (2, "b"), (3, "c"), (4, expected)]),
+                    "{mode} {key} {attempt}"
+                );
+                assert_eq!(operations(&server), commits, "{mode} {key} {attempt}");
+            }
+        }
+    }
+}
+
+/// The same `MERGE` leaves the same rows in both modes, whatever clauses it has, and only the
+/// merge-on-read one adds delete files.
+#[test]
+fn a_merge_gives_the_same_rows_in_both_modes() {
+    let source = "MERGE INTO lake.db.t t USING \
+                  (SELECT * FROM VALUES (1L, 'x'), (2L, 'y'), (4L, 'z') AS v(id, name)) s \
+                  ON t.id = s.id";
+    // The clauses and the rows after them; each changes at least one row of the table.
+    let cases = [
+        (
+            "WHEN MATCHED AND s.id = 1 THEN UPDATE SET * WHEN MATCHED THEN DELETE \
+             WHEN NOT MATCHED THEN INSERT *",
+            pairs(&[(1, "x"), (3, "c"), (4, "z")]),
+        ),
+        (
+            "WHEN MATCHED THEN UPDATE SET name = concat(t.name, s.name) \
+             WHEN NOT MATCHED BY SOURCE THEN DELETE",
+            pairs(&[(1, "ax"), (2, "by")]),
+        ),
+        (
+            "WHEN NOT MATCHED THEN INSERT (id, name) VALUES (s.id, 'new') \
+             WHEN NOT MATCHED BY SOURCE THEN UPDATE SET name = 'gone'",
+            pairs(&[(1, "a"), (2, "b"), (3, "gone"), (4, "new")]),
+        ),
+        (
+            "WHEN MATCHED AND s.id = 2 THEN DELETE",
+            pairs(&[(1, "a"), (3, "c")]),
+        ),
+    ];
+    for (clauses, expected) in cases {
+        for mode in MERGE_MODES {
+            let dir = tempfile::tempdir().unwrap();
+            let mut table = write_table(dir.path()).unwrap();
+            table.metadata["properties"]["write.merge.mode"] = mode.into();
+            let (server, lake) = catalog(&table, &[]);
+            let s = writable(&server);
+            run(&s, &format!("{source} {clauses}")).unwrap_or_else(|e| panic!("{mode}: {e}"));
+            let mut got = read_back(&s);
+            got.sort();
+            assert_eq!(got, expected, "{mode}: {clauses}");
+            assert_eq!(operations(&server).len(), 1, "{mode}: {clauses}");
+            let lake = lake.lock().unwrap();
+            let snapshots = lake.metadata["snapshots"].as_array().unwrap();
+            let deletes = &snapshots.last().unwrap()["summary"]["added-position-deletes"];
+            assert_eq!(
+                deletes.is_string(),
+                mode == "merge-on-read",
+                "{mode}: {clauses}: {deletes}"
+            );
+        }
+    }
+}
+
+/// A merge-on-read `MERGE` with only `WHEN NOT MATCHED` clauses is an append, as a
+/// copy-on-write one is.
+#[test]
+fn an_insert_only_merge_on_read_merge_appends() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut table = write_table(dir.path()).unwrap();
+    table.metadata["properties"]["write.merge.mode"] = "merge-on-read".into();
+    let (server, _lake) = catalog(&table, &[]);
+    let s = writable(&server);
+    run(
+        &s,
+        "MERGE INTO lake.db.t t \
+         USING (SELECT * FROM VALUES (1L, 'x'), (4L, 'd') AS v(id, name)) s ON t.id = s.id \
+         WHEN NOT MATCHED THEN INSERT *",
+    )
+    .unwrap();
+    let mut got = read_back(&s);
+    got.sort();
+    assert_eq!(got, pairs(&[(1, "a"), (2, "b"), (3, "c"), (4, "d")]));
+    assert_eq!(operations(&server), ["append"]);
+}
+
+/// Two source rows that change one row of the table fail the statement in both modes, and
+/// nothing is committed.
+#[test]
+fn a_merge_cardinality_violation_commits_nothing_in_either_mode() {
+    for mode in MERGE_MODES {
+        let dir = tempfile::tempdir().unwrap();
+        let mut table = write_table(dir.path()).unwrap();
+        table.metadata["properties"]["write.merge.mode"] = mode.into();
+        let (server, _lake) = catalog(&table, &[]);
+        let s = writable(&server);
+        let e = run(
+            &s,
+            "MERGE INTO lake.db.t t \
+             USING (SELECT * FROM VALUES (1L, 'x'), (1L, 'y') AS v(id, name)) s ON t.id = s.id \
+             WHEN MATCHED THEN UPDATE SET *",
+        )
+        .unwrap_err();
+        let class = e.error_class();
+        assert_eq!(class.name(), "MERGE_CARDINALITY_VIOLATION", "{mode}: {e}");
+        assert!(operations(&server).is_empty(), "{mode}");
+        let mut got = read_back(&s);
+        got.sort();
+        assert_eq!(got, pairs(&[(1, "a"), (2, "b"), (3, "c")]), "{mode}");
+    }
+}
+
+/// An unknown `write.merge.mode` fails the statement instead of choosing a mode.
+#[test]
+fn a_merge_under_an_unknown_mode_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut table = write_table(dir.path()).unwrap();
+    table.metadata["properties"]["write.merge.mode"] = "sideways".into();
+    let (server, _lake) = catalog(&table, &[]);
+    let s = writable(&server);
+    let e = run(
+        &s,
+        "MERGE INTO lake.db.t t USING (SELECT 1L AS id) s ON t.id = s.id \
+         WHEN MATCHED THEN DELETE",
+    )
     .unwrap_err();
-    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
-    assert_eq!(read_back(&s), pairs(&[(1, "z"), (2, "b"), (3, "c")]));
-    assert_eq!(operations(&server), ["overwrite"]);
+    assert!(e.to_string().contains("sideways"), "{e}");
+    assert!(operations(&server).is_empty());
+}
+
+/// E34: `INSERT`, `UPDATE` and `DELETE` repeated under the same `krishiv.write.idempotencyKey` each
+/// commit one snapshot, which records the key; a new key applies the statement again. The last
+/// `DELETE` takes a whole file from metadata, the first rewrites one.
+#[test]
+fn a_statement_repeated_with_the_same_idempotency_key_applies_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let (server, _lake) = catalog(&table, &[]);
+    let s = writable(&server);
+    let insert = "INSERT INTO lake.db.t VALUES (4, 'd')";
+    let update = "UPDATE lake.db.t SET name = concat(name, 'x') WHERE id = 1";
+    let mut commits = 0;
+    for (key, statement, expected) in [
+        (
+            "ins-1",
+            insert,
+            pairs(&[(1, "a"), (2, "b"), (3, "c"), (4, "d")]),
+        ),
+        (
+            "upd-1",
+            update,
+            pairs(&[(1, "ax"), (2, "b"), (3, "c"), (4, "d")]),
+        ),
+        (
+            "upd-2",
+            update,
+            pairs(&[(1, "axx"), (2, "b"), (3, "c"), (4, "d")]),
+        ),
+        (
+            "del-1",
+            "DELETE FROM lake.db.t WHERE id = 2",
+            pairs(&[(1, "axx"), (3, "c"), (4, "d")]),
+        ),
+        (
+            "del-2",
+            "DELETE FROM lake.db.t WHERE id = 3",
+            pairs(&[(1, "axx"), (4, "d")]),
+        ),
+    ] {
+        s.conf().set("krishiv.write.idempotencyKey", key).unwrap();
+        commits += 1;
+        for attempt in ["first", "retry"] {
+            run(&s, statement).unwrap();
+            assert_eq!(read_back(&s), expected, "{key} {attempt}");
+            assert_eq!(operations(&server).len(), commits, "{key} {attempt}");
+        }
+    }
+    // The keys are the table's: an earlier one still stops a statement that would match rows.
+    s.conf()
+        .set("krishiv.write.idempotencyKey", "del-2")
+        .unwrap();
+    run(&s, "DELETE FROM lake.db.t").unwrap();
+    assert_eq!(read_back(&s), pairs(&[(1, "axx"), (4, "d")]));
+    assert_eq!(operations(&server).len(), commits);
 }
 
 /// A declared catalog without `option.write` has no row-level table: Spark's refusal of a v2

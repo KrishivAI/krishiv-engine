@@ -94,6 +94,12 @@ impl RowLevelCapabilities {
 /// [`RowLevelTable::merge_on_read`]).
 pub const MERGE_ON_READ_OPTION: &str = "__krishiv_row_level_merge_on_read";
 
+/// The rewrite option that marks a `MERGE` with only `WHEN NOT MATCHED` clauses that the table
+/// commits as an append, with no conflict check (value `true`), as Spark plans it. A table that
+/// does not read the option runs its checked rewrite, which is correct but conflicts with more
+/// commits.
+pub const INSERT_ONLY_OPTION: &str = "__krishiv_row_level_insert_only";
+
 /// The last column of a merge-on-read rewrite's rows (`BOOLEAN`, never NULL): whether the row's
 /// table columns are written as a new row. It follows [`ROW_FILE_COLUMN`] and
 /// [`ROW_POSITION_COLUMN`], which name the target row the statement deletes or replaces (both
@@ -580,7 +586,8 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
     /// Whether a statement of this table's operation with `condition` (parsed, unresolved;
     /// `None`: every row) records its changed rows as deletes instead of rewriting their files
     /// (merge-on-read). `qualifier` is the name the statement reads the table under, which the
-    /// condition's column names may carry.     ///
+    /// condition's column names may carry.
+    ///
     /// A merge-on-read rewrite ([`MERGE_ON_READ_OPTION`] set in its request) receives the rows
     /// the statement changes or inserts, never the rows it keeps: the table's columns, then
     /// [`ROW_FILE_COLUMN`] and [`ROW_POSITION_COLUMN`] (the target row deleted or replaced, NULL
@@ -588,7 +595,8 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
     ///
     /// This is the find-then-mark path (Delta deletion vectors). A table whose
     /// [`RowLevelCapabilities::merge_on_read`] is set takes the session's one-query path instead
-    /// (Iceberg position deletes) for `DELETE` and `UPDATE`, and never reaches this method there.
+    /// (Iceberg position deletes) for `DELETE` and `UPDATE`, and never reaches this method there;
+    /// a `MERGE` asks every table.
     /// The default is `false`: copy-on-write.
     fn merge_on_read(&self, condition: Option<&Expr>, qualifier: Option<&str>) -> bool {
         let _ = (condition, qualifier);
@@ -635,6 +643,17 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
             feature: "a metadata-only DELETE of this table".to_owned(),
         }
         .into())
+    }
+
+    /// Whether the statement's snapshot already records the write key `key`
+    /// (`krishiv.write.idempotencyKey`), so a retry can stop before it reads its source. The
+    /// commit checks the key again, for a write that lands in between.
+    ///
+    /// # Errors
+    /// Errors reading the table's log.
+    fn has_idempotency_key<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<bool>> {
+        let _ = key;
+        Box::pin(std::future::ready(Ok(false)))
     }
 
     /// The statement's result rows from its counts; `None` gives an empty result, as Spark does
@@ -1259,6 +1278,7 @@ mod tests {
         // The rewrite's marker column follows the row id columns.
         assert_ne!(ROW_WRITE_COLUMN, ROW_FILE_COLUMN);
         assert!(MERGE_ON_READ_OPTION.starts_with("__krishiv_"));
+        assert!(INSERT_ONLY_OPTION.starts_with("__krishiv_"));
     }
 
     #[test]

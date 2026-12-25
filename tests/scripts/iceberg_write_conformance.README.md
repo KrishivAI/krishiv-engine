@@ -36,7 +36,7 @@ check compares one engine's record (JSON files in `OUT`, never committed) with t
    delete files stay, as Java keeps them); v3 row
    ids survive Krishiv's rewrite; Krishiv reads Spark's last metadata and time travels back to its own snapshots.
 
-### Concurrent writers (`race_k`, `race_s`)
+### Concurrent writers (`race_k`, `race_s`, `race_ms`, `race_mn`)
 
 Two more copy-on-write v2 tables partitioned by `x`, in `roundtrip_tests::race_tables` (step 2) and `check_races`
 (step 4). `race_k`, Krishiv against Krishiv (writers pinned at one base): two appends both land (the second rebased);
@@ -47,6 +47,12 @@ whose current metadata is Spark's: `DELETE` of `x = 1` lands, of `x = 0` conflic
 as the other tables (time travel to each landed snapshot, DML on top); step 4 checks the outcomes, Spark's history
 and parents, and both engines' reads. The `DELETE`s run before the appends: Krishiv's conflict filter is every row
 (the session passes no read filter yet), so a `DELETE` after a concurrent append conflicts under `serializable`.
+
+`race_ms` and `race_mn` are merge-on-read, `write.merge.isolation-level` `serializable` and `snapshot`. In each, a
+Krishiv `MERGE` (one row updated, one inserted) is pinned at a snapshot and commits after another Krishiv writer: an
+append of the key it inserts (refused under `serializable`, lands under `snapshot`), a `DELETE` of another row of the
+file it updates (refused under both) and a compaction, one commit per partition (refused under both). A last `MERGE`
+that nothing races lands. The same outcomes from Spark are in `iceberg-oracle/merge.json` (`merge_on_read`).
 
 ## `iceberg_oracle_goldens.sh` (Spark only; 0.4 W3, IF-9)
 
@@ -106,7 +112,7 @@ Krishiv's SQL takes the direct commits' place on three more tables Spark makes i
 | Iceberg `MERGE` through Krishiv's SQL | PR-37c (the round trip drives the row-level table as the session's planner does) |
 | Column mapping on Krishiv-written files in the round trip | follow-up (its own Spark readback is in `tests/fixtures/delta-4.4.1/krishiv-written/`) |
 | Delta `MERGE` and DVs written by Krishiv (merge-on-read) | PR-37c, PR-37d |
-| Concurrent `MERGE` races (Iceberg and Delta); a race of Krishiv's SQL statements (the cases commit through the connectors' write paths) | PR-37c; the session's read filter for Iceberg row-level writes |
+| Concurrent `MERGE` races (Delta); a race of Krishiv's SQL statements (the cases commit through the connectors' write paths) | PR-37c; the session's read filter for Iceberg row-level writes |
 | Spark losing a race to Krishiv (Spark committing from a version before Krishiv's commit) | Spark's writers read the latest version; needs a held Spark transaction |
 | Krishiv's change feed read (`table_changes`) | PR-37e |
 | `isBlindAppend: false` on Krishiv's non-append Delta commits (Spark's history shows NULL; the check pins it) | delta_kernel writes the field only when true and replaces a connector's value |
