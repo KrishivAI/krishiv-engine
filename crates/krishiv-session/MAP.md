@@ -90,7 +90,10 @@ query; `IdentityKey::limit_key` is the principal without groups, for per-princip
   never leads a command to another folder. `manifest.rs` the folder: `log/N.json` published with put-if-absent (the loser is
   `CONFLICT`), `min_reader` above ours is `TooNew` (shown and dropped, never refreshed), and the sweep of old builds.
   `build.rs` one build: scan, `KEY` check, sample, k-means (`krishiv-kernels`, fixed seed, same centroids for any thread
-  count), spilling sort, one row group per list. `show.rs` `SHOW AI INDEXES`. The folder is never under the table's own location:
+  count), spilling sort, one row group per list. `pq.rs` (ai-index-2) the product quantizer of `ivf_pq`: `subspaces` (parts of
+  at most 4 numbers), `Encoder` (the build: `codebook.parquet` and one `codes-<n>.parquet` per list file, of residuals to
+  the list's centroid), `Codes`/`Estimator` (the search); only a manifest that names `ivf_pq` is format 2, so older readers
+  still read `ivf_flat` builds. `show.rs` `SHOW AI INDEXES`. The folder is never under the table's own location:
   `remove_orphan_files` and `VACUUM` would delete it.
   `search.rs` the read side: `open_vector_indexes` (from `session/planning.rs`, before planning) opens the index of every
   approximate search and hands the planner a `krishiv_exec::vector_search::VectorIndex`. A file of the read version is
@@ -98,7 +101,8 @@ query; `IdentityKey::limit_key` is the principal without groups, for per-princip
   delete files' names; a Delta deletion vector has one text, so one that grew over an older one is not covered: slower,
   never wrong); all other files are the tail, read exactly. An index that cannot be used (damaged, newer `min_reader`,
   another vector length, vended credentials) logs a warning and leaves the exact search, still under the index's
-  metric, which the property's pointer holds. Tests: `tests/delta_ai_index.rs`, `tests/delta_vector_search.rs`.
+  metric, which the property's pointer holds. With codes the cursor reads `codes-<n>` instead of the vectors and says
+  `estimated()`, so the loop fetches `10 * top_k` candidates and scores them from the table. Tests: `tests/delta_ai_index.rs`, `tests/delta_vector_search.rs`.
 - `src/table_commands/ingest.rs` `Session::ingest` (Flight SQL bulk loads): access and existence are checked before
   the stream is read, the stream is spooled to a spill file (`merge_source.rs` `spool`), then written by
   `saveAsTable` / `writeTo().append()`; a temporary table is the spill file itself (an append copies old and new)

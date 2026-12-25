@@ -26,13 +26,15 @@ use krishiv_io::{
     ByteRange, ColumnPath, FieldMapping, FileFormat as _, FileRef, FormatOptions, IoContext,
     RowSelection, ScanOptions, ScanRequest, ScanStream, VersionToken,
 };
+use krishiv_kernels::pq::ProductQuantizer;
 use krishiv_kernels::vector::{cosine_similarity, inner_product, l2_distance};
 use krishiv_memory::Reservation;
 use krishiv_plan::{LogicalPlan, PlanNode, ReadSource, Scan};
 
 use super::build::Unregister;
-use super::manifest::{Folder, Loaded, Manifest, Pointer, StoredFile};
+use super::manifest::{Folder, Loaded, Manifest, Pointer, Pq, StoredFile};
 use super::options::{Kind, Metric};
+use super::pq::{Codes, code_schema, codebook_schema};
 use super::property::{Held, On, Op};
 use super::show::has_no_index;
 use crate::catalog_decl::CatalogStorage;
@@ -98,6 +100,7 @@ struct Lists {
     centroids: Vec<f32>,
     lists: Vec<List>,
     list_files: Vec<FileRef>,
+    codes: Option<Codes>,
     rows: u64,
 }
 
@@ -115,6 +118,8 @@ struct Opening {
     centroids: Vec<f32>,
     lists: Vec<List>,
     list_files: Vec<FileRef>,
+    /// The codes of an `ivf_pq` index: a search reads them, not the vectors.
+    codes: Option<Codes>,
     rows: u64,
     io: IoContext,
     // Dropped in this order: the memory goes back before its consumer does.
@@ -157,6 +162,10 @@ impl VectorIndex for Index {
         self.0.rows
     }
 
+    fn estimated(&self) -> bool {
+        self.0.codes.is_some()
+    }
+
     fn cursor(
         &self,
         query: &[f32],
@@ -164,7 +173,15 @@ impl VectorIndex for Index {
     ) -> krishiv_exec::Result<Box<dyn CandidateCursor>> {
         // Another length than the index's: the exact search raises the error of the vector
         // functions if a visible row differs, and answers if none does.
-        let usable = query.len() == self.0.dimension;
+        let mut usable = query.len() == self.0.dimension;
+        let mut scored = query.to_vec();
+        if usable && self.0.codes.is_some() {
+            // Codes estimate nothing for a query without a direction or with a NaN.
+            match Codes::query(self.0.metric, query) {
+                Some(query) => scored = query,
+                None => usable = false,
+            }
+        }
         let order = if usable {
             self.0.nearest(query)
         } else {
@@ -172,7 +189,7 @@ impl VectorIndex for Index {
         };
         Ok(Box::new(Cursor {
             index: Arc::clone(&self.0),
-            query: query.to_vec(),
+            query: scored,
             order,
             read: 0,
             usable,
@@ -219,6 +236,7 @@ impl Opening {
 /// Reads an index's lists, nearest first.
 struct Cursor {
     index: Arc<Opening>,
+    /// What rows are scored against.
     query: Vec<f32>,
     /// The lists to read, nearest first.
     order: Vec<usize>,
@@ -270,19 +288,34 @@ impl Cursor {
                     .push(list.rows.clone());
             }
         }
-        let schema = list_schema(index.dimension);
+        let (schema, columns, files): (_, &[&str], _) = match &index.codes {
+            Some(codes) => (
+                code_schema(),
+                &["list_id", "file", "pos", "code"],
+                &codes.files,
+            ),
+            None => (
+                list_schema(index.dimension),
+                &["file", "pos", "vector"],
+                &index.list_files,
+            ),
+        };
         let mut found = Vec::new();
         for (file, rows) in by_file {
-            let Some(file) = index.list_files.get(file) else {
+            let Some(file) = files.get(file) else {
                 continue;
             };
-            let mut request = request(&schema, &["file", "pos", "vector"]);
+            let mut request = request(&schema, columns);
             request.selection = Some(RowSelection::from_ranges(rows));
             let mut stream = open(&index.io, file, &request, self.memory.split(0)).await?;
             while let Some(batch) = stream.next_batch().await? {
                 let needed = batch.num_rows().saturating_mul(size_of::<RowAt>());
                 self.memory.grow(needed).await?;
-                if index.candidates(&self.query, &batch, &mut found).is_none() {
+                let read = match &index.codes {
+                    Some(codes) => index.estimates(codes, &self.query, &batch, &mut found),
+                    None => index.candidates(&self.query, &batch, &mut found),
+                };
+                if read.is_none() {
                     // Not the columns this version writes: read as a damaged file.
                     self.usable = false;
                     tracing::warn!(
@@ -316,6 +349,57 @@ impl Opening {
                     score,
                 });
             }
+        }
+        Some(())
+    }
+
+    /// [`Opening::candidates`] for a batch of a code file, with estimated scores.
+    fn estimates(
+        &self,
+        codes: &Codes,
+        query: &[f32],
+        batch: &RecordBatch,
+        out: &mut Vec<RowAt>,
+    ) -> Option<()> {
+        let lists = batch.column(0).as_primitive_opt::<Int32Type>()?.values();
+        let files = batch.column(1).as_primitive_opt::<Int32Type>()?;
+        let positions = batch.column(2).as_primitive_opt::<Int64Type>()?;
+        let column = batch.column(3).as_binary_opt::<i32>()?;
+        let length = codes.product.code_len();
+        let mut row = 0;
+        // The rows of one list lie together, and share a table of distances.
+        for run in lists.chunk_by(|a, b| a == b) {
+            let start = usize::try_from(*run.first()?)
+                .ok()?
+                .checked_mul(self.dimension)?;
+            let centroid = self
+                .centroids
+                .get(start..start.checked_add(self.dimension)?)?;
+            let mut bytes = Vec::with_capacity(run.len().saturating_mul(length));
+            for at in row..row + run.len() {
+                let code = column.value(at);
+                if code.len() != length {
+                    return None;
+                }
+                bytes.extend_from_slice(code);
+            }
+            let scores = codes
+                .estimator(self.metric, query, centroid)?
+                .scores(&bytes)?;
+            for (at, score) in (row..).zip(scores) {
+                let known = self.places.get(usize::try_from(files.value(at)).ok()?)?;
+                let position = u64::try_from(positions.value(at)).ok()?;
+                if let Some(file) = *known
+                    && !score.is_nan()
+                {
+                    out.push(RowAt {
+                        file,
+                        row: position,
+                        score,
+                    });
+                }
+            }
+            row += run.len();
         }
         Some(())
     }
@@ -469,7 +553,7 @@ impl Reader<'_> {
         if manifest.table_uuid != pointer.table_uuid || manifest.column_id != pointer.column_id {
             return Err(unusable("it was built for another table or column"));
         }
-        let (Kind::IvfFlat, Some(dimension), Some(centroids), Some(files)) = (
+        let (Kind::IvfFlat | Kind::IvfPq, Some(dimension), Some(centroids), Some(files)) = (
             manifest.kind,
             manifest.dimension,
             &manifest.centroids,
@@ -488,6 +572,11 @@ impl Reader<'_> {
         let (centroids, lists) = self
             .centroids(centroids, dimension, (count, manifest.list_files.len()))
             .await?;
+        let codes = match (&manifest.pq, manifest.kind) {
+            (Some(pq), _) => Some(self.codes(pq, dimension, manifest.list_files.len()).await?),
+            (None, Kind::IvfPq) => return Err(unusable("it has no codes")),
+            (None, _) => None,
+        };
         Ok(Lists {
             dimension,
             files,
@@ -499,7 +588,60 @@ impl Reader<'_> {
                 .iter()
                 .map(|f| stored(self.folder, f))
                 .collect(),
+            codes,
             rows: manifest.rows,
+        })
+    }
+
+    /// The codebook of an `ivf_pq` index and the files of its codes, one per list file.
+    async fn codes(&mut self, pq: &Pq, dimension: usize, list_files: usize) -> Opened<Codes> {
+        if pq.code_files.len() != list_files {
+            return Err(unusable("some of its code files are missing"));
+        }
+        let (Ok(parts), Ok(centroids)) =
+            (usize::try_from(pq.subspaces), usize::try_from(pq.centroids))
+        else {
+            return Err(unusable("its codebook is too large"));
+        };
+        if parts == 0 || !dimension.is_multiple_of(parts) {
+            return Err(unusable("its codes do not fit its vectors"));
+        }
+        let width = dimension / parts;
+        // The codebook grows by doubling.
+        let bytes = dimension.saturating_mul(centroids).saturating_mul(4 * 2);
+        self.memory.grow(bytes).await?;
+        let schema = codebook_schema(width).map_err(Refused::from)?;
+        let request = request(&schema, &["subspace", "code", "vector"]);
+        let file = stored(self.folder, &pq.codebook);
+        let mut stream = open(self.folder.io(), &file, &request, self.memory.split(0)).await?;
+        let (mut codebook, mut read) = (Vec::new(), 0_usize);
+        while let Some(batch) = stream.next_batch().await? {
+            let columns = (
+                batch.column(0).as_primitive_opt::<Int32Type>(),
+                batch.column(1).as_primitive_opt::<Int32Type>(),
+                Vectors::of(batch.column(2), width),
+            );
+            let (Some(part), Some(code), Some(vectors)) = columns else {
+                return Err(unusable("its codebook has other columns"));
+            };
+            for (&part, &code) in part.values().iter().zip(code.values()) {
+                let at = (usize::try_from(part), usize::try_from(code));
+                if centroids == 0
+                    || read >= parts.saturating_mul(centroids)
+                    || at != (Ok(read / centroids), Ok(read % centroids))
+                {
+                    return Err(unusable("its codebook is not in order"));
+                }
+                read += 1;
+            }
+            codebook.extend_from_slice(vectors.values);
+        }
+        let product = ProductQuantizer::new(dimension, parts, centroids, codebook)
+            .ok_or_else(|| unusable("its codebook is not one"))?;
+        let files = pq.code_files.iter().map(|f| stored(self.folder, f));
+        Ok(Codes {
+            product,
+            files: files.collect(),
         })
     }
 
@@ -727,6 +869,7 @@ impl Session {
             centroids: lists.centroids,
             lists: lists.lists,
             list_files: lists.list_files,
+            codes: lists.codes,
             rows: lists.rows,
             io: folder.io().clone(),
             _held: reader.memory,

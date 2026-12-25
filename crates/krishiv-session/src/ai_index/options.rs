@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What a `CREATE AI INDEX` asks for: its options checked, and everything version 1 does not
+//! What a `CREATE AI INDEX` asks for: its options checked, and everything the engine does not
 //! build refused by name.
 
 use krishiv_common::error::{KrishivAiIndexUnsupportedOption, KrishivError};
@@ -14,10 +14,13 @@ pub(super) enum Kind {
     None,
     /// Inverted lists over k-means centroids, whole vectors.
     IvfFlat,
+    /// The same lists with a short code per vector (product quantization): a search reads the
+    /// codes, then the best rows' whole vectors from the table.
+    IvfPq,
 }
 
 impl Kind {
-    const ALL: [Self; 3] = [Self::Auto, Self::None, Self::IvfFlat];
+    const ALL: [Self; 4] = [Self::Auto, Self::None, Self::IvfFlat, Self::IvfPq];
 
     /// Its name in SQL and in the manifest.
     pub(super) fn name(self) -> &'static str {
@@ -25,6 +28,7 @@ impl Kind {
             Self::Auto => "auto",
             Self::None => "none",
             Self::IvfFlat => "ivf_flat",
+            Self::IvfPq => "ivf_pq",
         }
     }
 
@@ -131,7 +135,7 @@ impl IndexSpec {
                     kind = Kind::of(value).ok_or_else(|| {
                         refuse(
                             &format!("index_type '{value}'"),
-                            "Use 'auto', 'none' or 'ivf_flat'.",
+                            "Use 'auto', 'none', 'ivf_flat' or 'ivf_pq'.",
                         )
                     })?;
                 }
@@ -230,8 +234,8 @@ mod tests {
             ("CREATE AI INDEX i ON t (a, b)", "several columns"),
             ("CREATE AI INDEX i ON t (v) USING MODEL 'm'", "USING MODEL"),
             (
-                "CREATE AI INDEX i ON t (v) OPTIONS (index_type 'ivf_pq')",
-                "ivf_pq",
+                "CREATE AI INDEX i ON t (v) OPTIONS (index_type 'hnsw')",
+                "hnsw",
             ),
             (
                 "CREATE AI INDEX i ON t (v) OPTIONS (refresh 'on_commit')",

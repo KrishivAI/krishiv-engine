@@ -60,10 +60,15 @@ DROP AI INDEX docs_ix ON docs;
 
 | Option | Values | Default |
 |---|---|---|
-| `index_type` | `auto`, `ivf_flat`, `none` | `auto`: no lists under 100,000 vectors, `ivf_flat` from there |
+| `index_type` | `auto`, `ivf_flat`, `ivf_pq`, `none` | `auto`: no lists under 100,000 vectors, `ivf_flat` from there |
 | `metric` | `cosine`, `l2`, `inner_product` | `cosine` |
 | `refresh` | `manual` | `manual` |
 
+- **`ivf_pq` reads less per search.** It keeps a short code beside each vector (one byte for four numbers, 1/16 of the
+  vector, when the length is a multiple of four). A search reads the codes of the nearest lists, takes the ten times `top_k`
+  rows that look best, and scores those again from the table, so the returned scores are exact, but a row whose code is a poor
+  match can be missed. `auto` never picks it. The index still stores the full vectors, so it is a little larger than
+  `ivf_flat`, not smaller.
 - **One index per table.** `KEY` is optional. When it is given, its columns must have no NULL and no duplicate, and both
   `CREATE` and `REFRESH` check that.
 - **The table is not changed by a refresh.** `CREATE` and `DROP` write one table property, `krishiv.ai-index`. `REFRESH` builds

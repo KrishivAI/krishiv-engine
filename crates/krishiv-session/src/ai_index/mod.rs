@@ -10,6 +10,7 @@
 mod build;
 mod manifest;
 mod options;
+mod pq;
 mod property;
 mod search;
 mod show;
@@ -533,6 +534,7 @@ impl Session {
             centroids: built.centroids,
             list_files: built.list_files,
             files: built.files,
+            pq: built.pq,
         })
     }
 

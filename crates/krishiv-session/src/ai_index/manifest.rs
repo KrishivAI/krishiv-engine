@@ -6,6 +6,7 @@
 //! <schema location>/__ai_index_<name>-<uuid>/
 //!   log/00000000000000000001.json     one manifest per build, the highest number is current
 //!   build-<uuid>/{centroids,lists-<n>,files}.parquet
+//!   build-<uuid>/{codebook,codes-<n>}.parquet      of an `ivf_pq` build
 //! ```
 //!
 //! A manifest is created with a conditional put, so of two refreshes that started from the same
@@ -24,10 +25,12 @@ use serde_json::{Map, Value, json};
 
 use super::options::{Kind, Metric};
 
-/// The version this build writes.
+/// The version of the pointer, and of a manifest every reader understands.
 pub(super) const FORMAT: u64 = 1;
+/// The version of a manifest that names `ivf_pq`, and the oldest reader that knows it.
+const FORMAT_PQ: u64 = 2;
 /// The newest `min_reader` this build understands.
-pub(super) const READER: u64 = 1;
+pub(super) const READER: u64 = 2;
 
 /// How long an unreferenced build is kept: a refresh that still runs has not named its build yet.
 const UNNAMED_BUILD_AGE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -105,6 +108,48 @@ impl StoredFile {
     }
 }
 
+/// The product quantizer of an `ivf_pq` build and the codes it gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Pq {
+    /// Bytes of a code: the parts a vector is cut into.
+    pub(super) subspaces: u32,
+    /// Centroids per part.
+    pub(super) centroids: u32,
+    pub(super) codebook: StoredFile,
+    /// One per list file, with the same rows in the same order.
+    pub(super) code_files: Vec<StoredFile>,
+}
+
+impl Pq {
+    fn to_json(&self) -> Value {
+        json!({
+            "subspaces": self.subspaces,
+            "centroids": self.centroids,
+            // A code is of the vector minus its list's centroid.
+            "residual": true,
+            "codebook": self.codebook.to_json(),
+            "code_files": self.code_files.iter().map(StoredFile::to_json).collect::<Vec<_>>(),
+        })
+    }
+
+    fn of(value: &Value) -> Result<Self, String> {
+        if value.get("residual").and_then(Value::as_bool) != Some(true) {
+            return Err("'residual' is not true".to_owned());
+        }
+        Ok(Self {
+            subspaces: small(value, "subspaces")?,
+            centroids: small(value, "centroids")?,
+            codebook: given(value, "codebook")
+                .ok_or_else(|| "'codebook' is missing".to_owned())
+                .and_then(StoredFile::of)?,
+            code_files: array(value, "code_files")?
+                .iter()
+                .map(StoredFile::of)
+                .collect::<Result<_, _>>()?,
+        })
+    }
+}
+
 /// One build of an index.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Manifest {
@@ -132,6 +177,8 @@ pub(super) struct Manifest {
     pub(super) centroids: Option<StoredFile>,
     pub(super) list_files: Vec<StoredFile>,
     pub(super) files: Option<StoredFile>,
+    /// Given for an `ivf_pq` build.
+    pub(super) pq: Option<Pq>,
 }
 
 /// A manifest as read.
@@ -189,8 +236,14 @@ impl Manifest {
         let file = |f: &Option<StoredFile>| f.as_ref().map_or(Value::Null, StoredFile::to_json);
         let mut out = Map::new();
         let mut put = |name: &str, value: Value| out.insert(name.to_owned(), value);
-        put("format", FORMAT.into());
-        put("min_reader", READER.into());
+        // Older engines go on reading every build that says nothing they do not know.
+        let format = if [self.kind, self.requested].contains(&Kind::IvfPq) {
+            FORMAT_PQ
+        } else {
+            FORMAT
+        };
+        put("format", format.into());
+        put("min_reader", format.into());
         put("index_type", self.kind.name().into());
         put("requested_type", self.requested.name().into());
         put("metric", self.metric.name().into());
@@ -211,6 +264,9 @@ impl Manifest {
             self.list_files.iter().map(StoredFile::to_json).collect(),
         );
         put("files", file(&self.files));
+        if let Some(pq) = &self.pq {
+            put("pq", pq.to_json());
+        }
         Value::Object(out).to_string()
     }
 
@@ -270,6 +326,7 @@ impl Manifest {
                 .map(StoredFile::of)
                 .collect::<Result<_, _>>()?,
             files: file("files")?,
+            pq: given(value, "pq").map(Pq::of).transpose()?,
         })
     }
 }
@@ -499,6 +556,7 @@ pub(super) fn sample(build: &str) -> Manifest {
         centroids: Some(file("centroids.parquet")),
         list_files: vec![file("lists-0.parquet")],
         files: Some(file("files.parquet")),
+        pq: None,
     }
 }
 
@@ -517,12 +575,70 @@ mod tests {
             files: None,
             ..sample("build-2")
         };
-        for manifest in [whole, empty] {
+        let coded = Manifest {
+            requested: Kind::IvfPq,
+            kind: Kind::IvfPq,
+            pq: Some(sample_pq("build-3")),
+            ..sample("build-3")
+        };
+        for manifest in [whole, empty, coded] {
             let mut value: Value = serde_json::from_str(&manifest.to_text()).unwrap();
             value["later"] = json!({"x": 1});
-            value["format"] = json!(FORMAT + 1);
+            value["format"] = json!(FORMAT_PQ + 1);
             let read = Manifest::parse(value.to_string().as_bytes());
             assert_eq!(read, Loaded::Ready(Box::new(manifest)));
+        }
+    }
+
+    fn sample_pq(build: &str) -> Pq {
+        let file = |path: &str| StoredFile {
+            path: format!("{build}/{path}"),
+            size: 7,
+            sha256: "ab".to_owned(),
+        };
+        Pq {
+            subspaces: 2,
+            centroids: 9,
+            codebook: file("codebook.parquet"),
+            code_files: vec![file("codes-0.parquet")],
+        }
+    }
+
+    #[test]
+    fn only_a_manifest_that_names_ivf_pq_needs_the_newer_reader() {
+        let needs = |manifest: &Manifest| {
+            let value: Value = serde_json::from_str(&manifest.to_text()).unwrap();
+            assert_eq!(value["format"], value["min_reader"]);
+            value["min_reader"].as_u64()
+        };
+        let mut manifest = sample("build-1");
+        assert_eq!(needs(&manifest), Some(1));
+        // An empty table's build has no codes, but a refresh reads what was asked for.
+        manifest.requested = Kind::IvfPq;
+        manifest.kind = Kind::None;
+        assert_eq!(needs(&manifest), Some(2));
+    }
+
+    #[test]
+    fn a_quantizer_with_a_bad_field_is_not_used() {
+        let manifest = Manifest {
+            kind: Kind::IvfPq,
+            pq: Some(sample_pq("build-1")),
+            ..sample("build-1")
+        };
+        for (name, bad) in [
+            ("residual", json!(false)),
+            ("subspaces", json!(-1)),
+            ("codebook", Value::Null),
+            (
+                "code_files",
+                json!([{"path": "../x", "size": 1, "sha256": ""}]),
+            ),
+        ] {
+            let mut broken: Value = serde_json::from_str(&manifest.to_text()).unwrap();
+            broken["pq"][name] = bad;
+            let read = Manifest::parse(broken.to_string().as_bytes());
+            assert!(matches!(read, Loaded::Damaged(_)), "{name}: {read:?}");
         }
     }
 

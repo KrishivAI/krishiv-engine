@@ -36,6 +36,9 @@ use crate::runner::QueryRunner;
 /// Candidates read again per round, as a multiple of `top_k`.
 const FETCH_FACTOR: usize = 4;
 
+/// The same for an index whose scores are estimates.
+const ESTIMATE_FACTOR: usize = 10;
+
 /// The part of the indexed rows (one in this many) a search may read again one by one; past it
 /// the exact scan is cheaper.
 const FETCH_SHARE: u64 = 10;
@@ -74,6 +77,11 @@ pub trait VectorIndex: Send + Sync + fmt::Debug {
     fn lists(&self) -> usize;
     /// How many rows it holds.
     fn rows(&self) -> u64;
+    /// Whether the scores its cursors give are estimates: the search then reads more of the best
+    /// candidates from the table, and scores them there.
+    fn estimated(&self) -> bool {
+        false
+    }
     /// A search for `query`, whose reads are charged to `memory`.
     ///
     /// # Errors
@@ -439,8 +447,16 @@ impl VectorSearchSource {
             hold(memory, held.bytes() + candidates.bytes()).await?;
 
             loop {
-                let round = self.plan.top_k as usize * FETCH_FACTOR;
-                let rows = candidates.take(metric, round, held.worst());
+                // An estimate does not say that a row is worse than one held.
+                let (round, worst) = if index.estimated() {
+                    (
+                        estimated_round(self.plan.top_k as usize, index.rows()),
+                        None,
+                    )
+                } else {
+                    (self.plan.top_k as usize * FETCH_FACTOR, held.worst())
+                };
+                let rows = candidates.take(metric, round, worst);
                 if rows.is_empty() {
                     break;
                 }
@@ -456,6 +472,9 @@ impl VectorSearchSource {
                 };
                 self.run(g, Some(chosen), held, memory).await?;
                 hold(memory, held.bytes() + candidates.bytes()).await?;
+                if index.estimated() && held.len() >= held.top_k {
+                    break;
+                }
             }
             if held.len() >= held.top_k {
                 return Ok(true);
@@ -464,6 +483,14 @@ impl VectorSearchSource {
             lists = read.max(1);
         }
     }
+}
+
+/// How many of the best estimates one round scores from the table: many, but not so many that the
+/// search gives up on an index of `rows` rows that `top_k * FETCH_FACTOR` would do for.
+fn estimated_round(top_k: usize, rows: u64) -> usize {
+    let share = usize::try_from(rows / FETCH_SHARE).unwrap_or(usize::MAX);
+    let least = top_k.saturating_mul(FETCH_FACTOR);
+    top_k.saturating_mul(ESTIMATE_FACTOR).min(share.max(least))
 }
 
 /// `rows` as the selection of each of their files.
@@ -562,5 +589,19 @@ impl Source for VectorSearchSource {
             let batch = RecordBatch::try_new(Arc::clone(&self.schema), columns).map_err(arrow)?;
             Ok(Some(Batch::new(batch)))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_round_of_estimates_leaves_small_indexes_an_answer() {
+        // Ten times top_k, but no more than a search may fetch at all ...
+        assert_eq!(estimated_round(10, 1_000_000), 100);
+        assert_eq!(estimated_round(10, 600), 60);
+        // ... and no less than exact scores would take.
+        assert_eq!(estimated_round(10, 50), 40);
     }
 }

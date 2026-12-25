@@ -228,6 +228,37 @@ fn an_index_is_created_shown_refreshed_and_dropped() {
 }
 
 #[test]
+fn an_index_of_codes_is_created_shown_refreshed_and_dropped() {
+    let w = World::new();
+    let s = w.open();
+    table(&s, "t", 20);
+    ok(
+        &s,
+        "CREATE AI INDEX i ON t (v) OPTIONS (index_type 'ivf_pq', metric 'l2')",
+    );
+    let folder = w.folder();
+    let files = names(&folder.join(&builds(&folder)[0]));
+    for part in ["codebook", "codes-", "lists-"] {
+        assert!(
+            files.iter().any(|n| n.starts_with(part)),
+            "{part}: {files:?}"
+        );
+    }
+    let shown = ok(&s, "SHOW AI INDEXES ON t");
+    let row: Vec<&str> = shown[0].split('|').collect();
+    assert_eq!((row[3], row[4], row[6]), ("ivf_pq", "l2", "20"));
+
+    insert(&s, "t", 20, 5);
+    ok(&s, "REFRESH AI INDEX i ON t");
+    let again = ok(&s, "SHOW AI INDEXES ON t");
+    let row: Vec<&str> = again[0].split('|').collect();
+    assert_eq!((row[3], row[6]), ("ivf_pq", "25"));
+
+    ok(&s, "DROP AI INDEX i ON t");
+    assert!(w.folders().is_empty());
+}
+
+#[test]
 fn a_refresh_does_not_commit_to_the_table() {
     let w = World::new();
     let s = w.open();
