@@ -92,7 +92,8 @@ async fn optimize_joins_small_fragments_and_then_has_nothing_to_do() {
     assert_eq!((done.fragments_removed, done.fragments_added), (3, 1));
     assert_eq!((done.files_removed, done.files_added), (3, 1));
     let table = latest(&folder).await;
-    assert_eq!(table.version(), 4);
+    // Lance reserves the ids of the new fragments in a version of its own.
+    assert_eq!(table.version(), 5);
     let mut read = numbers(&table).await.unwrap();
     read.sort_unstable();
     assert_eq!(read, [0, 1, 2, 3, 4, 5]);
@@ -101,7 +102,7 @@ async fn optimize_joins_small_fragments_and_then_has_nothing_to_do() {
         .await
         .unwrap();
     assert_eq!(again, LanceOptimizeMetrics::default());
-    assert_eq!(latest(&folder).await.version(), 4);
+    assert_eq!(latest(&folder).await.version(), 5);
 }
 
 #[tokio::test]
@@ -235,8 +236,11 @@ async fn a_manifest_that_cannot_be_read_stops_vacuum() {
         .unwrap();
     assert_eq!(first.version(), 1);
     // Manifest names count down, so the oldest version is the last name.
-    let manifests = all_files(&folder.join("_versions"));
-    std::fs::write(manifests.last().unwrap(), b"broken").unwrap();
+    let versions = all_files(&folder.join("_versions"));
+    let mut manifests = versions
+        .iter()
+        .filter(|f| f.extension().is_some_and(|e| e == "manifest"));
+    std::fs::write(manifests.next_back().unwrap(), b"broken").unwrap();
 
     let before = all_files(&folder);
     let options = LanceVacuumOptions::parse(&named(&[("before_version", "3")])).unwrap();
