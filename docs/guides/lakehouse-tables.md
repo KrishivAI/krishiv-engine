@@ -196,7 +196,9 @@ snapshot is refused. A snapshot that was already applied is refused too, so runn
 
 `add_files` registers the Parquet, ORC or Avro files of a folder (``source_table => '`parquet`.`s3://lake/raw/orders`'``) or
 of a table where they are; it copies and deletes nothing. The target and the source then share the files, so do not run
-`expire_snapshots` or `remove_orphan_files` on the target while the source is still in use.
+`expire_snapshots` or `remove_orphan_files` on the target while the source is still in use. With an access policy, the
+caller also needs `SELECT` on the source: on the folder's path, or on the table. A table with a row filter or a column
+mask is refused as a source.
 
 `migrate` replaces a table of the session catalog in place, so in a declared Iceberg catalog it is refused with Spark's
 error, `Cannot migrate a table from a non-Iceberg Spark Session Catalog`.

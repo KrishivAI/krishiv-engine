@@ -225,9 +225,10 @@ impl Session {
     }
 
     /// The session catalog's table that a procedure's source argument names, once the caller may read it; `None` for a
-    /// name of another catalog, for a path (`` parquet.`path` ``) and for a table that does not exist. The right is
-    /// asked for before the lookup, so a refusal does not tell whether the table exists; a table with a row filter or
-    /// a column mask is refused, as its files hold what the caller may not see.
+    /// name of another catalog, for a path (`` parquet.`path` ``, once the caller may read the qualified path) and for a
+    /// table that does not exist. The right is asked for before the lookup, so a refusal does not tell whether the
+    /// table exists; a table with a row filter or a column mask is refused, as its files hold what the caller may not
+    /// see.
     async fn procedure_source(
         &self,
         view: &crate::catalog_registry::DeclaredView,
@@ -243,11 +244,22 @@ impl Session {
                 .collect();
         let session = &self.state.catalog;
         match parts.as_slice() {
-            [format, _]
+            [format, path]
                 if ["orc", "parquet", "avro"]
                     .iter()
                     .any(|f| f.eq_ignore_ascii_case(format)) =>
             {
+                if !path.is_empty() {
+                    let qualified = self.qualify_path(path)?;
+                    self.authorize_privilege(
+                        &krishiv_plan::analyzer::Securable::Path(
+                            krishiv_common::secret::OptionValue::from_user("path", qualified),
+                        ),
+                        krishiv_plan::analyzer::Privilege::Select,
+                        krishiv_sql::StatementClass::Admin,
+                    )
+                    .await?;
+                }
                 return Ok(None);
             }
             [first, _, ..] if first.eq_ignore_ascii_case(crate::catalog::CATALOG) => {

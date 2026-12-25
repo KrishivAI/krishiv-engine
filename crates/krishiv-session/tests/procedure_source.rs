@@ -286,3 +286,52 @@ fn the_read_privilege_is_asked_before_the_lookup() {
     );
     assert!(seen.lock().unwrap().is_empty());
 }
+
+/// Denies `SELECT` on the paths under `/secret/`.
+#[derive(Debug)]
+struct SecretPaths;
+
+impl AccessPolicy for SecretPaths {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let denied = privilege == Privilege::Select
+            && matches!(securable, Securable::Path(_))
+            && securable.to_string().contains("/secret/");
+        let decision = if denied {
+            AccessDecision::Deny {
+                reason: "private".to_owned(),
+            }
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// A folder source is read with the server's credentials: the right on its path is asked, in the
+/// qualified form, before the procedure runs.
+#[test]
+fn a_path_source_needs_the_read_privilege_on_the_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, seen) = session(dir.path(), Arc::new(SecretPaths));
+    for name in [
+        "parquet.`/secret/src`",
+        "ORC.`file:///secret/src`",
+        "avro.`/open/../secret/src`",
+        "`parquet`.`s3://bucket/secret/src`",
+    ] {
+        let e = run(&s, &format!("CALL lake.system.import('{name}')")).unwrap_err();
+        assert_eq!(e.sql_state(), Some("42501"), "{name}: {e}");
+        assert!(!e.to_string().contains("private"), "{e}");
+    }
+    assert!(seen.lock().unwrap().is_empty());
+    assert_eq!(told(&s, &seen, "parquet.`/open/src`"), None);
+}
