@@ -67,6 +67,12 @@ jobs:
           docker build -q -t krishiv:kind -f tests/kind/server.Dockerfile "$RUNNER_TEMP/server"
       - name: Build the operator image
         run: docker buildx build --load -t krishiv-cluster-operator:kind -f docker/operator.Dockerfile .
+      - name: Image size
+        run: |
+          unpacked=$(docker image inspect -f '{{.Size}}' krishiv-cluster-operator:kind)
+          compressed=$(docker save krishiv-cluster-operator:kind | gzip | wc -c)
+          echo "operator image size linux/amd64: unpacked $unpacked bytes, compressed $compressed bytes"
+          echo "operator image size (linux/amd64): unpacked $((unpacked / 1000000)) MB, compressed $((compressed / 1000000)) MB" >> "$GITHUB_STEP_SUMMARY"
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
       - name: Create the kind cluster
         run: |
