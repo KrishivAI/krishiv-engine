@@ -3,6 +3,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "iceberg")]
+pub mod iceberg_history;
 #[cfg(feature = "postgres-cdc")]
 pub mod position;
 #[cfg(feature = "postgres-cdc")]

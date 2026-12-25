@@ -118,6 +118,15 @@ impl IcebergMetadata {
     }
 }
 
+/// What one snapshot says about the stream position ([`IcebergTable::position_commit`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PositionCommit {
+    /// The `krishiv.position` entry of the snapshot summary.
+    pub position: Option<String>,
+    /// The parent snapshot id; `None` for the first snapshot.
+    pub parent: Option<i64>,
+}
+
 /// An Iceberg table's metadata, read through a [`StorageRegistration`].
 pub struct IcebergTable {
     pub(super) table: Table,
@@ -434,6 +443,27 @@ impl IcebergTable {
     /// `INTERNAL_ERROR` when the stream's table property is no offset.
     pub fn ingest_mark(&self, stream: &str) -> Result<Option<i64>, KrishivError> {
         super::append::held_ingest_mark(self.table.metadata(), stream)
+    }
+
+    /// The stream position and parent of snapshot `id`, read from the loaded metadata;
+    /// `None` when the table no longer holds the snapshot.
+    #[must_use]
+    pub fn position_commit(&self, id: i64) -> Option<PositionCommit> {
+        let snapshot = self.table.metadata().snapshot_by_id(id)?;
+        Some(PositionCommit {
+            position: snapshot
+                .summary()
+                .additional_properties
+                .get("krishiv.position")
+                .cloned(),
+            parent: snapshot.parent_snapshot_id(),
+        })
+    }
+
+    /// The id of the current snapshot of `main`; `None` for a table without one.
+    #[must_use]
+    pub fn head_snapshot_id(&self) -> Option<i64> {
+        self.table.metadata().current_snapshot_id()
     }
 
     /// The snapshot `version` reads and the schema it reads with (see

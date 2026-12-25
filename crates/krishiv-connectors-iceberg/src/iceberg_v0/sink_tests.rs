@@ -574,6 +574,23 @@ fn a_stream_position_is_committed_with_and_without_rows() {
     append("w-1", "p-1", vec![Batch::new(range(0, 10))]);
     append("w-2", "p-2", Vec::new());
     assert_eq!(catalog.metadata().snapshots().count(), 2);
+    // What the CDC history search reads.
+    let table = env
+        .rt
+        .block_on(crate::IcebergTable::load(
+            &env.reg,
+            &catalog.location(),
+            "ns",
+            "t",
+        ))
+        .unwrap();
+    let head = table.head_snapshot_id().unwrap();
+    let last = table.position_commit(head).unwrap();
+    assert_eq!(last.position.as_deref(), Some("p-2"));
+    let first = table.position_commit(last.parent.unwrap()).unwrap();
+    assert_eq!(first.position.as_deref(), Some("p-1"));
+    assert_eq!(first.parent, None);
+    assert_eq!(table.position_commit(head.wrapping_add(1)), None);
     assert_eq!(read_back(&env, &catalog), expected(0..10));
 }
 

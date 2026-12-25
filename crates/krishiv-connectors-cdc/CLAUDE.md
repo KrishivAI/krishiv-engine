@@ -10,6 +10,7 @@ reach it yet, so no artifact links the crate.
 ## Layout
 - `src/position.rs` (tests in `position_tests.rs`): the position a stream leaves in its target's commits, for every kind
   of source, and what a start makes of the target's history. It knows no table format; `History` reads one.
+- `src/iceberg_history.rs` (feature `iceberg`): [`position::History`] over an Iceberg table.
 - `src/postgres/client.rs` (tests in `client_tests.rs`): sign-in, simple queries, the replication stream, over any
   byte stream the caller opened.
 - `src/postgres/copy.rs` (tests in `copy_tests.rs`): the first copy of a table: adding it to the publication, the
