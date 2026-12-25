@@ -1597,11 +1597,13 @@ fn wasm_udf_limits_are_the_operators() {
                 .and_then(ConfigValue::as_duration),
         )
     };
-    assert_eq!(
+    let js_limit = |c: &Config| {
         c.get(&UDF_JAVASCRIPT_MEMORY_LIMIT)
-            .and_then(ConfigValue::as_size),
-        Some(128 << 20)
-    );
+            .and_then(ConfigValue::as_size)
+    };
+    assert_eq!(js_limit(&c), Some(128 << 20));
+    c.set("krishiv.udf.javascript.memoryLimit", "256m").unwrap();
+    assert_eq!(js_limit(&c), Some(256 << 20));
     assert_eq!(limits(&c), (Some(64 << 20), Some(Duration::from_secs(30))));
     c.set("krishiv.udf.wasm.memoryLimit", "128m").unwrap();
     c.set("krishiv.udf.wasm.batchTimeout", "5s").unwrap();
