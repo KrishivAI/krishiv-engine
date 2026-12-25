@@ -96,6 +96,24 @@ impl QueryCatalog {
         }
     }
 
+    /// Where the table a plan writes is, for the lineage of its write; it only looks, as [`Self::read_identities`].
+    /// A Delta table need not exist yet: the write may be creating it.
+    pub(crate) fn write_location(&self, target: &Scan) -> Option<String> {
+        if let ReadSource::Table { name, .. } = &target.source
+            && let Some(table) = self.table_identity(target, name)
+        {
+            return table.location;
+        }
+        #[cfg(feature = "delta")]
+        {
+            self.delta_root(target)?.ok()
+        }
+        #[cfg(not(feature = "delta"))]
+        {
+            None
+        }
+    }
+
     /// The identity of the Delta table `source` reads; other files have none.
     #[cfg(feature = "delta")]
     fn path_identity(&self, source: &ReadSource) -> Option<TableIdentity> {

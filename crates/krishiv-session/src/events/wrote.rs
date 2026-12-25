@@ -16,7 +16,7 @@ pub(crate) const DEDUPLICATED: &str = "deduplicated";
 /// There was nothing to commit.
 pub(crate) const SKIPPED: &str = "skipped";
 /// The query ended and its files are not committed yet.
-const PENDING: &str = "pending";
+pub(crate) const PENDING: &str = "pending";
 
 /// The securable a write went to, as far as the write knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +67,8 @@ pub(crate) struct Written {
     pub(crate) outcome: TableWriteOutcome,
     /// The table's id when the outcome's version does not carry it (Delta).
     pub(crate) table_uuid: Option<String>,
+    /// Where the table is, when its catalog knows it.
+    pub(crate) location: Option<String>,
 }
 
 impl RowUses {
@@ -98,6 +100,7 @@ impl RowUses {
         };
         self.change(&written.target, |r| {
             r.outcome = Some(outcome.to_owned());
+            r.location.clone_from(&written.location);
             match version {
                 TableVersion::Iceberg {
                     table_uuid,

@@ -16,7 +16,7 @@ with `EngineRuntimeBuilder::event_sink`. With no sink registered no event is bui
 | `queued` | admission holds the query in its queue | |
 | `started` | admission let it run | `resource_group`, `queued_ns` |
 | `finished` | it ended: `state` is `finished`, `failed` or `denied` | `state`, `usage`, `error_class`, `statement_class`, `reads`, `writes` (minor 3, their identity members minor 4, `outcome` minor 5), `result_cache_hit` |
-| `cancelled` | it was cancelled | `reason`, `usage` |
+| `cancelled` | it was cancelled | `reason`, `usage`, `reads`, `writes`, `started` (whether it ran before that; the last three minor 6) |
 
 A write whose commit fails after its result stream ended gets a second `finished` (state `failed`) with a higher
 `seq`, and a write of files gets a second one when its files are committed (see `outcome` below): keep the highest. Error messages are never carried, only the error class; no credential is.
@@ -27,7 +27,8 @@ Consumers ignore unknown members and unknown kinds: minor versions only add (min
 minor 2: `actor` in `query` and `usage`, the agent that runs the query for the principal, null without one;
 minor 3: `reads`, `writes` and the audit kinds;
 minor 4: `catalog`, `schema`, `table`, `format`, `table_uuid`, `snapshot_id` and `ref` in `reads` and `writes`;
-minor 5: `outcome` in `writes`, with the version the write committed).
+minor 5: `outcome` in `writes`, with the version the write committed;
+minor 6: `reads`, `writes` and `started` in `cancelled`).
 
 `reads` and `writes` list securables as `{kind, name, privilege, columns}`: `kind` is `table`, `view`, `path`,
 `namespace`, `function`, ...; `name` is quoted as a denial names it (a path with its credentials redacted);
@@ -49,7 +50,7 @@ A table or view also has `catalog`, `schema` (the namespace; its parts joined by
 
 A member that is not known is absent, never null. A table read at two versions is listed twice, with the same columns; a
 self-join at one version once. A read answered from a cached table names the version that filled the cache. The table's
-location is never in the event.
+location is never in the event; the separate [OpenLineage events](../guides/openlineage.md) name tables by it.
 
 An entry of `writes` says what the write did in `outcome` (minor 5). `format`, `table_uuid`, `snapshot_id` and `ref` then
 describe the version it left; every entry of one table says the same.

@@ -36,11 +36,12 @@ use serde_json::{Value, json};
 use crate::system::{QueryRow, now_ms};
 
 mod audit;
+pub(crate) mod openlineage;
 mod uses;
 mod wrote;
 pub use audit::{AuditEvent, AuditEventKind};
 pub(crate) use uses::{ReadIdentity, RowUses, StatementUses};
-pub(crate) use wrote::{COMMITTED, DEDUPLICATED, SKIPPED, Written, Wrote};
+pub(crate) use wrote::{COMMITTED, DEDUPLICATED, PENDING, SKIPPED, Written, Wrote};
 
 /// The `schema` member of a serialized event.
 pub const SCHEMA_NAME: &str = "krishiv.event.v1";
@@ -56,7 +57,7 @@ pub struct SchemaVersion {
 }
 
 /// The version this build writes.
-pub const SCHEMA_VERSION: SchemaVersion = SchemaVersion { major: 1, minor: 5 };
+pub const SCHEMA_VERSION: SchemaVersion = SchemaVersion { major: 1, minor: 6 };
 
 /// Who and what a query event is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +138,12 @@ pub enum QueryEventKind {
         reason: Option<String>,
         /// What it used before it ended.
         usage: UsageRecord,
+        /// The tables, views, functions and paths it read, as [`FinishedEvent::reads`] (minor 6).
+        reads: Vec<SecurableRef>,
+        /// What it was to write; none of it is in the target unless the entry's `outcome` says so (minor 6).
+        writes: Vec<SecurableRef>,
+        /// Whether it ran at all: `false` when it was cancelled while it waited (minor 6).
+        started: bool,
     },
 }
 
@@ -610,9 +617,19 @@ impl QueryEvent {
                 "writes": f.writes.iter().map(SecurableRef::to_json).collect::<Vec<_>>(),
                 "result_cache_hit": f.result_cache_hit,
             }),
-            QueryEventKind::Cancelled { reason, usage } => {
-                json!({"reason": reason, "usage": usage.to_json()})
-            }
+            QueryEventKind::Cancelled {
+                reason,
+                usage,
+                reads,
+                writes,
+                started,
+            } => json!({
+                "reason": reason,
+                "usage": usage.to_json(),
+                "reads": reads.iter().map(SecurableRef::to_json).collect::<Vec<_>>(),
+                "writes": writes.iter().map(SecurableRef::to_json).collect::<Vec<_>>(),
+                "started": started,
+            }),
         };
         if let (Some(doc), Some(body)) = (doc.as_object_mut(), body.as_object()) {
             for (k, v) in body {
@@ -1060,6 +1077,9 @@ impl EventBus {
             Transition::Ended if row.state == "cancelled" => QueryEventKind::Cancelled {
                 reason: row.cancel_reason.map(str::to_owned),
                 usage: self.usage(row, seq),
+                reads: row.used.reads.to_vec(),
+                writes: row.used.writes.to_vec(),
+                started: row.started_ms.is_some(),
             },
             Transition::Ended => QueryEventKind::Finished(Box::new(FinishedEvent {
                 state: row.state.to_owned(),
@@ -1291,9 +1311,9 @@ impl JsonLinesSink {
         Ok(())
     }
 
-    /// Writes the batch; on failure returns the error with the count of the batch's events an earlier
+    /// Writes the lines, each with its line end; on failure returns the error with the count of those an earlier
     /// segment's flush made durable, read under the same lock so a concurrent delivery cannot change it.
-    fn write(&self, batch: &[Arc<EngineEvent>]) -> Result<(), (std::io::Error, usize)> {
+    fn write(&self, batch: &[String]) -> Result<(), (std::io::Error, usize)> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let result = self.write_locked(&mut state, batch);
         let durable = state.durable;
@@ -1315,13 +1335,9 @@ impl JsonLinesSink {
         result.map_err(|e| (e, durable))
     }
 
-    fn write_locked(
-        &self,
-        state: &mut JsonState,
-        batch: &[Arc<EngineEvent>],
-    ) -> std::io::Result<()> {
+    fn write_locked(&self, state: &mut JsonState, batch: &[String]) -> std::io::Result<()> {
         state.durable = 0;
-        for (i, event) in batch.iter().enumerate() {
+        for (i, line) in batch.iter().enumerate() {
             if state.file.is_none() || state.written >= self.max_bytes {
                 if let Some(f) = state.file.as_mut() {
                     f.flush()?;
@@ -1330,8 +1346,6 @@ impl JsonLinesSink {
                 }
                 self.open_next(state)?;
             }
-            let mut line = event.to_json().to_string();
-            line.push('\n');
             let len = line.len() as u64;
             if let Some(f) = state.file.as_mut() {
                 f.write_all(line.as_bytes())?;
@@ -1353,7 +1367,8 @@ impl EventSink for JsonLinesSink {
     }
 
     fn deliver(&self, batch: &[Arc<EngineEvent>]) {
-        if let Err((e, durable)) = self.write(batch) {
+        let lines: Vec<String> = batch.iter().map(|e| format!("{}\n", e.to_json())).collect();
+        if let Err((e, durable)) = self.write(&lines) {
             self.failures.fetch_add(
                 batch.len().saturating_sub(durable) as u64,
                 Ordering::Relaxed,

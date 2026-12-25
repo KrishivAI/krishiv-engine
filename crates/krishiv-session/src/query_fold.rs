@@ -36,7 +36,7 @@ pub(crate) struct QueryStart {
     /// The statement's clock, which keeps how far runs counted its reads.
     planning: Arc<crate::session::PlanningClock>,
     /// The table the plan writes, whose sink reports what it did.
-    writes: Option<crate::events::Wrote>,
+    writes: Option<(crate::events::Wrote, Option<String>)>,
 }
 
 impl Drop for QueryStart {
@@ -49,7 +49,7 @@ impl Drop for QueryStart {
 /// What the sink of a write to `target` reported, if it did.
 fn written(
     metrics: &krishiv_exec::QueryMetrics,
-    target: crate::events::Wrote,
+    (target, location): (crate::events::Wrote, Option<String>),
 ) -> Option<crate::events::Written> {
     let text = |name: &str| {
         metrics
@@ -65,6 +65,7 @@ fn written(
         target,
         outcome: TableWriteOutcome::from_metric_json(text(WRITE_OUTCOME_METRIC)?)?,
         table_uuid: text(WRITE_TABLE_UUID_METRIC).map(str::to_owned),
+        location,
     })
 }
 
@@ -78,28 +79,29 @@ impl QueryStart {
     /// env stopped counting (`planning`), so the analysis' and planning's reads are the run's.
     pub(crate) fn capture(
         state: &SessionState,
-        io: &krishiv_io::IoContext,
-        planning: &Arc<crate::session::PlanningClock>,
+        env: &crate::session::QueryEnv,
         physical: &krishiv_exec::planner::PhysicalPlan,
     ) -> Self {
         let totals = state.io.totals();
-        let own = io.counters();
+        let own = env.io.counters();
         Self {
             started: Instant::now(),
-            io: io.clone(),
+            io: env.io.clone(),
             arbitration: state.runtime.memory_tree.stats(),
             cache_hits: IoCounters::get(&totals.cache_hits),
             cache_misses: IoCounters::get(&totals.cache_misses),
-            bytes_read: planning
+            bytes_read: env
+                .planning
                 .bytes_counted()
                 .min(IoCounters::get(&own.bytes_read)),
             bytes_written: IoCounters::get(&own.bytes_written),
             files_written: IoCounters::get(&own.files_written),
-            planning: Arc::clone(planning),
+            planning: Arc::clone(&env.planning),
             writes: match physical.root() {
-                krishiv_exec::physical::PhysNode::TableWrite { request, .. } => {
-                    Some(crate::events::Wrote::of_request(request.table_name()))
-                }
+                krishiv_exec::physical::PhysNode::TableWrite { request, table, .. } => Some((
+                    crate::events::Wrote::of_request(request.table_name()),
+                    env.catalog.write_location(table),
+                )),
                 _ => None,
             },
         }

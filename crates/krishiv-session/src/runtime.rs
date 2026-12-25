@@ -458,7 +458,7 @@ impl EngineRuntime {
             }
             None => None,
         };
-        let events = Arc::new(Self::event_bus(&config, sinks));
+        let events = Arc::new(Self::event_bus(&config, sinks, &catalogs)?);
         let results = if private {
             Arc::clone(crate::result_cache::global())
         } else {
@@ -997,12 +997,13 @@ impl EngineRuntime {
             .remove(&session);
     }
 
-    /// The query event bus of a runtime: the sinks the host linked, and the JSON-lines file
-    /// `krishiv.events.file.path` names.
+    /// The query event bus of a runtime: the sinks the host linked, the JSON-lines file
+    /// `krishiv.events.file.path` names, and the OpenLineage ones.
     fn event_bus(
         config: &Config,
         sinks: Vec<Arc<dyn crate::events::EventSink>>,
-    ) -> crate::events::EventBus {
+        catalogs: &crate::catalog_registry::CatalogRegistry,
+    ) -> Result<crate::events::EventBus, KrishivError> {
         use krishiv_common::config as c;
         let bus = crate::events::EventBus::new(
             config
@@ -1039,10 +1040,13 @@ impl EngineRuntime {
                     .unwrap_or(8),
             )));
         }
-        for sink in sinks {
+        for sink in crate::events::openlineage::sinks(config, catalogs)?
+            .into_iter()
+            .chain(sinks)
+        {
             bus.register(sink);
         }
-        bus
+        Ok(bus)
     }
 
     /// Registers the engine gauges on the runtime's registry: closures over
