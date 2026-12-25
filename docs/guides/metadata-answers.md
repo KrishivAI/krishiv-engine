@@ -15,6 +15,7 @@ This applies to `count`, `min` and `max` over one table without `GROUP BY`.
 
 The plan shows `MetadataAnswer` in place of the aggregate and the scan:
 
+<!-- no-run: needs a Delta table at /data/trips -->
 ```sql
 EXPLAIN SELECT count(*) FROM delta.`/data/trips`;
 ```
