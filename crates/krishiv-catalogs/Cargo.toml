@@ -90,6 +90,8 @@ glue = [
 
 # The embedded SQLite catalog (`rusqlite` with the bundled C amalgamation: a C build). Off by default.
 sqlite = ["dep:rusqlite", "dep:serde_json", "dep:krishiv-plan", "dep:krishiv-types"]
+# The embedded catalog's file also keeps a session's materialized views (`krishiv_session::mv::store::MvStore`).
+mv-store = ["sqlite", "dep:krishiv-session"]
 
 [dependencies]
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }

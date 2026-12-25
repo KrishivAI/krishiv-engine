@@ -308,6 +308,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &FLIGHT_SQL_METADATA_TIMEOUT,
     ),
     (
+        "krishiv.materializedViews.catalog",
+        &MATERIALIZED_VIEWS_CATALOG,
+    ),
+    (
         "krishiv.memory.reservationQuantum",
         &MEMORY_RESERVATION_QUANTUM,
     ),

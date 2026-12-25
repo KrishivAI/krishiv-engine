@@ -594,6 +594,21 @@ pub static CONNECT_PYTHON_FUNCTIONS_CATALOG: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// Where `krishiv server` keeps materialized views.
+pub static MATERIALIZED_VIEWS_CATALOG: ConfigEntry = ConfigEntry {
+    key: "krishiv.materializedViews.catalog",
+    value_type: ValueType::String,
+    default: None,
+    doc: "Path of the SQLite catalog file where the server keeps materialized view definitions and \
+          their refresh history, so they outlive a restart. Needs a `krishiv` binary built with the \
+          `catalog-sql` and `delta` features; when unset, views are kept in memory and end with the \
+          process.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
 /// `krishiv.statement.allowedOriginsFile` (HQ-E3, ADR 0067 §1).
 pub static STATEMENT_ALLOWED_ORIGINS_FILE: ConfigEntry = ConfigEntry {
     key: "krishiv.statement.allowedOriginsFile",

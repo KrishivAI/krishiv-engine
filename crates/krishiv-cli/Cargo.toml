@@ -118,7 +118,7 @@ ui = ["krishiv/ui", "server"]
 catalog-iceberg-rest = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/session", "catalog-sql"]
 # `krishiv server` builds declared `sql` catalogs: Iceberg's JDBC catalog on a SQLite file, shared with PyIceberg's
 # `SqlCatalog` (IF-2a). A C build (bundled SQLite).
-catalog-sql = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/session", "krishiv-catalogs/sqlite"]
+catalog-sql = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/session", "krishiv-catalogs/sqlite", "krishiv-catalogs/mv-store"]
 # `krishiv server` builds declared `unity` catalogs (Delta and unpartitioned Parquet scans).
 catalog-unity = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 # `krishiv server` builds declared `hive` catalogs (Iceberg tables by their metadata file, Delta and unpartitioned

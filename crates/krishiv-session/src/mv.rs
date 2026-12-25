@@ -24,12 +24,19 @@ pub(crate) struct Mvs {
 }
 
 #[cfg(feature = "delta")]
-impl Default for Mvs {
-    fn default() -> Self {
+impl Mvs {
+    pub(crate) fn new(store: Arc<dyn MvStore>) -> Self {
         Self {
-            store: Arc::new(MemoryMvStore::new()),
+            store,
             locks: Mutex::default(),
         }
+    }
+}
+
+#[cfg(feature = "delta")]
+impl Default for Mvs {
+    fn default() -> Self {
+        Self::new(Arc::new(MemoryMvStore::new()))
     }
 }
 

@@ -167,6 +167,29 @@ fn catalog_declarations_are_checked_at_startup() {
     }
 }
 
+/// `krishiv.materializedViews.catalog` opens the named SQLite file at startup; a path that cannot
+/// be opened, or a build without the store, stops the server naming the key or the catalog.
+#[test]
+fn the_materialized_view_catalog_is_opened_at_startup() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let conf =
+        |path: &std::path::Path| format!("krishiv.materializedViews.catalog={}", path.display());
+    let file = dir.path().join("views.db");
+    // A directory is not a database.
+    let err = refused(&[&conf(dir.path())]);
+    if cfg!(all(feature = "catalog-sql", feature = "delta")) {
+        assert!(
+            err.contains("cannot open the materialized view catalog"),
+            "{err}"
+        );
+        let _run = start_with(dir.path(), &[conf(&file)]);
+        assert!(file.is_file());
+    } else {
+        assert!(err.contains("krishiv.materializedViews.catalog"), "{err}");
+        assert!(err.contains("`catalog-sql` and `delta`"), "{err}");
+    }
+}
+
 #[test]
 fn non_loopback_requires_auth() {
     for host in ["0.0.0.0", "::"] {
