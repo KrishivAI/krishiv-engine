@@ -21,7 +21,9 @@
 pub mod alter;
 mod blobs;
 mod error;
+mod extension;
 pub mod index;
+mod jsonb;
 mod matching;
 mod optimize;
 mod options;
