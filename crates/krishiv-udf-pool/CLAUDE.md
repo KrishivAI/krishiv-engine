@@ -25,6 +25,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/udtf.rs` `UdfRuntime::analyze_udtf` on the pool
 - `src/source_read.rs` `PartitionRead`, a partition's batches one at a time, and its `BatchSender`
 - `src/sources.rs` a Connect client's Python data sources
+- `src/streams.rs` `PythonStream`: the planning reader of a streaming query over one
+- `src/stream_adapter.rs` `PythonStreamSource`, the same as a `StreamSource` (feature `streaming`)
 - Spark 4.1+'s result-schema check of the map kinds under `spark.sql.execution.arrow.pyspark.validateSchema.enabled` lives in `krishiv-exec` (`src/python_relation/schema_check.rs`)
 - `src/calls.rs` `CallThreads`: the bounded call threads, and the relation task slots
 - `src/artifacts.rs` a session's pyfiles and archives

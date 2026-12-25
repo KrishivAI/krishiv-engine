@@ -289,25 +289,18 @@ def _batches(output: Any, schema: Any, arrow_schema: Any, max_rows: int, source:
             yield pa.RecordBatch.from_struct_array(pa.array([{} for _ in taken], type=pa.struct([])))
 
 
-def read(planned: bytes, request: dict[str, Any]) -> Iterator[Any]:
-    """The batches of one partition of a planned read, in the engine's Arrow forms: ``planned`` is the reader of
-    :func:`plan`, ``request["reader"]`` bytes long, followed by the partition.
-    The source is asked for a batch only when the caller asks for one. The user's exceptions propagate: the server
-    raises them as a failed task's (``PYTHON_EXCEPTION``)."""
+def output_batches(output: Any, source: Any, schema: Any, request: dict[str, Any]) -> Iterator[Any]:
+    """The batches of what a reader's ``read`` returned, in the engine's Arrow forms, at most
+    ``request["max_rows"]`` rows each when the reader yields rows."""
     import pyarrow as pa
-    from pyspark import cloudpickle  # ty: ignore[unresolved-import]  # pool workers only
 
     from krishiv._udf._host import PySparkRuntimeError
     from krishiv._udf.pandas_types import to_arrow_schema
     from krishiv._udf.worker import _engine_arrow_type, _to_engine
 
-    schema = _schema(request)
     arrow_schema = to_arrow_schema(schema, timezone="UTC")
     # Batches are checked in Spark's Arrow forms and sent in the engine's (strings and binaries as views).
     sent = pa.schema([f.with_type(_engine_arrow_type(f.type)) for f in arrow_schema])
-    split = int(request["reader"])
-    reader, source = cloudpickle.loads(planned[:split])
-    output = reader.read(cloudpickle.loads(planned[split:]))
     if not isinstance(output, Iterator):
         raise PySparkRuntimeError(
             errorClass="DATA_SOURCE_INVALID_RETURN_TYPE",
@@ -322,3 +315,16 @@ def read(planned: bytes, request: dict[str, Any]) -> Iterator[Any]:
             columns = [_to_engine(c, f.type) for c, f in zip(batch.columns, sent, strict=True)]
             batch = pa.RecordBatch.from_arrays(columns, schema=sent)
         yield batch
+
+
+def read(planned: bytes, request: dict[str, Any]) -> Iterator[Any]:
+    """The batches of one partition of a planned read: ``planned`` is the reader of :func:`plan`,
+    ``request["reader"]`` bytes long, followed by the partition.
+    The source is asked for a batch only when the caller asks for one. The user's exceptions propagate: the server
+    raises them as a failed task's (``PYTHON_EXCEPTION``)."""
+    from pyspark import cloudpickle  # ty: ignore[unresolved-import]  # pool workers only
+
+    split = int(request["reader"])
+    reader, source = cloudpickle.loads(planned[:split])
+    output = reader.read(cloudpickle.loads(planned[split:]))
+    yield from output_batches(output, source, _schema(request), request)

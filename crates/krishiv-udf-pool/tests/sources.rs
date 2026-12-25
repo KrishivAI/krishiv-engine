@@ -28,8 +28,8 @@ use krishiv_exec::SourceFilter;
 use krishiv_io::{ColumnPath, ScalarValue};
 use krishiv_types::{DataType, StructField, StructType};
 use krishiv_udf_pool::{
-    Launcher, Owner, Pool, PoolConfig, SessionUdfs, SourceInstance, SourcePayload, SourceRead,
-    SourceReadLimits,
+    Launcher, Owner, PartitionRead, Pool, PoolConfig, PythonStream, SessionUdfs, SourceInstance,
+    SourcePayload, SourceRead, SourceReadLimits, StreamTrigger,
 };
 
 /// The child entry: run as the trampoline when started with `--` and spec arguments.
@@ -630,4 +630,222 @@ fn an_oversized_instance_or_answer_is_the_steps_failure() {
     let e = block_on(instance.plan(&[], false)).expect_err("the JSON is too large");
     assert_eq!(e.error_class(), ErrorClass::PythonDataSourceError, "{e}");
     assert!(e.to_string().contains("1048576"), "{e}");
+}
+
+/// A source whose streaming reader counts on itself: each `latestOffset` moves two rows on. `extra` is more of its
+/// class.
+fn counting(python: &Path, extra: &str) -> SourcePayload {
+    payload(
+        python,
+        &format!(
+            "class R(DataSourceStreamReader):\n  def __init__(self): self.at = 0; self.log = []\n  \
+             def initialOffset(self): return {{'n': 0}}\n  \
+             def latestOffset(self):\n    self.at += 2\n    return {{'n': self.at, 'log': self.log}}\n  \
+             def partitions(self, start, end):\n    self.log.append(['plan', start['n'], end['n']])\n    \
+             return [InputPartition(i) for i in range(start['n'], end['n'])]\n  \
+             def commit(self, end): self.log.append(['commit', end['n']])\n  \
+             def read(self, p): yield (p.value, str(self.at))\n{extra}\n\
+             class S(DataSource):\n  @classmethod\n  def name(cls): return 'demo'\n  \
+             def schema(self): return 'a bigint, s string'\n  \
+             def streamReader(self, schema): return R()"
+        ),
+    )
+}
+
+/// A simple reader over the rows 0 to 2, which tells a row read ahead from one read again.
+fn simple(python: &Path) -> SourcePayload {
+    payload(
+        python,
+        "class R(SimpleDataSourceStreamReader):\n  def initialOffset(self): return {'n': 0}\n  \
+         def read(self, start): return iter([(i, 'ahead') for i in range(start['n'], 3)]), {'n': 3}\n  \
+         def readBetweenOffsets(self, start, end):\n    \
+         return iter([(i, 'again') for i in range(start['n'], end['n'])])\n\
+         class S(DataSource):\n  @classmethod\n  def name(cls): return 'demo'\n  \
+         def schema(self): return 'a bigint, s string'\n  \
+         def simpleStreamReader(self, schema): return R()",
+    )
+}
+
+fn open_stream(udfs: &SessionUdfs, source: &SourcePayload) -> Result<PythonStream, KrishivError> {
+    let instance = create(udfs, source, &[])?;
+    block_on(instance.open_stream(StreamTrigger::ProcessingTime, limits()))
+}
+
+fn rows(read: PartitionRead) -> Vec<(i64, String)> {
+    let batches: Vec<RecordBatch> = block_on(read.try_collect()).expect("rows");
+    batches
+        .iter()
+        .flat_map(|b| {
+            let texts = b.column(1).as_string_view();
+            let numbers = b.column(0).as_primitive::<Int64Type>();
+            (0..b.num_rows())
+                .map(|i| (numbers.value(i), texts.value(i).to_owned()))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[test]
+fn a_stream_s_reader_keeps_its_state_and_each_partition_has_its_own() {
+    let Some(python) = python() else { return };
+    let (_pool, udfs) = udfs(&python);
+    let stream = open_stream(&udfs, &counting(&python, "")).expect("open");
+    let start = block_on(stream.initial_offset()).expect("initial");
+    assert_eq!(start, r#"{"n": 0}"#, "Python's own JSON text");
+    let end = block_on(stream.latest_offset(&start)).expect("latest");
+    let batch = block_on(stream.plan_batch(&start, &end)).expect("plan");
+    assert_eq!((batch.partitions.len(), batch.fetched), (2, false));
+    // Another worker reads while the planner keeps its own; its reader has not counted.
+    let read: Vec<_> = batch
+        .partitions
+        .iter()
+        .flat_map(|p| rows(stream.read(p).expect("read")))
+        .collect();
+    assert_eq!(read, [(0, "0".to_owned()), (1, "0".to_owned())]);
+    let empty = block_on(stream.plan_batch(&end, &end)).expect("plan");
+    assert_eq!(empty.partitions.len(), 0);
+    let next = block_on(stream.latest_offset(&end)).expect("latest");
+    assert!(
+        next.starts_with(r#"{"n": 4, "log": [["plan", 0, 2]"#),
+        "{next}"
+    );
+}
+
+#[test]
+fn a_stream_reader_s_failure_names_the_call_and_ends_the_planner() {
+    let Some(python) = python() else { return };
+    let (_pool, udfs) = udfs(&python);
+    let failing = "  def stop(self): raise RuntimeError('stopped')\n  \
+                   def commit(self, end): raise ValueError('not done')";
+    let stream = open_stream(&udfs, &counting(&python, failing)).expect("open");
+    let e = block_on(stream.commit(r#"{"n": 0}"#)).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::PythonStreamingDataSourceRuntimeError
+    );
+    let text = e.to_string();
+    assert!(
+        text.contains("commitSource") && text.contains("stopped"),
+        "{text}"
+    );
+    assert!(block_on(stream.initial_offset()).is_err(), "it has ended");
+
+    let none = payload(
+        &python,
+        "class S(DataSource):\n  @classmethod\n  def name(cls): return 'demo'\n  \
+         def schema(self): return 'a bigint, s string'",
+    );
+    let e = open_stream(&udfs, &none).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::PythonDataSourceError);
+    assert!(e.to_string().contains("initialize source"), "{e}");
+}
+
+#[test]
+fn a_simple_reader_s_rows_are_read_once_and_a_replay_reads_them_again() {
+    let Some(python) = python() else { return };
+    let (_pool, udfs) = udfs(&python);
+    let source = simple(&python);
+    let (start, end) = (r#"{"n": 0}"#, r#"{"n": 3}"#);
+    let all = |how: &str| (0..3).map(|i| (i, how.to_owned())).collect::<Vec<_>>();
+
+    let stream = open_stream(&udfs, &source).expect("open");
+    assert_eq!(block_on(stream.latest_offset(start)).expect("latest"), end);
+    let batch = block_on(stream.plan_batch(start, end)).expect("plan");
+    assert_eq!((batch.partitions.len(), batch.fetched), (1, true));
+    // A consumer that goes away leaves the planner usable.
+    drop(stream.fetched_rows(start, end).expect("rows"));
+    assert_eq!(
+        rows(stream.fetched_rows(start, end).expect("rows")),
+        all("ahead")
+    );
+    drop(stream);
+
+    // After a restart the batch is planned from the logged offsets.
+    let stream = open_stream(&udfs, &source).expect("open");
+    let batch = block_on(stream.plan_batch(start, end)).expect("plan");
+    assert!(!batch.fetched);
+    assert_eq!(
+        rows(stream.read(&batch.partitions[0]).expect("read")),
+        all("again")
+    );
+}
+
+#[test]
+fn a_stream_needs_a_worker_beside_its_reads() {
+    let Some(python) = python() else { return };
+    let mut config = PoolConfig::default();
+    config.max_per_session = 2;
+    let (_pool, udfs) = udfs_with(&python, config);
+    let source = counting(&python, "");
+    let first = open_stream(&udfs, &source).expect("the first");
+    let e = open_stream(&udfs, &source).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivPythonWorkerLimit);
+    let start = block_on(first.initial_offset()).expect("the first goes on");
+    assert_eq!(start, r#"{"n": 0}"#);
+}
+
+#[cfg(feature = "streaming")]
+mod runtime {
+    use std::collections::BTreeMap;
+
+    use krishiv_stream::source::{ReadLimit, SplitEvent, StreamSource as _};
+    use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
+    use krishiv_udf_pool::PythonStreamSource;
+
+    use super::*;
+
+    fn at(offset: &SourceOffset) -> BTreeMap<SplitId, SourceOffset> {
+        BTreeMap::from([(SplitId::new("0"), offset.clone())])
+    }
+
+    /// Plans and reads the batch after `from`: its end, and its first column.
+    fn batch(source: &PythonStreamSource, from: &SourceOffset) -> (SourceOffset, Vec<i64>) {
+        let split = SplitId::new("0");
+        let end = block_on(source.latest_offset(&at(from), &ReadLimit::All)).expect("latest");
+        let end = end[&split].clone();
+        let units = block_on(source.read_units(split, from.clone(), Some(end.clone())));
+        let mut values = Vec::new();
+        for unit in units.expect("units") {
+            let mut reader = block_on(source.reader(unit)).expect("reader");
+            while let SplitEvent::Data(b) = block_on(reader.next()).expect("next") {
+                values.extend(longs(&[b.data().clone()]));
+            }
+            assert_eq!(reader.position(), end, "read to its end");
+        }
+        (end, values)
+    }
+
+    #[test]
+    fn a_batch_is_committed_when_the_next_is_planned_and_after_a_restart() {
+        let Some(python) = python() else { return };
+        let (_pool, udfs) = udfs(&python);
+        let payload = counting(&python, "");
+        let open = || {
+            let stream = open_stream(&udfs, &payload).expect("open");
+            PythonStreamSource::new(SourceId(0), stream)
+        };
+        let text = |o: &SourceOffset| String::from_utf8(o.bytes.to_vec()).expect("text");
+
+        let source = open();
+        let start = block_on(source.initial_offset(SplitId::new("0"), true)).expect("initial");
+        let (first, values) = batch(&source, &start);
+        assert_eq!(values, [0, 1]);
+        block_on(source.committed(&at(&first))).expect("committed");
+        let (second, values) = batch(&source, &first);
+        assert_eq!(values, [2, 3]);
+        assert!(!text(&second).contains("commit"), "{}", text(&second));
+        let third = block_on(source.latest_offset(&at(&second), &ReadLimit::All)).expect("latest");
+        let log = text(&third[&SplitId::new("0")]);
+        assert!(
+            log.contains(r#"["plan", 0, 2], ["commit", 2], ["plan", 2, 4]"#),
+            "{log}"
+        );
+        drop(source);
+
+        // A new reader hears where the query stands before it is asked for more.
+        let source = open();
+        let next = block_on(source.latest_offset(&at(&first), &ReadLimit::All)).expect("latest");
+        let log = text(&next[&SplitId::new("0")]);
+        assert!(log.contains(r#"[["plan", 2, 2]]"#), "{log}");
+    }
 }

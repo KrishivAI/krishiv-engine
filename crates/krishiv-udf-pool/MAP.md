@@ -51,6 +51,16 @@ Paths are relative to this crate.
   and 1 MiB of typed JSON. Python side:
   `python/krishiv/_udf/source.py`; `tests/sources.rs`. Not here yet: memory accounting of a batch (the caller's
   scan reserves it), writes. No caller yet: Connect register and read come next
+- `src/streams.rs` (P4, `pyds-streaming`) the planning reader of a streaming query over such a source:
+  `SourceInstance::open_stream` -> `PythonStream` (`initial_offset`, `latest_offset`, `plan_batch`, `commit`; `read` of a
+  partition, `fetched_rows` of a simple reader). Spark keeps one reader object per query and sources keep state on it,
+  so the planner holds its worker, and one relation task slot, until it is dropped or a call fails (after the reader's
+  `stop()`); that worker is never reused. Offsets are Python's JSON text, never parsed here. Failures:
+  `PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR` with Spark's action, `PYTHON_DATA_SOURCE_ERROR` (`initialize source`) for a
+  source without a reader. Python side: `python/krishiv/_udf/stream_source.py`; tests in `tests/sources.rs`
+- `src/stream_adapter.rs` (feature `streaming`) `PythonStreamSource`, a `PythonStream` as `krishiv-stream`'s `StreamSource`:
+  one split; `commit` is deferred to the next batch's planning and a restart first plans the empty batch at its start,
+  both as Spark does. No session starts such a query yet
 - `src/source_read.rs` `PartitionRead` and its `BatchSender`: one batch waits in memory for the consumer, and the
   worker makes the next only when that one was taken. A read stalled for `GRACE` while others wait for the pool
   (`CallThreads::contended`) writes its batches to an unlinked temporary file instead, so reads that nobody takes

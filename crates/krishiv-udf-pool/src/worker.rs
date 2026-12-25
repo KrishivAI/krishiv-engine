@@ -20,7 +20,8 @@ use arrow_ipc::writer::StreamWriter;
 use arrow_schema::{DataType, Schema, SchemaRef};
 use krishiv_common::error::{
     InternalError, KrishivError, KrishivPythonWorkerExited, OperationCanceled,
-    PythonDataSourceError, PythonException, TableValuedFunctionFailedToAnalyzeInPython,
+    PythonDataSourceError, PythonException, PythonStreamingDataSourceRuntimeError,
+    TableValuedFunctionFailedToAnalyzeInPython,
 };
 use krishiv_exec::python_relation::Frame;
 use krishiv_udf_sandbox::{EXIT_SANDBOX_FAILED, SandboxError};
@@ -383,7 +384,8 @@ impl Worker {
 
     /// Runs `step` of loaded data source `source` (wire `source`) over `blob` and the JSON `request`, both in a
     /// sealed memfd, and returns the answer's two parts, at most `max` bytes in all. A Python failure is
-    /// `PYTHON_DATA_SOURCE_ERROR` when the worker names the action that failed (`create` and `plan`), else
+    /// `PYTHON_DATA_SOURCE_ERROR` when the worker names the action that failed and its type (`create`, `plan`,
+    /// `stream_open`), `PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR` with an action alone (a stream reader's call), else
     /// `PYTHON_EXCEPTION`. The worker stays usable. The rows of a read come through [`Self::start_source_read`].
     pub(crate) fn source_step(
         &mut self,
@@ -412,6 +414,17 @@ impl Worker {
         let mut reply = self.exchange(&header, &file)?;
         match reply.kind() {
             "sourced" => {}
+            "error"
+                if reply.str_field("kind") == "python"
+                    && !reply.str_field("action").is_empty()
+                    && reply.str_field("type").is_empty() =>
+            {
+                return Err(PythonStreamingDataSourceRuntimeError {
+                    action: reply.str_field("action").to_owned(),
+                    msg: reply.str_field("message").to_owned(),
+                }
+                .into());
+            }
             "error"
                 if reply.str_field("kind") == "python" && !reply.str_field("action").is_empty() =>
             {
@@ -478,15 +491,16 @@ impl Worker {
         Ok((header, file))
     }
 
-    /// Starts reading one partition of loaded data source `source`: `blob` is its planned read, `request` names
-    /// the partition. The batches come from [`Self::source_batch`].
+    /// Starts `step`, a read of loaded data source `source`: `blob` is what it reads (a planned read, a stream's
+    /// partition), `request` how. The batches come from [`Self::source_batch`].
     pub(crate) fn start_source_read(
         &mut self,
         source: &Registered,
+        step: &str,
         blob: &[u8],
         request: &Value,
     ) -> Result<(), KrishivError> {
-        let (header, file) = self.source_message(source, "read", blob, request)?;
+        let (header, file) = self.source_message(source, step, blob, request)?;
         self.send_message(&header, &[file.as_fd()])
     }
 

@@ -39,6 +39,10 @@ mod runtime;
 mod source_read;
 #[cfg(target_os = "linux")]
 mod sources;
+#[cfg(all(target_os = "linux", feature = "streaming"))]
+mod stream_adapter;
+#[cfg(target_os = "linux")]
+mod streams;
 #[cfg(target_os = "linux")]
 mod udtf;
 #[cfg(target_os = "linux")]
@@ -61,6 +65,10 @@ pub use runtime::{ConfSource, SessionUdfs};
 pub use source_read::PartitionRead;
 #[cfg(target_os = "linux")]
 pub use sources::{SourceClass, SourceInstance, SourcePayload, SourceRead, SourceReadLimits};
+#[cfg(all(target_os = "linux", feature = "streaming"))]
+pub use stream_adapter::PythonStreamSource;
+#[cfg(target_os = "linux")]
+pub use streams::{PythonStream, StreamBatch, StreamTrigger};
 #[cfg(target_os = "linux")]
 pub use worker::{PythonPayload, decode_batch, decode_result};
 

@@ -43,6 +43,11 @@ crosses the socket: an Arrow IPC stream in a memfd does.
   shape, or by ``error`` with ``action`` and ``type``, Spark's names for the step that failed. ``read`` reads one
   partition: each batch is a ``result`` ``{len}`` + a memfd holding an Arrow stream, after which the worker waits
   for ``next`` ``{}``; it ends with ``done`` ``{}`` or ``error``.
+- a streaming read of one (``stream_source.py``) adds four steps. ``stream_open`` (blob: the pickled instance) makes
+  the query's planning reader, which stays in this worker; ``stream_call`` (no blob) runs one of its calls. Both
+  are answered by ``sourced``, or by ``error`` with the failed call as ``action`` and no ``type`` (after a failure to
+  make the reader, with both). ``stream_rows`` (no blob) sends what a simple reader read ahead and ``stream_read``
+  (blob: the instance, then the partition) one partition, both as ``read`` does.
 - EOF on the socket: the worker exits 0.
 
 ``error`` is ``{kind, message}``: ``kind`` ``python`` is an exception raised while loading or running the UDF
@@ -214,6 +219,8 @@ class _Udtf:
 
 #: The eval type a Python data source's class is loaded under (none of Spark's).
 SOURCE_EVAL_TYPE = -1
+#: The steps of a ``source`` message.
+SOURCE_STEPS = ("create", "plan", "read", "stream_open", "stream_call", "stream_rows", "stream_read")
 
 
 class _Source:
@@ -311,6 +318,8 @@ class _Worker:
     def __init__(self, sock: socket.socket) -> None:
         self.sock = sock
         self.udfs: dict[int, Any] = {}
+        #: The planning reader of a streaming query (``stream_source.Planner``), while the server holds this worker.
+        self.planner: Any = None
 
     def load_udf(self, msg: dict[str, Any], fd: int) -> None:
         from pyspark import cloudpickle  # ty: ignore[unresolved-import]  # pool workers only
@@ -420,7 +429,7 @@ class _Worker:
             blob_len, length = int(msg["blob"]), int(msg["len"])
         except (KeyError, TypeError, ValueError) as e:
             raise _ProtocolError(f"an unreadable data source message: {e!r}") from None
-        if not isinstance(loaded, _Source) or step not in ("create", "plan", "read"):
+        if not isinstance(loaded, _Source) or step not in SOURCE_STEPS:
             raise _ProtocolError(f"step {step!r} of a UDF that is not a data source, or no step of one")
         data = _read_memfd(fd, blob_len + length)
         try:
@@ -430,12 +439,32 @@ class _Worker:
             raise _ProtocolError(f"an unreadable data source request: {e!r}") from None
         set_runner_conf(conf)
         blob = data.slice(0, blob_len).to_pybytes()
+        if step.startswith("stream_"):
+            from krishiv._udf import stream_source as streams
+
+            if step in ("stream_call", "stream_rows") and self.planner is None:
+                raise _ProtocolError(f"step {step!r} without an open stream reader")
+        batches = None
         if step == "read":
-            for batch in steps.read(blob, request):
+            batches = steps.read(blob, request)
+        elif step == "stream_read":
+            batches = streams.read(blob, request)
+        elif step == "stream_rows":
+            batches = self.planner.rows(request)
+        if batches is not None:
+            for batch in batches:
                 self._send_partition_batch(batch)
             _send(self.sock, {"t": "done"})
             return None
-        answer, made = steps.create(loaded.load, request) if step == "create" else steps.plan(blob, request)
+        if step == "create":
+            answer, made = steps.create(loaded.load, request)
+        elif step == "plan":
+            answer, made = steps.plan(blob, request)
+        elif step == "stream_open":
+            self.planner = streams.Planner(blob, request)
+            answer, made = {}, b""
+        else:
+            answer, made = self.planner.call(request)
         text = json.dumps(answer, separators=(",", ":")).encode()
         result_fd, _ = _write_memfd(memoryview(made + text))
         return result_fd, len(made), len(text)
@@ -462,6 +491,7 @@ class _Worker:
     def serve_source(self, msg: dict[str, Any], fd: int) -> bool:
         """Answers a ``source`` message; whether the worker can go on."""
         from krishiv._udf.source import SourceError
+        from krishiv._udf.stream_source import StreamError
 
         try:
             answer = self.source(msg, fd)
@@ -470,6 +500,10 @@ class _Worker:
             return False
         except SourceError as e:
             _error(self.sock, "python", _traceback(e.__cause__ or e), action=e.step[0], type=e.step[1])
+            return True
+        except StreamError as e:
+            self.planner = None
+            _error(self.sock, "python", _traceback(e.__cause__ or e), action=e.action)
             return True
         except BaseException as e:  # a read's user code; Spark reports `SystemExit` too
             _error(self.sock, "python", _traceback(e))

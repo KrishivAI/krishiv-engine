@@ -44,7 +44,7 @@ const SOURCE_EVAL_TYPE: i32 = -1;
 /// The most bytes a `create` or `plan` answer may hold: the pickled instance, or the reader and its partitions.
 /// The server keeps them for as long as the plan lives and no memory reservation counts them, so the bound is what
 /// a pickled reader needs. Spark sets no limit.
-const MAX_STEP_RESULT: u64 = 16 << 20;
+pub(crate) const MAX_STEP_RESULT: u64 = 16 << 20;
 
 /// The most bytes of JSON in an answer: a schema, or the positions of the filters a reader took.
 pub(crate) const MAX_STEP_JSON: u64 = 1 << 20;
@@ -59,8 +59,12 @@ pub(crate) struct StepJson {
     ddl: Option<String>,
     /// `plan`: the positions of the offered filters the reader took.
     pushed: Vec<u32>,
-    /// `plan`: how many partitions there are.
+    /// `plan`, and a stream's `partitions`: how many partitions there are.
     count: u64,
+    /// A stream's `initialOffset` and `latestOffset`: the offset's JSON text, as Python wrote it.
+    pub(crate) offset: Option<String>,
+    /// A stream's `partitions`: the reader read the batch's rows ahead, and its worker holds them.
+    pub(crate) fetched: bool,
 }
 
 impl StepJson {
@@ -106,13 +110,13 @@ pub struct SourceClass {
 }
 
 /// Where a source's steps run, and what its class is.
-struct Host {
-    pool: Pool,
-    owner: Owner,
-    artifacts: Arc<ArtifactSet>,
+pub(crate) struct Host {
+    pub(crate) pool: Pool,
+    pub(crate) owner: Owner,
+    pub(crate) artifacts: Arc<ArtifactSet>,
     /// The class, loaded once per worker.
-    registered: Registered,
-    conf: Arc<BTreeMap<String, String>>,
+    pub(crate) registered: Registered,
+    pub(crate) conf: Arc<BTreeMap<String, String>>,
 }
 
 impl std::fmt::Debug for SourceClass {
@@ -126,8 +130,8 @@ impl std::fmt::Debug for SourceClass {
 /// An instance `create` made: pickled, with its schema. It holds up to 16 MiB that no memory reservation counts.
 #[derive(Clone)]
 pub struct SourceInstance {
-    host: Arc<Host>,
-    pickled: Buffer,
+    pub(crate) host: Arc<Host>,
+    pub(crate) pickled: Buffer,
     schema: StructType,
 }
 
@@ -328,28 +332,53 @@ impl SourceRead {
         let Some((planned, reader)) = self.partition(partition) else {
             return Err(internal("a data source partition that does not exist"));
         };
-        let max_rows = if limits.max_records_per_batch > 0 {
-            limits.max_records_per_batch
+        self.instance.open_read("read", planned, reader, limits)
+    }
+}
+
+impl SourceReadLimits {
+    /// `max_records_per_batch` as the worker takes it.
+    pub(crate) fn max_rows(&self) -> i64 {
+        if self.max_records_per_batch > 0 {
+            self.max_records_per_batch
         } else {
             i64::from(i32::MAX)
-        };
-        let host = Arc::clone(&self.instance.host);
+        }
+    }
+
+    /// Where the batches of source `name` spill.
+    pub(crate) fn spill_to(self, name: &str) -> SpillTo {
+        SpillTo {
+            source: name.to_owned(),
+            dir: self.spill_dir,
+            limit: self.max_spill_bytes,
+        }
+    }
+}
+
+impl SourceInstance {
+    /// Runs `step`, a read of one partition, as a call of its own ([`SourceRead::open`] says how it behaves). `blob`
+    /// is what the step reads: a first part of `first` bytes (the reader, or the instance), then the partition.
+    pub(crate) fn open_read(
+        &self,
+        step: &'static str,
+        blob: Vec<u8>,
+        first: usize,
+        limits: SourceReadLimits,
+    ) -> Result<PartitionRead, KrishivError> {
+        let host = Arc::clone(&self.host);
         let request = json!({
-            "schema": DataType::Struct(self.instance.schema.clone()).json(),
-            "max_rows": max_rows,
-            "reader": reader,
+            "schema": DataType::Struct(self.schema.clone()).json(),
+            "max_rows": limits.max_rows(),
+            "reader": first,
             "conf": *host.conf,
         });
-        let spill = SpillTo {
-            source: host.registered.name.clone(),
-            dir: limits.spill_dir,
-            limit: limits.max_spill_bytes,
-        };
+        let spill = limits.spill_to(&host.registered.name);
         let call = Arc::new(Mutex::new(CallState::default()));
         let cancel = CancelOnDrop(Arc::clone(&call));
-        let (sender, stream) = partition_read(self.instance.arrow_schema(), cancel);
-        self.instance.host.pool.submit(
-            &self.instance.host.owner,
+        let (sender, stream) = partition_read(self.arrow_schema(), cancel);
+        self.host.pool.submit(
+            &self.host.owner,
             Box::new(move || {
                 let max = host.pool.max_result_bytes();
                 let result = with_worker(
@@ -359,7 +388,7 @@ impl SourceRead {
                     &host.artifacts,
                     &call,
                     |worker| {
-                        worker.start_source_read(&host.registered, &planned, &request)?;
+                        worker.start_source_read(&host.registered, step, &blob, &request)?;
                         while let Some(batch) = worker.source_batch(max)? {
                             let refused = match sender.put(
                                 batch,
@@ -438,7 +467,7 @@ impl Host {
     }
 }
 
-fn internal(message: &str) -> KrishivError {
+pub(crate) fn internal(message: &str) -> KrishivError {
     InternalError {
         message: message.to_owned(),
     }
@@ -495,9 +524,17 @@ fn pushed_flags(answer: &StepJson, offered: usize) -> Result<Vec<bool>, KrishivE
 /// The reader and partitions of a `plan` answer (untrusted), one after the other, and where each ends: the answer
 /// starts with their lengths (`source.py` `plan`), at least two, which must cover the rest of it exactly.
 fn planned_pieces(answer: &StepAnswer) -> Result<(Buffer, Arc<[usize]>), KrishivError> {
+    if answer.json.count == 0 {
+        return Err(wrong_pieces(answer));
+    }
+    pieces_of(answer)
+}
+
+/// [`planned_pieces`] of an answer that may have no partitions (a stream's batch).
+pub(crate) fn pieces_of(answer: &StepAnswer) -> Result<(Buffer, Arc<[usize]>), KrishivError> {
     let bytes = answer.blob.as_slice();
     let pieces = || {
-        let count = usize::try_from(answer.json.count).ok().filter(|n| *n > 0)?;
+        let count = usize::try_from(answer.json.count).ok()?;
         let table = count.checked_add(1)?.checked_mul(size_of::<u64>())?;
         let (lengths, _) = bytes.split_at_checked(table)?.0.as_chunks();
         let mut end = 0_usize;
@@ -510,18 +547,20 @@ fn planned_pieces(answer: &StepAnswer) -> Result<(Buffer, Arc<[usize]>), Krishiv
             .collect::<Option<Arc<[usize]>>>()?;
         (end == bytes.len() - table).then(|| (answer.blob.slice(table), ends))
     };
-    pieces().ok_or_else(|| {
-        PythonDataSourceError {
-            action: "generate".to_owned(),
-            r#type: "read partitions".to_owned(),
-            msg: format!(
-                "the Python worker answered with {} partitions in {} bytes",
-                answer.json.count,
-                bytes.len()
-            ),
-        }
-        .into()
-    })
+    pieces().ok_or_else(|| wrong_pieces(answer))
+}
+
+fn wrong_pieces(answer: &StepAnswer) -> KrishivError {
+    PythonDataSourceError {
+        action: "generate".to_owned(),
+        r#type: "read partitions".to_owned(),
+        msg: format!(
+            "the Python worker answered with {} partitions in {} bytes",
+            answer.json.count,
+            answer.blob.len()
+        ),
+    }
+    .into()
 }
 
 /// One filter as `source.py` `_filter` reads it: `[kind, attribute path, value]`; `Not` holds the inner one.
