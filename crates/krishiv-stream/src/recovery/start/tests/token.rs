@@ -24,7 +24,7 @@ pub(super) async fn head_of(log: &CheckpointLog) -> (u64, EntryHeader) {
 }
 
 /// An operator's entry with `token` in the next slot.
-async fn operator(log: &CheckpointLog, token: u64, sealed: bool) {
+pub(super) async fn operator(log: &CheckpointLog, token: u64, sealed: bool) {
     let (slot, head) = head_of(log).await;
     let body = OperatorBody { update_id: None };
     let body = if sealed {

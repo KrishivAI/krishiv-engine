@@ -21,6 +21,7 @@ use crate::record::tests::record;
 use crate::record::{RecordHeader, encode_record};
 
 mod operator;
+mod rollback;
 mod token;
 
 const W: WriterId = WriterId([9; 16]);

@@ -46,7 +46,7 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   head + 1 and a second listing, generation and its verify depth, commit-marker assert, D5 downgrade check, D3 limits, D1/D2 plan check, fall-back, `.restore`);
   the plan and state checks come from the caller (`StartChecks`). A refused start writes its own `.end`.
   `Started::report` is the `StartReport` (which parts enforce the token, per sink).
-  `recovery/token.rs` (+ `recovery/start/tests/token.rs`): the writer token (ADR 0085): `WriterClaim` (token, update,
+  `recovery/token.rs` (+ `recovery/start/tests/{token,rollback}.rs`): the writer token (ADR 0085): `WriterClaim` (token, update,
   the checkpoint a named start restores), `check_head` (a lower token is `KRISHIV_STREAM_WRITER_FENCED`; of equal ones
   the later start wins; without tokens a loser stays `CONCURRENT_STREAM_LOG_UPDATE`), `StateFormatUpgrade`,
   `name_taken` (whether an in-run restart may pass a taken epoch-record, cut or source-log name: only while no entry
