@@ -25,11 +25,26 @@ spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").s
 | `DELETE`, `UPDATE` | yes, with `option.write = true`: copy-on-write; a `DELETE` whose condition selects whole data files removes them without rewriting; read-only: `UNSUPPORTED_FEATURE.TABLE_OPERATION` |
 | `MERGE INTO` | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
 | `USE lake.ns` | yes: bare names then resolve in that namespace |
+| Views the catalog stores: read, `SHOW VIEWS`, `DESCRIBE`, `SHOW CREATE TABLE`, `SHOW TBLPROPERTIES` | yes, see "Views" below |
+| `DROP VIEW [IF EXISTS]` of a catalog view | yes on a REST or SQL catalog declared with `option.write = true`; refused with `KRISHIV_UNSUPPORTED_FEATURE` otherwise |
+| `CREATE VIEW`, `ALTER VIEW` in an Iceberg catalog | no |
+| Time travel on a view | no |
 | Time travel (a read option that chooses a snapshot) | refused, never ignored: Spark's `versionAsOf` and `timestampAsOf` with `UNSUPPORTED_FEATURE.TIME_TRAVEL`; Iceberg's `snapshot-id`, `as-of-timestamp`, `branch` and `tag` with `KRISHIV_UNSUPPORTED_FEATURE`, naming the option |
 | Streaming | no |
 
 **Auth and options.** All of it is on the catalog declaration: see [Iceberg REST catalog](iceberg-rest-catalog.md). Storage credentials
 come from the [object store](object-stores.md) settings (`storage = allowed-prefixes`), or are the ones the catalog
 returns (`storage = vended`).
+
+**Views.** A view another engine stored in the catalog is read from its `spark` SQL text, or from its first SQL
+text when it has none for Spark; other dialects are not translated. A view with no SQL text fails with "Cannot load SQL
+for view". Names inside the text resolve in the view's own default catalog and namespace, not in the
+session's current ones, and the session's temporary views and functions are not seen there. You need the right to read the
+view and also the tables under it. A temporary view of the same name is read first.
+
+The query's columns are matched to the view's schema by position and cast to its types.
+`spark.sql.iceberg.view.schema-binding-mode` (or `krishiv.iceberg.view.schemaBindingMode`) says which casts are allowed:
+`BINDING` (the default) allows only a cast that cannot lose data and fails with `CANNOT_UP_CAST_DATATYPE` otherwise;
+`COMPENSATION` allows any ANSI cast, so a value that does not fit fails when it is read.
 
 **Limits.** To write an Iceberg table use Spark, or write Delta or Parquet from Krishiv.

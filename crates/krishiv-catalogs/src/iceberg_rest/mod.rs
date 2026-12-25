@@ -24,6 +24,8 @@ mod fixture_tests;
 pub(crate) use crate::http_test_server as test_server;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod view_tests;
 pub(crate) use crate::http::transport;
 pub mod types;
 // The vended-credential parsers serve only the declared tables' reads (`declared::vended`), so they build with them.
@@ -38,4 +40,4 @@ pub use client::{ACT_AS_USER, CommitFailure, CommitReply, RestClient, Snapshots}
 pub use config::{ONELAKE_URI, RestAuth, RestConfig, RestLimits, TokenSource};
 pub use delegated::{DelegationLimits, RestCaller, SubjectToken};
 pub use error::{RestError, RestLimit};
-pub use types::{CatalogConfig, LoadedTable, StorageCredential, TableIdent};
+pub use types::{CatalogConfig, LoadedTable, LoadedView, StorageCredential, TableIdent};

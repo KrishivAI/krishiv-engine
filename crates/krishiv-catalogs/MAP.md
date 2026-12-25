@@ -58,6 +58,11 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   the URL parser rewrites refused; a 404 is "absent" only with a `NoSuch*` error model; credential prefixes as full URL,
   bucket or bare scheme; `load_table` checks every returned location and refuses read restrictions and server-side planning;
   `load_credentials` only when advertised; `load_table_snapshots_as` sends `snapshots=all|refs`; `commit_table_as` (PR-36c part 2) one JSON `POST .../tables/{t}` with the same token, egress client and `X-Iceberg-Access-Delegation` as `load_table`, resent once only after a 401 with a renewable token, never after a 5xx or a timeout, body capped at `max_response_bytes` before sending, a 200's locations checked (a refused one is a failure after sending), `CommitReply` (status, `Retry-After`, body) or `CommitFailure { sent }` from `transport.rs`'s `call_tracked` (unsent only for an egress refusal, a request never built or connected, no token); `commit_tests.rs`), `http_test_server.rs` (crate level, aliased as `test_server` here) a fake HTTP/1.1 server (tests only).
+- `src/iceberg_rest/client/views.rs` (P4 ice-views) the view calls of `RestClient`: `list_views_as`, `load_view_as`, `drop_view_as`. An endpoint is used only
+  when `/v1/config` lists it in `endpoints`, or, with no list, says `view-endpoints-supported=true`: no listing endpoint is an empty list, no load
+  endpoint "no such view", no drop endpoint `KRISHIV_UNSUPPORTED_FEATURE`. A drop is sent once (again only after a 401 with a renewable token). The
+  view's location and metadata location pass `check_location`; the answer's `config` is never kept (`types.rs` `LoadedView`). `view_tests.rs`; the
+  declared catalog's half is `impl CallerViews for RestCatalog` in `declared/table.rs` (no metadata cache for views), tested in `declared/view_tests.rs`.
 - `src/http/` and `src/auth/` (features `iceberg-rest` or `unity`; design `0.4-unity.md` §3.1) the layer the REST catalogs share:
   `http/transport.rs` async `reqwest` on a thread of its own (named by the catalog) with a current-thread runtime (the caller blocks on a `std`
   channel with the exact deadline, so dropping or calling inside a runtime never panics; no redirects, no ambient proxy,
@@ -68,7 +73,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   lifetime is left, the lifetime capped at a day, a 401 dropping only the token it refused; the default endpoint and scope come from the
   catalog), `auth/delegated.rs` (described under `iceberg_rest`), `auth/oauth.rs` the token response and the OAuth `error` code.
 - `src/iceberg_sql/` (feature `sqlite`; IF-2a PR 1; no new dependency, the `rusqlite` of `sqlite`) Iceberg's JDBC ("SQL") catalog on a SQLite file, the one
-  PyIceberg's `SqlCatalog` and Java's `JdbcCatalog` read: `mod.rs` `IcebergSqlCatalog` (`open` / `open_read_only` / `open_in_memory`; namespaces as levels
+  PyIceberg's `SqlCatalog` and Java's `JdbcCatalog` read: `views.rs` its views (rows with `iceberg_type = 'VIEW'`, V1 files only; a version 0 file has none): list, load (the row's metadata location, never the document) and drop, apart from tables; `mod.rs` `IcebergSqlCatalog` (`open` / `open_read_only` / `open_in_memory`; namespaces as levels
   joined with `.`, a level with `.` refused, existence by a property row or a table at or below it, matched in Rust and never with `LIKE`; the reserved
   `exists` property written on create and hidden; tables create / register / load / list / drop / rename; `commit` the compare-and-swap `UPDATE` of
   `metadata_location`, zero rows a `KRISHIV_ICEBERG_COMMIT_CONFLICT`; one `BEGIN IMMEDIATE` transaction per change, reads in one transaction, journal
@@ -132,7 +137,10 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   on the first call (retried after a failure), each call reads it afresh (no metadata cache, so another writer's commit is seen next
   query); the metadata file is read from local disk only (a bare absolute path or `file:`; an object store is
   `KRISHIV_UNSUPPORTED_FEATURE`), through the location policy (`EmbeddedLocations` / `ServerLocations`) and capped at
-  `max_response_bytes`; scans open through `table.rs`'s shared `open_iceberg`; no committer yet (PR question 2). `sql_tests.rs`.
+  `max_response_bytes`; scans open through `table.rs`'s shared `open_iceberg`; no committer yet (PR question 2). Views (P4 ice-views): `CallerViews` for `SqlCatalog`; the
+  document is read with the session's `ScanInputs`, so a load without them is `KRISHIV_UNSUPPORTED_FEATURE`; a drop removes the row, not the file, and
+  moves `epoch`. `sql_tests.rs`, `view_tests.rs`.
+  `option.write` (default false, checked at startup) allows the view statements only: `writes_views`; tables stay read-only.
 - `src/declared/unity.rs` (features `session` + `unity`, together `unity-session`; design `0.4-unity.md` §2, §3, UC-1) `UnityFactory`, the
   registry's `unity` factory (`krishiv-cli` feature `catalog-unity`): the UC catalog is the declared name, `warehouse` is ignored (as Spark), `storage = vended` (UC-3) builds a
   `VendedRead` per loaded table (keyed as Iceberg REST's, with the catalog's `Instance`) whose first answer is fetched at the first open, auth as `iceberg-rest` (`rest_auth`), `load_table` and the schema/table listings per caller with

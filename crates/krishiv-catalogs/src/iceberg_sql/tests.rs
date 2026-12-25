@@ -702,3 +702,48 @@ fn sqlite_uris_are_read_as_sqlalchemy_reads_them() {
         assert!(sqlite_path(refused).is_err(), "{refused}");
     }
 }
+
+#[test]
+fn views_are_listed_loaded_and_dropped_apart_from_tables() {
+    let (_dir, path) = file();
+    let c = IcebergSqlCatalog::open("lake", "lake", &path).unwrap();
+    let db = ns(&["db"]);
+    c.create_namespace(&db, &BTreeMap::new()).unwrap();
+    c.register_table(&db, "t", "/w/t/metadata/1.json").unwrap();
+    // Version 0: no column, no views, and a table is never taken for one.
+    assert_eq!(c.schema_version().unwrap(), SchemaVersion::V0);
+    assert!(c.list_views(&db).unwrap().is_empty());
+    assert!(c.load_view(&db, "t").unwrap().is_none());
+    assert!(!c.drop_view(&db, "t").unwrap());
+
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "ALTER TABLE iceberg_tables ADD COLUMN iceberg_type VARCHAR(5); \
+             INSERT INTO iceberg_tables VALUES \
+             ('lake', 'db', 'w', '/w/w/metadata/1.json', null, 'VIEW'), \
+             ('lake', 'db', 'v', '/w/v/metadata/2.json', '/w/v/metadata/1.json', 'VIEW'), \
+             ('other', 'db', 'x', '/w/x/metadata/1.json', null, 'VIEW');",
+        )
+        .unwrap();
+    assert_eq!(c.list_views(&db).unwrap(), ["v", "w"]);
+    assert_eq!(c.list_tables(&db).unwrap(), ["t"]);
+    let row = c.load_view(&db, "v").unwrap().unwrap();
+    assert_eq!(
+        row.metadata_location.as_deref(),
+        Some("/w/v/metadata/2.json")
+    );
+    // `t` has no type (it was there before the column): a table, not a view.
+    for not_a_view in ["t", "x", "missing"] {
+        assert!(c.load_view(&db, not_a_view).unwrap().is_none());
+        assert!(!c.drop_view(&db, not_a_view).unwrap());
+    }
+    assert!(c.drop_view(&db, "v").unwrap());
+    assert!(!c.drop_view(&db, "v").unwrap());
+    assert_eq!(c.list_views(&db).unwrap(), ["w"]);
+    assert_eq!(c.list_tables(&db).unwrap(), ["t"]);
+    assert_eq!(
+        class(&c.list_views(&ns(&["nope"])).unwrap_err()),
+        "SCHEMA_NOT_FOUND"
+    );
+}

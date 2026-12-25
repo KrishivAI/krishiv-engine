@@ -864,6 +864,8 @@ impl QueryFunctions {
                     next_source: &|| next_source(views),
                     qualify: Some(&qualify),
                     qualify_table: Some(&qualify_table),
+                    // A body does not read a declared catalog's views.
+                    catalog_views: None,
                     stored_body: stored_in.is_some(),
                     namespace: stored_in
                         .clone()
@@ -1078,6 +1080,7 @@ impl QueryFunctions {
             CallRule::Bound(bound) => return bound.names.get(name).cloned(),
             CallRule::View | CallRule::TempView(_) => true,
             CallRule::Body => false,
+            CallRule::Catalog => return None,
         };
         let name = fold(name, self.case_sensitive);
         let from_path = path.iter().find_map(|entry| match entry.as_slice() {
@@ -1153,6 +1156,8 @@ pub(crate) enum CallRule<'a> {
     /// still looked up by name; every other call resolves as [`Self::View`] does, so a temporary
     /// function created later never takes it over.
     TempView(&'a BTreeSet<String>),
+    /// A catalog view's text: no stored or temporary function answers a bare call.
+    Catalog,
 }
 
 impl QueryFunctions {
