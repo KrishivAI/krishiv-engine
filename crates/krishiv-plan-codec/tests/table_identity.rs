@@ -73,6 +73,22 @@ fn target_of(m: &mut pb::PhysicalPlan) -> &mut pb::TableRef {
     target.unwrap()
 }
 
+/// The table UUID in the pinned base of the write of `m`.
+fn base_uuid(m: &mut pb::PhysicalPlan) -> &mut String {
+    let base = m.nodes.iter_mut().find_map(|n| match &mut n.kind {
+        Some(pb::node::Kind::TableWrite(t)) => match t.request.as_mut() {
+            Some(pb::table_write_node::Request::RowLevel(r)) => r.base.as_mut(),
+            Some(pb::table_write_node::Request::Write(w)) => w.base.as_mut(),
+            None => None,
+        },
+        _ => None,
+    });
+    match base.unwrap().version.as_mut().unwrap() {
+        pb::table_base::Version::Iceberg(v) => &mut v.table_uuid,
+        pb::table_base::Version::Delta(d) => panic!("{d:?}"),
+    }
+}
+
 fn iceberg(identity: &mut Option<pb::TableIdentity>) -> &mut pb::IcebergIdentity {
     match identity.as_mut().unwrap().format.as_mut().unwrap() {
         pb::table_identity::Format::Iceberg(i) => i,
@@ -338,6 +354,14 @@ fn a_write_whose_identity_is_not_its_bases_is_corrupt() {
     let mut m = message("identity_merge");
     iceberg(&mut target_of(&mut m).identity).table_uuid = Some(ICEBERG_UUID.to_uppercase());
     decode(&m.encode_to_vec()).unwrap();
+
+    // The base of a format v1 table without a UUID has the nil one, which is no other table's.
+    for own in [None, Some(ICEBERG_UUID.to_owned())] {
+        let mut m = message("identity_merge");
+        *base_uuid(&mut m) = "00000000-0000-0000-0000-000000000000".to_owned();
+        iceberg(&mut target_of(&mut m).identity).table_uuid = own;
+        decode(&m.encode_to_vec()).unwrap();
+    }
 
     let mut m = message("identity_merge");
     let source = scan_of(&mut m).identity.clone();

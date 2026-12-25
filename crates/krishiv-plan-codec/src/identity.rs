@@ -141,6 +141,8 @@ fn check(
             }
             location(metadata_file, "an empty `metadata_file`")?;
             match base_version {
+                // A format v1 table without a UUID has the nil one in its base: nothing to compare.
+                Some(BaseVersion::Iceberg { table_uuid: b, .. }) if b == NIL_UUID => {}
                 Some(BaseVersion::Iceberg { table_uuid: b, .. }) => {
                     if table_uuid
                         .as_ref()
@@ -206,6 +208,9 @@ fn has_scheme(s: &str) -> bool {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
     })
 }
+
+/// The UUID iceberg-rust gives a table whose metadata has none.
+const NIL_UUID: &str = "00000000-0000-0000-0000-000000000000";
 
 /// Whether `s` is a UUID in its hyphenated form, and not the nil one.
 fn is_uuid(s: &str) -> bool {
