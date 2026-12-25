@@ -2859,3 +2859,125 @@ async fn an_archive_without_a_fragment_is_unpacked_under_its_file_name() {
     // `pkg/` holds `__init__.py` only.
     assert_eq!(longs(&responses), [Some(1), Some(2), Some(3)]);
 }
+
+#[cfg(feature = "streaming")]
+mod foreach {
+    //! A streaming query's Python `foreach` function runs on the pool.
+
+    use pb::relation::RelType;
+
+    use super::*;
+
+    /// Lets micro-batches 0 and 1 pass and raises from the first later one that has rows.
+    const RAISES_LATER: &str = "from pyspark.taskcontext import TaskContext\n\
+        def f(partition_id, rows):\n    \
+            n = len(list(rows))\n    \
+            batch = int(TaskContext.get().getLocalProperty('streaming.sql.batchId'))\n    \
+            if n and batch >= 2:\n        \
+                raise ValueError('partition %d saw rows in a later batch' % partition_id)";
+
+    fn command(command_type: pb::command::CommandType) -> pb::Plan {
+        pb::Plan {
+            op_type: Some(pb::plan::OpType::Command(Box::new(pb::Command {
+                command_type: Some(command_type),
+            }))),
+        }
+    }
+
+    /// `writeStream.foreach(f).start()` over the rate source.
+    fn start_foreach(python: Option<&Path>) -> pb::Plan {
+        let (bytes, python_ver) = pickle(python, RAISES_LATER, "None");
+        let rate = pb::Relation {
+            rel_type: Some(RelType::Read(pb::Read {
+                is_streaming: true,
+                read_type: Some(pb::read::ReadType::DataSource(pb::read::DataSource {
+                    format: Some("rate".to_owned()),
+                    ..Default::default()
+                })),
+            })),
+            ..Default::default()
+        };
+        command(pb::command::CommandType::WriteStreamOperationStart(
+            Box::new(pb::WriteStreamOperationStart {
+                input: Some(rate),
+                query_name: "each".to_owned(),
+                foreach_writer: Some(pb::StreamingForeachFunction {
+                    function: Some(pb::streaming_foreach_function::Function::PythonFunction(
+                        pb::PythonUdf {
+                            command: bytes,
+                            python_ver,
+                            ..Default::default()
+                        },
+                    )),
+                }),
+                ..Default::default()
+            }),
+        ))
+    }
+
+    fn result(responses: Vec<pb::ExecutePlanResponse>) -> pb::execute_plan_response::ResponseType {
+        responses
+            .into_iter()
+            .find_map(|r| r.response_type)
+            .expect("a result")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_foreach_function_is_client_code_and_starts_no_query_without_usage_on_udf() {
+        let py = python();
+        let run = start(py.as_deref()).await;
+        for token in [VIEWER, OPERATOR] {
+            let s = execute(&run.channel, start_foreach(py.as_deref()), token)
+                .await
+                .expect_err("no client code below admin (ADR 0046 N1)");
+            assert_eq!(s.code(), Code::PermissionDenied);
+            assert_eq!(error_class(&s), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+            // Both tokens use one session id, which belongs to the principal that made it.
+            release(&run.channel, token).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_foreach_function_runs_on_every_micro_batch_and_its_error_ends_the_query() {
+        use pb::execute_plan_response::ResponseType;
+        use pb::streaming_query_command::Command;
+
+        let Some(py) = python() else { return };
+        let run = start(Some(&py)).await;
+        let started = execute(&run.channel, start_foreach(Some(&py)), ADMIN)
+            .await
+            .expect("start");
+        let ResponseType::WriteStreamOperationStartResult(started) = result(started) else {
+            panic!("a start result")
+        };
+        let ask = |c: Command| {
+            command(pb::command::CommandType::StreamingQueryCommand(Box::new(
+                pb::StreamingQueryCommand {
+                    query_id: started.query_id.clone(),
+                    command: Some(c),
+                },
+            )))
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let message = loop {
+            let answer = execute(&run.channel, ask(Command::Exception(true)), ADMIN)
+                .await
+                .expect("exception");
+            let ResponseType::StreamingQueryCommandResult(answer) = result(answer) else {
+                panic!("a query result")
+            };
+            if let Some(pb::streaming_query_command_result::ResultType::Exception(e)) =
+                answer.result_type
+                && let Some(message) = e.exception_message
+            {
+                break message;
+            }
+            assert!(Instant::now() < deadline, "the query never failed");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
+        assert!(
+            message.contains("partition 0 saw rows in a later batch"),
+            "{message}"
+        );
+    }
+}

@@ -11,6 +11,7 @@ use krishiv_types::StructType;
 use super::Result;
 use super::errors::{not_set, unsupported_field};
 use crate::proto::v4_3 as pb;
+use crate::proto::v4_3::streaming_foreach_function::Function;
 use crate::proto::v4_3::write_stream_operation_start::{SinkDestination, Trigger};
 
 /// A `Read` with `is_streaming`: the state of PySpark's `DataStreamReader` when `load` or `table` is called.
@@ -54,6 +55,15 @@ pub enum StreamDestination {
     Table(String),
 }
 
+/// The pickled function of `DataStreamWriter.foreach`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamForeachSpec {
+    /// The client's pickled function.
+    pub command: Vec<u8>,
+    /// The client's Python `major.minor`.
+    pub python_ver: String,
+}
+
 /// The state of PySpark's `DataStreamWriter` when the query is started (without the input relation).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamStartSpec {
@@ -71,21 +81,31 @@ pub struct StreamStartSpec {
     pub trigger: Option<StreamTriggerSpec>,
     /// The path or table.
     pub destination: StreamDestination,
+    /// `foreach(f)`: the query calls `f` for each row instead of writing to `format`.
+    pub foreach: Option<StreamForeachSpec>,
 }
 
 /// The writer state of a `write_stream_operation_start`.
 ///
 /// # Errors
-/// `KRISHIV_UNSUPPORTED_FEATURE` for `foreach`, `foreachBatch`, `clusterBy` and an interval that does not parse.
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a Scala `foreach`, `foreachBatch`, `clusterBy` and an interval that does
+/// not parse.
 pub fn stream_start_spec(w: &pb::WriteStreamOperationStart) -> Result<StreamStartSpec> {
     const MESSAGE: &str = "WriteStreamOperationStart";
-    if w.foreach_writer.is_some() {
-        return Err(unsupported_field(
-            MESSAGE,
-            "foreach_writer",
-            "foreach over Connect",
-        ));
-    }
+    let foreach = match w.foreach_writer.as_ref().and_then(|f| f.function.as_ref()) {
+        None => None,
+        Some(Function::PythonFunction(f)) => Some(StreamForeachSpec {
+            command: f.command.clone(),
+            python_ver: f.python_ver.clone(),
+        }),
+        Some(Function::ScalaFunction(_)) => {
+            return Err(unsupported_field(
+                MESSAGE,
+                "foreach_writer",
+                "a Scala foreach writer",
+            ));
+        }
+    };
     if w.foreach_batch.is_some() {
         return Err(unsupported_field(
             MESSAGE,
@@ -139,6 +159,7 @@ pub fn stream_start_spec(w: &pb::WriteStreamOperationStart) -> Result<StreamStar
         query_name: w.query_name.clone(),
         trigger,
         destination,
+        foreach,
     })
 }
 
@@ -202,5 +223,27 @@ mod tests {
         assert_eq!(spec.destination, StreamDestination::Path("/a".to_owned()));
         w.foreach_batch = Some(Default::default());
         assert!(stream_start_spec(&w).is_err());
+    }
+
+    #[test]
+    fn a_python_foreach_is_kept_and_a_scala_one_refused() {
+        let writer = |function| pb::WriteStreamOperationStart {
+            foreach_writer: Some(pb::StreamingForeachFunction {
+                function: Some(function),
+            }),
+            ..Default::default()
+        };
+        let python = writer(Function::PythonFunction(pb::PythonUdf {
+            command: b"f".to_vec(),
+            python_ver: "3.12".to_owned(),
+            ..Default::default()
+        }));
+        let spec = stream_start_spec(&python).unwrap().foreach.unwrap();
+        assert_eq!(
+            (spec.command, spec.python_ver.as_str()),
+            (b"f".to_vec(), "3.12")
+        );
+        let scala = writer(Function::ScalaFunction(Default::default()));
+        assert!(stream_start_spec(&scala).is_err());
     }
 }

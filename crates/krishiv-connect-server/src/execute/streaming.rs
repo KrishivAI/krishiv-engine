@@ -116,6 +116,18 @@ pub(crate) async fn start(
     if let Some(trigger) = spec.trigger {
         writer = writer.trigger(trigger_of(trigger)?);
     }
+    if let Some(foreach) = &spec.foreach {
+        // The writer is client code: the check every other Python UDF passes, before it is loaded.
+        let session = entry.session();
+        crate::auth::enforce(&crate::auth::client_code(), session).await?;
+        let call = entry
+            .python()
+            .foreach(session, &foreach.command, &foreach.python_ver)?;
+        // Runs on the query's own thread; a failure replays the batch under the same id.
+        writer = writer.foreach_batch(move |df, batch_id| {
+            call(futures::executor::block_on(df.collect())?, batch_id)
+        });
+    }
     let query = match &spec.destination {
         StreamDestination::None => writer.start().await?,
         StreamDestination::Path(path) => writer.start_path(path).await?,

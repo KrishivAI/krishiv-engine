@@ -212,6 +212,8 @@ class _Udtf:
 
 #: The eval type a Python data source's class is loaded under (none of Spark's).
 SOURCE_EVAL_TYPE = -1
+#: The eval type a streaming query's ``foreach`` function is loaded under (none of Spark's).
+FOREACH_EVAL_TYPE = -2
 
 
 class _Source:
@@ -231,6 +233,43 @@ class _Source:
 #: The most rows of an aggregate's values kept before they are sent, when the task gives no ``max_rows``
 #: (Spark's default ``spark.sql.execution.arrow.maxRecordsPerBatch``).
 DEFAULT_MAX_ROWS = 10_000
+
+
+class _Foreach:
+    """A streaming query's ``foreach`` function: Spark Connect's command is ``(func, None, serializer, serializer)``,
+    where ``func(partition_id, iterator)`` calls the client's function or writer."""
+
+    def __init__(self, command: bytes, python_ver: str) -> None:
+        from pyspark import cloudpickle  # ty: ignore[unresolved-import]  # pool workers only
+
+        _check_python_version(python_ver)
+        self.func = cloudpickle.loads(command)[0]
+
+    def run(self, frames: Any, batch_id: str) -> None:
+        """Calls the function once, as partition 0 of micro-batch ``batch_id``, with every row of ``frames``."""
+        import pyarrow as pa
+        from pyspark.taskcontext import TaskContext  # ty: ignore[unresolved-import]  # pool workers only
+
+        from krishiv._udf.conversion import ArrowTableToRowsConversion
+        from krishiv._udf.pandas_types import from_arrow_schema
+
+        def rows() -> Any:
+            while (frame := frames.next())[0] != "end":
+                if frame[0] == "batch":
+                    batch = frame[2]
+                    table = pa.Table.from_batches([batch])
+                    yield from ArrowTableToRowsConversion.convert(table, from_arrow_schema(batch.schema))
+
+        context = TaskContext._getOrCreate()
+        context._localProperties = {"streaming.sql.batchId": batch_id}
+        try:
+            for _ in self.func(0, rows()) or ():
+                pass
+        finally:
+            context._localProperties = {}
+        # A function that stops early leaves frames unread; the task ends only after the last one.
+        while not frames.ended:
+            frames.next()
 
 
 class _Results:
@@ -321,6 +360,9 @@ class _Worker:
         if eval_type == SOURCE_EVAL_TYPE:
             self.udfs[int(msg["id"])] = _Source(command, str(msg["python_ver"]))
             return
+        if eval_type == FOREACH_EVAL_TYPE:
+            self.udfs[int(msg["id"])] = _Foreach(command, str(msg["python_ver"]))
+            return
         _check_python_version(str(msg["python_ver"]))
         from krishiv._udf.udtf import UDTF_EVAL_TYPES
 
@@ -341,7 +383,7 @@ class _Worker:
         from krishiv._udf._host import set_runner_conf
 
         wrapper = self.udfs[int(msg["udf"])]
-        if isinstance(wrapper, (_Relation, _Udtf, _Source)):
+        if isinstance(wrapper, (_Relation, _Udtf, _Source, _Foreach)):
             raise _ProtocolError("a batch for a relation UDF")
         batch = _read_batch(fd, int(msg["len"]))
         set_runner_conf(dict(msg.get("conf") or {}))
@@ -356,6 +398,15 @@ class _Worker:
         from krishiv._udf.udtf import UdtfCall, make_udtf_runner
 
         relation = self.udfs[int(msg["udf"])]
+        if isinstance(relation, _Foreach):
+            conf = dict(msg.get("conf") or {})
+            batch_id = str(conf.pop("streaming.sql.batchId", ""))
+            set_runner_conf(conf)
+            results = _Results(self.sock, 0, False)
+            relation.run(_Frames(self.sock, results), batch_id)
+            results.flush()
+            _send(self.sock, {"t": "done"})
+            return
         if isinstance(relation, _Udtf):
             eval_type = int(msg.get("eval_type") or relation.eval_type)
             if eval_type != relation.eval_type or fd is None:

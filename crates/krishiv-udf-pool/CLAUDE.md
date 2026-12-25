@@ -24,6 +24,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/relation.rs` the relation kinds: `prepare_relation` checks the payload's eval type
 - `src/udtf.rs` `UdfRuntime::analyze_udtf` on the pool
 - `src/sources.rs` a Connect client's Python data sources
+- `src/foreach.rs` `ForeachFunction`: the function of a streaming `foreach` sink, one call per micro-batch
 - Spark 4.1+'s result-schema check of the map kinds under `spark.sql.execution.arrow.pyspark.validateSchema.enabled` lives in `krishiv-exec` (`src/python_relation/schema_check.rs`)
 - `src/calls.rs` `CallThreads`: the bounded call threads, and the relation task slots
 - `src/artifacts.rs` a session's pyfiles and archives

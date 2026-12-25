@@ -23,6 +23,7 @@ use krishiv_plan::function::PythonEvalType;
 use std::os::fd::OwnedFd;
 
 use crate::artifacts::{ArtifactSet, PythonArchive};
+use crate::foreach::ForeachFunction;
 use crate::pool::{CallWatch, Owner, Pool};
 use crate::relation::PoolSlots;
 use crate::sources::{SourceClass, SourcePayload};
@@ -147,6 +148,20 @@ impl SessionUdfs {
             self.artifacts(),
             self.runner_conf(),
             source.0.clone(),
+        )
+    }
+
+    /// A streaming `foreach` function, with the artifacts and the runner conf the session has now: `command` is
+    /// the client's pickled function, `python_ver` its `major.minor`. Starts no worker.
+    #[must_use]
+    pub fn foreach_function(&self, command: Arc<[u8]>, python_ver: &str) -> ForeachFunction {
+        ForeachFunction::new(
+            &self.pool,
+            &self.owner,
+            self.artifacts(),
+            self.runner_conf(),
+            command,
+            python_ver,
         )
     }
 
