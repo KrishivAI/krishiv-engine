@@ -15,10 +15,6 @@ use super::diff::Progress;
 use super::record::{OwnerIdentity, PipelineDeployment, StoredDecision, StoredKind};
 use super::run_record::RunRecord;
 
-#[expect(
-    dead_code,
-    reason = "`Pipelines::run` and the lifecycle calls use it, next in M4 commit 5"
-)]
 pub(crate) mod runs;
 
 /// How many versions stay only because a member was last refreshed before them. Past it the
@@ -28,13 +24,6 @@ const MAX_UNREFRESHED_VERSIONS: usize = 1_000;
 
 /// Whether runs of a pipeline start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "pause and stop come with the lifecycle (M4 commit 5)"
-    )
-)]
 pub(crate) enum PipelineState {
     #[default]
     Active,
@@ -156,10 +145,37 @@ impl PipelineCatalog {
         self.deployments.get(pipeline_id)?.get(&version)
     }
 
+    /// Every pipeline with its id.
+    pub(crate) fn rows(&self) -> impl Iterator<Item = (&str, &PipelineRow)> {
+        self.rows.iter().map(|(id, row)| (id.as_str(), row))
+    }
+
+    /// The recorded runs of a pipeline, oldest first.
+    pub(crate) fn runs_of(&self, pipeline_id: &str) -> &[RunRecord] {
+        self.runs.get(pipeline_id).map_or(&[], Vec::as_slice)
+    }
+
+    /// What an owner transfer writes.
+    #[cfg(test)]
+    pub(crate) fn transfer_for_test(&mut self, pipeline_id: &str, to: &str) {
+        let row = self.rows.get_mut(pipeline_id).unwrap();
+        row.owner.name = to.into();
+        row.awaiting_owner = Some(row.owner.clone());
+        row.state = PipelineState::Stopped;
+    }
+
+    /// The explicit name of a pipeline keyed by one.
+    pub(crate) fn name_of(&self, pipeline_id: &str) -> Option<&str> {
+        self.names
+            .iter()
+            .find(|(_, id)| *id == pipeline_id)
+            .map(|(name, _)| name.as_str())
+    }
+
     /// The retained versions of a pipeline, oldest first.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "run records read it (M4 commit 5)")
+        expect(dead_code, reason = "read once a durable catalog keeps the record")
     )]
     pub(crate) fn versions(&self, pipeline_id: &str) -> impl Iterator<Item = u64> + '_ {
         self.deployments

@@ -19,13 +19,13 @@ use crate::pipelines::{
 };
 
 /// A session over its own warehouse, and the folder the pipelines of the test live in.
-struct Fixture {
-    dir: tempfile::TempDir,
-    session: Session,
+pub(in crate::pipelines) struct Fixture {
+    pub(in crate::pipelines) dir: tempfile::TempDir,
+    pub(in crate::pipelines) session: Session,
 }
 
 impl Fixture {
-    async fn new() -> Self {
+    pub(in crate::pipelines) async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let warehouse = dir.path().join("warehouse");
         std::fs::create_dir_all(&warehouse).unwrap();
@@ -44,7 +44,7 @@ impl Fixture {
         fixture
     }
 
-    async fn sql(&self, text: &str) {
+    pub(in crate::pipelines) async fn sql(&self, text: &str) {
         self.session
             .sql(text)
             .await
@@ -54,11 +54,15 @@ impl Fixture {
             .unwrap();
     }
 
-    fn storage(&self, name: &str) -> String {
+    pub(in crate::pipelines) fn storage(&self, name: &str) -> String {
         format!("file://{}", self.dir.path().join(name).display())
     }
 
-    fn request(&self, name: &str, members: Vec<MemberSpec>) -> DeployRequest {
+    pub(in crate::pipelines) fn request(
+        &self,
+        name: &str,
+        members: Vec<MemberSpec>,
+    ) -> DeployRequest {
         request(
             PipelineKey::Storage(self.storage(name)),
             Surface::Sdp,
@@ -67,14 +71,18 @@ impl Fixture {
     }
 
     /// Every file below the test's folder with its bytes.
-    fn files(&self) -> BTreeMap<String, Vec<u8>> {
+    pub(in crate::pipelines) fn files(&self) -> BTreeMap<String, Vec<u8>> {
         let mut out = BTreeMap::new();
         walk(self.dir.path(), &mut out);
         out
     }
 
     /// Another user's session over the same tables and catalog.
-    fn as_user(&self, name: &str, denied: &[(&'static str, Privilege)]) -> Session {
+    pub(in crate::pipelines) fn as_user(
+        &self,
+        name: &str,
+        denied: &[(&'static str, Privilege)],
+    ) -> Session {
         self.session.new_session_as(
             Principal::new(name, PrincipalKind::User),
             Arc::new(Denied(denied.to_vec())),
@@ -151,17 +159,17 @@ fn in_groups(name: &str, groups: &[&str]) -> Principal {
     principal
 }
 
-fn dataset(name: &str) -> DatasetName {
+pub(in crate::pipelines) fn dataset(name: &str) -> DatasetName {
     vec![CATALOG.to_owned(), "default".to_owned(), name.to_owned()]
 }
 
-fn mv(name: &str, sql: &str) -> MemberSpec {
+pub(in crate::pipelines) fn mv(name: &str, sql: &str) -> MemberSpec {
     let mut member = MemberSpec::new(dataset(name), MemberKind::MaterializedView);
     member.source = Some(Definition::Sql(sql.to_owned()));
     member
 }
 
-fn view(name: &str, sql: &str) -> MemberSpec {
+pub(in crate::pipelines) fn view(name: &str, sql: &str) -> MemberSpec {
     let mut member = MemberSpec::new(vec![name.to_owned()], MemberKind::TemporaryView);
     member.source = Some(Definition::Sql(sql.to_owned()));
     member
@@ -180,7 +188,7 @@ fn request(key: PipelineKey, surface: Surface, members: Vec<MemberSpec>) -> Depl
     DeployRequest::new(key, surface, PipelineGraph { members })
 }
 
-async fn deploy(session: &Session, request: DeployRequest) -> DeployPlan {
+pub(in crate::pipelines) async fn deploy(session: &Session, request: DeployRequest) -> DeployPlan {
     session.pipelines().deploy(request).await.unwrap()
 }
 

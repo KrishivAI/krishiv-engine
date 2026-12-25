@@ -59,7 +59,7 @@ pub(super) fn display_name(request: &DeployRequest) -> String {
             .next()
             .unwrap_or(uri)
             .to_owned(),
-        PipelineKey::Name(name) => name.clone(),
+        PipelineKey::Name(name) | PipelineKey::Id(name) => name.clone(),
     }
 }
 

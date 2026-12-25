@@ -168,6 +168,10 @@ impl PipelineCatalog {
 
     /// Fails the open runs `instance` left behind, and returns how many there were. The caller has evidence that the
     /// instance is gone: its own restart, or its absence from the registry; a run's age is none.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "called once a durable catalog keeps the record")
+    )]
     pub(crate) fn abandon_runs(
         &mut self,
         instance: &str,

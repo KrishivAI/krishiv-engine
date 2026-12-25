@@ -42,7 +42,7 @@ use crate::Session;
 use crate::store::CatalogStore as _;
 
 /// The object the first run writes under a pipeline's storage.
-const MARKER: &str = "_krishiv_pipeline";
+pub(super) const MARKER: &str = "_krishiv_pipeline";
 /// The table property that names the pipeline a table belongs to.
 const TAG: &str = "krishiv.pipeline.id";
 
@@ -114,6 +114,7 @@ async fn prepare(session: &Session, mut request: DeployRequest) -> Result<Prepar
             return Err(graph_invalid("the pipeline has an empty name"));
         }
         PipelineKey::Name(_) => None,
+        PipelineKey::Id(_) => return Err(super::unsupported("deploying a pipeline by its id")),
     };
     if request.analysis.default_catalog.is_none() {
         request.analysis.default_catalog = Some(session.catalog().current_catalog());
@@ -246,7 +247,7 @@ fn check_member(
 }
 
 /// A session of the caller with nothing of this one's settings.
-fn clean_session(session: &Session) -> Session {
+pub(super) fn clean_session(session: &Session) -> Session {
     session.deploy_session(
         Arc::clone(&session.state.runtime.catalog_store),
         (*session.state.principal).clone(),
@@ -413,7 +414,7 @@ fn dataset_owned(member: &DatasetName) -> KrishivError {
 
 /// Whether the caller holds `privilege` on `securable` without conditions. An error of the policy
 /// is a refusal.
-async fn holds(session: &Session, securable: &Securable, privilege: Privilege) -> bool {
+pub(super) async fn holds(session: &Session, securable: &Securable, privilege: Privilege) -> bool {
     let state = &session.state;
     let decision = state
         .policy
@@ -495,7 +496,10 @@ async fn check_location(session: &Session, uri: &str, adopt: bool) -> Result<(),
 }
 
 /// How a query of `session` places paths.
-fn object_paths(session: &Session, config: &Arc<krishiv_common::config::Config>) -> ObjectPaths {
+pub(super) fn object_paths(
+    session: &Session,
+    config: &Arc<krishiv_common::config::Config>,
+) -> ObjectPaths {
     ObjectPaths::new(
         StoreId::new(crate::session::LOCAL_STORE),
         session.state.cwd.clone(),
@@ -668,7 +672,7 @@ async fn analyse_for_both(
 }
 
 /// The principal a pipeline runs as: its owner, with no groups.
-fn owner_principal(owner: &OwnerIdentity) -> Principal {
+pub(super) fn owner_principal(owner: &OwnerIdentity) -> Principal {
     let kind = match owner.kind {
         OwnerKind::Service => PrincipalKind::Service,
         OwnerKind::User => PrincipalKind::User,
@@ -700,34 +704,9 @@ fn assemble(
             member.partition_columns = partition;
             member.clustering_columns = clustering;
         }
-        let plans: Vec<_> = graph
-            .definitions
-            .iter()
-            .zip(&found.definitions)
-            .filter(|(d, _)| d.member == index)
-            .map(|(_, f)| f.plan_fp)
-            .collect();
-        let no_key = text_fingerprint(&[]);
-        let fp = |plan_fp, key_fp| DefFp {
-            version: FINGERPRINT_VERSION,
-            plan_fp,
-            key_fp,
-        };
-        let key_fp = text_fingerprint(&member.primary_key);
-        let (plan_fp, flow_fps) = if member.flows.is_empty() {
-            (plans.first().copied().unwrap_or(no_key), Vec::new())
-        } else {
-            let mut flows: Vec<_> = member.flows.iter().zip(&plans).collect();
-            flows.sort_by(|(a, _), (b, _)| a.name.cmp(&b.name));
-            let parts: Vec<String> = flows
-                .iter()
-                .flat_map(|(f, plan)| [quoted(&f.name), f.once.to_string(), hex(**plan)])
-                .collect();
-            let flow_fps = plans.iter().map(|plan| fp(*plan, no_key)).collect();
-            (text_fingerprint(&parts), flow_fps)
-        };
+        let (def_fp, flow_fps) = fingerprints(member, index, graph, found);
         all.push(Analysed {
-            def_fp: fp(plan_fp, key_fp),
+            def_fp,
             flow_fps,
             schema,
             declared_schema: member
@@ -743,6 +722,42 @@ fn assemble(
         });
     }
     Ok(all)
+}
+
+/// The fingerprint of the member at `index`, and one for each of its flows in the member's order.
+/// The order of the flows does not change the member's.
+pub(super) fn fingerprints(
+    member: &MemberSpec,
+    index: usize,
+    graph: &Graph,
+    found: &GraphFound,
+) -> (DefFp, Vec<DefFp>) {
+    let plans: Vec<_> = graph
+        .definitions
+        .iter()
+        .zip(&found.definitions)
+        .filter(|(d, _)| d.member == index)
+        .map(|(_, f)| f.plan_fp)
+        .collect();
+    let no_key = text_fingerprint(&[]);
+    let fp = |plan_fp, key_fp| DefFp {
+        version: FINGERPRINT_VERSION,
+        plan_fp,
+        key_fp,
+    };
+    let key_fp = text_fingerprint(&member.primary_key);
+    if member.flows.is_empty() {
+        let plan_fp = plans.first().copied().unwrap_or(no_key);
+        return (fp(plan_fp, key_fp), Vec::new());
+    }
+    let mut flows: Vec<_> = member.flows.iter().zip(&plans).collect();
+    flows.sort_by(|(a, _), (b, _)| a.name.cmp(&b.name));
+    let parts: Vec<String> = flows
+        .iter()
+        .flat_map(|(f, plan)| [quoted(&f.name), f.once.to_string(), hex(**plan)])
+        .collect();
+    let flow_fps = plans.iter().map(|plan| fp(*plan, no_key)).collect();
+    (fp(text_fingerprint(&parts), key_fp), flow_fps)
 }
 
 /// The fingerprint of the whole graph: its members and who reads whom, in no particular order.
@@ -804,7 +819,10 @@ fn setting(
 
 /// What an undecided change gets: `CREATE OR REPLACE` replaces, else the configured rule, else
 /// what the surface is used to.
-fn on_change(session: &Session, request: &DeployRequest) -> Result<OnChange, KrishivError> {
+pub(super) fn on_change(
+    session: &Session,
+    request: &DeployRequest,
+) -> Result<OnChange, KrishivError> {
     let configured = setting(session, request, &PIPELINE_ON_DEFINITION_CHANGE)?;
     if request.surface == Surface::Sql {
         return Ok(OnChange::Replace);
@@ -859,4 +877,4 @@ fn check_force(
 
 #[cfg(test)]
 #[path = "deploy_tests.rs"]
-mod tests;
+pub(super) mod tests;

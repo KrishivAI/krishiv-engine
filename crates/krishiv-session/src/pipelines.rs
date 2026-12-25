@@ -21,14 +21,20 @@ use krishiv_types::StructType;
 
 use crate::Session;
 
+use store::runs::StateChange;
+
+pub use lifecycle::{LifecycleState, MemberRun, PipelineStatus, RunRecord};
+
 mod analysis;
 mod assemble;
 mod conf;
 mod deploy;
 mod diff;
+mod lifecycle;
 mod plans;
 mod policy;
 mod record;
+pub(crate) mod run;
 mod run_record;
 mod storage;
 pub(crate) mod store;
@@ -44,6 +50,8 @@ pub enum PipelineKey {
     Storage(String),
     /// An explicit name, unique in its catalog namespace.
     Name(String),
+    /// The id of a pipeline that exists, as its status shows it. A deploy takes one of the others.
+    Id(String),
 }
 
 /// The surface a deploy came from. It selects the default for a changed member.
@@ -519,17 +527,75 @@ impl Pipelines<'_> {
         deploy::deploy(self.session, request).await
     }
 
-    /// Runs a deployed pipeline to its end, reporting progress to `events`.
+    /// Runs a deployed pipeline to its end as its owner, reporting progress to `events`.
+    ///
+    /// A pipeline has one run at a time. A call made while another waits for its turn joins that run and
+    /// returns its recorded end, a failure included. Dropping the future of the call that drives a run cancels it.
     ///
     /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE`: not implemented yet.
-    #[expect(clippy::unused_async, reason = "the run awaits its members' refreshes")]
+    /// `KRISHIV_PIPELINE_NOT_FOUND`, `KRISHIV_PIPELINE_PAUSED`, `KRISHIV_PIPELINE_AWAITING_OWNER`,
+    /// `KRISHIV_PIPELINE_DEFINITION_CHANGED` for a changed member without a decision,
+    /// `KRISHIV_PIPELINE_STORAGE_*`, and the first error of a member's refresh. The refresh is not in this
+    /// build: a member that needs one fails with `KRISHIV_UNSUPPORTED_FEATURE`.
     pub async fn run(
         &self,
-        _request: RunRequest,
-        _events: &mut (dyn FnMut(RunEvent) + Send),
+        request: RunRequest,
+        events: &mut (dyn FnMut(RunEvent) + Send),
     ) -> Result<PipelineRun, KrishivError> {
-        Err(unsupported("running a declarative pipeline"))
+        run::run(self.session, request, events).await
+    }
+
+    /// Stops a pipeline: no run starts, and one at work ends before its next member.
+    ///
+    /// # Errors
+    /// `KRISHIV_PIPELINE_NOT_FOUND`, also for a pipeline the caller neither owns nor manages.
+    pub async fn stop(&self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> {
+        lifecycle::change(self.session, key, StateChange::Stop).await
+    }
+
+    /// Pauses a pipeline: no run starts, and one at work goes on to its end.
+    ///
+    /// # Errors
+    /// As [`Self::stop`].
+    pub async fn pause(&self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> {
+        lifecycle::change(self.session, key, StateChange::Pause).await
+    }
+
+    /// Lets a paused or stopped pipeline run again. After a transfer only the new owner can.
+    ///
+    /// # Errors
+    /// As [`Self::stop`]; `KRISHIV_PIPELINE_AWAITING_OWNER` for anyone but the new owner, and
+    /// `KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER` while a member runs code the new owner did not deploy.
+    pub async fn resume(&self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> {
+        lifecycle::change(self.session, key, StateChange::Resume).await
+    }
+
+    /// The state of one pipeline.
+    ///
+    /// # Errors
+    /// As [`Self::stop`].
+    pub async fn status(&self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> {
+        lifecycle::status(self.session, key).await
+    }
+
+    /// The pipelines the caller owns or manages.
+    ///
+    /// # Errors
+    /// A failure of the access policy.
+    pub async fn list(&self) -> Result<Vec<PipelineStatus>, KrishivError> {
+        lifecycle::list(self.session).await
+    }
+
+    /// The last `limit` runs of a pipeline, newest first.
+    ///
+    /// # Errors
+    /// As [`Self::stop`].
+    pub async fn runs(
+        &self,
+        key: &PipelineKey,
+        limit: usize,
+    ) -> Result<Vec<RunRecord>, KrishivError> {
+        lifecycle::runs(self.session, key, limit).await
     }
 }
 

@@ -75,7 +75,7 @@ pub(super) struct Graph {
     /// In the order of the members, and within one its source before its flows.
     pub(super) definitions: Vec<Lowered>,
     /// The members, each after those it reads.
-    order: Vec<usize>,
+    pub(super) order: Vec<usize>,
 }
 
 impl Graph {

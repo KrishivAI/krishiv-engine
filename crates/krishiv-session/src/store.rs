@@ -720,6 +720,11 @@ impl InMemoryCatalogStore {
         read(&self.lock().pipelines)
     }
 
+    /// Changes what the pipelines' runs and lifecycle record. No epoch: none of it changes a plan.
+    pub(crate) fn change_pipelines<R>(&self, write: impl FnOnce(&mut PipelineCatalog) -> R) -> R {
+        write(&mut self.lock().pipelines)
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, StoreState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
