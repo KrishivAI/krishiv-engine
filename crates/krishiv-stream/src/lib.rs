@@ -15,6 +15,7 @@ pub mod checkpoint_log;
 pub mod checkpoint_root;
 pub mod context;
 pub mod coordinator;
+pub mod delivery;
 pub mod generation;
 pub mod local;
 pub mod lower;

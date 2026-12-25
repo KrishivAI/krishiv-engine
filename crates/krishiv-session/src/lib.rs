@@ -118,6 +118,7 @@ mod result_cache;
 mod run_site;
 mod runtime;
 mod scripting;
+mod secrets;
 mod session;
 mod sessions;
 pub mod spark_catalog;

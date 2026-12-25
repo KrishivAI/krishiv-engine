@@ -9,12 +9,116 @@ hide: true
 
 [All error class pages](index.md)
 
+## KAFKA_DATA_LOSS.ADDED_PARTITION_DOES_NOT_START_FROM_OFFSET_ZERO
+
+SQLSTATE `22000`.
+
+~~~text
+Some data may have been lost because they are not available in Kafka any more;
+either the data was aged out by Kafka or the topic may have been deleted before all the data in the
+topic was processed.
+If you don't want your streaming query to fail on such cases, set the source option failOnDataLoss to false.
+Reason: Added partition <topicPartition> starts from <startOffset> instead of 0.
+~~~
+
+## KAFKA_DATA_LOSS.COULD_NOT_READ_OFFSET_RANGE
+
+SQLSTATE `22000`.
+
+~~~text
+Some data may have been lost because they are not available in Kafka any more;
+either the data was aged out by Kafka or the topic may have been deleted before all the data in the
+topic was processed.
+If you don't want your streaming query to fail on such cases, set the source option failOnDataLoss to false.
+Reason: Could not read records in offset [<startOffset>, <endOffset>) for topic partition <topicPartition>
+with consumer group <groupId>.
+~~~
+
+## KAFKA_DATA_LOSS.INITIAL_OFFSET_NOT_FOUND_FOR_PARTITIONS
+
+SQLSTATE `22000`.
+
+~~~text
+Some data may have been lost because they are not available in Kafka any more;
+either the data was aged out by Kafka or the topic may have been deleted before all the data in the
+topic was processed.
+If you don't want your streaming query to fail on such cases, set the source option failOnDataLoss to false.
+Reason: Cannot find initial offsets for partitions <partitions>. They may have been deleted.
+~~~
+
+## KAFKA_DATA_LOSS.PARTITIONS_DELETED
+
+SQLSTATE `22000`.
+
+~~~text
+Some data may have been lost because they are not available in Kafka any more;
+either the data was aged out by Kafka or the topic may have been deleted before all the data in the
+topic was processed.
+If you don't want your streaming query to fail on such cases, set the source option failOnDataLoss to false.
+Reason: Partitions <partitions> have been deleted.
+~~~
+
+## KAFKA_DATA_LOSS.PARTITIONS_DELETED_AND_GROUP_ID_CONFIG_PRESENT
+
+SQLSTATE `22000`.
+
+~~~text
+Some data may have been lost because they are not available in Kafka any more;
+either the data was aged out by Kafka or the topic may have been deleted before all the data in the
+topic was processed.
+If you don't want your streaming query to fail on such cases, set the source option failOnDataLoss to false.
+Reason: Partitions <partitions> have been deleted.
+Kafka option 'kafka.<groupIdConfig>' has been set on this query, it is
+not recommended to set this option. This option is unsafe to use since multiple concurrent
+queries or sources using the same group id will interfere with each other as they are part
+of the same consumer group. Restarted queries may also suffer interference from the
+previous run having the same group id. The user should have only one query per group id,
+and/or set the option 'kafka.session.timeout.ms' to be very small so that the Kafka
+consumers from the previous query are marked dead by the Kafka group coordinator before the
+restarted query starts running.
+~~~
+
+## KAFKA_DATA_LOSS.PARTITION_OFFSET_CHANGED
+
+SQLSTATE `22000`.
+
+~~~text
+Some data may have been lost because they are not available in Kafka any more;
+either the data was aged out by Kafka or the topic may have been deleted before all the data in the
+topic was processed.
+If you don't want your streaming query to fail on such cases, set the source option failOnDataLoss to false.
+Reason: Partition <topicPartition> offset was changed from <prevOffset> to <newOffset>.
+This could be either 1) a user error that the start offset is set beyond available offset when starting query, or 2) the kafka topic-partition is deleted and re-created.
+~~~
+
+## KAFKA_DATA_LOSS.START_OFFSET_RESET
+
+SQLSTATE `22000`.
+
+~~~text
+Some data may have been lost because they are not available in Kafka any more;
+either the data was aged out by Kafka or the topic may have been deleted before all the data in the
+topic was processed.
+If you don't want your streaming query to fail on such cases, set the source option failOnDataLoss to false.
+Reason: Starting offset for <topicPartition> was <offset> but consumer reset to <fetchedOffset>.
+~~~
+
 ## KAFKA_DATA_SOURCE_NOT_ENABLED
 
 SQLSTATE `42K02`.
 
 ~~~text
 Failed to find data source: <provider>. Please deploy the application as per the deployment section of Structured Streaming + Kafka Integration Guide.
+~~~
+
+## KAFKA_MALFORMED_RECORD_TIMESTAMP
+
+SQLSTATE `22008`.
+
+~~~text
+Record at topic <topic> partition <partition> offset <offset> has timestamp value <timestamp> that overflows when converting to Spark's microsecond-precision TimestampType.
+Kafka record timestamps must be in milliseconds since epoch per the Kafka protocol. The provided value suggests the producer may be writing timestamps in microseconds or nanoseconds instead.
+Ensure the Kafka producer sets the ProducerRecord timestamp in milliseconds.
 ~~~
 
 ## KLL_INVALID_INPUT_SKETCH_BUFFER
