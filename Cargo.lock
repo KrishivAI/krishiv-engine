@@ -3593,6 +3593,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "krishiv-connectors-pulsar"
+version = "0.3.0"
+dependencies = [
+ "arrow-array 60.2.0",
+ "arrow-buffer 60.2.0",
+ "arrow-cast 60.2.0",
+ "arrow-schema 60.2.0",
+ "bytes",
+ "flate2",
+ "futures",
+ "krishiv-common",
+ "krishiv-exec",
+ "krishiv-io",
+ "krishiv-memory",
+ "krishiv-store",
+ "krishiv-stream",
+ "krishiv-types",
+ "lz4_flex 0.14.0",
+ "prost",
+ "regex",
+ "rustls",
+ "rustls-native-certs",
+ "serde_json",
+ "snap",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "zstd 0.14.3",
+]
+
+[[package]]
 name = "krishiv-exec"
 version = "0.3.0"
 dependencies = [

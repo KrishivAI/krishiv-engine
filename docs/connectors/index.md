@@ -25,6 +25,7 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 | Python data sources | yes | yes | batch | yes | n/a | n/a | [Python data sources](python-data-sources.md) |
 | Kafka | no | no | n/a | no | no | no | [Kafka](kafka.md) |
 | Amazon Kinesis | not yet | not yet | n/a | no | no | no | [Kinesis](kinesis.md) |
+| Apache Pulsar | not yet | not yet | n/a | no | no | no | [Pulsar](pulsar.md) |
 | Change data capture | no | no | n/a | no | no | no | [CDC](cdc.md) |
 
 ## Not available in 0.3
@@ -33,6 +34,7 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
   [Python data source](python-data-sources.md) for a database, or export the table to Parquet.
 - **Kafka and CDC.** The crates exist and hold no code yet; see [Kafka](kafka.md) and [CDC](cdc.md).
 - **Amazon Kinesis.** The connector's code exists, but no session can use it yet; see [Kinesis](kinesis.md).
+- **Apache Pulsar.** The connector's code exists, but no session can use it yet; see [Pulsar](pulsar.md).
 - **Streaming** sources and sinks of any kind, including Python streaming data sources.
 - **Iceberg writes**, **Hive metastore**, **Unity Catalog**, **AWS Glue**: see their pages.
 

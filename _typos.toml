@@ -20,6 +20,9 @@ extend-exclude = [
     "crates/krishiv-kernels/src/datetime_pattern/zone_names.rs",
     "crates/krishiv-kernels/vendored/legacy_zones.rs",
     "proto/spark-connect/**",
+    # Apache Pulsar's protocol, unchanged, and the code generated from it
+    "proto/pulsar/**",
+    "crates/krishiv-connectors-pulsar/src/proto.pb.rs",
     # PySpark 4.2.0 modules vendored unchanged but for their imports (NOTICE)
     "python/krishiv/_udf/conversion.py",
     "python/krishiv/_udf/pandas_types.py",
