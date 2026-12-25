@@ -581,9 +581,27 @@ impl<'a> Eval<'a> {
             Func::False => Val::Bool(false),
             Func::Count => Val::Num(self.nodes_arg(args, 0, cx)?.len() as f64),
             Func::Id => {
-                // The documents carry no ID attributes (no DTD types), so no node has an id.
-                self.eval(&args[0], cx)?;
-                Val::Nodes(Vec::new())
+                // IDs are the values of the attributes the document's DTD declares `ID`. A node-set argument
+                // names the IDs in each node's string-value, anything else those in its string.
+                let texts = match self.eval(&args[0], cx)? {
+                    Val::Nodes(nodes) => {
+                        nodes.iter().map(|&n| self.sv(n)).collect::<Res<Vec<_>>>()?
+                    }
+                    v => vec![self.to_str(&v)],
+                };
+                let mut found = Vec::new();
+                for text in &texts {
+                    for id in text
+                        .split([' ', '\t', '\r', '\n'])
+                        .filter(|id| !id.is_empty())
+                    {
+                        self.spend(1)?;
+                        found.extend(d.element_by_id(id));
+                    }
+                }
+                found.sort_unstable();
+                found.dedup();
+                Val::Nodes(found)
             }
             Func::LocalName | Func::NamespaceUri | Func::Name => {
                 let nodes = self.nodes_arg(args, 0, cx)?;
