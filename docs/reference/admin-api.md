@@ -26,7 +26,62 @@ fields); a breaking change ships as `krishiv.admin.v2` next to it.
 | `ListResourceGroups` | `GET /resourceGroups` | the resource groups and their current load |
 | `GetResourceGroupConfig`, `ValidateResourceGroupConfig`, `ReplaceResourceGroupConfig`, `ReloadResourceGroupConfig` | `GET`, `PUT /resourceGroups/config`, `POST /resourceGroups/config:validate`, `POST /resourceGroups/config:reload` | read, check, replace or reload the resource-group file ([Resource groups](../guides/resource-groups.md)) |
 | `GetConfig`, `SetConfigDefaults` | `GET /config`, `PATCH /config/defaults` | read the server's settings and change session defaults |
+| `CheckStatement` | `POST /statements:check` | the objects one SQL statement needs, without running it ([below](#checking-a-statement)) |
 
 The machine-readable definitions are `descriptor.json` (the gRPC service), `openapi.json` and `routes.json` in
 `crates/krishiv-server/admin-v1/` of the repository. The API revision that a server speaks is in its
 `system.capabilities` rows.
+
+## Checking a statement
+
+`CheckStatement` answers which tables, views, functions and paths one SQL statement needs and with which privilege, so
+that a service can ask a person to approve the statement before it runs. Nothing runs: no table is read or written, and
+no session of the server changes.
+
+```text
+POST /api/admin/v1/statements:check
+{"sql": "INSERT INTO daily SELECT * FROM sales", "catalog": "spark_catalog", "namespace": "default"}
+```
+
+**Who may call it.** A service principal with the privilege `check-statement`
+(`krishiv.auth.principals.<name>.privileges = check-statement`), acting for no one. A role is not enough, not even
+administrator, and a server without authentication refuses every call. The answer names objects the caller may have no
+grant on, so give the privilege only to the service that needs it.
+
+**What it needs.** `catalog` and `namespace` are required: they are the ones the statement will run with. `spark_profile`
+and `settings` are optional; `settings` takes only keys that a user session may set, and no storage settings. The
+statement may not use the temporary views, variables or temporary functions of a session.
+
+**Using the answer.**
+
+1. Refuse the statement when `complete` is `false`. The list may then miss entries; `incomplete_reasons` says why.
+2. Before the run, compare `statement_sha256` with the text you are about to send, and `context` with the catalog,
+   namespace, profile and settings of the run. The same text can be another statement in another context.
+3. Run the statement in a new session, so that no temporary object shadows a name.
+4. The answer grants nothing and holds no lock. The run is analyzed and authorized again, and a view or table that changed
+   in between can need other objects.
+
+Each entry of `objects` has the `kind`, the parts of the `name`, the `privilege` and the `access` (`read` or `write`).
+`via` lists the views it is reached through, outermost first, and is empty for an object the statement names itself.
+
+`complete` covers every object the statement names or reaches through a view. It leaves out what a run asks about
+directories: the storage directory of a table or namespace in the list, and a second privilege on a path in the list.
+
+| `incomplete_reasons` | The statement |
+|---|---|
+| `PATH_READ` | reads files by path |
+| `USER_CODE_AT_ANALYSIS` | needs user code, such as a Python table function, to be analyzed |
+| `DYNAMIC_SQL` | builds SQL text that is only known when it runs |
+| `SCRIPT` | is a SQL script or uses session variables |
+| `SUBQUERY_IN_WRITE` | has a subquery in a write that the check does not follow |
+| `VIEW_NOT_EXPANDED` | reads a view whose tables are not shown, such as a `SECURITY DEFINER` view |
+| `FILES_NOT_LISTED` | changes partitions or files whose paths are only known when it runs |
+| `CATALOG_IDENTITY` | uses a catalog that needs the identity of the user |
+| `OTHER` | is of a kind that the check does not list in full |
+
+New codes may be added; treat an unknown one as a reason to refuse.
+
+A server checks at most 8 statements at once (`KRISHIV_STATEMENT_CHECK_LIMIT`, HTTP 429), each for at most 10 seconds
+(`KRISHIV_STATEMENT_CHECK_TIMEOUT`, HTTP 503), and a request is at most 1 MiB. These limits are first values and may
+change. A statement that does not parse, or names a table that does not exist, answers the error its run would give. The
+audit log records each call with the hash of the statement, never its text.

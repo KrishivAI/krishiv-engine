@@ -3,7 +3,7 @@
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Bytes;
@@ -11,9 +11,14 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use krishiv_common::config::Config;
 use krishiv_common::error::ErrorClass;
+use krishiv_common::principal::{Principal, PrincipalKind};
+use krishiv_common::secret::SecretString;
 use krishiv_connect_server::auth::SessionOpenCheck;
 use krishiv_connect_server::auth::session_open::{
     AccessCheckAnswer, AccessCheckRequest, CheckKind, CheckSubject, DenyReason, ProgramIdentity,
+};
+use krishiv_session::session_grant::{
+    GrantDenial, GrantError, GrantKeeper, GrantRef, SessionGrant,
 };
 use serde_json::{Value, json};
 
@@ -31,6 +36,7 @@ struct Reply {
 
 #[derive(Default)]
 struct Seen {
+    paths: Vec<String>,
     bodies: Vec<Value>,
     authorization: Vec<String>,
 }
@@ -47,13 +53,13 @@ impl Platform {
         let reply = Arc::new(Mutex::new(reply));
         let seen = Arc::new(Mutex::new(Seen::default()));
         let (r, s) = (Arc::clone(&reply), Arc::clone(&seen));
-        let app = Router::new().route(
-            ROUTE,
-            post(move |headers: HeaderMap, body: Bytes| {
+        let app = Router::new().fallback(post(
+            move |uri: axum::http::Uri, headers: HeaderMap, body: Bytes| {
                 let (r, s) = (Arc::clone(&r), Arc::clone(&s));
                 async move {
                     {
                         let mut s = s.lock().unwrap();
+                        s.paths.push(uri.path().to_owned());
                         s.bodies
                             .push(serde_json::from_slice(&body).unwrap_or(Value::Null));
                         s.authorization.push(
@@ -68,8 +74,8 @@ impl Platform {
                     tokio::time::sleep(reply.delay).await;
                     (reply.status, reply.body)
                 }
-            }),
-        );
+            },
+        ));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let task = tokio::spawn(async move {
@@ -138,6 +144,7 @@ impl Fixture {
             token_file,
             ca_file: None,
             compute_id: "cmp-1".to_owned(),
+            grants: true,
         };
         let client = HttpAccessCheck::with_timeout(&config, timeout).unwrap();
         Self {
@@ -158,8 +165,8 @@ impl Fixture {
 #[tokio::test]
 async fn an_allowed_answer_and_what_the_request_carries() {
     let f = Fixture::new(ok(r#"{"allowed": true, "principal": {"name": "alice",
-        "tenant": "acme", "groups": ["eng"], "role": "user"}, "grant": {"id": "g1",
-        "expires": "2026-12-22T00:00:00Z"}}"#))
+        "tenant": "acme", "groups": ["eng"], "role": "user"}, "grant": {"id": "grant-0123456789abcdefgh",
+        "lifetime_seconds": 900}}"#))
     .await;
     let AccessCheckAnswer::Allowed {
         principal, grant, ..
@@ -173,15 +180,26 @@ async fn an_allowed_answer_and_what_the_request_carries() {
         ("alice", Some("acme"))
     );
     assert_eq!(p.groups, ["eng"]);
-    assert_eq!(grant.unwrap().id, "g1");
+    assert_eq!(
+        grant.unwrap().into_inner().expose_secret(),
+        "grant-0123456789abcdefgh"
+    );
     let seen = f.platform.seen.lock().unwrap();
     assert_eq!(seen.authorization, ["Bearer member-token-1"]);
     assert_eq!(
         seen.bodies[0],
         json!({"kind": "token", "compute_id": "cmp-1", "verb": "RUN",
             "session_id": "00000000-0000-4000-8000-000000000001",
-            "subject": {"name": "alice", "tenant": "acme", "method": "token"}})
+            "subject": {"name": "alice", "tenant": "acme", "method": "token"}, "grant": true})
     );
+}
+
+#[test]
+fn the_app_is_in_the_body_only_when_there_is_one() {
+    assert!(request_body(&request()).get("acting_app").is_none());
+    let body = request_body(&request().with_acting_app(Some("app:orders".to_owned())));
+    assert_eq!(body["acting_app"], "app:orders");
+    assert_eq!(body["subject"]["name"], "alice");
 }
 
 #[test]
@@ -266,7 +284,6 @@ async fn every_unusable_answer_is_away() {
             r#"{"allowed": true, "principal": {"name": "a"}}"#,
         ),
         (StatusCode::OK, r#"{"allowed": true, "actor": 7}"#),
-        (StatusCode::OK, r#"{"allowed": true, "grant": {"id": "g"}}"#),
     ] {
         f.platform.set(status, body);
         assert!(f.check().await.is_err(), "{status} {body} must be away");
@@ -336,6 +353,7 @@ async fn a_rewritten_ca_file_is_read_again_and_a_bad_one_keeps_the_last() {
         token_file: dir.path().join("t"),
         ca_file: Some(ca.clone()),
         compute_id: "c".to_owned(),
+        grants: true,
     })
     .unwrap();
     let first = client.built_stamp();
@@ -376,6 +394,7 @@ async fn nobody_listening_is_away() {
         token_file: dir.path().join("t"),
         ca_file: None,
         compute_id: "c".to_owned(),
+        grants: true,
     })
     .unwrap();
     assert!(client.check(&request()).await.is_err());
@@ -402,19 +421,23 @@ fn a_program_request_names_its_fields() {
 
 #[test]
 fn nulls_are_absent_values() {
-    let answer =
-        parse_answer(br#"{"allowed": true, "principal": null, "actor": null, "grant": null}"#)
-            .unwrap();
+    let answer = parse_answer(
+        br#"{"allowed": true, "principal": null, "actor": null, "grant": null}"#,
+        Instant::now(),
+    )
+    .unwrap();
     assert_eq!(
         answer,
         AccessCheckAnswer::Allowed {
             principal: None,
             actor: None,
-            grant: None
+            delegated_by: None,
+            grant: None,
         }
     );
     let answer = parse_answer(
         br#"{"allowed": true, "principal": {"name": "a", "role": "r", "tenant": null}}"#,
+        Instant::now(),
     )
     .unwrap();
     let AccessCheckAnswer::Allowed { principal, .. } = answer else {
@@ -423,13 +446,15 @@ fn nulls_are_absent_values() {
     assert!(principal.unwrap().groups.is_empty());
     assert!(
         parse_answer(
-            br#"{"allowed": true, "principal": {"name": "a", "role": "r", "groups": [1]}}"#
+            br#"{"allowed": true, "principal": {"name": "a", "role": "r", "groups": [1]}}"#,
+            Instant::now()
         )
         .is_err()
     );
     assert!(
         parse_answer(
-            br#"{"allowed": true, "principal": {"name": "a", "role": "r", "groups": "g"}}"#
+            br#"{"allowed": true, "principal": {"name": "a", "role": "r", "groups": "g"}}"#,
+            Instant::now()
         )
         .is_err()
     );
@@ -453,6 +478,7 @@ const URL: &str = "krishiv.platform.accessCheck.url";
 const TOKEN: &str = "krishiv.platform.accessCheck.tokenFile";
 const CA: &str = "krishiv.platform.accessCheck.caFile";
 const ID: &str = "krishiv.compute.id";
+const GRANTS: &str = "krishiv.platform.accessCheck.grants";
 
 #[test]
 fn settings_are_read_and_checked() {
@@ -473,6 +499,14 @@ fn settings_are_read_and_checked() {
     .unwrap()
     .unwrap();
     assert_eq!(c.compute_id, "cmp-1");
+    assert!(!c.grants, "off unless asked for");
+    let on = config(&[
+        (URL, "https://h/x"),
+        (TOKEN, "/t"),
+        (ID, "c"),
+        (GRANTS, "true"),
+    ]);
+    assert!(AccessCheckConfig::from_config(&on).unwrap().unwrap().grants);
     assert_eq!(
         c.ca_file.unwrap().to_str(),
         Some("/etc/krishiv/platform-ca.pem")
@@ -519,6 +553,7 @@ fn a_bad_ca_file_stops_the_start() {
         token_file: dir.path().join("t"),
         ca_file: Some(dir.path().join("missing.pem")),
         compute_id: "c".to_owned(),
+        grants: true,
     };
     let class = |c: &AccessCheckConfig| HttpAccessCheck::new(c).unwrap_err().error_class();
     assert_eq!(class(&c), ErrorClass::KrishivInvalidConfigValue);
@@ -526,4 +561,219 @@ fn a_bad_ca_file_stops_the_start() {
     std::fs::write(&empty, "").unwrap();
     c.ca_file = Some(empty);
     assert_eq!(class(&c), ErrorClass::KrishivInvalidConfigValue);
+}
+
+const GRANT: &str = "grant-0123456789abcdefgh";
+const NEXT: &str = "grant-next-0123456789abc";
+const SESSION: &str = "0123456789abcdef0123456789abcdef";
+
+fn session_grant(id: &str) -> SessionGrant {
+    SessionGrant::new(SecretString::from(id.to_owned()), 900, Instant::now()).unwrap()
+}
+
+fn alice() -> Principal {
+    let mut p = Principal::new("alice", PrincipalKind::User).with_actor("agent-7");
+    p.tenant = Some("acme".to_owned());
+    p.delegated_by = Some("runner".to_owned());
+    p
+}
+
+/// A renewal answer for `alice()`, with some fields replaced.
+fn renewal(change: &Value) -> String {
+    let mut answer = json!({
+        "allowed": true,
+        "principal": {"name": "alice", "tenant": "acme", "groups": [], "role": "user"},
+        "actor": "agent-7",
+        "delegated_by": "runner",
+        "grant": {"id": NEXT, "lifetime_seconds": 900},
+    });
+    for (key, value) in change.as_object().unwrap() {
+        answer[key] = value.clone();
+    }
+    answer.to_string()
+}
+
+async fn renew(f: &Fixture) -> Result<SessionGrant, GrantError> {
+    let (grant, principal) = (session_grant(GRANT), alice());
+    f.client
+        .renew(GrantRef {
+            session: SESSION,
+            grant: &grant,
+            principal: &principal,
+        })
+        .await
+}
+
+#[test]
+fn the_grant_routes_are_beside_the_check() {
+    let check = "https://platform.internal/internal/compute/v1/access:check";
+    assert_eq!(
+        super::beside(check, "session-grants:renew"),
+        "https://platform.internal/internal/compute/v1/session-grants:renew"
+    );
+}
+
+#[test]
+fn a_malformed_grant_is_dropped_and_the_session_opens_without_one() {
+    for grant in [
+        json!({"id": "g", "lifetime_seconds": 900}),
+        json!({"id": GRANT, "lifetime_seconds": 0}),
+        json!({"id": GRANT, "lifetime_seconds": "900"}),
+        json!({"id": GRANT}),
+        json!({"id": 7, "lifetime_seconds": 900}),
+        json!("grant"),
+    ] {
+        let body = json!({"allowed": true, "grant": grant}).to_string();
+        let answer = parse_answer(body.as_bytes(), Instant::now()).unwrap();
+        let AccessCheckAnswer::Allowed { grant, .. } = answer else {
+            panic!("allowed");
+        };
+        assert!(grant.is_none(), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_renewal_names_the_session_the_grant_and_everyone_in_it() {
+    let f = Fixture::new(ok(renewal(&json!({})))).await;
+    let next = renew(&f).await.unwrap();
+    assert_eq!(next.expose_secret(), NEXT);
+    assert!(next.is_live(Instant::now()));
+    let seen = f.platform.seen.lock().unwrap();
+    assert_eq!(seen.paths, ["/internal/compute/v1/session-grants:renew"]);
+    assert_eq!(seen.authorization, ["Bearer member-token-1"]);
+    assert_eq!(
+        seen.bodies[0],
+        json!({
+            "compute_id": "cmp-1",
+            "session_id": SESSION,
+            "grant_id": GRANT,
+            "subject": {"name": "alice"},
+            "delegated_by": "runner",
+            "actor": "agent-7",
+        })
+    );
+}
+
+/// The platform keeps a grant's id, and answers with its own tenant.
+#[tokio::test]
+async fn a_renewal_may_keep_the_id_and_name_another_tenant() {
+    let f = Fixture::new(ok(renewal(&json!({
+        "principal": {"name": "alice", "tenant": "other", "groups": [], "role": "user"},
+        "grant": {"id": GRANT, "lifetime_seconds": 600},
+    }))))
+    .await;
+    assert_eq!(renew(&f).await.unwrap().expose_secret(), GRANT);
+}
+
+/// A platform without grants refuses a field it does not know.
+#[tokio::test]
+async fn without_the_setting_no_grant_is_asked_for() {
+    let mut f = Fixture::new(ok(r#"{"allowed": true}"#)).await;
+    f.client = HttpAccessCheck::new(&AccessCheckConfig {
+        url: f.platform.url(),
+        token_file: f.dir.path().join("token"),
+        ca_file: None,
+        compute_id: "cmp-1".to_owned(),
+        grants: false,
+    })
+    .unwrap();
+    f.check().await.unwrap();
+    let seen = f.platform.seen.lock().unwrap();
+    assert_eq!(seen.bodies[0], request_body(&request()));
+    assert!(seen.bodies[0].get("grant").is_none());
+}
+
+#[tokio::test]
+async fn what_a_refused_renewal_means() {
+    let f = Fixture::new(ok("")).await;
+    for (reason, denial) in [
+        ("deactivated", GrantDenial::NotAllowed),
+        ("unknown_grant", GrantDenial::Unknown),
+        ("no_run", GrantDenial::NotAllowed),
+        ("a_reason_of_a_later_platform", GrantDenial::NotAllowed),
+    ] {
+        f.platform.set(
+            StatusCode::OK,
+            json!({"allowed": false, "reason": reason}).to_string(),
+        );
+        assert_eq!(
+            renew(&f).await.unwrap_err(),
+            GrantError::Denied(denial),
+            "{reason}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_renewal_for_someone_else_or_without_a_grant_is_no_answer() {
+    let f = Fixture::new(ok("")).await;
+    for change in [
+        json!({"principal": {"name": "mallory", "tenant": "acme", "groups": [], "role": "user"}}),
+        json!({"principal": null}),
+        json!({"actor": null}),
+        json!({"actor": "agent-8"}),
+        json!({"delegated_by": null}),
+        json!({"delegated_by": "other"}),
+        json!({"grant": null}),
+        json!({"grant": {"id": "short", "lifetime_seconds": 900}}),
+    ] {
+        f.platform.set(StatusCode::OK, renewal(&change));
+        assert_eq!(renew(&f).await.unwrap_err(), GrantError::Away, "{change}");
+    }
+    f.platform.set(StatusCode::SERVICE_UNAVAILABLE, "");
+    assert_eq!(renew(&f).await.unwrap_err(), GrantError::Away);
+}
+
+#[tokio::test]
+async fn a_close_is_confirmed_by_any_success_and_may_name_no_grant() {
+    let f = Fixture::new(ok("{}")).await;
+    let grant = session_grant(GRANT);
+    f.client.close(SESSION, Some(&grant)).await.unwrap();
+    f.platform.set(StatusCode::NO_CONTENT, "");
+    f.client.close(SESSION, None).await.unwrap();
+    f.platform.set(StatusCode::BAD_GATEWAY, "");
+    let failed = f.client.close(SESSION, None).await;
+    assert_eq!(failed.unwrap_err(), GrantError::Away);
+    let seen = f.platform.seen.lock().unwrap();
+    assert!(
+        seen.paths
+            .iter()
+            .all(|p| p == "/internal/compute/v1/session-grants:close")
+    );
+    assert_eq!(
+        seen.bodies[..2],
+        [
+            json!({"compute_id": "cmp-1", "session_id": SESSION, "grant_id": GRANT}),
+            json!({"compute_id": "cmp-1", "session_id": SESSION}),
+        ]
+    );
+}
+
+/// A redirect would carry the member token and the grant to another host.
+#[tokio::test]
+async fn a_redirect_is_not_followed() {
+    let other = Platform::start(ok(renewal(&json!({})))).await;
+    let target = other.url();
+    let app = Router::new().fallback(post(move || {
+        let target = target.clone();
+        async move { (StatusCode::TEMPORARY_REDIRECT, [("location", target)]) }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut f = Fixture::new(ok("")).await;
+    f.client = HttpAccessCheck::new(&AccessCheckConfig {
+        url: format!("http://{addr}{ROUTE}"),
+        token_file: f.dir.path().join("token"),
+        ca_file: None,
+        compute_id: "cmp-1".to_owned(),
+        grants: true,
+    })
+    .unwrap();
+    assert_eq!(renew(&f).await.unwrap_err(), GrantError::Away);
+    let closed = f.client.close(SESSION, None).await;
+    assert_eq!(closed.unwrap_err(), GrantError::Away);
+    assert!(f.check().await.is_err());
+    assert!(other.seen.lock().unwrap().paths.is_empty());
+    task.abort();
 }

@@ -160,6 +160,10 @@ impl DataFrameWriter {
     /// the output has not; `ALL_PARTITION_COLUMNS_NOT_ALLOWED` when every
     /// output column is a partition column.
     pub async fn save(self, path: &str) -> Result<(), KrishivError> {
+        // DP-E2: an app writes to tables, never to a path of its choice.
+        self.df
+            .session
+            .refuse_app(krishiv_sql::StatementClass::Write, "a write to a path")?;
         self.save_reporting(path, None).await.map(drop)
     }
 
@@ -436,6 +440,10 @@ impl DataFrameWriter {
     /// `UNSUPPORTED_OVERWRITE.TABLE`;
     /// `TABLE_OR_VIEW_ALREADY_EXISTS`; analysis and write errors.
     pub async fn save_as_table(self, table: &str) -> Result<(), KrishivError> {
+        // In every mode, an append to a table that exists included: `insert_into` is the call for it.
+        self.df
+            .session
+            .refuse_app(krishiv_sql::StatementClass::Write, "saveAsTable")?;
         let mode = krishiv_io::SaveMode::parse(&self.mode)?;
         if let (None, Some(_)) = (&self.bucket_by, &self.sort_by) {
             return Err(krishiv_common::error::SortByWithoutBucketing {}.into());
@@ -486,6 +494,7 @@ impl DataFrameWriter {
     /// `PARTITION_BY_NOT_ALLOWED_WITH_INSERT_INTO` after `partition_by`;
     /// `TABLE_OR_VIEW_NOT_FOUND`; the arity and write errors of `INSERT INTO`.
     pub async fn insert_into(self, table: &str) -> Result<(), KrishivError> {
+        self.df.session.refuse_app_schema_options(&self.options)?;
         let mode = krishiv_io::SaveMode::parse(&self.mode)?;
         self.assert_not_bucketed("insertInto")?;
         if !self.partition_by.is_empty() {
@@ -721,6 +730,20 @@ impl DataFrameWriterV2 {
 
     /// Runs the request with `mode` on the session's executor.
     async fn run(self, mode: crate::table_commands::V2Mode) -> Result<(), KrishivError> {
+        use crate::table_commands::V2Mode;
+        let refused = match mode {
+            V2Mode::Create => Some("writeTo(...).create"),
+            V2Mode::Replace => Some("writeTo(...).replace"),
+            V2Mode::CreateOrReplace => Some("writeTo(...).createOrReplace"),
+            V2Mode::Append => None,
+        };
+        match refused {
+            Some(what) => self
+                .df
+                .session
+                .refuse_app(krishiv_sql::StatementClass::Ddl, what)?,
+            None => self.df.session.refuse_app_schema_options(&self.options)?,
+        }
         let spec = self.spec();
         let df = self.df;
         let session = df.session.clone();

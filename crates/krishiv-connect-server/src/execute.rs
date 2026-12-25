@@ -61,6 +61,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::sync::Arc;
 
+use crate::auth::app::CommandCheck;
 use crate::auth::{Check, check_command};
 use arrow_schema::SchemaRef;
 use futures::StreamExt;
@@ -384,8 +385,10 @@ pub async fn execute_plan(
             // `spark.sql()`: a command runs now, a query is analyzed; neither returns rows.
             if let Some(wrapped) = sql_command::of(plan, limits).await? {
                 // The command's ADR 0046 §3b class is checked before it runs, as for any command.
-                let check = wrapped.get().map_or(Check::Plan, check_command);
-                crate::auth::enforce(&check, session).await?;
+                match wrapped.get() {
+                    Some(command) => CommandCheck::of(command).enforce(session).await?,
+                    None => crate::auth::enforce(&Check::Plan, session).await?,
+                }
                 // A statement may call a function the tenant persisted.
                 load_persisted_udfs(entry).await;
                 let command = sql_command::statement(&wrapped)?;
@@ -730,8 +733,8 @@ enum Translated {
 /// (`register_function`; every other command is refused until P3-T012) and
 /// the refusal `AnalyzePlan` gives.
 struct TranslatedCommand {
-    /// The command's class.
-    check: Check,
+    /// The command's class, and whether an app session is refused it.
+    check: CommandCheck,
     /// The command as translated, or why it is not run.
     run: Result<RunCommand, KrishivError>,
     /// `CONNECT_INVALID_PLAN` naming the command.
@@ -758,7 +761,7 @@ impl Translated {
         let input = relation
             .map(|relation| translate_relation_with(relation.unwrap_or(&empty), conf, udfs));
         Ok(Self::Command(Box::new(TranslatedCommand {
-            check: check_command(command),
+            check: CommandCheck::of(command),
             run: translate_command(command, &conf.parser),
             refusal: command_not_supported(command),
             input,
@@ -844,7 +847,7 @@ async fn execution_plan(
             let TranslatedCommand {
                 check, run, input, ..
             } = *command;
-            crate::auth::enforce(&check, session).await?;
+            check.enforce(session).await?;
             match run? {
                 RunCommand::RegisterPythonUdf(udf) => {
                     entry.python().register(session, udf)?;
@@ -1012,7 +1015,7 @@ async fn prepared_plan(
         // A command's ADR 0046 §3b class is checked before it is refused, on every RPC that
         // takes a plan.
         Translated::Command(command) => {
-            crate::auth::enforce(&command.check, session).await?;
+            command.check.enforce(session).await?;
             Err(command.refusal)
         }
     }
@@ -1209,7 +1212,7 @@ async fn translate_locals_memo(
     // A command's class is checked before anything is built for it: a caller the class refuses
     // gets its 42501, not the error of a local relation it should never have caused to be built.
     if let Translated::Command(c) = &translated {
-        crate::auth::enforce(&c.check, entry.session()).await?;
+        c.check.enforce(entry.session()).await?;
     }
     drop(translated);
     let mut built = Vec::with_capacity(requests.len());

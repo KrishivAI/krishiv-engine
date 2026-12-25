@@ -341,6 +341,7 @@ pub(super) fn http_status(kind: ErrorKind) -> StatusCode {
         ErrorKind::FailedPrecondition => StatusCode::PRECONDITION_FAILED,
         ErrorKind::AlreadyExists => StatusCode::CONFLICT,
         ErrorKind::ResourceExhausted => StatusCode::PAYLOAD_TOO_LARGE,
+        ErrorKind::TooManyCalls => StatusCode::TOO_MANY_REQUESTS,
         ErrorKind::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         ErrorKind::Internal => StatusCode::INTERNAL_SERVER_ERROR,
     }

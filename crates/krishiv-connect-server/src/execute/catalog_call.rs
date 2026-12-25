@@ -19,7 +19,7 @@ use krishiv_plan::LocalRelation;
 use krishiv_session::Session;
 use krishiv_session::spark_catalog::{Catalog, Column, Database, Function, Table};
 
-use crate::auth::{Check, enforce};
+use crate::auth::{Check, app, enforce};
 use crate::cache::storage_level_of;
 
 fn internal(what: &str, e: impl std::fmt::Display) -> KrishivError {
@@ -567,6 +567,7 @@ pub(super) async fn run(
     created: &tokio::sync::Mutex<CreatedTables>,
     call: CatalogCall,
 ) -> Result<LocalRelation, KrishivError> {
+    app::allows_catalog_call(&call, session)?;
     let (schema, batches) = match call {
         // The plan reads the table by name: the relation held here is not read.
         CatalogCall::CreateTable(call) => {

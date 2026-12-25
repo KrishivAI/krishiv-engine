@@ -1393,6 +1393,7 @@ impl Session {
                 // path asks.
                 #[cfg(feature = "delta")]
                 {
+                    self.refuse_app(krishiv_sql::StatementClass::Write, "a write to a path")?;
                     let qualified = self.qualify_path(&path)?;
                     self.authorize_qualified_root(
                         &qualified,

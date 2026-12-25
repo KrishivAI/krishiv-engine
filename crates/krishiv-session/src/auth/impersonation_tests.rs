@@ -799,3 +799,20 @@ fn a_refused_platform_tag_is_audited_without_its_value() {
     assert!(logged.contains("space_id"), "{logged}");
     assert!(!logged.contains("sp-secret"), "{logged}");
 }
+
+/// A token made for an app never acts for someone else, whatever its principal may do.
+#[test]
+fn an_app_session_never_impersonates() {
+    let auth = server(&[]);
+    let mut caller = portal();
+    caller.principal.acting_app = Some("orders".to_owned());
+    for act_as in [ActAs::new("alice"), ActAs::new("portal")] {
+        assert!(denied(auth.impersonate(
+            &caller,
+            Surface::Connect,
+            loopback(),
+            &act_as,
+            &PlatformTagRequest::None
+        )));
+    }
+}

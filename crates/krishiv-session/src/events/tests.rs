@@ -15,6 +15,7 @@ fn event(kind: QueryEventKind, seq: u64) -> EngineEvent {
             principal: "p".into(),
             delegated_by: None,
             actor: Some("agent-7".into()),
+            acting_app: Some("orders".into()),
             compute_id: "c".into(),
             trace_id: None,
             tags: vec![("k".into(), "v".into())],
@@ -36,6 +37,7 @@ pub(super) fn usage(seq: u64) -> UsageRecord {
         delegated_by: None,
         actor: Some("agent-7".into()),
         platform_tags: std::collections::BTreeMap::new(),
+        acting_app: Some("orders".into()),
         session_id: "s".into(),
         compute_id: "c".into(),
         workload_class: None,
@@ -288,9 +290,10 @@ fn json_has_the_v1_shape_for_every_kind() {
     docs.push(finished(9).to_json());
     for doc in &docs {
         assert_eq!(doc["schema"], SCHEMA_NAME);
-        assert_eq!(doc["minor"], 7);
+        assert_eq!(doc["minor"], 8);
         assert_eq!(doc["query"]["query_id"], "q");
         assert_eq!(doc["query"]["actor"], "agent-7");
+        assert_eq!(doc["query"]["acting_app"], "orders");
         assert_eq!(doc["query"]["tags"]["k"], "v");
         assert!(doc["kind"].is_string() && doc["seq"].is_u64());
     }
@@ -302,6 +305,8 @@ fn json_has_the_v1_shape_for_every_kind() {
     assert_eq!(docs[5]["usage"]["fidelity"], "exact");
     assert_eq!(docs[4]["reason"], "timeout");
     assert_eq!(docs[5]["usage"]["record_id"]["seq"], 9);
+    // Minor 3 (DP-E1): the app whose session it is.
+    assert_eq!(docs[5]["usage"]["acting_app"], "orders");
     // Minor 2 (MCP-E3): the actor a program's session runs for, on the event and its usage.
     assert_eq!(docs[5]["usage"]["actor"], "agent-7");
     // Minor 1 (MODES-2): the planning time beside the run's.
@@ -389,7 +394,7 @@ fn audit_events_have_the_v1_shape_and_no_query_member() {
     for (i, (k, name)) in kinds.into_iter().zip(names).enumerate() {
         let doc = audit(k, i as u64).to_json();
         assert_eq!(doc["schema"], SCHEMA_NAME);
-        assert_eq!(doc["minor"], 7);
+        assert_eq!(doc["minor"], 8);
         assert_eq!(doc["kind"], name);
         assert_eq!(doc["seq"], i as u64);
         assert_eq!(doc["compute_id"], "c");

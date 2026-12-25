@@ -34,8 +34,10 @@
 //!   `PathPrefixPolicy(RolePolicy(role))` (design §3.6).
 
 mod act_as;
+pub(crate) mod app;
 mod layer;
 pub(crate) mod read_only;
+mod session_grant;
 pub mod session_open;
 
 use std::net::SocketAddr;
@@ -62,7 +64,7 @@ use tonic::{Request, Status};
 
 pub use act_as::{ACT_AS_GROUPS, ACT_AS_TENANT, ACT_AS_TOKEN, ACT_AS_USER};
 pub use layer::{AuthLayer, AuthService, surface_of_path};
-pub use session_open::{SessionOpenCheck, SessionOpenGate};
+pub use session_open::{Admitted, SessionOpenCheck, SessionOpenGate};
 
 use crate::manager::SessionFactory;
 use crate::status::status_of;
@@ -533,6 +535,9 @@ pub struct SessionOwner {
     no_paths: bool,
     /// The agent a confirmed program acts for: two agents of one person never share a session.
     actor: Option<String>,
+    /// The app the session acts for (DP-E1): two apps of one person, or an app and the person,
+    /// never share a session.
+    acting_app: Option<String>,
     /// The id of the token a confirmed program checked: a new token is a new session, and a new
     /// check with the platform.
     token_id: Option<String>,
@@ -559,6 +564,7 @@ impl SessionOwner {
             read_only: caller.read_only,
             no_paths: caller.no_paths,
             actor: caller.principal.actor.clone(),
+            acting_app: caller.principal.acting_app.clone(),
             // Other callers have a token id too, which changes at each refresh of one session.
             token_id: caller.program.as_ref().and(caller.token_id.clone()),
         }
@@ -568,7 +574,8 @@ impl SessionOwner {
     /// act-as groups, which are the front end's own claim (review m1), so one front end acting
     /// for one user has one cap whatever groups it sends. Flight SQL's per-principal handle caps
     /// count under it too (P3-T101 §2 H6, §4.1). The read-only flag is dropped too: a caller's
-    /// read-only and writable sessions count under one cap.
+    /// read-only and writable sessions count under one cap. So is the app: its own, smaller share
+    /// of that cap is counted beside it ([`Self::acting_app`]).
     #[must_use]
     pub fn cap_key(&self) -> Self {
         Self {
@@ -576,9 +583,27 @@ impl SessionOwner {
             read_only: false,
             no_paths: false,
             actor: None,
+            acting_app: None,
             token_id: None,
             ..self.clone()
         }
+    }
+
+    /// The owner a statement of `/api/sql/v1` and its idempotency key belong to: [`Self::cap_key`]
+    /// with the app, so an app never reads or replays the person's own statements, nor another
+    /// app's, and the person never replays an app's.
+    #[must_use]
+    pub(crate) fn statement_key(&self) -> Self {
+        Self {
+            acting_app: self.acting_app.clone(),
+            ..self.cap_key()
+        }
+    }
+
+    /// The app the owner's sessions act for, if any.
+    #[must_use]
+    pub fn acting_app(&self) -> Option<&str> {
+        self.acting_app.as_deref()
     }
 }
 

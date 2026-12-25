@@ -808,6 +808,9 @@ pub struct RuntimeConf {
         std::sync::Weak<crate::session::SessionState>,
         crate::session::SessionMode,
     )>,
+    /// `Some` for the configuration of an app session (DP-E2): the settings that let a write change
+    /// a table's schema are refused.
+    app: Option<std::sync::Weak<crate::session::SessionState>>,
 }
 
 impl RuntimeConf {
@@ -815,6 +818,7 @@ impl RuntimeConf {
         Self {
             store,
             read_only: None,
+            app: None,
         }
     }
 
@@ -826,6 +830,29 @@ impl RuntimeConf {
                 .mode
                 .restricted()
                 .then(|| (Arc::downgrade(session), session.mode)),
+            app: (session.principal.acting_app.is_some()).then(|| Arc::downgrade(session)),
+        }
+    }
+
+    /// DP-E2: `KRISHIV_SESSION_MODE_NOT_ALLOWED` (mode `app`) for a setting an app session may not
+    /// turn on; `Ok` for any other setting or session.
+    fn refuse_app(&self, key: &str, value: &str) -> Result<(), KrishivError> {
+        const WHAT: &str = "turning on automatic schema changes";
+        let Some(state) = &self.app else {
+            return Ok(());
+        };
+        if !krishiv_sql::is_app_refused_setting(key, value) {
+            return Ok(());
+        }
+        match state.upgrade() {
+            Some(state) => {
+                crate::access::refuse_app_in(&state, krishiv_sql::StatementClass::Session, WHAT)
+            }
+            None => Err(krishiv_common::error::KrishivSessionModeNotAllowed {
+                mode: "app".to_owned(),
+                what: WHAT.to_owned(),
+            }
+            .into()),
         }
     }
 
@@ -995,6 +1022,7 @@ impl RuntimeConf {
     /// `--conf`) are the operator's own input and are not covered: their errors repeat the value.
     pub fn set(&self, key: &str, value: &str) -> Result<(), KrishivError> {
         self.refuse_read_only()?;
+        self.refuse_app(key, value)?;
         self.set_unredacted(key, value).map_err(|e| {
             if is_redacted_setting(key, Some(value)) {
                 e.with_value_redacted(value, key)

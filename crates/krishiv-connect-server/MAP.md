@@ -78,6 +78,9 @@ Paths are relative to this crate.
   `-token`; any other connection that sends the actor or the token id is refused; the statement API refuses a confirmed program; `tests/impersonation.rs` (its `signed` module, feature `oidc`: assertions against a loopback JWK set, metadata beside them that disagrees refused). `check_rpc` / `check_command`: the §3b class of every RPC and `Command` arm,
   no wildcard arm (a new proto arm fails to compile); `enforce` asks the session's policy for a
   `Check::Privilege` (`Session::authorize_privilege`, one `krishiv::audit` record per denial); `tests/auth.rs`
+- `src/auth/app.rs` (DP-E2) `CommandCheck` (taken from a command before it is run, enforced on the session) and
+  `allows_catalog_call`: allow lists, so a new command or catalog call is refused until it is listed. SQL text is not
+  judged here: `krishiv_sql::app_limits` does that in the session. Tests: `src/auth/app_tests.rs`
 - `src/auth/session_open.rs` (MCP-E3 PRs 1 and 2, SES-E1a; design `design/0.3.3-MCP-E3-certificate-session-open.md` r-next §2-§3)
   the platform's session-open check: `SessionOpenCheck` (the call to `platformd`'s `access:check`; the HTTP client is
   `krishiv-server`'s `access_check`, injected by `krishiv server`) and `SessionOpenGate` (token case: allowed answers kept
@@ -92,6 +95,11 @@ Paths are relative to this crate.
   `get_or_create*` that would create with a gate set is refused (fail closed). Tests: `src/auth/session_open_tests.rs`
   (paused clock), `src/manager/tests.rs` `open_gate` (clone included), `tests/session_open.rs` (Connect end to end),
   `tests/session_open_program.rs` (a program certificate over mutual TLS, also through a byte-copying proxy)
+- `src/auth/session_grant.rs` (`design/engine-for-platform-0.4.md` §4) `Grants`: one task per admitted session renews its
+  grant on `GrantSchedule`'s times and closes it once when the session's `GrantGuard` is dropped, the open is abandoned or
+  refused, or the server stops (`SessionOpenGate::close_grants`, bounded). The platform gets a random session id, never the
+  client's. An answer for another person, actor or delegator is closed, not kept. Audit event `session_grant` without the
+  grant. Tests: `src/auth/session_grant_tests.rs` (a fake platform that counts live grants, paused clock)
 - `src/cors.rs` (HQ-E3, ADR 0067 §1, review `review-p2-t8-router-edb10bd04` finding 1) `AllowedOrigins` (the list of
   `krishiv.statement.allowedOriginsFile`, one origin per line, shared by clones; `reload` swaps it whole and keeps the
   last good list on a bad file; `krishiv-cli` reads it at start and on SIGHUP) and `CorsLayer`, the tower layer the

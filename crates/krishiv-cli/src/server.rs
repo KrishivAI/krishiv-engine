@@ -494,10 +494,18 @@ fn open_gate(
     let Some(settings) = AccessCheckConfig::from_config(config).map_err(|e| e.to_string())? else {
         return Ok(None);
     };
-    let check = HttpAccessCheck::new(&settings).map_err(|e| e.to_string())?;
-    Ok(Some(Arc::new(
-        krishiv_connect_server::auth::SessionOpenGate::new(Arc::new(check), settings.compute_id),
-    )))
+    let check = Arc::new(HttpAccessCheck::new(&settings).map_err(|e| e.to_string())?);
+    let grants = settings.grants;
+    let gate = krishiv_connect_server::auth::SessionOpenGate::new(
+        Arc::<HttpAccessCheck>::clone(&check),
+        settings.compute_id,
+    );
+    let gate = if grants {
+        gate.with_grant_keeper(check)
+    } else {
+        gate
+    };
+    Ok(Some(Arc::new(gate)))
 }
 
 /// Keeps persisted Python UDFs in the SQLite catalog named by `krishiv.connect.pythonFunctions.catalog` (P3-T072c).
@@ -737,6 +745,16 @@ async fn run_listeners(
             .await
             .map_err(|e| format!("cannot start the Python UDF worker pool: {e}"))?
             .map_err(|e| format!("cannot start the Python UDF worker pool: {e}"))?;
+        // Leased workers count in their query's memory, idle ones in the server's.
+        pool.attach_memory(runtime.external_memory("python-idle"));
+        let monitor = pool.monitor();
+        runtime
+            .add_gauge("krishiv.python.workers.resident", move || {
+                monitor
+                    .snapshot()
+                    .and_then(|s| u64::try_from(s.resident).ok())
+            })
+            .map_err(|e| e.to_string())?;
         // The console's Resources page lists the workers through a view that does not keep the pool.
         let udf_workers = Some(udf_workers_of(pool.monitor()));
         tokio::spawn(report_udf_refusal(pool.monitor()));
@@ -820,6 +838,8 @@ async fn run_listeners(
     });
     let ops = Arc::new(drainer.ops(Arc::clone(&readiness), grace));
     let late_metrics = LateMetrics::default();
+    // The SQL editor's own gate, with its own 30 s cache; it is kept here to close its sessions' grants at the end.
+    let editor_gate = open_gate(config)?;
     let app = admin_router(
         &runtime,
         config,
@@ -832,6 +852,7 @@ async fn run_listeners(
         Arc::clone(&late_metrics),
         udf_workers,
         template,
+        editor_gate.clone(),
     )?;
     let mut connect_config = ConnectServerConfig::from_config(config);
     connect_config.shutdown_timeout = Duration::ZERO;
@@ -977,6 +998,19 @@ async fn run_listeners(
         sweeper.abort();
         api.shutdown(grace).await;
     }
+    let editor_grants = async {
+        match &editor_gate {
+            Some(gate) => gate.close_grants(GRANT_CLOSE_LIMIT).await,
+            None => true,
+        }
+    };
+    let (connect_done, editor_done) =
+        tokio::join!(manager.close_grants(GRANT_CLOSE_LIMIT), editor_grants);
+    if !(connect_done && editor_done) {
+        eprintln!(
+            "warning: the platform did not confirm the close of every session's grant; those end by themselves"
+        );
+    }
     signals.abort();
     if let Some(checker) = checker {
         checker.abort();
@@ -1063,6 +1097,7 @@ fn admin_router(
     late: LateMetrics,
     udf_workers: Option<UdfWorkersProvider>,
     template: String,
+    editor_gate: Option<Arc<krishiv_connect_server::auth::SessionOpenGate>>,
 ) -> Result<axum::Router, String> {
     let authenticated = auth.is_some();
     let denials = auth.as_ref().map(|a| a.denials());
@@ -1075,6 +1110,23 @@ fn admin_router(
         || Arc::new(krishiv_session::auth::DeniedCounts::default()),
         |a| a.denials(),
     );
+    // Each session kept only as a starting point, which `system.sessions` and the UI do not list.
+    let mut templates = vec![template];
+    let mut session_admin = krishiv_server::admin_v1::SessionAdmin::new(Arc::clone(runtime))
+        .with_denials(admin_denials)
+        .with_startup_auth(startup_auth)
+        .with_ops(Arc::clone(ops));
+    if let Some(auth) = &auth {
+        // `CheckStatement` starts from the catalogs and defaults a new session gets (ADR 0077).
+        let base = profiled(
+            Session::builder().runtime(Arc::clone(runtime)),
+            profile_choice(config)?,
+        )
+        .build()
+        .map_err(|e| e.to_string())?;
+        templates.push(base.id().to_owned());
+        session_admin = session_admin.with_statement_checks(base, Arc::clone(auth));
+    }
     let snapshot_runtime = Arc::clone(runtime);
     let metrics = krishiv_server::metrics::metrics_route_guarded(
         metrics_on,
@@ -1110,13 +1162,7 @@ fn admin_router(
         .unwrap_or_default();
     let alias_guard = Arc::clone(&guard);
     let admin_v1 = krishiv_server::admin_v1::router(
-        Arc::new(
-            krishiv_server::admin_v1::SessionAdmin::new(Arc::clone(runtime))
-                .with_denials(admin_denials)
-                .with_startup_auth(startup_auth)
-                .with_member_id(member_id)
-                .with_ops(Arc::clone(ops)),
-        ),
+        Arc::new(session_admin.with_member_id(member_id)),
         Arc::clone(&guard),
         krishiv_server::admin_v1::AdminConfig::for_listener(bound.ip(), allowed_hosts),
     );
@@ -1127,7 +1173,6 @@ fn admin_router(
         if let Some(read) = udf_workers {
             source = source.with_udf_workers(read);
         }
-        let mut templates = vec![template];
         if let Some(denials) = denials {
             // The editor runs a statement as the authenticated caller, in the session a Spark Connect session of
             // that caller gets: the same role matrix and path confinement.
@@ -1149,8 +1194,8 @@ fn admin_router(
             }));
         }
         let mut source = source.with_template_sessions(templates);
-        // MCP-E3: the editor's sessions ask the platform as Connect's do (a gate of its own: its own 30 s cache).
-        if let Some(gate) = open_gate(config)? {
+        // MCP-E3: the editor's sessions ask the platform as Connect's do.
+        if let Some(gate) = editor_gate {
             source = source.with_session_admission(Arc::new(move |caller, session_id| {
                 let gate = Arc::clone(&gate);
                 let caller = caller.clone();
@@ -1161,7 +1206,9 @@ fn admin_router(
                     if caller.program.is_some() {
                         return Err(gate.refuse_program(&caller, &session_id));
                     }
-                    gate.admit(&caller, &session_id).await.map(|_| ())
+                    gate.admit(&caller, &session_id)
+                        .await
+                        .map(|admitted| admitted.guard)
                 })
             }));
         }
@@ -1259,6 +1306,9 @@ fn metrics_need_token(config: &Config, bound: SocketAddr) -> bool {
 
 /// Spark's default-catalog key (`krishiv.catalog.default` is a declaration key).
 const SPARK_DEFAULT_CATALOG: &str = "spark.sql.defaultCatalog";
+
+/// How long a stopping server waits for the platform to confirm that its sessions' grants are closed.
+const GRANT_CLOSE_LIMIT: Duration = Duration::from_secs(3);
 
 /// How long admin requests in flight may take once the server stops.
 const ADMIN_DRAIN: Duration = Duration::from_secs(2);

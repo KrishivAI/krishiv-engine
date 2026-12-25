@@ -24,10 +24,12 @@ use krishiv_common::error::{
     TableValuedFunctionFailedToAnalyzeInPython,
 };
 use krishiv_exec::python_relation::Frame;
+use krishiv_memory::{ConsumerHandle, Reservation};
 use krishiv_udf_sandbox::{EXIT_SANDBOX_FAILED, SandboxError};
 use rustix::process::{Pid, PidfdFlags, Signal};
 use serde_json::{Value, json};
 
+use crate::memory::{IdleBytes, reserve};
 use crate::pool::CallWatch;
 use crate::runtime::Registered;
 use crate::sources::{MAX_STEP_JSON, StepAnswer, StepJson};
@@ -75,6 +77,12 @@ pub(crate) struct Worker {
     /// The session's artifacts the worker reads (`Started::artifacts`): their directory is removed only once
     /// no worker reads it.
     _artifacts: Option<Arc<crate::artifacts::Prepared>>,
+    /// Its bytes while it waits for a call.
+    pub(crate) idle_memory: Option<IdleBytes>,
+    /// The query that pays for the server's copies of what goes to and from the worker, while it is leased.
+    pub(crate) charge: Option<Arc<ConsumerHandle>>,
+    /// The copy of the frame the worker reads, until its next message.
+    pub(crate) frame_memory: Option<Reservation>,
 }
 
 impl std::fmt::Debug for Worker {
@@ -103,8 +111,8 @@ pub struct PythonPayload {
 pub(crate) enum TaskEvent {
     /// It waits for the next frame.
     Want,
-    /// A result batch, checked against the declared schema.
-    Result(RecordBatch),
+    /// A result batch, checked against the declared schema, and the reservation of its bytes.
+    Result(RecordBatch, Option<Reservation>),
     /// The UDF finished (possibly before the last frame).
     Done,
 }
@@ -152,6 +160,9 @@ impl Worker {
             sandboxed,
             greeted: false,
             _artifacts: artifacts,
+            idle_memory: None,
+            charge: None,
+            frame_memory: None,
         };
         if !watch.starting(&worker.pidfd) {
             // Dropping the worker kills and reaps it.
@@ -209,6 +220,11 @@ impl Worker {
         Arc::clone(&self.pidfd)
     }
 
+    /// The worker's process id, to read its memory (never to signal it).
+    pub(crate) fn raw_pid(&self) -> i32 {
+        self.pid.as_raw_nonzero().get()
+    }
+
     /// Whether the worker can take another call.
     pub(crate) fn healthy(&self) -> bool {
         self.healthy
@@ -224,6 +240,7 @@ impl Worker {
             return Ok(());
         }
         let len = payload.command.len();
+        let _copy = reserve(self.charge.as_ref(), len)?;
         let file = wire::sealed_memfd("krishiv-udf-command", &payload.command)
             .map_err(|e| self.server_failure(&format!("cannot pass the UDF: {e}")))?;
         let header = json!({
@@ -244,8 +261,17 @@ impl Worker {
         }
     }
 
-    /// Runs loaded payload `id` over `args` and returns its result column, checked against `return_type` and
-    /// the row count. `max_result` caps the result's size in bytes.
+    /// Reserves the bytes of a result the worker says is `len` long. One over `max` is not read at all
+    /// (`wire::read_untrusted` refuses it), so nothing is reserved for it.
+    fn reserve_result(&self, len: u64, max: u64) -> Result<Option<Reservation>, KrishivError> {
+        match usize::try_from(len) {
+            Ok(bytes) if len <= max => reserve(self.charge.as_ref(), bytes),
+            _ => Ok(None),
+        }
+    }
+
+    /// Runs loaded payload `id` over `args` and returns its result column with the reservation of its bytes
+    /// (kept until the operator has the column), checked against `return_type` and the row count. `max_result` caps the result's size in bytes.
     pub(crate) fn run_batch(
         &mut self,
         id: u64,
@@ -253,7 +279,8 @@ impl Worker {
         conf: &BTreeMap<String, String>,
         return_type: &DataType,
         max_result: u64,
-    ) -> Result<ArrayRef, KrishivError> {
+    ) -> Result<(ArrayRef, Option<Reservation>), KrishivError> {
+        let input = reserve(self.charge.as_ref(), batch_bytes(args))?;
         let (file, len) = write_input(args)
             .map_err(|e| self.server_failure(&format!("cannot pass a batch: {e}")))?;
         let mut conf = conf.clone();
@@ -263,6 +290,7 @@ impl Worker {
         );
         let header = json!({"t": "batch", "udf": id, "len": len, "conf": conf});
         let mut reply = self.exchange(&header, &file)?;
+        drop((file, input));
         match reply.kind() {
             "result" => {}
             // A Python error leaves the worker usable: it answered and waits for the next message.
@@ -276,9 +304,13 @@ impl Worker {
         ) else {
             return Err(self.protocol("a result without exactly one descriptor and a length"));
         };
+        // The worker answered in step, so a refusal here leaves it usable.
+        let held = self.reserve_result(len, max_result)?;
         let bytes =
             wire::read_untrusted(fd, len, max_result).map_err(|e| self.protocol(&e.to_string()))?;
-        decode_result(bytes, return_type, args.num_rows()).inspect_err(|_| self.healthy = false)
+        decode_result(bytes, return_type, args.num_rows())
+            .map(|column| (column, held))
+            .inspect_err(|_| self.healthy = false)
     }
 
     /// Starts a relation task over loaded payload `id` (wire `task`) run as `eval_type` (the payload's own, or
@@ -316,6 +348,7 @@ impl Worker {
         };
         let bytes = serde_json::to_vec(udtf)
             .map_err(|e| self.server_failure(&format!("cannot encode a UDTF call: {e}")))?;
+        self.frame_memory = reserve(self.charge.as_ref(), bytes.len())?;
         let file = wire::sealed_memfd("krishiv-udtf-call", &bytes)
             .map_err(|e| self.server_failure(&format!("cannot pass a UDTF call: {e}")))?;
         if let Some(map) = header.as_object_mut() {
@@ -498,6 +531,7 @@ impl Worker {
             }
             Err(e) => return Err(self.protocol(&e.to_string())),
         };
+        self.frame_memory = None;
         match msg.kind() {
             "want" | "done" if !msg.fds.is_empty() => {
                 Err(self.protocol("a task message with a descriptor"))
@@ -512,11 +546,14 @@ impl Worker {
                         self.protocol("a result without exactly one descriptor and a length")
                     );
                 };
+                // The task stops at a refused result, so the worker is out of step: never reused.
+                let held = self
+                    .reserve_result(len, max_result)
+                    .inspect_err(|_| self.healthy = false)?;
                 let bytes = wire::read_untrusted(fd, len, max_result)
                     .map_err(|e| self.protocol(&e.to_string()))?;
-                // The task stops at a refused result, so the worker is out of step: never reused.
                 decode_checked(bytes, schema, check)
-                    .map(TaskEvent::Result)
+                    .map(|batch| TaskEvent::Result(batch, held))
                     .inspect_err(|_| self.healthy = false)
             }
             "error" => Err(self.python_error(&msg)),
@@ -528,6 +565,9 @@ impl Worker {
     pub(crate) fn send_frame(&mut self, frame: &Frame) -> Result<(), KrishivError> {
         match frame {
             Frame::Batch { side, batch } => {
+                // Without its frame the task cannot go on: the worker is not reused.
+                self.frame_memory = reserve(self.charge.as_ref(), batch_bytes(batch))
+                    .inspect_err(|_| self.healthy = false)?;
                 let (file, len) = write_input(batch)
                     .map_err(|e| self.server_failure(&format!("cannot pass a frame: {e}")))?;
                 self.send_message(
@@ -764,6 +804,20 @@ fn drain_stderr(
             None
         }
     }
+}
+
+/// The bytes `batch` takes in a memfd, near enough to reserve them before it is written: its rows' own buffers,
+/// not the larger ones they may be slices of.
+fn batch_bytes(batch: &RecordBatch) -> usize {
+    batch
+        .columns()
+        .iter()
+        .map(|c| {
+            c.to_data()
+                .get_slice_memory_size()
+                .unwrap_or_else(|_| c.get_array_memory_size())
+        })
+        .fold(0, usize::saturating_add)
 }
 
 /// `args` as an Arrow IPC stream in a sealed memfd, and its length.

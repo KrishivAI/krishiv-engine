@@ -71,6 +71,7 @@ mod traits;
 #[cfg(feature = "unstable-ir")]
 pub use lifecycle::{SqlOutcome, SqlQuery};
 pub(crate) use mode::SessionMode;
+use mode::SessionParts;
 #[cfg(test)]
 mod run_task;
 
@@ -153,6 +154,8 @@ pub(crate) struct SessionState {
     pub(crate) mode: SessionMode,
     /// A no-paths session's managed table directories.
     pub(crate) managed: Option<Arc<crate::grants::ManagedDirs>>,
+    /// What the declared catalogs told a check session (ADR 0077).
+    pub(crate) check: Option<Arc<crate::catalog_registry::CheckNotes>>,
     /// The grants provider this session's `GRANT`, `REVOKE` and `SHOW GRANTS` change and read
     /// (P3-T062); `None`: those statements are refused.
     pub(crate) grants: Option<Arc<crate::grants::GrantsPolicy>>,
@@ -180,6 +183,8 @@ pub(crate) struct SessionState {
     pub(crate) number: u64,
     /// Set by [`Session::close`]: the session takes no new statement.
     pub(crate) closed: AtomicBool,
+    /// The platform's grant (SES-E1b); ends with the session.
+    pub(crate) grant: crate::session_grant::GrantHolder,
     /// What `system.sessions` shows that changes per call.
     pub(crate) activity: crate::sessions::Activity,
     /// The session's memory pool: the runtime's root, or a pool of its own
@@ -423,15 +428,18 @@ impl SessionBuilder {
             }
             .into());
         }
+        let principal = self.principal.unwrap_or_else(Principal::local_user);
+        let policy = self.policy.unwrap_or_else(|| Arc::new(AllowAll));
         let parts = SessionParts {
             profile: self.profile,
-            principal: Arc::new(self.principal.unwrap_or_else(Principal::local_user)),
-            policy: self.policy.unwrap_or_else(|| Arc::new(AllowAll)),
+            policy: crate::access::app_policy(&principal, policy),
+            principal: Arc::new(principal),
             grants: self.grants,
             functions: self.functions,
             admission: self.admission,
             mode: SessionMode::Full,
             managed: None,
+            check: None,
         };
         let session = Session::on_runtime(runtime, config, parts);
         if let Some(source) = self.source.as_deref() {
@@ -439,19 +447,6 @@ impl SessionBuilder {
         }
         Ok(session)
     }
-}
-
-/// What a session keeps from its builder, and a child session from its
-/// parent ([`Session::new_session`]).
-struct SessionParts {
-    profile: SparkProfile,
-    principal: Arc<Principal>,
-    policy: Arc<dyn AccessPolicy>,
-    grants: Option<Arc<crate::grants::GrantsPolicy>>,
-    functions: Option<Arc<dyn FunctionRegistry>>,
-    admission: Option<Arc<dyn AdmissionController>>,
-    mode: SessionMode,
-    managed: Option<Arc<crate::grants::ManagedDirs>>,
 }
 
 impl Session {

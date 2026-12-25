@@ -279,6 +279,8 @@ fn assertion_settings_are_checked_at_startup() {
         ("krishiv.auth.impersonation.assertion.audience", AUDIENCE),
     ]));
     assert!(config(&[("krishiv.auth.impersonation.assertion.roles.admin", "dbas")]).is_err());
+    // The scope check is for a caller's own token, never an assertion's.
+    assert!(config(&[("krishiv.auth.impersonation.assertion.scopeCheck", "log")]).is_err());
     assert!(refused(vec![
         ("krishiv.auth.impersonation.signedAssertion", "true"),
         ("krishiv.auth.impersonation.assertion.issuer", ISSUER),
@@ -513,4 +515,24 @@ fn a_malformed_signed_space_is_refused() {
         Some(""),
         &PlatformTagRequest::None
     )));
+}
+
+/// An assertion minted for an app's session keeps the app on the end user, also when the end
+/// user is the caller itself.
+#[test]
+fn an_assertion_carries_the_app() {
+    let (auth, _) = server();
+    for user in ["alice", "portal"] {
+        let mut c = claims(user, &json!({"sub": "portal"}));
+        c["azp"] = json!("app:orders");
+        match present(&auth, &caller("portal"), &signed(&c)) {
+            Ok((act_as, end)) => {
+                assert_eq!(act_as.acting_app.as_deref(), Some("orders"));
+                assert_eq!(end.principal.acting_app.as_deref(), Some("orders"));
+                assert_eq!(end.principal.delegated_by.as_deref(), Some("portal"));
+            }
+            // `portal` is not in its own allowlist, and must not pass as "itself".
+            refused => assert!(user == "portal" && denied(refused)),
+        }
+    }
 }

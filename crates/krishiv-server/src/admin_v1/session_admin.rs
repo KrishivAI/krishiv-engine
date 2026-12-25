@@ -27,10 +27,10 @@ use super::action::{self, Action};
 use super::page::Page;
 use super::{
     ADMIN_V1_REVISION, AdminApi, AdminError, AdminResult, Call, CancelQueriesByTagRequest,
-    CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse, Capability, ErrorKind,
-    GetCapabilitiesResponse, GetVersionResponse, KillSessionRequest, KillSessionResponse,
-    ListQueriesRequest, ListQueriesResponse, ListSessionsRequest, ListSessionsResponse, PREVIEW,
-    Query, Session,
+    CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse, Capability,
+    CheckStatementRequest, CheckStatementResponse, ErrorKind, GetCapabilitiesResponse,
+    GetVersionResponse, KillSessionRequest, KillSessionResponse, ListQueriesRequest,
+    ListQueriesResponse, ListSessionsRequest, ListSessionsResponse, PREVIEW, Query, Session,
 };
 use super::{
     DrainRequest, DrainResponse, DrainStatus, GetConfigRequest, GetConfigResponse,
@@ -81,6 +81,8 @@ pub struct SessionAdmin {
     pub(super) startup_auth: Arc<[(String, String)]>,
     /// `krishiv.server.memberId`; empty when none was given.
     member_id: Arc<str>,
+    /// `CheckStatement`; `None` without authentication, which refuses every call.
+    pub(super) checks: Option<Arc<super::session_admin_check::StatementChecks>>,
 }
 
 impl std::fmt::Debug for SessionAdmin {
@@ -108,6 +110,7 @@ impl SessionAdmin {
             ops: None,
             startup_auth: Arc::from([]),
             member_id: Arc::from(""),
+            checks: None,
         }
     }
 
@@ -277,6 +280,16 @@ fn not_found(class: &str, what: &str, id: &str) -> AdminError {
     .with_parameter("handle", id)
 }
 
+/// The right a refused call lacks.
+pub(super) struct Refused<'a> {
+    /// The privilege the denial counter files it under.
+    pub(super) counted: Privilege,
+    /// The right, as the audit record names it.
+    pub(super) privilege: &'a (dyn std::fmt::Display + Sync),
+    /// Why, for the audit record only.
+    pub(super) reason: Option<&'a str>,
+}
+
 impl SessionAdmin {
     /// A refusal that looks like a missing id, written as the denial it is.
     fn denied(
@@ -288,18 +301,37 @@ impl SessionAdmin {
         target: &str,
         error: AdminError,
     ) -> AdminError {
+        let refused = Refused {
+            counted: privilege,
+            privilege: &privilege,
+            reason: None,
+        };
+        self.refused(call, &refused, rpc, securable, target, error)
+    }
+
+    /// [`Self::denied`] for a right that need not be a [`Privilege`].
+    pub(super) fn refused(
+        &self,
+        call: &Call,
+        refused: &Refused<'_>,
+        rpc: &str,
+        securable: &str,
+        target: &str,
+        error: AdminError,
+    ) -> AdminError {
         tracing::warn!(
             target: "krishiv::audit",
             principal = %call.caller.principal,
             role = call.caller.role.as_deref().unwrap_or("none"),
             surface = "admin",
             securable = %Securable::System(securable.to_owned()),
-            privilege = %privilege,
+            privilege = %refused.privilege,
+            reason_code = refused.reason,
             error_class = "KRISHIV_INSUFFICIENT_PERMISSIONS",
             "access denied"
         );
         if let Some(d) = &self.denials {
-            d.record(Surface::Admin, privilege);
+            d.record(Surface::Admin, refused.counted);
         }
         self.log(call, rpc, target, false, "denied", &error.error_class);
         error.disguised_denial()
@@ -415,11 +447,20 @@ impl AdminApi for SessionAdmin {
         async move { self.do_set_config_defaults(&call, &request) }.boxed()
     }
 
+    fn check_statement(
+        &self,
+        call: &Call,
+        request: CheckStatementRequest,
+    ) -> BoxFuture<'_, AdminResult<CheckStatementResponse>> {
+        let call = call.clone();
+        async move { self.do_check_statement(&call, request).await }.boxed()
+    }
+
     fn idempotency_scope(&self, call: &Call) -> String {
         let p = Who::of(call).principal;
         format!(
-            "{:?}|{:?}|{}|{:?}|{:?}",
-            p.kind, p.tenant, p.name, p.delegated_by, p.actor
+            "{:?}|{:?}|{}|{:?}|{:?}|{:?}",
+            p.kind, p.tenant, p.name, p.delegated_by, p.actor, p.acting_app
         )
     }
 

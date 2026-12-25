@@ -19,6 +19,7 @@ use krishiv_common::error::{
 };
 use krishiv_exec::python_eval::{PreparedUdf, UdfCallSpec, UdfRuntime};
 use krishiv_exec::python_relation::{PreparedRelationUdf, RelationCallSpec};
+use krishiv_memory::{MemoryPool, Reservation};
 use krishiv_plan::function::PythonEvalType;
 use std::os::fd::OwnedFd;
 
@@ -360,6 +361,25 @@ impl Drop for CancelOnDrop {
 
 impl PreparedUdf for Prepared {
     fn call(&self, args: RecordBatch) -> BoxFuture<'static, krishiv_exec::Result<ArrayRef>> {
+        self.submit(None, args)
+    }
+
+    fn call_in(
+        &self,
+        pool: &Arc<dyn MemoryPool>,
+        args: RecordBatch,
+    ) -> BoxFuture<'static, krishiv_exec::Result<ArrayRef>> {
+        self.submit(Some(Arc::clone(pool)), args)
+    }
+}
+
+impl Prepared {
+    /// One call; the worker's memory and the call's copies are charged to `memory`, its query's pool.
+    fn submit(
+        &self,
+        memory: Option<Arc<dyn MemoryPool>>,
+        args: RecordBatch,
+    ) -> BoxFuture<'static, krishiv_exec::Result<ArrayRef>> {
         let (done, result) = oneshot::channel();
         let call = Arc::new(Mutex::new(CallState {
             args: Some(args),
@@ -392,6 +412,7 @@ impl PreparedUdf for Prepared {
                         &conf,
                         &return_type,
                         &call,
+                        memory.as_ref(),
                     ),
                     // Cancelled while it was queued.
                     None => Err(OperationCanceled {}.into()),
@@ -404,12 +425,14 @@ impl PreparedUdf for Prepared {
         }
         Box::pin(async move {
             let _cancel = cancel;
-            result.await.unwrap_or_else(|_| {
+            let answer = result.await.unwrap_or_else(|_| {
                 Err(InternalError {
                     message: "a Python UDF call ended without a result".to_owned(),
                 }
                 .into())
-            })
+            });
+            // The operator has the column now, so the call's reservation of it ends.
+            answer.map(|(column, _held)| column)
         })
     }
 }
@@ -427,9 +450,10 @@ fn run(
     conf: &BTreeMap<String, String>,
     return_type: &DataType,
     call: &Mutex<CallState>,
-) -> Result<ArrayRef, KrishivError> {
+    memory: Option<&Arc<dyn MemoryPool>>,
+) -> Result<(ArrayRef, Option<Reservation>), KrishivError> {
     let max_result = pool.max_result_bytes();
-    with_worker(pool, owner, registered, artifacts, call, |worker| {
+    with_worker(pool, owner, registered, artifacts, call, memory, |worker| {
         worker.run_batch(registered.id, args, conf, return_type, max_result)
     })
 }
@@ -437,17 +461,20 @@ fn run(
 /// Runs `body` on a worker of `owner` that has `registered` loaded and reads `artifacts`, for the call `call`: a
 /// cancel kills the
 /// worker while it starts or while `body` runs, and a worker killed so is never given back (the call then
-/// ends with `OPERATION_CANCELED`). The worker is given back (or stopped) before this returns.
+/// ends with `OPERATION_CANCELED`). While it is leased its memory is charged to `memory`, the query's pool, and a
+/// worker the pool has no room for is killed (`KRISHIV_PYTHON_WORKER_MEMORY`). The worker is given back (or stopped) before this returns.
 pub(crate) fn with_worker<T>(
     pool: &Pool,
     owner: &Owner,
     registered: &Registered,
     artifacts: &ArtifactSet,
     call: &Mutex<CallState>,
+    memory: Option<&Arc<dyn MemoryPool>>,
     body: impl FnOnce(&mut Worker) -> Result<T, KrishivError>,
 ) -> Result<T, KrishivError> {
     let lock = || call.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut lease = match pool.checkout(owner, &registered.payload.python_ver, artifacts, call) {
+    let python_ver = &registered.payload.python_ver;
+    let mut lease = match pool.checkout(owner, python_ver, artifacts, call, memory) {
         Ok(lease) => lease,
         Err(e) => {
             // A start that failed (or was killed by the cancel) left its pidfd behind; that worker is reaped.
@@ -485,6 +512,16 @@ pub(crate) fn with_worker<T>(
         return Err(OperationCanceled {}.into());
     }
     drop(state);
+    let meter = lease.meter();
+    let refused = match &result {
+        Ok(_) => meter.settle().err(),
+        // The worker may have died of the refusal: that is the reason to give.
+        Err(_) => meter.refused(),
+    };
+    if let Some(e) = refused {
+        lease.discard();
+        return Err(e);
+    }
     result
 }
 

@@ -93,6 +93,9 @@ fn full_registry() -> Arc<MetricsRegistry> {
         .add_gauge("krishiv.memory.limit", Vec::new(), || Some(16))
         .unwrap();
     registry
+        .add_gauge("krishiv.python.workers.resident", Vec::new(), || Some(32))
+        .unwrap();
+    registry
         .add_gauge("krishiv.spill.disk.used", Vec::new(), || Some(0))
         .unwrap();
     registry

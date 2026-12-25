@@ -764,7 +764,12 @@ impl RestClient {
             if let Some(s) = snapshots {
                 url.query_pairs_mut().append_pair("snapshots", s.as_str());
             }
-            let headers = self.delegation_headers();
+            // A metadata-only read asks for no storage credentials.
+            let headers = if caller.metadata_only {
+                Vec::new()
+            } else {
+                self.delegation_headers()
+            };
             self.get_with(
                 &self.tokens,
                 caller,

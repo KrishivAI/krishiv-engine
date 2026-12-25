@@ -342,6 +342,8 @@ pub(crate) struct Identity {
     /// The RFC 8693 `act` claim, when present: who acts for the principal. Read only for
     /// signed act-as assertions (P3-T061 I3).
     pub(crate) act: Option<Actor>,
+    /// The app named by an `azp` claim `app:<name>`: the token was made for that app's use.
+    pub(crate) acting_app: Option<String>,
     /// The claims a delegated catalog's token exchange depends on (P3-T067 §3.3).
     pub(crate) claims: ExchangeClaims,
     /// `exp`, whole seconds since the Unix epoch.
@@ -368,7 +370,8 @@ pub(crate) struct Actor {
 /// [`JoseError::Expired`] once `exp` (plus the skew) has passed; [`JoseError::Invalid`] for a
 /// missing or non-numeric `exp`, an `nbf` still ahead, another `iss`, an `aud` without the
 /// audience, a missing, empty, too long or control-character principal, or a role claim that is
-/// not a string or an array of at most [`MAX_GROUPS`] strings.
+/// not a string or an array of at most [`MAX_GROUPS`] strings, or an `azp` that is not a
+/// string, is `gateway`, or is `app:` without a usable name.
 pub(crate) fn check_claims(
     claims: &Object,
     rules: &ClaimRules<'_>,
@@ -454,6 +457,21 @@ pub(crate) fn check_claims(
         }),
         Some(_) => return Err(JoseError::Invalid("act")),
     };
+    // `azp` (OIDC Core §2) is the client the token was issued to. An app's name limits the
+    // session; the gateway's own tokens are for the gateway and never log in here. Any other
+    // client id says nothing.
+    let acting_app = match claims.0.get("azp") {
+        None => None,
+        Some(Value::String(client)) if client == "gateway" => {
+            return Err(JoseError::Invalid("azp"));
+        }
+        Some(Value::String(client)) => match client.strip_prefix("app:") {
+            Some(app) if is_name(app) => Some(app.to_owned()),
+            Some(_) => return Err(JoseError::Invalid("azp")),
+            None => None,
+        },
+        Some(_) => return Err(JoseError::Invalid("azp")),
+    };
     let strings = |v: &Value| -> Option<Vec<String>> {
         match v {
             Value::String(s) => Some(vec![s.clone()]),
@@ -490,6 +508,7 @@ pub(crate) fn check_claims(
         groups,
         token_id,
         act,
+        acting_app,
         claims: exchange,
         exp,
         space_id: claims.0.get("space_id").cloned(),

@@ -170,6 +170,7 @@ fn query(kind: QueryEventKind) -> QueryEvent {
             principal: "someone@example.com".into(),
             delegated_by: Some("platform-sp".into()),
             actor: Some("agent-7".into()),
+            acting_app: None,
             compute_id: "c".into(),
             trace_id: None,
             tags: Vec::new(),

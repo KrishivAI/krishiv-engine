@@ -339,6 +339,7 @@ impl Host {
                     &host.registered,
                     &host.artifacts,
                     &call,
+                    None,
                     |worker| {
                         worker.source_step(&host.registered, step, blob.as_slice(), &request, max)
                     },

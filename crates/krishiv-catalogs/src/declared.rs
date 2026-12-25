@@ -304,7 +304,7 @@ fn encode_identity(key: &IdentityKey) -> String {
 pub(crate) fn rest_caller(caller: &CatalogCaller) -> RestCaller {
     let (Some(_), Some(limit_key)) = (&caller.identity.principal_id, &caller.identity.limit_key)
     else {
-        return RestCaller::server();
+        return RestCaller::server().with_metadata_only(caller.metadata_only);
     };
     let subject = caller.credential.as_ref().map(|c| {
         SubjectToken::new(
@@ -322,7 +322,8 @@ pub(crate) fn rest_caller(caller: &CatalogCaller) -> RestCaller {
         caller.authenticated_with(),
         subject,
     )
-    .with_actor(caller.identity.actor.clone());
+    .with_actor(caller.identity.actor.clone())
+    .with_metadata_only(caller.metadata_only);
     match &caller.identity.name {
         Some(name) => user.with_act_as_user(name.clone()),
         None => user,

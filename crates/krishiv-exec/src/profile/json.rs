@@ -523,7 +523,8 @@ fn operator_of(v: &Value) -> R<(OperatorId, OperatorEntry)> {
     ))
 }
 
-/// The query's memory; the scan decode members only when not 0.
+/// The query's memory; the scan decode and Python worker members only when
+/// not 0.
 fn memory_json(m: &QueryMemory) -> Value {
     let mut v = json!({
         "limit_bytes": m.limit,
@@ -533,6 +534,7 @@ fn memory_json(m: &QueryMemory) -> Value {
         for (key, n) in [
             ("scan_unreserved_peak_bytes", m.scan_unreserved_peak),
             ("scan_revoked_bytes", m.scan_revoked),
+            ("python_worker_peak_bytes", m.python_worker_peak),
         ] {
             if n > 0 {
                 o.insert(key.to_owned(), n.into());
@@ -553,6 +555,7 @@ fn memory_of(q: &Map<String, Value>) -> R<QueryMemory> {
         peak_reserved: u64_of(m, "peak_reserved_bytes")?,
         scan_unreserved_peak: opt_u64(m, "scan_unreserved_peak_bytes")?.unwrap_or(0),
         scan_revoked: opt_u64(m, "scan_revoked_bytes")?.unwrap_or(0),
+        python_worker_peak: opt_u64(m, "python_worker_peak_bytes")?.unwrap_or(0),
     })
 }
 

@@ -69,6 +69,9 @@ pub struct ActAs {
     pub groups: Vec<String>,
     /// The end user's tenant, if the caller named one.
     pub tenant: Option<String>,
+    /// The app the end user signed in to, from a signed assertion's `azp` claim (see
+    /// [`Principal::acting_app`]).
+    pub acting_app: Option<String>,
 }
 
 impl ActAs {
@@ -79,6 +82,7 @@ impl ActAs {
             user: user.into(),
             groups: Vec::new(),
             tenant: None,
+            acting_app: None,
         }
     }
 
@@ -96,18 +100,27 @@ impl ActAs {
         self
     }
 
+    /// This request for the end user signed in to the app `app`.
+    #[must_use]
+    pub fn with_acting_app(mut self, app: Option<String>) -> Self {
+        self.acting_app = app;
+        self
+    }
+
     /// Whether the name, groups and tenant are usable names, and the groups not too many.
     pub(crate) fn is_well_formed(&self) -> bool {
         is_name(&self.user)
             && self.groups.len() <= MAX_GROUPS
             && self.groups.iter().all(|g| is_name(g))
             && self.tenant.as_deref().is_none_or(is_name)
+            && self.acting_app.as_deref().is_none_or(is_name)
     }
 
     /// Whether it asks for nothing but `caller` itself (rule 1: no right needed).
     fn is_self(&self, caller: &Principal) -> bool {
         self.user == caller.name
             && self.groups.is_empty()
+            && self.acting_app.is_none()
             && self
                 .tenant
                 .as_ref()
@@ -286,6 +299,8 @@ pub enum Denial {
     NoImpersonation,
     /// A platform tag whose key is not in the caller's `platformTags` list.
     TagNotAllowed,
+    /// The caller's token was made for an app: an app's session acts for its own person only.
+    AppSession,
 }
 
 impl Denial {
@@ -296,6 +311,7 @@ impl Denial {
             Self::NoPrivilege => "no_privilege",
             Self::NotAllowed => "not_allowed",
             Self::Chained => "chained",
+            Self::AppSession => "app_session",
             Self::UntrustedChannel => "untrusted_channel",
             Self::Malformed => "malformed",
             Self::OtherTenant => "other_tenant",
@@ -349,13 +365,27 @@ pub(crate) fn may_impersonate(
     caller: &Authenticated,
     now: SystemTime,
 ) -> Result<(), Denial> {
+    holds(principals, caller, PrincipalPrivilege::Impersonate, now)
+}
+
+/// Whether `caller` itself holds `privilege` at `now`: the rules of [`may_impersonate`] for any
+/// privilege a principal holds by name.
+pub(crate) fn holds(
+    principals: &PrincipalTable,
+    caller: &Authenticated,
+    privilege: PrincipalPrivilege,
+    now: SystemTime,
+) -> Result<(), Denial> {
     let me = &caller.principal;
     if me.delegated_by.is_some() {
         return Err(Denial::Chained);
     }
+    if me.acting_app.is_some() {
+        return Err(Denial::AppSession);
+    }
     let rights = principals
         .get(&me.name)
-        .filter(|r| r.has(PrincipalPrivilege::Impersonate) && me.kind == PrincipalKind::Service)
+        .filter(|r| r.has(privilege) && me.kind == PrincipalKind::Service)
         .ok_or(Denial::NoPrivilege)?;
     if rights.expired_at(now) {
         return Err(Denial::Expired);
@@ -376,6 +406,9 @@ pub(crate) fn decide(
     let me = &caller.principal;
     if me.delegated_by.is_some() {
         return Decision::Denied(Denial::Chained);
+    }
+    if me.acting_app.is_some() {
+        return Decision::Denied(Denial::AppSession);
     }
     if act_as.is_self(me) {
         return Decision::Itself;
@@ -408,6 +441,7 @@ pub(crate) fn decide(
         Principal::new(act_as.user.clone(), PrincipalKind::User).with_delegator(me.name.clone());
     principal.groups.clone_from(&act_as.groups);
     principal.tenant.clone_from(&me.tenant);
+    principal.acting_app.clone_from(&act_as.acting_app);
     // The groups are the caller's claim, so the role they give is capped at the caller's own
     // (review M2): impersonating never yields more than the caller has.
     let role = caller

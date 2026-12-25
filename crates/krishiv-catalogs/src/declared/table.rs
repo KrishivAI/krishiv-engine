@@ -121,8 +121,9 @@ struct Loaded {
     vended: Option<Arc<VendedAnswer>>,
 }
 
-/// A `loadTable` cache key: the identity, the namespace and the table as asked.
-type Key = (IdentityKey, Vec<String>, String);
+/// A `loadTable` cache key: the identity, the namespace and the table as asked, and whether only
+/// metadata was asked for (such an answer has no vended part, so a query never takes it).
+type Key = (IdentityKey, Vec<String>, String, bool);
 
 /// The `loadTable` cache, shared with the commit endpoints of the tables it served.
 type SharedCache = Arc<Mutex<HashMap<Key, (Instant, Arc<Loaded>)>>>;
@@ -178,7 +179,12 @@ impl RestCatalog {
     /// catalog, per catalog otherwise (§3.5).
     fn key(&self, caller: &CatalogCaller, namespace: &[String], name: &str) -> Key {
         let identity = cache_identity(&caller.identity, &self.name, self.delegated);
-        (identity, namespace.to_vec(), name.to_owned())
+        (
+            identity,
+            namespace.to_vec(),
+            name.to_owned(),
+            caller.metadata_only,
+        )
     }
 
     /// Design §4.1: an Iceberg metadata table of a declared table (`cat.ns.t.files`) is refused,
@@ -266,7 +272,7 @@ impl RestCatalog {
         else {
             return Ok(None);
         };
-        let loaded = Arc::new(self.keep(namespace, name, found, drops)?);
+        let loaded = Arc::new(self.keep(namespace, name, found, drops, caller.metadata_only)?);
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         // A `REFRESH TABLE` since the request (any table's, as in the vended cache), or a commit or refresh that
         // moved the epoch while this load ran: this answer serves its own query only, so no later query reuses
@@ -298,6 +304,7 @@ impl RestCatalog {
         name: &str,
         found: LoadedTable,
         drops: u64,
+        metadata_only: bool,
     ) -> Result<Loaded, KrishivError> {
         let what = self.relation(namespace, name);
         let Some(metadata_location) = found.metadata_location.clone() else {
@@ -305,7 +312,7 @@ impl RestCatalog {
         };
         let signing = asks_for_signing(&found);
         let store_endpoint = named_store_endpoint(&found);
-        let vended = (self.storage == CatalogStorage::Vended)
+        let vended = (self.storage == CatalogStorage::Vended && !metadata_only)
             .then(|| Arc::new(VendedAnswer::of_table(&found, drops, self.vended.now())));
         // A format version Krishiv does not read keeps its own error, which names the version.
         let metadata =
@@ -336,7 +343,7 @@ impl RestCatalog {
         (self.storage == CatalogStorage::Vended).then(|| VendedRead {
             cache: Arc::clone(&self.vended),
             key: {
-                let (identity, namespace, name) = self.key(caller, namespace, name);
+                let (identity, namespace, name, _) = self.key(caller, namespace, name);
                 (self.instance, identity, namespace, name, op)
             },
             identity: caller.identity.clone(),
@@ -536,7 +543,7 @@ impl CallerCatalog for RestCatalog {
         self.cache
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .retain(|(_, ns, name), _| !(ns == &id.namespace && name == &id.name));
+            .retain(|(_, ns, name, _), _| !(ns == &id.namespace && name == &id.name));
         self.epoch.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -955,7 +962,7 @@ async fn off_workers<T: Send + 'static>(
 /// (`RestCatalog::loaded` compares the epoch under the same lock).
 fn invalidate_table(cache: &SharedCache, epoch: &AtomicU64, namespace: &[String], table: &str) {
     let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
-    cache.retain(|(_, ns, name), _| !(ns.as_slice() == namespace && name == table));
+    cache.retain(|(_, ns, name, _), _| !(ns.as_slice() == namespace && name == table));
     epoch.fetch_add(1, Ordering::SeqCst);
 }
 

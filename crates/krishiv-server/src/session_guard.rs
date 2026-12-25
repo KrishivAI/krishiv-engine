@@ -115,6 +115,22 @@ impl SessionGuard {
                 Err(f) if f.is_retryable() => return Err(Refusal::Unavailable),
                 Err(_) => return Err(Refusal::Unauthenticated),
             };
+            // An app session (DP-E2) runs statements, and has no use for the console, the admin
+            // APIs or the metrics, whatever role the person holds: every route, reads included.
+            if let Some(app) = &authenticated.principal.acting_app {
+                tracing::warn!(
+                    target: "krishiv::audit",
+                    principal = %authenticated.principal.name,
+                    acting_app = %app,
+                    surface = surface.as_str(),
+                    error_class = "KRISHIV_INSUFFICIENT_PERMISSIONS",
+                    "an app session is refused this surface"
+                );
+                if let Some(d) = &self.denials {
+                    d.record(surface, Privilege::Usage);
+                }
+                return Err(Refusal::Denied);
+            }
             // A confirmed program is only as good as the platform's answer for the person it names,
             // and no route here asks for one: where any caller will do, it is held to `MONITOR`,
             // which it never has (it has no role), so the refusal is recorded like every other.
@@ -181,6 +197,11 @@ mod tests {
                     Method::Mtls,
                 )
                 .with_program(ConfirmedProgram::new("spiffe://i/p/r", b"leaf"))),
+                Some("app") => Ok(Authenticated::new(
+                    Principal::new("ana", PrincipalKind::User).with_acting_app("app:sales"),
+                    Some(Role::Admin),
+                    Method::Oidc,
+                )),
                 Some(t) => Role::parse(t)
                     .map(|r| {
                         Authenticated::new(
@@ -242,6 +263,24 @@ mod tests {
         ] {
             assert_eq!(
                 check(Some("program"), access).await,
+                Err(Refusal::Denied),
+                "{access:?}"
+            );
+        }
+    }
+
+    /// Not even where the person it acts for is an administrator.
+    #[tokio::test]
+    async fn an_app_is_refused_on_every_route() {
+        for access in [
+            Access::Authenticated,
+            Access::Metrics,
+            Access::Monitor,
+            Access::Operate,
+            Access::Manage,
+        ] {
+            assert_eq!(
+                check(Some("app"), access).await,
                 Err(Refusal::Denied),
                 "{access:?}"
             );

@@ -344,6 +344,7 @@ impl Session {
     /// Asks the policy about writing checkpoint files under `dir`: the canonical directory it was
     /// asked about, the one to write to.
     async fn authorize_checkpoint_dir(&self, dir: &Path) -> Result<CheckedDir, KrishivError> {
+        self.refuse_app(StatementClass::Write, "a checkpoint to a directory")?;
         self.authorize_path(
             dir,
             &[Privilege::Modify, Privilege::Create],

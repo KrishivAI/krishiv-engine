@@ -12,9 +12,9 @@ use super::action::{self, Action};
 use super::idempotency::{Idempotency, MAX_ID_LEN, Run};
 use super::{
     AdminApi, AdminError, AdminResult, Call, CancelQueriesByTagRequest, CancelQueryRequest,
-    DrainRequest, GetCapabilitiesRequest, GetConfigRequest, GetDrainStatusRequest,
-    GetReadinessRequest, GetResourceGroupConfigRequest, GetVersionRequest, KillSessionRequest,
-    ListQueriesRequest, ListResourceGroupsRequest, ListSessionsRequest,
+    CheckStatementRequest, DrainRequest, GetCapabilitiesRequest, GetConfigRequest,
+    GetDrainStatusRequest, GetReadinessRequest, GetResourceGroupConfigRequest, GetVersionRequest,
+    KillSessionRequest, ListQueriesRequest, ListResourceGroupsRequest, ListSessionsRequest,
     ReloadResourceGroupConfigRequest, ReplaceResourceGroupConfigRequest, ResumeServingRequest,
     SetConfigDefaultsRequest, ValidateResourceGroupConfigRequest,
 };
@@ -239,6 +239,10 @@ impl Core {
             "SetConfigDefaults" => {
                 let r = SetConfigDefaultsRequest::decode(request).map_err(bad)?;
                 Ok(api.set_config_defaults(call, r).await?.encode_to_vec())
+            }
+            "CheckStatement" => {
+                let r = CheckStatementRequest::decode(request).map_err(bad)?;
+                Ok(api.check_statement(call, r).await?.encode_to_vec())
             }
             other => Err(AdminError::internal(format!("no handler for {other}"))),
         }

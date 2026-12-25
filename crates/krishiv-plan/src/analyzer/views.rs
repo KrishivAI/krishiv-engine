@@ -193,6 +193,118 @@ pub fn locate_views(root: &LogicalPlan, mut views: Vec<ViewExpansion>) -> Vec<Vi
     views
 }
 
+/// A table or view a resolved plan reads, and the views between the query and it ([`reads_through`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ReadThrough {
+    /// The name's parts, as the plan holds them.
+    pub name: Vec<String>,
+    /// Whether it is a view the query reads.
+    pub view: bool,
+    /// The views it is read through, outermost first; empty when the query names it. `None` when one of
+    /// them cannot be told from another view.
+    pub via: Option<Vec<Vec<String>>>,
+}
+
+/// Every table and view the resolved plan `root` reads, once per chain of `views` it is read through. What a
+/// `SQL SECURITY DEFINER` view reads is left out: its caller may not see it.
+#[must_use]
+pub fn reads_through(
+    root: &LogicalPlan,
+    views: &[ViewExpansion],
+) -> std::collections::BTreeSet<ReadThrough> {
+    let mut reads = std::collections::BTreeSet::new();
+    // The chains met: a view (an index into `views`), whether another view has the same key, and the chain
+    // it is in. A node shared by two chains is walked once for each, so `seen` holds the chain too.
+    let mut chains: Vec<(usize, bool, Option<usize>)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = vec![(Node::Plan(root), None)];
+    let mut next = Vec::new();
+    while let Some((node, outer)) = stack.pop() {
+        if !seen.insert((node.key(), outer)) {
+            continue;
+        }
+        let mut inner = outer;
+        if let Node::Plan(p) = node {
+            match &p.node {
+                PlanNode::SubqueryAlias { alias, .. } => {
+                    let is_rename = up(&chains, outer)
+                        .any(|(v, _)| views.get(v).is_some_and(|v| v.is_at(alias, p.origin)));
+                    if !is_rename
+                        && let Some((at, view)) = views
+                            .iter()
+                            .enumerate()
+                            .find(|(_, v)| v.is_at(alias, p.origin))
+                    {
+                        let mut same_key = views.iter().filter(|v| v.is_at(alias, p.origin));
+                        let ambiguous =
+                            same_key.any(|v| v.name != view.name || v.security != view.security);
+                        reads.insert(ReadThrough {
+                            name: view.name.clone(),
+                            view: true,
+                            via: via(&chains, views, outer).filter(|_| !ambiguous),
+                        });
+                        let hidden = views.iter().any(|v| {
+                            v.is_at(alias, p.origin) && v.security == ViewSecurity::Definer
+                        });
+                        if hidden {
+                            continue;
+                        }
+                        let chain = (at, ambiguous, outer);
+                        let known = chains.iter().position(|c| *c == chain);
+                        inner = Some(known.unwrap_or_else(|| {
+                            chains.push(chain);
+                            chains.len() - 1
+                        }));
+                    }
+                }
+                PlanNode::Scan(scan) => {
+                    if let crate::plan::ReadSource::Table { name, .. } = &scan.source {
+                        reads.insert(ReadThrough {
+                            name: name.clone(),
+                            view: false,
+                            via: via(&chains, views, outer),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        children(node, &mut next);
+        stack.extend(next.drain(..).rev().map(|c| (c, inner)));
+    }
+    reads
+}
+
+/// The views of the chain `at` and of those it is in, innermost first, with whether each is ambiguous.
+fn up(
+    chains: &[(usize, bool, Option<usize>)],
+    mut at: Option<usize>,
+) -> impl Iterator<Item = (usize, bool)> {
+    std::iter::from_fn(move || {
+        let &(view, ambiguous, outer) = chains.get(at?)?;
+        at = outer;
+        Some((view, ambiguous))
+    })
+}
+
+/// The view names of the chain `at`, outermost first, or `None` when one is ambiguous.
+fn via(
+    chains: &[(usize, bool, Option<usize>)],
+    views: &[ViewExpansion],
+    at: Option<usize>,
+) -> Option<Vec<Vec<String>>> {
+    let mut names = up(chains, at)
+        .map(|(view, ambiguous)| {
+            views
+                .get(view)
+                .filter(|_| !ambiguous)
+                .map(|v| v.name.clone())
+        })
+        .collect::<Option<Vec<_>>>()?;
+    names.reverse();
+    Some(names)
+}
+
 /// Whether the view node chain from `at` up holds a node `alias` at `origin`.
 fn nested(
     enclosing: &[(&str, Origin, Option<usize>)],
@@ -207,4 +319,149 @@ fn nested(
         at = up;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::origin::{SourceId, Span};
+    use crate::plan::{ReadSource, Scan};
+
+    fn at(n: u32) -> Origin {
+        Origin::sql(SourceId(0), Span::new(n, n + 1))
+    }
+
+    fn scan(table: &str) -> LogicalPlan {
+        LogicalPlan::new(PlanNode::Scan(Scan {
+            source: ReadSource::table(vec![table.to_owned()], std::collections::BTreeMap::new()),
+            output: Vec::new(),
+            version: None,
+            variant_requests: Vec::new(),
+        }))
+    }
+
+    /// `input` read as the view `name`, at the origin `n`.
+    fn read(name: &str, n: u32, input: LogicalPlan) -> LogicalPlan {
+        input.alias(name).with_origin(at(n))
+    }
+
+    fn view(name: &str, alias: &str, n: u32, security: ViewSecurity) -> ViewExpansion {
+        ViewExpansion::new(
+            vec![name.to_owned()],
+            alias.to_owned(),
+            at(n),
+            security,
+            true,
+        )
+    }
+
+    fn both(left: Arc<LogicalPlan>, right: Arc<LogicalPlan>) -> LogicalPlan {
+        LogicalPlan::new(PlanNode::Join {
+            left,
+            right,
+            kind: crate::JoinKind::Cross,
+            condition: crate::JoinCondition::None,
+        })
+    }
+
+    /// Each read as `name <- outer/inner`, views marked `*`, an unknown chain `?`.
+    fn text(root: &LogicalPlan, views: &[ViewExpansion]) -> Vec<String> {
+        reads_through(root, views)
+            .into_iter()
+            .map(|r| {
+                let via = r.via.map_or_else(
+                    || "?".to_owned(),
+                    |v| v.iter().map(|n| n.join(".")).collect::<Vec<_>>().join("/"),
+                );
+                let mark = if r.view { "*" } else { "" };
+                format!("{}{mark} <- {via}", r.name.join("."))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_table_read_directly_and_through_a_view_is_two_reads() {
+        let root = both(Arc::new(scan("t")), Arc::new(read("v", 1, scan("t"))));
+        let views = [view("v", "v", 1, ViewSecurity::Invoker)];
+        assert_eq!(text(&root, &views), ["t <- ", "t <- v", "v* <- "]);
+    }
+
+    #[test]
+    fn nested_views_are_named_outermost_first() {
+        let root = read("outer", 1, read("inner", 2, scan("t")));
+        let views = [
+            view("outer", "outer", 1, ViewSecurity::Invoker),
+            view("inner", "inner", 2, ViewSecurity::Temporary),
+        ];
+        assert_eq!(
+            text(&root, &views),
+            ["inner* <- outer", "outer* <- ", "t <- outer/inner"]
+        );
+    }
+
+    #[test]
+    fn a_node_shared_by_two_views_is_read_through_each() {
+        let shared = Arc::new(scan("t"));
+        let over = |name: &str, n| {
+            Arc::new(
+                LogicalPlan::new(PlanNode::SubqueryAlias {
+                    input: Arc::clone(&shared),
+                    alias: name.to_owned(),
+                    columns: Vec::new(),
+                })
+                .with_origin(at(n)),
+            )
+        };
+        let root = both(over("v", 1), over("w", 2));
+        let views = [
+            view("v", "v", 1, ViewSecurity::Invoker),
+            view("w", "w", 2, ViewSecurity::Invoker),
+        ];
+        assert_eq!(
+            text(&root, &views),
+            ["t <- v", "t <- w", "v* <- ", "w* <- "]
+        );
+    }
+
+    /// The caller may not see what a definer view reads, also when a view it may see is around it.
+    #[test]
+    fn a_definer_view_hides_what_it_reads() {
+        let root = read("outer", 1, read("d", 2, read("inner", 3, scan("secret"))));
+        let views = [
+            view("outer", "outer", 1, ViewSecurity::Invoker),
+            view("d", "d", 2, ViewSecurity::Definer),
+            view("inner", "inner", 3, ViewSecurity::Invoker),
+        ];
+        assert_eq!(text(&root, &views), ["d* <- outer", "outer* <- "]);
+    }
+
+    /// Two views at one alias and origin cannot be told apart, so neither is named as the way to a table.
+    #[test]
+    fn a_view_that_cannot_be_told_from_another_gives_no_chain() {
+        let root = read("v", 1, scan("t"));
+        let views = [
+            view("a.v", "v", 1, ViewSecurity::Invoker),
+            view("b.v", "v", 1, ViewSecurity::Invoker),
+        ];
+        let reads = text(&root, &views);
+        assert!(reads.contains(&"t <- ?".to_owned()), "{reads:?}");
+        assert!(!reads.contains(&"t <- ".to_owned()), "{reads:?}");
+        // One of the two is a definer view: nothing under it is shown.
+        let views = [
+            view("a.v", "v", 1, ViewSecurity::Invoker),
+            view("b.v", "v", 1, ViewSecurity::Definer),
+        ];
+        let reads = text(&root, &views);
+        assert!(!reads.iter().any(|r| r.starts_with("t ")), "{reads:?}");
+    }
+
+    /// The rename inside a view whose query repeats a column name has the view's alias and origin.
+    #[test]
+    fn the_rename_inside_a_view_is_not_another_read() {
+        let root = read("v", 1, read("v", 1, scan("t")));
+        let views = [view("v", "v", 1, ViewSecurity::Invoker)];
+        assert_eq!(text(&root, &views), ["t <- v", "v* <- "]);
+    }
 }

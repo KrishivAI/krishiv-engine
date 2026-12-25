@@ -92,6 +92,7 @@ fn allowed(name: &str, actor: Option<&str>) -> AccessCheckAnswer {
             role: "user".to_owned(),
         }),
         actor: actor.map(str::to_owned),
+        delegated_by: None,
         grant: None,
     }
 }
