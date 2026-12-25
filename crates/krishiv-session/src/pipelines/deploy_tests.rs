@@ -808,6 +808,78 @@ async fn client_code_is_refused_with_its_own_class_for_a_user_who_is_not_the_own
     refused(&f.session, request, "KRISHIV_UNSUPPORTED_FEATURE").await;
 }
 
+/// A Python runtime that counts the `analyze` calls it is asked for and runs nothing.
+#[derive(Debug, Default)]
+struct CountsAnalyze(std::sync::atomic::AtomicUsize);
+
+impl krishiv_exec::python_eval::UdfRuntime for CountsAnalyze {
+    fn prepare(
+        &self,
+        spec: &krishiv_exec::python_eval::UdfCallSpec,
+    ) -> krishiv_exec::Result<Arc<dyn krishiv_exec::python_eval::PreparedUdf>> {
+        Err(not_available(&spec.name, spec.version))
+    }
+
+    fn analyze_udtf(
+        &self,
+        spec: &krishiv_exec::python_udtf::UdtfAnalyzeSpec,
+    ) -> futures::future::BoxFuture<
+        'static,
+        krishiv_exec::Result<krishiv_exec::python_udtf::UdtfAnalysis>,
+    > {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let error = not_available(&spec.name, spec.version);
+        Box::pin(std::future::ready(Err(error)))
+    }
+}
+
+fn not_available(name: &str, version: u32) -> KrishivError {
+    krishiv_common::error::KrishivUdfNotAvailable {
+        name: name.to_owned(),
+        version: version.to_string(),
+    }
+    .into()
+}
+
+#[tokio::test]
+async fn non_owner_deploy_with_udtf_analyze_runs_no_code() {
+    let f = Fixture::new().await;
+    deploy(
+        &f.session,
+        f.request("p", vec![mv("m", "SELECT k FROM src")]),
+    )
+    .await;
+    // Without a return type the function's own `analyze` gives the schema.
+    let udtf = crate::python_udfs::PythonUdtfDef {
+        name: "mine".to_owned(),
+        eval_type: krishiv_plan::PythonEvalType::TableUdf,
+        return_type: None,
+        deterministic: true,
+    };
+    let version = crate::python_udfs::ANONYMOUS_VERSION_BIT | 1;
+    let call = crate::python_udfs::anonymous_udtf_name(&udtf, version).unwrap();
+    let sql = format!("SELECT * FROM session.`{call}`(1)");
+    let user = f.as_user("ann", &[]);
+    let runtime = Arc::new(CountsAnalyze::default());
+    let count = || runtime.0.load(std::sync::atomic::Ordering::SeqCst);
+    user.set_python_udf_runtime(Arc::<CountsAnalyze>::clone(&runtime));
+
+    refused(
+        &user,
+        f.request("p", vec![mv("m", &sql)]),
+        "KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER",
+    )
+    .await;
+    assert_eq!(count(), 0, "the refused deploy ran `analyze`");
+
+    // The same text in a query of the same session does reach `analyze`.
+    let frame = user.sql(&sql).await;
+    if let Ok(frame) = frame {
+        frame.schema().await.unwrap_err();
+    }
+    assert_eq!(count(), 1, "the query did not run `analyze`");
+}
+
 #[tokio::test]
 async fn versions_past_the_deployment_retention_are_dropped() {
     let f = Fixture::new().await;
