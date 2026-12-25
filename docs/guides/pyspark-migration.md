@@ -92,6 +92,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`mapInPandas` and `mapInArrow` results unlike the declared schema](../concepts/known-differences.md#mapinpandas-and-mapinarrow-results-unlike-the-declared-schema) |
 | [`arrow_udf` results that are not a `pyarrow.Array`](../concepts/known-differences.md#arrow_udf-results-that-are-not-a-pyarrowarray) |
 | [Python UDF workers per session (server mode)](../concepts/known-differences.md#python-udf-workers-per-session-server-mode) |
+| [Named arguments of a Python UDF under the Spark 3.5 profile](../concepts/known-differences.md#named-arguments-of-a-python-udf-under-the-spark-35-profile) |
 | [Python UDF calls over Spark Connect](../concepts/known-differences.md#python-udf-calls-over-spark-connect) |
 | [Python artifacts in server mode](../concepts/known-differences.md#python-artifacts-in-server-mode) |
 | [Python table functions (UDTFs)](../concepts/known-differences.md#python-table-functions-udtfs) |
