@@ -10,7 +10,7 @@ use krishiv_exec::exchange::stream::BarrierFrame;
 use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_state::StateSnapshot;
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{EpochContext, WatermarkView};
+use krishiv_types::stream::{EpochContext, NoDataEpoch, WatermarkView};
 
 use crate::context::StreamTaskContext;
 
@@ -26,7 +26,7 @@ pub trait StreamStateOp: Send + Sync {
     /// Async, before [`process`](Self::process): reads the committed state that `batch` (of input
     /// `input`) touches, a sorted `multi_get` or a range scan, and pins it in `local`.
     ///
-    /// `budget` is the bytes this call may pin, from the task's memory reservation. An operator
+    /// `budget` is the bytes this call may pin; the task driver passes a fixed slice size. An operator
     /// whose state for one batch can pass it stops there and returns [`PrefetchStep::More`]; one
     /// that needs no slices ignores the budget and returns [`PrefetchStep::Ready`].
     ///
@@ -70,6 +70,12 @@ pub trait StreamStateOp: Send + Sync {
         target: usize,
         local: &'a mut LocalState,
     ) -> BoxFuture<'a, Result<usize>>;
+
+    /// When this operator asks for an epoch with no new data (S2 R8). The default is
+    /// [`NoDataEpoch::Never`].
+    fn no_data_epoch(&self) -> NoDataEpoch {
+        NoDataEpoch::Never
+    }
 }
 
 /// How far one [`StreamStateOp::prefetch`] got.
@@ -106,8 +112,12 @@ pub enum EmitStep {
     Batch(Batch),
     /// No output in this step (e.g. a state flush); call again.
     Continue,
-    /// Out of memory: the driver spills, then calls again.
-    NeedMemory,
+    /// Out of memory: the driver spills this operator's cache, reserves `bytes` when that freed
+    /// nothing, then calls again (as krishiv-exec's `NeedMemory { bytes }`).
+    NeedMemory {
+        /// The bytes the step needs.
+        bytes: usize,
+    },
     /// Emission for the trigger ended; checkpoint barriers carry the state snapshots.
     Done(Option<Vec<StateSnapshot>>),
 }

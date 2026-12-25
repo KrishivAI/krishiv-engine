@@ -246,7 +246,7 @@ impl Run {
             match step.expect("a barrier") {
                 EmitStep::Batch(batch) => batches.push(batch.data().clone()),
                 EmitStep::Continue => {}
-                EmitStep::NeedMemory => panic!("the pool has no limit"),
+                EmitStep::NeedMemory { .. } => panic!("the pool has no limit"),
                 EmitStep::Done(snapshots) => {
                     return Emitted {
                         batches,

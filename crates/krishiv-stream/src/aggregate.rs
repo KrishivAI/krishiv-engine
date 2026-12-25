@@ -438,11 +438,11 @@ impl StreamAggregate {
         Ok(output.map(Batch::new))
     }
 
-    /// Makes the group of an aggregate without grouping keys when no state row of it exists; `false` when memory is
-    /// short.
-    async fn seed(&self, task: &mut Task) -> Result<bool> {
+    /// Makes the group of an aggregate without grouping keys when no state row of it exists; returns the bytes that are
+    /// missing when memory is short.
+    async fn seed(&self, task: &mut Task) -> Result<Option<usize>> {
         if task.seeded || !self.spec.key_types.is_empty() || !task.owns_empty_key() {
-            return Ok(true);
+            return Ok(None);
         }
         let key = (self.state_keys(&[], 1, &task.groups)?.pop())
             .ok_or_else(|| internal("the empty key has no state key"))?;
@@ -453,15 +453,17 @@ impl StreamAggregate {
                 let empty = Batch::new(RecordBatch::new_empty(input));
                 task.cursor = Some(Cursor { num_rows: 0, found });
                 let folded = self.fold(&empty, task);
+                let held = task.scratch.memory.size();
                 task.scratch.release();
                 task.cursor = None;
-                if matches!(folded?, OperatorOutput::NeedMemory { .. }) {
-                    return Ok(false);
+                if let OperatorOutput::NeedMemory { bytes } = folded? {
+                    // The retry asks again for what was released here.
+                    return Ok(Some(held + bytes));
                 }
             }
         }
         task.seeded = true;
-        Ok(true)
+        Ok(None)
     }
 
     async fn barrier(&self, frame: BarrierFrame, task: &mut Task) -> Result<EmitStep> {
@@ -477,8 +479,8 @@ impl StreamAggregate {
                     frame.epoch.0, task.epoch
                 )));
             }
-            if !self.seed(task).await? {
-                return Ok(EmitStep::NeedMemory);
+            if let Some(bytes) = self.seed(task).await? {
+                return Ok(EmitStep::NeedMemory { bytes });
             }
             task.emission = Some(match self.spec.output {
                 StreamAggregateOutput::Update => Emission::Update(None),
@@ -496,9 +498,17 @@ impl StreamAggregate {
             }
             None => Ok(None),
         };
+        let held = task.scratch.memory.size();
         task.scratch.release();
-        if let Some(step) = step? {
-            return Ok(step);
+        match step? {
+            // The retry asks again for what was released here.
+            Some(EmitStep::NeedMemory { bytes }) => {
+                return Ok(EmitStep::NeedMemory {
+                    bytes: held + bytes,
+                });
+            }
+            Some(step) => return Ok(step),
+            None => {}
         }
         task.emission = None;
         task.touched.clear();
@@ -530,7 +540,9 @@ impl StreamAggregate {
             return Ok(None);
         };
         let Some(batch) = self.results(&entries, 0, &mut task.scratch)? else {
-            return Ok(Some(EmitStep::NeedMemory));
+            return Ok(Some(EmitStep::NeedMemory {
+                bytes: task.scratch.refused,
+            }));
         };
         task.emission = Some(Emission::Update(Some(last)));
         Ok(Some(EmitStep::Batch(batch)))
@@ -578,7 +590,9 @@ impl StreamAggregate {
         }
         let rows: Vec<_> = entries.iter().map(|(key, value)| (key, value)).collect();
         let Some(batch) = self.results(&rows, bytes, &mut task.scratch)? else {
-            return Ok(Some(EmitStep::NeedMemory));
+            return Ok(Some(EmitStep::NeedMemory {
+                bytes: task.scratch.refused,
+            }));
         };
         task.emission = Some(Emission::Complete(group, from));
         Ok(Some(EmitStep::Batch(batch)))

@@ -1033,6 +1033,9 @@ impl Instantiation<'_> {
             | PhysNode::StreamRecomputeGroups(_) => Err(internal(
                 "a stream plan node reached batch instantiation".to_owned(),
             )),
+            PhysNode::StreamLookupJoin(_) => Err(internal(
+                "a stream lookup join reached batch instantiation".to_owned(),
+            )),
             PhysNode::PythonEval { .. } => self.python_eval(n),
             PhysNode::PythonMap { .. }
             | PhysNode::PythonGroupMap { .. }

@@ -751,6 +751,7 @@ impl Decoder {
                 PhysNode::StreamRecomputeGroups(self.stream_aggregate(a)?)
             }
             Kind::StreamDistinct(d) => self.stream_distinct(d)?,
+            Kind::StreamLookupJoin(j) => self.stream_lookup_join(j)?,
             Kind::SortMergeJoin(j) => PhysNode::SortMergeJoin(self.merge_join(j)?),
             Kind::NestedLoopJoin(j) => PhysNode::NestedLoopJoin(NestedLoopPlan {
                 probe: self.boxed(j.probe)?,

@@ -168,6 +168,7 @@ registry! {
     (legacy_time_parser_files, LegacyTimeParserFiles, POST_MIGRATION_READER_VERSION, Semantic, "A scan of JSON or CSV files or of a catalog table, or a write of JSON or CSV files or into a table, under `spark.sql.legacy.timeParserPolicy = LEGACY`: dates and timestamps read and write with `FastDateFormat` patterns and the lenient fallback. The policy travels as a scan or write option, which a reader without the feature (0.3.0) ignores, reading and writing as `CORRECTED`."),
     (limit_offset, LimitOffset, 3, Semantic, "A `Limit` that skips leading rows (a nonzero offset)."),
     (local_relation_source, LocalRelationSource, POST_MIGRATION_READER_VERSION, Semantic, "A read of Arrow data held in the session's relation store (`ReadSource::Local`, Spark's `LocalRelation`), named by content hash; the data is not in the plan. A reader without it has no way to read the relation."),
+    (lookup_join_v1, LookupJoinV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamLookupJoin` node: a stream plan's processing-time join with a lookup source, with its calls, retries and cache (0.4 S18 part B)."),
     (map_key_dedup_policy, MapKeyDedupPolicy, POST_MIGRATION_READER_VERSION, Semantic, "The session's map-key dedup policy (`LAST_WIN`); without it a worker keeps the first value on duplicate map keys."),
     (mode_regr_bit_listagg_aggs, ModeRegrBitListaggAggs, POST_MIGRATION_READER_VERSION, Semantic, "The `mode`, regression (`regr_*`), bitwise (`bit_and`, `bit_or`, `bit_xor`), `listagg`/`string_agg` and `try_sum`/`try_avg` aggregates."),
     (moment_aggregates, MomentAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The moment aggregates (`stddev_samp`, `stddev_pop`, `var_samp`, `var_pop`, `skewness`, `kurtosis`, `corr`, `covar_samp`, `covar_pop`)."),
@@ -621,6 +622,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             PhysNode::StreamDedup(_) => Some(Feature::StreamDedupV1),
             PhysNode::StreamLimit(_) => Some(Feature::StreamLimitV1),
             PhysNode::StreamTopN(_) => Some(Feature::StreamTopnV1),
+            PhysNode::StreamLookupJoin(_) => Some(Feature::LookupJoinV1),
             PhysNode::CollectMetrics { .. } => Some(Feature::Observe),
             PhysNode::PythonAggregate {
                 window: Some(_), ..
@@ -1016,9 +1018,14 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
                 .iter()
                 .for_each(|field| visit_arrow_field(field, f));
         }
-        // A stream exchange writes its schema, as an exchange source does.
+        // A stream exchange writes its schema, as an exchange source does; a lookup join its source's.
         PhysNode::StreamExchange(StreamExchangePlan { schema, .. })
         | PhysNode::StreamExchangeSource { schema, .. } => schema
+            .fields()
+            .iter()
+            .for_each(|field| visit_arrow_field(field, f)),
+        PhysNode::StreamLookupJoin(j) => j
+            .source_schema
             .fields()
             .iter()
             .for_each(|field| visit_arrow_field(field, f)),
@@ -1352,7 +1359,8 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
         | PhysNode::StreamDedup(_)
         | PhysNode::StreamLimit(_)
         | PhysNode::StreamTopN(_)
-        | PhysNode::StreamRecomputeGroups(_) => {}
+        | PhysNode::StreamRecomputeGroups(_)
+        | PhysNode::StreamLookupJoin(_) => {}
     }
     // Expressions share subtrees: each is visited once.
     let mut seen = std::collections::HashSet::new();

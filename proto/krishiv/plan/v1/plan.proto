@@ -233,6 +233,8 @@ message Node {
     StreamLimitNode stream_limit = 45;
     // feature: stream_topn_v1
     StreamTopNNode stream_top_n = 46;
+    // feature: lookup_join_v1
+    StreamLookupJoinNode stream_lookup_join = 47;
   }
 }
 
@@ -602,6 +604,52 @@ message StreamTopNNode {
   // The partition column whose event time closes a partition. Absent: no partition closes.
   StreamDedupTime time = 8;
   StreamTopNOutput output = 9;
+}
+
+// feature: lookup_join_v1
+// A processing-time join with a lookup source (0.4 S18 part B): each input
+// row joined with the rows the source `relation` answers for its key. Its
+// output is the input's columns, then `source_schema`'s. Stream plans only.
+message StreamLookupJoinNode {
+  uint32 input = 1;
+  string relation = 2;
+  LookupJoinType join_type = 3;
+  LookupOutputMode output_mode = 4;
+  // The input's key columns, one per column of the source's lookup key.
+  repeated uint64 left_keys = 5;
+  // The most keys of unemitted rows before the input is no longer read (at least 1).
+  uint64 capacity = 6;
+  uint64 timeout_ms = 7;
+  // At least 1.
+  uint32 max_attempts = 8;
+  uint64 retry_delay_ms = 9;
+  bool retry_on_miss = 10;
+  // Absent: no cache.
+  LookupCache cache = 11;
+  // The source's columns (Arrow IPC `Schema` flatbuffer).
+  bytes source_schema = 12;
+}
+
+// feature: lookup_join_v1
+message LookupCache {
+  // Absent: an answer stays usable while it is cached.
+  optional uint64 ttl_ms = 1;
+  uint64 max_bytes = 2;
+  bool missing_keys = 3;
+}
+
+// feature: lookup_join_v1
+enum LookupJoinType {
+  LOOKUP_JOIN_TYPE_UNSPECIFIED = 0;
+  LOOKUP_JOIN_TYPE_INNER = 1;
+  LOOKUP_JOIN_TYPE_LEFT_OUTER = 2;
+}
+
+// feature: lookup_join_v1
+enum LookupOutputMode {
+  LOOKUP_OUTPUT_MODE_UNSPECIFIED = 0;
+  LOOKUP_OUTPUT_MODE_ORDERED = 1;
+  LOOKUP_OUTPUT_MODE_UNORDERED = 2;
 }
 
 // feature: observe

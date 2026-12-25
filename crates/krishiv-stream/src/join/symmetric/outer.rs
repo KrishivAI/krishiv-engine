@@ -149,9 +149,9 @@ impl SymmetricJoin {
             }
         }
         let keys = deletes.iter().map(|(_, key)| key);
-        if task.reserve(side, keys, 0).is_err() {
+        if let Err(bytes) = task.reserve(side, keys, 0) {
             task.eviction = Some(eviction);
-            return Ok(Some(EmitStep::NeedMemory));
+            return Ok(Some(EmitStep::NeedMemory { bytes }));
         }
         let output = if rows.is_empty() {
             None

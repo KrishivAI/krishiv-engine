@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The wire forms of the stream nodes of an incremental plan (feature `ivm_v1`, 0.4 M1 design §8) of a stream join
 //! (`stream_join_v1`), a stream deduplication (`stream_dedup_v1`), a stream limit (`stream_limit_v1`) and a stream top-N
-//! (`stream_topn_v1`), kept out of `encode.rs`, which is near the file-size cap.
+//! (`stream_topn_v1`) and the lookup join (`lookup_join_v1`, 0.4 S18 part B), kept out of `encode.rs`, which is near the file-size cap.
 
 use krishiv_exec::physical::{
-    OperatorId, StreamAggregatePlan, StreamDedupKey, StreamDedupKind, StreamDedupPlan,
-    StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
-    StreamJoinColumn, StreamJoinEnd, StreamJoinRange, StreamJoinSide, StreamJoinType,
-    StreamLimitPlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
+    LookupJoinType, LookupOutputMode, OperatorId, StreamAggregatePlan, StreamDedupKey,
+    StreamDedupKind, StreamDedupPlan, StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan,
+    StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinRange,
+    StreamJoinSide, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamSymmetricJoinPlan,
+    StreamTopNOutput, StreamTopNPlan,
 };
 
-use crate::decode_stream::batch_only_setting;
-use crate::encode::{Encoder, indexes, rank_like, sort_key, spark_type};
+use crate::decode_stream::{batch_only_setting, lookup_join_problem};
+use crate::encode::{Encoder, flagged_schema_bytes, indexes, rank_like, sort_key, spark_type};
 use crate::error::{CodecError, Result};
 use crate::proto as pb;
 
@@ -252,6 +253,45 @@ impl Encoder {
                 keep_null: t.keep_null,
             }),
             predicate: self.residual(side.predicate.as_ref())?,
+        })
+    }
+
+    /// A lookup join: its input, source, settings and the source's columns. Settings the decoder refuses
+    /// (no key, a capacity or attempt count of 0) are refused here too.
+    pub(crate) fn stream_lookup_join(
+        &self,
+        j: &StreamLookupJoinPlan,
+    ) -> Result<pb::StreamLookupJoinNode> {
+        if let Some(problem) = lookup_join_problem(j.left_keys.len(), j.capacity, j.max_attempts) {
+            return Err(CodecError::Unsupported(format!(
+                "a lookup join with {problem}"
+            )));
+        }
+        Ok(pb::StreamLookupJoinNode {
+            input: self.node_index(&j.input)?,
+            relation: j.relation.clone(),
+            join_type: match j.join_type {
+                LookupJoinType::Inner => pb::LookupJoinType::Inner,
+                LookupJoinType::LeftOuter => pb::LookupJoinType::LeftOuter,
+            }
+            .into(),
+            output_mode: match j.output_mode {
+                LookupOutputMode::Ordered => pb::LookupOutputMode::Ordered,
+                LookupOutputMode::Unordered => pb::LookupOutputMode::Unordered,
+            }
+            .into(),
+            left_keys: indexes(&j.left_keys),
+            capacity: j.capacity,
+            timeout_ms: j.timeout_ms,
+            max_attempts: j.max_attempts,
+            retry_delay_ms: j.retry_delay_ms,
+            retry_on_miss: j.retry_on_miss,
+            cache: j.cache.as_ref().map(|c| pb::LookupCache {
+                ttl_ms: c.ttl_ms,
+                max_bytes: c.max_bytes,
+                missing_keys: c.missing_keys,
+            }),
+            source_schema: flagged_schema_bytes(&j.source_schema, &self.nested),
         })
     }
 }

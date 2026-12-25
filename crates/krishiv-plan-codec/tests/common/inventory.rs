@@ -20,10 +20,11 @@ use krishiv_exec::physical::{
     SubqueryValueKind, TableWriteRequest, WritePlan,
 };
 use krishiv_exec::physical::{
-    DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDedupKey, StreamDedupKind,
-    StreamDedupPlan, StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
-    StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange,
-    StreamJoinSide, StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamSymmetricJoinPlan,
+    DeltaJoinInput, LookupCachePlan, LookupJoinType, LookupOutputMode, OperatorId,
+    StreamAggregatePlan, StreamDedupKey, StreamDedupKind, StreamDedupPlan, StreamDedupTime,
+    StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
+    StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
+    StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamSymmetricJoinPlan,
     StreamTopNOutput, StreamTopNPlan,
 };
 use krishiv_exec::planner::{
@@ -2713,7 +2714,74 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                 schema: schema(),
             },
         ),
+        (
+            "lookup_join_ordered_cached",
+            PhysNode::StreamLookupJoin(Box::new(StreamLookupJoinPlan {
+                input: boxed(scan()),
+                relation: "customers".to_owned(),
+                join_type: LookupJoinType::Inner,
+                output_mode: LookupOutputMode::Ordered,
+                left_keys: vec![0],
+                capacity: 100,
+                timeout_ms: 2_000,
+                max_attempts: 3,
+                retry_delay_ms: 50,
+                retry_on_miss: true,
+                cache: Some(LookupCachePlan {
+                    ttl_ms: Some(60_000),
+                    max_bytes: 1 << 20,
+                    missing_keys: true,
+                }),
+                source_schema: lookup_schema(),
+            })),
+        ),
+        (
+            "lookup_join_left_unordered",
+            PhysNode::StreamLookupJoin(Box::new(StreamLookupJoinPlan {
+                input: boxed(scan()),
+                relation: "rates".to_owned(),
+                join_type: LookupJoinType::LeftOuter,
+                output_mode: LookupOutputMode::Unordered,
+                left_keys: vec![1, 0],
+                capacity: 1,
+                timeout_ms: 0,
+                max_attempts: 1,
+                retry_delay_ms: 0,
+                retry_on_miss: false,
+                cache: Some(LookupCachePlan {
+                    ttl_ms: None,
+                    max_bytes: 0,
+                    missing_keys: false,
+                }),
+                source_schema: lookup_schema(),
+            })),
+        ),
+        (
+            "lookup_join_uncached",
+            PhysNode::StreamLookupJoin(Box::new(StreamLookupJoinPlan {
+                input: boxed(scan()),
+                relation: "rates".to_owned(),
+                join_type: LookupJoinType::Inner,
+                output_mode: LookupOutputMode::Unordered,
+                left_keys: vec![2],
+                capacity: 8,
+                timeout_ms: 500,
+                max_attempts: 2,
+                retry_delay_ms: 10,
+                retry_on_miss: false,
+                cache: None,
+                source_schema: lookup_schema(),
+            })),
+        ),
     ]
+}
+
+/// A lookup source's columns, as a lookup join appends them.
+pub(crate) fn lookup_schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![
+        Field::new("id", ArrowType::Int32, false),
+        Field::new("name", ArrowType::Utf8, true),
+    ]))
 }
 
 /// A plan of `root`, with a two-level explain tree and a warning.
