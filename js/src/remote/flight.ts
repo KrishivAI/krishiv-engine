@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { readFileSync } from "node:fs";
 import { FLIGHT_PROTO } from "./flight-proto.js";
 import { RecordBatchReader, type RecordBatch, type Schema } from "apache-arrow";
 import type { Backend, ResultStream } from "../backend.js";
@@ -11,6 +12,8 @@ export interface RemoteOptions {
   port: number;
   tls: boolean;
   token?: string;
+  /** A file holding the bearer token. Default: `KRISHIV_TOKEN_FILE`. */
+  tokenFile?: string;
   /** Extra gRPC metadata sent with every call. */
   headers?: Record<string, string>;
   /** Milliseconds to wait for a call; 0 or unset: no deadline. */
@@ -83,9 +86,29 @@ export class RemoteBackend implements Backend {
     return { w: this.w, client: this.client };
   }
 
+  /**
+   * The token of the next call. A token file is read on every call, so a renewed token is used without a new
+   * session. A given `token` or `authorization` header comes first.
+   */
+  private bearer(): string | undefined {
+    if (this.opts.token) return this.opts.token;
+    if (Object.keys(this.opts.headers ?? {}).some((k) => k.toLowerCase() === "authorization")) return undefined;
+    const path = this.opts.tokenFile ?? process.env.KRISHIV_TOKEN_FILE;
+    if (!path) return undefined;
+    let token: string;
+    try {
+      token = readFileSync(path, "utf8").trim();
+    } catch (e) {
+      throw new KrishivError(`cannot read the token file ${path}`, { cause: e });
+    }
+    if (!token) throw new KrishivError(`the token file ${path} is empty`);
+    return token;
+  }
+
   private metadata(grpc: Wire["grpc"]): import("@grpc/grpc-js").Metadata {
     const md = new grpc.Metadata();
-    if (this.opts.token) md.set("authorization", `Bearer ${this.opts.token}`);
+    const token = this.bearer();
+    if (token) md.set("authorization", `Bearer ${token}`);
     for (const [k, v] of Object.entries(this.opts.headers ?? {})) md.set(k.toLowerCase(), v);
     if (this.cookie) md.set("cookie", this.cookie);
     return md;

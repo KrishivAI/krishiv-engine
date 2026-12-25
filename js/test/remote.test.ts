@@ -2,6 +2,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as grpc from "@grpc/grpc-js";
 import * as protobuf from "protobufjs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { tableFromArrays, tableToIPC, RecordBatchReader } from "apache-arrow";
 import { FLIGHT_PROTO } from "../src/remote/flight-proto.js";
 import { Session, KrishivError, col, count, sum, parseRemoteUrl } from "../src/index.js";
@@ -114,6 +117,28 @@ describe("remote session", () => {
     expect(seen.cookies[0]).toBeUndefined();
     expect(seen.cookies.at(-1)).toBe("arrow_flight_session_id=s1");
     await s.close();
+  });
+
+  it("reads a token file that is replaced during a session", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "krishiv-token-"));
+    const file = join(dir, "token");
+    writeFileSync(file, "expired\n");
+    const s = await Session.builder().remote(`krishiv://127.0.0.1:${port}`).tokenFile(file).getOrCreate();
+    try {
+      await expect(s.sql("SELECT 1").collect()).rejects.toThrow(/bad token/);
+      writeFileSync(file, "good\n");
+      await expect(s.sql("SELECT 1").collect()).resolves.toHaveLength(3);
+      process.env.KRISHIV_TOKEN_FILE = file;
+      const env = await Session.builder().remote(`krishiv://127.0.0.1:${port}`).getOrCreate();
+      await expect(env.sql("SELECT 1").collect()).resolves.toHaveLength(3);
+      await env.close();
+      rmSync(file);
+      await expect(env.sql("SELECT 1").collect()).rejects.toThrow(/cannot read the token file/);
+    } finally {
+      delete process.env.KRISHIV_TOKEN_FILE;
+      await s.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("maps a refused token and an engine error to KrishivError", async () => {
