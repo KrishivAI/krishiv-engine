@@ -294,6 +294,32 @@ impl IcebergTableProvider {
         &self,
         paths: &[&str],
     ) -> Result<Arc<dyn ScanPushdown>, KrishivError> {
+        Ok(Arc::new(self.scan.restricted(&self.ordinals_at(paths)?)))
+    }
+
+    /// The rows of the data files at the Iceberg paths `paths` that equality deletes delete and
+    /// no position delete or deletion vector does, as batches of the file's ordinal
+    /// ([`Self::entry_at`], `INT`) and the row's position (`BIGINT`).
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a file the snapshot does not hold; the delete assignment's and the
+    /// equality columns' errors.
+    pub(super) fn equality_deleted_rows(
+        &self,
+        paths: &[&str],
+    ) -> krishiv_exec::Result<Arc<dyn Source>> {
+        self.scan
+            .restricted(&self.ordinals_at(paths)?)
+            .build_equality_deleted()
+    }
+
+    /// The data file of an ordinal of [`Self::equality_deleted_rows`].
+    pub(super) fn entry_at(&self, ordinal: usize) -> Option<&Arc<DataFileEntry>> {
+        self.scan.entries.get(ordinal)
+    }
+
+    /// The ordinals of the data files at the Iceberg paths `paths`, sorted.
+    fn ordinals_at(&self, paths: &[&str]) -> Result<Vec<usize>, KrishivError> {
         let mut ordinals = paths
             .iter()
             .map(|path| {
@@ -307,7 +333,7 @@ impl IcebergTableProvider {
             .collect::<Result<Vec<_>, KrishivError>>()?;
         ordinals.sort_unstable();
         ordinals.dedup();
-        Ok(Arc::new(self.scan.restricted(&ordinals)))
+        Ok(ordinals)
     }
 
     /// The snapshot's entries of `files` (values of `_krishiv_row_file`), in
@@ -1254,6 +1280,35 @@ impl IcebergScan {
         let (inner, output) = self.with_equality_columns(p, columns);
         let source = scan.build(inner)?;
         let eq = EqProjection::new(&source.schema(), output)?;
+        Ok(Arc::new(DeleteSource::new(source, state, Some(eq))))
+    }
+
+    /// The source of [`IcebergTableProvider::equality_deleted_rows`]: the positions already
+    /// deleted are left out by the selection, and the equality deletes' mask is inverted.
+    fn build_equality_deleted(&self) -> krishiv_exec::Result<Arc<dyn Source>> {
+        if self.parts.ordinal.is_none() {
+            return Err(internal("the snapshot has no equality deletes".to_owned()).into());
+        }
+        let planned = self.planned(&[])?;
+        let state = Arc::new(DeleteState::new(
+            Arc::clone(&self.env),
+            planned.tasks.clone(),
+        ));
+        let mut p = self.mapped(ScanPushdowns {
+            projection: Some(Vec::new()),
+            row_id: true,
+            ..ScanPushdowns::default()
+        });
+        if state.has_positions() {
+            p.selection = Some(Arc::new(LazySelections(Arc::clone(&state))));
+        }
+        let (inner, _) = self.with_equality_columns(p, &planned.columns);
+        let source = planned.scan.build(inner)?;
+        let output = vec![
+            ColumnPath::new(FILE_ORDINAL),
+            ColumnPath::new(ROW_POSITION_COLUMN),
+        ];
+        let eq = EqProjection::dropped(&source.schema(), output)?;
         Ok(Arc::new(DeleteSource::new(source, state, Some(eq))))
     }
 }

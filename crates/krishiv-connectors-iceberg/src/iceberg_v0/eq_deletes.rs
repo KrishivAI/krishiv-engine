@@ -417,6 +417,8 @@ pub(super) struct EqProjection {
     /// then a column pick.
     top: Option<Vec<usize>>,
     schema: SchemaRef,
+    /// Return the rows the deletes delete, not the rows they leave.
+    dropped: bool,
 }
 
 impl EqProjection {
@@ -443,6 +445,22 @@ impl EqProjection {
             output,
             top,
             schema,
+            dropped: false,
+        })
+    }
+
+    /// As [`Self::new`], for the rows the deletes delete instead of the rows they leave
+    /// (`convert_equality_deletes` reads their positions).
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    pub(super) fn dropped(
+        inner: &SchemaRef,
+        output: Vec<ColumnPath>,
+    ) -> Result<Self, KrishivError> {
+        Ok(Self {
+            dropped: true,
+            ..Self::new(inner, output)?
         })
     }
 
@@ -451,16 +469,22 @@ impl EqProjection {
         Arc::clone(&self.schema)
     }
 
-    /// `batch` without the rows `deletes` delete, projected to the output.
+    /// `batch` without the rows `deletes` delete (with [`Self::dropped`], those rows only),
+    /// projected to the output.
     pub(super) fn apply(
         &self,
         deletes: &EqualityDeletes,
         batch: &RecordBatch,
     ) -> Result<RecordBatch, KrishivError> {
         let keep = deletes.kept_rows(batch, self.ordinal)?;
+        let keep = match keep {
+            Some(k) if self.dropped => Some(k.into_iter().map(|k| !k).collect()),
+            None if self.dropped => Some(vec![false; batch.num_rows()]),
+            keep => keep,
+        };
         let kept = match keep {
             Some(k) => arrow_select::filter::filter_record_batch(batch, &BooleanArray::from(k))
-                .map_err(|e| internal(format!("dropping equality-deleted rows: {e}")))?,
+                .map_err(|e| internal(format!("filtering equality-deleted rows: {e}")))?,
             None => batch.clone(),
         };
         let columns = match &self.top {
