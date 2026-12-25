@@ -28,6 +28,7 @@ impl Session {
         let node = instantiate_task(physical, &worker, task)?;
         let state = Arc::clone(&self.state);
         let config = Arc::clone(&env.config);
+        let task = task.clone();
         self.on_executor(async move {
             let id = QueryId(state.runtime.next_index());
             let pool = state.memory.child(&format!("query-task-{}", id.0), None);
@@ -37,6 +38,7 @@ impl Session {
                 ExecConfig::from_config(&config),
                 pool,
             );
+            query.set_task(&task);
             let mut stream = state
                 .runtime
                 .runner

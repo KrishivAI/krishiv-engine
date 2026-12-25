@@ -1121,6 +1121,11 @@ pub fn is_order_sensitive(f: &AggregateFunction) -> bool {
             | F::ApproxTopK { .. }
             | F::ApproxTopKAccumulate { .. }
             | F::ApproxTopKCombine { .. }
+            // An HLL union keeps the order it was fed in: a small sketch lists its values as they
+            // came, a large one carries a running estimate, and `hll_union_agg` takes the first
+            // sketch's lgK. Theta sketches keep a set of hashes and need no order.
+            | F::HllSketchAgg { .. }
+            | F::HllUnionAgg { .. }
             // The pick keeps the earliest (or latest) partition's row, and
             // `max_by`/`min_by` break ties by arrival: a biggest-first merge
             // would make the answer depend on table sizes, and on whether the

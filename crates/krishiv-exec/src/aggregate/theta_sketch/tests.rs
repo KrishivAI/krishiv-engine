@@ -487,3 +487,40 @@ fn a_state_batch_is_cut_by_its_bound_bytes() {
     let count = Accumulator::new(&count, false).unwrap();
     assert_eq!(state_prefix(&[count], &ids, &mut 0, 0), 4);
 }
+
+/// A Theta union is a set of hashes under one threshold: both merge orders give
+/// the same bytes, exact and estimating, across nominal sizes.
+#[test]
+fn both_merge_orders_give_the_same_theta_bytes() {
+    let state = |acc: &ThetaSketchAcc| {
+        let s = acc.state(&[0]).unwrap().remove(0);
+        let s = s.as_any().downcast_ref::<BinaryArray>().unwrap();
+        s.value(0).to_vec()
+    };
+    let sketch = |lg, values: std::ops::Range<i64>| {
+        let mut a = ThetaSketchAcc::new(ThetaSketchOp::Sketch(lg)).unwrap();
+        a.resize(1);
+        let values: Vec<_> = values.map(Some).collect();
+        a.update(&vec![0; values.len()], &longs(&values), |_| true)
+            .unwrap();
+        state(&a)
+    };
+    for (na, nb) in [(3, 4), (300, 5000), (20_000, 30_000)] {
+        for (la, lb) in [(12, 12), (10, 12)] {
+            let a = sketch(la, 0..na);
+            let b = sketch(lb, na - 1..na - 1 + nb);
+            for op in [|| ThetaSketchOp::Sketch(12), || ThetaSketchOp::Union(12)] {
+                let merged = |parts: [&Vec<u8>; 2]| {
+                    let mut f = ThetaSketchAcc::new(op()).unwrap();
+                    f.resize(1);
+                    for p in parts {
+                        f.merge(&[0], &BinaryArray::from(vec![p.as_slice()]))
+                            .unwrap();
+                    }
+                    state(&f)
+                };
+                assert_eq!(merged([&a, &b]), merged([&b, &a]), "{na}@{la}, {nb}@{lb}");
+            }
+        }
+    }
+}

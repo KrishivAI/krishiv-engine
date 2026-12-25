@@ -221,6 +221,7 @@ async fn open(store: Arc<dyn ObjectStore>) -> Result<Tpch, KrishivError> {
             catalog,
             ResolutionConf {
                 ansi: true,
+                time_type: true,
                 ..ResolutionConf::default()
             },
         ),
@@ -261,9 +262,13 @@ impl Tpch {
         text: &str,
         config: Arc<Config>,
     ) -> Result<PhysicalPlan, KrishivError> {
-        let plan =
-            krishiv_sql::parse_and_lower(text, &krishiv_sql::ParserOptions::default(), SourceId(0))
-                .map_err(KrishivError::from)?;
+        // `ASOF JOIN` is a word of the session's SQL only when its flag is on.
+        let options = krishiv_sql::ParserOptions {
+            asof_join: true,
+            ..krishiv_sql::ParserOptions::default()
+        };
+        let plan = krishiv_sql::parse_and_lower(text, &options, SourceId(0))
+            .map_err(KrishivError::from)?;
         let plan: Plan = DefaultAnalyzer.analyze(&plan, &self.ctx).await?.plan;
         let stats = ProviderStatistics(Arc::clone(&self.tables) as _);
         let plan = krishiv_optimizer::optimize_with(&plan, &stats)?;
@@ -295,6 +300,22 @@ impl HostSetup for Counting {
             .lock()
             .unwrap()
             .push((host, job, builds, fallbacks));
+    }
+}
+
+/// `Setup` that also keeps the attempt the drivers of each started map task see.
+struct Attempts {
+    store: Arc<dyn ObjectStore>,
+    seen: Arc<Mutex<Vec<u32>>>,
+}
+
+impl HostSetup for Attempts {
+    fn worker(&self) -> BoxFuture<'static, Result<WorkerContext, KrishivError>> {
+        Setup(Arc::clone(&self.store)).worker()
+    }
+
+    fn starting(&self, _host: usize, query: &Arc<QueryContext>) {
+        self.seen.lock().unwrap().push(query.attempt());
     }
 }
 
@@ -447,6 +468,16 @@ struct Run {
 }
 
 fn run(seed: u64, queries: &[usize], fault: Option<Fault>) -> Run {
+    run_on(seed, queries, fault, Setup)
+}
+
+/// As `run`, on hosts set up by `setup`.
+fn run_on<H: HostSetup>(
+    seed: u64,
+    queries: &[usize],
+    fault: Option<Fault>,
+    setup: impl FnOnce(Arc<dyn ObjectStore>) -> H,
+) -> Run {
     let store = store();
     let config = ClusterConfig {
         sim: SimConfig::with_seed(seed),
@@ -461,7 +492,7 @@ fn run(seed: u64, queries: &[usize], fault: Option<Fault>) -> Run {
     let client_store = Arc::clone(&store);
     let trace = simulate(
         config,
-        Arc::new(Setup(store)),
+        Arc::new(setup(store)),
         move |coordinator: Coordinator, worker: WorkerContext| async move {
             let tpch = open(client_store).await?;
             // Scans dealt over the workers in 256 KiB splits (P2-T178): the
@@ -608,6 +639,95 @@ fn a_vector_top_k_on_two_workers_equals_one_worker() {
     }
 }
 
+/// The 0.3 features on two workers give one worker's rows (D-G10): a keyed ASOF
+/// join hash-partitioned on its keys, a keyless one gathered into one task,
+/// `current_time` fixed when the query was planned, and the HLL and Theta
+/// sketches merged from partial states. The sketches are compared by estimate:
+/// the bytes of an HLL sketch follow the order its parts arrived in.
+#[test]
+fn asof_joins_current_time_and_sketches_on_two_workers_equal_one_worker() {
+    // Each selects the match column, not the matched row: ties have one answer.
+    const QUERIES: [(&str, &str); 6] = [
+        (
+            "keyed ASOF",
+            "SELECT o.o_orderkey, l.l_shipdate FROM orders o ASOF JOIN lineitem l \
+             MATCH_CONDITION (o.o_orderdate >= l.l_shipdate) ON o.o_custkey = l.l_suppkey",
+        ),
+        (
+            "keyed LEFT ASOF",
+            "SELECT o.o_orderkey, l.l_shipdate FROM orders o LEFT ASOF JOIN lineitem l \
+             MATCH_CONDITION (o.o_orderdate >= l.l_shipdate) ON o.o_custkey = l.l_suppkey",
+        ),
+        (
+            "keyless ASOF",
+            "SELECT s.s_suppkey, c.c_acctbal FROM supplier s ASOF JOIN customer c \
+             MATCH_CONDITION (s.s_acctbal >= c.c_acctbal)",
+        ),
+        (
+            "current_time",
+            "SELECT o_orderpriority, t, count(*) AS n \
+             FROM (SELECT o_orderpriority, current_time() AS t FROM orders) \
+             GROUP BY o_orderpriority, t",
+        ),
+        (
+            "HLL",
+            "SELECT l_returnflag, hll_sketch_estimate(hll_sketch_agg(l_orderkey)) AS n \
+             FROM lineitem GROUP BY l_returnflag",
+        ),
+        (
+            "Theta",
+            "SELECT l_returnflag, theta_sketch_estimate(theta_sketch_agg(l_orderkey)) AS n \
+             FROM lineitem GROUP BY l_returnflag",
+        ),
+    ];
+    let store = store();
+    let config = ClusterConfig {
+        sim: SimConfig::with_seed(7),
+        workers: 2,
+        partitions: 4,
+        slots: 2,
+        fault: None,
+    };
+    let results = Arc::new(Mutex::new(Vec::new()));
+    let out = Arc::clone(&results);
+    let client_store = Arc::clone(&store);
+    let trace = simulate(
+        config,
+        Arc::new(Setup(store)),
+        move |coordinator: Coordinator, worker: WorkerContext| async move {
+            let tpch = open(client_store).await?;
+            coordinator.deal_scans(dealer(&tpch, 64 << 10));
+            let executor: Arc<dyn Executor> = TokioExecutor::deterministic(config.slots)?;
+            let plain = QueryRunner::new(executor);
+            let pool: Arc<dyn MemoryPool> =
+                TreePool::with_clock(&MemoryConfig::default(), Arc::new(TokioClock));
+            for (i, (label, sql)) in QUERIES.into_iter().enumerate() {
+                let plan = tpch.plan_sql(sql).await?;
+                let id = 2 * i as u64;
+                let want = rows(7, &plain, &plan, &worker, &pool, id).await?;
+                let got = rows(7, &coordinator, &plan, &worker, &pool, id + 1).await?;
+                out.lock().unwrap().push((label, got, want));
+            }
+            Ok(())
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let results = std::mem::take(&mut *results.lock().unwrap());
+    assert_eq!(results.len(), QUERIES.len());
+    for (label, got, want) in &results {
+        assert!(!want.is_empty(), "{label}: no rows");
+        assert_eq!(got, want, "{label}");
+    }
+    for job in 0..QUERIES.len() {
+        // Every query ran on the cluster, not only in the root stage.
+        let job = format!("job {job} ");
+        assert!(trace.iter().any(|e| e.contains(&job)), "{job}: {trace:?}");
+    }
+    for w in ["worker-0", "worker-1"] {
+        assert!(trace.iter().any(|e| e.contains(w)), "{w}: {trace:?}");
+    }
+}
+
 #[test]
 fn the_same_seed_gives_the_same_trace() {
     let queries = [3, 9, 18];
@@ -639,6 +759,37 @@ fn a_killed_map_task_reruns_with_the_same_rows() {
             .iter()
             .any(|e| e.contains("attempt 1") && e.ends_with("done"))
     );
+}
+
+/// A task's drivers see the attempt its descriptor carries (D-G3): the
+/// rerun of a killed task is attempt 1, every other task attempt 0.
+#[test]
+fn a_rerun_task_sees_its_descriptors_attempt() {
+    let fault = Fault {
+        map: 0,
+        attempt: 0,
+        after: 1,
+    };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    let run = run_on(3, &[1], Some(fault), move |store| Attempts {
+        store,
+        seen: log,
+    });
+    assert_equal(&run);
+    let seen = seen.lock().unwrap().clone();
+    for attempt in [0, 1] {
+        // The trace has an event when an attempt is sent and one when it ends.
+        let ended = run
+            .trace
+            .iter()
+            .filter(|e| e.contains(&format!(" attempt {attempt} on ")))
+            .filter(|e| e.ends_with(": done") || e.contains(": failed: "))
+            .count();
+        assert!(ended > 0, "no attempt {attempt}: {:?}", run.trace);
+        let told = seen.iter().filter(|a| **a == attempt).count();
+        assert_eq!(told, ended, "attempt {attempt}: {seen:?}");
+    }
 }
 
 #[test]

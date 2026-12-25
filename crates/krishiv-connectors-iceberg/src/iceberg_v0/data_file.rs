@@ -160,7 +160,7 @@ pub(crate) fn check_partition(
 /// the write `write_id` wrote (design note §7.1, Java's `OutputFileFactory`
 /// shape: `<partition>-<task>-<write id>-<n>.parquet`, the numbers zero-padded
 /// to five digits as Java's).
-pub(crate) fn file_name(partition: u32, task: u64, write_id: &str, n: u32) -> String {
+pub(crate) fn file_name(partition: u64, task: u64, write_id: &str, n: u32) -> String {
     format!("{partition:05}-{task}-{write_id}-{n:05}.parquet")
 }
 
@@ -168,7 +168,7 @@ pub(crate) fn file_name(partition: u32, task: u64, write_id: &str, n: u32) -> St
 /// `write_id` wrote: Java's delete `OutputFileFactory` (`.suffix("deletes")`,
 /// a counter of its own), `<partition>-<task>-<write id>-<n>-deletes.<ext>`.
 pub(crate) fn delete_file_name(
-    partition: u32,
+    partition: u64,
     task: u64,
     write_id: &str,
     n: u32,

@@ -62,7 +62,7 @@ use super::filter::Removals;
 use super::mv::{
     IcebergMvTable, MERGE_ON_READ, ROW_LEVEL_MODES, head_id, internal, schema_change, version_at,
 };
-use super::sink::{Written, io_clock, random_uuid, snapshot_id, unique_u64};
+use super::sink::{Written, io_clock, random_uuid, snapshot_id};
 use super::storage::Registered;
 use super::table::IcebergTable;
 use super::types::{mv_schema, required_field, same_columns};
@@ -481,7 +481,8 @@ impl IcebergMvTable {
             w.registered.clone(),
             TaskIds {
                 partition_id: 0,
-                attempt_id: unique_u64(),
+                // One writer under a write id of its own.
+                attempt_id: 0,
                 write_id: &write_id,
             },
             w.max_open_files,

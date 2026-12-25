@@ -203,7 +203,9 @@ impl Sink for MergeOnReadSink {
         _global: &GlobalState,
     ) -> krishiv_exec::Result<LocalState> {
         let mem = ConsumerHandle::register(Arc::clone(ctx.query().pool()), "iceberg-mor", None);
-        let task = self.write.task(ctx.partition(), mem);
+        let task = self
+            .write
+            .task(ctx.write_partition(), super::write::attempt_id(ctx), mem);
         let (batches_tx, batches_rx) = mpsc::channel(QUEUED_BATCHES);
         let (commit_tx, commit_rx) = oneshot::channel();
         let (done_tx, done_rx) = oneshot::channel();
