@@ -4,6 +4,7 @@
 //! table, read through the Iceberg connector at the version it was loaded at. The `sql` catalog also reads a metadata
 //! file on an object store, with the query's I/O ([`read_remote`]).
 
+use std::borrow::Cow;
 use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -11,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use krishiv_common::error::{KrishivCatalogLimitExceeded, KrishivError};
 use krishiv_connectors_iceberg::plan::VersionSpec;
 use krishiv_connectors_iceberg::pointer_store::PointerStore;
-use krishiv_connectors_iceberg::{IcebergMetadata, StorageRegistration};
+use krishiv_connectors_iceberg::{IcebergMetadata, StagedTable, StorageRegistration};
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
@@ -28,6 +29,16 @@ use crate::opened::{check_opened, failure, open_nonblocking};
 pub(super) struct Found {
     pub(super) metadata: IcebergMetadata,
     pub(super) metadata_location: String,
+}
+
+/// `location` as the location policy reads one: a bare absolute path (PyIceberg and Spark record one for a table
+/// whose location was given as one) as a `file:` URI, anything else unchanged.
+pub(super) fn as_uri(location: &str) -> Cow<'_, str> {
+    if location.starts_with('/') {
+        Cow::Owned(format!("file://{location}"))
+    } else {
+        Cow::Borrowed(location)
+    }
 }
 
 /// Reads metadata files from the local disk for one catalog.
@@ -164,30 +175,14 @@ pub(super) async fn read_remote(
     .map_err(|e| unfinished(&e))?
 }
 
-/// `location` as the location policy reads it: PyIceberg writes a bare absolute path for a warehouse given as one,
-/// and the policy reads `file:` URIs.
-pub(super) fn as_uri(location: &str) -> String {
-    if location.starts_with('/') {
-        format!("file://{location}")
-    } else {
-        location.to_owned()
-    }
-}
-
-/// The loaded form of `found`, table `id` of the catalog named `catalog` at `version` (the current snapshot when
-/// `None`). `relation` names it in errors; `what` names the table kind in a scan failure. The table writes when there
-/// is a `committer`.
-pub(super) fn loaded(
+/// What the analyzer sees of table `id` of the catalog named `catalog` at `spec`, and the snapshot that is.
+fn described(
     catalog: &str,
     id: &TableIdent,
-    version: Option<TableVersion>,
-    found: Found,
-    relation: String,
-    what: &'static str,
-    committer: Option<Arc<dyn PointerStore>>,
-) -> Result<LoadedDeclared, KrishivError> {
-    let spec = version.map_or(VersionSpec::Current, |v| VersionSpec::Id(v.0));
-    let snapshot = found.metadata.snapshot(&spec)?;
+    metadata: &IcebergMetadata,
+    spec: &VersionSpec,
+) -> Result<(TableMeta, Option<i64>), KrishivError> {
+    let snapshot = metadata.snapshot(spec)?;
     let mut columns = Vec::new();
     let mut column_comments = std::collections::BTreeMap::new();
     for f in snapshot.schema.fields() {
@@ -212,19 +207,75 @@ pub(super) fn loaded(
         file_metadata: FileMetadata::None,
         column_comments,
     };
+    Ok((meta, snapshot.snapshot_id))
+}
+
+/// The loaded form of `found`, table `id` of the catalog named `catalog` at `version` (the current snapshot when
+/// `None`). `relation` names it in errors; `what` names the table kind in a scan failure. The table writes when there
+/// is a `committer`.
+pub(super) fn loaded(
+    catalog: &str,
+    id: &TableIdent,
+    version: Option<TableVersion>,
+    found: Found,
+    relation: String,
+    what: &'static str,
+    committer: Option<Arc<dyn PointerStore>>,
+) -> Result<LoadedDeclared, KrishivError> {
+    let spec = version.map_or(VersionSpec::Current, |v| VersionSpec::Id(v.0));
+    let (meta, snapshot_id) = described(catalog, id, &found.metadata, &spec)?;
     let table = LocalTable {
         relation,
         namespace: id.namespace.clone(),
         name: id.name.clone(),
         // A provider opened by snapshot id is a time travel, which takes no write. `found` holds the metadata of
         // this load, so its current snapshot is the one resolved above.
-        spec: match snapshot.snapshot_id {
+        spec: match snapshot_id {
             Some(id) if committer.is_none() => VersionSpec::Id(id),
             _ => VersionSpec::Current,
         },
         found,
         what,
         committer,
+        staged: None,
+        registrations: Mutex::new(Vec::new()),
+    };
+    Ok(LoadedDeclared::new(meta, Some(Arc::new(table))))
+}
+
+/// The loaded form of `staged`, the table `id` of the catalog named `catalog` that the statement's write creates, or
+/// replaces when `replaces`. Until then the catalog holds the old table or none.
+///
+/// A replaced table is loaded at a version no snapshot has: a statement may read the table it replaces, and that read
+/// must find its own load, not this one.
+#[cfg(any(feature = "hive-session", feature = "glue-session", feature = "sqlite"))]
+pub(super) fn staged(
+    catalog: &str,
+    id: &TableIdent,
+    relation: String,
+    what: &'static str,
+    staged: Arc<StagedTable>,
+    replaces: bool,
+) -> Result<LoadedDeclared, KrishivError> {
+    let metadata = staged.metadata();
+    let (mut meta, _) = described(catalog, id, &metadata, &VersionSpec::Current)?;
+    meta.version = replaces.then_some(TableVersion(i64::MIN));
+    let metadata_location = format!(
+        "{}/metadata/staged.metadata.json",
+        metadata.location().trim_end_matches('/')
+    );
+    let table = LocalTable {
+        relation,
+        namespace: id.namespace.clone(),
+        name: id.name.clone(),
+        spec: VersionSpec::Current,
+        found: Found {
+            metadata,
+            metadata_location,
+        },
+        what,
+        committer: None,
+        staged: Some(staged),
         registrations: Mutex::new(Vec::new()),
     };
     Ok(LoadedDeclared::new(meta, Some(Arc::new(table))))
@@ -240,6 +291,8 @@ struct LocalTable {
     what: &'static str,
     /// What a commit moves, when the table writes.
     committer: Option<Arc<dyn PointerStore>>,
+    /// The table a CTAS or REPLACE prepared, which the write creates or replaces.
+    staged: Option<Arc<StagedTable>>,
     /// The storage registrations of the providers opened, kept while the query holds the table.
     registrations: Mutex<Vec<StorageRegistration>>,
 }
@@ -269,6 +322,7 @@ impl DeclaredTable for LocalTable {
                 spec: self.spec.clone(),
                 committer: None,
                 pointer_store: self.committer.clone(),
+                staged: self.staged.clone(),
             };
             let (provider, registration) =
                 open_iceberg(table, registration, &inputs, self.what).await?;

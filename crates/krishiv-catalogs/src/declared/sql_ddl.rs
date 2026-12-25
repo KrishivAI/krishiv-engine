@@ -12,16 +12,13 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use krishiv_common::error::{
-    KrishivError, SchemaNotFound, TableOrViewAlreadyExists, TableOrViewNotFound,
-};
+use krishiv_common::error::{KrishivError, SchemaNotFound, TableOrViewNotFound};
 use krishiv_common::names::quote_parts;
-use krishiv_connectors_iceberg::CreateOutcome;
 use krishiv_plan::analyzer::{BoxFuture, CreateMode, NamespaceInfo, TableIdent, TableInfo};
-use krishiv_session::catalog_registry::{CallerWrite, CatalogCaller, ScanInputs};
+use krishiv_session::catalog_registry::{CallerWrite, CatalogCaller, LoadedDeclared, ScanInputs};
 
-use super::iceberg_ddl::{NewIceberg, create_iceberg, refused, table_properties};
-use super::sql::{Inner, SqlCatalog, is, storable};
+use super::iceberg_ddl::{NameState, TableStatement, refused, table_properties, written};
+use super::sql::{Inner, SQL_TABLE, SqlCatalog, is, storable};
 use super::sql_commit::SqlPointerStore;
 
 /// Java's `Namespace` property keys for what `CREATE SCHEMA` gives in clauses of their own.
@@ -85,71 +82,77 @@ impl SqlCatalog {
         .await
     }
 
+    /// Asks the catalog about the table of `info`. The metadata file is written after this; the insert or the swap
+    /// checks the catalog again.
+    async fn statement(
+        &self,
+        info: TableInfo,
+        mode: CreateMode,
+    ) -> Result<TableStatement, KrishivError> {
+        let written = written(&info.ident);
+        let (namespace, table) = (info.ident.namespace, info.ident.name);
+        let relation = self.inner.relation(&namespace, &table);
+        if !storable(&namespace) && mode != CreateMode::Replace {
+            return Err(self.inner.no_schema(&namespace));
+        }
+        let properties = table_properties(&relation, info.comment, info.properties)?;
+        let given = info.location.clone();
+        let names = (namespace.clone(), table.clone(), relation.clone());
+        let state = self
+            .blocking(move |c| {
+                let (namespace, table, relation) = names;
+                let file = c.file()?;
+                if !storable(&namespace) || !file.namespace_exists(&namespace)? {
+                    return match mode {
+                        CreateMode::Replace => Ok(NameState::NoSchema),
+                        _ => Err(c.no_schema(&namespace)),
+                    };
+                }
+                match file.load_table(&namespace, &table) {
+                    Ok(_) => return Ok(NameState::Taken),
+                    Err(e) if is(&e, "TABLE_OR_VIEW_NOT_FOUND") => {}
+                    Err(e) => return Err(e),
+                }
+                let location = match given {
+                    Some(l) => l,
+                    // Nothing is created, so a missing warehouse does not matter.
+                    None if mode == CreateMode::Replace => String::new(),
+                    None => c.default_location(&namespace, &table, &relation)?,
+                };
+                Ok(NameState::Free { location })
+            })
+            .await?;
+        let store = Arc::new(SqlPointerStore {
+            catalog: Arc::clone(&self.inner),
+            namespace,
+            table,
+            relation: relation.clone(),
+            epoch: Arc::clone(&self.epoch),
+        });
+        Ok(TableStatement {
+            relation,
+            written,
+            state,
+            location: info.location,
+            columns: info.columns,
+            partition_columns: info.partition_columns,
+            properties,
+            creator: Some(store.clone()),
+            pointer: Some(store),
+        })
+    }
+
     async fn create(
         &self,
         info: TableInfo,
         mode: CreateMode,
         inputs: Option<ScanInputs>,
     ) -> Result<bool, KrishivError> {
-        let (namespace, table) = (info.ident.namespace, info.ident.name);
-        let relation = self.inner.relation(&namespace, &table);
-        if !storable(&namespace) {
-            return Err(self.inner.no_schema(&namespace));
-        }
         let Some(inputs) = inputs else {
+            let relation = self.inner.relation(&info.ident.namespace, &info.ident.name);
             return Err(refused(&relation, "CREATE TABLE outside a session"));
         };
-        let properties = table_properties(&relation, info.comment, info.properties)?;
-        let (given, names) = (
-            info.location,
-            (namespace.clone(), table.clone(), relation.clone()),
-        );
-        // The catalog file is asked before the metadata file is written; the insert checks both again.
-        let location = self
-            .blocking(move |c| {
-                let (namespace, table, relation) = names;
-                let file = c.file()?;
-                if !file.namespace_exists(&namespace)? {
-                    return Err(c.no_schema(&namespace));
-                }
-                match file.load_table(&namespace, &table) {
-                    Ok(_) => return Ok(None),
-                    Err(e) if is(&e, "TABLE_OR_VIEW_NOT_FOUND") => {}
-                    Err(e) => return Err(e),
-                }
-                match given {
-                    Some(l) => Ok(Some(l)),
-                    None => c.default_location(&namespace, &table, &relation).map(Some),
-                }
-            })
-            .await?;
-        let outcome = match location {
-            None => CreateOutcome::Exists,
-            Some(location) => {
-                let creator = Arc::new(SqlPointerStore {
-                    catalog: Arc::clone(&self.inner),
-                    namespace,
-                    table,
-                    relation: relation.clone(),
-                    epoch: Arc::clone(&self.epoch),
-                });
-                let new = NewIceberg {
-                    location,
-                    columns: info.columns,
-                    partition_columns: info.partition_columns,
-                    properties,
-                };
-                create_iceberg(&inputs, creator, new).await?
-            }
-        };
-        match (outcome, mode) {
-            (CreateOutcome::Created, _) => Ok(true),
-            (_, CreateMode::IgnoreIfExists) => Ok(false),
-            _ => Err(TableOrViewAlreadyExists {
-                relation_name: relation,
-            }
-            .into()),
-        }
+        self.statement(info, mode).await?.run(mode, &inputs).await
     }
 }
 
@@ -221,6 +224,27 @@ impl CallerWrite for SqlCatalog {
         inputs: Option<ScanInputs>,
     ) -> BoxFuture<'a, Result<bool, KrishivError>> {
         Box::pin(self.create(info, mode, inputs))
+    }
+
+    fn replaces_tables(&self) -> bool {
+        true
+    }
+
+    fn stage_create_table<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        info: TableInfo,
+        mode: CreateMode,
+        inputs: ScanInputs,
+    ) -> Option<BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>>> {
+        Some(Box::pin(async move {
+            let id = info.ident.clone();
+            let loaded = (self.inner.name.as_str(), &id, SQL_TABLE);
+            self.statement(info, mode)
+                .await?
+                .stage(mode, &inputs, loaded)
+                .await
+        }))
     }
 
     fn drop_table<'a>(

@@ -351,6 +351,11 @@ pub trait CallerSoftDelete: Send + Sync {
 /// [`CatalogWrite`] a caller-aware catalog offers. `alter_table` is not here: the declared catalog
 /// refuses it by name.
 pub trait CallerWrite: Send + Sync {
+    /// As [`CatalogWrite::replaces_tables`].
+    fn replaces_tables(&self) -> bool {
+        false
+    }
+
     /// As [`CatalogWrite::creates_iceberg`].
     fn creates_iceberg(&self) -> bool {
         false
@@ -392,6 +397,21 @@ pub trait CallerWrite: Send + Sync {
         mode: CreateMode,
     ) -> BoxFuture<'a, Result<bool, KrishivError>>;
 
+    /// The first half of `CREATE TABLE ... AS SELECT`: the table of `info` described but not yet
+    /// visible, whose first commit creates it; `Ok(None)` when it exists and `mode` ignores that.
+    /// `None` when the catalog cannot stage a table, as by default: the statement is then refused.
+    /// `inputs` are the statement's I/O, confined as a read of the table's would be.
+    fn stage_create_table<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        info: TableInfo,
+        mode: CreateMode,
+        inputs: ScanInputs,
+    ) -> Option<BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>>> {
+        let _ = (caller, info, mode, inputs);
+        None
+    }
+
     /// As [`create_table`](Self::create_table), with the statement's I/O (`None` outside a statement) for a catalog
     /// that writes the new table's first metadata itself. The default does not need it.
     fn create_table_with<'a>(
@@ -423,19 +443,6 @@ pub trait CallerWrite: Send + Sync {
             }
             .into())
         })
-    }
-
-    /// The first half of `CREATE TABLE ... AS SELECT`: the table of `info` described but not yet
-    /// visible, whose first commit creates it; `Ok(None)` when it exists and `mode` ignores that.
-    /// `None` when the catalog cannot stage a table, as by default: the statement is then refused.
-    fn stage_create_table<'a>(
-        &'a self,
-        caller: &'a CatalogCaller,
-        info: TableInfo,
-        mode: CreateMode,
-    ) -> Option<BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>>> {
-        let _ = (caller, info, mode);
-        None
     }
 
     /// As [`CatalogWrite::drop_table`], for `caller`.
@@ -1129,6 +1136,14 @@ impl DeclaredCatalog {
 }
 
 impl CatalogWrite for DeclaredCatalog {
+    fn replaces_tables(&self) -> bool {
+        self.0
+            .catalog()
+            .ok()
+            .and_then(|c| c.as_write().map(CallerWrite::replaces_tables))
+            .unwrap_or(false)
+    }
+
     fn creates_iceberg(&self) -> bool {
         self.0
             .catalog()
@@ -1657,9 +1672,14 @@ impl DeclaredView {
             .into()
         };
         let (catalog, caller) = self.built(&name).ok_or_else(refused)??;
+        let inputs = self
+            .loads
+            .inputs()
+            .ok_or_else(refused)?
+            .scan_inputs(&info.ident.parts())?;
         let stage = catalog
             .as_write()
-            .and_then(|w| w.stage_create_table(&caller, info, mode))
+            .and_then(|w| w.stage_create_table(&caller, info, mode, inputs))
             .ok_or_else(refused)?;
         let Some(loaded) = stage.await? else {
             return Ok(None);

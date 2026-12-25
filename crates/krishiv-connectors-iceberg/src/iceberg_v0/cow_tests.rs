@@ -22,7 +22,10 @@ use iceberg::spec::{
 };
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_exec::planner::{RowLevelOperation, RowLevelTable, RowLevelWrite, TableProvider};
+use krishiv_exec::planner::{
+    INSERT_ONLY_OPTION, ReadContext, ReadFiles, RowLevelOperation, RowLevelTable, RowLevelWrite,
+    TableProvider,
+};
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ScanPushdown, Sink};
 use krishiv_types::batch::Batch;
 use krishiv_types::{DataType, StructField, StructType};
@@ -222,7 +225,9 @@ impl<'a> Dml<'a> {
         if batches.is_empty() {
             batches.push(RecordBatch::new_empty(Arc::clone(&schema)));
         }
-        let mut request = RowLevelWrite::new(self.op, "`db`.`t`", schema, touched, None);
+        // As the session builds it: every statement here scanned its target.
+        let mut request = RowLevelWrite::new(self.op, "`db`.`t`", schema, touched, None)
+            .with_read(Some(ReadContext::new(None, ReadFiles::Unknown)));
         request.write_id = Some(format!("dml-{}", super::sink::unique_u64()));
         if let Some(key) = &self.key {
             request
@@ -484,7 +489,14 @@ fn a_retry_with_the_same_idempotency_key_commits_no_snapshot() {
     append(&env, &catalog, range(0, 10));
     let first = Dml::open(&env, &catalog, RowLevelOperation::Delete);
     assert!(first.table.capabilities().idempotent_commit);
+    let recorded = |t: &Dml<'_>, key: &str| {
+        futures::executor::block_on(t.table.has_idempotency_key(key)).unwrap()
+    };
+    assert!(!recorded(&first, "job-1"));
     first.with_key("job-1").delete("id < 3").unwrap();
+    let reopened = Dml::open(&env, &catalog, RowLevelOperation::Merge);
+    assert!(recorded(&reopened, "job-1"));
+    assert!(!recorded(&reopened, "job-2"));
     let snapshots = catalog.metadata().snapshots().count();
     let mut files = super::mor_tests::files_ending(&env, "");
     files.sort();
@@ -557,6 +569,60 @@ fn merge_updates_deletes_and_inserts() {
     want[2] = "2|2|m".to_owned();
     assert_eq!(read_back(&env, &catalog), want);
     assert_eq!(summary(&catalog.metadata()).0, Operation::Overwrite);
+}
+
+/// Only the mark of an insert-only `MERGE` selects the unchecked append: over a foreign append it
+/// commits. The same request without the mark is checked and conflicts, with no read context too,
+/// and a marked request that replaces files is refused.
+#[test]
+fn only_a_marked_merge_appends_without_a_conflict_check() {
+    for marked in [true, false] {
+        let env = env();
+        let t = create(&env, 2, false, &[]);
+        let catalog = Catalog::new(&t);
+        append(&env, &catalog, range(0, 5));
+        let dml = Dml::open(&env, &catalog, RowLevelOperation::Merge);
+        let touched = dml.find("id = 1");
+        append(&env, &catalog, range(100, 102));
+        let mut request = RowLevelWrite::new(
+            RowLevelOperation::Merge,
+            "`db`.`t`",
+            dml.input(),
+            Vec::new(),
+            None,
+        );
+        request.write_id = Some(format!("dml-{}", super::sink::unique_u64()));
+        if marked {
+            request
+                .options
+                .insert(INSERT_ONLY_OPTION.to_owned(), "true".to_owned());
+            let mut replaces = request.clone();
+            replaces.touched = touched;
+            let e = dml.table.rewriter(&replaces).err().expect("refused");
+            assert_eq!(e.error_class(), ErrorClass::InternalError, "{e}");
+        }
+        let input = Arc::new(PerDriver {
+            schema: dml.input(),
+            batches: vec![range(40, 41)],
+            stall: false,
+        });
+        let out = run(&env, dml.table.rewriter(&request).unwrap(), input, None).0;
+        let mut want = expected(0..5);
+        if marked {
+            out.unwrap();
+            want.extend(expected(40..41));
+            assert_eq!(summary(&catalog.metadata()).0, Operation::Append);
+        } else {
+            let e = out.unwrap_err();
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::KrishivIcebergCommitConflict,
+                "{e}"
+            );
+        }
+        want.extend(expected(100..102));
+        assert_eq!(read_back(&env, &catalog), want, "marked: {marked}");
+    }
 }
 
 /// v3: a moved row keeps `_row_id` and `_last_updated_sequence_number`, an

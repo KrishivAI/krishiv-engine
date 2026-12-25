@@ -345,6 +345,13 @@ mod glue_ddl_tests;
 #[cfg(all(test, feature = "glue-session"))]
 mod glue_write_tests;
 mod hadoop;
+mod hadoop_commit;
+#[cfg(test)]
+#[cfg(unix)]
+mod hadoop_commit_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod hadoop_spark_tests;
 #[cfg(feature = "hive-session")]
 mod hive;
 #[cfg(feature = "hive-session")]
@@ -412,15 +419,22 @@ mod hadoop_tests;
 mod hive_tests;
 #[cfg(test)]
 mod interop_tests;
+#[cfg(all(test, unix, any(feature = "hive-session", feature = "glue-session")))]
+mod merge_tests;
 #[cfg(all(test, any(feature = "hive-session", feature = "glue-session")))]
 mod metastore_test_tables;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]
+mod replace_tests;
+#[cfg(test)]
 mod rewrite_sort_tests;
 #[cfg(test)]
 #[cfg(all(unix, feature = "sqlite"))]
 mod sql_ddl_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod sql_merge_tests;
 #[cfg(test)]
 #[cfg(all(unix, feature = "sqlite"))]
 mod sql_tests;

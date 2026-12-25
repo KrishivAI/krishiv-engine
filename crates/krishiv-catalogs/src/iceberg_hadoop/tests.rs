@@ -11,7 +11,7 @@ use krishiv_common::error::KrishivError;
 use super::HadoopWarehouse;
 use crate::location::{LocationPolicy, LocationRule, ServerLocations};
 
-fn ns(parts: &[&str]) -> Vec<String> {
+pub(super) fn ns(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|p| (*p).to_owned()).collect()
 }
 
@@ -33,12 +33,12 @@ impl LocationPolicy for AnyLocal {
     }
 }
 
-fn open(root: &Path) -> HadoopWarehouse {
+pub(super) fn open(root: &Path) -> HadoopWarehouse {
     HadoopWarehouse::new("lake", root.to_str().unwrap(), Arc::new(AnyLocal)).unwrap()
 }
 
 /// `root/<ns>/<t>/metadata` with `v1..=vN.metadata.json` and the hint at `hint` (none when `None`).
-fn table(
+pub(super) fn table(
     root: &Path,
     namespace: &[&str],
     name: &str,
@@ -64,7 +64,7 @@ fn table(
     meta
 }
 
-fn canonical_tempdir() -> (tempfile::TempDir, PathBuf) {
+pub(super) fn canonical_tempdir() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let path = std::fs::canonicalize(dir.path()).unwrap();
     (dir, path)

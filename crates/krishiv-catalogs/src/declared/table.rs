@@ -49,7 +49,7 @@ use krishiv_connectors_iceberg::pointer_store::PointerStore;
 use krishiv_connectors_iceberg::procedure as maintenance_procedure;
 use krishiv_connectors_iceberg::{
     IcebergMetadata, IcebergTable, IcebergTableProvider, ProcedureTables, RestCommitTransport,
-    StorageRegistration, TransportFailure, TransportReply,
+    StagedTable, StorageRegistration, TransportFailure, TransportReply,
 };
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::TableVersion;
@@ -637,31 +637,32 @@ impl std::fmt::Debug for RestProcedureTables {
     }
 }
 
-impl RestProcedureTables {
-    /// `(namespace, table)` of a call's table argument; `None` for a bare name.
-    ///
-    /// # Errors
-    /// Iceberg 1.12.0's argument error for text that is not an identifier.
-    fn split_name(&self, name: &str) -> Result<Option<(Vec<String>, String)>, KrishivError> {
-        // A multipart identifier, as the session's `MODIFY` check parsed it (`` db.`t.v1` ``).
-        let Ok(parsed) =
-            krishiv_sql::parse_multipart_identifier(name, &krishiv_sql::ParserOptions::default())
-        else {
-            return Err(krishiv_common::error::KrishivIcebergProcedureArgument {
-                message: format!("Cannot parse identifier for arg table: {name}"),
-            }
-            .into());
-        };
-        let mut parts: Vec<String> = parsed.parts.into_iter().map(|p| p.value).collect();
-        // `cat.ns.t` names the catalog the call runs in; any other first part is a namespace.
-        if parts.len() > 2 && parts[0].eq_ignore_ascii_case(&self.catalog.name) {
-            parts.remove(0);
+/// `(namespace, table)` of a procedure call's table argument in the catalog named `catalog`; `None` for a bare name.
+///
+/// # Errors
+/// Iceberg 1.12.0's argument error for text that is not an identifier.
+pub(super) fn split_name(
+    catalog: &str,
+    name: &str,
+) -> Result<Option<(Vec<String>, String)>, KrishivError> {
+    // A multipart identifier, as the session's `MODIFY` check parsed it (`` db.`t.v1` ``).
+    let Ok(parsed) =
+        krishiv_sql::parse_multipart_identifier(name, &krishiv_sql::ParserOptions::default())
+    else {
+        return Err(krishiv_common::error::KrishivIcebergProcedureArgument {
+            message: format!("Cannot parse identifier for arg table: {name}"),
         }
-        Ok(parts
-            .pop()
-            .filter(|_| !parts.is_empty())
-            .map(|table| (parts, table)))
+        .into());
+    };
+    let mut parts: Vec<String> = parsed.parts.into_iter().map(|p| p.value).collect();
+    // `cat.ns.t` names the catalog the call runs in; any other first part is a namespace.
+    if parts.len() > 2 && parts[0].eq_ignore_ascii_case(catalog) {
+        parts.remove(0);
     }
+    Ok(parts
+        .pop()
+        .filter(|_| !parts.is_empty())
+        .map(|table| (parts, table)))
 }
 
 impl ProcedureTables for RestProcedureTables {
@@ -671,7 +672,7 @@ impl ProcedureTables for RestProcedureTables {
     ) -> BoxFuture<'a, Result<Option<krishiv_connectors_iceberg::SiblingLocations>, KrishivError>>
     {
         Box::pin(async move {
-            let Some((namespace, table)) = self.split_name(name)? else {
+            let Some((namespace, table)) = split_name(&self.catalog.name, name)? else {
                 return Ok(None);
             };
             let Some(names) = self.catalog.list_tables(&self.caller, &namespace).await? else {
@@ -704,7 +705,7 @@ impl ProcedureTables for RestProcedureTables {
                 }
                 .into()
             };
-            let (namespace, table) = self.split_name(name)?.ok_or_else(not_found)?;
+            let (namespace, table) = split_name(&self.catalog.name, name)?.ok_or_else(not_found)?;
             let Some(loaded) = catalog.loaded(&self.caller, &namespace, &table).await? else {
                 return Err(not_found());
             };
@@ -884,6 +885,7 @@ impl RestTable {
                     .as_ref()
                     .map(|c| Arc::clone(c) as Arc<dyn RestCommitTransport>),
                 pointer_store: None,
+                staged: None,
             };
             let (provider, registration) =
                 open_iceberg(table, registration, &inputs, "the Iceberg REST table").await?;
@@ -911,6 +913,8 @@ pub(super) struct OpenTable {
     pub(super) committer: Option<Arc<dyn RestCommitTransport>>,
     /// The metadata pointer a catalog without a commit endpoint moves, when the table writes.
     pub(super) pointer_store: Option<Arc<dyn PointerStore>>,
+    /// The table a CTAS or REPLACE prepared, which this table's first commit creates or replaces.
+    pub(super) staged: Option<Arc<StagedTable>>,
 }
 
 /// The connector's provider of `table` read through `registration`, and the registration, which the caller keeps
@@ -937,6 +941,9 @@ pub(super) async fn open_iceberg(
         }
         if let Some(store) = table.pointer_store {
             opened = opened.with_pointer_store(store);
+        }
+        if let Some(staged) = table.staged {
+            opened = opened.with_staged(staged);
         }
         let provider = IcebergTableProvider::open(&opened, &table.spec, &config, slots).await?;
         Ok((provider, registration))
@@ -997,8 +1004,8 @@ pub(crate) struct RestCommitter {
     /// (as `REFRESH TABLE` does) so the session's next read and write start from the new metadata.
     cache: SharedCache,
     epoch: Arc<AtomicU64>,
-    /// The staged metadata of a table the catalog does not hold yet: the commit creates it.
-    pub(super) staged: Option<Arc<serde_json::Value>>,
+    /// The create or replace that the first commit of a staged table makes with its rows.
+    staged: Option<Arc<staged::StagedCommit>>,
 }
 
 impl std::fmt::Debug for RestCommitter {
@@ -1041,9 +1048,13 @@ impl RestCommitTransport for RestCommitter {
         self.relation.clone()
     }
 
+    fn commits_once(&self) -> bool {
+        self.staged.is_some()
+    }
+
     async fn post_commit(&self, body: Vec<u8>) -> Result<TransportReply, TransportFailure> {
         let body = match &self.staged {
-            Some(metadata) => staged::create_commit(&body, metadata).ok_or_else(|| {
+            Some(commit) => commit.body(&body).ok_or_else(|| {
                 TransportFailure::new(false, "the staged table's metadata is incomplete")
             })?,
             None => body,

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `CREATE TABLE ... AS SELECT` on a declared REST catalog: the table is staged
-//! (`stage-create`), its rows are written under the staged metadata, and one commit creates it
-//! with them, as Java's `RESTSessionCatalog` create transaction does.
+//! `CREATE TABLE ... AS SELECT` and `REPLACE TABLE ... AS SELECT` on a declared REST catalog: the
+//! rows are written under metadata the catalog does not hold yet (its `stage-create` answer, or
+//! the replacement of the loaded table), and one commit creates or replaces the table with them,
+//! as Java's `RESTSessionCatalog` create and replace transactions do.
 
 use std::sync::{Arc, Mutex};
 
 use krishiv_common::error::KrishivError;
 use krishiv_connectors_iceberg::plan::VersionSpec;
+use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{FileMetadata, TableColumn, TableIdent, TableKind, TableMeta};
 use krishiv_session::catalog_registry::{CatalogCaller, LoadedDeclared};
 use serde_json::{Value, json};
@@ -16,20 +18,48 @@ use crate::declared::rest_caller;
 use crate::iceberg_rest::LoadedTable;
 use crate::iceberg_rest::types::CatalogConfig;
 
-/// The body of the commit that creates the table: the append's `body`, with the changes that
-/// make the staged `metadata` before its own and the one requirement that the table is new.
-/// `None` when either document does not have the expected shape.
-pub(super) fn create_commit(body: &[u8], metadata: &Value) -> Option<Vec<u8>> {
-    let mut commit: Value = serde_json::from_slice(body).ok()?;
-    let mut updates = create_updates(metadata)?;
-    updates.extend(commit.get("updates")?.as_array()?.iter().cloned());
-    let object = commit.as_object_mut()?;
-    object.insert(
-        "requirements".to_owned(),
-        json!([{"type": "assert-create"}]),
-    );
-    object.insert("updates".to_owned(), Value::Array(updates));
-    serde_json::to_vec(&commit).ok()
+/// What the one commit of a staged table does before the write's own changes.
+pub(super) enum StagedCommit {
+    /// It creates the table with this staged metadata.
+    Create(Value),
+    /// It replaces the table with these changes, if these requirements still hold.
+    Replace {
+        updates: Vec<Value>,
+        requirements: Vec<Value>,
+    },
+}
+
+impl StagedCommit {
+    /// The body of the commit: the write's `body`, with the changes that make the staged
+    /// metadata before its own, and the requirements of the create or the replace alone.
+    /// `None` when a document does not have the expected shape.
+    pub(super) fn body(&self, body: &[u8]) -> Option<Vec<u8>> {
+        let (mut updates, requirements) = match self {
+            Self::Create(metadata) => (
+                create_updates(metadata)?,
+                vec![json!({"type": "assert-create"})],
+            ),
+            Self::Replace {
+                updates,
+                requirements,
+            } => (updates.clone(), requirements.clone()),
+        };
+        let mut commit: Value = serde_json::from_slice(body).ok()?;
+        updates.extend(commit.get("updates")?.as_array()?.iter().cloned());
+        let object = commit.as_object_mut()?;
+        object.insert("requirements".to_owned(), Value::Array(requirements));
+        object.insert("updates".to_owned(), Value::Array(updates));
+        serde_json::to_vec(&commit).ok()
+    }
+
+    /// The version the staged table is loaded as. A replace may read the table it replaces, and
+    /// an empty table loads without a version, so the staged one has a version no table has.
+    fn version(&self) -> Option<TableVersion> {
+        match self {
+            Self::Create(_) => None,
+            Self::Replace { .. } => Some(TableVersion(i64::MIN)),
+        }
+    }
 }
 
 /// The entry of `metadata[list]` whose `id_field` is `metadata[current]`.
@@ -79,9 +109,9 @@ fn create_updates(metadata: &Value) -> Option<Vec<Value>> {
 }
 
 impl RestCatalog {
-    /// The table the catalog staged as `found`, loaded for writing its first rows: its
-    /// committer creates it. Nothing of it is cached, as the catalog does not hold it yet. `server`
-    /// as in [`Self::keep`].
+    /// The table staged as `found`, loaded for writing its first rows: its committer makes the
+    /// one commit that `commit` describes. Nothing of it is cached, as the catalog does not hold it yet.
+    /// `server` as in [`Self::keep`].
     ///
     /// # Errors
     /// An answer Krishiv cannot read, as a loaded table's.
@@ -92,8 +122,8 @@ impl RestCatalog {
         name: &str,
         mut found: LoadedTable,
         server: Option<&CatalogConfig>,
+        commit: StagedCommit,
     ) -> Result<LoadedDeclared, KrishivError> {
-        let staged = Arc::new(found.metadata.clone());
         // A staged table has no metadata file; only its directory is used.
         found.metadata_location.get_or_insert_with(|| {
             format!(
@@ -126,7 +156,7 @@ impl RestCatalog {
                 name: name.to_owned(),
             },
             columns,
-            version: None,
+            version: commit.version(),
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
             column_comments,
@@ -141,7 +171,7 @@ impl RestCatalog {
             relation: relation.clone(),
             cache: Arc::clone(&self.cache),
             epoch: Arc::clone(&self.epoch),
-            staged: Some(staged),
+            staged: Some(Arc::new(commit)),
         };
         let table = RestTable {
             relation,

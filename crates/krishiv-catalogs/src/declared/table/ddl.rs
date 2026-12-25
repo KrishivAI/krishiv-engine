@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The write half of a declared REST catalog with `option.write = true`: `CREATE SCHEMA`,
-//! `ALTER SCHEMA`, `DROP SCHEMA`, `CREATE TABLE` and `DROP TABLE`, with the errors Spark 4.2.0 and Iceberg 1.12.0 give
-//! (`tests/fixtures/iceberg-1.12.0/rest-ddl.json`).
+//! `ALTER SCHEMA`, `DROP SCHEMA`, `CREATE [OR REPLACE] TABLE`, `REPLACE TABLE` and `DROP TABLE`,
+//! with the errors Spark 4.2.0 and Iceberg 1.12.0 give (`tests/fixtures/iceberg-1.12.0/rest-ddl.json`,
+//! `rest-replace.json`).
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,16 +10,20 @@ use std::sync::{Arc, PoisonError};
 
 use krishiv_common::error::{
     KrishivError, SchemaAlreadyExists, SchemaNotEmpty, SchemaNotFound, TableOrViewAlreadyExists,
+    TableOrViewNotFound,
 };
+use krishiv_connectors_iceberg::{IcebergMetadata, NewTable, Replacement, replace_table};
 use krishiv_plan::analyzer::{
     BoxFuture, CreateMode, NamespaceChange, NamespaceInfo, TableIdent, TableInfo,
 };
-use krishiv_session::catalog_registry::{CallerWrite, CatalogCaller, LoadedDeclared};
+use krishiv_session::catalog_registry::{CallerWrite, CatalogCaller, LoadedDeclared, ScanInputs};
+use krishiv_types::{StructField, StructType};
 
-use super::{RestCatalog, SharedCache, create, unsupported};
+use super::staged::StagedCommit;
+use super::{RestCatalog, RestCommitter, SharedCache, create, unsupported};
 use crate::declared::vended::VendedCache;
 use crate::declared::{quoted, rest_caller};
-use crate::iceberg_rest::{Ddl, Staged};
+use crate::iceberg_rest::{Ddl, LoadedTable, Staged};
 
 /// Drops what a change makes stale when it is dropped. It moves into the blocking call, so it
 /// runs after the request returns, also when the statement's future was dropped while the
@@ -90,6 +95,119 @@ fn properties(info: NamespaceInfo) -> BTreeMap<String, String> {
         properties.insert("location".to_owned(), location);
     }
     properties
+}
+
+impl RestCatalog {
+    /// `mode`'s replacement of the table of `info`, with the table as loaded. `None` when there is
+    /// no such table and the statement creates it. Sends nothing but the load.
+    async fn replacement(
+        &self,
+        caller: &CatalogCaller,
+        info: &TableInfo,
+        mode: CreateMode,
+    ) -> Result<Option<(LoadedTable, Replacement)>, KrishivError> {
+        let who = rest_caller(caller);
+        let id = &info.ident;
+        let (namespace, table) = (id.namespace.clone(), id.name.clone());
+        let Some(found) = self
+            .blocking(move |c| c.load_table_as(&who, &namespace, &table))
+            .await?
+        else {
+            if mode == CreateMode::CreateOrReplace {
+                return Ok(None);
+            }
+            return Err(TableOrViewNotFound {
+                relation_name: format!("{}.{}", schema_name(&id.namespace), quoted(&id.name)),
+                search_path: String::new(),
+            }
+            .into());
+        };
+        let base = IcebergMetadata::from_json(found.metadata.clone())?;
+        let columns = StructType::new(
+            info.columns
+                .iter()
+                .map(|c| StructField::new(c.name.clone(), c.data_type.clone(), c.nullable)),
+        );
+        let location = info.location.as_deref().unwrap_or(&found.location);
+        let table = NewTable::new(location, &columns)
+            .partitioned_by(&info.partition_columns)
+            .with_properties(create::properties(info)?);
+        let relation = self.relation(&id.namespace, &id.name);
+        let replacement = Replacement::new(&relation, &base, table)?;
+        Ok(Some((found, replacement)))
+    }
+
+    /// Replaces the table of `info` by an empty one, in one commit. `false` when there is no
+    /// such table and the statement creates it.
+    async fn replace_empty(
+        &self,
+        caller: &CatalogCaller,
+        info: &TableInfo,
+        mode: CreateMode,
+    ) -> Result<bool, KrishivError> {
+        let Some((_, replacement)) = self.replacement(caller, info, mode).await? else {
+            return Ok(false);
+        };
+        let id = &info.ident;
+        let _changed = Changed::table(self, id);
+        let committer = RestCommitter {
+            client: Arc::clone(&self.client),
+            caller: rest_caller(caller),
+            namespace: id.namespace.clone(),
+            table: id.name.clone(),
+            relation: self.relation(&id.namespace, &id.name),
+            cache: Arc::clone(&self.cache),
+            epoch: Arc::clone(&self.epoch),
+            staged: None,
+        };
+        replace_table(&committer, &id.namespace, &id.name, &replacement).await?;
+        Ok(true)
+    }
+
+    /// The table of `info` with its replacement staged: the first commit replaces it, with the
+    /// rows of the statement. `None` as for [`replacement`](Self::replacement).
+    async fn stage_replace(
+        &self,
+        caller: &CatalogCaller,
+        info: &TableInfo,
+        mode: CreateMode,
+    ) -> Result<Option<LoadedDeclared>, KrishivError> {
+        let Some((mut found, replacement)) = self.replacement(caller, info, mode).await? else {
+            return Ok(None);
+        };
+        // As a load: the store options of the catalog's own configuration apply here too.
+        let server = if self.allow_config_keys.is_empty() {
+            None
+        } else {
+            let who = rest_caller(caller);
+            Some(self.blocking(move |c| c.catalog_config_as(&who)).await?)
+        };
+        found.metadata = replacement.metadata()?;
+        if let Some(location) = found.metadata.get("location").and_then(|v| v.as_str()) {
+            location.clone_into(&mut found.location);
+        }
+        if let Some(version) = found
+            .metadata
+            .get("format-version")
+            .and_then(|v| v.as_u64())
+        {
+            found.format_version = version;
+        }
+        found.metadata_location = None;
+        let commit = StagedCommit::Replace {
+            updates: replacement.updates()?,
+            requirements: replacement.requirements()?,
+        };
+        self.staged_table(
+            caller,
+            &info.ident.namespace,
+            &info.ident.name,
+            found,
+            server.as_ref(),
+            commit,
+        )
+        .map(Some)
+    }
 }
 
 impl CallerWrite for RestCatalog {
@@ -196,6 +314,10 @@ impl CallerWrite for RestCatalog {
         }))
     }
 
+    fn replaces_tables(&self) -> bool {
+        true
+    }
+
     fn create_table<'a>(
         &'a self,
         caller: &'a CatalogCaller,
@@ -203,6 +325,9 @@ impl CallerWrite for RestCatalog {
         mode: CreateMode,
     ) -> BoxFuture<'a, Result<bool, KrishivError>> {
         Box::pin(async move {
+            if mode.replaces() && self.replace_empty(caller, &info, mode).await? {
+                return Ok(true);
+            }
             let who = rest_caller(caller);
             let id = &info.ident;
             let (namespace, table) = (id.namespace.clone(), id.name.clone());
@@ -244,8 +369,14 @@ impl CallerWrite for RestCatalog {
         caller: &'a CatalogCaller,
         info: TableInfo,
         mode: CreateMode,
+        _inputs: ScanInputs,
     ) -> Option<BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>>> {
         Some(Box::pin(async move {
+            if mode.replaces()
+                && let Some(staged) = self.stage_replace(caller, &info, mode).await?
+            {
+                return Ok(Some(staged));
+            }
             let who = rest_caller(caller);
             let id = &info.ident;
             let (namespace, table) = (id.namespace.clone(), id.name.clone());
@@ -272,9 +403,18 @@ impl CallerWrite for RestCatalog {
                 })
                 .await?;
             match answer {
-                Staged::Table(found) => self
-                    .staged_table(caller, &id.namespace, &id.name, *found, server.as_ref())
-                    .map(Some),
+                Staged::Table(found) => {
+                    let commit = StagedCommit::Create(found.metadata.clone());
+                    self.staged_table(
+                        caller,
+                        &id.namespace,
+                        &id.name,
+                        *found,
+                        server.as_ref(),
+                        commit,
+                    )
+                    .map(Some)
+                }
                 Staged::Exists if mode == CreateMode::IgnoreIfExists => Ok(None),
                 Staged::Exists => Err(TableOrViewAlreadyExists {
                     relation_name: format!("{}.{}", schema_name(&id.namespace), quoted(&id.name)),

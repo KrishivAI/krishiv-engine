@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Records gen_iceberg_rest_ddl_goldens.py from real Spark + Iceberg against a throw-away Iceberg REST fixture.
-# Needs Docker and network. Usage: tests/scripts/iceberg_rest_ddl_goldens.sh <out-dir>   (from the repository root)
+# Records gen_iceberg_rest_ddl_goldens.py (or the generator named) from real Spark + Iceberg against a throw-away Iceberg REST fixture.
+# Needs Docker and network. Usage: tests/scripts/iceberg_rest_ddl_goldens.sh <out-dir> [generator.py]   (from the repository root)
 # Spark 4.1.0: the Iceberg 4.1 runtime does not load on Spark 4.2.0 (IncompatibleClassChangeError on SparkView).
 set -euo pipefail
 OUT="${1:?usage: iceberg_rest_ddl_goldens.sh <out-dir>}"
+GEN="${2:-gen_iceberg_rest_ddl_goldens.py}"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd -P)"
 IMAGE="${SPARK_IMAGE:-apache/spark:4.1.0}"
@@ -31,6 +32,6 @@ PY
 docker run --rm --network "container:$name" --user "$(id -u)" -e HOME=/tmp -e TZ=UTC -e ICEBERG_REST_URL=http://127.0.0.1:8181 \
     -v "$OUT:$OUT" -v /etc/passwd:/etc/passwd:ro -v "$PWD/tests/scripts:/scripts:ro" \
     --entrypoint /opt/spark/bin/spark-submit "$IMAGE" --master "local[2]" --packages "$RT" --conf spark.jars.ivy=/tmp/ivy \
-    /scripts/gen_iceberg_rest_ddl_goldens.py "$OUT"
+    "/scripts/$GEN" "$OUT"
 rm -rf "$OUT/wh"
-echo "recorded into $OUT/rest-ddl.json"
+echo "recorded into $OUT"

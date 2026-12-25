@@ -72,6 +72,12 @@ The production `CommitTable` is `rest_commit.rs`'s (krishiv-catalogs attaches it
 applies requests as `append_tests` does, with scripted faults per request and foreign writers at chosen points,
 on virtual time; the §10 36a cases; merged first attempts committed, rebased, failed and left unknown; the sweep
 merging in one schedule in three; table invariants and the store's files checked after each case)
+· `replace.rs` (ice-sql-3) `Replacement`: the metadata, requirements and updates of a REPLACE TABLE, as Iceberg 1.12's Java
+client sends them: field ids kept by full name against the current schema, new ones from `last-column-id`, an equal schema
+or spec reused by id, the main ref removed only when there is one. Goldens `tests/fixtures/iceberg-1.12.0/rest-replace.json`
+· `staged_commit.rs` (ice-sql-4b) CTAS and REPLACE on a pointer catalog: `StagedBase` reads the current metadata,
+`StagedTable` holds the new one, and one `TableCreator` create or `PointerStore` swap from that base commits it; a
+concurrent commit is a conflict, never a rebase, and an unknown outcome deletes nothing (`CommitTable::commits_once`)
 · `validate.rs` (PR-36b unit 1, design note §7.3 steps 2–3) commit validation as Java's `MergingSnapshotProducer`
 (apache-iceberg 1.12.0): `Validation` (checks, isolation level, conflict filter, files removed / referenced / DV'd,
 `max_intervening`), `walk` from the branch head to S0 along parent ids (Java's "Cannot determine history ..." when it

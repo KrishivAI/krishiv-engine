@@ -1216,9 +1216,9 @@ fn hadoop_catalogs_parse_from_both_spellings() {
             vec![
                 ("krishiv.catalog.lake.type", "hadoop"),
                 ("krishiv.catalog.lake.warehouse", "/wh"),
-                ("krishiv.catalog.lake.option.write", "true"),
+                ("krishiv.catalog.lake.option.prefix", "p"),
             ],
-            "krishiv.catalog.lake.option.write",
+            "krishiv.catalog.lake.option.prefix",
         ),
         (
             vec![("krishiv.catalog.lake.type", "hadoop")],

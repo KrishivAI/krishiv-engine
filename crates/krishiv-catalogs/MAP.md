@@ -75,12 +75,12 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   mode left as the file has it), `schema.rs` the two tables (made as Java's V0 when missing, checked otherwise, never altered; a V1 file's `iceberg_type`
   skips views and is written `TABLE`; both sources cited), `uri.rs` `sqlite_path` (SQLAlchemy's `sqlite:///path`; memory, drivers, query, fragment and
   `%` refused), `tests.rs` (a PyIceberg-made file, two writers and eight racing threads, odd names, missing and read-only files).
-- `src/iceberg_hadoop/` (feature `session`; IF-2a PR 2, design `0.4-hms-glue.md` §6, K6 default) `HadoopWarehouse`, Iceberg's
+- `src/iceberg_hadoop/` (feature `session`; IF-2a PR 2, design `0.4-hms-glue.md` §6) `HadoopWarehouse`, Iceberg's
   file-system ("Hadoop") catalog layout as Spark's `HadoopCatalog` leaves it: a namespace a directory per level, a table a directory whose `metadata` directory
   holds a `*.metadata.json`; the current version from `version-hint.text`, else the highest `v<N>.metadata.json`, then any later `v<N+1>` followed
-  (`HadoopTableOperations`). Read-only (K6): no commit. A local warehouse only: an object-store one is refused with `KRISHIV_UNSUPPORTED_FEATURE` naming the `sql` and
+  (`HadoopTableOperations`). `commit.rs`: `HadoopWarehouse::commit` hard links a staged file to `v<N+1>.metadata.json`, then raises the hint, never lowers it. A local warehouse only: an object-store one is refused with `KRISHIV_UNSUPPORTED_FEATURE` naming the `sql` and
   `iceberg-rest` catalogs. Every directory and file is opened once and checked as what was opened (`opened.rs`), entries below an open directory
-  reached through its descriptor on Linux. `tests.rs` (listings, hints, links out of the roots, a FIFO).
+  reached through its descriptor on Linux. `tests.rs` (listings, hints, links out of the roots, a FIFO), `commit_tests.rs`.
 - `src/opened.rs` (feature `session`; #1324) `check_opened` (the file or directory that is open goes through the location policy: on Linux its
   real path from `/proc/self/fd`, on Apple's systems from `F_GETPATH`, on another Unix it is refused), `list` and `has_file` (entries through the open
   directory's descriptor) and `anchored` (`/proc/self/fd/<fd>` on Linux).
@@ -156,13 +156,27 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `src/declared/sql_ddl.rs` (features `session` + `sqlite`) the session DDL of a `sql` catalog with `option.write = true`, after Iceberg's
   `JdbcCatalog`: names keep their case, namespaces nest, a table goes to `<warehouse>/<levels>/<table>`, `DROP TABLE` keeps the files, `PURGE`
   refused, `RENAME TO` one transaction. `sql_ddl_tests.rs`; `tests/scripts/sql_catalog_interop.sh` (PyIceberg and Spark on the same file).
-- `src/declared/iceberg_ddl.rs` (features `hive-session`, `glue-session` or `sqlite`) what CREATE TABLE of `sql_ddl.rs` and `metastore_ddl.rs`
-  share: `table_properties`, `create_iceberg` (the connector's `create_table` on the I/O runtime, `on_io`).
+- `src/declared/iceberg_ddl.rs` (features `hive-session`, `glue-session` or `sqlite`) what CREATE and REPLACE TABLE of `sql_ddl.rs`
+  and `metastore_ddl.rs` share: `table_properties` and `TableStatement`, which the catalog fills with what it found under the name
+  (`NameState`). `run` makes the plain statement (the connector's `create_table`, or `StagedBase::replace` and one swap of the pointer);
+  `stage` gives the table a CTAS or RTAS writes into, committed once by the insert. A REPLACE of a missing table is
+  `TABLE_OR_VIEW_NOT_FOUND` before anything is written; the connector calls run on the I/O runtime (`on_io`).
+- `src/declared/table/staged.rs` (feature `session`) the REST side of the same: `RestCatalog::staged_table` gives the table of a staged create or a
+  `Replacement`, and `StagedCommit::body` puts its requirements and updates into the one request that also adds the snapshot. A replace is
+  sent once: a conflict is final, as in Iceberg's Java client. `replace_tests.rs` (against `tests/fixtures/iceberg-1.12.0/rest-replace.json`).
+- `src/declared/sql_merge_tests.rs` MERGE and UPDATE on the tables of a `sql` catalog, against the Spark goldens of `dml_tests.rs`.
 - `src/declared/hadoop.rs` (feature `session`; IF-2a PR 2) `IcebergHadoopFactory`, the `hadoop` factory (`CatalogType::Hadoop`, Spark's
   `type = hadoop`; `krishiv-cli`/`krishiv-python` register it with `catalog-iceberg-rest` or `catalog-sql`): `warehouse` an absolute path,
   `file:/` or `file:///` (in server mode under `allowedRoots`), an object store refused at startup (`KRISHIV_UNSUPPORTED_FEATURE`, pointing to
-  `sql`/`iceberg-rest`); no `uri`, option, `auth` or vended storage. Each call walks the warehouse afresh through `iceberg_hadoop`; the metadata
-  file is read as the SQL catalog reads it; no committer yet (writes refused as `UNSUPPORTED_FEATURE.TABLE_OPERATION`). `hadoop_tests.rs`.
+  `sql`/`iceberg-rest`); `option.write` (default `false`) is the only option; no `uri`, `auth` or vended storage. Each call walks the warehouse afresh through `iceberg_hadoop`; the metadata
+  file is read as the SQL catalog reads it; without the option writes are
+  refused as `UNSUPPORTED_FEATURE.TABLE_OPERATION`; with it a table loaded at its current version gets a `HadoopPointerStore`. `hadoop_tests.rs`.
+- `src/declared/hadoop_commit.rs` (feature `session`) `HadoopPointerStore`, the connector's `PointerStore` over `HadoopWarehouse::commit`, and
+  `HadoopProcedureTables`, the tables of `CALL cat.system.*`. The swap runs in `spawn_blocking` and moves the catalog's epoch inside that task, so
+  a dropped swap future cannot leave a stale plan. Refused before anything changes: a moved table location, `write.metadata.path`, a
+  `.gz.metadata.json` staged file. The commit point is one hard link to `v<N+1>.metadata.json` (`iceberg_hadoop/commit.rs`): never a rename, which
+  would replace another writer's version. Limit: Spark commits by a rename, which on a local file system can replace a version made here.
+  `hadoop_commit_tests.rs`, `hadoop_spark_tests.rs` (steps of `iceberg_hadoop_catalog.sh`), `iceberg_hadoop/commit_tests.rs`.
 - `src/declared/local_iceberg.rs` (feature `session`) what `sql.rs` and `hadoop.rs` share: `MetadataReader` (a local metadata file through the
   policy, then `check_opened`, capped at `max_response_bytes` as stored and as decompressed; object stores `KRISHIV_UNSUPPORTED_FEATURE`), `read_remote` (the `sql`
   catalog's metadata file on an object store, through the connector), `loaded` (the
@@ -193,7 +207,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   as Java sets them (Hive types per `HiveSchemaUtil` with a Hive 2.3 client, JSON values in Java's key order, a snapshot
   summary's keys sorted); a landed or unknown swap drops the declared catalog's cached answer. Tests
   `declared/hive_commit_tests.rs` (Spark 4.1 goldens `tests/fixtures/iceberg-hms/spark-4.1/`, both modes, every answer) and
-  `declared/hive_write_tests.rs` (appends end to end through a declared catalog over the stateful fake). Also a new
+  `declared/hive_write_tests.rs` (appends end to end through a declared catalog over the stateful fake),
+  `declared/merge_tests.rs` (`MERGE` and `UPDATE` through SQL on both Hive and Glue, against the REST catalog's Spark goldens). Also a new
   table (`TableCreator`) and `rename_blocking`; no `show_locks` lookup of a lost `lock` answer.
 - `src/declared/metastore_ddl.rs` the session DDL of declared Hive and Glue catalogs (`option.write = true`): trait `MetastoreDdl`
   (what each store does: `hive_ddl.rs`, `glue_ddl.rs`) and the one `CallerWrite` of both, after Iceberg 1.12.0's
@@ -208,7 +223,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `Conflict`, another 4xx or an unsent request `Failed`, anything else after sending `Unknown`; the `TableInput` is Java's
   (existing parameters plus the pointer keys, `Description` from `comment`, columns of the current then the older schemas
   with `iceberg.field.*` parameters and kept comments, `AdditionalLocations` sorted). Tests `declared/glue_commit_tests.rs`
-  (the stateful `FakeGlue`, versioned) and `declared/glue_write_tests.rs` (appends end to end). Also `TableCreator` and `rename_blocking` (create, re-read, delete).
+  (the stateful `FakeGlue`, versioned) and `declared/glue_write_tests.rs` (appends end to end), `declared/merge_tests.rs` (see Hive). Also `TableCreator` and `rename_blocking` (create, re-read, delete).
 - `src/declared/hive.rs` / `glue.rs` (features `hive-session` / `glue-session`; design `0.4-hms-glue.md` §2, IF-2 PR 1; `krishiv-cli` features `catalog-hive` / `catalog-glue`) `HiveFactory` (`uri` one or more `thrift://host:port`, comma-separated, port required, tried in random order per connection as Hive does; `option.requestTimeout`; the `HmsConfig` egress scope of the declared host) and `GlueFactory` (`option.region` required, `option.endpoint`, `option.catalogId`, `option.accessKeyId` plain or a reference, `option.secretAccessKey` / `option.sessionToken` references only; none of the three = the credentials of the process, some of them = refused); both: `auth` other than `none` refused at startup; Hive: `option.write = true` gives its Iceberg tables an
   `HmsPointerStore` (`option.lock-enabled`, `option.engine.hive.enabled`, true/false); Glue: `option.write = true` gives its Iceberg tables a `GluePointerStore` (`option.glue.skip-archive`, true/false, default true). `declared/metastore.rs` `MetastoreDeclared<M: Metastore>`, the one `CallerCatalog` of both (every caller is the server: one answer per table kept `METADATA_TTL`, an answer fetched across a `REFRESH` not kept, `refresh` drops both spellings (Unicode lower case, as the keys are folded) and moves the epoch; a client's `UNSUPPORTED_FEATURE.TABLE_OPERATION` / `KRISHIV_UNSUPPORTED_FEATURE` at load becomes `KRISHIV_CATALOG_TABLE_UNSUPPORTED`, the class the analyzer shows) and `MetastoreScan`. A load inside a query (`CallerCatalog::load_declared_with`, the query's confined `ScanInputs`) reads the table's own schema on the I/O runtime's blocking pool, as Spark does: an Iceberg table's metadata file (`IcebergTable::load_with_config` from the `metadata_location`; Hive: checked by the location rules here; Glue: by its client), whose current schema is the analyzer's columns (names as written, Iceberg types, `doc` as comment; the loaded table kept and opened at the scan), and a Delta table's log (`open_delta` at load; the provider kept), whose schema is the columns; the metastore's answer stays cached, the file is read per load. A load with no query (a listing) gives the metastore's columns, and a scan opened from it re-reads the Iceberg schema and refuses one that differs. Unpartitioned Parquet through `declared/file_scan.rs`; CSV refused. Glue leaves out the columns of earlier Iceberg schemas (`iceberg.field.current = false`). A Glue `http://` `option.endpoint` needs `allowInsecure` in server mode (the declaration parse refuses it first; the factory again). Hive maps a Spark data source table at the serde `path` (`HiveTable::data_path`), as Spark's `restoreDataSourceTable`. `declared/file_scan.rs` the Delta and Parquet opens Unity, Hive and Glue share (`source` names the catalog in a refusal). Tests `declared/hive_tests.rs` (a fake thrift metastore: Iceberg by its metadata file, an evolved schema (camelCase, `timestamp` NTZ, a required struct field) read with the file's columns, a Spark-registered Delta table at its serde `path`, the cache and `REFRESH`, Parquet, the refusals), `declared/glue_tests.rs` (a fake Glue server, signed requests, the evolved schema beside a non-current column, the `http://` endpoint rule, refusals), `declared/metastore_test_tables.rs` and `declared/delta_test_tables.rs` (the shared test tables).
 - `src/declared/unity_iceberg.rs` (UC-4, `0.4-unity.md` §0.2) the `ICEBERG` tables of a declared `unity` catalog: UC is asked what the table

@@ -53,7 +53,7 @@ impl MetastoreCommit {
     }
 
     /// The pointer and the metadata file it names, read under the parse limit.
-    async fn read_current(&self) -> Result<(Pointer, TableMetadata), KrishivError> {
+    pub(super) async fn read_current(&self) -> Result<(Pointer, TableMetadata), KrishivError> {
         let pointer = self.store.current().await?;
         let size = self
             .file_io
@@ -112,6 +112,96 @@ impl MetastoreCommit {
             }
             .into(),
         )
+    }
+
+    /// Commits `updates` on top of `metadata`, the version `base` points at: writes the new metadata file and swaps
+    /// the pointer from `base`, so any commit in between is a conflict.
+    pub(super) async fn swap_from(
+        &self,
+        base: &Pointer,
+        metadata: TableMetadata,
+        updates: &[TableUpdate],
+    ) -> CommitOutcome {
+        let base_metadata = metadata.clone();
+        // A stale sequence number, row id or timestamp is another writer's commit, as on the REST
+        // path: the append loop refreshes and rebuilds. Anything else is a malformed update.
+        let refused = |e: &iceberg::Error| {
+            let text = e.to_string();
+            if STALE.iter().any(|s| text.contains(s)) {
+                CommitOutcome::Conflict { stale: true }
+            } else {
+                self.failed(updates, format!("an update was refused ({text})"))
+            }
+        };
+        let mut builder =
+            TableMetadataBuilder::new_from_metadata(metadata, Some(base.location.clone()));
+        for update in updates.iter().cloned() {
+            builder = match update.apply(builder) {
+                Ok(b) => b,
+                Err(e) => return refused(&e),
+            };
+        }
+        let built = match builder.build() {
+            Ok(b) => b,
+            Err(e) => return refused(&e),
+        };
+        let location = match next_location(&base.location, &built.metadata) {
+            Ok(l) => l,
+            Err(e) => return self.failed(updates, e.to_string()),
+        };
+        // The metastore chose the base; the directory of the next file comes from it or from the
+        // file it names. Nothing is written where the catalog's rules refuse.
+        let checked = self
+            .store
+            .check_location(&location.to_string())
+            .and_then(|()| {
+                self.store.check_location(built.metadata.location())?;
+                built
+                    .metadata
+                    .properties()
+                    .get("write.metadata.path")
+                    .map_or(Ok(()), |p| self.store.check_location(p))
+            });
+        if let Err(e) = checked {
+            return self.failed(updates, format!("the metadata file was not written ({e})"));
+        }
+        if let Err(e) = self.write_new(&built.metadata, &location).await {
+            return self.failed(updates, format!("the metadata file was not written ({e})"));
+        }
+        let new = location.to_string();
+        let proposed = Proposed::new(&new, &built.metadata, &base_metadata);
+        match self.store.swap(base, proposed).await {
+            SwapOutcome::Swapped => {
+                let delete_old = built
+                    .metadata
+                    .properties()
+                    .get(DELETE_AFTER_COMMIT)
+                    .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+                if delete_old {
+                    for log in &built.expired_metadata_logs {
+                        match self.store.check_location(&log.metadata_file) {
+                            Ok(()) => self.delete(&log.metadata_file).await,
+                            Err(e) => tracing::warn!(
+                                target: "krishiv::catalog",
+                                table = self.store.name().as_str(),
+                                error = %e,
+                                "an expired Iceberg metadata file was kept: its location is refused"
+                            ),
+                        }
+                    }
+                }
+                CommitOutcome::Committed(Box::new(built.metadata))
+            }
+            SwapOutcome::Conflict => {
+                self.delete(&new).await;
+                CommitOutcome::Conflict { stale: false }
+            }
+            SwapOutcome::Failed(e) => {
+                self.delete(&new).await;
+                self.failed(updates, format!("the catalog refused the swap ({e})"))
+            }
+            SwapOutcome::Unknown(why) => CommitOutcome::Unknown(why),
+        }
     }
 
     /// [`write_metadata`] through this table's storage.
@@ -242,86 +332,7 @@ impl CommitTable for MetastoreCommit {
         {
             return CommitOutcome::Conflict { stale: false };
         }
-        let base_metadata = metadata.clone();
-        // A stale sequence number, row id or timestamp is another writer's commit, as on the REST
-        // path: the append loop refreshes and rebuilds. Anything else is a malformed update.
-        let refused = |e: &iceberg::Error| {
-            let text = e.to_string();
-            if STALE.iter().any(|s| text.contains(s)) {
-                CommitOutcome::Conflict { stale: true }
-            } else {
-                self.failed(&updates, format!("an update was refused ({text})"))
-            }
-        };
-        let mut builder =
-            TableMetadataBuilder::new_from_metadata(metadata, Some(base.location.clone()));
-        for update in updates.iter().cloned() {
-            builder = match update.apply(builder) {
-                Ok(b) => b,
-                Err(e) => return refused(&e),
-            };
-        }
-        let built = match builder.build() {
-            Ok(b) => b,
-            Err(e) => return refused(&e),
-        };
-        let location = match next_location(&base.location, &built.metadata) {
-            Ok(l) => l,
-            Err(e) => return self.failed(&updates, e.to_string()),
-        };
-        // The metastore chose the base; the directory of the next file comes from it or from the
-        // file it names. Nothing is written where the catalog's rules refuse.
-        let checked = self
-            .store
-            .check_location(&location.to_string())
-            .and_then(|()| {
-                self.store.check_location(built.metadata.location())?;
-                built
-                    .metadata
-                    .properties()
-                    .get("write.metadata.path")
-                    .map_or(Ok(()), |p| self.store.check_location(p))
-            });
-        if let Err(e) = checked {
-            return self.failed(&updates, format!("the metadata file was not written ({e})"));
-        }
-        if let Err(e) = self.write_new(&built.metadata, &location).await {
-            return self.failed(&updates, format!("the metadata file was not written ({e})"));
-        }
-        let new = location.to_string();
-        let proposed = Proposed::new(&new, &built.metadata, &base_metadata);
-        match self.store.swap(&base, proposed).await {
-            SwapOutcome::Swapped => {
-                let delete_old = built
-                    .metadata
-                    .properties()
-                    .get(DELETE_AFTER_COMMIT)
-                    .is_some_and(|v| v.eq_ignore_ascii_case("true"));
-                if delete_old {
-                    for log in &built.expired_metadata_logs {
-                        match self.store.check_location(&log.metadata_file) {
-                            Ok(()) => self.delete(&log.metadata_file).await,
-                            Err(e) => tracing::warn!(
-                                target: "krishiv::catalog",
-                                table = self.store.name().as_str(),
-                                error = %e,
-                                "an expired Iceberg metadata file was kept: its location is refused"
-                            ),
-                        }
-                    }
-                }
-                CommitOutcome::Committed(Box::new(built.metadata))
-            }
-            SwapOutcome::Conflict => {
-                self.delete(&new).await;
-                CommitOutcome::Conflict { stale: false }
-            }
-            SwapOutcome::Failed(e) => {
-                self.delete(&new).await;
-                self.failed(&updates, format!("the catalog refused the swap ({e})"))
-            }
-            SwapOutcome::Unknown(why) => CommitOutcome::Unknown(why),
-        }
+        self.swap_from(&base, metadata, &updates).await
     }
 
     async fn load(&self, all_snapshots: bool) -> Result<TableMetadata, KrishivError> {
