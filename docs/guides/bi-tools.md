@@ -93,6 +93,7 @@ packages of the Flight SQL driver:
 pip install adbc-driver-flightsql==1.13.0 adbc-driver-manager==1.13.0 pyarrow
 ```
 
+<!-- no-run: needs adbc-driver-flightsql and a running Flight SQL server -->
 ```python
 from adbc_driver_flightsql import dbapi
 
