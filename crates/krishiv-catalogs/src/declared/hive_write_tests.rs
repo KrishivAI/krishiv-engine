@@ -168,7 +168,7 @@ fn open_for(
     io: &LocalIo,
     read: krishiv_plan::TableRead,
     preload: bool,
-) -> Result<Arc<dyn TableProvider>, krishiv_common::KrishivError> {
+) -> Result<Arc<dyn TableProvider>, krishiv_common::error::KrishivError> {
     let config = Arc::new(Config::new());
     let stores = ScopedStores::new(Arc::clone(&config), Arc::clone(io.io().scheduler()), "/");
     let inputs = ScanInputs::new(io.io(), io.paths(), config, 1, stores);
@@ -212,7 +212,7 @@ fn a_wap_branch_is_refused_only_where_the_table_enables_it() {
         };
         assert_eq!(
             e.error_class(),
-            krishiv_common::ErrorClass::KrishivUnsupportedFeature,
+            krishiv_common::error::ErrorClass::KrishivUnsupportedFeature,
             "{e}"
         );
         assert!(e.to_string().contains("branch `audit`"), "{e}");
@@ -251,7 +251,7 @@ fn a_read_of_a_wap_branch_is_refused_only_where_the_table_has_it() {
                     assert!(refused, "{name}, preload {preload}: {e}");
                     assert_eq!(
                         e.error_class(),
-                        krishiv_common::ErrorClass::KrishivUnsupportedFeature,
+                        krishiv_common::error::ErrorClass::KrishivUnsupportedFeature,
                         "{e}"
                     );
                     assert!(e.to_string().contains("reading the branch"), "{e}");

@@ -810,7 +810,14 @@ mod tests {
             qualified: true,
             temporary_only: false,
         };
-        let load = || futures::executor::block_on(catalog.load_table(&caller, &id, None, form));
+        let load = || {
+            futures::executor::block_on(catalog.load_table(
+                &caller,
+                &id,
+                krishiv_plan::TableRead::Current,
+                form,
+            ))
+        };
         load().unwrap().unwrap();
         load().unwrap().unwrap();
         assert_eq!(
