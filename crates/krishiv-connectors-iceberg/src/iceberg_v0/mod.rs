@@ -61,6 +61,8 @@ mod azure_tests;
 #[cfg(test)]
 mod baseline_tests;
 #[cfg(test)]
+mod commit_history_tests;
+#[cfg(test)]
 mod commit_tests;
 #[cfg(test)]
 mod cow_fault_tests;

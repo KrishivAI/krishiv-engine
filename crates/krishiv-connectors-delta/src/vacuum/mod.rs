@@ -25,7 +25,7 @@ mod delete;
 mod inventory;
 pub(crate) mod last_info;
 mod listing;
-mod lite;
+pub(crate) mod lite;
 mod own_spelling;
 pub mod retention;
 mod run;

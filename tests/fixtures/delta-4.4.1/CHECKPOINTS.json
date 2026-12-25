@@ -304,7 +304,7 @@
       "options": {},
       "provider": "parquet"
      },
-     "id": "<uuid>",
+     "id": "00000000-0000-0000-0000-000000000001",
      "partitionColumns": [
       "p"
      ],
@@ -332,7 +332,7 @@
       "partitionValues": {
        "p": "a"
       },
-      "path": "p=a/part-00000-<uuid>.c000.snappy.parquet",
+      "path": "p=a/part-00000-00000000-0000-0000-0000-000000000002.c000.snappy.parquet",
       "size": 691,
       "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1},\"maxValues\":{\"id\":1},\"nullCount\":{\"id\":0}}"
      },
@@ -342,7 +342,7 @@
       "partitionValues": {
        "p": "b"
       },
-      "path": "p=b/part-00000-<uuid>.c000.snappy.parquet",
+      "path": "p=b/part-00000-00000000-0000-0000-0000-000000000003.c000.snappy.parquet",
       "size": 691,
       "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
      }
@@ -648,7 +648,7 @@
       "options": {},
       "provider": "parquet"
      },
-     "id": "<uuid>",
+     "id": "00000000-0000-0000-0000-000000000001",
      "partitionColumns": [
       "p"
      ],
@@ -676,7 +676,7 @@
       "partitionValues": {
        "p": "a"
       },
-      "path": "p=a/part-00000-<uuid>.c000.snappy.parquet",
+      "path": "p=a/part-00000-00000000-0000-0000-0000-000000000002.c000.snappy.parquet",
       "size": 691,
       "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1},\"maxValues\":{\"id\":1},\"nullCount\":{\"id\":0}}"
      },
@@ -686,7 +686,7 @@
       "partitionValues": {
        "p": "a"
       },
-      "path": "p=a/part-00000-<uuid>.c000.snappy.parquet",
+      "path": "p=a/part-00000-00000000-0000-0000-0000-000000000004.c000.snappy.parquet",
       "size": 691,
       "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}"
      },
@@ -696,7 +696,7 @@
       "partitionValues": {
        "p": "b"
       },
-      "path": "p=b/part-00000-<uuid>.c000.snappy.parquet",
+      "path": "p=b/part-00000-00000000-0000-0000-0000-000000000003.c000.snappy.parquet",
       "size": 691,
       "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
      }
@@ -1002,7 +1002,7 @@
       "options": {},
       "provider": "parquet"
      },
-     "id": "<uuid>",
+     "id": "00000000-0000-0000-0000-000000000001",
      "partitionColumns": [
       "p"
      ],
@@ -1030,7 +1030,7 @@
       "partitionValues": {
        "p": "a"
       },
-      "path": "p=a/part-00000-<uuid>.c000.snappy.parquet",
+      "path": "p=a/part-00000-00000000-0000-0000-0000-000000000004.c000.snappy.parquet",
       "size": 691,
       "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}"
      },
@@ -1040,7 +1040,7 @@
       "partitionValues": {
        "p": "b"
       },
-      "path": "p=b/part-00000-<uuid>.c000.snappy.parquet",
+      "path": "p=b/part-00000-00000000-0000-0000-0000-000000000003.c000.snappy.parquet",
       "size": 691,
       "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
      }
@@ -1346,7 +1346,7 @@
       "options": {},
       "provider": "parquet"
      },
-     "id": "<uuid>",
+     "id": "00000000-0000-0000-0000-000000000001",
      "partitionColumns": [
       "p"
      ],
@@ -1374,7 +1374,7 @@
       "partitionValues": {
        "p": "a"
       },
-      "path": "p=a/part-00000-<uuid>.c000.snappy.parquet",
+      "path": "p=a/part-00000-00000000-0000-0000-0000-000000000004.c000.snappy.parquet",
       "size": 691,
       "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}"
      },
@@ -1384,7 +1384,7 @@
       "partitionValues": {
        "p": "b"
       },
-      "path": "p=b/part-00000-<uuid>.c000.snappy.parquet",
+      "path": "p=b/part-00000-00000000-0000-0000-0000-000000000003.c000.snappy.parquet",
       "size": 691,
       "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
      }
@@ -1692,7 +1692,7 @@
       "options": {},
       "provider": "parquet"
      },
-     "id": "<uuid>",
+     "id": "00000000-0000-0000-0000-000000000001",
      "partitionColumns": [
       "p"
      ],
@@ -1728,7 +1728,7 @@
       "partitionValues": {
        "p": "b"
       },
-      "path": "p=b/part-00000-<uuid>.c000.snappy.parquet",
+      "path": "p=b/part-00000-00000000-0000-0000-0000-000000000003.c000.snappy.parquet",
       "size": 691,
       "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
      }
@@ -2050,7 +2050,7 @@
       "options": {},
       "provider": "parquet"
      },
-     "id": "<uuid>",
+     "id": "00000000-0000-0000-0000-000000000001",
      "partitionColumns": [
       "p"
      ],
@@ -2643,7 +2643,7 @@
          "options": {},
          "provider": "parquet"
         },
-        "id": "<uuid>",
+        "id": "00000000-0000-0000-0000-000000000005",
         "partitionColumns": [
          "p"
         ],
@@ -2662,11 +2662,11 @@
        }
       }
      ],
-     "path": "00000000000000000003.checkpoint.<uuid>.json",
+     "path": "00000000000000000003.checkpoint.00000000-0000-0000-0000-000000000006.json",
      "sidecarFiles": [
       {
        "modificationTime": "<modificationTime>",
-       "path": "00000000000000000003.checkpoint.0000000001.0000000001.<uuid>.parquet",
+       "path": "00000000000000000003.checkpoint.0000000001.0000000001.00000000-0000-0000-0000-000000000007.parquet",
        "sizeInBytes": "<sizeInBytes>"
       }
      ],
@@ -2681,11 +2681,11 @@
     "00000000000000000001.json",
     "00000000000000000002.crc",
     "00000000000000000002.json",
-    "00000000000000000003.checkpoint.<uuid>.json",
+    "00000000000000000003.checkpoint.00000000-0000-0000-0000-000000000006.json",
     "00000000000000000003.crc",
     "00000000000000000003.json",
     "_last_checkpoint",
-    "_sidecars/00000000000000000003.checkpoint.0000000001.0000000001.<uuid>.parquet"
+    "_sidecars/00000000000000000003.checkpoint.0000000001.0000000001.00000000-0000-0000-0000-000000000007.parquet"
    ],
    "sidecars": [
     {
@@ -2700,7 +2700,7 @@
         "partitionValues_parsed": {
          "p": "a"
         },
-        "path": "p=a/part-00000-<uuid>.c000.snappy.parquet",
+        "path": "p=a/part-00000-00000000-0000-0000-0000-000000000008.c000.snappy.parquet",
         "size": 691,
         "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}",
         "stats_parsed": {
@@ -2727,7 +2727,7 @@
         "partitionValues_parsed": {
          "p": "b"
         },
-        "path": "p=b/part-00000-<uuid>.c000.snappy.parquet",
+        "path": "p=b/part-00000-00000000-0000-0000-0000-000000000009.c000.snappy.parquet",
         "size": 691,
         "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}",
         "stats_parsed": {
@@ -2752,7 +2752,7 @@
         "partitionValues": {
          "p": "a"
         },
-        "path": "p=a/part-00000-<uuid>.c000.snappy.parquet",
+        "path": "p=a/part-00000-00000000-0000-0000-0000-000000000010.c000.snappy.parquet",
         "size": 691
        }
       }
@@ -3104,7 +3104,7 @@
          "options": {},
          "provider": "parquet"
         },
-        "id": "<uuid>",
+        "id": "00000000-0000-0000-0000-000000000005",
         "partitionColumns": [
          "p"
         ],
@@ -3128,7 +3128,7 @@
       {
        "sidecar": {
         "modificationTime": "<modificationTime>",
-        "path": "00000000000000000003.checkpoint.0000000001.0000000001.<uuid>.parquet",
+        "path": "00000000000000000003.checkpoint.0000000001.0000000001.00000000-0000-0000-0000-000000000007.parquet",
         "sizeInBytes": "<sizeInBytes>"
        }
       }
@@ -3745,7 +3745,7 @@
          "options": {},
          "provider": "parquet"
         },
-        "id": "<uuid>",
+        "id": "00000000-0000-0000-0000-000000000011",
         "partitionColumns": [
          "p"
         ],
@@ -3764,11 +3764,11 @@
        }
       }
      ],
-     "path": "00000000000000000003.checkpoint.<uuid>.parquet",
+     "path": "00000000000000000003.checkpoint.00000000-0000-0000-0000-000000000012.parquet",
      "sidecarFiles": [
       {
        "modificationTime": "<modificationTime>",
-       "path": "00000000000000000003.checkpoint.0000000001.0000000001.<uuid>.parquet",
+       "path": "00000000000000000003.checkpoint.0000000001.0000000001.00000000-0000-0000-0000-000000000013.parquet",
        "sizeInBytes": "<sizeInBytes>"
       }
      ],
@@ -3783,11 +3783,11 @@
     "00000000000000000001.json",
     "00000000000000000002.crc",
     "00000000000000000002.json",
-    "00000000000000000003.checkpoint.<uuid>.parquet",
+    "00000000000000000003.checkpoint.00000000-0000-0000-0000-000000000012.parquet",
     "00000000000000000003.crc",
     "00000000000000000003.json",
     "_last_checkpoint",
-    "_sidecars/00000000000000000003.checkpoint.0000000001.0000000001.<uuid>.parquet"
+    "_sidecars/00000000000000000003.checkpoint.0000000001.0000000001.00000000-0000-0000-0000-000000000013.parquet"
    ],
    "sidecars": [
     {
@@ -3802,7 +3802,7 @@
         "partitionValues_parsed": {
          "p": "a"
         },
-        "path": "p=a/part-00000-<uuid>.c000.snappy.parquet",
+        "path": "p=a/part-00000-00000000-0000-0000-0000-000000000014.c000.snappy.parquet",
         "size": 691,
         "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}",
         "stats_parsed": {
@@ -3829,7 +3829,7 @@
         "partitionValues_parsed": {
          "p": "b"
         },
-        "path": "p=b/part-00000-<uuid>.c000.snappy.parquet",
+        "path": "p=b/part-00000-00000000-0000-0000-0000-000000000015.c000.snappy.parquet",
         "size": 691,
         "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}",
         "stats_parsed": {
@@ -3854,7 +3854,7 @@
         "partitionValues": {
          "p": "a"
         },
-        "path": "p=a/part-00000-<uuid>.c000.snappy.parquet",
+        "path": "p=a/part-00000-00000000-0000-0000-0000-000000000016.c000.snappy.parquet",
         "size": 691
        }
       }
@@ -4206,7 +4206,7 @@
          "options": {},
          "provider": "parquet"
         },
-        "id": "<uuid>",
+        "id": "00000000-0000-0000-0000-000000000011",
         "partitionColumns": [
          "p"
         ],
@@ -4230,7 +4230,7 @@
       {
        "sidecar": {
         "modificationTime": "<modificationTime>",
-        "path": "00000000000000000003.checkpoint.0000000001.0000000001.<uuid>.parquet",
+        "path": "00000000000000000003.checkpoint.0000000001.0000000001.00000000-0000-0000-0000-000000000013.parquet",
         "sizeInBytes": "<sizeInBytes>"
        }
       }
