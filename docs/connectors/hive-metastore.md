@@ -32,7 +32,25 @@ What a query reads, by what the metastore says of the table:
 | Spark `delta` table | through the Delta connector at the table's `path`; the columns come from the transaction log (Spark registers a Delta table without them) |
 | Parquet (Spark `parquet`, or the Hive Parquet input format) and ORC (Spark `orc`, or the Hive ORC input format), partitioned or not | through the file scan, columns matched by name ignoring case; an ORC file whose columns are all named `_col0`, `_col1`, ... is matched by position, as Spark does |
 | Hive text tables: `STORED AS TEXTFILE` (`LazySimpleSerDe`) and `OpenCSVSerde`, partitioned or not | as Spark reads them through Hive: columns by position, a value that does not parse is NULL, every `OpenCSVSerde` column is a string. `skip.header.line.count` is ignored, as in Spark: a header line is a row |
-| Spark `csv` tables, other text serdes, a text table with a `CHAR` or `VARCHAR` inside an array, map or struct, a partition in another format than its table, ACID tables (`transactional=true`), views, anything else | refused, naming the table |
+| Spark `csv` tables, other text serdes, a text table with a `CHAR` or `VARCHAR` inside an array, map or struct, a partition in another format than its table, ACID tables (`transactional=true`), materialized views, anything else | refused, naming the table |
+
+## Views
+
+A view of the metastore, made by Spark or by Hive, is read by running its stored text (the expanded one) with the reader's rights: the reader needs
+access to the view and to the tables under it. A name without a database is looked up in the database the view was made in, or, for a view that stores
+none, where the reader is; `db.t` is always a table of the same metastore. Columns are found by name, and follow the view's own schema mode
+(`BINDING`, `COMPENSATION`, `TYPE EVOLUTION`, `EVOLUTION`).
+
+Spark stores with a view the settings it was made under and applies them to the view's text. Krishiv reads the text under the session's settings, so a
+view made under another value of a setting that can change its rows is refused, naming the setting: `spark.sql.ansi.enabled`,
+`spark.sql.session.timeZone`, `spark.sql.timestampType`, `spark.sql.mapKeyDedupPolicy`, `spark.sql.legacy.timeParserPolicy`,
+`spark.sql.legacy.ctePrecedencePolicy` and `spark.sql.ansi.doubleQuotedIdentifiers`. Set it to the view's value to read the view. Other stored
+settings are ignored.
+
+Views are read only: creating, changing and dropping one is refused, and so is `SHOW VIEWS`. An evolved schema is not written back to the
+metastore. Views made by Presto, Trino or Athena are refused, naming the view.
+
+## Partitions and text tables
 
 The partitions of a table and their values come from the metastore only: a directory that is not registered as a partition is not read, and
 subdirectories and files whose names start with `_` or `.` are left out. A partition may lie outside the table's directory; the catalog's location rules

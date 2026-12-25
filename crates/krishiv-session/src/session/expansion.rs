@@ -13,8 +13,11 @@ impl Session {
         plan: &Arc<LogicalPlan>,
         env: &QueryEnv,
     ) -> Result<Expansion, KrishivError> {
-        let mut source =
-            CatalogViewSource::new(&*env.analysis.catalogs, env.analysis.conf.case_sensitive);
+        let mut source = CatalogViewSource::new(
+            &*env.analysis.catalogs,
+            &env.config,
+            env.analysis.conf.case_sensitive,
+        );
         loop {
             let mut expansion = self.expand_loaded(plan, env, &source)?;
             let missing = std::mem::take(&mut expansion.missing_views);

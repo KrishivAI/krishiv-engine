@@ -390,6 +390,8 @@ mod hive_partition_tests;
 mod hive_tests;
 #[cfg(all(test, feature = "hive-session"))]
 mod hive_text_partition_tests;
+#[cfg(all(test, feature = "hive-session"))]
+mod hive_view_tests;
 #[cfg(all(test, any(feature = "hive-session", feature = "glue-session")))]
 mod metastore_test_tables;
 #[cfg(test)]

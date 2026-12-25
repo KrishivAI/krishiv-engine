@@ -21,13 +21,14 @@ use std::sync::Arc;
 
 use krishiv_common::config::{
     Config, ConfigValue, ICEBERG_VIEW_SCHEMA_BINDING_MODE, LEGACY_VIEW_SCHEMA_BINDING_MODE,
-    LEGACY_VIEW_SCHEMA_COMPENSATION,
+    LEGACY_VIEW_SCHEMA_COMPENSATION, lookup,
 };
 use krishiv_common::error::{
     CannotUpCastDatatype, ColumnOrdinalOutOfBounds, IncompatibleViewSchemaChange, KrishivError,
+    KrishivUnsupportedFeature,
 };
 use krishiv_common::names::check_column_name_duplication;
-use krishiv_plan::analyzer::{AnalyzedPlan, can_up_cast};
+use krishiv_plan::analyzer::{AnalyzedPlan, MetastoreViewRules, StoredView, can_up_cast};
 use krishiv_plan::{
     AttrId, BoundColumn, ColumnRef, Expr, ExprNode, LogicalPlan, Origin, PlanNode, ReadSource,
 };
@@ -111,6 +112,78 @@ pub(crate) enum ReadProjection {
     Rename,
     /// The query's output as it is.
     Output,
+}
+
+/// The mode a view of a Hive metastore reads by: the stored one, `BINDING` for one Krishiv does not know. `None` for
+/// other catalogs' views, which follow `spark.sql.iceberg.view.schema-binding-mode`.
+pub(crate) fn catalog_view_mode(view: &StoredView, enabled: bool) -> Option<ViewSchemaMode> {
+    let rules = view.metastore.as_ref()?;
+    let stored = rules.schema_mode.as_deref().map(|mode| {
+        [
+            ViewSchemaMode::Compensation,
+            ViewSchemaMode::TypeEvolution,
+            ViewSchemaMode::Evolution,
+        ]
+        .into_iter()
+        .find(|m| m.as_str().eq_ignore_ascii_case(mode))
+        .unwrap_or(ViewSchemaMode::Binding)
+    });
+    effective_mode(stored, enabled)
+}
+
+/// The settings Spark captures with a view that change what its text means, with Spark's default. Spark applies them
+/// to the text alone; here a text is analyzed under the reader's, so they must be the same.
+const VIEW_SETTINGS: [(&str, &str); 7] = [
+    ("spark.sql.ansi.enabled", "true"),
+    ("spark.sql.session.timeZone", ""),
+    ("spark.sql.timestampType", "TIMESTAMP_LTZ"),
+    ("spark.sql.mapKeyDedupPolicy", "EXCEPTION"),
+    ("spark.sql.legacy.timeParserPolicy", "CORRECTED"),
+    ("spark.sql.legacy.ctePrecedencePolicy", "CORRECTED"),
+    ("spark.sql.ansi.doubleQuotedIdentifiers", "false"),
+];
+
+/// Refuses `view`, of a Hive metastore, when it was made under a setting that changes its rows and the reader's differs.
+/// The other settings it stores are ignored: a metastore is outside data and sets nothing here.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE`, with the setting to change.
+pub(crate) fn check_view_settings(view: &StoredView, config: &Config) -> Result<(), KrishivError> {
+    let Some(rules) = &view.metastore else {
+        return Ok(());
+    };
+    for (key, default) in VIEW_SETTINGS {
+        let Some(captured) = rules.settings.get(key) else {
+            continue;
+        };
+        let reader = match lookup(key) {
+            Some(entry) => config.text(entry),
+            None => config.get_unregistered(key).map(str::to_owned),
+        }
+        .unwrap_or_else(|| default.to_owned());
+        let same = captured.eq_ignore_ascii_case(&reader)
+            || (key == "spark.sql.session.timeZone" && is_utc(captured) && is_utc(&reader));
+        if !same {
+            // The stored text goes to the log only: it is outside data.
+            tracing::debug!(target: "krishiv::catalog", view = %view.ident, key, captured, "a view was made under another setting");
+            return Err(KrishivUnsupportedFeature {
+                feature: format!(
+                    "reading view {}, which was made with another value of `{key}` than this session's (set `{key}` \
+                     to the value in the view's properties to read it)",
+                    view.ident
+                ),
+            }
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Whether `zone` is a name of UTC.
+fn is_utc(zone: &str) -> bool {
+    ["UTC", "Etc/UTC", "GMT", "Etc/GMT", "Z", "+00:00"]
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(zone))
 }
 
 /// The projection of a read by mode.
@@ -398,7 +471,11 @@ pub(crate) fn check_catalog_read(
     read: &crate::catalog::CatalogViewRead,
     analyzed: &AnalyzedPlan,
     config: &Config,
-) -> Result<ReadRename, KrishivError> {
+    case_sensitive: bool,
+) -> Result<Option<ReadRename>, KrishivError> {
+    if let Some(rules) = &read.view.metastore {
+        return check_metastore_read(read, rules, analyzed, config, case_sensitive);
+    }
     let output = &analyzed.output;
     let stored = &read.view.columns;
     if output.len() < stored.len() {
@@ -424,7 +501,110 @@ pub(crate) fn check_catalog_read(
         }
     }
     let positions: Vec<usize> = (0..stored.len()).collect();
-    Ok(read_rename(&read.query, &positions, output.len()))
+    Ok(Some(read_rename(&read.query, &positions, output.len())))
+}
+
+/// [`check_catalog_read`] for a view of a Hive metastore, which is checked as a view of the session catalog: columns
+/// by name, up-cast by the view's own mode. An evolved schema is not stored: the metastore's views are only read.
+fn check_metastore_read(
+    read: &crate::catalog::CatalogViewRead,
+    rules: &MetastoreViewRules,
+    analyzed: &AnalyzedPlan,
+    config: &Config,
+    case_sensitive: bool,
+) -> Result<Option<ReadRename>, KrishivError> {
+    let view = &read.view;
+    if read.mode == Some(ViewSchemaMode::Evolution) {
+        return Ok(None);
+    }
+    let names = &rules.query_columns;
+    let output = &analyzed.output;
+    let (matched, positions) = columns_by_name(names, output, case_sensitive, || {
+        let sql = view.text().map_or("", |t| t.sql.as_str());
+        (
+            view.ident.to_string(),
+            format!("CREATE OR REPLACE VIEW {} AS {sql}", view.ident),
+        )
+    })?;
+    if up_casts(read.mode, compensation(config)) {
+        for (column, stored) in matched.iter().zip(&view.columns) {
+            let namespace = crate::store::DEFAULT_NAMESPACE;
+            check_up_cast(analyzed, column, &stored.data_type, namespace)?;
+        }
+    }
+    Ok(repeats_names(names).then(|| read_rename(&read.query, &positions, output.len())))
+}
+
+/// Whether a read by `mode` requires that its columns up-cast to the stored types.
+const fn up_casts(mode: Option<ViewSchemaMode>, compensation: bool) -> bool {
+    match mode {
+        Some(ViewSchemaMode::Binding) => true,
+        None => !compensation,
+        _ => false,
+    }
+}
+
+/// The columns of `output` that `names` are, and their positions (Spark's `GetViewColumnByNameAndOrdinal`): the n-th
+/// of the columns of that name, as many as at creation. `view` gives the view's name and the statement that would
+/// make it again, for the error.
+///
+/// # Errors
+/// `INCOMPATIBLE_VIEW_SCHEMA_CHANGE`.
+fn columns_by_name<'a>(
+    names: &[String],
+    output: &'a [BoundColumn],
+    case_sensitive: bool,
+    view: impl Fn() -> (String, String),
+) -> Result<(Vec<&'a BoundColumn>, Vec<usize>), KrishivError> {
+    let fold = |n: &str| {
+        if case_sensitive {
+            n.to_owned()
+        } else {
+            n.to_lowercase()
+        }
+    };
+    let mut matched = Vec::with_capacity(names.len());
+    let mut positions = Vec::with_capacity(names.len());
+    let mut ordinals = std::collections::BTreeMap::<String, usize>::new();
+    for name in names {
+        let key = fold(name);
+        let expected = names.iter().filter(|n| fold(n) == key).count();
+        let candidates: Vec<(usize, &BoundColumn)> = output
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| fold(&o.name) == key)
+            .collect();
+        if candidates.len() != expected {
+            let (view_name, suggestion) = view();
+            return Err(IncompatibleViewSchemaChange {
+                view_name,
+                col_name: name.clone(),
+                expected_num: expected.to_string(),
+                actual_cols: format!(
+                    "[{}]",
+                    candidates
+                        .iter()
+                        .map(|(_, c)| c.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
+                suggestion,
+            }
+            .into());
+        }
+        let ordinal = ordinals.entry(key).or_insert(0);
+        // Unreachable: `candidates` holds `expected` columns and `ordinal` counts this name's earlier ones.
+        let Some(&(position, column)) = candidates.get(*ordinal) else {
+            return Err(krishiv_common::error::InternalError {
+                message: format!("view column `{name}` has no ordinal {ordinal}"),
+            }
+            .into());
+        };
+        matched.push(column);
+        positions.push(position);
+        *ordinal += 1;
+    }
+    Ok((matched, positions))
 }
 
 /// Checks `read` against `analyzed`, the analysis of its query: the errors Spark raises resolving the view's
@@ -445,13 +625,6 @@ pub(crate) fn check_read(
         return Ok(ReadCheck::default());
     };
     let output = &analyzed.output;
-    let fold = |n: &str| {
-        if case_sensitive {
-            n.to_owned()
-        } else {
-            n.to_lowercase()
-        }
-    };
     if read.mode == Some(ViewSchemaMode::Evolution) {
         // A changed column comment is a schema change too (Spark compares the fields with their metadata).
         let comment = |i: usize| analyzed.output_comments.get(i).cloned().flatten();
@@ -494,61 +667,19 @@ pub(crate) fn check_read(
     } else {
         entry.columns.iter().map(|c| c.name.clone()).collect()
     };
-    // `GetViewColumnByNameAndOrdinal`: the n-th of the columns of that name, as many as at creation.
-    let mut matched = Vec::with_capacity(names.len());
-    let mut positions = Vec::with_capacity(names.len());
-    let mut ordinals = std::collections::BTreeMap::<String, usize>::new();
-    for name in &names {
-        let key = fold(name);
-        let expected = names.iter().filter(|n| fold(n) == key).count();
-        let candidates: Vec<(usize, &BoundColumn)> = output
-            .iter()
-            .enumerate()
-            .filter(|(_, o)| fold(&o.name) == key)
-            .collect();
-        if candidates.len() != expected {
-            return Err(IncompatibleViewSchemaChange {
-                view_name: format!(
-                    "`{}`.`{}`.`{}`",
-                    crate::catalog::CATALOG,
-                    entry.namespace,
-                    entry.name
-                ),
-                col_name: name.clone(),
-                expected_num: expected.to_string(),
-                actual_cols: format!(
-                    "[{}]",
-                    candidates
-                        .iter()
-                        .map(|(_, c)| c.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(",")
-                ),
-                suggestion: view_ddl(entry, &names),
-            }
-            .into());
-        }
-        let ordinal = ordinals.entry(key).or_insert(0);
-        // Unreachable: `candidates` holds `expected` columns and `ordinal` counts this name's earlier ones.
-        let Some(&(position, column)) = candidates.get(*ordinal) else {
-            return Err(krishiv_common::error::InternalError {
-                message: format!("view column `{name}` has no ordinal {ordinal}"),
-            }
-            .into());
-        };
-        matched.push(column);
-        positions.push(position);
-        *ordinal += 1;
-    }
+    let (matched, positions) = columns_by_name(&names, output, case_sensitive, || {
+        let name = format!(
+            "`{}`.`{}`.`{}`",
+            crate::catalog::CATALOG,
+            entry.namespace,
+            entry.name
+        );
+        (name, view_ddl(entry, &names))
+    })?;
     let rename = read
         .renamed
         .then(|| read_rename(&read.query, &positions, output.len()));
-    let up_cast = match read.mode {
-        Some(ViewSchemaMode::Binding) => true,
-        None => !compensation,
-        _ => false,
-    };
-    if up_cast {
+    if up_casts(read.mode, compensation) {
         for (column, stored) in matched.iter().zip(&entry.columns) {
             check_up_cast(analyzed, column, &stored.data_type, &view.namespace)?;
         }

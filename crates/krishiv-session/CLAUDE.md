@@ -52,7 +52,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/egress.rs` the runtime's egress policy from `krishiv.io.egress.*`, the store clients' scope from the admin-set `fs.*` endpoints
 - `src/catalog_decl.rs` `CatalogDeclarations::parse`
 - `src/catalog_registry.rs` `CatalogFactory`, `CatalogDeps`, `CatalogSetup`, `CatalogRegistry`, `DeclaredView`
-- `src/catalog/expand/catalog_views.rs`, `src/session/expansion.rs` reads of views a declared catalog stores: loaded in rounds, each once per query
+- `src/catalog/expand/catalog_views.rs`, `src/session/expansion.rs` reads of views a declared catalog stores: loaded in rounds, each once per query; a Hive metastore's (`StoredView::metastore`) by column name, under equal settings only
 - `src/introspection/catalog_views.rs` SHOW / DESCRIBE of a catalog's view; `src/command/drop_view.rs` `DROP VIEW` of one
 - `src/system_catalogs.rs` `system.catalogs`: visible catalogs only, never a URI or credential
 - `src/analyze.rs` `Session::analyze` / `analyze_plan` and `Analysis::to_json`, the `krishiv.analyze.v1` document

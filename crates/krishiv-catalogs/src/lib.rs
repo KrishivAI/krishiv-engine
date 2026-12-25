@@ -49,5 +49,5 @@ pub mod iceberg_sql;
 pub mod sqlite;
 #[cfg(feature = "unity")]
 pub mod unity;
-#[cfg(feature = "hive")]
+#[cfg(any(feature = "hive", feature = "glue"))]
 pub mod view;

@@ -18,13 +18,27 @@ pub struct ViewText {
     pub dialect: String,
 }
 
+/// What a view of a Hive metastore (Hive's own, AWS Glue) says about its reading, beyond an Iceberg view: Spark reads
+/// such a view as one of its session catalog.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MetastoreViewRules {
+    /// The column of the text's output that each column of the view is, by name: as many as the view has columns.
+    pub query_columns: Vec<String>,
+    /// The settings captured when the view was made, by their Spark names, as stored: outside data.
+    pub settings: BTreeMap<String, String>,
+    /// How the view follows the schema of its text (`BINDING`, `COMPENSATION`, `TYPE EVOLUTION`, `EVOLUTION`), when
+    /// stored.
+    pub schema_mode: Option<String>,
+}
+
 /// A view as its catalog stores it: the current version only.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct StoredView {
     /// The view's name in its catalog.
     pub ident: TableIdent,
-    /// The columns the view declares, in order; the text's output is matched to them by position.
+    /// The columns the view declares, in order; the text's output is matched to them by position, or by name
+    /// under [`Self::metastore`].
     pub columns: Vec<TableColumn>,
     /// The comments of the columns that have one, by column name.
     pub column_comments: BTreeMap<String, String>,
@@ -32,7 +46,7 @@ pub struct StoredView {
     pub texts: Vec<ViewText>,
     /// The catalog an unqualified name in the text is looked up in; `None` is the view's own.
     pub default_catalog: Option<String>,
-    /// The namespace an unqualified name in the text is looked up in.
+    /// The namespace an unqualified name in the text is looked up in. Empty with [`Self::metastore`]: the reader's.
     pub default_namespace: Vec<String>,
     /// The view's properties, as stored. The reserved ones are among them.
     pub properties: BTreeMap<String, String>,
@@ -40,6 +54,8 @@ pub struct StoredView {
     pub uuid: String,
     /// Where the view's metadata lives.
     pub location: String,
+    /// Set for a view of a Hive metastore.
+    pub metastore: Option<MetastoreViewRules>,
 }
 
 impl StoredView {
@@ -56,6 +72,7 @@ impl StoredView {
             properties: BTreeMap::new(),
             uuid: uuid.into(),
             location: String::new(),
+            metastore: None,
         }
     }
 

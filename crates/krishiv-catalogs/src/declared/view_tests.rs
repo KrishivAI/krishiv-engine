@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use krishiv_plan::analyzer::{NameForm, StoredView};
 use krishiv_session::catalog_decl::DeclMode;
-use krishiv_session::catalog_registry::{CallerCatalog, CatalogCaller, CatalogFactory, ScanInputs};
+#[cfg(all(unix, feature = "sqlite"))]
+use krishiv_session::catalog_registry::ScanInputs;
+use krishiv_session::catalog_registry::{CallerCatalog, CatalogCaller, CatalogFactory};
 use krishiv_store::egress::PrivateAddresses;
 use serde_json::Value;
 

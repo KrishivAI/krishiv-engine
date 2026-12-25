@@ -32,7 +32,7 @@ use super::client::{HmsClient, HmsConfig, HmsError};
 use super::limits::Limit;
 use super::types::{FieldSchema, Table};
 use crate::location::{LocationPolicy, check_location};
-use crate::view::{MetastoreView, ViewProblem, metastore_view};
+use crate::view::{MetastoreObject, MetastoreView, ViewProblem, metastore_view, spark_schema_json};
 
 mod partitions;
 #[cfg(test)]
@@ -341,24 +341,45 @@ impl HiveCatalog {
         database: &str,
         view: &str,
     ) -> Result<Option<MetastoreView>, KrishivError> {
+        Ok(match self.load_object(database, view)? {
+            Some(MetastoreObject::View(view)) => Some(view),
+            _ => None,
+        })
+    }
+
+    /// The table or view `database.name` from one call (blocking); `None` when it does not exist.
+    ///
+    /// # Errors
+    /// The call's, and those of a view that cannot be read; a table's own are in the answer.
+    pub(crate) fn load_object(
+        &self,
+        database: &str,
+        name: &str,
+    ) -> Result<Option<MetastoreObject<HiveTable>>, KrishivError> {
         let relation = format!(
             "{}.{}.{}",
             quoted(&self.inner.name),
             quoted(database),
-            quoted(view)
+            quoted(name)
         );
-        let found = self
-            .with_client(|c| c.get_table(database, view))
-            .map_err(|e| self.failure(&relation, &e))?;
-        let Some(table) = found.filter(|t| t.table_type.as_deref() == Some("VIRTUAL_VIEW")) else {
+        let Some(found) = self
+            .with_client(|c| c.get_table(database, name))
+            .map_err(|e| self.failure(&relation, &e))?
+        else {
             return Ok(None);
         };
-        convert_view(&self.inner.name, &relation, table, self.inner.max_columns)
-            .map(Some)
-            .map_err(|e| match e {
-                Converted::Error(e) => e,
-                Converted::Columns(n) => self.columns_over_limit(&relation, n),
-            })
+        let failed = |e| match e {
+            Converted::Error(e) => e,
+            Converted::Columns(n) => self.columns_over_limit(&relation, n),
+        };
+        let (catalog, max) = (self.inner.name.as_str(), self.inner.max_columns);
+        if found.table_type.as_deref() == Some("VIRTUAL_VIEW") {
+            return convert_view(catalog, &relation, found, max)
+                .map(|v| Some(MetastoreObject::View(v)))
+                .map_err(failed);
+        }
+        let table = convert(catalog, &relation, found, &*self.inner.policy, max).map_err(failed);
+        Ok(Some(MetastoreObject::Table(table)))
     }
 
     fn columns_over_limit(&self, relation: &str, columns: usize) -> KrishivError {
@@ -439,38 +460,6 @@ impl From<KrishivError> for Converted {
     fn from(e: KrishivError) -> Self {
         Self::Error(e)
     }
-}
-
-/// The Spark schema property: the JSON in one value, or split in `numParts` parts. `Ok(None)` when the table has
-/// none (then the metastore's columns are the schema); a damaged one is `Err`.
-fn spark_schema_json(
-    properties: &BTreeMap<String, String>,
-) -> Result<Option<String>, &'static str> {
-    if let Some(whole) = properties.get("spark.sql.sources.schema") {
-        return Ok(Some(whole.clone()));
-    }
-    let Some(parts) = properties.get("spark.sql.sources.schema.numParts") else {
-        // No schema at all is the metastore's columns; pieces of one are a damaged property, not that.
-        if properties
-            .keys()
-            .any(|k| k.starts_with("spark.sql.sources.schema."))
-        {
-            return Err("schema fragments are present but numParts is not");
-        }
-        return Ok(None);
-    };
-    let parts: usize = parts
-        .parse()
-        .map_err(|_| "the number of schema parts is not a number")?;
-    let mut json = String::new();
-    for i in 0..parts {
-        json.push_str(
-            properties
-                .get(&format!("spark.sql.sources.schema.part.{i}"))
-                .ok_or("a part of the schema property is missing")?,
-        );
-    }
-    Ok(Some(json))
 }
 
 fn spark_partition_columns(

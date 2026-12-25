@@ -4,7 +4,8 @@
 
 use std::collections::BTreeMap;
 
-use krishiv_plan::analyzer::TableColumn;
+use krishiv_common::error::KrishivError;
+use krishiv_plan::analyzer::{MetastoreViewRules, StoredView, TableColumn, TableIdent, ViewText};
 
 /// The name Spark's session catalog has in the properties: the metastore itself, whatever it is called here.
 const SESSION_CATALOG: &str = "spark_catalog";
@@ -33,6 +34,38 @@ pub struct MetastoreView {
     pub schema_mode: Option<String>,
     /// The view's properties, as stored.
     pub properties: BTreeMap<String, String>,
+}
+
+impl MetastoreView {
+    /// The view as a session reads it, named `ident`.
+    #[must_use]
+    pub fn stored(self, ident: TableIdent) -> StoredView {
+        // A metastore gives a view no id of its own.
+        let mut view = StoredView::new(ident, self.columns, String::new());
+        view.column_comments = self.column_comments;
+        view.texts = vec![ViewText {
+            sql: self.sql,
+            dialect: "spark".to_owned(),
+        }];
+        view.default_catalog = self.default_catalog;
+        view.default_namespace = self.default_namespace;
+        view.properties = self.properties;
+        view.metastore = Some(MetastoreViewRules {
+            query_columns: self.query_columns,
+            settings: self.settings,
+            schema_mode: self.schema_mode,
+        });
+        view
+    }
+}
+
+/// What a metastore holds under a name, from one call.
+#[derive(Debug)]
+pub(crate) enum MetastoreObject<T> {
+    /// A table, or why it cannot be read.
+    Table(Result<T, KrishivError>),
+    /// A view.
+    View(MetastoreView),
 }
 
 /// Why a view cannot be read.
@@ -128,4 +161,57 @@ pub(crate) fn metastore_view(
         schema_mode: properties.get("view.schemaMode").cloned(),
         properties,
     })
+}
+
+/// The Spark schema property: the JSON in one value, or split in `numParts` parts. `Ok(None)` when the table has
+/// none (then the metastore's columns are the schema); a damaged one is `Err`.
+pub(crate) fn spark_schema_json(
+    properties: &BTreeMap<String, String>,
+) -> Result<Option<String>, &'static str> {
+    if let Some(whole) = properties.get("spark.sql.sources.schema") {
+        return Ok(Some(whole.clone()));
+    }
+    let Some(parts) = properties.get("spark.sql.sources.schema.numParts") else {
+        // No schema at all is the metastore's columns; pieces of one are a damaged property, not that.
+        if properties
+            .keys()
+            .any(|k| k.starts_with("spark.sql.sources.schema."))
+        {
+            return Err("schema fragments are present but numParts is not");
+        }
+        return Ok(None);
+    };
+    let parts: usize = parts
+        .parse()
+        .map_err(|_| "the number of schema parts is not a number")?;
+    let mut json = String::new();
+    for i in 0..parts {
+        json.push_str(
+            properties
+                .get(&format!("spark.sql.sources.schema.part.{i}"))
+                .ok_or("a part of the schema property is missing")?,
+        );
+    }
+    Ok(Some(json))
+}
+
+/// The columns and their comments that the JSON of a Spark schema names; `None` when it is not one of a struct type.
+#[cfg(feature = "glue")]
+pub(crate) fn spark_columns(json: &str) -> Option<(Vec<TableColumn>, BTreeMap<String, String>)> {
+    let Ok(krishiv_types::DataType::Struct(schema)) = krishiv_types::DataType::from_json(json)
+    else {
+        return None;
+    };
+    let mut comments = BTreeMap::new();
+    let columns = schema
+        .fields()
+        .iter()
+        .map(|f| {
+            if let Some(c) = f.metadata().comment() {
+                comments.insert(f.name().to_owned(), c.to_owned());
+            }
+            TableColumn::new(f.name(), f.data_type().clone(), f.nullable())
+        })
+        .collect();
+    Some((columns, comments))
 }

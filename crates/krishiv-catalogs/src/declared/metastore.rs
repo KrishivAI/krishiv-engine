@@ -34,9 +34,9 @@ use krishiv_connectors_iceberg::{
 };
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::TableVersion;
-use krishiv_plan::analyzer::{BoxFuture, NameForm, TableColumn, TableIdent, TableMeta};
+use krishiv_plan::analyzer::{BoxFuture, NameForm, StoredView, TableColumn, TableIdent, TableMeta};
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CatalogCaller, DeclaredTable, LoadedDeclared, ScanInputs,
+    CallerCatalog, CallerViews, CatalogCaller, DeclaredTable, LoadedDeclared, ScanInputs,
 };
 
 use krishiv_types::DataType;
@@ -45,6 +45,7 @@ use super::file_scan::{FilesAs, open_delta, open_files, open_partitions, refused
 use super::quoted;
 use super::text_table::{TextTable, is_csv};
 use crate::partition::CatalogPartition;
+use crate::view::MetastoreObject;
 
 /// How a metastore table's files are laid out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,6 +192,16 @@ pub(super) trait Metastore: std::fmt::Debug + Clone + Send + Sync + 'static {
     /// The client's failure, or a table it cannot describe.
     fn load(&self, database: &str, table: &str) -> Result<Option<MetastoreTable>, KrishivError>;
 
+    /// The table or view `database.name`, `None` when absent, from one call.
+    ///
+    /// # Errors
+    /// The client's failure, or a view it cannot read; a table's own errors are in the answer.
+    fn object(
+        &self,
+        database: &str,
+        name: &str,
+    ) -> Result<Option<MetastoreObject<MetastoreTable>>, KrishivError>;
+
     /// The partitions of `database.table`, a partitioned table this catalog described as `of`:
     /// at most `max`, each with a location the catalog's rules accept.
     ///
@@ -316,14 +327,8 @@ impl<M: Metastore> MetastoreDeclared<M> {
         table: String,
     ) -> Result<Option<Arc<MetastoreTable>>, KrishivError> {
         let key = (database, table);
-        if let Some((at, found)) = self
-            .cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
-            && at.elapsed() < self.ttl
-        {
-            return Ok(Some(Arc::clone(found)));
+        if let Some(found) = self.cached(&key) {
+            return Ok(Some(found));
         }
         let epoch = self.epoch.load(Ordering::Acquire);
         let relation = self.relation(&key.0, &key.1);
@@ -335,6 +340,25 @@ impl<M: Metastore> MetastoreDeclared<M> {
         else {
             return Ok(None);
         };
+        Ok(Some(self.keep(key, epoch, found)))
+    }
+
+    /// The answer kept for `key`, while it is fresh.
+    fn cached(&self, key: &(String, String)) -> Option<Arc<MetastoreTable>> {
+        let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        cache
+            .get(key)
+            .filter(|(at, _)| at.elapsed() < self.ttl)
+            .map(|(_, found)| Arc::clone(found))
+    }
+
+    /// Keeps `found`, the answer of a call that started at `epoch`.
+    fn keep(
+        &self,
+        key: (String, String),
+        epoch: u64,
+        found: MetastoreTable,
+    ) -> Arc<MetastoreTable> {
         let found = Arc::new(found);
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         // A refresh while the call ran keeps its answer out: it may predate the refresh.
@@ -342,7 +366,83 @@ impl<M: Metastore> MetastoreDeclared<M> {
             cache.retain(|_, (at, _)| at.elapsed() < self.ttl);
             cache.insert(key, (Instant::now(), Arc::clone(&found)));
         }
-        Ok(Some(found))
+        found
+    }
+}
+
+/// Views are read, never written. A query asks for a name as a view first: the answer for a table is kept, so that
+/// the table's own load makes no second call.
+impl<M: Metastore> CallerViews for MetastoreDeclared<M> {
+    fn load_view<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        form: NameForm,
+        _inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<Option<StoredView>, KrishivError>> {
+        Box::pin(async move {
+            let [database] = id.namespace.as_slice() else {
+                return Ok(None);
+            };
+            if form.temporary_only {
+                return Ok(None);
+            }
+            let key = (
+                folded(database, form.case_sensitive),
+                folded(&id.name, form.case_sensitive),
+            );
+            if self.cached(&key).is_some() {
+                return Ok(None);
+            }
+            let epoch = self.epoch.load(Ordering::Acquire);
+            let relation = self.relation(&key.0, &key.1);
+            let (database, name) = key.clone();
+            let found = self
+                .blocking(relation.clone(), move |m| m.object(&database, &name))
+                .await
+                .map_err(|e| self.table_unsupported(&relation, e))?;
+            Ok(match found {
+                Some(MetastoreObject::View(view)) => Some(view.stored(TableIdent {
+                    catalog: self.name.clone(),
+                    namespace: vec![key.0],
+                    name: key.1,
+                })),
+                Some(MetastoreObject::Table(Ok(table))) => {
+                    self.keep(key, epoch, table);
+                    None
+                }
+                // The table's own load says why it cannot be read.
+                Some(MetastoreObject::Table(Err(_))) | None => None,
+            })
+        })
+    }
+
+    fn list_views<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        _namespace: &'a [String],
+    ) -> BoxFuture<'a, Result<Option<Vec<String>>, KrishivError>> {
+        Box::pin(async {
+            Err(unsupported(&format!(
+                "listing the views of the {} catalog `{}`",
+                M::SOURCE,
+                self.name
+            )))
+        })
+    }
+
+    fn drop_view<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        _id: &'a TableIdent,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        Box::pin(async {
+            Err(unsupported(&format!(
+                "dropping a view of the {} catalog `{}`",
+                M::SOURCE,
+                self.name
+            )))
+        })
     }
 }
 
@@ -370,6 +470,14 @@ fn folded(part: &str, case_sensitive: bool) -> String {
 }
 
 impl<M: Metastore> CallerCatalog for MetastoreDeclared<M> {
+    fn as_views(&self) -> Option<&dyn CallerViews> {
+        Some(self)
+    }
+
+    fn writes_views(&self) -> bool {
+        false
+    }
+
     fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::Acquire)
     }
@@ -910,6 +1018,16 @@ mod tests {
                 partitioning: Partitioning::Serde,
                 text: None,
             }))
+        }
+
+        fn object(
+            &self,
+            database: &str,
+            name: &str,
+        ) -> Result<Option<MetastoreObject<MetastoreTable>>, KrishivError> {
+            Ok(self
+                .load(database, name)?
+                .map(|t| MetastoreObject::Table(Ok(t))))
         }
 
         fn partitions(

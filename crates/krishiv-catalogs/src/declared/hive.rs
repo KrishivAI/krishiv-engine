@@ -32,6 +32,7 @@ use crate::hive::catalog::{HiveCatalog, HiveTable};
 use crate::hive::client::HmsConfig;
 use crate::location::{LocationPolicy, RemoteLocationPolicy, ServerLocations, check_location};
 use crate::partition::CatalogPartition;
+use crate::view::MetastoreObject;
 
 /// Builds `hive` catalogs over Krishiv's thrift metastore client.
 #[derive(Debug, Default, Clone, Copy)]
@@ -214,6 +215,26 @@ impl Metastore for HiveStore {
             .load(database, table)?
             .map(|t| table_of(&self.name, &relation, t, &*self.policy))
             .transpose()
+    }
+
+    fn object(
+        &self,
+        database: &str,
+        name: &str,
+    ) -> Result<Option<MetastoreObject<MetastoreTable>>, KrishivError> {
+        let relation = format!(
+            "{}.{}.{}",
+            quoted(&self.name),
+            quoted(database),
+            quoted(name)
+        );
+        let found = self.catalog.load_object(database, name)?;
+        Ok(found.map(|object| match object {
+            MetastoreObject::Table(t) => MetastoreObject::Table(
+                t.and_then(|t| table_of(&self.name, &relation, t, &*self.policy)),
+            ),
+            MetastoreObject::View(v) => MetastoreObject::View(v),
+        }))
     }
 
     fn partitions(

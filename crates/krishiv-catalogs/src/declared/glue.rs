@@ -33,9 +33,10 @@ use super::metastore::{
 };
 use super::table::{EmbeddedLocations, METADATA_TTL};
 use super::{bool_option, key_of, text_table, unsupported, writes};
-use crate::glue::{GlueCatalog, GlueConfig, GlueCredentials, GlueFormat};
+use crate::glue::{GlueCatalog, GlueConfig, GlueCredentials, GlueFormat, GlueTable};
 use crate::location::{LocationPolicy, RemoteLocationPolicy, ServerLocations};
 use crate::partition::CatalogPartition;
+use crate::view::MetastoreObject;
 
 /// Builds `glue` catalogs over Krishiv's Glue client.
 #[derive(Debug, Default, Clone, Copy)]
@@ -266,39 +267,54 @@ impl std::fmt::Debug for GlueStore {
     }
 }
 
+/// What Glue says of a table, as the shared reader takes it.
+fn table_of(mut t: GlueTable) -> MetastoreTable {
+    let text = (t.format == GlueFormat::Text)
+        .then(|| {
+            text_table::TextTable::of(
+                t.input_format.as_deref(),
+                t.serde.as_deref(),
+                &t.serde_parameters,
+                &t.properties,
+            )
+        })
+        .flatten();
+    if let Some(text) = &text {
+        text_table::apply_serde(&mut t.meta, &t.partition_columns, text);
+    }
+    MetastoreTable {
+        text,
+        partitioning: partitioning(&t.properties),
+        meta: t.meta,
+        format: match t.format {
+            GlueFormat::Iceberg => MetastoreFormat::Iceberg,
+            GlueFormat::Delta => MetastoreFormat::Delta,
+            GlueFormat::Parquet => MetastoreFormat::Parquet,
+            GlueFormat::Orc => MetastoreFormat::Orc,
+            GlueFormat::Csv => MetastoreFormat::Csv,
+            GlueFormat::Text => MetastoreFormat::Text,
+        },
+        location: t.location,
+        partition_columns: t.partition_columns,
+    }
+}
+
 impl Metastore for GlueStore {
     const SOURCE: &'static str = "AWS Glue";
 
     fn load(&self, database: &str, table: &str) -> Result<Option<MetastoreTable>, KrishivError> {
-        Ok(self.catalog.load(database, table)?.map(|mut t| {
-            let text = (t.format == GlueFormat::Text)
-                .then(|| {
-                    text_table::TextTable::of(
-                        t.input_format.as_deref(),
-                        t.serde.as_deref(),
-                        &t.serde_parameters,
-                        &t.properties,
-                    )
-                })
-                .flatten();
-            if let Some(text) = &text {
-                text_table::apply_serde(&mut t.meta, &t.partition_columns, text);
-            }
-            MetastoreTable {
-                text,
-                partitioning: partitioning(&t.properties),
-                meta: t.meta,
-                format: match t.format {
-                    GlueFormat::Iceberg => MetastoreFormat::Iceberg,
-                    GlueFormat::Delta => MetastoreFormat::Delta,
-                    GlueFormat::Parquet => MetastoreFormat::Parquet,
-                    GlueFormat::Orc => MetastoreFormat::Orc,
-                    GlueFormat::Csv => MetastoreFormat::Csv,
-                    GlueFormat::Text => MetastoreFormat::Text,
-                },
-                location: t.location,
-                partition_columns: t.partition_columns,
-            }
+        Ok(self.catalog.load(database, table)?.map(table_of))
+    }
+
+    fn object(
+        &self,
+        database: &str,
+        name: &str,
+    ) -> Result<Option<MetastoreObject<MetastoreTable>>, KrishivError> {
+        let found = self.catalog.load_object(database, name)?;
+        Ok(found.map(|object| match object {
+            MetastoreObject::Table(t) => MetastoreObject::Table(t.map(table_of)),
+            MetastoreObject::View(v) => MetastoreObject::View(v),
         }))
     }
 

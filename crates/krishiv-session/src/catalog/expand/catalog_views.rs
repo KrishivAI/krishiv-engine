@@ -6,12 +6,14 @@
 //! once per query.
 //!
 //! The names in a view's text belong to the view's own default catalog and namespace, never to the reader's: see
-//! [`CatalogScope`]. The output is matched by position, not by name.
+//! [`CatalogScope`]. The output is matched by position, or by name for a view of a Hive metastore
+//! ([`StoredView::metastore`]), which Spark reads as a view of its session catalog.
 
 use std::collections::BTreeMap;
 
 use krishiv_common::error::{
     ColumnOrdinalOutOfBounds, LegacyErrorTemp1321, UnsupportedFeatureTimeTravel,
+    ViewExceedMaxNestedDepth,
 };
 use krishiv_common::names::{NameRule, quote_if_needed};
 use krishiv_plan::analyzer::{
@@ -19,10 +21,19 @@ use krishiv_plan::analyzer::{
 };
 
 use super::*;
+use crate::view_schema::ReadProjection;
+
+/// How deep views of metastores may nest (`spark.sql.view.maxNestedViewDepth`, whose default this is).
+const MAX_NESTED_VIEWS: usize = 100;
+
+/// The name a Hive metastore has as a catalog in the views it holds, whatever its name is here.
+const SPARK_SESSION_CATALOG: &str = "spark_catalog";
 
 /// The catalog views one query has loaded, and where it loads them from.
 pub(crate) struct CatalogViewSource<'a> {
     catalogs: &'a dyn CatalogResolver,
+    /// The reader's settings, which a metastore's view must have been made under.
+    config: &'a krishiv_common::config::Config,
     case_sensitive: bool,
     /// The answer for each name asked. A failure is kept, to be raised only after the reads are authorized.
     loaded: BTreeMap<TableIdent, Result<Option<Arc<StoredView>>, KrishivError>>,
@@ -30,9 +41,14 @@ pub(crate) struct CatalogViewSource<'a> {
 
 impl<'a> CatalogViewSource<'a> {
     /// A source that has loaded nothing yet.
-    pub(crate) fn new(catalogs: &'a dyn CatalogResolver, case_sensitive: bool) -> Self {
+    pub(crate) fn new(
+        catalogs: &'a dyn CatalogResolver,
+        config: &'a krishiv_common::config::Config,
+        case_sensitive: bool,
+    ) -> Self {
         Self {
             catalogs,
+            config,
             case_sensitive,
             loaded: BTreeMap::new(),
         }
@@ -107,6 +123,8 @@ impl<'a> CatalogViewSource<'a> {
 pub(super) struct CatalogScope {
     /// The catalog's name, then the namespace's parts.
     parts: Vec<String>,
+    /// For a view of a Hive metastore, the catalog it was read from.
+    metastore: Option<String>,
 }
 
 impl CatalogScope {
@@ -114,16 +132,54 @@ impl CatalogScope {
         let catalog = view.default_catalog.as_ref().unwrap_or(&view.ident.catalog);
         let mut parts = vec![catalog.clone()];
         parts.extend(view.default_namespace.iter().cloned());
-        Self { parts }
+        Self {
+            parts,
+            metastore: view.metastore.as_ref().map(|_| view.ident.catalog.clone()),
+        }
     }
 
     /// `name` in full. A bare name gets the catalog and the namespace; a longer one that does not start with a
     /// catalog of the session gets the catalog only.
     pub(super) fn qualify(&self, name: &[String], source: &CatalogViewSource<'_>) -> Vec<String> {
+        if let Some(own) = &self.metastore {
+            return self.qualify_metastore(name, own, source);
+        }
         let prefix: &[String] = match name {
             [_] => self.parts.as_slice(),
             [first, ..] if !source.is_catalog(first) => self.parts.get(..1).unwrap_or_default(),
             _ => &[],
+        };
+        prefix.iter().chain(name).cloned().collect()
+    }
+
+    /// `name` in full, in the text of a view of the metastore that is the catalog `own` here. `db.t` is always a
+    /// table of a database, never of a catalog of this session that has the database's name; `spark_catalog` is the
+    /// metastore itself; a bare name is the reader's where the view stores no namespace.
+    fn qualify_metastore(
+        &self,
+        name: &[String],
+        own: &str,
+        source: &CatalogViewSource<'_>,
+    ) -> Vec<String> {
+        let prefix: Vec<String> = match name {
+            [_] if self.parts.len() == 1 => {
+                let catalogs = source.catalogs;
+                std::iter::once(catalogs.current_catalog().to_owned())
+                    .chain(catalogs.current_namespace().iter().cloned())
+                    .collect()
+            }
+            [_] => self.parts.clone(),
+            [first, rest @ ..] if first.eq_ignore_ascii_case(SPARK_SESSION_CATALOG) => {
+                return std::iter::once(own)
+                    .chain(rest.iter().map(String::as_str))
+                    .map(str::to_owned)
+                    .collect();
+            }
+            [_, _] => self.parts.iter().take(1).cloned().collect(),
+            [first, ..] if !source.is_catalog(first) => {
+                self.parts.iter().take(1).cloned().collect()
+            }
+            _ => Vec::new(),
         };
         prefix.iter().chain(name).cloned().collect()
     }
@@ -136,6 +192,8 @@ pub(crate) struct CatalogViewRead {
     pub(crate) view: Arc<StoredView>,
     /// The view's query as it was put into the plan. The check finds it there by identity.
     pub(crate) query: Arc<LogicalPlan>,
+    /// The mode a view of a metastore reads by; unused for others.
+    pub(crate) mode: Option<crate::store::ViewSchemaMode>,
     /// Whether the read is in the text of a definer view, whose failures the reader is not told.
     pub(crate) in_definer: bool,
     /// How many stored views were inlined before this one: a view's text is checked after the views it reads.
@@ -217,8 +275,21 @@ impl Expander<'_> {
         view: &Arc<StoredView>,
     ) -> Result<Arc<LogicalPlan>, KrishivError> {
         let key = format!("catalog view {ident}");
+        if view.metastore.is_some()
+            && (self.path.contains(&key) || self.path.len() >= MAX_NESTED_VIEWS)
+        {
+            // Spark reads a cycle until the depth is reached.
+            return Err(ViewExceedMaxNestedDepth {
+                view_name: ident.to_string(),
+                max_nested_depth: MAX_NESTED_VIEWS.to_string(),
+            }
+            .into());
+        }
         if self.path.contains(&key) {
             return Err(invalid_view(ident));
+        }
+        if let Some(source) = self.stored.and_then(|s| s.catalog_views) {
+            crate::view_schema::check_view_settings(view, source.config)?;
         }
         let text = self.catalog_view_text(ident, view)?;
         self.path.push(key);
@@ -238,37 +309,60 @@ impl Expander<'_> {
         self.path.pop();
         let query = query?;
 
-        let columns: Vec<String> = view.columns.iter().map(|c| c.name.clone()).collect();
-        let exprs = view
-            .columns
+        let mut columns: Vec<String> = view.columns.iter().map(|c| c.name.clone()).collect();
+        let alias = ident.parts().join(&ALIAS_PART_SEP.to_string());
+        let binding = self.stored.is_some_and(|s| s.binding_enabled);
+        let mode = crate::view_schema::catalog_view_mode(view, binding);
+        let projection = match &view.metastore {
+            Some(_) => crate::view_schema::projection(mode),
+            None => ReadProjection::Cast,
+        };
+        // The check of the read widens the names given by position when the query has more columns than the view.
+        let (named, names) = match &view.metastore {
+            Some(rules) => crate::view_schema::read_names(
+                Arc::clone(&query),
+                &rules.query_columns,
+                &alias,
+                plan.origin,
+            ),
+            None => {
+                let names: Vec<String> = (0..view.columns.len())
+                    .map(crate::view_schema::read_name)
+                    .collect();
+                let named = crate::view_schema::rename_by_position(
+                    Arc::clone(&query),
+                    &alias,
+                    names.clone(),
+                    plan.origin,
+                );
+                (named, names)
+            }
+        };
+        let exprs = names
             .iter()
-            .enumerate()
-            .map(|(position, column)| {
+            .zip(&view.columns)
+            .map(|(name, column)| {
                 crate::view_schema::read_column(
-                    &crate::view_schema::read_name(position),
-                    Some(column.data_type.clone()),
+                    name,
+                    (projection == ReadProjection::Cast).then(|| column.data_type.clone()),
                     Some(view.column_comments.get(&column.name).cloned()),
                     &column.name,
                 )
             })
             .collect();
-        let alias = ident.parts().join(&ALIAS_PART_SEP.to_string());
-        // The check of the read widens these names when the query has more columns than the view.
-        let named = crate::view_schema::rename_by_position(
-            Arc::clone(&query),
-            &alias,
-            (0..view.columns.len())
-                .map(crate::view_schema::read_name)
-                .collect(),
-            plan.origin,
-        );
-        let read = Arc::new(
-            LogicalPlan::new(PlanNode::Project {
-                input: named,
-                exprs,
-            })
-            .with_origin(plan.origin),
-        );
+        let read = if projection == ReadProjection::Output {
+            // `EVOLUTION`: the view is its text's output, whatever the stored schema says.
+            columns.clear();
+            Arc::clone(&query)
+        } else {
+            Arc::new(
+                LogicalPlan::new(PlanNode::Project {
+                    input: named,
+                    exprs,
+                })
+                .with_origin(plan.origin),
+            )
+        };
         self.views.push(view_read(
             name.to_vec(),
             &alias,
@@ -278,6 +372,7 @@ impl Expander<'_> {
         self.catalog_reads.push(CatalogViewRead {
             view: Arc::clone(view),
             query,
+            mode,
             in_definer: !self.in_definer.is_empty(),
             after: self.stored_reads.len(),
         });
@@ -309,9 +404,15 @@ impl Expander<'_> {
             }
             .into());
         };
-        let statement = krishiv_sql::parse_statement(&text.sql, &stored.parser)
-            .map_err(|_| invalid_view(ident))?;
-        let krishiv_sql::ast::Statement::Query(query) = statement else {
+        let query = if view.metastore.is_some() {
+            // Spark 4 parses the text as a query and shows the parser's error; 3.5 has a class of its own for it.
+            Box::new(krishiv_sql::parse_query(&text.sql, &stored.parser).map_err(|e| e.error)?)
+        } else if let krishiv_sql::ast::Statement::Query(query) =
+            krishiv_sql::parse_statement(&text.sql, &stored.parser)
+                .map_err(|_| invalid_view(ident))?
+        {
+            query
+        } else {
             // Spark plans the command, which has no columns, and then looks for the view's first one. The
             // command never runs.
             return Err(ColumnOrdinalOutOfBounds {

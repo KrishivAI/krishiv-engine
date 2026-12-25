@@ -30,6 +30,10 @@ use super::client::{GlueClient, GlueColumn, GlueTableRaw};
 use super::config::GlueConfig;
 use super::error::{quoted, shortened};
 use crate::location::{LocationPolicy, check_location};
+#[cfg(feature = "session")]
+use crate::view::{
+    MetastoreObject, MetastoreView, ViewProblem, metastore_view, spark_columns, spark_schema_json,
+};
 
 mod partitions;
 
@@ -161,6 +165,41 @@ impl GlueCatalog {
         .map(Some)
     }
 
+    /// The table or view `database.name` from one call (blocking); `None` when Glue does not know it.
+    ///
+    /// # Errors
+    /// The call's, and those of a view that cannot be read; a table's own are in the answer.
+    #[cfg(feature = "session")]
+    pub(crate) fn load_object(
+        &self,
+        database: &str,
+        name: &str,
+    ) -> Result<Option<MetastoreObject<GlueTable>>, KrishivError> {
+        let Some(raw) = self.inner.client.get_table(database, name)? else {
+            return Ok(None);
+        };
+        let relation = format!(
+            "{}.{}.{}",
+            quoted(&self.inner.name),
+            quoted(database),
+            quoted(name)
+        );
+        let max = self.inner.client.limits().max_columns;
+        let catalog = self.inner.name.as_str();
+        let is_view = raw
+            .table_type
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("VIRTUAL_VIEW"));
+        if is_view {
+            return convert_view(catalog, &relation, raw, max)
+                .map(|v| Some(MetastoreObject::View(v)));
+        }
+        let policy = self.inner.policy.as_ref();
+        Ok(Some(MetastoreObject::Table(convert(
+            catalog, &relation, database, name, raw, policy, max,
+        ))))
+    }
+
     /// The Glue client, for the write calls of a commit.
     #[cfg(feature = "session")]
     pub(crate) fn client(&self) -> &GlueClient {
@@ -277,6 +316,80 @@ fn check_table_type(relation: &str, table_type: Option<&str>) -> Result<(), Kris
             "reading an AWS Glue table of type {} (only tables are read)",
             identifier_or(&kind, "an unrecognised")
         ),
+    }
+    .into())
+}
+
+/// A view as Glue holds it. Its schema is Spark's property when it has one, else the columns Glue lists.
+#[cfg(feature = "session")]
+fn convert_view(
+    catalog: &str,
+    relation: &str,
+    raw: GlueTableRaw,
+    max_columns: usize,
+) -> Result<MetastoreView, KrishivError> {
+    let damaged = |why: &str| {
+        tracing::warn!(
+            target: "krishiv::catalog",
+            catalog,
+            table = relation,
+            detail = why,
+            "a Glue catalog returned a view Krishiv cannot read"
+        );
+        KrishivError::from(KrishivCatalogFailure {
+            catalog: quoted(catalog),
+            relation_name: relation.to_owned(),
+            reason:
+                "the view cannot be read; the server log has the detail (target `krishiv::catalog`)"
+                    .to_owned(),
+        })
+    };
+    let (columns, comments) = match spark_schema_json(&raw.parameters).map_err(damaged)? {
+        Some(json) => spark_columns(&json)
+            .ok_or_else(|| damaged("the Spark schema property is not the JSON of a struct type"))?,
+        None => {
+            let mut comments = BTreeMap::new();
+            let mut columns = Vec::with_capacity(raw.columns.len());
+            for c in &raw.columns {
+                columns.push(column(c, catalog, relation)?);
+                if let Some(comment) = c.comment.as_ref().filter(|c| !c.is_empty()) {
+                    comments.insert(c.name.clone(), comment.clone());
+                }
+            }
+            (columns, comments)
+        }
+    };
+    check_width(relation, &columns, max_columns)?;
+    metastore_view(raw.view_expanded_text, raw.parameters, columns, comments).map_err(|problem| {
+        match problem {
+            ViewProblem::Unsupported(what) => UnsupportedFeatureTableOperation {
+                table_name: relation.to_owned(),
+                operation: format!("reading {what}"),
+            }
+            .into(),
+            ViewProblem::Damaged(why) => damaged(why),
+        }
+    })
+}
+
+/// That `columns` with their nested fields are at most `max_columns`.
+fn check_width(
+    relation: &str,
+    columns: &[TableColumn],
+    max_columns: usize,
+) -> Result<(), KrishivError> {
+    let width: usize = columns
+        .iter()
+        .map(|c| 1 + nested_fields(&c.data_type))
+        .sum();
+    if width <= max_columns {
+        return Ok(());
+    }
+    Err(KrishivCatalogLimitExceeded {
+        source: format!("The schema of {relation}"),
+        limit: format!("{max_columns} columns"),
+        value: format!("{width} columns"),
+        config: "`krishiv.catalog.maxColumns`".to_owned(),
     }
     .into())
 }
@@ -477,19 +590,7 @@ fn convert(
             comments.insert(c.name.clone(), comment.clone());
         }
     }
-    let width: usize = columns
-        .iter()
-        .map(|c| 1 + nested_fields(&c.data_type))
-        .sum();
-    if width > max_columns {
-        return Err(KrishivCatalogLimitExceeded {
-            source: format!("The schema of {relation}"),
-            limit: format!("{max_columns} columns"),
-            value: format!("{width} columns"),
-            config: "`krishiv.catalog.maxColumns`".to_owned(),
-        }
-        .into());
-    }
+    check_width(relation, &columns, max_columns)?;
     let partition_columns = raw.partition_keys.iter().map(|c| c.name.clone()).collect();
     Ok(GlueTable {
         meta: TableMeta {

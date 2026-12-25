@@ -201,7 +201,7 @@ pub use table_change::{
 pub use time_travel::timestamp_micros;
 pub use up_cast::can_up_cast;
 pub use variables::{LocalFrame, SessionVariable, VariableSnapshot, VariableValue, variable_name};
-pub use view_catalog::{StoredView, ViewCatalog, ViewText};
+pub use view_catalog::{MetastoreViewRules, StoredView, ViewCatalog, ViewText};
 pub use view_ctes::{inline_view_ctes, unscoped_read};
 
 use crate::{BoundColumn, LogicalPlan, Origin, Plan, PlanNode, StructuralHash, TableVersion};

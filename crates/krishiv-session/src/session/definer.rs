@@ -476,9 +476,14 @@ impl Session {
             let read = match read {
                 ViewRead::Stored(read) => read,
                 ViewRead::Catalog(read) => {
-                    renames.push(
-                        crate::view_schema::check_catalog_read(read, &analyzed, &env.config)
-                            .map_err(|e| (e, read.in_definer))?,
+                    renames.extend(
+                        crate::view_schema::check_catalog_read(
+                            read,
+                            &analyzed,
+                            &env.config,
+                            case_sensitive,
+                        )
+                        .map_err(|e| (e, read.in_definer))?,
                     );
                     continue;
                 }
