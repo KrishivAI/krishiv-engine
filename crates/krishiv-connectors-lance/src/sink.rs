@@ -187,7 +187,7 @@ impl Job {
     }
 
     /// Deletes the files of `fragments`. Never call it once a commit may have landed.
-    async fn delete(&self, fragments: &[Fragment]) {
+    pub(crate) async fn delete(&self, fragments: &[Fragment]) {
         if fragments.is_empty() {
             return;
         }
@@ -229,7 +229,7 @@ struct Written {
 }
 
 /// One driver's part of the write.
-struct DriverWriter {
+pub(crate) struct DriverWriter {
     job: Arc<Job>,
     running: Option<Running>,
     /// A second write, for the rows that keep the row ids of the rows they replace.
@@ -245,7 +245,52 @@ struct DriverWriter {
 }
 
 impl DriverWriter {
-    async fn write(&mut self, batch: arrow_array::RecordBatch) -> Result<(), KrishivError> {
+    /// A writer that has written nothing. `memory` holds what is in flight, `kept` what stays
+    /// until the commit.
+    pub(crate) fn new(job: Arc<Job>, memory: Reservation, kept: Reservation) -> Self {
+        Self {
+            job,
+            running: None,
+            moving: None,
+            done: Vec::new(),
+            deleted: RowAddrTreeMap::new(),
+            memory,
+            kept,
+            failed: None,
+        }
+    }
+
+    /// Reserves the memory [`write`](Self::write) needs for `batch`, and its copy in the types of
+    /// the table. When there is not enough, ends the running write first, which frees what it holds.
+    pub(crate) async fn reserve(
+        &mut self,
+        batch: &arrow_array::RecordBatch,
+    ) -> Result<(), KrishivError> {
+        let bytes = 2 * batch.get_array_memory_size();
+        if self.memory.try_grow(bytes).is_ok() {
+            return Ok(());
+        }
+        self.finish().await?;
+        Ok(self.memory.try_grow(bytes)?)
+    }
+
+    /// The fragments of a finished append and the version they were written on, `None` without
+    /// rows. The caller owns their files from here on.
+    pub(crate) fn take_fragments(&mut self) -> Option<(u64, Vec<Fragment>)> {
+        let done = std::mem::take(&mut self.done);
+        let version = done.iter().map(|w| w.read_version).min()?;
+        let all: Vec<Fragment> = done
+            .iter()
+            .flat_map(|w| fragments(&w.operation))
+            .cloned()
+            .collect();
+        (!all.is_empty()).then_some((version, all))
+    }
+
+    pub(crate) async fn write(
+        &mut self,
+        batch: arrow_array::RecordBatch,
+    ) -> Result<(), KrishivError> {
         let mut bytes = 0;
         if let Target::RowLevel(changes) = &self.job.target {
             let rows = split(&batch, changes.keeps_row_ids())?;
@@ -333,7 +378,7 @@ impl DriverWriter {
     }
 
     /// Ends the running writes, if there are any, and keeps their fragments.
-    async fn finish(&mut self) -> Result<(), KrishivError> {
+    pub(crate) async fn finish(&mut self) -> Result<(), KrishivError> {
         for running in [&mut self.running, &mut self.moving].into_iter().flatten() {
             if let Some(tx) = running.tx.take() {
                 // Not delivered when the task has failed; its result says why.
@@ -344,7 +389,7 @@ impl DriverWriter {
     }
 
     /// Stops the running writes and deletes everything written.
-    async fn abort(&mut self) {
+    pub(crate) async fn abort(&mut self) {
         for running in [&mut self.running, &mut self.moving].into_iter().flatten() {
             running.tx = None;
         }
@@ -461,16 +506,11 @@ impl Sink for LanceWrite {
         let memory = ctx.consumer();
         Ok(Box::new(WriteLocal {
             handle: self.job.handle.clone(),
-            writer: Arc::new(AsyncMutex::new(DriverWriter {
-                job: Arc::clone(&self.job),
-                running: None,
-                moving: None,
-                done: Vec::new(),
-                deleted: RowAddrTreeMap::new(),
-                memory: memory.reservation(),
-                kept: memory.reservation(),
-                failed: None,
-            })),
+            writer: Arc::new(AsyncMutex::new(DriverWriter::new(
+                Arc::clone(&self.job),
+                memory.reservation(),
+                memory.reservation(),
+            ))),
             signal: Arc::clone(memory.signal()),
             seat: Arc::new(Mutex::new(memory.join_cohort("lance write"))),
             flush_wanted: Arc::new(AtomicBool::new(false)),

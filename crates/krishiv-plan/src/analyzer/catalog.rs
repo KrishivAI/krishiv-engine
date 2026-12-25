@@ -106,8 +106,8 @@ pub enum TableKind {
     View,
 }
 
-/// The `_metadata` column a file-backed table's scan can add (Spark's
-/// hidden metadata column of file sources).
+/// The hidden metadata columns a table's scan can add: the `_metadata` column of Spark's file
+/// sources, or a table format's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum FileMetadata {
@@ -119,6 +119,9 @@ pub enum FileMetadata {
     Basic,
     /// [`Self::Basic`] and `row_index` (Parquet).
     WithRowIndex,
+    /// No `_metadata`, but lance-spark's `_rowid`, `_rowaddr`, `_fragid`,
+    /// `_row_created_at_version` and `_row_last_updated_at_version`.
+    Lance,
 }
 
 /// The metadata of a table at one version.

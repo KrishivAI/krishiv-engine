@@ -231,3 +231,26 @@ fn a_repeated_save_with_the_same_key_writes_once() {
     assert_eq!(versions(&s, &path), 5);
     assert_eq!(ints(&s, &path, None, 0), [Some(2), Some(9)]);
 }
+
+/// A row-level statement finds rows by the hidden columns, and writes none of them.
+#[test]
+fn rows_are_changed_and_deleted_by_their_hidden_columns() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = table(folder.path());
+    let s = Session::new().unwrap();
+    save(&s, ONE, "errorifexists", &[], &path).unwrap();
+    save(&s, TWO, "append", &[], &path).unwrap();
+    let run = |statement: &str| block_on(async { s.sql(statement).await?.collect().await });
+
+    // The second save's fragment is 1, and its first row is at 1 << 32.
+    run(&format!(
+        "UPDATE lance.`{path}` SET id = 20 WHERE _rowaddr = 4294967296"
+    ))
+    .unwrap();
+    assert_eq!(ints(&s, &path, None, 0), [Some(1), Some(20)]);
+
+    run(&format!("DELETE FROM lance.`{path}` WHERE _fragid = 0")).unwrap();
+    assert_eq!(ints(&s, &path, None, 0), [Some(20)]);
+    let left = load(&s, &path, None).unwrap();
+    assert!(left.iter().all(|b| b.num_columns() == 2));
+}

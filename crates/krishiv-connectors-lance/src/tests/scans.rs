@@ -33,6 +33,8 @@ use super::*;
 use crate::{LanceLocation, LanceReadOptions, LanceRef, LanceTable};
 
 mod alters;
+mod metadata;
+mod streams;
 mod writes;
 
 struct Leaf(Arc<dyn Source>);
@@ -199,7 +201,9 @@ async fn reads_the_columns_that_are_asked_for() {
     let table = plan(dir.path(), LanceRef::Latest, nowhere()).await.unwrap();
     assert!(!table.schema().field(0).is_nullable());
 
-    let all = run(&table, None, &query()).await.unwrap();
+    let all = run(&table, Some(&[&["a"], &["s"], &["b"]]), &query())
+        .await
+        .unwrap();
     let [all] = all.as_slice() else {
         panic!("{} batches", all.len())
     };

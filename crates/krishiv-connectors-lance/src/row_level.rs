@@ -368,7 +368,7 @@ impl LanceRowLevel {
     ) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         let scan = LanceScan::for_row_level(
             Arc::clone(&self.table.inner),
-            Arc::clone(self.table.schema()),
+            self.table.schema(),
             fragments,
         );
         Ok(Arc::new(RowIdScan::new(Arc::new(scan))?))
