@@ -964,6 +964,12 @@ impl Accumulator {
         }
     }
 
+    /// Whether making its result may wait for another reader's (a large
+    /// replay of `mode`): a job for the blocking pool, not a worker.
+    pub(crate) fn takes_turns(&self) -> bool {
+        matches!(&self.kind, Kind::Mode(m) if m.takes_turns())
+    }
+
     /// Bytes held.
     pub(crate) fn size(&self) -> usize {
         match &self.kind {

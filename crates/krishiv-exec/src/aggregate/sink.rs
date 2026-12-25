@@ -1913,6 +1913,15 @@ impl Source for HashAggregate {
             loop {
                 let changed = out.changed.listen();
                 match out.claim(std::mem::take(&mut finished), &l.consumer) {
+                    // It may wait for another reader: never on a worker.
+                    Claim::Chunk(piece, range) if piece.table.takes_turns() => {
+                        let guard = l.query.blocking_started();
+                        let made = run_blocking(&*l.executor, move || {
+                            let _guard = guard;
+                            piece.batch(range)
+                        });
+                        return made.await.map(Some);
+                    }
                     Claim::Chunk(piece, range) => return piece.batch(range).map(Some),
                     Claim::Done => return Ok(None),
                     Claim::Failed(e) => return Err(e),
