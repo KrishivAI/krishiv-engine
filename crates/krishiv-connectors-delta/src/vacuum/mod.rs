@@ -218,11 +218,16 @@ pub fn delete_set(
         .collect();
     order_entries(&mut entries);
     DeleteSet {
-        size: entries.iter().map(|e| e.size).sum(),
+        size: total_size(&entries),
         entries,
         directories,
         listed: newest.len() as u64,
     }
+}
+
+/// The bytes a set removes. An inventory's lengths are the user's, so the sum saturates.
+pub(crate) fn total_size(entries: &[Doomed]) -> u64 {
+    entries.iter().fold(0, |sum, e| sum.saturating_add(e.size))
 }
 
 /// The delete order: files first, then directories deepest first; paths in order within each.

@@ -157,6 +157,7 @@ pub async fn vacuum(
     let sorter = request.sorter.as_ref();
     let (set, recorded) = if let Some(inventory) = &request.inventory {
         inventory.check()?;
+        // delta-spark records it for an inventory run too (golden `lite_conf`; `all` records `{}`).
         let recorded = if request.lite {
             let snapshot = Arc::clone(&snapshot);
             let name = name.clone();

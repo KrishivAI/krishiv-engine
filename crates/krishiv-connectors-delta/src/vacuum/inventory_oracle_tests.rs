@@ -2,7 +2,8 @@
 //! `VACUUM .. USING INVENTORY` against delta-spark 4.4.1's recorded runs
 //! (`tests/fixtures/delta-4.4.1/VACUUM-INVENTORY.json`,
 //! `tests/scripts/gen_delta_vacuum_inventory_goldens.py`): the same tree and the same inventory
-//! rows, compared by what is gone, the commits' metrics, the rows and the error class.
+//! rows, compared by what is gone, the commits' metrics, `_last_vacuum_info`, the rows and the
+//! error class.
 
 use std::collections::BTreeSet;
 use std::path::Path as FsPath;
@@ -256,6 +257,19 @@ fn commits(infos: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+/// `_last_vacuum_info` as the golden would record it: the generator's table took one commit more
+/// ([`tree`] adds both files in one). Null when the run wrote none.
+fn last_info(f: &Fixture) -> Value {
+    let Ok(text) = std::fs::read_to_string(f.dir.join("_delta_log/_last_vacuum_info")) else {
+        return Value::Null;
+    };
+    let mut info: Value = serde_json::from_str(&text).unwrap();
+    if let Some(version) = info.get_mut("latestCommitVersionOutsideOfRetentionWindow") {
+        *version = json!(version.as_u64().unwrap() + 1);
+    }
+    info
+}
+
 /// Runs one case and returns what differs from the golden.
 fn check(name: &str, golden: &Value) -> Vec<String> {
     let f = tree();
@@ -305,6 +319,11 @@ fn check(name: &str, golden: &Value) -> Vec<String> {
     }
     same("removed", json!(gone), golden["removed"].clone());
     same("commits", json!(infos), golden["commits"].clone());
+    same(
+        "_last_vacuum_info",
+        last_info(&f),
+        golden["last_vacuum_info"].clone(),
+    );
     match got {
         Err(e) => same(
             "error",

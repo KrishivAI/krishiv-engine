@@ -268,6 +268,21 @@ fn spill_mode_matches_hash_mode_in_any_listing_order() {
     }
 }
 
+/// An inventory's lengths are the user's: three of `i64::MAX` pass `u64::MAX`.
+#[test]
+fn a_total_past_the_largest_size_saturates_in_both_modes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let huge = i64::MAX.unsigned_abs();
+    let listing: Vec<ListedEntry> = ["a.parquet", "b.parquet", "c.parquet"]
+        .map(|name| file(name, 0, huge))
+        .into();
+    let hidden = HiddenNames::new(&["p".to_owned()], false);
+    let hashed = delete_set(listing.clone(), &hidden, CUT, &ValidSet::default());
+    assert_eq!((hashed.entries.len(), hashed.size), (3, u64::MAX));
+    let env = Env::new(None, tmp.path());
+    assert_eq!(spilled(&env, listing, Vec::new()), hashed);
+}
+
 #[test]
 fn a_tiny_pool_spills_and_gives_the_same_delete_set() {
     let tmp = tempfile::tempdir().unwrap();
