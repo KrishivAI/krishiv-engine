@@ -37,6 +37,9 @@ shows the same values per stream: see [Streams, views and pipelines in the conso
 checkpoints have failed since it started is not in them; find it with
 `SELECT stream_id, name FROM system.streams WHERE state = 'running' AND last_checkpoint_at IS NULL`.
 
+Freshness is the age now of the newest input in the last committed epoch. It grows while a stream commits nothing,
+whether the stream is stuck or its source sends nothing.
+
 How far a backfill has got is per stream only: `backfill_ratio` goes from 0 to 1 and is NULL for a stream with no
 backfill.
 
@@ -92,7 +95,7 @@ Two files in the repository read these gauges:
 - [`grafana-dashboard.json`](https://github.com/KrishivAI/krishiv-engine/blob/main/examples/monitoring/streaming/grafana-dashboard.json):
   import it in Grafana and pick your Prometheus data source and job.
 - [`alerts.yml`](https://github.com/KrishivAI/krishiv-engine/blob/main/examples/monitoring/streaming/alerts.yml): a
-  Prometheus rule file for failed streams, stalled checkpoints, stale results, watermark lag, growing source lag,
-  backpressure and slow barrier alignment. Set the thresholds from what your pipelines promise.
+  Prometheus rule file for failed streams, stalled checkpoints, stale results, watermark lag, late rows, growing source
+  lag, backpressure and slow barrier alignment. Set the thresholds from what your pipelines promise.
 
 Every metric with its unit and labels is in [metrics v1](../reference/metrics-v1.md).

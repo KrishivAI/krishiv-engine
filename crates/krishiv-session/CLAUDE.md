@@ -30,7 +30,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/partition_advice.rs` partition advice from the persisted history
 - `src/profile_history.rs` the persisted query history
 - `src/sessions.rs` the runtime's session registry
-- `src/streams.rs` the runtime's streaming query registry behind `system.streams`
+- `src/streams.rs` the runtime's streaming query registry behind `system.streams` (S16: metrics, `freshness_ms`, `backfill_ratio`, `state_hint` from `streams/advisor.rs`) and `register_gauges`, the aggregate `krishiv.stream.*` scrape gauges
 - `src/information_schema.rs` `information_schema.catalogs|schemata|tables|columns|views|routines` of `spark_catalog`
 - `src/conf.rs` configuration snapshot taken per query
 - `src/spark_catalog.rs` `Session::catalog()`: `Database`/`Table`/`Column`/`Function` structs

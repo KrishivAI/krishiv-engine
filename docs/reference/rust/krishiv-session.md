@@ -11340,6 +11340,12 @@ pub use sessions::Transport;
 pub use streams::DeliveryGuarantee;
 ```
 
+### Re-export `StateSample`
+
+```rust
+pub use streams::StateSample;
+```
+
 ### Re-export `StreamInfo`
 
 ```rust
