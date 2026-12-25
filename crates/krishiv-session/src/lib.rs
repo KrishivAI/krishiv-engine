@@ -56,6 +56,7 @@ mod carrier;
 mod catalog;
 pub mod catalog_decl;
 pub mod catalog_registry;
+pub mod catalog_stores;
 mod char_write;
 mod collation_defaults;
 mod column;

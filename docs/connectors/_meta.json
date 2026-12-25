@@ -4,6 +4,7 @@
   "iceberg": "Apache Iceberg",
   "iceberg-rest-catalog": "Iceberg REST catalog",
   "hive-metastore": "Hive metastore",
+  "lance-namespace": "Lance Namespace",
   "unity-catalog": "Unity Catalog",
   "aws-glue": "AWS Glue",
   "object-stores": "Object stores: S3, GCS, Azure, HTTP",

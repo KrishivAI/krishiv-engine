@@ -133,6 +133,14 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   query); the metadata file is read from local disk only (a bare absolute path or `file:`; an object store is
   `KRISHIV_UNSUPPORTED_FEATURE`), through the location policy (`EmbeddedLocations` / `ServerLocations`) and capped at
   `max_response_bytes`; scans open through `table.rs`'s shared `open_iceberg`; no committer yet (PR question 2). `sql_tests.rs`.
+- `src/lance_namespace/` (feature `lance-namespace`; design `lance.md` row 17) Lance Namespace without Lance code: `client.rs` the REST client (v0.13.0
+  of the protocol; `http/` and `auth/` as the other REST catalogs; "absent" only for a 404 with the protocol's own code), `directory.rs`
+  `NamespaceDirectory` over an `ObjectStore` (one `<table>.lance` folder per table; a root with `__manifest/` is refused; a drop deletes
+  `_versions/` first), `config.rs`, `error.rs`. Tests: `tests.rs` (scripted server), `directory_tests.rs`.
+- `src/declared/lance.rs` (feature `lance-namespace-session`; `krishiv-cli` feature `catalog-lance`, which no artifact enables) `LanceFactory`: an
+  `http(s)` `uri` is a server, any other a directory opened by `krishiv-session`'s `CatalogStores`. A directory's tables are in the fixed
+  namespace `default`, because name resolution refuses a two-part name for every declared catalog. Scans are refused by name (no reader yet).
+  `DROP TABLE` deregisters, `PURGE` deletes; `CREATE TABLE` only registers (`USING lance LOCATION`, no columns). Tests: `declared/lance_tests.rs`.
 - `src/declared/unity.rs` (features `session` + `unity`, together `unity-session`; design `0.4-unity.md` §2, §3, UC-1) `UnityFactory`, the
   registry's `unity` factory (`krishiv-cli` feature `catalog-unity`): the UC catalog is the declared name, `warehouse` is ignored (as Spark), `storage = vended` (UC-3) builds a
   `VendedRead` per loaded table (keyed as Iceberg REST's, with the catalog's `Instance`) whose first answer is fetched at the first open, auth as `iceberg-rest` (`rest_auth`), `load_table` and the schema/table listings per caller with

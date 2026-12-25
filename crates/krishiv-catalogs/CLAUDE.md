@@ -25,6 +25,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/declared.rs` `IcebergRestFactory`, the session registry's `iceberg-rest` factory
 - `src/declared/sql.rs` `IcebergSqlFactory`, the `sql` factory
 - `src/declared/unity.rs` `UnityFactory`, the registry's `unity` factory
+- `src/lance_namespace/` (feature `lance-namespace`) the Lance Namespace client: REST and directory form, no Lance code
+- `src/declared/lance.rs` `LanceFactory`, the registry's `lance` factory (feature `lance-namespace-session`)
 - `src/declared/hive_commit.rs` `HmsPointerStore`, the connector's `PointerStore` over `HiveCatalog`'s pool
 - `src/declared/glue_commit.rs` `GluePointerStore`, the connector's `PointerStore` over `GlueCatalog`'s client
 - `src/declared/hive.rs` / `glue.rs` `HiveFactory` and `GlueFactory`

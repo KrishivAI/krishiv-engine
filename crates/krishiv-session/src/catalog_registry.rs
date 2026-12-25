@@ -670,6 +670,8 @@ pub struct CatalogDeps {
     /// Empty in embedded mode, when unset, or when a root is invalid (the runtime refuses that
     /// at startup): a remote catalog's `file://` location is then refused.
     pub local_roots: Vec<std::path::PathBuf>,
+    /// The storage a catalog that is a directory opens its root in; `None` without a runtime.
+    pub stores: Option<Arc<crate::catalog_stores::CatalogStores>>,
 }
 
 impl fmt::Debug for CatalogDeps {
@@ -686,6 +688,7 @@ impl fmt::Debug for CatalogDeps {
                 &self.max_distinct_exchanges_per_minute,
             )
             .field("local_roots", &self.local_roots.len())
+            .field("stores", &self.stores)
             .finish()
     }
 }
@@ -706,6 +709,7 @@ impl CatalogDeps {
             max_exchanges_per_minute: 60,
             max_distinct_exchanges_per_minute: 20,
             local_roots: Vec::new(),
+            stores: None,
         }
     }
 
@@ -713,6 +717,13 @@ impl CatalogDeps {
     #[must_use]
     pub fn with_local_roots(mut self, roots: Vec<std::path::PathBuf>) -> Self {
         self.local_roots = roots;
+        self
+    }
+
+    /// The same with `stores` for the catalogs that are directories ([`Self::stores`]).
+    #[must_use]
+    pub fn with_stores(mut self, stores: Arc<crate::catalog_stores::CatalogStores>) -> Self {
+        self.stores = Some(stores);
         self
     }
 
@@ -1254,6 +1265,7 @@ impl CatalogRegistry {
         setup: CatalogSetup,
         config: &Config,
         egress: &Arc<EgressPolicy>,
+        io: &Arc<krishiv_io::IoScheduler>,
     ) -> Result<Self, KrishivError> {
         let factories: BTreeMap<CatalogType, Arc<dyn CatalogFactory>> =
             setup.factories.into_iter().map(|f| (f.kind(), f)).collect();
@@ -1264,7 +1276,9 @@ impl CatalogRegistry {
             &compiled,
             Some(egress),
         )?;
-        let deps = Arc::new(CatalogDeps::of(setup.mode, egress, config));
+        let stores = crate::catalog_stores::CatalogStores::new(setup.mode, config, io)?;
+        let deps = CatalogDeps::of(setup.mode, egress, config).with_stores(Arc::new(stores));
+        let deps = Arc::new(deps);
         let mut catalogs = BTreeMap::new();
         for decl in declarations.catalogs {
             // `parse` refused every type without a factory.

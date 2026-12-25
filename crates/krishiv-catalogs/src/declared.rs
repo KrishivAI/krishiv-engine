@@ -10,7 +10,7 @@
 //! analyzer's metadata and opens its scans through the Iceberg connector (PR-58b), and, with
 //! `option.write = true` (default `false`), commits its writes through the catalog (PR-36c
 //! part 2). `UnityFactory` (`unity-session`), `HiveFactory` (`hive-session`) and `GlueFactory`
-//! (`glue-session`) build the other declared types.
+//! (`glue-session`) build the other declared types, and `LanceFactory` (`lance-namespace-session`) Lance Namespaces.
 
 use std::sync::Arc;
 
@@ -347,6 +347,10 @@ mod hive_commit;
 mod hive_commit_tests;
 #[cfg(all(test, feature = "hive-session"))]
 mod hive_write_tests;
+#[cfg(feature = "lance-namespace-session")]
+mod lance;
+#[cfg(all(test, unix, feature = "lance-namespace-session"))]
+mod lance_tests;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore;
 #[cfg(feature = "sqlite")]
@@ -366,6 +370,8 @@ mod vended;
 pub use glue::GlueFactory;
 #[cfg(feature = "hive-session")]
 pub use hive::HiveFactory;
+#[cfg(feature = "lance-namespace-session")]
+pub use lance::LanceFactory;
 #[cfg(feature = "sqlite")]
 pub use sql::IcebergSqlFactory;
 pub(crate) use table::RestCatalog;
