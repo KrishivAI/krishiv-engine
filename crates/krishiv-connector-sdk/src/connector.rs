@@ -185,11 +185,19 @@ pub trait Table: Send + Sync + fmt::Debug {
 mod tests {
     use super::*;
     use crate::{
-        CommitError, CompareOp, ContextHost, Filter, FilterSupport, Lease, Literal, WriteHandle,
-        WriteMode,
+        CommitError, CompareOp, ContextHost, Filter, FilterSupport, Lease, LeaseGuard, Literal,
+        WriteHandle, WriteMode,
     };
     use arrow_array::{Int64Array, RecordBatch};
     use arrow_schema::{DataType, Field, Schema};
+
+    struct Free;
+
+    impl LeaseGuard for Free {
+        fn resize(&mut self, _: usize) -> Result<(), ConnectorError> {
+            Ok(())
+        }
+    }
 
     /// A table of `0..n` that supports no pushdown and no writes: everything is the trait default.
     #[derive(Debug)]
@@ -256,7 +264,7 @@ mod tests {
         }
         fn add_metric(&self, _: &str, _: u64) {}
         fn reserve(&self, _: usize) -> Result<Lease, ConnectorError> {
-            Ok(Lease::new(Box::new(())))
+            Ok(Lease::new(Box::new(Free)))
         }
     }
 

@@ -4,15 +4,32 @@
 use crate::{BoxFuture, ConnectorError};
 use std::sync::{Arc, Mutex};
 
+/// The engine's side of a [`Lease`]: its drop returns the bytes.
+pub trait LeaseGuard: Send + Sync {
+    /// Hold `bytes` in total from now on, more or fewer than before.
+    ///
+    /// # Errors
+    /// The engine refused the growth; the lease keeps its former size.
+    fn resize(&mut self, bytes: usize) -> Result<(), ConnectorError>;
+}
+
 /// A memory reservation; dropping it releases the bytes.
 #[non_exhaustive]
-pub struct Lease(Box<dyn Send + Sync>);
+pub struct Lease(Box<dyn LeaseGuard>);
 
 impl Lease {
     /// Wrap the engine's guard.
     #[must_use]
-    pub fn new(guard: Box<dyn Send + Sync>) -> Self {
+    pub fn new(guard: Box<dyn LeaseGuard>) -> Self {
         Self(guard)
+    }
+
+    /// Hold `bytes` in total from now on, for a buffer that grows and shrinks.
+    ///
+    /// # Errors
+    /// The engine refused the growth; the lease keeps its former size.
+    pub fn resize(&mut self, bytes: usize) -> Result<(), ConnectorError> {
+        self.0.resize(bytes)
     }
 }
 
@@ -125,6 +142,17 @@ mod tests {
 
     struct Host(AtomicU64);
 
+    struct AtMostTen;
+
+    impl LeaseGuard for AtMostTen {
+        fn resize(&mut self, bytes: usize) -> Result<(), ConnectorError> {
+            if bytes > 10 {
+                return Err(ConnectorError::unsupported("too big"));
+            }
+            Ok(())
+        }
+    }
+
     impl ContextHost for Host {
         fn cancelled(&self) -> BoxFuture<'static, ()> {
             Box::pin(std::future::pending())
@@ -143,7 +171,7 @@ mod tests {
             if bytes > 10 {
                 Err(ConnectorError::unsupported("too big"))
             } else {
-                Ok(Lease::new(Box::new(())))
+                Ok(Lease::new(Box::new(AtMostTen)))
             }
         }
     }
@@ -159,7 +187,9 @@ mod tests {
         cx.counter("rows", 5);
         cx.counter("rows", 2);
         assert_eq!(host.0.load(Ordering::Relaxed), 7);
-        assert!(cx.reserve(4).is_ok());
+        let mut lease = cx.reserve(4).unwrap();
+        lease.resize(10).unwrap();
+        assert_eq!(lease.resize(11).unwrap_err().message, "too big");
         assert!(cx.reserve(11).is_err());
         assert_eq!(format!("{cx:?}"), "ReadContext");
     }

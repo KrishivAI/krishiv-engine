@@ -17,8 +17,8 @@ use arrow_schema::{DataType, SchemaRef};
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use krishiv_connector_sdk::{
-    BoxStream, ConnectorError, ContextHost, Filter, FilterSupport, Lease, Options, Partition,
-    PlanContext, ReadContext, ReadTask, ScanPlan, ScanRequest, Table,
+    BoxStream, ConnectorError, ContextHost, Filter, FilterSupport, Lease, LeaseGuard, Options,
+    Partition, PlanContext, ReadContext, ReadTask, ScanPlan, ScanRequest, Table,
 };
 use krishiv_io::ColumnPath;
 use krishiv_types::batch::Batch;
@@ -330,8 +330,20 @@ impl ContextHost for ReadHost {
 }
 
 /// A reservation held by a connector's lease, returned when the lease drops.
-#[expect(dead_code, reason = "held for its drop, which returns the bytes")]
 struct Reserved(krishiv_memory::Reservation);
+
+impl LeaseGuard for Reserved {
+    fn resize(&mut self, bytes: usize) -> std::result::Result<(), ConnectorError> {
+        let held = self.0.size();
+        if bytes < held {
+            self.0.shrink(held - bytes);
+            return Ok(());
+        }
+        self.0
+            .try_grow(bytes - held)
+            .map_err(|e| ConnectorError::io(e.to_string()))
+    }
+}
 
 /// The split ids reserved for one connector scan (the runner caps a source's span at 2^24).
 pub(super) const SPLIT_SPAN: usize = 1 << 20;

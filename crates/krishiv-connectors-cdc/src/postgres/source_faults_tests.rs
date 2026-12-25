@@ -77,7 +77,7 @@ impl World {
         for table in 1..=tables {
             server.relation(table, TEXT).await;
             let v = schema(&[("v", TEXT)]);
-            let source = reader.source(SourceId(table), table, v).await;
+            let source = reader.source(table, v).await;
             sources.push(source.unwrap());
         }
         Live {

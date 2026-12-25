@@ -6,7 +6,9 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use futures::StreamExt;
 use krishiv_common::error::ErrorClass;
+use krishiv_connector_sdk::ConnectorError;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
+use krishiv_stream::connector::storage::{CheckpointState, ObjectSpool};
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use tokio::io::duplex;
@@ -17,6 +19,7 @@ use super::super::pgoutput::{Column, Relation, ReplicaIdentity};
 use super::super::rows::TableSchema;
 use super::super::slot::{ServerId, SlotKey};
 use super::*;
+use crate::testing::engine_error;
 
 #[path = "source_faults_tests.rs"]
 mod faults;
@@ -85,8 +88,8 @@ impl Place {
     async fn run_after(&mut self, confirmed: u64, flushed: u64, limits: FeedLimits) -> Run {
         let (server, reader, driver) = self.reader(2, confirmed, flushed, limits).await;
         let v = schema(&[("v", TEXT)]);
-        let one = reader.source(SourceId(0), 1, Arc::clone(&v)).await;
-        let two = reader.source(SourceId(1), 2, v).await;
+        let one = reader.source(1, Arc::clone(&v)).await;
+        let two = reader.source(2, v).await;
         Run {
             server,
             one: one.unwrap(),
@@ -107,6 +110,7 @@ impl Place {
     ) -> (Server, PostgresReader, JoinHandle<()>) {
         let tables: BTreeMap<_, _> = (1..=tables).map(|t| (t, format!("t{t}"))).collect();
         let root = CheckpointRoot::new(Arc::clone(&self.store), Path::from("slot"));
+        let root = Arc::new(CheckpointState::new(root));
         let key = SlotKey {
             name: "krishiv".to_owned(),
             id: "one".to_owned(),
@@ -134,10 +138,10 @@ impl Place {
             Lsn(flushed),
             tables,
             limits,
-            Spool::new(
+            Spool::new(Arc::new(ObjectSpool::new(
                 Arc::clone(&self.store),
                 Path::from(format!("spool/{}", self.runs)),
-            ),
+            ))),
             reservation(64 << 20),
         );
         (Server::new(server), reader, tokio::spawn(driver))
@@ -211,7 +215,9 @@ async fn ids(source: &PostgresSource, from: u64, to: u64) -> Vec<i64> {
     ids.flat_map(|ids| ids.values().to_vec()).collect()
 }
 
-fn check(error: &KrishivError, class: ErrorClass, state: &str, parameters: &[(&str, &str)]) {
+/// What the user sees of a connector error.
+fn check(error: &ConnectorError, class: ErrorClass, state: &str, parameters: &[(&str, &str)]) {
+    let error = engine_error(error);
     assert_eq!(error.error_class(), class, "{error}");
     assert_eq!(error.sql_state(), Some(state));
     let found = error.message_parameters().iter();
@@ -219,7 +225,8 @@ fn check(error: &KrishivError, class: ErrorClass, state: &str, parameters: &[(&s
     assert_eq!(found, parameters.iter().copied().collect());
 }
 
-fn check_internal(error: &KrishivError) {
+fn check_internal(error: &ConnectorError) {
+    let error = engine_error(error);
     assert_eq!(error.error_class(), ErrorClass::InternalError, "{error}");
 }
 
@@ -401,23 +408,22 @@ async fn what_is_not_from_this_source_is_refused() {
     check_internal(&error.unwrap_err());
 
     let unit = units(&run.one, START, 111).await.unwrap().remove(0);
-    let version = ReadUnit {
-        version: UNIT_VERSION + 1,
-        ..unit.clone()
-    };
-    let descriptor = ReadUnit {
-        descriptor: b"{}".to_vec().into(),
-        ..unit
-    };
+    let version = ReadUnit::new(
+        unit.split.clone(),
+        unit.index,
+        UNIT_VERSION + 1,
+        &unit.descriptor,
+    );
+    let descriptor = ReadUnit::new(unit.split, unit.index, UNIT_VERSION, b"{}");
     for unit in [version, descriptor] {
         check_internal(&run.one.reader(unit).await.err().unwrap());
     }
 
     let v = schema(&[("v", TEXT)]);
-    let unknown = run.reader.source(SourceId(2), 3, Arc::clone(&v)).await;
+    let unknown = run.reader.source(3, Arc::clone(&v)).await;
     assert!(matches!(unknown, Err(SourceError::Invalid(_))));
     run.reader.stop(1).await.unwrap();
-    let stopped = run.reader.source(SourceId(2), 1, v).await;
+    let stopped = run.reader.source(1, v).await;
     assert!(matches!(stopped, Err(SourceError::Invalid(_))));
 }
 
@@ -448,7 +454,7 @@ async fn a_new_column_ends_the_query_and_the_next_one_goes_on_with_it() {
     check(&error, class, "55000", &changed);
 
     let schema = old.next_schema(&at(111)).unwrap();
-    let new = run.reader.source(SourceId(0), 1, Arc::clone(&schema)).await;
+    let new = run.reader.source(1, Arc::clone(&schema)).await;
     let new = new.unwrap();
     assert_eq!(latest(&new, 111, &ReadLimit::All).await.unwrap(), 121);
     let rows = batches(&new, 111, 121).await.unwrap();
@@ -495,7 +501,7 @@ async fn a_renamed_column_stops_its_table_until_the_user_maps_it() {
     assert_eq!(latest(&run.two, START, &ReadLimit::All).await.unwrap(), 121);
 
     let schema = old.schema();
-    let source = run.reader.source(SourceId(0), 1, schema).await.unwrap();
+    let source = run.reader.source(1, schema).await.unwrap();
     let new = source.with_columns(mapping(&[("v", Some("w"))])).unwrap();
     // The files from before the change have the column's old name.
     assert_eq!(latest(&new, START, &ReadLimit::All).await.unwrap(), 121);
@@ -520,7 +526,7 @@ async fn a_dropped_column_stops_its_table_until_the_user_says_so() {
     assert_eq!(latest(&run.two, START, &ReadLimit::All).await.unwrap(), 121);
 
     let schema = run.one.schema();
-    let source = run.reader.source(SourceId(0), 1, schema).await.unwrap();
+    let source = run.reader.source(1, schema).await.unwrap();
     let new = source.with_columns(mapping(&[("v", None)])).unwrap();
     let rows = batches(&new, 111, 121).await.unwrap();
     assert_eq!(rows.iter().map(|b| b.num_rows()).sum::<usize>(), 1);
@@ -535,10 +541,10 @@ async fn a_mapping_is_checked_at_the_start_and_against_the_table() {
     let run = without_v(&mut place, &both, &["2", "x", "y"]).await;
     let source = async || {
         let schema = run.one.schema();
-        run.reader.source(SourceId(0), 1, schema).await.unwrap()
+        run.reader.source(1, schema).await.unwrap()
     };
     let refused = source().await.with_columns(mapping(&[("x", None)]));
-    let error = KrishivError::from(refused.unwrap_err());
+    let error = ConnectorError::from(refused.unwrap_err());
     let option = [
         ("value", r#"'{"x":null}'"#),
         ("option", "\"columnMapping\""),

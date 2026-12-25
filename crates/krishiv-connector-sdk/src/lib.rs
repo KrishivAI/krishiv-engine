@@ -18,6 +18,7 @@ mod filter;
 mod options;
 mod scan;
 mod secret;
+mod storage;
 mod write;
 
 /// The Arrow arrays the SDK is built against (re-exported so a connector uses the same major).
@@ -26,12 +27,13 @@ pub use arrow_array as arrow;
 pub use arrow_schema;
 
 pub use connector::{Connector, ConnectorVersion, OpenMode, OpenRequest, Table};
-pub use context::{ContextHost, Lease, PlanContext, ReadContext, WriteContext};
+pub use context::{ContextHost, Lease, LeaseGuard, PlanContext, ReadContext, WriteContext};
 pub use error::{ConnectorError, ConnectorErrorKind};
 pub use filter::{CompareOp, Filter, FilterSupport, Literal, PushdownResult};
 pub use options::{OptionKind, OptionSpec, OptionValue, Options};
 pub use scan::{Partition, ReadTask, ScanPlan, ScanRequest, Statistics};
 pub use secret::Secret;
+pub use storage::{SpoolFile, SpoolStore, StateFiles, StateRecord};
 pub use write::{
     CommitError, CommitMessage, CommitSemantics, TaskWriter, Write, WriteCapabilities, WriteHandle,
     WriteMode, WriteRequest,
@@ -40,6 +42,8 @@ pub use write::{
 use std::future::Future;
 use std::pin::Pin;
 
+/// The cause of an error, of any type.
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// A boxed, sendable future (no `async-trait`, no runtime in the API).
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// A boxed, sendable stream.

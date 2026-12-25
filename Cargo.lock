@@ -3497,6 +3497,8 @@ dependencies = [
  "bytes",
  "futures",
  "krishiv-common",
+ "krishiv-connector-sdk",
+ "krishiv-exec",
  "krishiv-memory",
  "krishiv-stream",
  "krishiv-types",

@@ -31,6 +31,7 @@ use krishiv_connectors_cdc::postgres::server::{
 };
 use krishiv_connectors_cdc::postgres::slot::{ServerId, Slot, SlotKey};
 use krishiv_stream::checkpoint_root::CheckpointRoot;
+use krishiv_stream::connector::storage::CheckpointState;
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use tokio::net::TcpStream;
@@ -436,6 +437,7 @@ async fn a_copy_and_the_stream_have_every_row_once() {
     });
 
     let root = CheckpointRoot::new(Arc::new(InMemory::new()), Path::from("slot"));
+    let root = Arc::new(CheckpointState::new(root));
     let key = SlotKey {
         name: "s".to_owned(),
         id: "one".to_owned(),

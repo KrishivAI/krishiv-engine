@@ -57,7 +57,7 @@ fn values(texts: &[&str]) -> Vec<Value> {
 fn show(batch: &RecordBatch) -> Vec<String> {
     let id = batch.column(0);
     let ids: Vec<Option<i64>> = match id.data_type() {
-        ArrowType::Int64 => id.as_primitive::<Int64Type>().iter().collect(),
+        DataType::Int64 => id.as_primitive::<Int64Type>().iter().collect(),
         _ => id
             .as_primitive::<Int32Type>()
             .iter()
@@ -567,4 +567,50 @@ fn a_recorded_table_with_a_numeric_column_is_refused() {
         recorded("t"),
         Err(RowError::UnsupportedType { type_id: 1700, .. })
     ));
+}
+
+/// The connector names Arrow types itself. They must be the engine's own fields, metadata included.
+#[test]
+fn the_fields_are_the_engines_own() {
+    use krishiv_types::{ArrayType, DataType as Spark, StructField, StructType};
+
+    let types = [
+        (16, Spark::Boolean),
+        (21, Spark::Short),
+        (INT, Spark::Integer),
+        (BIGINT, Spark::Long),
+        (700, Spark::Float),
+        (701, Spark::Double),
+        (TEXT, Spark::String),
+        (1042, Spark::String),
+        (1043, Spark::String),
+    ];
+    let columns: Vec<(&str, u32)> = types.iter().map(|(id, _)| ("c", *id)).collect();
+    let schema = TableSchema::new(&table(&columns)).unwrap();
+    let own = || types.iter().map(|(_, t)| t.to_arrow_field("c", true));
+    let names = Spark::Array(Arc::new(ArrayType::new(Spark::String, false)));
+    let sequence = Spark::Struct(StructType::new([
+        StructField::new(COMMIT_LSN, Spark::Long, false),
+        StructField::new(CHANGE_LSN, Spark::Long, false),
+        StructField::new(COMMIT_TS, Spark::Timestamp, false),
+    ]));
+    let [change_type, change_lsn, commit_ts, unchanged] = SPOOLED;
+
+    let rows: Vec<Field> = own()
+        .chain([
+            Spark::String.to_arrow_field(CHANGE_TYPE, false),
+            sequence.to_arrow_field(SEQUENCE, false),
+            names.to_arrow_field(UNCHANGED, false),
+        ])
+        .collect();
+    assert_eq!(*schema.rows, Schema::new(rows));
+    let spooled: Vec<Field> = own()
+        .chain([
+            Spark::String.to_arrow_field(change_type, false),
+            Spark::Long.to_arrow_field(change_lsn, false),
+            Spark::Timestamp.to_arrow_field(commit_ts, false),
+            names.to_arrow_field(unchanged, false),
+        ])
+        .collect();
+    assert_eq!(*schema.spooled, Schema::new(spooled));
 }
