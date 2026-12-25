@@ -64,6 +64,8 @@ pub mod number_format;
 pub mod ops;
 pub mod order;
 pub mod policy;
+pub mod pq;
+pub mod rank_fusion;
 pub mod reference;
 pub mod specialize;
 pub mod string;
