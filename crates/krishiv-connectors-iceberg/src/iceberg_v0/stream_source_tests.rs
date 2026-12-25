@@ -500,7 +500,8 @@ fn each_limit_cuts_the_batch() {
 #[test]
 fn a_table_without_snapshots_starts_before_the_first() {
     let all = [snapshot_id(0), snapshot_id(1)];
-    let empty: Edit = Arc::new(move |t| with_metadata(t, |b| b.remove_snapshots(&all)));
+    let empty: Edit =
+        Arc::new(move |t| with_metadata(t, |b| b.remove_ref("main").remove_snapshots(&all)));
     for from_timestamp_ms in [None, Some(0)] {
         let options = IcebergStreamOptions {
             from_timestamp_ms,
