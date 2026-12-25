@@ -4,6 +4,7 @@
 //! rewrite): the first reason of the highest ADR 0018 precedence in pre-order, else the
 //! operator annotations (`recompute_touched_groups`) and the state retention.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use krishiv_kernels::hash::routing;
@@ -12,7 +13,7 @@ use krishiv_plan::ivm::reason::{
     NonIncrementalOp, OperatorAnnotation, RecomputeCause, RefreshReason, RefreshReasons, Retention,
 };
 use krishiv_plan::{
-    Builtin, Expr, ExprNode, FunctionId, FunctionKind, Grouping, JoinCondition, JoinKind,
+    AttrId, Builtin, Expr, ExprNode, FunctionId, FunctionKind, Grouping, JoinCondition, JoinKind,
     LogicalPlan, Plan, PlanNode, ResolvedExpr, ResolvedFunction, SetOperation, SubqueryKind,
 };
 use krishiv_types::DataType;
@@ -497,9 +498,11 @@ enum Reads {
 
 /// Whether the recursive term `term` of the loop `id` reads the previous round strictly, so that
 /// the rounds end where the changes do: through row-by-row operators and inner or cross joins.
-/// Iterative, and a shared subtree is judged once.
+/// A reference to a `WITH` definition reads what the definition reads: the analyzer reads the round
+/// through one. Iterative, and a shared subtree is judged once.
 fn strict(term: &LogicalPlan, id: u32) -> bool {
     let mut known: AddrMap<LogicalPlan, Reads> = AddrMap::default();
+    let mut definitions: HashMap<Vec<AttrId>, *const LogicalPlan> = HashMap::new();
     let mut stack = vec![(term, false)];
     while let Some((plan, inputs_known)) = stack.pop() {
         let at = std::ptr::from_ref(plan);
@@ -507,8 +510,20 @@ fn strict(term: &LogicalPlan, id: u32) -> bool {
             continue;
         }
         if !inputs_known {
+            if let PlanNode::WithCte { ctes, .. } = &plan.node {
+                for c in ctes {
+                    let Some(output) = c.plan.resolved_output() else {
+                        return false;
+                    };
+                    let output = output.into_iter().map(|c| c.id).collect();
+                    definitions.insert(output, Arc::as_ptr(&c.plan));
+                }
+            }
             stack.push((plan, true));
+            // The first child on top: definitions are judged before what refers to them.
+            let first = stack.len();
             plan.for_each_child(&mut |c| stack.push((c.as_ref(), false)));
+            stack[first..].reverse();
             continue;
         }
         let (mut any, mut all, mut other) = (false, true, false);
@@ -522,17 +537,24 @@ fn strict(term: &LogicalPlan, id: u32) -> bool {
         plan.for_each_expr(&mut |e| subquery |= expr::has_subquery(e));
         let reads = match &plan.node {
             PlanNode::UnionLoopRef { id: read, .. } if *read == id => Reads::Strict,
-            // A subquery's plan may read the round too.
-            _ if other || (any && subquery) => Reads::Other,
+            // Only what the query reads counts, not a definition it leaves unused.
+            PlanNode::WithCte { input, .. } => known
+                .get(&Arc::as_ptr(input))
+                .copied()
+                .unwrap_or(Reads::Other),
+            // One defined outside the loop does not read its rounds.
+            PlanNode::CteRef(r) => definitions.get(&r.source).map_or(Reads::No, |definition| {
+                known.get(definition).copied().unwrap_or(Reads::Other)
+            }),
+            // A subquery's plan may read the round, whatever the inputs read.
+            _ if other || subquery => Reads::Other,
             _ if !any => Reads::No,
             // A branch that does not read the round gives its rows in every round.
             PlanNode::Union { .. } if !all => Reads::Other,
             PlanNode::Join {
                 kind: JoinKind::Inner | JoinKind::Cross,
                 ..
-            }
-            | PlanNode::WithCte { .. }
-            | PlanNode::CteRef(_) => Reads::Strict,
+            } => Reads::Strict,
             node if is_linear(node) => Reads::Strict,
             _ => Reads::Other,
         };

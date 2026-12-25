@@ -350,9 +350,10 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.a >= u.a) ON t.b = u.d",
         INCREMENTAL,
     ),
+    // It numbers the left rows with `monotonically_increasing_id`.
     (
         "SELECT * FROM t JOIN u APPROX NEAREST 2 BY DISTANCE abs(t.a - u.a)",
-        "full: non_incremental_operator(non_equi_join)",
+        "full: non_deterministic_expression",
     ),
     (
         "WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r WHERE x < 3) \
@@ -361,7 +362,7 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
     ),
     (
         "WITH RECURSIVE r(x) AS (SELECT a FROM t UNION ALL \
-         SELECT u.d FROM r JOIN u ON r.x = u.a) SELECT * FROM r",
+         SELECT CAST(u.d AS INT) FROM r JOIN u ON r.x = u.a) SELECT * FROM r",
         INCREMENTAL,
     ),
     // A branch that gives rows in every round, and a join that keeps rows the round lacks.
@@ -373,6 +374,13 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
     (
         "WITH RECURSIVE r(x) AS (SELECT a FROM t UNION ALL \
          SELECT r.x + 1 FROM r LEFT JOIN u ON r.x = u.a WHERE r.x < 3) SELECT * FROM r",
+        "full: non_incremental_operator(recursive_cte)",
+    ),
+    // A subquery that reads the round, in a branch that does not.
+    (
+        "WITH RECURSIVE r(x) AS (SELECT a FROM t UNION ALL \
+         SELECT r.x + 1 FROM r JOIN (SELECT a FROM u WHERE a IN (SELECT x FROM r)) v \
+         ON r.x = v.a WHERE r.x < 3) SELECT * FROM r",
         "full: non_incremental_operator(recursive_cte)",
     ),
     // Subqueries: their decorrelated joins.
@@ -397,7 +405,7 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
     ("SELECT a, (SELECT count(*) FROM u) FROM t", INCREMENTAL),
     (
         "SELECT a FROM t WHERE a > (SELECT max(a) FROM u)",
-        INCREMENTAL,
+        "incremental [recompute_touched_groups(non_linear_aggregate)]",
     ),
     // May give no row or two: NULL or an error, which a join with its rows does not give.
     (
@@ -637,11 +645,12 @@ fn the_default_rules_make_a_join_over_an_aggregate_full() {
 }
 
 /// TPC-H after the subset, by query number: `I` incremental, else the operator that refreshes
-/// it in full. A query the rule table takes as resolved stays incremental; q8, q9 (joins
-/// ordered), q2 and q17 (their decorrelated outer join turned inner) become incremental.
+/// it in full, or `R` incremental with the touched groups of its `min` or `max` recomputed. A
+/// query the rule table takes as resolved stays incremental; q8, q9 (joins ordered), q2 and q17
+/// (their decorrelated outer join turned inner) become incremental.
 const TPCH_AFTER_SUBSET: [&str; 22] = [
     "I",
-    "I",
+    "R",
     "I",
     "semi_join",
     "I",
@@ -654,7 +663,7 @@ const TPCH_AFTER_SUBSET: [&str; 22] = [
     "I",
     "outer_join",
     "I",
-    "I",
+    "R",
     "anti_join",
     "I",
     "semi_join",
@@ -682,12 +691,12 @@ fn the_incremental_pass_subset_keeps_tpch_incremental() {
         )
         .unwrap_or_else(|e| panic!("q{q}: {e:?}"));
         let after = class_of(&optimized, &sql);
-        let want = if want == "I" {
-            INCREMENTAL.to_owned()
-        } else {
-            format!("full: non_incremental_operator({want})")
+        let want = match want {
+            "I" => INCREMENTAL.to_owned(),
+            "R" => "incremental [recompute_touched_groups(non_linear_aggregate)]".to_owned(),
+            _ => format!("full: non_incremental_operator({want})"),
         };
-        if after != want || (before == INCREMENTAL && after != INCREMENTAL) {
+        if after != want || (before.starts_with("incremental") && after.starts_with("full")) {
             wrong.push(format!("q{q}: before {before}, after {after}, want {want}"));
         }
     }

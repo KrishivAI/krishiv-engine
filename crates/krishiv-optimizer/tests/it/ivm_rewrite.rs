@@ -144,7 +144,7 @@ const SHAPES: &[(&str, &str)] = &[
     (
         "recursive_cte",
         "WITH RECURSIVE r(x) AS (SELECT a FROM t UNION ALL \
-         SELECT u.d FROM r JOIN u ON r.x = u.a) SELECT * FROM r",
+         SELECT CAST(u.d AS INT) FROM r JOIN u ON r.x = u.a) SELECT * FROM r",
     ),
 ];
 

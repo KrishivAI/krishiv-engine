@@ -333,17 +333,30 @@ fn explain_incremental_of_an_aggregate_shows_its_plan_and_state() {
 }
 
 #[test]
-fn explain_incremental_reasons() {
+fn explain_incremental_of_a_top_n_shows_its_plan() {
     let s = tpch();
-    let one = explain_sql(
+    let text = explain_sql(
         &s,
         "EXPLAIN INCREMENTAL SELECT n_name FROM nation ORDER BY n_name LIMIT 3",
     );
+    let plan = section(&text, "Incremental Plan").join("\n");
+    assert!(plan.contains("TopN #"), "{text}");
+    assert_eq!(
+        section(&text, "Refresh-Level Reasons"),
+        ["(none)"],
+        "{text}"
+    );
+}
+
+#[test]
+fn explain_incremental_reasons() {
+    let s = tpch();
+    let one = explain_sql(&s, "EXPLAIN INCREMENTAL SELECT n_name FROM nation LIMIT 3");
     assert_eq!(
         section(&one, "Refresh-Level Reasons"),
         [
-            "non_incremental_operator(sort_limit): the query has an operator with no \
-          incremental rule: ORDER BY with LIMIT, OFFSET or TAIL (top-N)"
+            "non_incremental_operator(limit): the query has an operator with no \
+          incremental rule: LIMIT, OFFSET or TAIL with no ORDER BY"
         ],
         "{one}"
     );
@@ -469,8 +482,8 @@ fn explain_incremental_refuses_a_command() {
 fn mv_always_refused_at_create() {
     let s = tpch();
     let e = block_on(s.sql(
-        "CREATE MATERIALIZED VIEW top_nations INCREMENTAL ALWAYS \
-         AS SELECT n_name FROM nation ORDER BY n_name LIMIT 3",
+        "CREATE MATERIALIZED VIEW some_nations INCREMENTAL ALWAYS \
+         AS SELECT n_name FROM nation LIMIT 3",
     ))
     .map(|_| ())
     .unwrap_err();
@@ -479,7 +492,10 @@ fn mv_always_refused_at_create() {
         ErrorClass::KrishivMvNotIncrementalizable,
         "{e}"
     );
-    assert!(e.to_string().contains("sort_limit"), "{e}");
+    assert!(
+        e.to_string().contains("non_incremental_operator(limit)"),
+        "{e}"
+    );
     // A view that can refresh incrementally gets the statement's own refusal.
     let e = block_on(
         s.sql("CREATE MATERIALIZED VIEW ok INCREMENTAL ALWAYS AS SELECT n_name FROM nation"),
