@@ -114,45 +114,60 @@ impl MetastoreCommit {
         )
     }
 
-    /// Writes `metadata` at `location`, refusing to replace a file that is there. A retried put
-    /// that landed is settled inside `put_if_absent`, so `Exists` means another file took the
-    /// name (a uuid collision): the commit fails before any swap, with nothing to undo.
+    /// [`write_metadata`] through this table's storage.
     pub(super) async fn write_new(
         &self,
         metadata: &TableMetadata,
         location: &MetadataLocation,
     ) -> Result<(), KrishivError> {
-        let bytes = encode(metadata, location.compression_codec())?;
-        let at = self.registered.paths.locate(&location.to_string())?;
-        let io = &self.registered.io;
-        match io.put_if_absent(&at.store, &at.path, bytes.clone()).await? {
-            PutIfAbsent::Created => Ok(()),
-            PutIfAbsent::Exists => Err(InternalError {
-                message: format!(
-                    "the new Iceberg metadata file {} is already there",
-                    at.display
-                ),
-            }
-            .into()),
-            PutIfAbsent::Unsupported => io.put_object(&at.store, &at.path, bytes).await,
-        }
+        write_metadata(&self.registered, metadata, location).await
     }
 
-    /// Deletes `location`, logging (never failing) when the store refuses.
+    /// [`delete_metadata`] through this table's storage.
     pub(super) async fn delete(&self, location: &str) {
-        let result = match self.registered.paths.locate(location) {
-            Ok(at) => self.registered.io.delete(&at.store, &at.path).await,
-            Err(e) => Err(e),
-        };
-        if let Err(e) = result {
-            tracing::warn!(
-                target: "krishiv::catalog",
-                table = self.store.name().as_str(),
-                location,
-                error = %e,
-                "an Iceberg metadata file was not deleted"
-            );
+        delete_metadata(&self.registered, &self.store.name(), location).await;
+    }
+}
+
+/// Writes `metadata` at `location`, refusing to replace a file that is there. A retried put
+/// that landed is settled inside `put_if_absent`, so `Exists` means another file took the
+/// name (a uuid collision): the commit fails before any swap, with nothing to undo.
+pub(super) async fn write_metadata(
+    registered: &Registered,
+    metadata: &TableMetadata,
+    location: &MetadataLocation,
+) -> Result<(), KrishivError> {
+    let bytes = encode(metadata, location.compression_codec())?;
+    let at = registered.paths.locate(&location.to_string())?;
+    let io = &registered.io;
+    match io.put_if_absent(&at.store, &at.path, bytes.clone()).await? {
+        PutIfAbsent::Created => Ok(()),
+        PutIfAbsent::Exists => Err(InternalError {
+            message: format!(
+                "the new Iceberg metadata file {} is already there",
+                at.display
+            ),
         }
+        .into()),
+        PutIfAbsent::Unsupported => io.put_object(&at.store, &at.path, bytes).await,
+    }
+}
+
+/// Deletes the metadata file `location` of `table`, logging (never failing) when the store
+/// refuses.
+pub(super) async fn delete_metadata(registered: &Registered, table: &str, location: &str) {
+    let result = match registered.paths.locate(location) {
+        Ok(at) => registered.io.delete(&at.store, &at.path).await,
+        Err(e) => Err(e),
+    };
+    if let Err(e) = result {
+        tracing::warn!(
+            target: "krishiv::catalog",
+            table,
+            location,
+            error = %e,
+            "an Iceberg metadata file was not deleted"
+        );
     }
 }
 

@@ -47,7 +47,7 @@ PARQUET`) and `interop.k` (the append test's own); Glue holds `interop.r`. With 
 
 ```text
 cargo nextest run -p krishiv-catalogs --features hive-session,glue-session \
-  -E 'test(a_real_metastore) | test(a_glue_emulator)'
+  -E '(test(a_real_metastore) | test(a_glue_emulator)) - test(a_real_metastore_shows_what_spark_appended)'
 tests/scripts/metastore_interop.sh append-check DIR   # Spark reads Krishiv's append, then appends itself
 tests/scripts/metastore_interop.sh stop DIR
 ```
@@ -58,3 +58,13 @@ tests/scripts/metastore_interop.sh stop DIR
   then has Spark read `[(1, a), (2, b), (7, krishiv)]` from 3 snapshots and append a row of its own.
 
 Last run by hand 2026-12-23: the three tests and `append-check` passed.
+
+Tables that Krishiv makes, with the same variables set and in this order:
+
+1. `cargo nextest run -p krishiv-catalogs --features hive-session -E 'test(a_real_metastore_takes_ddl)'`: Krishiv makes
+   the schema `interop_ddl` and its tables, writes one from two sessions at once, renames one and drops one.
+2. `tests/scripts/metastore_interop.sh ddl-check DIR`: Spark lists and reads them, and appends a row to each.
+3. The same `cargo nextest run` with `-E 'test(a_real_metastore_shows_what_spark_appended)'`: Krishiv reads
+   Spark's rows.
+
+Not run yet.

@@ -29,6 +29,7 @@ pub(crate) mod mor_sink;
 pub(crate) mod mv;
 pub(crate) mod mv_delta;
 pub(crate) mod mv_sink;
+pub(crate) mod new_table;
 pub(crate) mod overwrite;
 pub(crate) mod provider;
 pub(crate) mod puffin_stats;
@@ -105,6 +106,8 @@ mod mv_schema_tests;
 mod mv_sink_tests;
 #[cfg(test)]
 mod mv_tests;
+#[cfg(test)]
+mod new_table_tests;
 // The fixtures name `file:/wh/...`, a rooted path that on Windows is on the working drive, not under the fixture directory.
 #[cfg(test)]
 #[cfg(unix)]

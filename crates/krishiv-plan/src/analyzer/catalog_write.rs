@@ -68,6 +68,14 @@ impl TableInfo {
 /// The calls that change a catalog. Every successful change bumps
 /// [`Catalog::epoch`]; a call that fails changes nothing.
 pub trait CatalogWrite: Catalog {
+    /// Whether every table this catalog creates is an Iceberg table, whatever `USING` names (it then
+    /// picks the format of the data files). Such a table keeps `NOT NULL`, nested too, and its
+    /// `provider` property is set only when the statement has a `USING`, as in Iceberg's Spark
+    /// catalogs. The default is `false`: a file table, nullable at every level.
+    fn creates_iceberg(&self) -> bool {
+        false
+    }
+
     /// Creates the namespace `namespace`.
     ///
     /// # Errors

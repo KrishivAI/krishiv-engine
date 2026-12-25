@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `CREATE|DROP SCHEMA` and `CREATE|DROP TABLE` in a declared catalog (U2 / UC-8 step 3, design
+//! `CREATE|DROP SCHEMA`, `CREATE|DROP TABLE` and `ALTER TABLE ... RENAME TO` in a declared catalog (U2 / UC-8 step 3, design
 //! `0.4-unity-uc8-ddl`): the statement's name has a declared catalog as its first part (or the
 //! catalog is current, for a table), and the catalog's write half ([`CatalogWrite`]) makes the
 //! change under the session's principal. A catalog without `option.write` refuses by name.
 //!
-//! Not here, refused by name: `CREATE OR REPLACE`, a CTAS, `CREATE TABLE LIKE`, `ALTER` and
-//! `RENAME` (the catalog refuses them), `TEMPORARY`, and the clauses a catalog table cannot hold.
+//! Not here, refused by name: `CREATE OR REPLACE`, a CTAS, `CREATE TABLE LIKE`, `ALTER` other
+//! than `RENAME TO` (the catalog refuses it), `TEMPORARY`, and the clauses a catalog table cannot hold.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use std::sync::Arc;
 use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::{Catalog, CreateMode, NamespaceInfo, TableColumn, TableIdent};
 use krishiv_sql::ast::{
-    CreateNamespace, CreateTable, DdlName, DropBehavior, DropNamespace, DropTable,
+    CreateNamespace, CreateTable, DdlName, DropBehavior, DropNamespace, DropTable, TableElement,
 };
 
 use super::{options_of, unsupported};
@@ -110,7 +110,12 @@ impl Session {
         let Some(id) = ident(&parts) else {
             return Ok(None);
         };
-        let Some(catalog) = self.declared_catalogs().catalog(&id.catalog) else {
+        // The statement's I/O: a Hive metastore or Glue table's first metadata file is written here.
+        let Some(catalog) = self
+            .declared_catalogs()
+            .for_query(self.procedure_inputs(), true)
+            .catalog(&id.catalog)
+        else {
             return Ok(None);
         };
         let Some(write) = catalog.as_write() else {
@@ -152,23 +157,37 @@ impl Session {
         }
         // Registering a Delta table writes no `_delta_log`, so a later read or write of it would fail: refused until
         // the initial commit is written (Spark's DeltaCatalog does). File sources drop NOT NULL, as Spark does.
-        let provider = match &t.using {
+        let provider: Option<String> = match &t.using {
             Some(using) => using
                 .parts
                 .iter()
                 .map(|p| p.value.as_str())
                 .collect::<Vec<_>>()
-                .join("."),
+                .join(".")
+                .into(),
+            // An Iceberg catalog does not look at spark.sql.sources.default (Spark 4.1.0 with Iceberg 1.12.0, run).
+            None if write.creates_iceberg() => None,
             // Spark resolves a missing USING from spark.sql.sources.default.
-            None => self.provider_of(None)?,
+            None => Some(self.provider_of(None)?),
         };
-        if provider.eq_ignore_ascii_case("delta") {
+        let is = |format: &str| {
+            provider
+                .as_ref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(format))
+        };
+        if is("delta") {
             return Err(unsupported(
                 "CREATE TABLE USING delta in a declared catalog (the Delta log is not written yet)",
             ));
         }
+        // An Iceberg table keeps NOT NULL, of nested fields too.
+        let iceberg = write.creates_iceberg() || is("iceberg");
+        let not_null = t.elements.iter().filter_map(|e| match e {
+            TableElement::Column(def) => Some(def.not_null),
+            _ => None,
+        });
         let mut columns: Vec<TableColumn> = Vec::new();
-        for c in self.columns_of(t, original)? {
+        for (c, not_null) in self.columns_of(t, original)?.into_iter().zip(not_null) {
             if c.default.is_some() || c.comment.is_some() {
                 return Err(unsupported(
                     "column DEFAULT and COMMENT in a declared catalog",
@@ -177,13 +196,19 @@ impl Session {
             columns.push(TableColumn {
                 name: c.name,
                 // A file source's schema is nullable at every level, as Spark's `asNullable` makes it.
-                data_type: c.data_type.as_nullable(),
-                nullable: c.nullable,
+                data_type: if iceberg {
+                    c.data_type
+                } else {
+                    c.data_type.as_nullable()
+                },
+                nullable: c.nullable && !(iceberg && not_null),
                 char_varchar: c.char_varchar,
             });
         }
         let mut properties: BTreeMap<String, String> = options_of(&t.tblproperties, original);
-        properties.insert("provider".to_owned(), provider);
+        if let Some(provider) = provider {
+            properties.insert("provider".to_owned(), provider);
+        }
         let mut info = krishiv_plan::analyzer::TableInfo::new(id, columns);
         info.comment.clone_from(&t.comment);
         info.location.clone_from(&t.location);
@@ -262,6 +287,35 @@ impl Session {
             }
             .into());
         }
+        Ok(Some(self.empty_frame().await?))
+    }
+
+    /// `ALTER TABLE cat.schema.t RENAME TO <to>` in a declared catalog, or `None` when `from` is not in one. As
+    /// Spark's `RenameTableExec`, the new name is a name inside the table's catalog, taken as written: neither the
+    /// current catalog nor the current schema is added.
+    pub(crate) async fn declared_rename_table(
+        &self,
+        from: &DdlName,
+        to: &DdlName,
+    ) -> Result<Option<DataFrame>, KrishivError> {
+        let env = self.query_env();
+        let Some(parts) = self.declared_write_parts(from, &env)? else {
+            return Ok(None);
+        };
+        let Some(id) = ident(&parts) else {
+            return Ok(None);
+        };
+        let Some(catalog) = self.declared_catalogs().catalog(&id.catalog) else {
+            return Ok(None);
+        };
+        let Some(write) = catalog.as_write() else {
+            return Err(refused(&id.catalog, "ALTER TABLE .. RENAME TO"));
+        };
+        let parts = crate::access::ddl_parts(to, &env)?;
+        let Some(to) = crate::access::declared_new_name(&id.catalog, parts) else {
+            return Ok(None);
+        };
+        write.rename_table(&id, &to).await?;
         Ok(Some(self.empty_frame().await?))
     }
 }

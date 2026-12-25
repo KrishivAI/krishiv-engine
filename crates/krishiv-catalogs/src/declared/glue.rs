@@ -205,9 +205,11 @@ impl GlueFactory {
             Arc::new(RemoteLocationPolicy::default())
         };
         let store = GlueStore {
+            name: decl.name.clone(),
             catalog: GlueCatalog::new(decl.name.clone(), config, Arc::clone(&policy))?,
             policy,
             writes,
+            warehouse: decl.warehouse.clone(),
         };
         Ok(Arc::new(MetastoreDeclared::new(
             decl.name.clone(),
@@ -252,11 +254,14 @@ fn partitioning(properties: &BTreeMap<String, String>) -> Partitioning {
 
 /// The Glue client as a [`Metastore`].
 #[derive(Clone)]
-struct GlueStore {
-    catalog: GlueCatalog,
-    policy: Arc<dyn LocationPolicy + Send + Sync>,
+pub(super) struct GlueStore {
+    pub(super) name: String,
+    pub(super) catalog: GlueCatalog,
+    pub(super) policy: Arc<dyn LocationPolicy + Send + Sync>,
     /// `Some` with `option.write = true`.
-    writes: Option<Arc<GlueWriteSettings>>,
+    pub(super) writes: Option<Arc<GlueWriteSettings>>,
+    /// The declaration's `warehouse`: where tables go when their database has no folder.
+    pub(super) warehouse: Option<String>,
 }
 
 impl std::fmt::Debug for GlueStore {

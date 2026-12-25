@@ -16,8 +16,9 @@
 //! - **Cache.** Every caller is the server (no delegation here), so one answer per table is kept for
 //!   [`table::METADATA_TTL`](super::table::METADATA_TTL); `REFRESH TABLE` drops it and moves the epoch.
 //! - **Writes.** Iceberg tables only, with `option.write = true`: the commit goes through the metastore's
-//!   pointer store (`HmsPointerStore` for Hive, `GluePointerStore` for Glue). The catalog has no DDL surface,
-//!   so DDL is refused by the capability check; other formats are read-only.
+//!   pointer store (`HmsPointerStore` for Hive, `GluePointerStore` for Glue). Schemas and
+//!   Iceberg tables are created, dropped and renamed there too (`metastore_ddl.rs`); other formats are
+//!   read-only.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -36,12 +37,14 @@ use krishiv_exec::planner::TableProvider;
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{BoxFuture, NameForm, StoredView, TableColumn, TableIdent, TableMeta};
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CallerViews, CatalogCaller, DeclaredTable, LoadedDeclared, ScanInputs,
+    CallerCatalog, CallerViews, CallerWrite, CatalogCaller, DeclaredTable, LoadedDeclared,
+    ScanInputs,
 };
 
 use krishiv_types::DataType;
 
 use super::file_scan::{FilesAs, open_delta, open_files, open_partitions, refused, unsupported};
+use super::metastore_ddl::MetastoreDdl;
 use super::quoted;
 use super::text_table::{TextTable, is_csv};
 use crate::partition::CatalogPartition;
@@ -248,12 +251,12 @@ type Answers = HashMap<(String, String), (Instant, Arc<MetastoreTable>)>;
 /// One declared metastore catalog.
 #[derive(Debug)]
 pub(super) struct MetastoreDeclared<M: Metastore> {
-    name: String,
-    store: M,
+    pub(super) name: String,
+    pub(super) store: M,
     ttl: Duration,
     /// Shared with the commit pointers' `on_swapped`, which drop a committed table's answer.
-    cache: Arc<Mutex<Answers>>,
-    epoch: Arc<AtomicU64>,
+    pub(super) cache: Arc<Mutex<Answers>>,
+    pub(super) epoch: Arc<AtomicU64>,
 }
 
 impl<M: Metastore> MetastoreDeclared<M> {
@@ -267,7 +270,7 @@ impl<M: Metastore> MetastoreDeclared<M> {
         }
     }
 
-    fn relation(&self, database: &str, table: &str) -> String {
+    pub(super) fn relation(&self, database: &str, table: &str) -> String {
         format!(
             "{}.{}.{}",
             quoted(&self.name),
@@ -277,7 +280,7 @@ impl<M: Metastore> MetastoreDeclared<M> {
     }
 
     /// `call` on the blocking pool.
-    async fn blocking<T: Send + 'static>(
+    pub(super) async fn blocking<T: Send + 'static>(
         &self,
         relation: String,
         call: impl FnOnce(M) -> Result<T, KrishivError> + Send + 'static,
@@ -449,7 +452,7 @@ impl<M: Metastore> CallerViews for MetastoreDeclared<M> {
 /// Drops the cached answers of `database.name` and moves the epoch. `invalidate` is not told the
 /// session's case rule: both spellings are dropped, folded as `load_declared` folds them (Unicode
 /// lower case, not ASCII only).
-fn drop_answers(cache: &Mutex<Answers>, epoch: &AtomicU64, database: &str, name: &str) {
+pub(super) fn drop_answers(cache: &Mutex<Answers>, epoch: &AtomicU64, database: &str, name: &str) {
     let (database, name) = (database.to_lowercase(), name.to_lowercase());
     // The epoch moves under the cache lock: a load that started before this call cannot insert
     // its old answer between the eviction and the increment.
@@ -469,13 +472,17 @@ fn folded(part: &str, case_sensitive: bool) -> String {
     }
 }
 
-impl<M: Metastore> CallerCatalog for MetastoreDeclared<M> {
+impl<M: MetastoreDdl> CallerCatalog for MetastoreDeclared<M> {
     fn as_views(&self) -> Option<&dyn CallerViews> {
         Some(self)
     }
 
     fn writes_views(&self) -> bool {
         false
+    }
+
+    fn as_write(&self) -> Option<&dyn CallerWrite> {
+        self.store.writes().then_some(self)
     }
 
     fn epoch(&self) -> u64 {
@@ -679,7 +686,7 @@ impl<M> std::fmt::Debug for MetastoreScan<M> {
 /// Runs `work` on a blocking thread of the query's I/O runtime (the connectors' futures are not
 /// provably `Send`, so they are driven there with `block_on` on the handle `work` is given), else
 /// on the current runtime's, else here.
-async fn on_io<T: Send + 'static>(
+pub(super) async fn on_io<T: Send + 'static>(
     inputs: &ScanInputs,
     work: impl FnOnce(Option<tokio::runtime::Handle>) -> Result<T, KrishivError> + Send + 'static,
 ) -> Result<T, KrishivError> {
@@ -694,14 +701,14 @@ async fn on_io<T: Send + 'static>(
             let inner = h.clone();
             h.spawn_blocking(move || work(Some(inner)))
                 .await
-                .map_err(|_| unsupported("reading the table (the read did not finish)"))?
+                .map_err(|_| unsupported("the call to the metastore (it did not finish)"))?
         }
         None => work(None),
     }
 }
 
 /// `open` driven to its end on `handle`, or on a runtime of its own.
-fn block_on<T>(
+pub(super) fn block_on<T>(
     handle: Option<tokio::runtime::Handle>,
     open: impl std::future::Future<Output = Result<T, KrishivError>>,
 ) -> Result<T, KrishivError> {
@@ -710,7 +717,7 @@ fn block_on<T>(
         None => tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .map_err(|e| unsupported(&format!("reading the table ({e})")))?
+            .map_err(|e| unsupported(&format!("starting the request ({e})")))?
             .block_on(open),
     }
 }
@@ -1046,6 +1053,62 @@ mod tests {
 
         fn tables(&self, _database: &str) -> Result<Vec<String>, KrishivError> {
             Ok(Vec::new())
+        }
+    }
+
+    /// A read-only one: the read path asks only `writes`.
+    impl MetastoreDdl for Counting {
+        fn writes(&self) -> bool {
+            false
+        }
+
+        fn creator(
+            &self,
+            _database: &str,
+            _table: &str,
+            _relation: &str,
+            _on_swapped: Arc<dyn Fn() + Send + Sync>,
+        ) -> Option<Arc<dyn krishiv_connectors_iceberg::TableCreator>> {
+            None
+        }
+
+        fn database_location(&self, _database: &str) -> Result<Option<String>, KrishivError> {
+            Ok(None)
+        }
+
+        fn warehouse(&self) -> Option<&str> {
+            None
+        }
+
+        fn create_database(
+            &self,
+            name: &str,
+            _info: &krishiv_plan::analyzer::NamespaceInfo,
+        ) -> Result<bool, KrishivError> {
+            Err(refused(name, "a write to a test metastore"))
+        }
+
+        fn drop_database(
+            &self,
+            name: &str,
+        ) -> Result<super::super::metastore_ddl::SchemaDrop, KrishivError> {
+            Err(refused(name, "a write to a test metastore"))
+        }
+
+        fn drop_entry(
+            &self,
+            _database: &str,
+            _table: &str,
+            relation: &str,
+        ) -> Result<bool, KrishivError> {
+            Err(refused(relation, "a write to a test metastore"))
+        }
+
+        fn rename_entry(
+            &self,
+            rename: &super::super::metastore_ddl::Rename<'_>,
+        ) -> Result<(), KrishivError> {
+            Err(refused(rename.from_relation, "a write to a test metastore"))
         }
     }
 

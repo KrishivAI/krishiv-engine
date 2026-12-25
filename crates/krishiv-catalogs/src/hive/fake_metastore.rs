@@ -61,6 +61,14 @@ pub(crate) struct State {
     pub(crate) next_lock: i64,
     /// What the next alters do (empty: answer normally).
     pub(crate) alter_faults: VecDeque<AlterFault>,
+    /// The next `create_table` is applied, another writer commits this `metadata_location` on top, and the
+    /// connection closes without an answer.
+    pub(crate) lose_create_after_commit: Option<String>,
+    /// The next `create_table` is applied and answered "already exists" (a retry inside the metastore), and from then
+    /// on [`Self::blind`] is set.
+    pub(crate) create_exists_then_blind: bool,
+    /// Every `get_table` closes the connection without an answer.
+    pub(crate) blind: bool,
     /// Answers for the next `get_table` calls in place of the stored table (a stale read, to race a
     /// writer: the store moves on while the client holds what it read).
     pub(crate) get_table_answers: VecDeque<TValue>,
@@ -196,6 +204,7 @@ fn handle(method: &str, args: &TValue, s: &mut State) -> Answer {
             let found = found.map(|(_, p)| p.clone()).collect();
             Answer::Reply(vec![(0, TValue::List(TType::Struct, found))])
         }
+        "get_table" if s.blind => Answer::Close,
         "get_table" => {
             if let Some(stale) = s.get_table_answers.pop_front() {
                 return Answer::Reply(vec![(0, stale)]);
@@ -205,6 +214,20 @@ fn handle(method: &str, args: &TValue, s: &mut State) -> Answer {
                 Some(t) => Answer::Reply(vec![(0, t.clone())]),
                 None => exception(2, "no such table"),
             }
+        }
+        "get_database" => match s.databases.get(&str_arg(args, 1)) {
+            Some(db) => Answer::Reply(vec![(0, db.clone())]),
+            None => exception(1, "no such database"),
+        },
+        "get_all_tables" => {
+            let db = str_arg(args, 1);
+            let names = s
+                .tables
+                .keys()
+                .filter(|(d, _)| *d == db)
+                .map(|(_, t)| TValue::string(t))
+                .collect();
+            Answer::Reply(vec![(0, TValue::List(TType::String, names))])
         }
         "create_database" => {
             let db = args.field(1).cloned().unwrap_or(TValue::Struct(Vec::new()));
@@ -237,8 +260,26 @@ fn handle(method: &str, args: &TValue, s: &mut State) -> Answer {
             if s.tables.contains_key(&key) {
                 return exception(1, "Table already exists");
             }
+            if std::mem::take(&mut s.create_exists_then_blind) {
+                s.tables.insert(key, t);
+                s.blind = true;
+                return exception(1, "Table already exists");
+            }
+            let Some(newer) = s.lose_create_after_commit.take() else {
+                s.tables.insert(key, t);
+                return ok();
+            };
+            let mut t = t;
+            let mut params = t
+                .field(9)
+                .and_then(TValue::as_string_map)
+                .unwrap_or_default();
+            if let Some(first) = params.insert("metadata_location".to_owned(), newer) {
+                params.insert("previous_metadata_location".to_owned(), first);
+            }
+            t.set_field(9, TValue::string_map(&params));
             s.tables.insert(key, t);
-            ok()
+            Answer::Close
         }
         "drop_table" => {
             let key = (str_arg(args, 1), str_arg(args, 2));
@@ -287,7 +328,16 @@ fn handle(method: &str, args: &TValue, s: &mut State) -> Answer {
                 }
             }
             let new = args.field(3).cloned().unwrap_or(TValue::Struct(Vec::new()));
-            s.tables.insert(key, new);
+            let new_key = (str_arg(&new, 2), str_arg(&new, 1));
+            if new_key != key {
+                if s.tables.contains_key(&new_key) {
+                    // `HiveAlterHandler`'s words for a rename onto a table that is there.
+                    let (db, table) = &new_key;
+                    return exception(1, &format!("new table {db}.{table} already exists"));
+                }
+                s.tables.remove(&key);
+            }
+            s.tables.insert(new_key, new);
             if matches!(fault, Some(AlterFault::LoseAfterApply)) {
                 return Answer::Close;
             }
