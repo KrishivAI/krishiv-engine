@@ -65,6 +65,11 @@ fn element_at_named(name: &'static str, c: &CallTypes<'_>) -> Result<ArgType, Kr
             .into())
         }
         Some(DataType::Map(m)) => Ok(ArgType::new(m.value_type().clone(), true)),
+        // Spark's `ElementAt` widens a `TINYINT` or `SMALLINT` index to
+        // `INT`; a `BIGINT`, fraction or other type is not cast.
+        Some(DataType::Array(_)) if !int_index(c.data_type(1)) => {
+            Err(unexpected(name, c, 1, "\"INT\""))
+        }
         Some(DataType::Array(_)) => element_of(name, c),
         _ => Err(unexpected(name, c, 0, "(\"ARRAY\" or \"MAP\")")),
     }
@@ -142,7 +147,18 @@ fn element_at_inputs(c: &CallTypes<'_>) -> Vec<InputType> {
     {
         return vec![InputType::Any, InputType::Any];
     }
+    if matches!(c.data_type(0), Some(DataType::Array(_))) && !int_index(c.data_type(1)) {
+        return vec![InputType::Any, InputType::Any];
+    }
     index_inputs(c)
+}
+
+/// Whether `element_at` takes `index` for an array.
+fn int_index(index: Option<&DataType>) -> bool {
+    matches!(
+        index,
+        None | Some(DataType::Null | DataType::Byte | DataType::Short | DataType::Integer)
+    )
 }
 
 /// Whether `key` is an ANSI interval of the map key's family with other fields:

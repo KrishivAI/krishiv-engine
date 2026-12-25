@@ -898,6 +898,18 @@ fn golden_instr() {
     );
 }
 
+/// The empty pattern with a limit: Spark 4.1 keeps the rest in the last
+/// piece, 3.5 and 4.0 drop it (`UTF8String.split` at those tags).
+#[test]
+fn split_by_empty_pattern_before_and_after_4_1() {
+    use super::split_empty;
+    assert_eq!(split_empty("abc", 2, false), ["a", "bc"]);
+    assert_eq!(split_empty("abc", 2, true), ["a", "b"]);
+    for limit in [-1, 0, 3, 9] {
+        assert_eq!(split_empty("abc", limit, true), ["a", "b", "c"]);
+    }
+}
+
 /// `split` over the `string-functions.sql` goldens (Spark 4.2.0).
 #[test]
 fn golden_split() {

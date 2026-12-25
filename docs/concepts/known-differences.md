@@ -214,6 +214,15 @@ The key argument of `aes_encrypt`, `aes_decrypt` and `try_aes_decrypt` prints as
 errors, where Spark prints it; the arguments Spark's functions default are not written into the name either. Name the
 column with an alias to read it by name.
 
+## Literal arguments that Spark's interpreter answers differently
+
+Spark folds a call with literal arguments through its interpreted path, which differs from its generated code for two
+functions. Krishiv gives the generated-code answer, the one Spark returns for the same values read from a column.
+
+- `slice(a, start, length)` with `start + length` past the `INT` range: Spark's folded literal is `[]`; Krishiv returns
+  the elements from `start` to the end.
+- `levenshtein(a, b, NULL)`: Spark's folded literal is `-1`; Krishiv returns NULL.
+
 ## Errors without Spark's position or class
 
 - `SCALAR_SUBQUERY_TOO_MANY_ROWS` carries no `== SQL` position.
