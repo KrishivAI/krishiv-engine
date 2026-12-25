@@ -62,6 +62,7 @@ use crate::runtime::EngineRuntime;
 use crate::sql_functions::{QueryFunctions, SqlFunctions};
 use crate::variables::SessionVariables;
 
+mod connectors;
 mod context;
 mod lifecycle;
 mod mode;
@@ -167,6 +168,8 @@ pub(crate) struct SessionState {
     pub(crate) python_runtime: Mutex<Option<Arc<dyn krishiv_exec::python_eval::UdfRuntime>>>,
     /// Where persisted Python UDFs are kept (a Connect server's catalog); none for a session alone.
     pub(crate) persisted_functions: Mutex<Option<Arc<dyn crate::python_udfs::PersistedFunctions>>>,
+    /// The connectors written against `krishiv-connector-sdk` this session knows (IE-11d, experimental).
+    pub(crate) connectors: Arc<krishiv_exec::connector::ConnectorRegistry>,
     /// The SQL-bodied functions the session defines.
     pub(crate) sql_functions: SqlFunctions,
     /// The process-wide part of the engine this session runs on.
@@ -1374,6 +1377,10 @@ impl Session {
             table_functions: Arc::clone(&udtfs) as _,
             sql: Some(Arc::new(BindingFrontend(Frontend { options: parser }))),
             files: Some(Arc::new(crate::delta::SessionFiles { files, delta })),
+            connectors: Some(Arc::new(krishiv_exec::connector::ConnectorSchemas::new(
+                Arc::clone(&self.state.connectors),
+                krishiv_common::experimental::is_enabled(&config, "connectorSdk"),
+            ))),
             variables: Arc::clone(&variables),
             // `DataFrame::analyzed_for_metadata` / `schema_for_metadata` switch one analysis to
             // `Metadata`; every other analysis may run the plan.
@@ -1536,6 +1543,8 @@ impl Session {
                 .feed_conflict_failure(env, &views, !expansion.definers.is_empty(), e)
                 .await;
         }
+        // The stored views the bodies of SQL functions read get the same checks; a failure is the call's.
+        Box::pin(self.prepare_function_bodies(&expansion.plan, env)).await;
         // `SQL SECURITY DEFINER` views (P3-T062 §2.4): the reader may read the view (asked above);
         // its text is read with its definer's rights, and the reader's analysis skips what it reads.
         let definers = std::mem::take(&mut expansion.definers);
@@ -1663,7 +1672,7 @@ impl Session {
         // here an `AnalyzePlan` must not write the catalog (a viewer has `Browse` only and no side effects).
         // It returns the evolved schema all the same, and the next ordinary query stores it.
         if env.analysis.mode == krishiv_plan::analyzer::AnalysisMode::Execute {
-            for (found, changed) in synced {
+            for (found, changed) in synced.into_iter().chain(env.sql_functions.take_evolved()) {
                 crate::store::CatalogStore::replace_table(
                     &*self.state.catalog.store,
                     &found,

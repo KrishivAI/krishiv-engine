@@ -3247,6 +3247,7 @@ dependencies = [
  "krishiv-catalogs",
  "krishiv-common",
  "krishiv-connect-server",
+ "krishiv-connector-sdk",
  "krishiv-exec",
  "krishiv-flight-sql",
  "krishiv-mcp",
@@ -3462,7 +3463,13 @@ dependencies = [
 
 [[package]]
 name = "krishiv-connector-sdk"
-version = "0.3.0"
+version = "0.0.2"
+dependencies = [
+ "arrow-array 60.2.0",
+ "arrow-schema 60.2.0",
+ "futures",
+ "futures-core",
+]
 
 [[package]]
 name = "krishiv-connectors-cdc"
@@ -3568,6 +3575,7 @@ dependencies = [
  "hashbrown 0.17.1",
  "insta",
  "krishiv-common",
+ "krishiv-connector-sdk",
  "krishiv-functions",
  "krishiv-io",
  "krishiv-kernels",
@@ -3943,6 +3951,7 @@ dependencies = [
  "insta",
  "krishiv-alloc",
  "krishiv-common",
+ "krishiv-connector-sdk",
  "krishiv-connectors-delta",
  "krishiv-exec",
  "krishiv-functions",

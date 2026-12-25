@@ -485,6 +485,38 @@ impl Session {
         }
         Ok((synced, renames))
     }
+
+    /// Checks the stored views the bodies of SQL functions read as [`Self::check_stored_views`] does the
+    /// query's own, for the functions `plan` can reach. The outcome is kept per function: it counts only
+    /// when the query calls it.
+    pub(super) async fn prepare_function_bodies(
+        &self,
+        plan: &krishiv_plan::LogicalPlan,
+        env: &QueryEnv,
+    ) {
+        use krishiv_plan::analyzer::views::DefinerTexts;
+        let binding = crate::view_schema::binding_enabled(&env.config);
+        for (key, reads) in env
+            .sql_functions
+            .prepare_bodies(plan, binding, self.state.profile)
+        {
+            let stored = DefinerTexts::new(reads.iter().map(|r| Arc::clone(&r.query)).collect());
+            let none = DefinerTexts::default();
+            let trusting = trusting_context(
+                &env.analysis,
+                &none,
+                &stored,
+                &none,
+                &collation_texts(&reads, &[]),
+            );
+            // The query may not call this function, so what its views call is not a call of the query.
+            let mut analysis = trusting.unwrap_or_else(|| env.analysis.clone());
+            analysis.functions = Arc::new(env.sql_functions.recording_fork()) as _;
+            let checks = Box::pin(self.check_stored_views(&reads, env, &analysis)).await;
+            env.sql_functions.finish_body(&key, checks);
+        }
+        env.sql_functions.bodies_checked();
+    }
 }
 
 /// The stored function `(namespace, name)` of the session catalog as a securable.

@@ -691,12 +691,11 @@ fn every_read_of_a_repeated_name_view_goes_by_name_and_ordinal() {
     assert_eq!(rows(&s, "SELECT * FROM lv"), ["1|13|2|20"]);
 }
 
-/// KNOWN GAP (krishiv-internal `ops/queue-opus-b2.md`, "views in SQL function bodies"): a view a SQL function's
-/// body reads is inlined without the schema binding checks, so a repeated-name view there is still read by
-/// position. Spark (probe7) returns 11 here, and 12 after `t1` gains a column, where this creation fails. This
-/// test pins the gap so its fix updates it.
+/// A view a SQL function's body reads is checked like one a query reads (Spark 4.2.0, probe7 and probe_fn):
+/// a repeated-name view is read by name and ordinal, and a view that no longer up-casts under BINDING fails
+/// at the call.
 #[test]
-fn a_repeated_name_view_in_a_function_body_is_still_read_by_position() {
+fn a_view_in_a_function_body_gets_the_schema_binding_checks() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(dir.path());
     run(&s, "CREATE TABLE t1 (id INT, x INT) USING parquet");
@@ -713,8 +712,179 @@ fn a_repeated_name_view_in_a_function_body_is_still_read_by_position() {
         &s,
         "CREATE TEMPORARY FUNCTION tf() RETURNS INT RETURN SELECT max(q) FROM v",
     );
-    assert_eq!(rows(&s, "SELECT tf()"), ["1"]);
+    assert_eq!(rows(&s, "SELECT tf()"), ["11"]);
     assert_eq!(rows(&s, "SELECT max(q) FROM v"), ["11"]);
+    // With the legacy binding mode off the body reads by name and ordinal too, like the query.
+    run(&s, "SET spark.sql.legacy.viewSchemaBindingMode = false");
+    run(&s, "DROP TABLE t1");
+    run(&s, "CREATE TABLE t1 (id INT, x INT) USING parquet");
+    run(&s, "INSERT INTO t1 VALUES (1, 10)");
+    run(
+        &s,
+        "CREATE OR REPLACE VIEW lv (p, q, r, s) AS SELECT * FROM t1 CROSS JOIN t2",
+    );
+    run(&s, "DROP TABLE t1");
+    run(&s, "CREATE TABLE t1 (x INT, id INT) USING parquet");
+    run(&s, "INSERT INTO t1 VALUES (13, 1)");
+    run(
+        &s,
+        "CREATE TEMPORARY FUNCTION lf() RETURNS INT RETURN SELECT max(q) FROM lv",
+    );
+    assert_eq!(rows(&s, "SELECT lf()"), ["13"]);
+    assert_eq!(rows(&s, "SELECT max(q) FROM lv"), ["13"]);
+    run(&s, "SET spark.sql.legacy.viewSchemaBindingMode = true");
+    // A function the query does not call does not fail it.
+    run(&s, "DROP TABLE t2");
+    assert_eq!(rows(&s, "SELECT 1"), ["1"]);
+}
+
+/// Spark 4.2.0 (probe_fn): under BINDING a view in a function body whose table no longer up-casts is
+/// `CANNOT_UP_CAST_DATATYPE` at the call; a function the query does not call is not checked.
+#[test]
+fn binding_fails_a_view_in_a_function_body_at_the_call_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    run(&s, "CREATE TABLE t(c1 INT NOT NULL) USING PARQUET");
+    run(&s, "CREATE VIEW v WITH SCHEMA BINDING AS SELECT * FROM t");
+    run(
+        &s,
+        "CREATE TEMPORARY FUNCTION tf() RETURNS INT RETURN SELECT max(c1) FROM v",
+    );
+    run(&s, "DROP TABLE t");
+    run(&s, "CREATE TABLE t(c1 BIGINT NOT NULL) USING PARQUET");
+    assert_eq!(rows(&s, "SELECT 1"), ["1"]);
+    let e = err(&s, "SELECT tf()");
+    assert_eq!(e.error_class().name(), "CANNOT_UP_CAST_DATATYPE", "{e}");
+}
+
+/// Spark 4.2.0 (probe_fn): creating a function over a view that no longer up-casts fails at the
+/// `CREATE`, and a persistent function over a repeated-name view reads it by name and ordinal.
+#[test]
+fn creating_a_function_over_a_broken_view_fails_and_a_persistent_one_reads_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    run(&s, "CREATE TABLE t(c1 INT NOT NULL) USING PARQUET");
+    run(&s, "CREATE VIEW v WITH SCHEMA BINDING AS SELECT * FROM t");
+    run(&s, "DROP TABLE t");
+    run(&s, "CREATE TABLE t(c1 BIGINT NOT NULL) USING PARQUET");
+    let e = err(
+        &s,
+        "CREATE TEMPORARY FUNCTION tf() RETURNS INT RETURN SELECT max(c1) FROM v",
+    );
+    assert_eq!(e.error_class().name(), "CANNOT_UP_CAST_DATATYPE", "{e}");
+
+    run(&s, "CREATE TABLE a (id INT, x INT) USING parquet");
+    run(&s, "CREATE TABLE b (id INT, y INT) USING parquet");
+    run(&s, "INSERT INTO b VALUES (2, 20)");
+    run(
+        &s,
+        "CREATE VIEW rv (p, q, r, s) AS SELECT * FROM a CROSS JOIN b",
+    );
+    run(&s, "DROP TABLE a");
+    run(&s, "CREATE TABLE a (x INT, id INT) USING parquet");
+    run(&s, "INSERT INTO a VALUES (11, 1)");
+    run(
+        &s,
+        "CREATE FUNCTION pf() RETURNS INT RETURN SELECT max(q) FROM rv",
+    );
+    assert_eq!(rows(&s, "SELECT pf()"), ["11"]);
+}
+
+/// Spark 4.2.0 (probe_fn): in every mode a function created before its view's table changed reads the
+/// new table: a lost column is `UNRESOLVED_COLUMN` from the view's own query, a widened type is read
+/// (`CANNOT_UP_CAST_DATATYPE` under BINDING) and an added column changes nothing.
+#[test]
+fn a_function_created_before_the_table_changed_reads_the_view_as_it_is_now() {
+    for mode in [
+        "",
+        " WITH SCHEMA BINDING",
+        " WITH SCHEMA COMPENSATION",
+        " WITH SCHEMA TYPE EVOLUTION",
+        " WITH SCHEMA EVOLUTION",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(dir.path());
+        let table = |cols: &str, row: &str| {
+            run(&s, "DROP TABLE IF EXISTS t1");
+            run(&s, &format!("CREATE TABLE t1 ({cols}) USING parquet"));
+            run(&s, &format!("INSERT INTO t1 VALUES {row}"));
+        };
+        table("a INT, b INT", "(1, 2)");
+        run(&s, &format!("CREATE VIEW v{mode} AS SELECT a, b FROM t1"));
+        run(
+            &s,
+            "CREATE TEMPORARY FUNCTION tf() RETURNS INT RETURN SELECT max(b) FROM v",
+        );
+        run(
+            &s,
+            "CREATE FUNCTION pf() RETURNS INT RETURN SELECT max(b) FROM v",
+        );
+        for call in ["SELECT tf()", "SELECT pf()"] {
+            assert_eq!(rows(&s, call), ["2"], "{mode} {call}");
+        }
+        table("a INT, c INT", "(1, 3)");
+        for call in ["SELECT tf()", "SELECT pf()"] {
+            let e = err(&s, call);
+            assert_eq!(
+                e.error_class().name(),
+                "UNRESOLVED_COLUMN",
+                "{mode} {call}: {e}"
+            );
+        }
+        table("a INT, b BIGINT", "(1, 4)");
+        for call in ["SELECT tf()", "SELECT pf()"] {
+            if mode == " WITH SCHEMA BINDING" {
+                let e = err(&s, call);
+                assert_eq!(
+                    e.error_class().name(),
+                    "CANNOT_UP_CAST_DATATYPE",
+                    "{call}: {e}"
+                );
+            } else {
+                assert_eq!(rows(&s, call), ["4"], "{mode} {call}");
+            }
+        }
+        table("a INT, b INT, z INT", "(1, 5, 9)");
+        for call in ["SELECT tf()", "SELECT pf()"] {
+            assert_eq!(rows(&s, call), ["5"], "{mode} {call}");
+        }
+    }
+}
+
+/// Spark 4.2.0 (probe7): a repeated-name view in a function body is read by name and ordinal after its
+/// table changed order and then gained a column, whenever the function was created.
+#[test]
+fn a_repeated_name_view_in_a_function_body_follows_a_reorder_and_an_added_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    let t1 = |cols: &str, row: &str| {
+        run(&s, "DROP TABLE IF EXISTS t1");
+        run(&s, &format!("CREATE TABLE t1 ({cols}) USING parquet"));
+        run(&s, &format!("INSERT INTO t1 VALUES {row}"));
+    };
+    t1("id INT, x INT", "(1, 10)");
+    run(&s, "CREATE TABLE t2 (id INT, y INT) USING parquet");
+    run(&s, "INSERT INTO t2 VALUES (2, 20)");
+    run(
+        &s,
+        "CREATE VIEW v (p, q, r, s) AS SELECT * FROM t1 CROSS JOIN t2",
+    );
+    let body = "() RETURNS INT RETURN SELECT max(q) FROM v";
+    run(&s, &format!("CREATE TEMPORARY FUNCTION before{body}"));
+    run(&s, &format!("CREATE FUNCTION stored_before{body}"));
+    t1("x INT, id INT", "(11, 1)");
+    assert_eq!(
+        rows(&s, "SELECT before(), stored_before()"),
+        ["11|11"],
+        "reordered"
+    );
+    t1("id INT, x INT, z INT", "(1, 12, 99)");
+    run(&s, &format!("CREATE TEMPORARY FUNCTION after{body}"));
+    assert_eq!(
+        rows(&s, "SELECT before(), stored_before(), after()"),
+        ["12|12|12"],
+        "added column"
+    );
 }
 
 #[test]
@@ -734,4 +904,143 @@ fn a_qualified_window_column_of_an_evolution_view_forwards_like_the_bare_one() {
     // a regression shared by both forms (a null or shifted window) fails; the equality keeps them in step.
     assert_eq!(bare, ["{2024-01-01 10:00:00, 2024-01-01 11:00:00}"]);
     assert_eq!(qualified, bare);
+}
+
+/// `t(c1 INT, c2 INT)` under the evolution view `v`, then `t` again with other types, and functions over `v`.
+fn evolved_under_functions(s: &Session) {
+    run(s, "CREATE TABLE t(c1 INT NOT NULL, c2 INT) USING PARQUET");
+    run(
+        s,
+        "CREATE VIEW v WITH SCHEMA TYPE EVOLUTION AS SELECT * FROM t",
+    );
+    run(
+        s,
+        "CREATE FUNCTION pf() RETURNS STRING RETURN SELECT CAST(max(c1) AS STRING) FROM v",
+    );
+    run(s, "DROP TABLE t");
+    run(
+        s,
+        "CREATE TABLE t(c1 STRING NOT NULL, c2 DOUBLE) USING PARQUET",
+    );
+    run(s, "INSERT INTO t VALUES ('x', 1.5D)");
+}
+
+#[test]
+fn calling_a_function_stores_the_evolved_schema_of_the_view_in_its_body() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    evolved_under_functions(&s);
+    let old = ["c1|int|~", "c2|int|~"];
+
+    assert_eq!(rows(&s, "SELECT 1"), ["1"]);
+    assert_eq!(columns(&s, "v"), old, "the function is not called");
+    block_on(async {
+        s.sql("SELECT pf()")
+            .await
+            .unwrap()
+            .schema_for_metadata()
+            .await
+    })
+    .unwrap();
+    assert_eq!(columns(&s, "v"), old, "a metadata analysis stores nothing");
+    assert_eq!(rows(&s, "SELECT pf()"), ["x"]);
+    assert_eq!(columns(&s, "v"), ["c1|string|~", "c2|double|~"]);
+}
+
+#[test]
+fn a_view_read_by_the_query_and_by_a_function_body_evolves_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    evolved_under_functions(&s);
+    assert_eq!(rows(&s, "SELECT c1, pf() FROM v"), ["x|x"]);
+    assert_eq!(columns(&s, "v"), ["c1|string|~", "c2|double|~"]);
+}
+
+#[test]
+fn a_function_of_another_namespace_checks_the_view_of_its_own_namespace() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    run(&s, "CREATE NAMESPACE n1");
+    run(&s, "CREATE NAMESPACE n2");
+    run(&s, "USE n2");
+    run(&s, "CREATE TABLE t(c1 INT NOT NULL) USING PARQUET");
+    run(&s, "CREATE VIEW v WITH SCHEMA BINDING AS SELECT * FROM t");
+    run(
+        &s,
+        "CREATE FUNCTION pf() RETURNS INT RETURN SELECT max(c1) FROM v",
+    );
+    run(&s, "DROP TABLE t");
+    run(&s, "CREATE TABLE t(c1 BIGINT NOT NULL) USING PARQUET");
+    run(&s, "USE n1");
+    assert_eq!(rows(&s, "SELECT 1"), ["1"]);
+    let e = err(&s, "SELECT n2.pf()");
+    assert_eq!(e.error_class().name(), "CANNOT_UP_CAST_DATATYPE", "{e}");
+}
+
+#[test]
+fn a_function_called_by_a_function_checks_the_view_in_its_body() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    run(&s, "CREATE TABLE t(c1 INT NOT NULL) USING PARQUET");
+    run(&s, "CREATE VIEW v WITH SCHEMA BINDING AS SELECT * FROM t");
+    run(
+        &s,
+        "CREATE FUNCTION inner_f() RETURNS INT RETURN SELECT max(c1) FROM v",
+    );
+    run(
+        &s,
+        "CREATE FUNCTION outer_f() RETURNS INT RETURN inner_f() + 1",
+    );
+    run(&s, "INSERT INTO t VALUES (4)");
+    assert_eq!(rows(&s, "SELECT outer_f()"), ["5"]);
+    run(&s, "DROP TABLE t");
+    run(&s, "CREATE TABLE t(c1 BIGINT NOT NULL) USING PARQUET");
+    let e = err(&s, "SELECT outer_f()");
+    assert_eq!(e.error_class().name(), "CANNOT_UP_CAST_DATATYPE", "{e}");
+}
+
+#[test]
+fn a_view_text_that_calls_a_function_checks_the_view_in_its_body() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    run(&s, "CREATE TABLE t(c1 INT NOT NULL) USING PARQUET");
+    run(&s, "CREATE VIEW v WITH SCHEMA BINDING AS SELECT * FROM t");
+    run(
+        &s,
+        "CREATE FUNCTION pf() RETURNS INT RETURN SELECT max(c1) FROM v",
+    );
+    run(&s, "CREATE VIEW caller AS SELECT pf() AS m");
+    run(&s, "INSERT INTO t VALUES (4)");
+    assert_eq!(rows(&s, "SELECT m FROM caller"), ["4"]);
+    run(&s, "DROP TABLE t");
+    run(&s, "CREATE TABLE t(c1 BIGINT NOT NULL) USING PARQUET");
+    let e = err(&s, "SELECT m FROM caller");
+    assert_eq!(e.error_class().name(), "CANNOT_UP_CAST_DATATYPE", "{e}");
+}
+
+/// One broken view fails only the function that reads it, whichever other functions the session has.
+#[test]
+fn a_broken_view_in_one_body_leaves_the_other_functions_callable() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    for (t, v, f) in [("t1", "v1", "good"), ("t2", "v2", "bad")] {
+        run(
+            &s,
+            &format!("CREATE TABLE {t}(c1 INT NOT NULL) USING PARQUET"),
+        );
+        run(&s, &format!("INSERT INTO {t} VALUES (7)"));
+        run(
+            &s,
+            &format!("CREATE VIEW {v} WITH SCHEMA BINDING AS SELECT * FROM {t}"),
+        );
+        run(
+            &s,
+            &format!("CREATE FUNCTION {f}() RETURNS INT RETURN SELECT max(c1) FROM {v}"),
+        );
+    }
+    run(&s, "DROP TABLE t2");
+    run(&s, "CREATE TABLE t2(c1 BIGINT NOT NULL) USING PARQUET");
+    assert_eq!(rows(&s, "SELECT good()"), ["7"]);
+    let e = err(&s, "SELECT good(), bad()");
+    assert_eq!(e.error_class().name(), "CANNOT_UP_CAST_DATATYPE", "{e}");
 }
