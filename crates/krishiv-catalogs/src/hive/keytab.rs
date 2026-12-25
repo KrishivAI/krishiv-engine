@@ -5,7 +5,7 @@
 use std::fmt;
 
 /// The longest file accepted: a keytab holds about a hundred bytes for each key.
-const MAX_KEYTAB: usize = 1 << 20;
+pub(crate) const MAX_KEYTAB: usize = 1 << 20;
 
 /// An AES encryption type of Kerberos (RFC 3962 and RFC 8009), weakest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

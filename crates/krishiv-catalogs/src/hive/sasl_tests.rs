@@ -58,7 +58,10 @@ struct Sent(Arc<Mutex<Vec<u8>>>);
 
 impl Write for Sent {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
+        self.0
+            .lock()
+            .map_err(|_| io::Error::other("a test thread panicked"))?
+            .extend_from_slice(buf);
         Ok(buf.len())
     }
     fn flush(&mut self) -> io::Result<()> {

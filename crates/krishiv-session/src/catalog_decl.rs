@@ -33,6 +33,7 @@
 //! krishiv.catalog.<name>.option.requestTimeout = 30s                             (hive)
 //! krishiv.catalog.<name>.option.lock-enabled = true                              (hive, with write)
 //! krishiv.catalog.<name>.option.engine.hive.enabled = false                      (hive, with write)
+//! krishiv.catalog.<name>.option.kerberos.principal / .keytab / .servicePrincipal / .kdc / .protection  (hive)
 //! krishiv.catalog.default                = <name>
 //! ```
 //!
@@ -159,6 +160,11 @@ impl CatalogType {
                 "write",
                 "lock-enabled",
                 "engine.hive.enabled",
+                "kerberos.principal",
+                "kerberos.keytab",
+                "kerberos.servicePrincipal",
+                "kerberos.kdc",
+                "kerberos.protection",
             ],
             Self::Glue => &[
                 "region",
@@ -454,6 +460,11 @@ impl CatalogDecl {
             && let Some(host) = krishiv_io::egress::host_of(endpoint)
         {
             hosts.push(host);
+        }
+        if self.kind == CatalogType::Hive
+            && let Some(kdcs) = self.options.get("kerberos.kdc")
+        {
+            hosts.extend(kdcs.split(',').filter_map(krishiv_io::egress::host_of));
         }
         hosts
     }

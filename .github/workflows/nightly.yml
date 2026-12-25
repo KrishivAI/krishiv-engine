@@ -480,6 +480,10 @@ jobs:
         env:
           OUT: ${{ runner.temp }}/metastore-interop
         run: mkdir -p "$OUT" && tests/scripts/metastore_interop.sh all "$OUT"
+      - name: Krishiv logs in to Kerberos metastores
+        env:
+          OUT: ${{ runner.temp }}/hive-kerberos-interop
+        run: mkdir -p "$OUT" && tests/scripts/hive_kerberos_interop.sh all "$OUT"
 
   # Iceberg write conformance (P3-T028b, PR-53b): Krishiv's append sink writes tables, Spark 4.1.0 + Iceberg 1.12.0
   # (Docker, apache/spark:4.1.0; the runtime jar from Maven Central) reads them and appends on top, Krishiv reads
