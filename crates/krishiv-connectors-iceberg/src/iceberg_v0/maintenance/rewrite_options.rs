@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The `options` map of `rewrite_data_files` (design P3-T027 PR-36e §4.3): Java's names and
+//! The `options` map of `rewrite_data_files` (design P3-T027 PR-36e §4.3) and, with fewer names,
+//! of `rewrite_position_delete_files` ([`RewriteOptions::parse_deletes`]): Java's names and
 //! defaults (`RewriteDataFiles`, `SizeBasedFileRewritePlanner`, `BinPackRewriteFilePlanner`,
 //! apache-iceberg 1.12.0). Planning ([`super::rewrite_plan`]) reads the resolved values only.
 //!
@@ -20,6 +21,9 @@ use krishiv_kernels::text::{
 /// 512 MiB: `write.target-file-size-bytes`'s default, the planner's target when the option and
 /// the table property are both absent.
 pub(crate) const DEFAULT_TARGET_FILE_SIZE: i64 = 512 * 1024 * 1024;
+
+/// 64 MiB: `write.delete.target-file-size-bytes`'s default, the same for position delete files.
+const DEFAULT_DELETE_TARGET_FILE_SIZE: i64 = 64 * 1024 * 1024;
 
 const MIN_RATIO: f64 = 0.75;
 const MAX_RATIO: f64 = 1.8;
@@ -45,6 +49,22 @@ const KNOWN: &[&str] = &[
     "remove-dangling-deletes",
     "output-spec-id",
     "cache-delete-files",
+];
+
+/// Every name `rewrite_position_delete_files` accepts (`BinPackRewritePositionDeletePlanner` and
+/// the action's own; no `partial-progress.max-failed-commits`).
+const KNOWN_FOR_DELETES: &[&str] = &[
+    "target-file-size-bytes",
+    "min-file-size-bytes",
+    "max-file-size-bytes",
+    "min-input-files",
+    "rewrite-all",
+    "max-file-group-size-bytes",
+    "max-file-group-input-files",
+    "rewrite-job-order",
+    "partial-progress.enabled",
+    "partial-progress.max-commits",
+    "max-concurrent-file-group-rewrites",
 ];
 
 /// The options only the sort strategy takes (`SparkShufflingFileRewriteRunner`). Both size Spark's
@@ -102,7 +122,7 @@ pub(crate) enum JobOrder {
     FilesDesc,
 }
 
-/// The resolved options of one `rewrite_data_files` call.
+/// The resolved options of one `rewrite_data_files` or `rewrite_position_delete_files` call.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RewriteOptions {
     pub target_file_size: i64,
@@ -164,15 +184,12 @@ impl Reader<'_> {
 
     /// `sizeThresholds`: `0 <= min < target < max`, the target positive. The table property is
     /// read first, also when the option overrides it (Java's default argument).
-    fn sizes(&self, table_target: Option<&str>) -> Result<Sizes, KrishivError> {
+    fn sizes(&self, table_target: Option<&str>, default: i64) -> Result<Sizes, KrishivError> {
         const TARGET: &str = "target-file-size-bytes";
         const MIN: &str = "min-file-size-bytes";
         const MAX: &str = "max-file-size-bytes";
         let table_target = table_target.map(java_long).transpose()?;
-        let target = self
-            .long(TARGET)?
-            .or(table_target)
-            .unwrap_or(DEFAULT_TARGET_FILE_SIZE);
+        let target = self.long(TARGET)?.or(table_target).unwrap_or(default);
         let min = self.long(MIN)?.unwrap_or_else(|| ratio(target, MIN_RATIO));
         let max = self.long(MAX)?.unwrap_or_else(|| ratio(target, MAX_RATIO));
         require(target > 0, TARGET, target, "> 0")?;
@@ -283,21 +300,49 @@ impl RewriteOptions {
         table_target: Option<&str>,
         has_spec: &dyn Fn(i32) -> bool,
     ) -> Result<Self, KrishivError> {
-        let mut unknown: Vec<&str> = map
-            .keys()
-            .map(String::as_str)
-            .filter(|k| !KNOWN.contains(k) && !taken(strategy, k))
-            .collect();
-        if !unknown.is_empty() {
-            unknown.sort_unstable();
-            return Err(bad(format!(
-                "Cannot use options [{}], they are not supported by the action or the rewriter {}",
-                unknown.join(", "),
-                name(strategy)
-            )));
-        }
+        refuse_unknown(map, name(strategy), |k| {
+            KNOWN.contains(&k) || taken(strategy, k)
+        })?;
+        Self::resolve(
+            map,
+            strategy,
+            table_target,
+            DEFAULT_TARGET_FILE_SIZE,
+            has_spec,
+        )
+    }
+
+    /// The options of `map` for `rewrite_position_delete_files`; `table_target` is the text of the
+    /// table's `write.delete.target-file-size-bytes`. The fields of the options that procedure
+    /// does not take hold their defaults, which select nothing.
+    ///
+    /// # Errors
+    /// As [`Self::parse`].
+    pub(crate) fn parse_deletes(
+        map: &BTreeMap<String, String>,
+        table_target: Option<&str>,
+    ) -> Result<Self, KrishivError> {
+        let strategy = RewriteStrategy::BinPack;
+        refuse_unknown(map, name(strategy), |k| KNOWN_FOR_DELETES.contains(&k))?;
+        Self::resolve(
+            map,
+            strategy,
+            table_target,
+            DEFAULT_DELETE_TARGET_FILE_SIZE,
+            &|_| true,
+        )
+    }
+
+    /// The values and range checks of options whose names were accepted.
+    fn resolve(
+        map: &BTreeMap<String, String>,
+        strategy: RewriteStrategy,
+        table_target: Option<&str>,
+        default_target: i64,
+        has_spec: &dyn Fn(i32) -> bool,
+    ) -> Result<Self, KrishivError> {
         let r = Reader { map };
-        let sizes = r.sizes(table_target)?;
+        let sizes = r.sizes(table_target, default_target)?;
         let min_input_files = r.int("min-input-files")?.unwrap_or(5);
         require(
             min_input_files > 0,
@@ -375,6 +420,27 @@ impl RewriteOptions {
     }
 }
 
+/// Refuses the names of `map` that `known` does not hold, all in one error.
+fn refuse_unknown(
+    map: &BTreeMap<String, String>,
+    rewriter: &str,
+    known: impl Fn(&str) -> bool,
+) -> Result<(), KrishivError> {
+    // The map's order is the names' order.
+    let unknown: Vec<&str> = map
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !known(k))
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    Err(bad(format!(
+        "Cannot use options [{}], they are not supported by the action or the rewriter {rewriter}",
+        unknown.join(", ")
+    )))
+}
+
 /// A count of an option's `n`: 0 below 0, `usize::MAX` above it.
 fn saturating(n: i64) -> usize {
     usize::try_from(n.max(0)).unwrap_or(usize::MAX)
@@ -448,6 +514,45 @@ mod tests {
         assert!(!o.rewrite_all && !o.partial_progress && !o.remove_dangling_deletes);
         assert_eq!(o.job_order, JobOrder::None);
         assert!((o.delete_ratio_threshold - 0.3).abs() < f64::EPSILON);
+    }
+
+    fn delete_opts(
+        pairs: &[(&str, &str)],
+        table_target: Option<&str>,
+    ) -> Result<RewriteOptions, KrishivError> {
+        let m = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        RewriteOptions::parse_deletes(&m, table_target)
+    }
+
+    #[test]
+    fn position_deletes_default_to_64_mib_and_select_nothing_by_deletes() {
+        let o = delete_opts(&[], None).unwrap();
+        assert_eq!(o.target_file_size, 67_108_864);
+        assert_eq!(o.min_file_size, 50_331_648);
+        assert_eq!(o.max_file_size, 120_795_955);
+        assert_eq!((o.min_input_files, o.max_commits), (5, 10));
+        assert_eq!(o.delete_file_threshold, usize::MAX);
+        assert_eq!((o.max_files_to_rewrite, o.output_spec_id), (None, None));
+        assert!(!o.remove_dangling_deletes);
+        let o = delete_opts(&[], Some("1000")).unwrap();
+        assert_eq!((o.target_file_size, o.min_file_size), (1000, 750));
+    }
+
+    #[test]
+    fn position_deletes_refuse_the_options_of_data_files() {
+        for name in KNOWN.iter().filter(|k| !KNOWN_FOR_DELETES.contains(k)) {
+            let text = delete_opts(&[(name, "1")], None).unwrap_err().to_string();
+            let want = format!(
+                "Cannot use options [{name}], they are not supported by the action or the rewriter BIN-PACK"
+            );
+            assert!(text.contains(&want), "{text}");
+        }
+        for name in KNOWN_FOR_DELETES {
+            assert!(KNOWN.contains(name), "{name}");
+        }
     }
 
     #[test]

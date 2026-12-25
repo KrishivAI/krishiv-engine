@@ -175,6 +175,7 @@ table that asks for remote signing is refused (`KRISHIV_UNSUPPORTED_FEATURE`).
 ```sql
 CALL lake.system.expire_snapshots(table => 'sales.orders', older_than => TIMESTAMP '2026-11-01 00:00:00', retain_last => 5);
 CALL lake.system.rewrite_data_files(table => 'sales.orders');
+CALL lake.system.rewrite_position_delete_files(table => 'sales.orders', options => map('rewrite-all', 'true'));
 CALL lake.system.rewrite_manifests('sales.orders');
 CALL lake.system.remove_orphan_files(table => 'sales.orders', dry_run => true);
 ```
@@ -183,6 +184,7 @@ CALL lake.system.remove_orphan_files(table => 'sales.orders', dry_run => true);
 |---|---|---|
 | `expire_snapshots` | `older_than`, `retain_last`, `max_concurrent_deletes`, `stream_results`, `snapshot_ids`, `clean_expired_metadata` | none |
 | `rewrite_data_files` | `strategy`, `sort_order`, `options`, `where`, `branch` | `branch` |
+| `rewrite_position_delete_files` | `options`, `where` | none |
 | `rewrite_manifests` | `use_caching`, `spec_id`, `sort_by` | none |
 | `remove_orphan_files` | `older_than`, `location`, `dry_run`, `max_concurrent_deletes`, `file_list_view`, `equal_schemes`, `equal_authorities`, `prefix_mismatch_mode`, `prefix_listing`, `stream_results` | `file_list_view`, `prefix_listing => true` |
 
@@ -197,6 +199,22 @@ example `sort_order => 'zorder(customer_id, day)'`. The rows are sorted along th
 columns can skip files. A curve cannot be mixed with plain sort columns or with the other curve. Decimal, struct, array
 and map columns cannot be used. For `zorder`, the options `var-length-contribution` (bytes taken from a string or
 binary column) and `max-output-size` (bytes of the whole key) set the size of the sort key.
+
+`rewrite_position_delete_files` rewrites the position delete files of a table and leaves its data files alone. On a
+format version 2 table it packs small delete files together, partition by partition, and drops the positions of data
+files that are gone. On a format version 3 table it turns position delete files into deletion vectors, one for each
+data file; a table that already has only deletion vectors is left as it is. Without `rewrite-all` it takes only the
+files that are far from the target size (`write.delete.target-file-size-bytes`, 64 MiB by default), and only where
+there are at least five of them (`min-input-files`) or more than one target file's worth of data. `where` picks delete files by partition. The
+`partial-progress` options work as for `rewrite_data_files`, but there is no `partial-progress.max-failed-commits`: a
+commit that fails is logged, and the counts in the answer cover only the commits that landed.
+
+On a format version 3 table the call differs from Iceberg's Java library in two ways:
+
+- A data file never ends up with two deletion vectors. Position delete files that apply to one data file are rewritten
+  together, even when `max-file-group-size-bytes` would split them.
+- If another writer adds a deletion vector to one of those data files while the call runs, the commit is refused with
+  `KRISHIV_ICEBERG_COMMIT_CONFLICT`. Run the call again.
 
 Spark's other procedures (`rollback_to_snapshot`, `add_files`, `register_table` and the rest) are not offered: a `CALL`
 to one fails with Spark's `FAILED_TO_LOAD_ROUTINE`, and a catalog that is not declared with `MISSING_CATALOG_ABILITY.PROCEDURES`. A bad argument fails with `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT`, a table that does

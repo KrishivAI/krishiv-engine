@@ -198,6 +198,7 @@ fn validation(filter: &PushdownExpr) -> Validation {
             removed_data_files: false,
             new_deletes_for_replaced: false,
             deleted_data_files: false,
+            history: false,
         },
         filter: Some(filter.clone()),
         filter_text: "true".to_owned(),

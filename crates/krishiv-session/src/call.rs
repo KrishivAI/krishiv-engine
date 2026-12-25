@@ -124,7 +124,7 @@ impl Session {
                 }
             });
         }
-        let ctx = ProcedureContext::new(
+        let mut ctx = ProcedureContext::new(
             catalog.clone(),
             Some(std::sync::Arc::clone(&self.state.memory)),
         );
@@ -155,12 +155,17 @@ impl Session {
         }
         // The table whose cached state the call makes stale.
         let target = named.filter(|_| loaded.modifies_table());
+        if loaded.name() == "rewrite_position_delete_files"
+            && let Some(id) = &target
+            && let Some(ProcedureValue::String(text)) = args.get(2)
+        {
+            let quoted = quote_all(&name_parts(id));
+            ctx.filter = Some(self.procedure_filter(&quoted, loaded.name(), text).await?);
+        }
         let result = if loaded.name() == "rewrite_data_files"
             && let Some(id) = &target
         {
-            let mut quoted = vec![id.catalog.clone()];
-            quoted.extend(id.namespace.iter().cloned());
-            quoted.push(id.name.clone());
+            let quoted = name_parts(id);
             // The procedure opens the table for maintenance (its catalog's refusals), then the
             // session runs the rewrite.
             let rewrite = rewrite_args(&args);
@@ -246,6 +251,14 @@ pub(crate) fn table_ident(
         namespace: parts,
         name,
     })
+}
+
+/// The parts of a table's name, catalog first.
+fn name_parts(id: &krishiv_plan::analyzer::TableIdent) -> Vec<String> {
+    let mut parts = vec![id.catalog.clone()];
+    parts.extend(id.namespace.iter().cloned());
+    parts.push(id.name.clone());
+    parts
 }
 
 /// The arguments of `rewrite_data_files`, in its signature's order (`table`, `strategy`,
