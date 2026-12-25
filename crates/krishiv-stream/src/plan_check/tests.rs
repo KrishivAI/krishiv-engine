@@ -264,11 +264,6 @@ fn nested_schemas_follow_the_nullability_rule() {
     );
 }
 
-/// D2: `stateSchemaCheck = false`, (long, long) read as (long, double) is refused at `open`.
-#[test]
-#[ignore = "skeleton: needs the operator open path (S2)"]
-fn no_check_still_refuses_a_changed_type_at_open() {}
-
 /// `check_manifest_operators` puts stored operators in ordinal order, returns their ids, and under
 /// lineage matching refuses a lineage another version computed.
 #[test]

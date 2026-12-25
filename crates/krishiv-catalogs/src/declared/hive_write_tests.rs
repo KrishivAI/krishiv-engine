@@ -269,18 +269,16 @@ fn read_only_by_default_and_the_options_are_checked() {
     assert!(e.to_string().contains("engine.hive.enabled"), "{e}");
 }
 
-/// Against a real metastore (run by hand, skipped unless `KRISHIV_HMS_INTEROP_URI` is set): Spark made
+/// Against a real metastore (run by hand): Spark made
 /// `interop.k` (`id BIGINT, name STRING`) through Iceberg's `HiveCatalog` with its warehouse under
 /// `KRISHIV_HMS_INTEROP_WAREHOUSE`; this appends one row through the metastore's lock and alter, and Spark
 /// reads it back after (`tests/fixtures/iceberg-hms/spark-4.1/README.md`).
 #[test]
+#[ignore = "run by hand: needs a Hive metastore (KRISHIV_HMS_INTEROP_URI and _WAREHOUSE)"]
 fn a_real_metastore_takes_an_append() {
-    let (Ok(uri), Ok(warehouse)) = (
-        std::env::var("KRISHIV_HMS_INTEROP_URI"),
-        std::env::var("KRISHIV_HMS_INTEROP_WAREHOUSE"),
-    ) else {
-        return;
-    };
+    let uri = std::env::var("KRISHIV_HMS_INTEROP_URI").expect("KRISHIV_HMS_INTEROP_URI");
+    let warehouse =
+        std::env::var("KRISHIV_HMS_INTEROP_WAREHOUSE").expect("KRISHIV_HMS_INTEROP_WAREHOUSE");
     let pairs = [
         ("krishiv.catalog.hms.type", "hive"),
         ("krishiv.catalog.hms.uri", uri.as_str()),

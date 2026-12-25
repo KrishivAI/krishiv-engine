@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `krishiv --version` reports the allocator the binary was built with.
+//! `krishiv --version` reports the allocator and the commit the binary was built with.
 
 use std::process::Command;
 
@@ -24,4 +24,9 @@ fn long_version_reports_allocator() {
     };
     assert!(text.lines().any(|l| l == expected), "got: {text}");
     assert!(text.starts_with("krishiv "), "got: {text}");
+    let commit = match option_env!("KRISHIV_GIT_SHA") {
+        Some(sha) if !sha.is_empty() => format!("commit={sha}"),
+        _ => "commit=unknown".to_owned(),
+    };
+    assert!(text.lines().any(|l| l == commit), "got: {text}");
 }

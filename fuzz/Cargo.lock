@@ -2157,6 +2157,7 @@ dependencies = [
  "krishiv-io",
  "krishiv-memory",
  "krishiv-plan",
+ "krishiv-plan-codec",
  "krishiv-sql",
  "krishiv-testkit",
  "krishiv-types",
