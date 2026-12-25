@@ -35,8 +35,8 @@ A query reads every table at one instant, also when it names the table twice.
 As in Spark, a read of the past fails when its answer could still change or is gone: time travel to a write that has not finished or
 past it, time travel to an instant whose files were cleaned, and on table version 6 an incremental read past an unfinished write.
 
-On table version 8 and later, an incremental read that starts before the oldest commit of the active timeline is refused when the table has
-archived commits. Spark returns the rows of archived commits; Krishiv does not read them. On version 6 both leave those rows out.
+On table version 8 and later, an incremental read is refused when a commit completed in its window that Hudi has archived since. Spark returns
+the rows of such commits; Krishiv does not read them. On version 6 both leave those rows out.
 
 As in Spark, an incremental read merges only what was written in its window. An update with a lower ordering value than an older row is
 returned, although a snapshot does not show it.

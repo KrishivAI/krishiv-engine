@@ -3764,6 +3764,7 @@ dependencies = [
  "krishiv-plan",
  "krishiv-types",
  "object_store",
+ "serde_json",
  "tempfile",
  "tokio",
  "url",

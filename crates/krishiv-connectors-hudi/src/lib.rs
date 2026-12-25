@@ -17,6 +17,7 @@
 #![cfg(feature = "library")]
 
 mod address;
+mod archive;
 mod error;
 mod lock;
 mod options;

@@ -16,6 +16,7 @@ empty there; `krishiv-session/hudi` turns the feature on for builds in this repo
 - `src/table.rs` `HudiTable`: a table at one instant, its file slices, and the choice per table: `settled_scan` (base files only, the
   engine's `FileScan`), `merge_on_read` (two scans under `KeyedMerge`), or whole slices read by the library.
 - `src/scan.rs` `SliceScan`: a slice's log records, oldest first, then its base rows, with the `Hidden` columns `KeyedMerge` needs.
+- `src/archive.rs`: whether archived commits fall in an incremental read's window, which is then refused.
 - `src/partitions.rs` `told`: the partition columns whose values the partition path gives.
 - `src/write_options.rs` `HudiWriteOptions`: Spark's names and defaults (not the library's); an option that would change the table is refused.
 - `src/target.rs` `WritableHudiTable` (a table that exists), `NewHudiTable` (one the write makes), `Place::open_or_create`.

@@ -332,6 +332,42 @@ fn filters_on_partition_columns_keep_the_rows_spark_keeps() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Incremental reads from around the end of the archive of a table that adds row `i` in commit `i`. Krishiv does
+/// not read archived commits: a window with one is refused, every other has Spark's rows.
+#[test]
+fn an_incremental_read_is_refused_when_its_window_has_archived_commits() {
+    let tables = unpack("archived.zip");
+    let path = tables.path().join("archived");
+    let s = session();
+    let recorded = json("ARCHIVED.json");
+    let archived = recorded["archived"].as_i64().unwrap();
+    let (mut refused, mut read_as_spark) = (0, 0);
+    for q in recorded["reads"].as_array().unwrap() {
+        let options: Vec<(&str, &str)> = q["options"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str().unwrap()))
+            .collect();
+        let ids = q["ids"].as_array().unwrap().iter();
+        let ids: Vec<i64> = ids.map(|i| i.as_i64().unwrap()).collect();
+        let got = read(&s, &path, &options, Some("id"));
+        if ids.iter().any(|i| *i < archived) {
+            let e = got.expect_err(&format!("{options:?}: Spark reads {ids:?}"));
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::UnsupportedFeatureTableOperation
+            );
+            refused += 1;
+        } else {
+            let want: Vec<String> = ids.iter().map(|i| format!("{{\"id\":{i}}}")).collect();
+            assert_eq!(got.unwrap(), want, "{options:?}");
+            read_as_spark += 1;
+        }
+    }
+    assert!(refused > 0 && read_as_spark > 0);
+}
+
 #[test]
 fn what_a_hudi_read_refuses() {
     let tables = unpack("rules.zip");
@@ -350,27 +386,6 @@ fn what_a_hudi_read_refuses() {
         class(block_on(df.collect()).unwrap_err()),
         ErrorClass::KrishivUnsupportedFeature
     );
-    // A window that starts in archived commits, whose rows Spark returns: Krishiv does not read them. Any
-    // file of the history says there are some.
-    let archived = unpack("reads.zip");
-    let path = archived.path().join("v9_mor_nonpart_3commits");
-    let from = |begin: &str| {
-        let window = [
-            ("hoodie.datasource.query.type", "incremental"),
-            ("hoodie.datasource.read.begin.instanttime", begin),
-        ];
-        read(&s, &path, &window, None)
-    };
-    assert!(from("000").is_ok());
-    let history = path.join(".hoodie/timeline/history");
-    std::fs::create_dir_all(&history).unwrap();
-    std::fs::write(history.join("manifest_1"), "{}").unwrap();
-    assert_eq!(
-        class(from("000").unwrap_err()),
-        ErrorClass::UnsupportedFeatureTableOperation
-    );
-    // One that starts after the oldest active commit is complete.
-    assert!(from("29991231000000000").is_ok());
     // A folder that is not a table.
     let none = tempfile::tempdir().unwrap();
     assert_eq!(

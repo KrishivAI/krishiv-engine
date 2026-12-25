@@ -11,7 +11,6 @@ use hudi_core::config::read::QueryType;
 use hudi_core::file_group::file_slice::FileSlice;
 use hudi_core::file_group::log_rows::{LogOrder, ordering_type};
 use hudi_core::file_group::reader::FileGroupReader;
-use hudi_core::storage::error::StorageError;
 use hudi_core::table::builder::TableBuilder;
 use hudi_core::table::{ReadOptions, Table};
 use krishiv_common::config::Config;
@@ -33,6 +32,7 @@ use object_store::path::Path;
 use url::Url;
 
 use crate::address::Addressed;
+use crate::archive;
 use crate::error::{from_hudi, internal, refused};
 use crate::options::{HudiQuery, HudiReadOptions, PART};
 use crate::partitions;
@@ -165,7 +165,7 @@ impl HudiTable {
             .map_err(|e| internal(format!("the Hudi table URL {url}: {e}")))?;
         let io = Arc::new(IoStore::new(ctx.clone(), store.clone(), root.clone()));
         let table = TableBuilder::from_base_uri(url.as_str())
-            .with_object_store(Arc::clone(&io) as Arc<dyn ObjectStore>)
+            .with_object_store(io as Arc<dyn ObjectStore>)
             .with_hudi_option(
                 "hoodie.memory.merge.max.size",
                 crate::scan::LIBRARY_MOST.to_string(),
@@ -196,7 +196,7 @@ impl HudiTable {
         let read = read_options(query);
         let whole = matches!(read.query_type(), Ok(QueryType::Incremental));
         refuse_incomplete(&table, query, &name).await?;
-        refuse_archived(&table, query, &io, &root, &name).await?;
+        refuse_archived(&table, query, &ctx, &store, &root, &name).await?;
         let slices = table.get_file_slices(&read).await.map_err(failed)?;
         let (told, partitions) = partitions::told(
             &schema,
@@ -466,11 +466,6 @@ impl Inner {
     }
 }
 
-/// A failed listing, as the error the store raised.
-fn listing_failed(error: object_store::Error, table: &str) -> KrishivError {
-    from_hudi(&StorageError::from(error).into(), table)
-}
-
 /// The columns a version needs next to the table's for `logs`.
 fn hidden(logs: &LogRead) -> Hidden {
     Hidden {
@@ -481,54 +476,31 @@ fn hidden(logs: &LogRead) -> Hidden {
     }
 }
 
-/// Refuses an incremental read whose window starts before the active timeline when commits were archived: the
-/// library does not read those, so the rows they wrote, which Spark returns, would be missing without a word.
-/// On a timeline without completion times (table version 6) Spark leaves them out too.
+/// Refuses an incremental read of a window in which a commit completed that is archived now: Spark returns
+/// its rows, and the library does not read them. On a timeline without completion times (table version 6)
+/// Spark leaves them out too.
 async fn refuse_archived(
     table: &Table,
     query: &HudiQuery,
-    io: &IoStore,
+    io: &IoContext,
+    store: &StoreId,
     root: &Path,
     name: &str,
 ) -> Result<(), KrishivError> {
-    let HudiQuery::Incremental { begin, .. } = query else {
+    let HudiQuery::Incremental { begin, end } = query else {
         return Ok(());
     };
-    let timeline = table.get_timeline();
-    if !timeline.has_completion_times() {
+    if !table.get_timeline().has_completion_times() {
         return Ok(());
     }
-    let commits = timeline.completed_commits.iter();
-    let first = commits.map(|i| i.timestamp.as_str()).min();
-    if first.is_some_and(|first| begin.as_str() >= first) {
+    let history = archive::history(root, &table.hudi_options())?;
+    if !archive::has_commit_in(io, store, &history, begin, end.as_deref()).await? {
         return Ok(());
     }
-    let options = table.hudi_options();
-    let option = |key: &str, default: &str| {
-        let value = options.get(key).map(|v| v.trim_matches('/'));
-        value
-            .filter(|v| !v.is_empty())
-            .unwrap_or(default)
-            .to_owned()
-    };
-    let folder = format!(
-        "{}/{}",
-        option("hoodie.timeline.path", "timeline"),
-        option("hoodie.timeline.history.path", "history")
-    );
-    let folder = Path::parse(format!("{root}/.hoodie/{folder}"))
-        .map_err(|e| internal(format!("the Hudi archive folder {folder}: {e}")))?;
-    let archived = io.list(Some(&folder)).try_next().await;
-    match archived.map_err(|e| listing_failed(e, name))? {
-        None => Ok(()),
-        Some(_) => Err(refused(
-            name,
-            &format!(
-                "an incremental read from {begin}, which is before the first commit that is not archived{}",
-                first.map(|f| format!(" ({f})")).unwrap_or_default()
-            ),
-        )),
-    }
+    Err(refused(
+        name,
+        &format!("an incremental read from {begin}, which includes archived commits"),
+    ))
 }
 
 /// Refuses, as Spark does, a read of the past that a write still running may change: time travel to that
