@@ -811,7 +811,7 @@ impl Session {
         ) {
             Ok(id) => {
                 let parts = id.parts.into_iter().map(|p| p.value);
-                DataFrame::new(self.clone(), read(parts.collect()))
+                DataFrame::over_temp_views(self.clone(), read(parts.collect()))
             }
             Err(e) => DataFrame::invalid(self.clone(), read(vec![name.to_owned()]), e.error),
         }

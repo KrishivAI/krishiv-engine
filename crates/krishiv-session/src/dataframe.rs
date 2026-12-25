@@ -1042,6 +1042,7 @@ impl DataFrame {
         }
         // A checkpoint the plan runs first is execution, not planning: the clock starts after it.
         let plan = self.plan_with_checkpoints().await?;
+        let plan = self.plan_over_frozen_reads(&plan, &env)?;
         let began = std::time::Instant::now();
         let (analyzed, through_views, policy_version) =
             self.session.analyze_in_keyed(&plan, &env, text).await?;
