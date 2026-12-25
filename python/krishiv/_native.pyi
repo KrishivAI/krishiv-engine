@@ -10,8 +10,12 @@ layout-disjoint, which user code never observes).
 
 from __future__ import annotations
 
+import builtins
 import sys
-from typing import final
+from collections.abc import Callable
+from os import PathLike
+from pathlib import Path
+from typing import Any, final
 
 __version__: str
 __allocator__: str
@@ -28,6 +32,8 @@ __all__ = [
     "GroupedData",
     "LocalConnectServer",
     "Observation",
+    "PipelineGraph",
+    "PipelineStore",
     "Session",
     "WindowSpec",
     "__allocator__",
@@ -159,6 +165,68 @@ class Observation:
     @property
     def name(self) -> str: ...
     def get(self) -> ArrowStream: ...
+
+@final
+class PipelineGraph:
+    def __new__(
+        cls,
+        session: Session,
+        storage: str,
+        name: str,
+        catalog: str | None,
+        database: str | None,
+        configuration: dict[str, str],
+    ) -> PipelineGraph: ...
+    @staticmethod
+    def load(session: Session, path: PathLike[str]) -> PipelineGraph: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def storage(self) -> str: ...
+    @property
+    def root(self) -> Path: ...
+    def files(self) -> list[tuple[Path, str, bool]]: ...
+    def register_sql(self, name: str, text: str) -> None: ...
+    def register_table(
+        self,
+        name: str,
+        streaming: bool,
+        comment: str | None,
+        schema: tuple[str, bool] | None,
+        format: str | None,
+        partition_cols: list[str],
+        cluster_by: list[str],
+        properties: dict[str, str],
+        location: tuple[str | None, int | None],
+    ) -> None: ...
+    def register_temporary_view(
+        self, name: str, comment: str | None, location: tuple[str | None, int | None]
+    ) -> None: ...
+    def register_sink(
+        self, name: str, format: str, options: dict[str, str], location: tuple[str | None, int | None]
+    ) -> None: ...
+    def register_function_flow(
+        self, name: str, target: str, sql_conf: dict[str, str], location: tuple[str | None, int | None]
+    ) -> None: ...
+    def start(
+        self,
+        refresh: list[str],
+        full_refresh: list[str],
+        full_refresh_all: bool,
+        dry: bool,
+        force: bool,
+        on_event: Callable[[str | None, str], object] | None,
+    ) -> tuple[dict[str, Any], tuple[str, str] | None]: ...
+
+@final
+class PipelineStore:
+    def __new__(cls, session: Session) -> PipelineStore: ...
+    def list(self) -> builtins.list[dict[str, Any]]: ...
+    def status(self, by: str, value: str) -> dict[str, Any]: ...
+    def runs(self, by: str, value: str, limit: int) -> builtins.list[dict[str, Any]]: ...
+    def stop(self, by: str, value: str) -> None: ...
+    def pause(self, by: str, value: str) -> None: ...
+    def resume(self, by: str, value: str) -> None: ...
 
 @final
 class DataFrame:

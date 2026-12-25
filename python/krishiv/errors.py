@@ -22,6 +22,71 @@ from typing import Any
 # file; the JVM `error-conditions.json` vendored in krishiv-common carries none of these,
 # not even the pre-existing ones like `NOT_EXPECTED_TYPE`).
 _TEMPLATES = {
+    # `pyspark.pipelines`.
+    "DECORATOR_ARGUMENT_NOT_CALLABLE": (
+        "The first positional argument passed to @<decorator_name> must be callable. Either add @<decorator_name> "
+        "with no parameters to your function, or pass options to @<decorator_name> using keyword arguments "
+        "(e.g. <example_usage>)."
+    ),
+    "CONFLICTING_PIPELINE_REFRESH_OPTIONS": (
+        "--full-refresh-all option conflicts with <conflicting_option>\n"
+        "The --full-refresh-all option performs a full refresh of all datasets, \n"
+        "so specifying individual datasets with <conflicting_option> is not allowed."
+    ),
+    "GRAPH_ELEMENT_DEFINED_OUTSIDE_OF_DECLARATIVE_PIPELINE": (
+        "APIs that define elements of a declarative pipeline can only be invoked within the context of defining a "
+        "pipeline."
+    ),
+    "PIPELINE_UNSUPPORTED_DEFINITIONS_FILE_EXTENSION": (
+        "Pipeline definitions file `<file_path>` has an unsupported extension. Supported extensions are `.py` and "
+        "`.sql`."
+    ),
+    "UNSUPPORTED_PIPELINES_DATASET_TYPE": "Unsupported pipelines dataset type: <dataset_type>.",
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.SET_RUNTIME_CONF": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+        "Instead set configuration via the pipeline spec or use the 'spark_conf' argument in various decorators."
+    ),
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.SET_CURRENT_CATALOG": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+        "Instead set catalog via the pipeline spec or the 'name' argument on the dataset decorators."
+    ),
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.SET_CURRENT_DATABASE": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+        "Instead set database via the pipeline spec or the 'name' argument on the dataset decorators."
+    ),
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.DROP_TEMP_VIEW": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+        "Instead remove the temporary view definition directly."
+    ),
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.DROP_GLOBAL_TEMP_VIEW": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+        "Instead remove the temporary view definition directly."
+    ),
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.CREATE_TEMP_VIEW": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+        "Instead use the @temporary_view decorator to define temporary views."
+    ),
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.CREATE_OR_REPLACE_TEMP_VIEW": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+        "Instead use the @temporary_view decorator to define temporary views."
+    ),
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.CREATE_GLOBAL_TEMP_VIEW": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+        "Instead use the @temporary_view decorator to define temporary views."
+    ),
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.CREATE_OR_REPLACE_GLOBAL_TEMP_VIEW": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+        "Instead use the @temporary_view decorator to define temporary views."
+    ),
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.REGISTER_UDF": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+    ),
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.REGISTER_JAVA_UDF": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+    ),
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.REGISTER_JAVA_UDAF": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+    ),
     "_LEGACY_ERROR_TEMP_1312": "'<operation>' does not support bucketBy right now.",
     "_LEGACY_ERROR_TEMP_1313": "'<operation>' does not support bucketBy and sortBy right now.",
     "SORT_BY_WITHOUT_BUCKETING": "sortBy must be used together with bucketBy.",
@@ -592,6 +657,13 @@ def _render(error_class: str, parameters: dict[str, Any]) -> str:
 
 # Classes (by prefix) with their own Spark exception type, before the SQLSTATE rules.
 _BY_PREFIX: tuple[tuple[str, type[PySparkException]], ...] = (
+    # `spark-pipelines` raises the errors of a spec file itself, without a SQLSTATE.
+    ("PIPELINE_SPEC_FIELD_NOT_DICT", PySparkTypeError),
+    ("PIPELINE_SPEC_DICT_KEY_NOT_STRING", PySparkTypeError),
+    ("PIPELINE_SPEC_DICT_VALUE_NOT_STRING", PySparkTypeError),
+    ("PIPELINE_SPEC_", PySparkException),
+    ("PIPELINE_UNSUPPORTED_DEFINITIONS_FILE_EXTENSION", PySparkException),
+    ("MULTIPLE_PIPELINE_SPEC_FILES_FOUND", PySparkException),
     # PySpark 4.2.0 raises a failed Python worker as `pyspark.errors.PythonException`.
     ("PYTHON_EXCEPTION", PythonException),
     ("INCONSISTENT_BEHAVIOR_CROSS_VERSION", SparkUpgradeException),
