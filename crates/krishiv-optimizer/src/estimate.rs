@@ -429,6 +429,9 @@ impl<'a> Estimator<'a> {
         let mut reads_ctes = matches!(p.node, PlanNode::CteRef(_) | PlanNode::WithCte { .. });
         est.from_statistics = match &p.node {
             PlanNode::Scan(_) | PlanNode::CteRef(_) => est.from_statistics,
+            // Leaves estimated by default: a recursive CTE's reference (Spark's `UnionLoopRef`
+            // is `defaultSizeInBytes`, `cteOperators.scala:86`) and an unresolved read.
+            PlanNode::UnionLoopRef { .. } | PlanNode::Read(_) => false,
             _ => {
                 let mut all = true;
                 p.for_each_child(&mut |c| {
@@ -739,6 +742,10 @@ impl<'a> Estimator<'a> {
                     .extend(states.iter().map(|c| (c.id, AttrStats::guess(rows))));
                 out
             }
+            // Spark's `OneRowRelation`: `maxRows = Some(1)` and `sizeInBytes = 1`
+            // (`basicLogicalOperators.scala:2152-2154`; its `computeStats` sets no row count):
+            // so an inline table, an `Expand` over it, is one row per `VALUES` row.
+            PlanNode::OneRowRelation => RelStats::unknown(1.0, ids()),
             // `range(start, end, step)`: its values are known exactly (QA-2).
             PlanNode::Range {
                 start,

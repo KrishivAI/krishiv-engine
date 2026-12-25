@@ -8,7 +8,9 @@ Sort [o_orderkey#0 ASC NULLS FIRST]
       +- SortMergeJoin Inner, [l_orderkey#9] = [o_orderkey#0]
          :- Sort [l_orderkey#9]
          :  +- Exchange hashpartitioning(l_orderkey#9)
-         :     +- Scan spark_catalog.default.lineitem [l_orderkey#9, l_linenumber#12]
+         :     +- Filter isnotnull(l_orderkey#9)
+         :        +- Scan spark_catalog.default.lineitem [l_orderkey#9, l_linenumber#12], PushedFilters: [isnotnull(l_orderkey#9)]
          +- Sort [o_orderkey#0]
             +- Exchange hashpartitioning(o_orderkey#0)
-               +- Scan spark_catalog.default.orders [o_orderkey#0]
+               +- Filter isnotnull(o_orderkey#0)
+                  +- Scan spark_catalog.default.orders [o_orderkey#0], PushedFilters: [isnotnull(o_orderkey#0)]
