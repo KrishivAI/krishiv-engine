@@ -598,7 +598,11 @@ fn replaced_partitions(
         })?;
         o.removals.drop_partitions.insert(key);
         if let Some(spec) = base.partition_spec_by_id(*spec_id) {
-            paths.insert(spec.partition_to_path(f.partition(), Arc::clone(schema)));
+            paths.insert(super::data_file::partition_path(
+                spec,
+                schema,
+                f.partition(),
+            )?);
         }
     }
     o.validation.partitions = Some(PartitionSet {

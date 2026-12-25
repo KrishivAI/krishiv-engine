@@ -132,7 +132,7 @@ fn table(
     })
 }
 
-fn writer(env: &Env, m: &TableMetadata, max_open: usize) -> DataFileWriter {
+pub(super) fn writer(env: &Env, m: &TableMetadata, max_open: usize) -> DataFileWriter {
     let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
     writer_in(env, m, max_open, 7, &pool)
 }
@@ -161,7 +161,11 @@ fn writer_in(
 }
 
 /// Writes `batches` and finishes.
-fn write_all(env: &Env, mut w: DataFileWriter, batches: &[RecordBatch]) -> Vec<WrittenDataFile> {
+pub(super) fn write_all(
+    env: &Env,
+    mut w: DataFileWriter,
+    batches: &[RecordBatch],
+) -> Vec<WrittenDataFile> {
     env.rt.block_on(async {
         for b in batches {
             w.write(b).await.unwrap();
@@ -170,7 +174,7 @@ fn write_all(env: &Env, mut w: DataFileWriter, batches: &[RecordBatch]) -> Vec<W
     })
 }
 
-fn local(location: &str) -> std::path::PathBuf {
+pub(super) fn local(location: &str) -> std::path::PathBuf {
     super::sink_tests::local_path(location)
 }
 
@@ -186,7 +190,7 @@ fn read(location: &str) -> RecordBatch {
 }
 
 /// Every `.parquet` file under `dir`.
-fn parquet_files(dir: &std::path::Path) -> Vec<String> {
+pub(super) fn parquet_files(dir: &std::path::Path) -> Vec<String> {
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return out;

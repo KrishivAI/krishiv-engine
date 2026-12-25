@@ -509,7 +509,9 @@ fn writer(
             .fields()
             .iter()
             .any(|f| super::variant::holds_variant(f.data_type()));
-    if !spatial.is_empty() || annotate_variant {
+    // So is a UUID's 16 bytes' `UUID` annotation.
+    let annotate_uuid = schema.fields().iter().any(|f| super::uuid::holds_uuid(f));
+    if !spatial.is_empty() || annotate_variant || annotate_uuid {
         let descr = parquet::arrow::ArrowSchemaConverter::new()
             .with_coerce_types(properties.coerce_types())
             .convert(schema)
@@ -519,6 +521,7 @@ fn writer(
         } else {
             descr
         };
+        let descr = super::uuid::annotate(descr, schema.fields())?;
         options = options.with_parquet_schema(super::geo::annotate(descr, spatial)?);
     }
     let options = options.with_properties(properties.clone());

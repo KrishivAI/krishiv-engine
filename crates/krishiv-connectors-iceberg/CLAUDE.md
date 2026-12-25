@@ -19,6 +19,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/lib.rs` the public items
 - `src/iceberg_v0/`: `storage.rs` iceberg's `Storage`/`StorageFactory` over `krishiv-io`'s `IoContext`, the process registry of registration names
 - `types.rs` Iceberg → Spark types
+- `defaults.rs` v3 column defaults: `initial-default` for files without the column, `write-default` for new rows
+- `uuid.rs` a `uuid` or `fixed` column's stored bytes from Spark's string or binary, with Java's error texts
 - `table.rs` `IcebergTable`
 - `rest_commit.rs` `RestCommitTable`, the production `CommitTable` over a `RestCommitTransport`
 - `metastore_commit.rs` `MetastoreCommit`, the `CommitTable` of a metastore catalog's table
@@ -85,11 +87,12 @@ result. Pending, not stubbed: MERGE through SQL. Concurrent writers: `race_k` (t
   come from Krishiv's configuration (LH §5.6).
 - A serialised `FileIO` carries only the registration name; an unknown name fails at `build`, never panics.
 - iceberg-rust runs on the I/O runtime (`IoScheduler::runtime`), never on a compute worker.
-- Pruning keeps every file that may hold a matching row under Spark's semantics: a float column that may hold NaN
-  is never pruned by bounds, a string/binary upper bound at the column's truncation length (from the table's
-  metrics modes) is a prefix, uuid bounds and a transform of a literal of another type than the source are unused, a bound that does
-  not decode is dropped (never the file), unknown transforms and columns keep. Time-travel errors carry Iceberg's
-  `IllegalArgumentException` texts (class `KRISHIV_TIME_TRAVEL_NOT_FOUND`, SQLSTATE 42K0E).
+- Pruning keeps every file that may hold a matching row under Spark's semantics: a float column that may hold NaN is
+  never pruned by bounds, a string/binary upper bound at the column's truncation length (from the table's metrics
+  modes) is a prefix, uuid bounds (written, never read for pruning) and a transform of a literal of another type than
+  the source are unused, a bound that does not decode is dropped (never the file), unknown transforms and columns
+  keep. Time-travel errors carry Iceberg's `IllegalArgumentException` texts (class `KRISHIV_TIME_TRAVEL_NOT_FOUND`,
+  SQLSTATE 42K0E).
 - Deletes are never skipped: a missing or unreadable delete file fails the query; deletes that cannot be assigned or
   a corrupt DV fail with Java's texts (class `KRISHIV_ICEBERG_INVALID_DELETES`, SQLSTATE KD001). An equality delete
   whose partition tuple, or its data file's, cannot be read is refused (`KRISHIV_UNSUPPORTED_FEATURE`), never

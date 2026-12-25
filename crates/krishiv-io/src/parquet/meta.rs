@@ -702,7 +702,7 @@ fn scalar_bounds(
     let bytes = |b: &[u8]| -> Option<ScalarValue> {
         Some(match dt {
             DataType::Utf8View => ScalarValue::Utf8(std::str::from_utf8(b).ok()?.to_owned()),
-            DataType::BinaryView => ScalarValue::Binary(b.to_vec()),
+            DataType::BinaryView | DataType::FixedSizeBinary(_) => ScalarValue::Binary(b.to_vec()),
             DataType::Decimal64(p, sc) | DataType::Decimal128(p, sc) => ScalarValue::Decimal128 {
                 unscaled: be_i128(b)?,
                 precision: *p,

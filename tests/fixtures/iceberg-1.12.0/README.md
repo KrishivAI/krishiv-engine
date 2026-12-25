@@ -39,3 +39,15 @@ index. Regenerate with `tests/scripts/gen_iceberg_changelog_view_goldens.py` (co
 columns only, and its vectorized reader refuses the shredded files it writes. Regenerate with
 `tests/scripts/gen_iceberg_variant_goldens.py` (command in its docstring), delete the `*.crc` files, and replace
 `variant/wh/`.
+
+`defaults/` (P4-W2 V3-T): format v3 tables whose columns have default values, set through Iceberg's `UpdateSchema`
+(Spark 4.1 SQL cannot add one to an Iceberg table). `defaults/wh/EXPECTED.json` has, per table, the Spark schema with
+its `EXISTS_DEFAULT` and `CURRENT_DEFAULT` metadata and the rows of a few queries over the view `t`. Regenerate with
+`tests/scripts/gen_iceberg_default_goldens.py` (command in its docstring), delete the `*.crc` files, and replace
+`defaults/wh/`.
+
+`type_writes.json` (P4-W2 V3-T): what Spark writes into `uuid`, `fixed`, `binary` and `variant` columns of format v3
+tables. Per case: the columns, partition and source query; then either the table's rows, and each data file's
+directory, Parquet schema, counts and bounds, or the error of a refused value (Java classes and messages, the cause
+last). Checked by `iceberg_v0/type_write_tests.rs`. Regenerate with `tests/scripts/gen_iceberg_type_write_goldens.py`
+(command in its docstring).
