@@ -15,8 +15,6 @@ use krishiv_exec::physical::PhysNode;
 use krishiv_exec::physical::StreamSourcePlan;
 use krishiv_plan::ReadSource;
 use krishiv_plan::analyzer::{OutputMode, SecurableUse, authorize};
-#[cfg(feature = "lance")]
-use krishiv_stream::StreamSource as _;
 use krishiv_stream::coordinator::drive::SourceFacts;
 use krishiv_stream::lower::{SourceBinding, lower};
 use krishiv_stream::sinks::console::ConsoleSink;
@@ -25,8 +23,10 @@ use krishiv_stream::sinks::foreach::{
 };
 use krishiv_stream::sinks::memory::{MemorySink, OutputMode as MemoryMode};
 use krishiv_stream::sources::rate::RateMicroBatchSource;
+use krishiv_stream::sources::rate_per_second::RateSource;
+use krishiv_stream::sources::socket::SocketSource;
 use krishiv_stream::trigger::StreamTrigger;
-use krishiv_stream::{ReadLimit, StreamSink};
+use krishiv_stream::{ReadLimit, StreamSink, StreamSource};
 use krishiv_types::stream::{SinkId, SourceId};
 
 use super::StreamingQuery;
@@ -98,16 +98,16 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
         #[cfg(feature = "lance")]
         let (binding, found) = match lance {
             Some(opened) => lance_binding(scan, opened)?,
-            None => source(scan)?,
+            None => source(&session, scan)?,
         };
         #[cfg(not(feature = "lance"))]
-        let (binding, found) = source(scan)?;
+        let (binding, found) = source(&session, scan)?;
         facts = Some(found);
         Ok(binding)
     })?;
     let facts =
         facts.ok_or_else(|| crate::partitions::internal("a lowered query has no source".into()))?;
-    let schema = lowered.schema().clone();
+    let schema = Arc::clone(lowered.schema());
     let shown = matches!(request.target, Target::Memory)
         .then(|| request.name.clone())
         .flatten();
@@ -230,25 +230,51 @@ fn lance_binding(
 }
 
 /// The running source of a scan. A source this build cannot run is refused by its name.
-fn source(scan: &StreamSourcePlan) -> Result<(SourceBinding, SourceFacts), KrishivError> {
+fn source(
+    session: &Session,
+    scan: &StreamSourcePlan,
+) -> Result<(SourceBinding, SourceFacts), KrishivError> {
     let id = SourceId(0);
+    let bound = |source: Arc<dyn StreamSource>, format: &str| {
+        (
+            SourceBinding {
+                source,
+                columns: (0..scan.output.len()).collect(),
+            },
+            SourceFacts {
+                id,
+                name: format.to_owned(),
+                supports_available_now: false,
+                read_limit: None,
+            },
+        )
+    };
     match &scan.source {
         ReadSource::Files {
             format, options, ..
         } if format == "rate-micro-batch" => {
             let source = RateMicroBatchSource::try_new(id, &plain(options)?)?;
-            Ok((
-                SourceBinding {
-                    source: Arc::new(source),
-                    columns: (0..scan.output.len()).collect(),
-                },
-                SourceFacts {
-                    id,
-                    name: format.clone(),
-                    supports_available_now: false,
-                    read_limit: None,
-                },
-            ))
+            Ok(bound(Arc::new(source), format))
+        }
+        ReadSource::Files {
+            format, options, ..
+        } if format == "rate" => {
+            let source = RateSource::try_new(id, &plain(options)?)?;
+            Ok(bound(Arc::new(source), format))
+        }
+        ReadSource::Files {
+            format, options, ..
+        } if format == "socket" => {
+            // The source opens a plain TCP connection, which the policy's connector never sees.
+            if session.state.runtime.egress_policy().enforced() {
+                return Err(crate::streaming::unsupported(
+                    "the `socket` source while an egress policy (krishiv.io.egress.*) is enforced: it connects to \
+                     its host directly and cannot follow the policy"
+                        .into(),
+                ));
+            }
+            let source = SocketSource::try_new(id, &plain(options)?)?;
+            Ok(bound(Arc::new(source), format))
         }
         ReadSource::Files { format, .. } => Err(crate::streaming::unsupported(format!(
             "running a streaming query over the `{format}` source"
@@ -338,7 +364,7 @@ fn print(text: &str) {
 }
 
 /// Options as text. No source or sink here takes a secret, so one is refused, not shown.
-fn plain(
+pub(crate) fn plain(
     options: &BTreeMap<String, OptionValue>,
 ) -> Result<BTreeMap<String, String>, KrishivError> {
     options

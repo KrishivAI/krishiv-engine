@@ -12,6 +12,7 @@ use krishiv_exec::{
 };
 use krishiv_memory::{MemoryConfig, SystemClock, TreePool};
 use krishiv_types::batch::Batch;
+use krishiv_types::stream::SourceEntry;
 
 use super::*;
 use crate::coordinator::cut::NoDataRule;
@@ -188,7 +189,10 @@ pub(crate) fn new_loop(io: &LocalIo) -> EpochBatchedLoop<'_> {
         LoopConfig {
             generation: 1,
             writer: WRITER,
-            sources: vec![SourceId(0)],
+            sources: vec![SourceEntry {
+                id: SourceId(0),
+                name: None,
+            }],
             tasks: vec![task_id(0), task_id(1)],
             limit: ReadLimit::All,
             conf: BTreeMap::new(),

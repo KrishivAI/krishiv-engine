@@ -52,7 +52,7 @@ The `memory` table grows for as long as the query runs, so use it for tests and 
 
 | Part | Runs | Refused at `start()` |
 |---|---|---|
-| Source | `rate-micro-batch` | every other source, and tables |
+| Source | `rate`, `rate-micro-batch`, `socket` (for tests only: its lines cannot be read again) | every other source, and tables; `socket` where an egress policy is enforced (`krishiv.io.egress.privateAddresses` = `deny`, the server's default) |
 | Between them | projections and filters | every other operator (aggregations, joins, deduplication); subqueries; functions such as `rand()` whose result changes on each call |
 | Sink | `memory`, `console`, `noop`, `foreach`, `foreach_batch` | files, `to_table`, and any sink with `partition_by` |
 | Trigger | processing time, once, available now | continuous |

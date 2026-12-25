@@ -199,8 +199,9 @@ impl DataStreamWriter {
     }
 
     /// Checks the query as Spark does, then starts it on a thread of its own. The sources and sinks that run are
-    /// `rate-micro-batch` into `memory`, `console`, `noop`, [`Self::foreach`] and [`Self::foreach_batch`], through
-    /// projections and filters, with a temporary checkpoint; anything else is refused by its name.
+    /// `rate`, `rate-micro-batch` and `socket` into `memory`, `console`, `noop`, [`Self::foreach`] and
+    /// [`Self::foreach_batch`], through projections and filters, with a temporary checkpoint; anything else is
+    /// refused by its name.
     ///
     /// ```
     /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
