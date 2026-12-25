@@ -882,22 +882,22 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
     // A reader without `stream_exchange` refuses a stream plan's exchange
     // and its source (batch instantiation would refuse them anyway), and one
     // without `stream_join_v1` a stream join, and without `stream_dedup_v1` a stream deduplication; the same for a
-    // stream limit, a stream top-N and a stream window.
-    for (name, feature) in [
-        ("stream_exchange", "stream_exchange"),
-        ("stream_exchange_source", "stream_exchange"),
-        ("stream_join_window", "stream_join_v1"),
-        ("stream_dedup_window", "stream_dedup_v1"),
-        ("stream_limit", "stream_limit_v1"),
-        ("stream_topn_changes", "stream_topn_v1"),
-        ("stream_window_changes", "stream_window_v1"),
+    // stream limit, a stream top-N and a stream window, whose functions also need `window`.
+    for (name, features) in [
+        ("stream_exchange", &["stream_exchange"][..]),
+        ("stream_exchange_source", &["stream_exchange"][..]),
+        ("stream_join_window", &["stream_join_v1"][..]),
+        ("stream_dedup_window", &["stream_dedup_v1"][..]),
+        ("stream_limit", &["stream_limit_v1"][..]),
+        ("stream_topn_changes", &["stream_topn_v1"][..]),
+        ("stream_window_changes", &["stream_window_v1", "window"][..]),
     ] {
         let bytes = encode(&cases().into_iter().find(|(n, _)| n == name).unwrap().1).unwrap();
         let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
         assert_eq!(
             err,
             CodecError::UnsupportedFeatures {
-                missing: vec![feature.to_owned()]
+                missing: features.iter().map(|f| (*f).to_owned()).collect()
             },
             "{name}"
         );
