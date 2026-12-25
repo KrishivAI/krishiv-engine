@@ -120,6 +120,18 @@ impl WeightedSet {
         self.entries.iter().map(|(k, &w)| (k.as_slice(), w))
     }
 
+    /// Takes a stored entry, `norm(key)` ‖ `RowValue(row)` and its weight, replacing any held one.
+    pub(super) fn load(&mut self, state_key: Vec<u8>, weight: i64) {
+        if weight != 0 {
+            self.entries.insert(state_key, weight);
+        }
+    }
+
+    /// The weight of a full state key, `0` when there is no entry.
+    pub(super) fn weight(&self, state_key: &[u8]) -> i64 {
+        self.entries.get(state_key).copied().unwrap_or(0)
+    }
+
     /// `KRISHIV_IVM_WEIGHT_OVERFLOW` for this state (ADR 0017 `Batch` update item 6).
     pub(super) fn weight_overflow(&self) -> KrishivError {
         KrishivIvmWeightOverflow {
@@ -252,11 +264,6 @@ impl WeightedSet {
         self.entries
             .range::<[u8], _>((Bound::Included(norm_key), end.as_ref().map(Vec::as_slice)))
             .map(move |(k, &w)| (k.get(norm_key.len()..).unwrap_or(&[]), w))
-    }
-
-    /// The stored weight of one full state key.
-    pub(super) fn weight(&self, key: &[u8]) -> Option<i64> {
-        self.entries.get(key).copied()
     }
 
     /// The entries whose full state key is at least `from` and below `to` (`None`: to the end), in key order.

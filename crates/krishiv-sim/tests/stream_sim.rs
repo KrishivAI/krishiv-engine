@@ -493,12 +493,12 @@ fn two_writers_into_three_readers_align_over_the_remote_channel() {
             w.send(epoch_start(0)).await?;
             w.send(StreamFrame::Data(batch(start..start + 100))).await?;
             w.send(barrier(0)).await?;
+            w.send(epoch_start(1)).await?;
             w.send(StreamFrame::Watermark(WatermarkFrame {
                 event_time_us: 10_000,
                 state: InputState::Active,
             }))
             .await?;
-            w.send(epoch_start(1)).await?;
             w.send(StreamFrame::Data(batch(start + 1000..start + 1100)))
                 .await?;
             w.send(barrier(1)).await?;
