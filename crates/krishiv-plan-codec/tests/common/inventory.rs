@@ -2387,6 +2387,19 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             }),
         ),
         (
+            "exchange_hash_key_group_v2",
+            PhysNode::Exchange(ExchangePlan {
+                schema: None,
+                id: ExchangeId(16),
+                input: boxed(scan()),
+                partitioning: Partitioning::Hash {
+                    keys: vec![1, 0],
+                    scheme: HashScheme::KeyGroupV2,
+                },
+                filters: Vec::new(),
+            }),
+        ),
+        (
             "exchange_single",
             PhysNode::Exchange(ExchangePlan {
                 schema: None,
@@ -2471,6 +2484,19 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                 input: boxed(scan()),
                 keys: Vec::new(),
                 schema: schema(),
+            }),
+        ),
+        (
+            "stream_exchange_nested_key",
+            PhysNode::StreamExchange(StreamExchangePlan {
+                edge: EdgeId(5),
+                input: boxed(scan()),
+                keys: vec![0],
+                schema: Arc::new(Schema::new(vec![Field::new(
+                    "k",
+                    ArrowType::Struct(vec![Field::new("x", ArrowType::Int32, true)].into()),
+                    true,
+                )])),
             }),
         ),
         (

@@ -4002,6 +4002,7 @@ name = "krishiv-sim"
 version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
+ "arrow-buffer 60.2.0",
  "arrow-schema 60.2.0",
  "bytes",
  "futures",
@@ -4096,6 +4097,7 @@ dependencies = [
  "futures",
  "krishiv-common",
  "krishiv-exec",
+ "krishiv-kernels",
  "krishiv-memory",
  "krishiv-plan-codec",
  "krishiv-state",

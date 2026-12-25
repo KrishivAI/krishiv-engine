@@ -718,7 +718,7 @@ async fn a_writer_routes_rows_by_key_group_and_sends_control_frames_to_every_tas
         while let Some((i, f)) = within(rx.recv()).await.unwrap() {
             if let StreamFrame::Data(b) = &f {
                 let mut targets = Vec::new();
-                stream_targets(b, &[0], TASKS, &mut targets).unwrap();
+                stream_targets(b, &[0], plan.scheme(), TASKS, &mut targets).unwrap();
                 assert!(targets.iter().all(|&t| t as usize == to), "task {to}");
                 rows += b.num_rows();
                 per_input[i as usize].push("data".into());
@@ -752,7 +752,14 @@ async fn a_global_writer_sends_every_row_to_one_task() {
     w.send(StreamFrame::Data(batch(5))).await.unwrap();
     w.send(StreamFrame::Data(batch(0))).await.unwrap();
     w.send(StreamFrame::End).await.unwrap();
-    let owner = route(&batch(1), &[], TASKS).unwrap()[0].0;
+    let owner = route(
+        &batch(1),
+        &[],
+        crate::physical::HashScheme::KeyGroupV1,
+        TASKS,
+    )
+    .unwrap()[0]
+        .0;
     assert_ne!(owner, 0);
     for (to, rx) in rxs.iter_mut().enumerate() {
         let got: Vec<_> = drain(rx).await.into_iter().map(|(_, k)| k).collect();

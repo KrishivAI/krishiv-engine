@@ -26,9 +26,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use krishiv_common::error::{
     CannotLoadStateStoreUncategorized, InternalError, InvalidLogVersionMaxSupportedVersion,
-    KrishivError, KrishivStreamCheckpointPlanFeatures, KrishivStreamStateAncestryLimit,
-    StreamingCheckpointMissingMetadataFile,
+    KrishivError, KrishivStreamCheckpointPlanFeatures, KrishivStreamKeyHashMismatch,
+    KrishivStreamStateAncestryLimit, StreamingCheckpointMissingMetadataFile,
 };
+use krishiv_kernels::hash::routing::KEY_GROUP_VERSION;
 use krishiv_plan_codec::ReaderFeatures;
 use krishiv_state::StateSnapshot;
 use krishiv_types::stream::EpochId;
@@ -65,9 +66,10 @@ pub struct StartConfig {
     /// The state backends this build has (`StateSnapshot::backend` names, e.g. `memory`,
     /// `slatedb`); a snapshot of another backend is a hard error, never fallen back from (D5).
     pub state_backends: Vec<String>,
-    /// The `H_kg` version this build hashes keys with; a manifest of another is refused (D5).
-    /// Always the build's constant, never a session setting: a conf here would let one start
-    /// read another's key groups.
+    /// The `H_kg` version the pipeline's stateful operators need: the highest
+    /// [`key_group_version`](krishiv_kernels::hash::routing::key_group_version) of their keys; a
+    /// manifest of another is refused (D5). Always from the plan, never a session setting: a conf
+    /// here would let one start read another's key groups.
     pub key_group_hash: u32,
     /// The number of key groups this build routes to (`KEY_GROUPS`); a manifest with another
     /// count is refused (D5). Always the build's constant, never a session setting.
@@ -517,9 +519,11 @@ fn intact_unreadable(config: &StartConfig, epoch: u64, e: &CheckpointFileError) 
 }
 
 /// D5: a manifest whose key groups another hash version or count produced is refused, never
-/// fallen back from (every retained manifest has the same ones). Both sides of the comparison in
-/// `config` are the build's constants (`KEY_GROUPS` and the `H_kg` version), never a session
-/// setting.
+/// fallen back from (every retained manifest has the same ones). `config` holds what the pipeline
+/// needs (`KEY_GROUPS` and the `H_kg` version of its keys), never a session setting. A version
+/// above [`KEY_GROUP_VERSION`] is a newer build's; another version this build knows means that the
+/// stateful operators changed. One number serves a pipeline of several operators because every
+/// `H_kg` version equals the earlier ones, bit for bit, on the keys those route.
 fn check_key_groups(config: &StartConfig, manifest: &Manifest) -> Result<(), KrishivError> {
     if manifest.key_group_hash == config.key_group_hash && manifest.key_groups == config.key_groups
     {
@@ -527,7 +531,7 @@ fn check_key_groups(config: &StartConfig, manifest: &Manifest) -> Result<(), Kri
     }
     let message = format!(
         "checkpoint file `{}` (written by Krishiv {}) has {} key groups of hash version {}; this \
-         build has {} of hash version {}",
+         query needs {} of hash version {}",
         Manifest::path(manifest.epoch),
         manifest.engine_version,
         manifest.key_groups,
@@ -535,12 +539,20 @@ fn check_key_groups(config: &StartConfig, manifest: &Manifest) -> Result<(), Kri
         config.key_groups,
         config.key_group_hash
     );
-    if manifest.key_group_hash > config.key_group_hash {
+    if manifest.key_group_hash > KEY_GROUP_VERSION {
         return Err(KrishivError::from(InvalidLogVersionMaxSupportedVersion {
-            max_supported_version: config.key_group_hash.to_string(),
+            max_supported_version: KEY_GROUP_VERSION.to_string(),
             version: manifest.key_group_hash.to_string(),
         })
         .with_cause(InternalError { message }.into()));
+    }
+    if manifest.key_groups == config.key_groups && manifest.key_group_hash > 0 {
+        return Err(KrishivStreamKeyHashMismatch {
+            file: Manifest::path(manifest.epoch),
+            found: manifest.key_group_hash.to_string(),
+            needed: config.key_group_hash.to_string(),
+        }
+        .into());
     }
     Err(InternalError { message }.into())
 }

@@ -821,6 +821,26 @@ fn a_python_aggregate_groups_a_collated_key_by_its_collation() {
     );
 }
 
+/// The same with the collation inside a nested key: the exchange below the
+/// aggregate routes by the comparison key too, never by the key's bytes, so
+/// `['K']` and `['k']` reach one task and are one group.
+#[test]
+fn a_python_aggregate_groups_a_nested_collated_key_by_its_collation() {
+    let env = env();
+    let (input, cols) = input(
+        &env,
+        "SELECT array(CASE WHEN b < 50 THEN 'K' ELSE 'k' END COLLATE UTF8_LCASE) AS k, b FROM t",
+    );
+    let node = LogicalPlan::new(PlanNode::Aggregate {
+        input,
+        grouping: Grouping::GroupBy(vec![col(&cols[0])]),
+        aggregates: vec![alias(udaf(&cols[1]), 950, "n")],
+        unsorted_map_keys_from: None,
+    });
+    let out = run_with(&env, node, Some(Arc::new(Runtime::default()))).unwrap();
+    assert_eq!(lines(&out), ["10"]);
+}
+
 /// A scalar Python UDF call `plus1(arg)`.
 pub(super) fn plus1(arg: Arc<Expr>) -> Arc<Expr> {
     Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
