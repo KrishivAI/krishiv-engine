@@ -8,14 +8,14 @@
 //! records (D5: a newer state format or an unknown backend is a hard error, a bad record checksum
 //! is damage), then the plan (D1, D2), and verifies the candidates from the newest down, falling
 //! back under an effective `previous`, and writes `generations/<g>.restore`. Before step 3a the
-//! plan's sources get their ids from the newest `.restore` (D9, [`crate::source_ids`]).
+//! plan's sources get their ids from the newest epoch record and the newest `.restore` (D9,
+//! [`crate::source_ids`]).
 //!
 //! The plan checks, the snapshots' ancestry and their verification come from the caller
 //! ([`StartChecks`]): the runtime implements it over the analyzed plan and the state backend.
-//! Not here yet: the replay conditions (i), (ii) and (iv) of step 3a (they need S2's epoch
-//! records and source logs), and matching the sources with the newest epoch record: a checkpoint
-//! that has one is refused until this build reads it. The background `Full` check a `Structure`
-//! start owes is [`Started::background`] ([`super::background`]).
+//! Not here yet: the replay conditions (i), (ii) and (iv) of step 3a (they need the epoch records
+//! and source logs). The background `Full` check a `Structure` start owes is
+//! [`Started::background`] ([`super::background`]).
 //!
 //! A refused start, and one that fails after it took its generation (a store error, a concurrent
 //! update, a failed `.restore`), writes its end record itself, with `state_removed: true` (it
@@ -205,8 +205,9 @@ pub fn full_due_after(end: Option<&Result<GenerationEnd, CheckpointFileError>>) 
 /// - `INVALID_LOG_VERSION.MAX_SUPPORTED_VERSION` for a newer build's manifest or generation (D5);
 /// - `KRISHIV_STREAM_FAILED_STARTS_LIMIT`, `KRISHIV_STREAM_STATE_ANCESTRY_LIMIT` (D3);
 /// - the plan check's refusal (D1, D2);
-/// - `INTERNAL_ERROR` when the sources cannot get their ids (D9): the newest `.restore` does not
-///   read or is missing, or the checkpoint has epoch records;
+/// - `INTERNAL_ERROR` when the sources cannot get their ids (D9): the newest epoch record
+///   or `.restore` does not read, there are manifests or a record but no `.restore`, or the
+///   plan's sources do not match the checkpoint's;
 /// - `CANNOT_LOAD_STATE_STORE.UNCATEGORIZED` when no manifest is usable, or the newest is not
 ///   under an effective `fail`;
 /// - the store's error.

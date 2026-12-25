@@ -14,7 +14,7 @@ use std::time::Duration;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::{Executor, QueryContext};
 use krishiv_state::StateSnapshot;
-use krishiv_types::stream::{EpochId, EpochRecord, SinkId, SourceSplit};
+use krishiv_types::stream::{EpochId, EpochRecord, SinkId, SourceEntry, SourceSplit};
 
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_log::CheckpointLog;
@@ -194,15 +194,6 @@ async fn run_generation(
             "a source whose id is not its place in the plan",
         ));
     }
-    for removed in &started.removed_sources {
-        env.warn(&format!(
-            "the checkpoint's source {} is no longer in the query; its id is not used again",
-            removed
-                .name
-                .as_deref()
-                .map_or_else(|| removed.id.to_string(), |n| format!("`{n}`"))
-        ));
-    }
     if started.failed_starts.warn() {
         env.warn(&format!(
             "the query failed to start {} times since its newest checkpoint",
@@ -216,6 +207,10 @@ async fn run_generation(
         ));
     }
     let stored = Stored::read(&run.root, restored.map(|m| m.epoch)).await?;
+    let replayed = stored.replayed(restored.map(|m| m.epoch));
+    for removed in &started.removed_sources {
+        env.warn(&removed_source_warning(removed, replayed));
+    }
     let conf = stored.conf(&run.spark_line, &run.settings);
     // What the epochs run under: the session's settings with the checkpoint's pinned ones on top.
     let mut settings = run.settings.clone();
@@ -339,6 +334,30 @@ async fn run_epochs(
     Ok(end)
 }
 
+/// The log line for a source the query no longer has (D9): its name and id, and the epochs that
+/// are replayed without it, whose rows from it are lost.
+fn removed_source_warning(removed: &SourceEntry, replayed: Option<(EpochId, EpochId)>) -> String {
+    let name = removed
+        .name
+        .as_deref()
+        .map_or_else(String::new, |n| format!("`{n}` "));
+    let lost = match replayed {
+        None => String::new(),
+        Some((first, last)) if first == last => {
+            format!("; epoch {} is replayed without its rows", first.0)
+        }
+        Some((first, last)) => format!(
+            "; epochs {} to {} are replayed without its rows",
+            first.0, last.0
+        ),
+    };
+    format!(
+        "the checkpoint's source {name}(id {}) is no longer in the query; its id is not used \
+         again{lost}",
+        removed.id
+    )
+}
+
 /// The checkpoint files a restart continues from.
 struct Stored {
     /// The records from the open group on, oldest first, with their file bytes.
@@ -390,6 +409,17 @@ impl Stored {
             committed,
             damaged,
         })
+    }
+
+    /// The first and last recorded epoch past the `durable` one: the epochs this start replays.
+    fn replayed(&self, durable: Option<EpochId>) -> Option<(EpochId, EpochId)> {
+        let mut epochs = self
+            .records
+            .iter()
+            .map(|(record, _)| record.context.epoch)
+            .filter(|epoch| durable.is_none_or(|d| *epoch > d));
+        let first = epochs.next()?;
+        Some((first, epochs.last().unwrap_or(first)))
     }
 
     fn newest(&self) -> Option<&EpochRecord> {

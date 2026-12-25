@@ -450,3 +450,28 @@ async fn a_restart_keeps_the_pinned_settings() {
         assert_eq!(stored.newest().unwrap().conf[key], "3");
     }
 }
+
+#[test]
+fn a_removed_source_is_named_with_the_epochs_replayed_without_it() {
+    let named = SourceEntry {
+        id: SourceId(3),
+        name: Some("orders".to_owned()),
+    };
+    let unnamed = SourceEntry {
+        id: SourceId(1),
+        name: None,
+    };
+    let line = |entry, replayed: Option<(u64, u64)>| {
+        removed_source_warning(entry, replayed.map(|(a, b)| (EpochId(a), EpochId(b))))
+    };
+    assert_eq!(
+        line(&named, None),
+        "the checkpoint's source `orders` (id 3) is no longer in the query; its id is not used again"
+    );
+    assert_eq!(
+        line(&unnamed, Some((5, 5))),
+        "the checkpoint's source (id 1) is no longer in the query; its id is not used again; \
+         epoch 5 is replayed without its rows"
+    );
+    assert!(line(&named, Some((5, 7))).ends_with("epochs 5 to 7 are replayed without its rows"));
+}
