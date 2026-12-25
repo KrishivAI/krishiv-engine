@@ -351,6 +351,43 @@ async fn an_empty_result_is_one_empty_batch_and_no_result_complete_unless_reatta
     );
 }
 
+/// A result with a `TIME` column, at any depth, is refused while
+/// `spark.sql.timeType.enabled` is off, and sent while it is on (Spark 4.2.0
+/// and 4.3.0 over Connect: `collect` raises `UNSUPPORTED_TIME_TYPE`; a cast
+/// to string is answered).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_time_result_needs_the_time_type_gate() {
+    let run = start().await;
+    let queries = [
+        "SELECT TIME '12:00:00' AS t",
+        "SELECT array(TIME '12:00:00') AS t",
+        "SELECT map(1, named_struct('a', TIME '12:00:00')) AS t",
+        "SELECT TIME '12:00:00' AS t WHERE false",
+    ];
+    for query in queries {
+        let status = collect(&run.channel, request(root(sql(query))))
+            .await
+            .expect_err(query);
+        assert_eq!(error_class(&status), "UNSUPPORTED_TIME_TYPE", "{query}");
+    }
+    let text = "SELECT CAST(TIME '12:00:00' AS STRING) AS s";
+    collect(&run.channel, request(root(sql(text))))
+        .await
+        .expect(text);
+    run.manager
+        .get_or_create(&local_caller(), SESSION, None, "u")
+        .expect("session")
+        .session()
+        .conf()
+        .set("spark.sql.timeType.enabled", "TRUE")
+        .expect("gate");
+    for query in queries {
+        collect(&run.channel, request(root(sql(query))))
+            .await
+            .expect(query);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn strings_are_utf8_and_chunks_reassemble() {
     let run = start().await;

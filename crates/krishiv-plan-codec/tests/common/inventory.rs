@@ -260,6 +260,7 @@ pub(crate) fn subquery() -> SubqueryPlan {
             offset: 0,
             limit: 1,
         },
+        site: None,
     }
 }
 

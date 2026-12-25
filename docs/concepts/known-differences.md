@@ -216,7 +216,6 @@ column with an alias to read it by name.
 
 ## Errors without Spark's position or class
 
-- `SCALAR_SUBQUERY_TOO_MANY_ROWS` carries no `== SQL` position.
 - A file the process may not read fails with `KRISHIV_OBJECT_STORE_REQUEST_FAILED` (a `SparkException` over Spark
   Connect). Spark 4.3.0 reports `FAILED_READ_FILE`, saying the file does not exist.
 - Over a stored relation whose timestamps are all NULL, `from_utc_timestamp` and `to_utc_timestamp` with a literal
