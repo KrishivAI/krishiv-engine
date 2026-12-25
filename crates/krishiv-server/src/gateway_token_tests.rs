@@ -142,6 +142,8 @@ async fn a_refusal_or_a_bad_answer_gives_no_token() {
         (reply(401, ""), ServerRefused),
         (reply(403, ""), Refused),
         (reply(404, ""), Away),
+        // 409: the grant was not renewed lately. A renewal brings it back, so it is no refusal.
+        (reply(409, ""), Away),
         (reply(500, ""), Away),
         // A redirect is an answer like any other: it is not followed.
         (reply(307, ""), Away),
