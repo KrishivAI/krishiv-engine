@@ -42,6 +42,10 @@ const FILES: &[(&str, &str)] = &[
         include_str!("../worker/krishiv/_udf/pandas_utils.py"),
     ),
     (
+        "krishiv/_udf/foreach_batch.py",
+        include_str!("../worker/krishiv/_udf/foreach_batch.py"),
+    ),
+    (
         "krishiv/_udf/pool_worker.py",
         include_str!("../worker/krishiv/_udf/pool_worker.py"),
     ),
