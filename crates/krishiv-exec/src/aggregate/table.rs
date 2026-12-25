@@ -363,6 +363,11 @@ impl AggTable {
         batch(&self.core.state_schema, cols, ids.len())
     }
 
+    /// [`Accumulator::takes_turns`] of any of its accumulators.
+    pub(crate) fn takes_turns(&self) -> bool {
+        self.accs.iter().any(Accumulator::takes_turns)
+    }
+
     /// The node's output for groups `ids`: final values or partial states.
     pub(crate) fn output_batch(&self, ids: &[u32]) -> Result<RecordBatch> {
         if self.core.spec.output == AggregateOutput::Partial {
@@ -678,6 +683,15 @@ impl Table {
         match self {
             Self::Keys(t) => t.state_batch(ids),
             Self::Rows(t) => t.state_batch(ids),
+        }
+    }
+
+    /// Whether [`output_batch`](Self::output_batch) may wait for another
+    /// reader's: never call it on a worker then.
+    pub(crate) fn takes_turns(&self) -> bool {
+        match self {
+            Self::Keys(t) => t.takes_turns(),
+            Self::Rows(t) => t.takes_turns(),
         }
     }
 

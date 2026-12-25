@@ -134,6 +134,18 @@ fn pairs_are_bounded_by_their_encoding() {
         let sum: usize = parts.iter().map(|k| k.encoded).sum();
         assert_eq!(whole.encoded, sum, "{t}");
         assert_eq!(Kept::whole(&a, false, false).encoded, 0, "{t}");
+        // The longest row a `mode` hashes, of the partition's own rows.
+        let mut widest = [0; PARTS];
+        for (len, &p) in row_lens(&a).into_iter().zip(&of) {
+            widest[usize::from(p)] = len.max(widest[usize::from(p)]);
+        }
+        assert_eq!(parts.iter().map(|k| k.widest).collect::<Vec<_>>(), widest);
+        assert_eq!(whole.widest, widest.into_iter().max().unwrap(), "{t}");
+        assert_eq!(
+            whole.widest > 0,
+            matches!(t, DataType::Struct(_) | DataType::List(_))
+        );
+        assert_eq!(Kept::whole(&a, false, false).widest, 0, "{t}");
     }
 }
 

@@ -11,6 +11,7 @@ use arrow_array::{Array, ArrayRef, OffsetSizeTrait};
 use arrow_schema::DataType;
 
 use super::collect::views_len;
+use super::mode::row_lens;
 
 /// The values one partition keeps of a batch.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -23,6 +24,10 @@ pub(crate) struct Kept {
     /// values, for the nested types, whose elements it pads to many times
     /// their size; 0 for the others and where it was not asked for.
     pub(crate) encoded: usize,
+    /// The bytes of the longest of them as Spark's row, at most, where
+    /// `encoded` is held and a `mode` hashes the type so: a tie writes one at
+    /// a time.
+    pub(crate) widest: usize,
 }
 
 impl Kept {
@@ -67,6 +72,7 @@ impl Kept {
     ) -> Vec<Self> {
         let mut bytes = vec![0; parts];
         let mut encoded = vec![0; parts];
+        let mut widest = vec![0_usize; parts];
         let mut encode = |a: &dyn Array, of: &Of<'_>| {
             if distinct && a.data_type().is_nested() {
                 let lens = encoded_lens(a);
@@ -74,6 +80,16 @@ impl Kept {
                     grow(&mut encoded, 0, lens.iter().sum());
                 }
                 of.each(|i, p| grow(&mut encoded, p, lens.get(i).copied().unwrap_or(0)));
+                let lens = row_lens(a);
+                let mut widen = |p: usize, len: Option<&usize>| {
+                    if let (Some(w), Some(&len)) = (widest.get_mut(p), len) {
+                        *w = len.max(*w);
+                    }
+                };
+                if let Of::One(_) = of {
+                    widen(0, lens.iter().max());
+                }
+                of.each(|i, p| widen(p, lens.get(i)));
             }
         };
         let values = match a.as_list_opt::<i32>() {
@@ -89,11 +105,12 @@ impl Kept {
                 rows.counts(parts)
             }
         };
-        let kept = values.into_iter().zip(bytes).zip(encoded);
-        kept.map(|((values, bytes), encoded)| Self {
+        let kept = values.into_iter().zip(bytes).zip(encoded).zip(widest);
+        kept.map(|(((values, bytes), encoded), widest)| Self {
             values,
             bytes,
             encoded,
+            widest,
         })
         .collect()
     }
@@ -104,6 +121,7 @@ impl Kept {
             values: self.values.max(other.values),
             bytes: self.bytes.saturating_add(other.bytes),
             encoded: self.encoded.saturating_add(other.encoded),
+            widest: self.widest.max(other.widest),
         }
     }
 }
