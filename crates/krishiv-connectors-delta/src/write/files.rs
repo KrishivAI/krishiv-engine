@@ -35,7 +35,7 @@ use krishiv_memory::Reservation;
 use object_store::path::Path;
 use url::Url;
 
-use super::stats::StatsAccumulator;
+use super::stats::{StatsAccumulator, VoidColumns};
 use crate::engine::eval::create_many;
 use crate::engine::relabel::relabel_batch;
 use crate::engine::schema::scalar_at;
@@ -634,7 +634,10 @@ async fn open(
         path,
         schema,
         rows: 0,
-        stats: StatsAccumulator::default(),
+        stats: StatsAccumulator::new(VoidColumns::of(
+            ctx.logical_data_schema(),
+            ctx.column_mapping_mode(),
+        )),
     })
 }
 
