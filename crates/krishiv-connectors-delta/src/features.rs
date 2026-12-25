@@ -135,6 +135,15 @@ pub fn check_read(table: &str, protocol: &ReadProtocol) -> Result<(), KrishivErr
     if CATALOG_MANAGED.iter().any(|f| protocol.has(f)) {
         return Err(table_operation(table, CATALOG_MANAGED_OPERATION));
     }
+    check_catalog_read(table, protocol)
+}
+
+/// [`check_read`] for a table read at the version its catalog names: the catalog-managed features
+/// pass, everything else is checked alike.
+///
+/// # Errors
+/// Those of [`check_read`], without the refusal of a catalog-managed table.
+pub(crate) fn check_catalog_read(table: &str, protocol: &ReadProtocol) -> Result<(), KrishivError> {
     if protocol.has(COORDINATED_COMMITS)
         || protocol
             .configuration
@@ -148,7 +157,7 @@ pub fn check_read(table: &str, protocol: &ReadProtocol) -> Result<(), KrishivErr
         .iter()
         .flatten()
         .map(String::as_str)
-        .filter(|f| !READABLE.contains(f))
+        .filter(|f| !READABLE.contains(f) && !CATALOG_MANAGED.contains(f))
         .collect();
     if unsupported.is_empty() {
         Ok(())

@@ -20,6 +20,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/engine/columnar.rs` `KrishivParquetHandler` over krishiv-io's `ScanStream`/`ParquetFormat`
 - `src/engine/eval/` `KrishivEvaluationHandler`, the kernel's evaluator over Arrow compute
 - `src/features.rs` Krishiv's reader allow-list on a `ReadProtocol`
+- `src/table/catalog.rs` `CatalogTail`: a catalog-managed table read with the commits its catalog names
 - `src/table/mod.rs` `DeltaTable`, the `TableProvider` of one table at one version
 - `src/cdf/` the change data feed, read only: `bounds.rs` `ChangeRange` of two `ChangeBound`s and the session zone
 - `src/commit/` `commit`: the commit loop over `StagedCommit`; `prepared.rs` `PreparedCommit`, one task's part of a commit

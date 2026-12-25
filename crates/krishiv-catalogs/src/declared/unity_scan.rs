@@ -3,8 +3,9 @@
 //! through `krishiv-connectors-delta`, or unpartitioned Parquet files as a [`FileTable`].
 //!
 //! Locations are placed by the query's [`ScanInputs::paths`], so the session's confinement
-//! applies to them; with `storage = vended`, by the table's vended paths (`vended.rs`) instead. A
-//! catalog-managed Delta table is refused by the connector's feature gate.
+//! applies to them; with `storage = vended`, by the table's vended paths (`vended.rs`) instead.
+//! A `MANAGED` Delta table is opened with the commits UC's Delta API names ([`ManagedRead`]): its log alone
+//! can be behind. Any other table whose log says it is catalog-managed is refused by the connector.
 //! CSV and partitioned Parquet tables are refused until goldens from Spark with Unity Catalog's
 //! connector say how it reads their options and partitions.
 //!
@@ -18,11 +19,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_schema::{Schema, SchemaRef};
 use krishiv_common::error::{
-    KrishivError, KrishivUnsupportedFeature, UnsupportedFeatureTableOperation,
+    KrishivCatalogFailure, KrishivError, KrishivUnsupportedFeature,
+    UnsupportedFeatureTableOperation,
 };
 use krishiv_common::secret::OptionValue;
 use krishiv_connectors_delta::engine::pool::LogPool;
 use krishiv_connectors_delta::engine::{DeltaEngine, DeltaLimits};
+use krishiv_connectors_delta::table::catalog::{CatalogCommit, CatalogTail};
 use krishiv_connectors_delta::table::{DeltaTable, OpenOptions};
 use krishiv_exec::files::{FileReads, KnownPartitions, PathLocator, native_path};
 use krishiv_exec::planner::{FileTable, TableProvider};
@@ -35,7 +38,60 @@ use krishiv_types::DataType;
 use url::Url;
 
 use super::vended::VendedRead;
-use crate::unity::{UnityFormat, UnityTable};
+use crate::unity::{RestCaller, UnityClient, UnityFormat, UnityTable};
+
+/// Asks UC's Delta API for the commits of one `MANAGED` Delta table, each time the table is opened.
+#[derive(Debug)]
+pub(super) struct ManagedRead {
+    pub(super) client: Arc<UnityClient>,
+    pub(super) caller: RestCaller,
+    /// The catalog's quoted name, as errors print it.
+    pub(super) catalog: String,
+    pub(super) schema: String,
+    pub(super) name: String,
+}
+
+impl ManagedRead {
+    /// The latest version UC has accepted and the commits it has not published to the log yet.
+    async fn tail(&self, relation: &str) -> Result<CatalogTail, KrishivError> {
+        let failed = |reason: &str| -> KrishivError {
+            KrishivCatalogFailure {
+                catalog: self.catalog.clone(),
+                relation_name: relation.to_owned(),
+                reason: reason.to_owned(),
+            }
+            .into()
+        };
+        let handle = tokio::runtime::Handle::try_current()
+            .map_err(|_| unsupported("reading a Delta table outside an async runtime"))?;
+        let client = Arc::clone(&self.client);
+        let (caller, schema, name) = (self.caller.clone(), self.schema.clone(), self.name.clone());
+        let table = handle
+            .spawn_blocking(move || client.load_managed_table_as(&caller, &schema, &name))
+            .await
+            // The panic text stays out of the user's error.
+            .map_err(|_| failed("the call did not finish"))??
+            .ok_or_else(|| failed("the table was dropped while the query opened it"))?;
+        let version = |v: i64| u64::try_from(v).map_err(|_| failed("a negative table version"));
+        let commits = table
+            .commits
+            .into_iter()
+            .map(|c| {
+                Ok(CatalogCommit {
+                    version: version(c.version)?,
+                    size: u64::try_from(c.file_size)
+                        .map_err(|_| failed("a negative commit file size"))?,
+                    file_name: c.file_name,
+                    last_modified: c.file_modified_ms,
+                })
+            })
+            .collect::<Result<_, KrishivError>>()?;
+        Ok(CatalogTail {
+            commits,
+            latest_version: table.latest_version.map(version).transpose()?,
+        })
+    }
+}
 
 /// One Unity table as a query loaded it.
 #[derive(Debug)]
@@ -47,6 +103,8 @@ pub(super) struct UnityScan {
     pub(super) vended: Option<VendedRead>,
     /// The same with `READ_WRITE`, for a write target (`None` unless the catalog writes with `storage = vended`).
     pub(super) vended_write: Option<VendedRead>,
+    /// A `MANAGED` Delta table: where its commits are asked for.
+    pub(super) managed: Option<ManagedRead>,
     /// `option.write = true` (UC-6).
     pub(super) writes: bool,
     /// The vended locators of the providers opened, kept while the query holds the table: each owns the query's
@@ -87,8 +145,14 @@ impl UnityScan {
             Arc::clone(&cancel.token),
             LogPool::process(&inputs.config),
         )?;
+        // Before the log is read: UC drops a commit only once the log holds it.
+        let catalog = match &self.managed {
+            Some(managed) => Some(managed.tail(&self.relation).await?),
+            None => None,
+        };
         let options = OpenOptions {
             name: Some(self.relation.clone()),
+            catalog,
             ..OpenOptions::default()
         };
         let table = DeltaTable::open_with(engine, options, &inputs.config).await?;

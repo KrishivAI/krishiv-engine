@@ -3315,6 +3315,7 @@ dependencies = [
  "arrow-schema 60.2.0",
  "async-trait",
  "futures",
+ "getrandom 0.4.3",
  "krishiv-common",
  "krishiv-connectors-delta",
  "krishiv-connectors-iceberg",
