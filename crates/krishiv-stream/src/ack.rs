@@ -22,14 +22,19 @@ pub struct BarrierAck {
     pub source_positions: Vec<(SourceSplit, ReadUnit, SourceOffset)>,
     /// Assigner tasks: the event-time stats of the epoch's rows per watermark.
     pub event_time: Vec<(WatermarkId, EventTimeStats)>,
-    /// Assigner tasks: each hosted assigner's value, microseconds.
-    pub watermarks: Vec<(WatermarkId, i64)>,
+    /// Assigner tasks: each hosted assigner's value, microseconds, and its state (the
+    /// continuous profile leaves `Idle` assigners out of the min, S2 R6).
+    pub watermarks: Vec<(WatermarkId, i64, InputState)>,
     /// Assigner tasks: per-split values (a restore seeds them).
     pub split_watermarks: Vec<(SourceSplit, i64, InputState)>,
     /// Stateful tasks at checkpoint barriers: the snapshots of `commit_epoch`.
     pub state: Vec<StateSnapshot>,
     /// Sink tasks at checkpoint barriers (row-scoped sinks at every barrier).
     pub prepared: Vec<PreparedTxn>,
+    /// Source tasks: splits that reached their end in the epoch (into the manifest's `ended_splits`).
+    pub ended_splits: Vec<SourceSplit>,
+    /// Source tasks, continuous: splits found mid-epoch; the coordinator assigns them from a later record (S2 R2).
+    pub new_splits: Vec<SourceSplit>,
     /// Rows the task read in the epoch (`StreamingQueryProgress`).
     pub rows_in: u64,
     /// Rows the task wrote in the epoch.

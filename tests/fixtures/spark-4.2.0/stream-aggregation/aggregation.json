@@ -1,0 +1,9219 @@
+{
+ "_meta": {
+  "confs": {
+   "spark.sql.ansi.enabled": "true",
+   "spark.sql.streaming.aggregation.stateFormatVersion": "2",
+   "spark.sql.streaming.noDataMicroBatches.enabled": "true",
+   "spark.sql.streaming.sessionWindow.stateFormatVersion": "1",
+   "spark.sql.streaming.stateStore.stateSchemaCheck": "true",
+   "spark.sql.streaming.statefulOperator.allowMultiple": "true",
+   "spark.sql.streaming.statefulOperator.checkCorrectness.enabled": "true"
+  },
+  "session_timezone": "UTC",
+  "shuffle_partitions": 1,
+  "spark_version": "4.2.0",
+  "src_schema": "k string, t long, g string, v int",
+  "stateOperators_customMetrics_keys": [
+   "SnapshotLastUploaded.partition_0_default",
+   "forceSnapshotCount",
+   "loadedMapCacheHitCount",
+   "loadedMapCacheMissCount",
+   "numSnapshotsAutoRepaired",
+   "stateOnCurrentVersionSizeBytes"
+  ],
+  "stateOperators_keys": [
+   "allRemovalsTimeMs",
+   "allUpdatesTimeMs",
+   "commitTimeMs",
+   "customMetrics",
+   "memoryUsedBytes",
+   "numRowsDroppedByWatermark",
+   "numRowsRemoved",
+   "numRowsTotal",
+   "numRowsUpdated",
+   "numShufflePartitions",
+   "numStateStoreInstances",
+   "operatorName"
+  ],
+  "volatile_fields_dropped": [
+   "allRemovalsTimeMs",
+   "allUpdatesTimeMs",
+   "commitTimeMs",
+   "memoryUsedBytes"
+  ]
+ },
+ "agg_fn_any_value_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 5
+   },
+   {
+    "k": "b",
+    "r": 1
+   }
+  ],
+  "sql": "SELECT k, any_value(v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_approx_count_distinct_complete": {
+  "mode": "complete",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 2
+   },
+   {
+    "k": "b",
+    "r": 1
+   }
+  ],
+  "sql": "SELECT k, approx_count_distinct(v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_approx_count_distinct_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 2
+   },
+   {
+    "k": "b",
+    "r": 1
+   }
+  ],
+  "sql": "SELECT k, approx_count_distinct(v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_avg_distinct_update": {
+  "errors": [
+   {
+    "error_class": "_LEGACY_ERROR_TEMP_3102",
+    "java_class": "org.apache.spark.sql.catalyst.ExtendedAnalysisException",
+    "message": "Distinct aggregations are not supported on streaming DataFrames/Datasets. Consider using approx_count_distinct() instead.",
+    "params": {
+     "msg": "Distinct aggregations are not supported on streaming DataFrames/Datasets. Consider using approx_count_distinct() instead."
+    },
+    "sqlstate": null
+   }
+  ],
+  "mode": "update",
+  "outcome": "refused_at_start",
+  "sql": "SELECT k, avg(DISTINCT v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_avg_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 6.0
+   },
+   {
+    "k": "b",
+    "r": 1.0
+   }
+  ],
+  "sql": "SELECT k, avg(v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_bit_and_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 5
+   },
+   {
+    "k": "b",
+    "r": 1
+   }
+  ],
+  "sql": "SELECT k, bit_and(v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_bool_and_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": true
+   },
+   {
+    "k": "b",
+    "r": false
+   }
+  ],
+  "sql": "SELECT k, bool_and(v > 1) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_collect_list_complete": {
+  "mode": "complete",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": [
+     5,
+     7
+    ]
+   },
+   {
+    "k": "b",
+    "r": [
+     1
+    ]
+   }
+  ],
+  "sql": "SELECT k, collect_list(v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_collect_list_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": [
+     5,
+     7
+    ]
+   },
+   {
+    "k": "b",
+    "r": [
+     1
+    ]
+   }
+  ],
+  "sql": "SELECT k, collect_list(v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_collect_set_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": [
+     5,
+     7
+    ]
+   },
+   {
+    "k": "b",
+    "r": [
+     1
+    ]
+   }
+  ],
+  "sql": "SELECT k, collect_set(v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_corr_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 1.0
+   },
+   {
+    "k": "b"
+   }
+  ],
+  "sql": "SELECT k, corr(v, t) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_count_col_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 2
+   },
+   {
+    "k": "b",
+    "r": 1
+   }
+  ],
+  "sql": "SELECT k, count(v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_count_distinct_complete": {
+  "errors": [
+   {
+    "error_class": "_LEGACY_ERROR_TEMP_3102",
+    "java_class": "org.apache.spark.sql.catalyst.ExtendedAnalysisException",
+    "message": "Distinct aggregations are not supported on streaming DataFrames/Datasets. Consider using approx_count_distinct() instead.",
+    "params": {
+     "msg": "Distinct aggregations are not supported on streaming DataFrames/Datasets. Consider using approx_count_distinct() instead."
+    },
+    "sqlstate": null
+   }
+  ],
+  "mode": "complete",
+  "outcome": "refused_at_start",
+  "sql": "SELECT k, count(DISTINCT v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_count_distinct_filter_where_update": {
+  "errors": [
+   {
+    "error_class": "_LEGACY_ERROR_TEMP_3102",
+    "java_class": "org.apache.spark.sql.catalyst.ExtendedAnalysisException",
+    "message": "Distinct aggregations are not supported on streaming DataFrames/Datasets. Consider using approx_count_distinct() instead.",
+    "params": {
+     "msg": "Distinct aggregations are not supported on streaming DataFrames/Datasets. Consider using approx_count_distinct() instead."
+    },
+    "sqlstate": null
+   }
+  ],
+  "mode": "update",
+  "outcome": "refused_at_start",
+  "sql": "SELECT k, count(DISTINCT v) FILTER (WHERE v > 5) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_count_distinct_two_cols_update": {
+  "errors": [
+   {
+    "error_class": "_LEGACY_ERROR_TEMP_3102",
+    "java_class": "org.apache.spark.sql.catalyst.ExtendedAnalysisException",
+    "message": "Distinct aggregations are not supported on streaming DataFrames/Datasets. Consider using approx_count_distinct() instead.",
+    "params": {
+     "msg": "Distinct aggregations are not supported on streaming DataFrames/Datasets. Consider using approx_count_distinct() instead."
+    },
+    "sqlstate": null
+   }
+  ],
+  "mode": "update",
+  "outcome": "refused_at_start",
+  "sql": "SELECT k, count(DISTINCT v, t) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_count_distinct_update": {
+  "errors": [
+   {
+    "error_class": "_LEGACY_ERROR_TEMP_3102",
+    "java_class": "org.apache.spark.sql.catalyst.ExtendedAnalysisException",
+    "message": "Distinct aggregations are not supported on streaming DataFrames/Datasets. Consider using approx_count_distinct() instead.",
+    "params": {
+     "msg": "Distinct aggregations are not supported on streaming DataFrames/Datasets. Consider using approx_count_distinct() instead."
+    },
+    "sqlstate": null
+   }
+  ],
+  "mode": "update",
+  "outcome": "refused_at_start",
+  "sql": "SELECT k, count(DISTINCT v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_count_min_sketch_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": "0000000100000000000000020000000100000014000000005D8D6AB900000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000"
+   },
+   {
+    "k": "b",
+    "r": "0000000100000000000000010000000100000014000000005D8D6AB900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  ],
+  "sql": "SELECT k, hex(count_min_sketch(v, 0.1D, 0.1D, 1)) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_count_star_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 3
+   },
+   {
+    "k": "b",
+    "r": 1
+   }
+  ],
+  "sql": "SELECT k, count(*) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_first_complete": {
+  "mode": "complete",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 5
+   },
+   {
+    "k": "b",
+    "r": 1
+   }
+  ],
+  "sql": "SELECT k, first(v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_first_ignore_nulls_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 5
+   },
+   {
+    "k": "b",
+    "r": 1
+   }
+  ],
+  "sql": "SELECT k, first(v, true) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_first_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 5
+   },
+   {
+    "k": "b",
+    "r": 1
+   }
+  ],
+  "sql": "SELECT k, first(v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_first_value_order_by_within_group_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 6.0
+   },
+   {
+    "k": "b",
+    "r": 1.0
+   }
+  ],
+  "sql": "SELECT k, percentile_cont(0.5) WITHIN GROUP (ORDER BY v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_form_cube_complete": {
+  "mode": "complete",
+  "outcome": "ran",
+  "rows": [
+   {
+    "c": 1,
+    "k": "a",
+    "v": 5
+   },
+   {
+    "c": 1,
+    "k": "a",
+    "v": 7
+   },
+   {
+    "c": 1,
+    "k": "a"
+   },
+   {
+    "c": 1,
+    "k": "b",
+    "v": 1
+   },
+   {
+    "c": 1,
+    "k": "b"
+   },
+   {
+    "c": 1,
+    "v": 1
+   },
+   {
+    "c": 1,
+    "v": 5
+   },
+   {
+    "c": 1,
+    "v": 7
+   },
+   {
+    "c": 1
+   },
+   {
+    "c": 3,
+    "k": "a"
+   },
+   {
+    "c": 4
+   }
+  ],
+  "sql": "SELECT k, v, count(*) AS c FROM src GROUP BY CUBE(k, v)"
+ },
+ "agg_fn_form_cube_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "c": 1,
+    "k": "a",
+    "v": 5
+   },
+   {
+    "c": 1,
+    "k": "a",
+    "v": 7
+   },
+   {
+    "c": 1,
+    "k": "a"
+   },
+   {
+    "c": 1,
+    "k": "b",
+    "v": 1
+   },
+   {
+    "c": 1,
+    "k": "b"
+   },
+   {
+    "c": 1,
+    "v": 1
+   },
+   {
+    "c": 1,
+    "v": 5
+   },
+   {
+    "c": 1,
+    "v": 7
+   },
+   {
+    "c": 1
+   },
+   {
+    "c": 3,
+    "k": "a"
+   },
+   {
+    "c": 4
+   }
+  ],
+  "sql": "SELECT k, v, count(*) AS c FROM src GROUP BY CUBE(k, v)"
+ },
+ "agg_fn_form_group_by_expr_complete": {
+  "mode": "complete",
+  "outcome": "ran",
+  "rows": [
+   {
+    "c": 1,
+    "kx": "bx"
+   },
+   {
+    "c": 3,
+    "kx": "ax"
+   }
+  ],
+  "sql": "SELECT k || 'x' AS kx, count(*) AS c FROM src GROUP BY k || 'x'"
+ },
+ "agg_fn_form_group_by_expr_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "c": 1,
+    "kx": "bx"
+   },
+   {
+    "c": 3,
+    "kx": "ax"
+   }
+  ],
+  "sql": "SELECT k || 'x' AS kx, count(*) AS c FROM src GROUP BY k || 'x'"
+ },
+ "agg_fn_form_group_by_float_key_nan_negzero_complete": {
+  "mode": "complete",
+  "outcome": "ran",
+  "rows": [
+   {
+    "c": 2,
+    "d": "NaN"
+   },
+   {
+    "c": 2,
+    "d": 0.0
+   }
+  ],
+  "sql": "SELECT CASE v WHEN 5 THEN CAST('-0.0' AS DOUBLE) WHEN 7 THEN CAST('0.0' AS DOUBLE) ELSE CAST('NaN' AS DOUBLE) END AS d, count(*) AS c FROM src GROUP BY 1"
+ },
+ "agg_fn_form_group_by_float_key_nan_negzero_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "c": 2,
+    "d": "NaN"
+   },
+   {
+    "c": 2,
+    "d": 0.0
+   }
+  ],
+  "sql": "SELECT CASE v WHEN 5 THEN CAST('-0.0' AS DOUBLE) WHEN 7 THEN CAST('0.0' AS DOUBLE) ELSE CAST('NaN' AS DOUBLE) END AS d, count(*) AS c FROM src GROUP BY 1"
+ },
+ "agg_fn_form_grouping_sets_complete": {
+  "mode": "complete",
+  "outcome": "ran",
+  "rows": [
+   {
+    "c": 1,
+    "k": "b"
+   },
+   {
+    "c": 1,
+    "v": 1
+   },
+   {
+    "c": 1,
+    "v": 5
+   },
+   {
+    "c": 1,
+    "v": 7
+   },
+   {
+    "c": 1
+   },
+   {
+    "c": 3,
+    "k": "a"
+   }
+  ],
+  "sql": "SELECT k, v, count(*) AS c FROM src GROUP BY GROUPING SETS ((k), (v))"
+ },
+ "agg_fn_form_grouping_sets_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "c": 1,
+    "k": "b"
+   },
+   {
+    "c": 1,
+    "v": 1
+   },
+   {
+    "c": 1,
+    "v": 5
+   },
+   {
+    "c": 1,
+    "v": 7
+   },
+   {
+    "c": 1
+   },
+   {
+    "c": 3,
+    "k": "a"
+   }
+  ],
+  "sql": "SELECT k, v, count(*) AS c FROM src GROUP BY GROUPING SETS ((k), (v))"
+ },
+ "agg_fn_form_having_complete": {
+  "mode": "complete",
+  "outcome": "ran",
+  "rows": [
+   {
+    "c": 3,
+    "k": "a"
+   }
+  ],
+  "sql": "SELECT k, count(*) AS c FROM src GROUP BY k HAVING count(*) > 1"
+ },
+ "agg_fn_form_having_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "c": 3,
+    "k": "a"
+   }
+  ],
+  "sql": "SELECT k, count(*) AS c FROM src GROUP BY k HAVING count(*) > 1"
+ },
+ "agg_fn_form_rollup_complete": {
+  "mode": "complete",
+  "outcome": "ran",
+  "rows": [
+   {
+    "c": 1,
+    "k": "b"
+   },
+   {
+    "c": 3,
+    "k": "a"
+   },
+   {
+    "c": 4
+   }
+  ],
+  "sql": "SELECT k, count(*) AS c FROM src GROUP BY ROLLUP(k)"
+ },
+ "agg_fn_form_rollup_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "c": 1,
+    "k": "b"
+   },
+   {
+    "c": 3,
+    "k": "a"
+   },
+   {
+    "c": 4
+   }
+  ],
+  "sql": "SELECT k, count(*) AS c FROM src GROUP BY ROLLUP(k)"
+ },
+ "agg_fn_form_select_distinct_complete": {
+  "mode": "complete",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a"
+   },
+   {
+    "k": "b"
+   }
+  ],
+  "sql": "SELECT DISTINCT k FROM src"
+ },
+ "agg_fn_form_select_distinct_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a"
+   },
+   {
+    "k": "b"
+   }
+  ],
+  "sql": "SELECT DISTINCT k FROM src"
+ },
+ "agg_fn_histogram_numeric_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": [
+     {
+      "x": 5,
+      "y": 1.0
+     },
+     {
+      "x": 7,
+      "y": 1.0
+     }
+    ]
+   },
+   {
+    "k": "b",
+    "r": [
+     {
+      "x": 1,
+      "y": 1.0
+     }
+    ]
+   }
+  ],
+  "sql": "SELECT k, histogram_numeric(v, 3) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_hll_sketch_agg_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": "0201070C030002087B65E608C1E91705000000000000000000000000000000000000000000000000"
+   },
+   {
+    "k": "b",
+    "r": "0201070C030001082BF2FB0600000000000000000000000000000000000000000000000000000000"
+   }
+  ],
+  "sql": "SELECT k, hex(hll_sketch_agg(v)) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_last_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a"
+   },
+   {
+    "k": "b",
+    "r": 1
+   }
+  ],
+  "sql": "SELECT k, last(v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_listagg_distinct_update": {
+  "errors": [
+   {
+    "error_class": "_LEGACY_ERROR_TEMP_3102",
+    "java_class": "org.apache.spark.sql.catalyst.ExtendedAnalysisException",
+    "message": "Distinct aggregations are not supported on streaming DataFrames/Datasets. Consider using approx_count_distinct() instead.",
+    "params": {
+     "msg": "Distinct aggregations are not supported on streaming DataFrames/Datasets. Consider using approx_count_distinct() instead."
+    },
+    "sqlstate": null
+   }
+  ],
+  "mode": "update",
+  "outcome": "refused_at_start",
+  "sql": "SELECT k, listagg(DISTINCT g, ',') AS r FROM src GROUP BY k"
+ },
+ "agg_fn_max_by_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a"
+   },
+   {
+    "k": "b",
+    "r": 1
+   }
+  ],
+  "sql": "SELECT k, max_by(v, t) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_max_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 7
+   },
+   {
+    "k": "b",
+    "r": 1
+   }
+  ],
+  "sql": "SELECT k, max(v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_median_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 6.0
+   },
+   {
+    "k": "b",
+    "r": 1.0
+   }
+  ],
+  "sql": "SELECT k, median(v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_min_by_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 5
+   },
+   {
+    "k": "b",
+    "r": 1
+   }
+  ],
+  "sql": "SELECT k, min_by(v, t) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_min_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 5
+   },
+   {
+    "k": "b",
+    "r": 1
+   }
+  ],
+  "sql": "SELECT k, min(v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_mode_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 7
+   },
+   {
+    "k": "b",
+    "r": 1
+   }
+  ],
+  "sql": "SELECT k, mode(v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_percentile_approx_complete": {
+  "mode": "complete",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 5
+   },
+   {
+    "k": "b",
+    "r": 1
+   }
+  ],
+  "sql": "SELECT k, percentile_approx(v, 0.5) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_percentile_approx_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 5
+   },
+   {
+    "k": "b",
+    "r": 1
+   }
+  ],
+  "sql": "SELECT k, percentile_approx(v, 0.5) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_percentile_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 6.0
+   },
+   {
+    "k": "b",
+    "r": 1.0
+   }
+  ],
+  "sql": "SELECT k, percentile(v, 0.5) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_stddev_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 1.4142135623730951
+   },
+   {
+    "k": "b"
+   }
+  ],
+  "sql": "SELECT k, stddev(v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_string_agg_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": "x,y,x"
+   },
+   {
+    "k": "b",
+    "r": "x"
+   }
+  ],
+  "sql": "SELECT k, string_agg(g, ',') AS r FROM src GROUP BY k"
+ },
+ "agg_fn_sum_distinct_update": {
+  "errors": [
+   {
+    "error_class": "_LEGACY_ERROR_TEMP_3102",
+    "java_class": "org.apache.spark.sql.catalyst.ExtendedAnalysisException",
+    "message": "Distinct aggregations are not supported on streaming DataFrames/Datasets. Consider using approx_count_distinct() instead.",
+    "params": {
+     "msg": "Distinct aggregations are not supported on streaming DataFrames/Datasets. Consider using approx_count_distinct() instead."
+    },
+    "sqlstate": null
+   }
+  ],
+  "mode": "update",
+  "outcome": "refused_at_start",
+  "sql": "SELECT k, sum(DISTINCT v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_sum_filter_where_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 7
+   },
+   {
+    "k": "b"
+   }
+  ],
+  "sql": "SELECT k, sum(v) FILTER (WHERE v > 5) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_sum_long_overflow_update_ansi_off": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 9223372036854775805
+   },
+   {
+    "k": "b",
+    "r": 9223372036854775807
+   }
+  ],
+  "sql": "SELECT k, sum(CASE WHEN v IS NULL THEN CAST(9223372036854775807 AS BIGINT) ELSE CAST(9223372036854775807 AS BIGINT) END) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_sum_long_overflow_update_ansi_on": {
+  "errors": [
+   {
+    "error_class": "ARITHMETIC_OVERFLOW",
+    "java_class": "org.apache.spark.SparkArithmeticException",
+    "message": "[ARITHMETIC_OVERFLOW] overflow. Use 'try_add' to tolerate overflow and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003",
+    "params": {
+     "alternative": " Use 'try_add' to tolerate overflow and return NULL instead.",
+     "config": "\"spark.sql.ansi.enabled\"",
+     "message": "overflow"
+    },
+    "sqlstate": "22003"
+   }
+  ],
+  "mode": "update",
+  "outcome": "failed_at_run",
+  "sql": "SELECT k, sum(CASE WHEN v IS NULL THEN CAST(9223372036854775807 AS BIGINT) ELSE CAST(9223372036854775807 AS BIGINT) END) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_sum_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 12
+   },
+   {
+    "k": "b",
+    "r": 1
+   }
+  ],
+  "sql": "SELECT k, sum(v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_try_sum_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 12
+   },
+   {
+    "k": "b",
+    "r": 1
+   }
+  ],
+  "sql": "SELECT k, try_sum(v) AS r FROM src GROUP BY k"
+ },
+ "agg_fn_var_pop_update": {
+  "mode": "update",
+  "outcome": "ran",
+  "rows": [
+   {
+    "k": "a",
+    "r": 1.0
+   },
+   {
+    "k": "b",
+    "r": 0.0
+   }
+  ],
+  "sql": "SELECT k, var_pop(v) AS r FROM src GROUP BY k"
+ },
+ "expansion_10s_10s_tumbling_negative": {
+  "rows": [
+   {
+    "t": -1,
+    "we": 0,
+    "ws": -10
+   },
+   {
+    "t": -10,
+    "we": 0,
+    "ws": -10
+   },
+   {
+    "t": -11,
+    "we": -10,
+    "ws": -20
+   },
+   {
+    "t": 0,
+    "we": 10,
+    "ws": 0
+   },
+   {
+    "t": 9,
+    "we": 10,
+    "ws": 0
+   },
+   {
+    "t": 10,
+    "we": 20,
+    "ws": 10
+   }
+  ],
+  "slide": "10 seconds",
+  "window": "10 seconds"
+ },
+ "expansion_10s_3s_not_dividing": {
+  "rows": [
+   {
+    "t": 0,
+    "we": 10,
+    "ws": 0
+   },
+   {
+    "t": 0,
+    "we": 7,
+    "ws": -3
+   },
+   {
+    "t": 0,
+    "we": 4,
+    "ws": -6
+   },
+   {
+    "t": 0,
+    "we": 1,
+    "ws": -9
+   },
+   {
+    "t": 1,
+    "we": 10,
+    "ws": 0
+   },
+   {
+    "t": 1,
+    "we": 7,
+    "ws": -3
+   },
+   {
+    "t": 1,
+    "we": 4,
+    "ws": -6
+   },
+   {
+    "t": 2,
+    "we": 10,
+    "ws": 0
+   },
+   {
+    "t": 2,
+    "we": 7,
+    "ws": -3
+   },
+   {
+    "t": 2,
+    "we": 4,
+    "ws": -6
+   },
+   {
+    "t": 9,
+    "we": 19,
+    "ws": 9
+   },
+   {
+    "t": 9,
+    "we": 16,
+    "ws": 6
+   },
+   {
+    "t": 9,
+    "we": 13,
+    "ws": 3
+   },
+   {
+    "t": 9,
+    "we": 10,
+    "ws": 0
+   },
+   {
+    "t": 10,
+    "we": 19,
+    "ws": 9
+   },
+   {
+    "t": 10,
+    "we": 16,
+    "ws": 6
+   },
+   {
+    "t": 10,
+    "we": 13,
+    "ws": 3
+   }
+  ],
+  "slide": "3 seconds",
+  "window": "10 seconds"
+ },
+ "expansion_10s_4s_negative": {
+  "rows": [
+   {
+    "t": -1,
+    "we": 6,
+    "ws": -4
+   },
+   {
+    "t": -1,
+    "we": 2,
+    "ws": -8
+   },
+   {
+    "t": -3,
+    "we": 6,
+    "ws": -4
+   },
+   {
+    "t": -3,
+    "we": 2,
+    "ws": -8
+   },
+   {
+    "t": -3,
+    "we": -2,
+    "ws": -12
+   },
+   {
+    "t": -9,
+    "we": -2,
+    "ws": -12
+   },
+   {
+    "t": -9,
+    "we": -6,
+    "ws": -16
+   },
+   {
+    "t": -10,
+    "we": -2,
+    "ws": -12
+   },
+   {
+    "t": -10,
+    "we": -6,
+    "ws": -16
+   }
+  ],
+  "slide": "4 seconds",
+  "window": "10 seconds"
+ },
+ "expansion_10s_4s_not_dividing": {
+  "rows": [
+   {
+    "t": 1,
+    "we": 10,
+    "ws": 0
+   },
+   {
+    "t": 1,
+    "we": 6,
+    "ws": -4
+   },
+   {
+    "t": 1,
+    "we": 2,
+    "ws": -8
+   },
+   {
+    "t": 3,
+    "we": 10,
+    "ws": 0
+   },
+   {
+    "t": 3,
+    "we": 6,
+    "ws": -4
+   },
+   {
+    "t": 4,
+    "we": 14,
+    "ws": 4
+   },
+   {
+    "t": 4,
+    "we": 10,
+    "ws": 0
+   },
+   {
+    "t": 4,
+    "we": 6,
+    "ws": -4
+   },
+   {
+    "t": 9,
+    "we": 18,
+    "ws": 8
+   },
+   {
+    "t": 9,
+    "we": 14,
+    "ws": 4
+   },
+   {
+    "t": 9,
+    "we": 10,
+    "ws": 0
+   },
+   {
+    "t": 10,
+    "we": 18,
+    "ws": 8
+   },
+   {
+    "t": 10,
+    "we": 14,
+    "ws": 4
+   },
+   {
+    "t": 11,
+    "we": 18,
+    "ws": 8
+   },
+   {
+    "t": 11,
+    "we": 14,
+    "ws": 4
+   }
+  ],
+  "slide": "4 seconds",
+  "window": "10 seconds"
+ },
+ "expansion_10s_5s": {
+  "rows": [
+   {
+    "t": 1,
+    "we": 10,
+    "ws": 0
+   },
+   {
+    "t": 1,
+    "we": 5,
+    "ws": -5
+   },
+   {
+    "t": 3,
+    "we": 10,
+    "ws": 0
+   },
+   {
+    "t": 3,
+    "we": 5,
+    "ws": -5
+   },
+   {
+    "t": 5,
+    "we": 15,
+    "ws": 5
+   },
+   {
+    "t": 5,
+    "we": 10,
+    "ws": 0
+   },
+   {
+    "t": 7,
+    "we": 15,
+    "ws": 5
+   },
+   {
+    "t": 7,
+    "we": 10,
+    "ws": 0
+   },
+   {
+    "t": 10,
+    "we": 20,
+    "ws": 10
+   },
+   {
+    "t": 10,
+    "we": 15,
+    "ws": 5
+   },
+   {
+    "t": 12,
+    "we": 20,
+    "ws": 10
+   },
+   {
+    "t": 12,
+    "we": 15,
+    "ws": 5
+   }
+  ],
+  "slide": "5 seconds",
+  "window": "10 seconds"
+ },
+ "expansion_10s_5s_negative": {
+  "rows": [
+   {
+    "t": -1,
+    "we": 5,
+    "ws": -5
+   },
+   {
+    "t": -1,
+    "we": 0,
+    "ws": -10
+   },
+   {
+    "t": -5,
+    "we": 5,
+    "ws": -5
+   },
+   {
+    "t": -5,
+    "we": 0,
+    "ws": -10
+   },
+   {
+    "t": -7,
+    "we": 0,
+    "ws": -10
+   },
+   {
+    "t": -7,
+    "we": -5,
+    "ws": -15
+   },
+   {
+    "t": -10,
+    "we": 0,
+    "ws": -10
+   },
+   {
+    "t": -10,
+    "we": -5,
+    "ws": -15
+   },
+   {
+    "t": -12,
+    "we": -5,
+    "ws": -15
+   },
+   {
+    "t": -12,
+    "we": -10,
+    "ws": -20
+   }
+  ],
+  "slide": "5 seconds",
+  "window": "10 seconds"
+ },
+ "expansion_session_batch_gap_5s": {
+  "rows": [
+   {
+    "c": 3,
+    "k": "a",
+    "se": 13,
+    "ss": 1
+   },
+   {
+    "c": 3,
+    "k": "a",
+    "se": 27,
+    "ss": 20
+   }
+  ]
+ },
+ "expansion_session_batch_gap_column": {
+  "rows": [
+   {
+    "c": 3,
+    "k": "a",
+    "se": 13,
+    "ss": 1
+   }
+  ]
+ },
+ "global_complete": {
+  "conf": {},
+  "mode": "complete",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 0,
+        "s": null
+       }
+      ]
+     }
+    ],
+    "input": []
+   },
+   {
+    "batches": [
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 2,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 10
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 0,
+      "v": 4
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 0,
+      "v": 6
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 10
+       }
+      ]
+     }
+    ],
+    "input": []
+   },
+   {
+    "batches": [
+     {
+      "batchId": 3,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 3,
+        "s": 11
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 0,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 4,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 3,
+        "s": 11
+       }
+      ]
+     }
+    ],
+    "input": []
+   }
+  ]
+ },
+ "global_update": {
+  "conf": {},
+  "mode": "update",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 0,
+        "s": null
+       }
+      ]
+     }
+    ],
+    "input": []
+   },
+   {
+    "batches": [
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 2,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 10
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 0,
+      "v": 4
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 0,
+      "v": 6
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 10
+       }
+      ]
+     }
+    ],
+    "input": []
+   },
+   {
+    "batches": [
+     {
+      "batchId": 3,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 3,
+        "s": 11
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 0,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 4,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 3,
+        "s": 11
+       }
+      ]
+     }
+    ],
+    "input": []
+   }
+  ]
+ },
+ "multi_agg_plain_chain_complete": {
+  "mode": "complete",
+  "start_error": [
+   {
+    "error_class": "_LEGACY_ERROR_TEMP_3102",
+    "java_class": "org.apache.spark.sql.catalyst.ExtendedAnalysisException",
+    "message": "Detected pattern of possible 'correctness' issue due to global watermark. The query contains stateful operation which can emit rows older than the current watermark plus allowed late record delay, which are \"late rows\" in downstream stateful operations and these rows can be discarded. Please refer the programming guide doc for more details. If you understand the possible risk of correctness issue and still need to run the query, you can disable this check by setting the config `spark.sql.streaming.statefulOperator.checkCorrectness.enabled` to false.",
+    "params": {
+     "msg": "Detected pattern of possible 'correctness' issue due to global watermark. The query contains stateful operation which can emit rows older than the current watermark plus allowed late record delay, which are \"late rows\" in downstream stateful operations and these rows can be discarded. Please refer the programming guide doc for more details. If you understand the possible risk of correctness issue and still need to run the query, you can disable this check by setting the config `spark.sql.streaming.statefulOperator.checkCorrectness.enabled` to false."
+    },
+    "sqlstate": null
+   }
+  ]
+ },
+ "multi_agg_plain_chain_update": {
+  "mode": "update",
+  "start_error": [
+   {
+    "error_class": "_LEGACY_ERROR_TEMP_3102",
+    "java_class": "org.apache.spark.sql.catalyst.ExtendedAnalysisException",
+    "message": "Detected pattern of possible 'correctness' issue due to global watermark. The query contains stateful operation which can emit rows older than the current watermark plus allowed late record delay, which are \"late rows\" in downstream stateful operations and these rows can be discarded. Please refer the programming guide doc for more details. If you understand the possible risk of correctness issue and still need to run the query, you can disable this check by setting the config `spark.sql.streaming.statefulOperator.checkCorrectness.enabled` to false.",
+    "params": {
+     "msg": "Detected pattern of possible 'correctness' issue due to global watermark. The query contains stateful operation which can emit rows older than the current watermark plus allowed late record delay, which are \"late rows\" in downstream stateful operations and these rows can be discarded. Please refer the programming guide doc for more details. If you understand the possible risk of correctness issue and still need to run the query, you can disable this check by setting the config `spark.sql.streaming.statefulOperator.checkCorrectness.enabled` to false."
+    },
+    "sqlstate": null
+   }
+  ]
+ },
+ "multi_agg_windowed_chain_append": {
+  "conf": {},
+  "mode": "append",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 0,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        },
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:00.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 0,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        },
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 12,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 4,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 0,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        },
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 3,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 3,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 1,
+         "numRowsTotal": 0,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        },
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 2,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": [
+       {
+        "total": 6,
+        "we": 20,
+        "ws": 0
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 8,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 5,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 15,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 25,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 4,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 0,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        },
+        {
+         "numRowsDroppedByWatermark": 2,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 2,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 14,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 21,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 5,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 0,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        },
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 6,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        },
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 1,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:35.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 40,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   }
+  ]
+ },
+ "multi_agg_windowed_chain_append_allowMultiple_false": {
+  "conf": {
+   "spark.sql.streaming.statefulOperator.allowMultiple": "false"
+  },
+  "mode": "append",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 0,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        },
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:00.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 0,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        },
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 12,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 4,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 0,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        },
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 3,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 3,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 1,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 0,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        },
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 2,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 8,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 5,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 15,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 25,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 4,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 0,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        },
+        {
+         "numRowsDroppedByWatermark": 2,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 2,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 14,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 21,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 5,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 0,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        },
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 6,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        },
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 1,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:35.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 40,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   }
+  ]
+ },
+ "null_key_plain_complete": {
+  "conf": {},
+  "mode": "complete",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "k": null,
+        "s": 5
+       },
+       {
+        "c": 1,
+        "k": "a",
+        "s": 1
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": null,
+      "t": 1,
+      "v": 5
+     },
+     {
+      "g": null,
+      "k": null,
+      "t": 2,
+      "v": null
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 3,
+        "k": null,
+        "s": 12
+       },
+       {
+        "c": 1,
+        "k": "a",
+        "s": 1
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": null,
+      "t": 4,
+      "v": 7
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 3,
+        "k": null,
+        "s": 12
+       },
+       {
+        "c": 2,
+        "k": "a",
+        "s": 1
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 5,
+      "v": null
+     }
+    ]
+   }
+  ]
+ },
+ "null_key_plain_update": {
+  "conf": {},
+  "mode": "update",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 1,
+        "k": "a",
+        "s": 1
+       },
+       {
+        "c": 2,
+        "k": null,
+        "s": 5
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": null,
+      "t": 1,
+      "v": 5
+     },
+     {
+      "g": null,
+      "k": null,
+      "t": 2,
+      "v": null
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 3,
+        "k": null,
+        "s": 12
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": null,
+      "t": 4,
+      "v": 7
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "k": "a",
+        "s": 1
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 5,
+      "v": null
+     }
+    ]
+   }
+  ]
+ },
+ "null_key_tumbling_update": {
+  "conf": {},
+  "mode": "update",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "k": null,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 1,
+        "k": "a",
+        "we": 10,
+        "ws": 0
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": null,
+      "t": 1,
+      "v": 5
+     },
+     {
+      "g": null,
+      "k": null,
+      "t": 2,
+      "v": null
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 3,
+        "k": null,
+        "we": 10,
+        "ws": 0
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": null,
+      "t": 4,
+      "v": 7
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "k": "a",
+        "we": 10,
+        "ws": 0
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 5,
+      "v": null
+     }
+    ]
+   }
+  ]
+ },
+ "null_time_session_complete": {
+  "conf": {},
+  "mode": "complete",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 2,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 0,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 1,
+        "k": "a",
+        "se": 6,
+        "ss": 1
+       },
+       {
+        "c": 1,
+        "k": "b",
+        "se": 8,
+        "ss": 3
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": null,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "b",
+      "t": 3,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 0,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 1,
+        "k": "a",
+        "se": 6,
+        "ss": 1
+       },
+       {
+        "c": 1,
+        "k": "b",
+        "se": 8,
+        "ss": 3
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": null,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 0,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 1,
+        "k": "a",
+        "se": 35,
+        "ss": 30
+       },
+       {
+        "c": 1,
+        "k": "a",
+        "se": 6,
+        "ss": 1
+       },
+       {
+        "c": 1,
+        "k": "b",
+        "se": 8,
+        "ss": 3
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 30,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 3,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 4,
+         "numRowsUpdated": 3,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 0,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 1,
+        "k": "a",
+        "se": 35,
+        "ss": 30
+       },
+       {
+        "c": 1,
+        "k": "a",
+        "se": 6,
+        "ss": 1
+       },
+       {
+        "c": 1,
+        "k": "a",
+        "se": 65,
+        "ss": 60
+       },
+       {
+        "c": 1,
+        "k": "b",
+        "se": 8,
+        "ss": 3
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 60,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   }
+  ]
+ },
+ "null_time_tumbling_append": {
+  "conf": {},
+  "mode": "append",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:00.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": null,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "b",
+      "t": 3,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:00.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": null,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:00.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 3,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 1,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:25.000Z"
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 10,
+        "ws": 0
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 30,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 4,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:25.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 5,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 1,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:55.000Z"
+      },
+      "rows": [
+       {
+        "c": 1,
+        "s": 1,
+        "we": 40,
+        "ws": 30
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 60,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   }
+  ]
+ },
+ "null_time_tumbling_update": {
+  "conf": {},
+  "mode": "update",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 2,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 10,
+        "ws": 0
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": null,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "b",
+      "t": 3,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": null,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 1,
+        "s": 1,
+        "we": 40,
+        "ws": 30
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 30,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 3,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 1,
+        "s": 1,
+        "we": 70,
+        "ws": 60
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 60,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   }
+  ]
+ },
+ "plain_append_refused": {
+  "mode": "append",
+  "start_error": [
+   {
+    "error_class": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "java_class": "org.apache.spark.sql.AnalysisException",
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: append. This output mode is not supported for streaming aggregations without watermark on streaming DataFrames/DataSets. SQLSTATE: 42KDE",
+    "params": {
+     "operation": "streaming aggregations without watermark",
+     "outputMode": "append"
+    },
+    "sqlstate": "42KDE"
+   }
+  ]
+ },
+ "plain_complete": {
+  "conf": {},
+  "mode": "complete",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 1,
+        "k": "b",
+        "s": 7
+       },
+       {
+        "c": 2,
+        "k": "a",
+        "s": 7
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 5
+     },
+     {
+      "g": null,
+      "k": "b",
+      "t": 2,
+      "v": 7
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 2
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "k": "b",
+        "s": 8
+       },
+       {
+        "c": 2,
+        "k": "a",
+        "s": 7
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "b",
+      "t": 4,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 1,
+        "k": "c",
+        "s": 9
+       },
+       {
+        "c": 2,
+        "k": "b",
+        "s": 8
+       },
+       {
+        "c": 2,
+        "k": "a",
+        "s": 7
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "c",
+      "t": 5,
+      "v": 9
+     }
+    ]
+   }
+  ]
+ },
+ "plain_update": {
+  "conf": {},
+  "mode": "update",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "k": "a",
+        "s": 7
+       },
+       {
+        "c": 1,
+        "k": "b",
+        "s": 7
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 5
+     },
+     {
+      "g": null,
+      "k": "b",
+      "t": 2,
+      "v": 7
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 2
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "k": "b",
+        "s": 8
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "b",
+      "t": 4,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 1,
+        "k": "c",
+        "s": 9
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "c",
+      "t": 5,
+      "v": 9
+     }
+    ]
+   }
+  ]
+ },
+ "restart_plain_count_to_count_distinct": {
+  "base": "ro_plain_k_update",
+  "errors": [
+   {
+    "error_class": "_LEGACY_ERROR_TEMP_3102",
+    "java_class": "org.apache.spark.sql.catalyst.ExtendedAnalysisException",
+    "message": "Distinct aggregations are not supported on streaming DataFrames/Datasets. Consider using approx_count_distinct() instead.",
+    "params": {
+     "msg": "Distinct aggregations are not supported on streaming DataFrames/Datasets. Consider using approx_count_distinct() instead."
+    },
+    "sqlstate": null
+   }
+  ],
+  "outcome": "refused",
+  "restart": "ro_plain_count_distinct"
+ },
+ "restart_plain_update_to_complete": {
+  "base": "ro_plain_k_update",
+  "outcome": "started",
+  "restart": "ro_plain_k_complete",
+  "restart_batches": [
+   {
+    "batchId": 1,
+    "rows": [
+     {
+      "c": 4,
+      "k": "a"
+     },
+     {
+      "c": 2,
+      "k": "b"
+     }
+    ]
+   }
+  ]
+ },
+ "restart_session_add_sum": {
+  "base": "ro_sess5",
+  "errors": [
+   {
+    "error_class": "STREAM_FAILED",
+    "java_class": "org.apache.spark.sql.streaming.StreamingQueryException",
+    "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE] Provided value schema does not match existing state value schema.\nPlease check number and type of fields.\nExisting value_schema=StructType(StructField(k,StringType,true),StructField(session_window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),false),StructField(count,LongType,false)) and new value_schema=StructType(StructField(k,StringType,true),StructField(session_window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),false),StructField(count,LongType,false),StructField(sum,LongType,true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema ",
+    "params": {
+     "id": "<uuid>",
+     "message": "[STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE] Provided value schema does not match existing state value schema.\nPlease check number and type of fields.\nExisting value_schema=StructType(StructField(k,StringType,true),StructField(session_window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),false),StructField(count,LongType,false)) and new value_schema=StructType(StructField(k,StringType,true),StructField(session_window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),false),StructField(count,LongType,false),StructField(sum,LongType,true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST",
+     "runId": "<uuid>"
+    },
+    "sqlstate": "XXKST"
+   },
+   {
+    "error_class": "STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE",
+    "java_class": "org.apache.spark.sql.execution.streaming.state.StateStoreValueSchemaNotCompatible",
+    "message": "[STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE] Provided value schema does not match existing state value schema.\nPlease check number and type of fields.\nExisting value_schema=StructType(StructField(k,StringType,true),StructField(session_window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),false),StructField(count,LongType,false)) and new value_schema=StructType(StructField(k,StringType,true),StructField(session_window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),false),StructField(count,LongType,false),StructField(sum,LongType,true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST",
+    "params": {
+     "newValueSchema": "StructType(StructField(k,StringType,true),StructField(session_window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),false),StructField(count,LongType,false),StructField(sum,LongType,true))",
+     "storedValueSchema": "StructType(StructField(k,StringType,true),StructField(session_window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),false),StructField(count,LongType,false))"
+    },
+    "sqlstate": "XXKST"
+   }
+  ],
+  "outcome": "refused",
+  "restart": "ro_sess5_sum"
+ },
+ "restart_session_gap_5s_to_10s": {
+  "base": "ro_sess5",
+  "outcome": "started",
+  "restart": "ro_sess10",
+  "restart_batches": [
+   {
+    "batchId": 1,
+    "rows": [
+     {
+      "c": 2,
+      "k": "a",
+      "session_window": {
+       "end": "1970-01-01 00:00:11",
+       "start": "1970-01-01 00:00:01"
+      }
+     },
+     {
+      "c": 2,
+      "k": "a",
+      "session_window": {
+       "end": "1970-01-01 00:00:22",
+       "start": "1970-01-01 00:00:12"
+      }
+     },
+     {
+      "c": 2,
+      "k": "b",
+      "session_window": {
+       "end": "1970-01-01 00:00:13",
+       "start": "1970-01-01 00:00:03"
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "restart_session_to_tumbling": {
+  "base": "ro_sess5",
+  "errors": [
+   {
+    "error_class": "STREAM_FAILED",
+    "java_class": "org.apache.spark.sql.streaming.StreamingQueryException",
+    "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA] Streaming stateful operator name does not match with the operator in state metadata. This likely to happen when user adds/removes/changes stateful operator of existing streaming query.\nStateful operators in the metadata: [(OperatorId: 0 -> OperatorName: sessionWindowStateStoreSaveExec)]; Stateful operators in current batch: [(OperatorId: 0 -> OperatorName: stateStoreSave)]. SQLSTATE: 42K03 SQLSTATE: XXKST",
+    "params": {
+     "id": "<uuid>",
+     "message": "[STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA] Streaming stateful operator name does not match with the operator in state metadata. This likely to happen when user adds/removes/changes stateful operator of existing streaming query.\nStateful operators in the metadata: [(OperatorId: 0 -> OperatorName: sessionWindowStateStoreSaveExec)]; Stateful operators in current batch: [(OperatorId: 0 -> OperatorName: stateStoreSave)]. SQLSTATE: 42K03",
+     "runId": "<uuid>"
+    },
+    "sqlstate": "XXKST"
+   },
+   {
+    "error_class": "STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA",
+    "java_class": "org.apache.spark.SparkRuntimeException",
+    "message": "[STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA] Streaming stateful operator name does not match with the operator in state metadata. This likely to happen when user adds/removes/changes stateful operator of existing streaming query.\nStateful operators in the metadata: [(OperatorId: 0 -> OperatorName: sessionWindowStateStoreSaveExec)]; Stateful operators in current batch: [(OperatorId: 0 -> OperatorName: stateStoreSave)]. SQLSTATE: 42K03",
+    "params": {
+     "OpsInCurBatchSeq": "(OperatorId: 0 -> OperatorName: stateStoreSave)",
+     "OpsInMetadataSeq": "(OperatorId: 0 -> OperatorName: sessionWindowStateStoreSaveExec)"
+    },
+    "sqlstate": "42K03"
+   }
+  ],
+  "outcome": "refused",
+  "restart": "ro_win10"
+ },
+ "restart_tumbling_10s_to_20s": {
+  "base": "ro_win10",
+  "outcome": "started",
+  "restart": "ro_win20",
+  "restart_batches": [
+   {
+    "batchId": 1,
+    "rows": [
+     {
+      "c": 3,
+      "window": {
+       "end": "1970-01-01 00:00:20",
+       "start": "1970-01-01 00:00:00"
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "restart_tumbling_add_collect_list": {
+  "base": "ro_win10",
+  "errors": [
+   {
+    "error_class": "STREAM_FAILED",
+    "java_class": "org.apache.spark.sql.streaming.StreamingQueryException",
+    "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE] Provided value schema does not match existing state value schema.\nPlease check number and type of fields.\nExisting value_schema=StructType(StructField(count,LongType,false)) and new value_schema=StructType(StructField(count,LongType,false),StructField(buf,BinaryType,true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST SQLSTATE: XXKST",
+    "params": {
+     "id": "<uuid>",
+     "message": "[STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE] Provided value schema does not match existing state value schema.\nPlease check number and type of fields.\nExisting value_schema=StructType(StructField(count,LongType,false)) and new value_schema=StructType(StructField(count,LongType,false),StructField(buf,BinaryType,true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST",
+     "runId": "<uuid>"
+    },
+    "sqlstate": "XXKST"
+   },
+   {
+    "error_class": "STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE",
+    "java_class": "org.apache.spark.sql.execution.streaming.state.StateStoreValueSchemaNotCompatible",
+    "message": "[STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE] Provided value schema does not match existing state value schema.\nPlease check number and type of fields.\nExisting value_schema=StructType(StructField(count,LongType,false)) and new value_schema=StructType(StructField(count,LongType,false),StructField(buf,BinaryType,true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST",
+    "params": {
+     "newValueSchema": "StructType(StructField(count,LongType,false),StructField(buf,BinaryType,true))",
+     "storedValueSchema": "StructType(StructField(count,LongType,false))"
+    },
+    "sqlstate": "XXKST"
+   }
+  ],
+  "outcome": "refused",
+  "restart": "ro_win10_count_distinct_free"
+ },
+ "restart_tumbling_add_key": {
+  "base": "ro_win10",
+  "errors": [
+   {
+    "error_class": "STREAM_FAILED",
+    "java_class": "org.apache.spark.sql.streaming.StreamingQueryException",
+    "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE] Provided key schema does not match existing state key schema.\nPlease check number and type of fields.\nExisting key_schema=StructType(StructField(window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),false)) and new key_schema=StructType(StructField(window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),false),StructField(k,StringType,true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST SQLSTATE: XXKST",
+    "params": {
+     "id": "<uuid>",
+     "message": "[STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE] Provided key schema does not match existing state key schema.\nPlease check number and type of fields.\nExisting key_schema=StructType(StructField(window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),false)) and new key_schema=StructType(StructField(window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),false),StructField(k,StringType,true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST",
+     "runId": "<uuid>"
+    },
+    "sqlstate": "XXKST"
+   },
+   {
+    "error_class": "STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE",
+    "java_class": "org.apache.spark.sql.execution.streaming.state.StateStoreKeySchemaNotCompatible",
+    "message": "[STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE] Provided key schema does not match existing state key schema.\nPlease check number and type of fields.\nExisting key_schema=StructType(StructField(window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),false)) and new key_schema=StructType(StructField(window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),false),StructField(k,StringType,true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST",
+    "params": {
+     "newKeySchema": "StructType(StructField(window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),false),StructField(k,StringType,true))",
+     "storedKeySchema": "StructType(StructField(window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),false))"
+    },
+    "sqlstate": "XXKST"
+   }
+  ],
+  "outcome": "refused",
+  "restart": "ro_win10_k"
+ },
+ "restart_tumbling_count_to_avg": {
+  "base": "ro_win10",
+  "errors": [
+   {
+    "error_class": "STREAM_FAILED",
+    "java_class": "org.apache.spark.sql.streaming.StreamingQueryException",
+    "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE] Provided value schema does not match existing state value schema.\nPlease check number and type of fields.\nExisting value_schema=StructType(StructField(count,LongType,false)) and new value_schema=StructType(StructField(sum,DoubleType,true),StructField(count,LongType,true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST SQLSTATE: XXKST",
+    "params": {
+     "id": "<uuid>",
+     "message": "[STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE] Provided value schema does not match existing state value schema.\nPlease check number and type of fields.\nExisting value_schema=StructType(StructField(count,LongType,false)) and new value_schema=StructType(StructField(sum,DoubleType,true),StructField(count,LongType,true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST",
+     "runId": "<uuid>"
+    },
+    "sqlstate": "XXKST"
+   },
+   {
+    "error_class": "STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE",
+    "java_class": "org.apache.spark.sql.execution.streaming.state.StateStoreValueSchemaNotCompatible",
+    "message": "[STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE] Provided value schema does not match existing state value schema.\nPlease check number and type of fields.\nExisting value_schema=StructType(StructField(count,LongType,false)) and new value_schema=StructType(StructField(sum,DoubleType,true),StructField(count,LongType,true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST",
+    "params": {
+     "newValueSchema": "StructType(StructField(sum,DoubleType,true),StructField(count,LongType,true))",
+     "storedValueSchema": "StructType(StructField(count,LongType,false))"
+    },
+    "sqlstate": "XXKST"
+   }
+  ],
+  "outcome": "refused",
+  "restart": "ro_win10_avg"
+ },
+ "restart_tumbling_count_to_max": {
+  "base": "ro_win10",
+  "errors": [
+   {
+    "error_class": "STREAM_FAILED",
+    "java_class": "org.apache.spark.sql.streaming.StreamingQueryException",
+    "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE] Provided value schema does not match existing state value schema.\nPlease check number and type of fields.\nExisting value_schema=StructType(StructField(count,LongType,false)) and new value_schema=StructType(StructField(max,IntegerType,true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST SQLSTATE: XXKST",
+    "params": {
+     "id": "<uuid>",
+     "message": "[STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE] Provided value schema does not match existing state value schema.\nPlease check number and type of fields.\nExisting value_schema=StructType(StructField(count,LongType,false)) and new value_schema=StructType(StructField(max,IntegerType,true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST",
+     "runId": "<uuid>"
+    },
+    "sqlstate": "XXKST"
+   },
+   {
+    "error_class": "STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE",
+    "java_class": "org.apache.spark.sql.execution.streaming.state.StateStoreValueSchemaNotCompatible",
+    "message": "[STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE] Provided value schema does not match existing state value schema.\nPlease check number and type of fields.\nExisting value_schema=StructType(StructField(count,LongType,false)) and new value_schema=StructType(StructField(max,IntegerType,true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST",
+    "params": {
+     "newValueSchema": "StructType(StructField(max,IntegerType,true))",
+     "storedValueSchema": "StructType(StructField(count,LongType,false))"
+    },
+    "sqlstate": "XXKST"
+   }
+  ],
+  "outcome": "refused",
+  "restart": "ro_win10_max"
+ },
+ "restart_tumbling_to_session": {
+  "base": "ro_win10",
+  "errors": [
+   {
+    "error_class": "STREAM_FAILED",
+    "java_class": "org.apache.spark.sql.streaming.StreamingQueryException",
+    "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA] Streaming stateful operator name does not match with the operator in state metadata. This likely to happen when user adds/removes/changes stateful operator of existing streaming query.\nStateful operators in the metadata: [(OperatorId: 0 -> OperatorName: stateStoreSave)]; Stateful operators in current batch: [(OperatorId: 0 -> OperatorName: sessionWindowStateStoreSaveExec)]. SQLSTATE: 42K03 SQLSTATE: XXKST",
+    "params": {
+     "id": "<uuid>",
+     "message": "[STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA] Streaming stateful operator name does not match with the operator in state metadata. This likely to happen when user adds/removes/changes stateful operator of existing streaming query.\nStateful operators in the metadata: [(OperatorId: 0 -> OperatorName: stateStoreSave)]; Stateful operators in current batch: [(OperatorId: 0 -> OperatorName: sessionWindowStateStoreSaveExec)]. SQLSTATE: 42K03",
+     "runId": "<uuid>"
+    },
+    "sqlstate": "XXKST"
+   },
+   {
+    "error_class": "STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA",
+    "java_class": "org.apache.spark.SparkRuntimeException",
+    "message": "[STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA] Streaming stateful operator name does not match with the operator in state metadata. This likely to happen when user adds/removes/changes stateful operator of existing streaming query.\nStateful operators in the metadata: [(OperatorId: 0 -> OperatorName: stateStoreSave)]; Stateful operators in current batch: [(OperatorId: 0 -> OperatorName: sessionWindowStateStoreSaveExec)]. SQLSTATE: 42K03",
+    "params": {
+     "OpsInCurBatchSeq": "(OperatorId: 0 -> OperatorName: sessionWindowStateStoreSaveExec)",
+     "OpsInMetadataSeq": "(OperatorId: 0 -> OperatorName: stateStoreSave)"
+    },
+    "sqlstate": "42K03"
+   }
+  ],
+  "outcome": "refused",
+  "restart": "ro_sess5"
+ },
+ "restart_tumbling_to_sliding": {
+  "base": "ro_win10",
+  "errors": [
+   {
+    "error_class": "STREAM_FAILED",
+    "java_class": "org.apache.spark.sql.streaming.StreamingQueryException",
+    "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE] Provided key schema does not match existing state key schema.\nPlease check number and type of fields.\nExisting key_schema=StructType(StructField(window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),false)) and new key_schema=StructType(StructField(window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST SQLSTATE: XXKST",
+    "params": {
+     "id": "<uuid>",
+     "message": "[STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE] Provided key schema does not match existing state key schema.\nPlease check number and type of fields.\nExisting key_schema=StructType(StructField(window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),false)) and new key_schema=StructType(StructField(window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST",
+     "runId": "<uuid>"
+    },
+    "sqlstate": "XXKST"
+   },
+   {
+    "error_class": "STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE",
+    "java_class": "org.apache.spark.sql.execution.streaming.state.StateStoreKeySchemaNotCompatible",
+    "message": "[STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE] Provided key schema does not match existing state key schema.\nPlease check number and type of fields.\nExisting key_schema=StructType(StructField(window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),false)) and new key_schema=StructType(StructField(window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST",
+    "params": {
+     "newKeySchema": "StructType(StructField(window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),true))",
+     "storedKeySchema": "StructType(StructField(window,StructType(StructField(start,TimestampType,true),StructField(end,TimestampType,true)),false))"
+    },
+    "sqlstate": "XXKST"
+   }
+  ],
+  "outcome": "refused",
+  "restart": "ro_slide"
+ },
+ "session_append": {
+  "conf": {},
+  "mode": "append",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:00.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:03.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 4,
+      "v": 2
+     },
+     {
+      "g": null,
+      "k": "b",
+      "t": 2,
+      "v": 4
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:03.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 3,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 1,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": [
+       {
+        "c": 1,
+        "k": "b",
+        "s": 4,
+        "se": 7,
+        "ss": 2
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 8,
+      "v": 8
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 4,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 1,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 3,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 5,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 2,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:29.000Z"
+      },
+      "rows": [
+       {
+        "c": 3,
+        "k": "a",
+        "s": 11,
+        "se": 13,
+        "ss": 1
+       },
+       {
+        "c": 1,
+        "k": "b",
+        "s": 32,
+        "se": 15,
+        "ss": 10
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 30,
+      "v": 16
+     },
+     {
+      "g": null,
+      "k": "b",
+      "t": 10,
+      "v": 32
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 2,
+      "v": 64
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   },
+   {
+    "batches": [
+     {
+      "batchId": 6,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:29.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 7,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 1,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:59.000Z"
+      },
+      "rows": [
+       {
+        "c": 1,
+        "k": "a",
+        "s": 16,
+        "se": 35,
+        "ss": 30
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 60,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   }
+  ]
+ },
+ "session_append_dynamic_gap_expr": {
+  "conf": {},
+  "mode": "append",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:00.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:03.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 4,
+      "v": 2
+     },
+     {
+      "g": null,
+      "k": "b",
+      "t": 2,
+      "v": 4
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:03.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 3,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 8,
+      "v": 8
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 4,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 1,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 3,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 5,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 2,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:29.000Z"
+      },
+      "rows": [
+       {
+        "c": 3,
+        "k": "a",
+        "s": 11,
+        "se": 13,
+        "ss": 1
+       },
+       {
+        "c": 2,
+        "k": "b",
+        "s": 36,
+        "se": 20,
+        "ss": 2
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 30,
+      "v": 16
+     },
+     {
+      "g": null,
+      "k": "b",
+      "t": 10,
+      "v": 32
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 2,
+      "v": 64
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   },
+   {
+    "batches": [
+     {
+      "batchId": 6,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:29.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 7,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 1,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:59.000Z"
+      },
+      "rows": [
+       {
+        "c": 1,
+        "k": "a",
+        "s": 16,
+        "se": 35,
+        "ss": 30
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 60,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   }
+  ]
+ },
+ "session_append_gap_column": {
+  "conf": {},
+  "mode": "append",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:00.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:03.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": "5 seconds",
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": "5 seconds",
+      "k": "a",
+      "t": 4,
+      "v": 1
+     },
+     {
+      "g": "10 seconds",
+      "k": "b",
+      "t": 2,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 4,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:03.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 3,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 2,
+         "numRowsTotal": 0,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:21.000Z"
+      },
+      "rows": [
+       {
+        "c": 2,
+        "k": "a",
+        "s": 2,
+        "se": 9,
+        "ss": 1
+       },
+       {
+        "c": 2,
+        "k": "b",
+        "s": 2,
+        "se": 18,
+        "ss": 2
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": "0 seconds",
+      "k": "a",
+      "t": 20,
+      "v": 1
+     },
+     {
+      "g": "-3 seconds",
+      "k": "a",
+      "t": 21,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 22,
+      "v": 1
+     },
+     {
+      "g": "10 seconds",
+      "k": "b",
+      "t": 8,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 4,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:21.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 5,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:39.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": "5 seconds",
+      "k": "a",
+      "t": 40,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   }
+  ]
+ },
+ "session_append_noDataBatches_disabled": {
+  "conf": {
+   "spark.sql.streaming.noDataMicroBatches.enabled": "false"
+  },
+  "mode": "append",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:00.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 4,
+      "v": 2
+     },
+     {
+      "g": null,
+      "k": "b",
+      "t": 2,
+      "v": 4
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:03.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 8,
+      "v": 8
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 1,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 4,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": [
+       {
+        "c": 1,
+        "k": "b",
+        "s": 4,
+        "se": 7,
+        "ss": 2
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 30,
+      "v": 16
+     },
+     {
+      "g": null,
+      "k": "b",
+      "t": 10,
+      "v": 32
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 2,
+      "v": 64
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   },
+   {
+    "batches": [
+     {
+      "batchId": 3,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 2,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 3,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:29.000Z"
+      },
+      "rows": [
+       {
+        "c": 4,
+        "k": "a",
+        "s": 75,
+        "se": 13,
+        "ss": 1
+       },
+       {
+        "c": 1,
+        "k": "b",
+        "s": 32,
+        "se": 15,
+        "ss": 10
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 60,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   }
+  ]
+ },
+ "session_complete": {
+  "conf": {},
+  "mode": "complete",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 0,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:00.000Z"
+      },
+      "rows": [
+       {
+        "c": 2,
+        "k": "a",
+        "s": 3,
+        "se": 9,
+        "ss": 1
+       },
+       {
+        "c": 1,
+        "k": "b",
+        "s": 4,
+        "se": 7,
+        "ss": 2
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 4,
+      "v": 2
+     },
+     {
+      "g": null,
+      "k": "b",
+      "t": 2,
+      "v": 4
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 0,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:03.000Z"
+      },
+      "rows": [
+       {
+        "c": 3,
+        "k": "a",
+        "s": 11,
+        "se": 13,
+        "ss": 1
+       },
+       {
+        "c": 1,
+        "k": "b",
+        "s": 4,
+        "se": 7,
+        "ss": 2
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 8,
+      "v": 8
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 4,
+         "numRowsUpdated": 4,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 0,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": [
+       {
+        "c": 1,
+        "k": "a",
+        "s": 16,
+        "se": 35,
+        "ss": 30
+       },
+       {
+        "c": 4,
+        "k": "a",
+        "s": 75,
+        "se": 13,
+        "ss": 1
+       },
+       {
+        "c": 1,
+        "k": "b",
+        "s": 32,
+        "se": 15,
+        "ss": 10
+       },
+       {
+        "c": 1,
+        "k": "b",
+        "s": 4,
+        "se": 7,
+        "ss": 2
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 30,
+      "v": 16
+     },
+     {
+      "g": null,
+      "k": "b",
+      "t": 10,
+      "v": 32
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 2,
+      "v": 64
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   },
+   {
+    "batches": [
+     {
+      "batchId": 3,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 5,
+         "numRowsUpdated": 3,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 0,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:29.000Z"
+      },
+      "rows": [
+       {
+        "c": 1,
+        "k": "a",
+        "s": 16,
+        "se": 35,
+        "ss": 30
+       },
+       {
+        "c": 4,
+        "k": "a",
+        "s": 75,
+        "se": 13,
+        "ss": 1
+       },
+       {
+        "c": 1,
+        "k": "b",
+        "s": 32,
+        "se": 15,
+        "ss": 10
+       },
+       {
+        "c": 1,
+        "k": "a",
+        "s": 1,
+        "se": 65,
+        "ss": 60
+       },
+       {
+        "c": 1,
+        "k": "b",
+        "s": 4,
+        "se": 7,
+        "ss": 2
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 60,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   }
+  ]
+ },
+ "session_complete_gap_column": {
+  "conf": {},
+  "mode": "complete",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 0,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "k": "a",
+        "s": 2,
+        "se": 9,
+        "ss": 1
+       },
+       {
+        "c": 1,
+        "k": "b",
+        "s": 1,
+        "se": 12,
+        "ss": 2
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": "5 seconds",
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": "5 seconds",
+      "k": "a",
+      "t": 4,
+      "v": 1
+     },
+     {
+      "g": "10 seconds",
+      "k": "b",
+      "t": 2,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 4,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 0,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "k": "a",
+        "s": 2,
+        "se": 9,
+        "ss": 1
+       },
+       {
+        "c": 2,
+        "k": "b",
+        "s": 2,
+        "se": 18,
+        "ss": 2
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": "0 seconds",
+      "k": "a",
+      "t": 20,
+      "v": 1
+     },
+     {
+      "g": "-3 seconds",
+      "k": "a",
+      "t": 21,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 22,
+      "v": 1
+     },
+     {
+      "g": "10 seconds",
+      "k": "b",
+      "t": 8,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 0,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "k": "a",
+        "s": 2,
+        "se": 9,
+        "ss": 1
+       },
+       {
+        "c": 2,
+        "k": "b",
+        "s": 2,
+        "se": 18,
+        "ss": 2
+       },
+       {
+        "c": 1,
+        "k": "a",
+        "s": 1,
+        "se": 45,
+        "ss": 40
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": "5 seconds",
+      "k": "a",
+      "t": 40,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   }
+  ]
+ },
+ "session_complete_negative_gap_literal": {
+  "conf": {},
+  "mode": "complete",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 0,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 0,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     }
+    ]
+   }
+  ]
+ },
+ "session_complete_zero_gap_literal": {
+  "conf": {},
+  "mode": "complete",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 0,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 0,
+         "operatorName": "sessionWindowStateStoreSaveExec"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     }
+    ]
+   }
+  ]
+ },
+ "session_update": {
+  "mode": "update",
+  "start_error": [
+   {
+    "error_class": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "java_class": "org.apache.spark.sql.AnalysisException",
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: update. This output mode is not supported for session window streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE",
+    "params": {
+     "operation": "session window streaming aggregations",
+     "outputMode": "update"
+    },
+    "sqlstate": "42KDE"
+   }
+  ]
+ },
+ "session_without_key_refused": {
+  "conf": {},
+  "mode": "complete",
+  "steps": [
+   {
+    "batches": [],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     }
+    ],
+    "query_error": [
+     {
+      "error_class": "STREAM_FAILED",
+      "java_class": "org.apache.spark.sql.streaming.StreamingQueryException",
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: Global aggregation with session window in streaming query is not supported. SQLSTATE: XXKST",
+      "params": {
+       "id": "<uuid>",
+       "message": "Global aggregation with session window in streaming query is not supported.",
+       "runId": "<uuid>"
+      },
+      "sqlstate": "XXKST"
+     },
+     {
+      "error_class": "_LEGACY_ERROR_TEMP_3068",
+      "java_class": "org.apache.spark.sql.AnalysisException",
+      "message": "Global aggregation with session window in streaming query is not supported.",
+      "params": {},
+      "sqlstate": null
+     }
+    ]
+   }
+  ]
+ },
+ "sliding_10s_4s_update_nowm": {
+  "conf": {},
+  "mode": "update",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 6,
+         "numRowsUpdated": 6,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 2,
+        "s": 2,
+        "we": 6,
+        "ws": -4
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 2,
+        "ws": -8
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 22,
+        "ws": 12
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 18,
+        "ws": 8
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 14,
+        "ws": 4
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 12,
+      "v": 1
+     }
+    ]
+   }
+  ]
+ },
+ "sliding_10s_5s_append": {
+  "conf": {},
+  "mode": "append",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 4,
+         "numRowsUpdated": 4,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:00.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 1,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 5,
+        "ws": -5
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 12,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 4,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 6,
+         "numRowsUpdated": 6,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 3,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 3,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": [
+       {
+        "c": 4,
+        "s": 4,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 3,
+        "s": 3,
+        "we": 15,
+        "ws": 5
+       },
+       {
+        "c": 2,
+        "s": 2,
+        "we": 20,
+        "ws": 10
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 8,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 5,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 15,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 25,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 4,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 4,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 2,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 14,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 21,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 5,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 5,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 6,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 3,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:35.000Z"
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 25,
+        "ws": 15
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 35,
+        "ws": 25
+       },
+       {
+        "c": 2,
+        "s": 2,
+        "we": 30,
+        "ws": 20
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 40,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   }
+  ]
+ },
+ "sliding_10s_5s_complete_nowm": {
+  "conf": {},
+  "mode": "complete",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 4,
+         "numRowsUpdated": 4,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 5,
+        "ws": -5
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 15,
+        "ws": 5
+       },
+       {
+        "c": 2,
+        "s": 2,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 20,
+        "ws": 10
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 12,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 4,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 7,
+         "numRowsUpdated": 6,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 1,
+        "s": 1,
+        "we": 25,
+        "ws": 15
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 35,
+        "ws": 25
+       },
+       {
+        "c": 2,
+        "s": 2,
+        "we": 5,
+        "ws": -5
+       },
+       {
+        "c": 3,
+        "s": 3,
+        "we": 15,
+        "ws": 5
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 30,
+        "ws": 20
+       },
+       {
+        "c": 4,
+        "s": 4,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 2,
+        "s": 2,
+        "we": 20,
+        "ws": 10
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 8,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 5,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 15,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 25,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 7,
+         "numRowsUpdated": 6,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 25,
+        "ws": 15
+       },
+       {
+        "c": 5,
+        "s": 5,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 35,
+        "ws": 25
+       },
+       {
+        "c": 3,
+        "s": 3,
+        "we": 5,
+        "ws": -5
+       },
+       {
+        "c": 4,
+        "s": 4,
+        "we": 15,
+        "ws": 5
+       },
+       {
+        "c": 2,
+        "s": 2,
+        "we": 30,
+        "ws": 20
+       },
+       {
+        "c": 3,
+        "s": 3,
+        "we": 20,
+        "ws": 10
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 2,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 14,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 21,
+      "v": 1
+     }
+    ]
+   }
+  ]
+ },
+ "sliding_10s_5s_update": {
+  "conf": {},
+  "mode": "update",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 4,
+         "numRowsUpdated": 4,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:00.000Z"
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 2,
+        "s": 2,
+        "we": 5,
+        "ws": -5
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 20,
+        "ws": 10
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 15,
+        "ws": 5
+       }
+      ]
+     },
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 1,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 12,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 4,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 6,
+         "numRowsUpdated": 6,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": [
+       {
+        "c": 3,
+        "s": 3,
+        "we": 15,
+        "ws": 5
+       },
+       {
+        "c": 4,
+        "s": 4,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 25,
+        "ws": 15
+       },
+       {
+        "c": 2,
+        "s": 2,
+        "we": 20,
+        "ws": 10
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 35,
+        "ws": 25
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 30,
+        "ws": 20
+       }
+      ]
+     },
+     {
+      "batchId": 3,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 3,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 8,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 5,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 15,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 25,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 4,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 4,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 30,
+        "ws": 20
+       },
+       {
+        "c": 2,
+        "s": 2,
+        "we": 25,
+        "ws": 15
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 2,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 14,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 21,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 5,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 5,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": [
+       {
+        "c": 1,
+        "s": 1,
+        "we": 50,
+        "ws": 40
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 45,
+        "ws": 35
+       }
+      ]
+     },
+     {
+      "batchId": 6,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 3,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:35.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 40,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   }
+  ]
+ },
+ "sliding_10s_5s_update_negative_times": {
+  "conf": {},
+  "mode": "update",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 6,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 6,
+         "numRowsUpdated": 6,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 3,
+        "s": 3,
+        "we": 5,
+        "ws": -5
+       },
+       {
+        "c": 3,
+        "s": 3,
+        "we": 0,
+        "ws": -10
+       },
+       {
+        "c": 2,
+        "s": 2,
+        "we": -5,
+        "ws": -15
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": -10,
+        "ws": -20
+       },
+       {
+        "c": 2,
+        "s": 2,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 15,
+        "ws": 5
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": -1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": -7,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": -12,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": -5,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 0,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 5,
+      "v": 1
+     }
+    ]
+   }
+  ]
+ },
+ "state_format_v1_layout": {
+  "offset_log_conf_keys": [
+   "spark.sql.function.protobufExtensions.enabled",
+   "spark.sql.optimizer.pruneFiltersCanPruneStreamingSubplan",
+   "spark.sql.shuffle.partitions",
+   "spark.sql.streaming.aggregation.stateFormatVersion",
+   "spark.sql.streaming.flatMapGroupsWithState.stateFormatVersion",
+   "spark.sql.streaming.join.stateFormatVersion",
+   "spark.sql.streaming.multipleWatermarkPolicy",
+   "spark.sql.streaming.queryEvolution.enableSourceEvolution",
+   "spark.sql.streaming.stateStore.compression.codec",
+   "spark.sql.streaming.stateStore.encodingFormat",
+   "spark.sql.streaming.stateStore.providerClass",
+   "spark.sql.streaming.stateStore.rocksdb.formatVersion",
+   "spark.sql.streaming.stateStore.rocksdb.mergeOperatorVersion",
+   "spark.sql.streaming.stateStore.rowChecksum.enabled",
+   "spark.sql.streaming.statefulOperator.useStrictDistribution"
+  ],
+  "offset_log_conf_stateFormatVersion": "1",
+  "restart_with_other_version": {
+   "batches": [
+    [
+     {
+      "c": 3,
+      "k": "a",
+      "s": 8
+     }
+    ]
+   ],
+   "conf": "2"
+  },
+  "statestore_reader_schema": "struct<key:struct<k:string>,value:struct<k:string,count:bigint,sum:bigint>,partition_id:int>",
+  "statestore_rows": [
+   {
+    "key": {
+     "k": "a"
+    },
+    "partition_id": 0,
+    "value": {
+     "count": 2,
+     "k": "a",
+     "sum": 7
+    }
+   },
+   {
+    "key": {
+     "k": "b"
+    },
+    "partition_id": 0,
+    "value": {
+     "count": 1,
+     "k": "b",
+     "sum": 7
+    }
+   }
+  ]
+ },
+ "state_format_v1_plain_update": {
+  "conf": {
+   "spark.sql.streaming.aggregation.stateFormatVersion": "1"
+  },
+  "mode": "update",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "k": "a",
+        "s": 7
+       },
+       {
+        "c": 1,
+        "k": "b",
+        "s": 7
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 5
+     },
+     {
+      "g": null,
+      "k": "b",
+      "t": 2,
+      "v": 7
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 2
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "k": "b",
+        "s": 8
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "b",
+      "t": 4,
+      "v": 1
+     }
+    ]
+   }
+  ]
+ },
+ "state_format_v2_layout": {
+  "offset_log_conf_keys": [
+   "spark.sql.function.protobufExtensions.enabled",
+   "spark.sql.optimizer.pruneFiltersCanPruneStreamingSubplan",
+   "spark.sql.shuffle.partitions",
+   "spark.sql.streaming.aggregation.stateFormatVersion",
+   "spark.sql.streaming.flatMapGroupsWithState.stateFormatVersion",
+   "spark.sql.streaming.join.stateFormatVersion",
+   "spark.sql.streaming.multipleWatermarkPolicy",
+   "spark.sql.streaming.queryEvolution.enableSourceEvolution",
+   "spark.sql.streaming.stateStore.compression.codec",
+   "spark.sql.streaming.stateStore.encodingFormat",
+   "spark.sql.streaming.stateStore.providerClass",
+   "spark.sql.streaming.stateStore.rocksdb.formatVersion",
+   "spark.sql.streaming.stateStore.rocksdb.mergeOperatorVersion",
+   "spark.sql.streaming.stateStore.rowChecksum.enabled",
+   "spark.sql.streaming.statefulOperator.useStrictDistribution"
+  ],
+  "offset_log_conf_stateFormatVersion": "2",
+  "restart_with_other_version": {
+   "batches": [
+    [
+     {
+      "c": 3,
+      "k": "a",
+      "s": 8
+     }
+    ]
+   ],
+   "conf": "1"
+  },
+  "statestore_reader_schema": "struct<key:struct<k:string>,value:struct<count:bigint,sum:bigint>,partition_id:int>",
+  "statestore_rows": [
+   {
+    "key": {
+     "k": "a"
+    },
+    "partition_id": 0,
+    "value": {
+     "count": 2,
+     "sum": 7
+    }
+   },
+   {
+    "key": {
+     "k": "b"
+    },
+    "partition_id": 0,
+    "value": {
+     "count": 1,
+     "sum": 7
+    }
+   }
+  ]
+ },
+ "state_format_v2_plain_update": {
+  "conf": {
+   "spark.sql.streaming.aggregation.stateFormatVersion": "2"
+  },
+  "mode": "update",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "k": "a",
+        "s": 7
+       },
+       {
+        "c": 1,
+        "k": "b",
+        "s": 7
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 5
+     },
+     {
+      "g": null,
+      "k": "b",
+      "t": 2,
+      "v": 7
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 2
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "k": "b",
+        "s": 8
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "b",
+      "t": 4,
+      "v": 1
+     }
+    ]
+   }
+  ]
+ },
+ "tumbling_append": {
+  "conf": {},
+  "mode": "append",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:00.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 12,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 4,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 3,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 3,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 2,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": [
+       {
+        "c": 4,
+        "s": 4,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 2,
+        "s": 2,
+        "we": 20,
+        "ws": 10
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 8,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 5,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 15,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 25,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 4,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 2,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 2,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 14,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 21,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 5,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 6,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 1,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:35.000Z"
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 30,
+        "ws": 20
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 40,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   }
+  ]
+ },
+ "tumbling_append_allowMultiple_false": {
+  "conf": {
+   "spark.sql.streaming.statefulOperator.allowMultiple": "false"
+  },
+  "mode": "append",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:00.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 12,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 4,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 3,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 3,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 2,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": [
+       {
+        "c": 4,
+        "s": 4,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 2,
+        "s": 2,
+        "we": 20,
+        "ws": 10
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 8,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 5,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 15,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 25,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 4,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 2,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 2,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 14,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 21,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 5,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": []
+     },
+     {
+      "batchId": 6,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 1,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:35.000Z"
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 30,
+        "ws": 20
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 40,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   }
+  ]
+ },
+ "tumbling_append_noDataBatches_disabled": {
+  "conf": {
+   "spark.sql.streaming.noDataMicroBatches.enabled": "false"
+  },
+  "mode": "append",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:00.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 12,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 4,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 3,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 8,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 5,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 15,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 25,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 2,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 3,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": [
+       {
+        "c": 5,
+        "s": 5,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 3,
+        "s": 3,
+        "we": 20,
+        "ws": 10
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 2,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 14,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 21,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 3,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 40,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   }
+  ]
+ },
+ "tumbling_append_nowm_refused": {
+  "mode": "append",
+  "start_error": [
+   {
+    "error_class": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "java_class": "org.apache.spark.sql.AnalysisException",
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: append. This output mode is not supported for streaming aggregations without watermark on streaming DataFrames/DataSets. SQLSTATE: 42KDE",
+    "params": {
+     "operation": "streaming aggregations without watermark",
+     "outputMode": "append"
+    },
+    "sqlstate": "42KDE"
+   }
+  ]
+ },
+ "tumbling_complete": {
+  "conf": {},
+  "mode": "complete",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:00.000Z"
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 20,
+        "ws": 10
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 12,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 4,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 3,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": [
+       {
+        "c": 1,
+        "s": 1,
+        "we": 30,
+        "ws": 20
+       },
+       {
+        "c": 4,
+        "s": 4,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 2,
+        "s": 2,
+        "we": 20,
+        "ws": 10
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 8,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 5,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 15,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 25,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 3,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 30,
+        "ws": 20
+       },
+       {
+        "c": 5,
+        "s": 5,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 3,
+        "s": 3,
+        "we": 20,
+        "ws": 10
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 2,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 14,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 21,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 3,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 4,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 30,
+        "ws": 20
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 50,
+        "ws": 40
+       },
+       {
+        "c": 5,
+        "s": 5,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 3,
+        "s": 3,
+        "we": 20,
+        "ws": 10
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 40,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   }
+  ]
+ },
+ "tumbling_complete_nowm": {
+  "conf": {},
+  "mode": "complete",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 20,
+        "ws": 10
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 12,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 4,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 3,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 1,
+        "s": 1,
+        "we": 30,
+        "ws": 20
+       },
+       {
+        "c": 4,
+        "s": 4,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 2,
+        "s": 2,
+        "we": 20,
+        "ws": 10
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 8,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 5,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 15,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 25,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 3,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 30,
+        "ws": 20
+       },
+       {
+        "c": 5,
+        "s": 5,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 3,
+        "s": 3,
+        "we": 20,
+        "ws": 10
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 2,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 14,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 21,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 3,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 4,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 30,
+        "ws": 20
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 50,
+        "ws": 40
+       },
+       {
+        "c": 5,
+        "s": 5,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 3,
+        "s": 3,
+        "we": 20,
+        "ws": 10
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 40,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   }
+  ]
+ },
+ "tumbling_update": {
+  "conf": {},
+  "mode": "update",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:00.000Z"
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 20,
+        "ws": 10
+       }
+      ]
+     },
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 12,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 4,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 3,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": [
+       {
+        "c": 4,
+        "s": 4,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 2,
+        "s": 2,
+        "we": 20,
+        "ws": 10
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 30,
+        "ws": 20
+       }
+      ]
+     },
+     {
+      "batchId": 3,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 2,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 8,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 5,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 15,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 25,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 4,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 2,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 30,
+        "ws": 20
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 2,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 14,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 21,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 5,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": [
+       {
+        "c": 1,
+        "s": 1,
+        "we": 50,
+        "ws": 40
+       }
+      ]
+     },
+     {
+      "batchId": 6,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 1,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:35.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 40,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   }
+  ]
+ },
+ "tumbling_update_allowMultiple_false": {
+  "conf": {
+   "spark.sql.streaming.statefulOperator.allowMultiple": "false"
+  },
+  "mode": "update",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:00.000Z"
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 20,
+        "ws": 10
+       }
+      ]
+     },
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 12,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 4,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 3,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": [
+       {
+        "c": 4,
+        "s": 4,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 2,
+        "s": 2,
+        "we": 20,
+        "ws": 10
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 30,
+        "ws": 20
+       }
+      ]
+     },
+     {
+      "batchId": 3,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 2,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 8,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 5,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 15,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 25,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 4,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 2,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 30,
+        "ws": 20
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 2,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 14,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 21,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 5,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": [
+       {
+        "c": 1,
+        "s": 1,
+        "we": 50,
+        "ws": 40
+       }
+      ]
+     },
+     {
+      "batchId": 6,
+      "progress": {
+       "numInputRows": 0,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 1,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 0,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:35.000Z"
+      },
+      "rows": []
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 40,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   }
+  ]
+ },
+ "tumbling_update_negative_times": {
+  "conf": {},
+  "mode": "update",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 5,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 3,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 0,
+        "ws": -10
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": -10,
+        "ws": -20
+       },
+       {
+        "c": 2,
+        "s": 2,
+        "we": 10,
+        "ws": 0
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": -1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": -10,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": -11,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 0,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 9,
+      "v": 1
+     }
+    ]
+   }
+  ]
+ },
+ "tumbling_update_noDataBatches_disabled": {
+  "conf": {
+   "spark.sql.streaming.noDataMicroBatches.enabled": "false"
+  },
+  "mode": "update",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:00.000Z"
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 20,
+        "ws": 10
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 12,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 4,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 3,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:07.000Z"
+      },
+      "rows": [
+       {
+        "c": 4,
+        "s": 4,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 2,
+        "s": 2,
+        "we": 20,
+        "ws": 10
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 30,
+        "ws": 20
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 8,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 5,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 15,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 25,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 2,
+         "numRowsTotal": 1,
+         "numRowsUpdated": 3,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": [
+       {
+        "c": 5,
+        "s": 5,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 3,
+        "s": 3,
+        "we": 20,
+        "ws": 10
+       },
+       {
+        "c": 2,
+        "s": 2,
+        "we": 30,
+        "ws": 20
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 2,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 14,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 21,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 3,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": "1970-01-01T00:00:20.000Z"
+      },
+      "rows": [
+       {
+        "c": 1,
+        "s": 1,
+        "we": 50,
+        "ws": 40
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 40,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   }
+  ]
+ },
+ "tumbling_update_nowm": {
+  "conf": {},
+  "mode": "update",
+  "steps": [
+   {
+    "batches": [
+     {
+      "batchId": 0,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 2,
+         "numRowsUpdated": 2,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 2,
+        "s": 2,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 20,
+        "ws": 10
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 1,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 3,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 12,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 1,
+      "progress": {
+       "numInputRows": 4,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 3,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 4,
+        "s": 4,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 2,
+        "s": 2,
+        "we": 20,
+        "ws": 10
+       },
+       {
+        "c": 1,
+        "s": 1,
+        "we": 30,
+        "ws": 20
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 8,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 5,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 15,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 25,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 2,
+      "progress": {
+       "numInputRows": 3,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 3,
+         "numRowsUpdated": 3,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 5,
+        "s": 5,
+        "we": 10,
+        "ws": 0
+       },
+       {
+        "c": 3,
+        "s": 3,
+        "we": 20,
+        "ws": 10
+       },
+       {
+        "c": 2,
+        "s": 2,
+        "we": 30,
+        "ws": 20
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 2,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 14,
+      "v": 1
+     },
+     {
+      "g": null,
+      "k": "a",
+      "t": 21,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [
+     {
+      "batchId": 3,
+      "progress": {
+       "numInputRows": 1,
+       "stateOperators": [
+        {
+         "numRowsDroppedByWatermark": 0,
+         "numRowsRemoved": 0,
+         "numRowsTotal": 4,
+         "numRowsUpdated": 1,
+         "numShufflePartitions": 1,
+         "numStateStoreInstances": 1,
+         "operatorName": "stateStoreSave"
+        }
+       ],
+       "watermark": null
+      },
+      "rows": [
+       {
+        "c": 1,
+        "s": 1,
+        "we": 50,
+        "ws": 40
+       }
+      ]
+     }
+    ],
+    "input": [
+     {
+      "g": null,
+      "k": "a",
+      "t": 40,
+      "v": 1
+     }
+    ]
+   },
+   {
+    "batches": [],
+    "input": null
+   }
+  ]
+ }
+}
