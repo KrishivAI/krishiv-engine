@@ -82,11 +82,39 @@ fn notice_skeleton_exists() {
     assert!(n.contains("Apache Spark"));
 }
 
-#[test]
-#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
-fn pre_push_hook_refuses_main_and_force_pushes() {
-    let script = root().join(".githooks/test-pre-push.sh");
-    let out = Command::new("sh").arg(&script).output().unwrap();
+/// Runs a hook test script as if it came from `git -c remote.origin.pushurl=... push`: git hands that setting to
+/// the hook and everything it starts. The script's pushes must stay in its own temporary remote, not the decoy.
+#[cfg(unix)]
+fn run_hook_script_with_inherited_push_url(name: &str) {
+    let decoy = std::env::temp_dir().join(format!("krishiv-decoy-{}-{name}", std::process::id()));
+    let init = Command::new("git")
+        .args(["init", "-q", "--bare"])
+        .arg(&decoy)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let out = Command::new("sh")
+        .arg(root().join(".githooks").join(name))
+        .env(
+            "GIT_CONFIG_PARAMETERS",
+            format!("'remote.origin.pushurl={}'", decoy.display()),
+        )
+        // Even a script that leaks the setting can only reach local repositories here.
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .output()
+        .unwrap();
+    let refs = Command::new("git")
+        .arg("--git-dir")
+        .arg(&decoy)
+        .arg("for-each-ref")
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&decoy).unwrap();
+    assert!(
+        refs.stdout.is_empty(),
+        "{name} pushed to an inherited remote:\n{}",
+        String::from_utf8_lossy(&refs.stdout)
+    );
     assert!(
         out.status.success(),
         "{}\n{}",
@@ -97,15 +125,14 @@ fn pre_push_hook_refuses_main_and_force_pushes() {
 
 #[test]
 #[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
+fn pre_push_hook_refuses_main_and_force_pushes() {
+    run_hook_script_with_inherited_push_url("test-pre-push.sh");
+}
+
+#[test]
+#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
 fn scope_helper_maps_changed_files_to_packages_and_the_push_skips_work_it_may() {
-    let script = root().join(".githooks/test-scope.sh");
-    let out = Command::new("sh").arg(&script).output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    run_hook_script_with_inherited_push_url("test-scope.sh");
 }
 
 #[test]

@@ -4,6 +4,12 @@
 # Run: sh .githooks/test-scope.sh   (also run by `cargo nextest` via xtask).
 set -eu
 
+# Run from a hook, or under `git -c`, this script inherits git settings (remote.origin.pushurl, GIT_DIR) that would
+# send its pushes to a real repository. Drop them, skip the machine's git config, allow local transport only.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file
+
 hooks=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
