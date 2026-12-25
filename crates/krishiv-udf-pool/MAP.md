@@ -56,11 +56,21 @@ Paths are relative to this crate.
   partition, `fetched_rows` of a simple reader). Spark keeps one reader object per query and sources keep state on it,
   so the planner holds its worker, and one relation task slot, until it is dropped or a call fails (after the reader's
   `stop()`); that worker is never reused. Offsets are Python's JSON text, never parsed here. Failures:
-  `PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR` with Spark's action, `PYTHON_DATA_SOURCE_ERROR` (`initialize source`) for a
+  `PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR` with Spark's action, `PYTHON_DATA_SOURCE_ERROR` (`plan`, `initialize source`) for a
   source without a reader. Python side: `python/krishiv/_udf/stream_source.py`; tests in `tests/sources.rs`
 - `src/stream_adapter.rs` (feature `streaming`) `PythonStreamSource`, a `PythonStream` as `krishiv-stream`'s `StreamSource`:
   one split; `commit` is deferred to the next batch's planning and a restart first plans the empty batch at its start,
   both as Spark does. No session starts such a query yet
+- `src/stream_writes.rs` (P4, `pyds-streaming`) one batch of a streaming write to such a source:
+  `SourceInstance::stream_writer` -> `StreamWriter::write` per partition -> `commit` or `abort` with the pickled
+  messages, each step a call of its own with a writer of its own, as in Spark. `StreamWriteRows` collects a partition's
+  rows first (16 MiB in memory, not reserved, then an unlinked temporary file up to `max_spill_bytes`), so no worker
+  waits for rows that another call of the session has to make. The worker asks for them with `want` (`Worker::source_write`).
+  Python side: `python/krishiv/_udf/stream_sink.py`; tests in `tests/sources.rs`
+- `src/stream_sink.rs` (feature `streaming`) `PythonStreamSink`, the same as `krishiv-stream`'s `StreamSink`, at least once per
+  batch: the messages stay in the sink and `commit` comes before the epoch's manifest, so a failed epoch is written
+  again under its batch id. A failed `write` or `commit` aborts the epoch once; a failed `abort` too gives Spark's
+  "Writing job failed.". No session starts such a query yet
 - `src/source_read.rs` `PartitionRead` and its `BatchSender`: one batch waits in memory for the consumer, and the
   worker makes the next only when that one was taken. A read stalled for `GRACE` while others wait for the pool
   (`CallThreads::contended`) writes its batches to an unlinked temporary file instead, so reads that nobody takes

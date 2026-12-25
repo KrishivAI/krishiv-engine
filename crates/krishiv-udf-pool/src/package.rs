@@ -54,6 +54,10 @@ const FILES: &[(&str, &str)] = &[
         include_str!("../worker/krishiv/_udf/source.py"),
     ),
     (
+        "krishiv/_udf/stream_sink.py",
+        include_str!("../worker/krishiv/_udf/stream_sink.py"),
+    ),
+    (
         "krishiv/_udf/stream_source.py",
         include_str!("../worker/krishiv/_udf/stream_source.py"),
     ),

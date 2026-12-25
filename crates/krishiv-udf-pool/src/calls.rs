@@ -340,6 +340,11 @@ impl CallThreads {
         }
     }
 
+    /// Whether `owner` can run a call beside a relation task it holds open.
+    pub(crate) fn runs_beside_a_task(&self, owner: &Owner) -> bool {
+        self.owner_calls_for(owner) > 1
+    }
+
     /// The most relation task slots one owner holds: one less than the calls it can run, so its scalar calls
     /// always have one, unless it can run only one.
     pub(crate) fn slot_limit(&self) -> usize {

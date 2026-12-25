@@ -48,6 +48,11 @@ crosses the socket: an Arrow IPC stream in a memfd does.
   are answered by ``sourced``, or by ``error`` with the failed call as ``action`` and no ``type`` (after a failure to
   make the reader, with both). ``stream_rows`` (no blob) sends what a simple reader read ahead and ``stream_read``
   (blob: the instance, then the partition) one partition, both as ``read`` does.
+- a streaming write to one (``stream_sink.py``) adds three steps, all answered by ``sourced`` or ``error``:
+  ``stream_writer`` (blob: the pickled instance) makes a batch's writer, the answer's bytes; ``stream_write`` (blob:
+  that writer) writes one partition, asking for its rows with ``want`` as a ``task`` does (``frame`` or ``end``), and
+  answers with the pickled commit message; ``stream_finish`` (blob: the instance, then the messages) commits or
+  aborts the batch, its error with ``action`` alone.
 - EOF on the socket: the worker exits 0.
 
 ``error`` is ``{kind, message}``: ``kind`` ``python`` is an exception raised while loading or running the UDF
@@ -220,7 +225,18 @@ class _Udtf:
 #: The eval type a Python data source's class is loaded under (none of Spark's).
 SOURCE_EVAL_TYPE = -1
 #: The steps of a ``source`` message.
-SOURCE_STEPS = ("create", "plan", "read", "stream_open", "stream_call", "stream_rows", "stream_read")
+SOURCE_STEPS = (
+    "create",
+    "plan",
+    "read",
+    "stream_open",
+    "stream_call",
+    "stream_rows",
+    "stream_read",
+    "stream_writer",
+    "stream_write",
+    "stream_finish",
+)
 
 
 class _Source:
@@ -440,6 +456,7 @@ class _Worker:
         set_runner_conf(conf)
         blob = data.slice(0, blob_len).to_pybytes()
         if step.startswith("stream_"):
+            from krishiv._udf import stream_sink as sinks
             from krishiv._udf import stream_source as streams
 
             if step in ("stream_call", "stream_rows") and self.planner is None:
@@ -462,6 +479,15 @@ class _Worker:
             answer, made = steps.plan(blob, request)
         elif step == "stream_open":
             self.planner = streams.Planner(blob, request)
+            answer, made = {}, b""
+        elif step == "stream_writer":
+            answer, made = {}, sinks.make(blob, request)
+        elif step == "stream_write":
+            # The writer sends no batches of its own, so nothing waits in these results.
+            frames = _Frames(self.sock, _Results(self.sock, 0, False))
+            answer, made = {}, sinks.write(blob, request, frames.next)
+        elif step == "stream_finish":
+            sinks.finish(blob, request)
             answer, made = {}, b""
         else:
             answer, made = self.planner.call(request)

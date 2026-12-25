@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Decimal128Type, Int64Type, TimestampMicrosecondType};
-use arrow_array::{Array as _, RecordBatch};
+use arrow_array::{Array as _, ArrayRef, Int64Array, RecordBatch, StringViewArray};
 use arrow_schema::DataType as ArrowType;
 use futures::executor::block_on;
 use futures::{StreamExt as _, TryStreamExt as _};
@@ -29,7 +29,7 @@ use krishiv_io::{ColumnPath, ScalarValue};
 use krishiv_types::{DataType, StructField, StructType};
 use krishiv_udf_pool::{
     Launcher, Owner, PartitionRead, Pool, PoolConfig, PythonStream, SessionUdfs, SourceInstance,
-    SourcePayload, SourceRead, SourceReadLimits, StreamTrigger,
+    SourcePayload, SourceRead, SourceReadLimits, StreamTrigger, StreamWriteRows,
 };
 
 /// The child entry: run as the trampoline when started with `--` and spec arguments.
@@ -737,7 +737,11 @@ fn a_stream_reader_s_failure_names_the_call_and_ends_the_planner() {
     );
     let e = open_stream(&udfs, &none).unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::PythonDataSourceError);
-    assert!(e.to_string().contains("initialize source"), "{e}");
+    let text = e.to_string();
+    assert!(
+        text.contains("Failed to plan Python data source initialize source: "),
+        "{text}"
+    );
 }
 
 #[test]
@@ -782,15 +786,199 @@ fn a_stream_needs_a_worker_beside_its_reads() {
     assert_eq!(e.error_class(), ErrorClass::KrishivPythonWorkerLimit);
     let start = block_on(first.initial_offset()).expect("the first goes on");
     assert_eq!(start, r#"{"n": 0}"#);
+    drop(first);
+
+    let mut config = PoolConfig::default();
+    config.max_per_session = 1;
+    let (_pool, udfs) = udfs_with(&python, config);
+    let e = open_stream(&udfs, &source).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivPythonWorkerLimit,
+        "no worker for its reads"
+    );
+}
+
+/// A source whose streaming writer (of class `base`) returns the types and values it saw as its message. `write` runs
+/// before that, `finish` in `commit` and `abort` with their name `how`, the batch id `b` and the messages' texts `m`.
+fn writing(python: &Path, base: &str, write: &str, finish: &str) -> SourcePayload {
+    payload(
+        python,
+        &format!(
+            "class M(WriterCommitMessage):\n  def __init__(self, text): self.text = text\n\
+             class W({base}):\n  def __init__(self, overwrite): self.overwrite = overwrite\n  \
+             def write(self, rows):\n    seen = []\n    for r in rows:\n      {write}\n      \
+             seen.append(r.to_pydict() if hasattr(r, 'to_pydict') else r)\n    \
+             return M(f'{{self.overwrite}} {{seen}}')\n  \
+             def finish(self, how, m, b):\n    m = [x and x.text for x in m]\n    {finish}\n  \
+             def commit(self, messages, batchId): self.finish('commit', messages, batchId)\n  \
+             def abort(self, messages, batchId): self.finish('abort', messages, batchId)\n\
+             class S(DataSource):\n  @classmethod\n  def name(cls): return 'demo'\n  \
+             def schema(self): return 'a bigint, s string'\n  \
+             def streamWriter(self, schema, overwrite): return W(overwrite)"
+        ),
+    )
+}
+
+const TELL: &str = "raise ValueError(f'{how} {b} {m}')";
+
+fn pairs(rows: &[(i64, &str)]) -> RecordBatch {
+    let numbers: ArrayRef = Arc::new(Int64Array::from_iter_values(rows.iter().map(|r| r.0)));
+    let texts: ArrayRef = Arc::new(StringViewArray::from_iter_values(rows.iter().map(|r| r.1)));
+    // The query's own names: the writer sees the schema's.
+    RecordBatch::try_from_iter([("x", numbers), ("y", texts)]).expect("batch")
+}
+
+fn to_write(
+    instance: &SourceInstance,
+    limits: SourceReadLimits,
+    batches: &[RecordBatch],
+) -> Result<StreamWriteRows, KrishivError> {
+    let mut rows = StreamWriteRows::new(instance, limits);
+    batches.iter().try_for_each(|b| rows.push(b))?;
+    Ok(rows)
+}
+
+#[test]
+fn a_stream_batch_is_written_by_partition_and_finished_with_the_messages() {
+    let Some(python) = python() else { return };
+    let (_pool, udfs) = udfs(&python);
+    let source = writing(&python, "DataSourceStreamWriter", "pass", TELL);
+    let instance = create(&udfs, &source, &[]).expect("create");
+    let writer = block_on(instance.stream_writer(true)).expect("writer");
+    let write = |batches: &[RecordBatch]| {
+        let rows = to_write(&instance, limits(), batches).expect("rows");
+        block_on(writer.write(rows)).expect("write")
+    };
+    let first = write(&[pairs(&[(1, "x"), (2, "y"), (3, "z")]), pairs(&[])]);
+    let empty = write(&[]);
+    let messages = [Some(first), None, Some(empty)];
+    let e = block_on(writer.commit(7, &messages)).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::PythonStreamingDataSourceRuntimeError
+    );
+    let text = e.to_string();
+    assert!(text.contains("perform commit"), "{text}");
+    assert!(
+        text.contains(
+            "commit 7 [\"True [Row(a=1, s='x'), Row(a=2, s='y'), Row(a=3, s='z')]\", None, 'True []']"
+        ),
+        "{text}"
+    );
+    let text = block_on(writer.abort(8, &[None])).unwrap_err().to_string();
+    assert!(
+        text.contains("perform abort") && text.contains("abort 8 [None]"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_arrow_stream_writer_gets_batches_of_at_most_the_limit_s_rows() {
+    let Some(python) = python() else { return };
+    let (_pool, udfs) = udfs(&python);
+    let source = writing(&python, "DataSourceStreamArrowWriter", "pass", TELL);
+    let instance = create(&udfs, &source, &[]).expect("create");
+    let writer = block_on(instance.stream_writer(false)).expect("writer");
+    let rows = to_write(
+        &instance,
+        limits(),
+        &[pairs(&[(1, "x"), (2, "y"), (3, "z")])],
+    );
+    let message = block_on(writer.write(rows.expect("rows"))).expect("write");
+    let text = block_on(writer.commit(0, &[Some(message)]))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        text.contains("False [{'a': [1, 2], 's': ['x', 'y']}, {'a': [3], 's': ['z']}]"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_stream_write_s_failures_have_spark_s_classes() {
+    let Some(python) = python() else { return };
+    let (_pool, udfs) = udfs(&python);
+    let failed = |source: &SourcePayload| {
+        let instance = create(&udfs, source, &[]).expect("create");
+        let writer = block_on(instance.stream_writer(false))?;
+        let rows = to_write(&instance, limits(), &[pairs(&[(1, "x"), (2, "y")])])?;
+        block_on(writer.write(rows)).map(drop)
+    };
+    let raising = writing(
+        &python,
+        "DataSourceStreamWriter",
+        "raise ValueError('write failed')",
+        "pass",
+    );
+    let (kind, text) = class(&failed(&raising).unwrap_err());
+    assert_eq!(kind, ErrorClass::PythonException, "{text}");
+    assert!(text.contains("ValueError: write failed"), "{text}");
+
+    // It answers before it was given every row, and the worker goes on.
+    let early = writing(&python, "DataSourceStreamWriter", "return 'text'", "pass");
+    let (kind, text) = class(&failed(&early).unwrap_err());
+    assert_eq!(kind, ErrorClass::PythonException, "{text}");
+    assert!(
+        text.contains("'WriterCommitMessage' as the return type of the `write` method")
+            && text.contains("str"),
+        "{text}"
+    );
+
+    let none = counting(&python, "");
+    let (kind, text) = class(&failed(&none).unwrap_err());
+    assert_eq!(kind, ErrorClass::PythonDataSourceError, "{text}");
+    assert!(
+        text.contains("initialize Python data source writer"),
+        "{text}"
+    );
+    let other = writing(&python, "object", "pass", "pass");
+    let (kind, text) = class(&failed(&other).unwrap_err());
+    assert_eq!(kind, ErrorClass::PythonDataSourceError, "{text}");
+    assert!(
+        text.contains("an instance of DataSourceStreamWriter"),
+        "{text}"
+    );
+}
+
+#[test]
+fn rows_past_the_memory_bound_go_through_a_bounded_file_in_order() {
+    let Some(python) = python() else { return };
+    let (_pool, udfs) = udfs(&python);
+    let source = payload(
+        &python,
+        "class M(WriterCommitMessage):\n  def __init__(self, n): self.n = n\n\
+         class W(DataSourceStreamWriter):\n  def write(self, rows):\n    n = 0\n    \
+         for r in rows:\n      assert (r.a, len(r.s)) == (n, 1 << 20), r.a\n      n += 1\n    return M(n)\n  \
+         def commit(self, messages, batchId): raise ValueError(f'{messages[0].n} rows')\n\
+         class S(DataSource):\n  @classmethod\n  def name(cls): return 'demo'\n  \
+         def schema(self): return 'a bigint, s string'\n  \
+         def streamWriter(self, schema, overwrite): return W()",
+    );
+    let instance = create(&udfs, &source, &[]).expect("create");
+    let long = "x".repeat(1 << 20);
+    let batches: Vec<_> = (0..24).map(|n| pairs(&[(n, long.as_str())])).collect();
+    let e = to_write(&instance, limits(), &batches).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivPythonDataSourceLimit);
+
+    let mut wide = limits();
+    wide.max_spill_bytes = 1 << 30;
+    let rows = to_write(&instance, wide, &batches).expect("rows");
+    let writer = block_on(instance.stream_writer(false)).expect("writer");
+    let message = block_on(writer.write(rows)).expect("write");
+    let e = block_on(writer.commit(0, &[Some(message)])).unwrap_err();
+    assert!(e.to_string().contains("24 rows"), "{e}");
 }
 
 #[cfg(feature = "streaming")]
 mod runtime {
     use std::collections::BTreeMap;
 
+    use krishiv_stream::sink::{Delivery, StreamCommit, StreamCommitOutcome, StreamSink as _};
     use krishiv_stream::source::{ReadLimit, SplitEvent, StreamSource as _};
-    use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
-    use krishiv_udf_pool::PythonStreamSource;
+    use krishiv_types::batch::Batch;
+    use krishiv_types::stream::{EpochId, QueryId, SinkId, SourceId, SourceOffset, SplitId};
+    use krishiv_udf_pool::{PythonStreamSink, PythonStreamSource};
 
     use super::*;
 
@@ -822,7 +1010,7 @@ mod runtime {
         let payload = counting(&python, "");
         let open = || {
             let stream = open_stream(&udfs, &payload).expect("open");
-            PythonStreamSource::new(SourceId(0), stream)
+            PythonStreamSource::new(SourceId(0), stream).expect("source")
         };
         let text = |o: &SourceOffset| String::from_utf8(o.bytes.to_vec()).expect("text");
 
@@ -847,5 +1035,162 @@ mod runtime {
         let next = block_on(source.latest_offset(&at(&first), &ReadLimit::All)).expect("latest");
         let log = text(&next[&SplitId::new("0")]);
         assert!(log.contains(r#"[["plan", 2, 2]]"#), "{log}");
+        drop(source);
+
+        // A repeated batch is planned after the empty batch at its end.
+        let source = open();
+        let split = SplitId::new("0");
+        let units = block_on(source.read_units(split.clone(), first, Some(second.clone())));
+        assert_eq!(units.expect("units").len(), 2);
+        let next = block_on(source.latest_offset(&at(&second), &ReadLimit::All)).expect("latest");
+        let log = text(&next[&split]);
+        assert!(log.contains(r#"[["plan", 4, 4], ["plan", 2, 4]]"#), "{log}");
+    }
+
+    #[test]
+    fn available_now_is_refused_until_a_source_can_take_several_batches() {
+        let Some(python) = python() else { return };
+        let (_pool, udfs) = udfs(&python);
+        let instance = create(&udfs, &counting(&python, ""), &[]).expect("create");
+        let stream = block_on(instance.open_stream(StreamTrigger::AvailableNow, limits()));
+        let e = PythonStreamSource::new(SourceId(0), stream.expect("open")).unwrap_err();
+        assert!(e.to_string().contains("AvailableNow"), "{e}");
+    }
+
+    /// Writes `epoch` with two tasks, the second without rows, and commits it.
+    fn epoch(sink: &PythonStreamSink, epoch: u64) -> Result<StreamCommitOutcome, KrishivError> {
+        let mut tasks = [sink.task_writer(0), sink.task_writer(1)];
+        block_on(tasks[0].write(&Batch::new(pairs(&[(1, "x")]))))?;
+        for task in &mut tasks {
+            block_on(task.prepare(EpochId(epoch)))?;
+        }
+        commit(sink, epoch)
+    }
+
+    fn commit(sink: &PythonStreamSink, epoch: u64) -> Result<StreamCommitOutcome, KrishivError> {
+        block_on(sink.commit(
+            StreamCommit {
+                query_id: QueryId(1),
+                sink_id: SinkId::default_single(),
+                c: EpochId(epoch),
+                committed_through: None,
+                recovered: false,
+                recovered_set_has_files: false,
+            },
+            Vec::new(),
+        ))
+    }
+
+    fn sink(udfs: &SessionUdfs, source: &SourcePayload) -> PythonStreamSink {
+        let instance = create(udfs, source, &[]).expect("create");
+        PythonStreamSink::new(SinkId::default_single(), instance, false, limits())
+    }
+
+    #[test]
+    fn an_epoch_is_committed_once_with_every_task_s_message() {
+        let Some(python) = python() else { return };
+        let (_pool, udfs) = udfs(&python);
+        let check =
+            "assert (how, m) == ('commit', [\"False [Row(a=1, s='x')]\", 'False []']), (how, m)";
+        let source = writing(&python, "DataSourceStreamWriter", "pass", check);
+        let sink = sink(&udfs, &source);
+        assert_eq!(sink.delivery(), Delivery::AtLeastOnceBatch);
+        for n in 0..2 {
+            assert_eq!(
+                epoch(&sink, n).expect("commit"),
+                StreamCommitOutcome::Committed
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_epoch_is_aborted_and_can_be_written_again_after_a_restart() {
+        let Some(python) = python() else { return };
+        let (_pool, udfs) = udfs(&python);
+        // Commit fails, abort does not: the query fails with the commit's error.
+        let source = writing(
+            &python,
+            "DataSourceStreamWriter",
+            "pass",
+            "assert how == 'abort' and b == 3 and len(m) == 2, f'{how} {b} failed'",
+        );
+        let sink = sink(&udfs, &source);
+        let e = epoch(&sink, 3).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::PythonStreamingDataSourceRuntimeError
+        );
+        assert!(e.to_string().contains("commit 3 failed"), "{e}");
+        let e = commit(&sink, 3).unwrap_err();
+        assert!(e.to_string().contains("aborted"), "{e}");
+        block_on(sink.recover(QueryId(1), &SinkId::default_single(), 1, None, None, &[]))
+            .expect("recover");
+        let e = epoch(&sink, 3).unwrap_err();
+        assert!(
+            e.to_string().contains("commit 3 failed"),
+            "written again: {e}"
+        );
+    }
+
+    #[test]
+    fn a_failed_write_aborts_with_none_for_the_task_and_a_failed_abort_is_spark_s_error() {
+        let Some(python) = python() else { return };
+        let (_pool, udfs) = udfs(&python);
+        let raising = |finish: &str| {
+            let write = "raise ValueError('write failed')";
+            writing(&python, "DataSourceStreamWriter", write, finish)
+        };
+        let quiet = raising("assert (how, b, m) == ('abort', 5, [None, None]), (how, b, m)");
+        let e = epoch(&sink(&udfs, &quiet), 5).unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::PythonException, "{e}");
+        assert!(e.to_string().contains("write failed"), "{e}");
+        let sink = sink(&udfs, &raising(TELL));
+        let e = epoch(&sink, 5).unwrap_err();
+        assert!(e.to_string().contains("Writing job failed"), "{e}");
+        let late = block_on(sink.task_writer(1).prepare(EpochId(5))).unwrap_err();
+        assert!(late.to_string().contains("aborted"), "{late}");
+    }
+
+    #[test]
+    fn tasks_that_fail_together_abort_once_and_wait_for_it() {
+        let Some(python) = python() else { return };
+        let (_pool, udfs) = udfs(&python);
+        // Each failure is the abort's: the second task waited for the one abort.
+        let source = writing(
+            &python,
+            "DataSourceStreamWriter",
+            "raise ValueError('write failed')",
+            "import time; time.sleep(1); raise ValueError('abort failed')",
+        );
+        let sink = sink(&udfs, &source);
+        let mut tasks = [sink.task_writer(0), sink.task_writer(1)];
+        for task in &mut tasks {
+            block_on(task.write(&Batch::new(pairs(&[(1, "x")])))).expect("held");
+        }
+        let [a, b] = &mut tasks;
+        let (a, b) = block_on(futures::future::join(
+            a.prepare(EpochId(0)),
+            b.prepare(EpochId(0)),
+        ));
+        for e in [a.unwrap_err(), b.unwrap_err()] {
+            assert!(e.to_string().contains("Writing job failed"), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_batch_that_a_task_has_not_written_is_not_committed() {
+        let Some(python) = python() else { return };
+        let (_pool, udfs) = udfs(&python);
+        let source = writing(&python, "DataSourceStreamWriter", "pass", "pass");
+        let sink = sink(&udfs, &source);
+        let mut tasks = [sink.task_writer(0), sink.task_writer(1)];
+        block_on(tasks[0].prepare(EpochId(0))).expect("written");
+        let e = commit(&sink, 0).unwrap_err();
+        assert!(e.to_string().contains("before every task wrote it"), "{e}");
+        block_on(tasks[1].prepare(EpochId(0))).expect("written");
+        assert_eq!(
+            commit(&sink, 0).expect("commit"),
+            StreamCommitOutcome::Committed
+        );
     }
 }

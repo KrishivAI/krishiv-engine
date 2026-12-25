@@ -8,6 +8,8 @@
 //! - A restarted query first plans the empty batch at its start offset: a simple reader before Spark 4.2 learns from
 //!   that call where to go on.
 //!
+//! - A batch repeated after a restart is planned after the empty batch at its end.
+//!
 //! One difference: `initialOffset` comes before the first `latestOffset`, and once.
 
 use std::collections::BTreeMap;
@@ -24,7 +26,7 @@ use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
 
 use crate::source_read::PartitionRead;
 use crate::sources::internal;
-use crate::streams::PythonStream;
+use crate::streams::{PythonStream, StreamTrigger};
 
 const SPLIT: &str = "0";
 /// Offset format 1: the offset's JSON text in UTF-8.
@@ -32,6 +34,8 @@ const OFFSET_VERSION: u16 = 1;
 /// Unit format 1: a byte (1: the rows were read ahead), the start and end offsets, each behind its length (4 bytes,
 /// little endian), and the pickled partition.
 const UNIT_VERSION: u16 = 1;
+/// The most bytes the offsets in one batch's units may take together; no reservation counts them.
+const MAX_UNIT_OFFSETS: usize = 64 << 20;
 
 /// A Python data source's streaming reader as a source of a query.
 #[derive(Debug)]
@@ -52,14 +56,22 @@ struct State {
 
 impl PythonStreamSource {
     /// The source `id` of a query, read through `stream`.
-    #[must_use]
-    pub fn new(id: SourceId, stream: PythonStream) -> Self {
-        Self {
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a stream opened for [`StreamTrigger::AvailableNow`]: `StreamSource` cannot say yet that a
+    /// source takes several batches under it, so the query would end after the reader's first limited batch.
+    pub fn new(id: SourceId, stream: PythonStream) -> Result<Self> {
+        if stream.trigger() == StreamTrigger::AvailableNow {
+            return Err(internal(
+                "Trigger.AvailableNow over a Python streaming data source is not supported yet",
+            ));
+        }
+        Ok(Self {
             id,
             schema: stream.instance().arrow_schema(),
             stream,
             state: Mutex::default(),
-        }
+        })
     }
 
     fn state<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
@@ -96,8 +108,19 @@ impl PythonStreamSource {
         if let Some(end) = self.state(|s| s.commit.take()) {
             self.stream.commit(&end).await?;
         }
+        if !self.state(|s| std::mem::replace(&mut s.placed, true)) {
+            self.stream.plan_batch(to, to).await?;
+        }
         let batch = self.stream.plan_batch(from, to).await?;
-        self.state(|s| s.placed = true);
+        // Each unit repeats the offsets, whose size the user's code chose.
+        let units = (from.len() + to.len()).saturating_mul(batch.partitions.len());
+        if units > MAX_UNIT_OFFSETS {
+            return Err(internal(&format!(
+                "the offsets of a Python streaming source take {units} bytes over the batch's {} partitions, over \
+                 the bound of {MAX_UNIT_OFFSETS} bytes",
+                batch.partitions.len()
+            )));
+        }
         batch
             .partitions
             .iter()

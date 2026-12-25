@@ -18,7 +18,8 @@ from typing import Any
 
 from krishiv._udf.source import SourceError, _schema, output_batches
 
-INITIALIZE = ("initialize", "source")
+#: Spark's names, as its message has them: "Failed to plan Python data source initialize source".
+INITIALIZE = ("plan", "initialize source")
 
 
 class StreamError(Exception):

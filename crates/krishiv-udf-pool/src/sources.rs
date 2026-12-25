@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
+use arrow_array::RecordBatch;
 use arrow_buffer::Buffer;
 use arrow_schema::{Schema, SchemaRef};
 use futures::channel::oneshot;
@@ -36,7 +37,7 @@ use crate::artifacts::ArtifactSet;
 use crate::pool::{Owner, Pool};
 use crate::runtime::{CallState, CancelOnDrop, NEXT_PAYLOAD, Registered, with_worker};
 use crate::source_read::{PartitionRead, SpillTo, partition_read};
-use crate::worker::PythonPayload;
+use crate::worker::{PythonPayload, Worker};
 
 /// The eval type a data source's class is loaded under (`pool_worker.py` `SOURCE_EVAL_TYPE`; none of Spark's).
 const SOURCE_EVAL_TYPE: i32 = -1;
@@ -425,12 +426,40 @@ pub(crate) struct StepAnswer {
 
 impl Host {
     /// Runs `step` over `blob` and `request` on a worker (see the module doc).
-    fn step(
+    pub(crate) fn step(
         self: &Arc<Self>,
         step: &'static str,
         blob: Buffer,
-        mut request: Value,
+        request: Value,
         max: u64,
+    ) -> BoxFuture<'static, Result<StepAnswer, KrishivError>> {
+        self.run(request, move |worker, host, request| {
+            worker.source_step(&host.registered, step, blob.as_slice(), request, max)
+        })
+    }
+
+    /// Runs `step`, which writes `rows`, as [`Self::step`] does.
+    pub(crate) fn write_step(
+        self: &Arc<Self>,
+        step: &'static str,
+        blob: Buffer,
+        request: Value,
+        mut rows: impl Iterator<Item = Result<RecordBatch, KrishivError>> + Send + 'static,
+        max: u64,
+    ) -> BoxFuture<'static, Result<StepAnswer, KrishivError>> {
+        self.run(request, move |worker, host, request| {
+            let blob = blob.as_slice();
+            worker.source_write(&host.registered, step, blob, request, &mut rows, max)
+        })
+    }
+
+    /// Runs `body` with `request` and the session's conf on a worker, as a call of its own.
+    fn run(
+        self: &Arc<Self>,
+        mut request: Value,
+        body: impl FnOnce(&mut Worker, &Host, &Value) -> Result<StepAnswer, KrishivError>
+        + Send
+        + 'static,
     ) -> BoxFuture<'static, Result<StepAnswer, KrishivError>> {
         request["conf"] = json!(*self.conf);
         let (done, result) = oneshot::channel();
@@ -446,9 +475,7 @@ impl Host {
                     &host.registered,
                     &host.artifacts,
                     &call,
-                    |worker| {
-                        worker.source_step(&host.registered, step, blob.as_slice(), &request, max)
-                    },
+                    |worker| body(worker, &host, &request),
                 );
                 let _ = done.send(answer);
             }),

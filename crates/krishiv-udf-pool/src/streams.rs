@@ -70,6 +70,7 @@ enum Command {
 /// unchanged. Dropping it kills the reader's worker, without a call of `stop()`.
 pub struct PythonStream {
     instance: SourceInstance,
+    trigger: StreamTrigger,
     limits: SourceReadLimits,
     commands: Sender<Command>,
     _cancel: CancelOnDrop,
@@ -96,7 +97,13 @@ impl SourceInstance {
         limits: SourceReadLimits,
     ) -> BoxFuture<'static, Result<PythonStream, KrishivError>> {
         let host = Arc::clone(&self.host);
-        let Some(slot) = host.pool.calls().try_take_now(&host.owner) else {
+        // The reads and writes of the query need a worker beside the planner's.
+        let calls = host.pool.calls();
+        let slot = calls
+            .runs_beside_a_task(&host.owner)
+            .then(|| calls.try_take_now(&host.owner))
+            .flatten();
+        let Some(slot) = slot else {
             let e = host.pool.worker_limit(
                 "A streaming query that reads a Python data source",
                 2,
@@ -159,6 +166,7 @@ impl SourceInstance {
             result.await.unwrap_or_else(|_| Err(ended()))?;
             Ok(PythonStream {
                 instance,
+                trigger,
                 limits,
                 commands,
                 _cancel: cancel,
@@ -230,6 +238,12 @@ impl PythonStream {
         &self.instance
     }
 
+    /// The trigger the reader was made for.
+    #[must_use]
+    pub fn trigger(&self) -> StreamTrigger {
+        self.trigger
+    }
+
     fn call(&self, request: Value) -> BoxFuture<'static, Result<StepAnswer, KrishivError>> {
         let (reply, answer) = oneshot::channel();
         if self.commands.send(Command::Call(request, reply)).is_err() {
@@ -279,6 +293,12 @@ impl PythonStream {
                 .map(|(from, to)| bytes.get(*from..*to).map(Arc::from))
                 .collect::<Option<Vec<_>>>()
                 .ok_or_else(|| internal("a stream's partition outside its answer"))?;
+            if answer.json.fetched && partitions.len() != 1 {
+                // Each partition would give the batch's rows again.
+                return Err(internal(
+                    "the Python worker read a batch ahead that is not one partition",
+                ));
+            }
             Ok(StreamBatch {
                 partitions,
                 fetched: answer.json.fetched,

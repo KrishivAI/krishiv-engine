@@ -385,7 +385,8 @@ impl Worker {
     /// Runs `step` of loaded data source `source` (wire `source`) over `blob` and the JSON `request`, both in a
     /// sealed memfd, and returns the answer's two parts, at most `max` bytes in all. A Python failure is
     /// `PYTHON_DATA_SOURCE_ERROR` when the worker names the action that failed and its type (`create`, `plan`,
-    /// `stream_open`), `PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR` with an action alone (a stream reader's call), else
+    /// `stream_open`, `stream_writer`), `PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR` with an action alone (a stream
+    /// reader's call, a batch's commit or abort), else
     /// `PYTHON_EXCEPTION`. The worker stays usable. The rows of a read come through [`Self::start_source_read`].
     pub(crate) fn source_step(
         &mut self,
@@ -395,12 +396,59 @@ impl Worker {
         request: &Value,
         max: u64,
     ) -> Result<StepAnswer, KrishivError> {
-        // An instance or a reader over its bound, as the step's failure.
+        let (header, file) = self.source_message(source, step, blob, request)?;
+        let reply = self.exchange(&header, &file)?;
+        self.source_answer(step, reply, max)
+    }
+
+    /// Runs `step`, a write to loaded data source `source`, as [`Self::source_step`] does, and gives the worker the
+    /// batches of `rows` as it asks for them. It may answer before the last one.
+    pub(crate) fn source_write(
+        &mut self,
+        source: &Registered,
+        step: &str,
+        blob: &[u8],
+        request: &Value,
+        rows: &mut dyn Iterator<Item = Result<RecordBatch, KrishivError>>,
+        max: u64,
+    ) -> Result<StepAnswer, KrishivError> {
+        let (header, file) = self.source_message(source, step, blob, request)?;
+        let mut reply = self.exchange(&header, &file)?;
+        let mut ended = false;
+        while reply.kind() == "want" {
+            if ended || !reply.fds.is_empty() {
+                return Err(self.broke("a frame asked for after the end, or with a descriptor"));
+            }
+            let frame = match rows.next().transpose() {
+                Ok(Some(batch)) => Frame::Batch { side: 0, batch },
+                Ok(None) => Frame::End,
+                Err(e) => {
+                    // It waits for a frame that never comes.
+                    self.abandon();
+                    return Err(e);
+                }
+            };
+            ended = matches!(frame, Frame::End);
+            self.send_frame(&frame)?;
+            reply = self.receive()?;
+        }
+        self.source_answer(step, reply, max)
+    }
+
+    /// What the worker's answer `reply` to `step` holds, at most `max` bytes.
+    fn source_answer(
+        &mut self,
+        step: &str,
+        mut reply: Message,
+        max: u64,
+    ) -> Result<StepAnswer, KrishivError> {
+        // An instance, a reader, a writer or a commit message over its bound, as the step's failure.
         let too_large = |held: u64, max: u64| {
-            let (action, what) = if step == "create" {
-                ("create", "instance")
-            } else {
-                ("generate", "read partitions")
+            let (action, what) = match step {
+                "create" => ("create", "instance"),
+                "stream_writer" => ("initialize", "writer"),
+                "stream_write" => ("generate", "commit message"),
+                _ => ("generate", "read partitions"),
             };
             KrishivError::from(PythonDataSourceError {
                 action: action.to_owned(),
@@ -410,8 +458,6 @@ impl Worker {
                 ),
             })
         };
-        let (header, file) = self.source_message(source, step, blob, request)?;
-        let mut reply = self.exchange(&header, &file)?;
         match reply.kind() {
             "sourced" => {}
             "error"
@@ -618,6 +664,11 @@ impl Worker {
                 self.server_failure(&e.to_string())
             });
         }
+        self.receive()
+    }
+
+    /// Waits for the worker's next message.
+    fn receive(&mut self) -> Result<Message, KrishivError> {
         match wire::recv(self.control.as_fd()) {
             Ok(Some(msg)) => Ok(msg),
             Ok(None) => Err(self.exited("while it ran a UDF")),

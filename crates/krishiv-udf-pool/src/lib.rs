@@ -41,6 +41,10 @@ mod source_read;
 mod sources;
 #[cfg(all(target_os = "linux", feature = "streaming"))]
 mod stream_adapter;
+#[cfg(all(target_os = "linux", feature = "streaming"))]
+mod stream_sink;
+#[cfg(target_os = "linux")]
+mod stream_writes;
 #[cfg(target_os = "linux")]
 mod streams;
 #[cfg(target_os = "linux")]
@@ -67,6 +71,10 @@ pub use source_read::PartitionRead;
 pub use sources::{SourceClass, SourceInstance, SourcePayload, SourceRead, SourceReadLimits};
 #[cfg(all(target_os = "linux", feature = "streaming"))]
 pub use stream_adapter::PythonStreamSource;
+#[cfg(all(target_os = "linux", feature = "streaming"))]
+pub use stream_sink::PythonStreamSink;
+#[cfg(target_os = "linux")]
+pub use stream_writes::{StreamCommitMessage, StreamWriteRows, StreamWriter};
 #[cfg(target_os = "linux")]
 pub use streams::{PythonStream, StreamBatch, StreamTrigger};
 #[cfg(target_os = "linux")]

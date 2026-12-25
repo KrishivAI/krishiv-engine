@@ -14,7 +14,7 @@ publish = true
 workspace = true
 
 [features]
-# `PythonStreamSource`: a Python data source as a source of the streaming runtime.
+# `PythonStreamSource` and `PythonStreamSink`: a Python data source as a source or sink of the streaming runtime.
 streaming = ["dep:krishiv-stream"]
 
 [dependencies]
