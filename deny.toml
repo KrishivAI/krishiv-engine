@@ -146,7 +146,11 @@ deny = [
     # build time and its dependencies are not linked into any Krishiv binary), and `iceberg`
     # (iceberg-rust's own error type wraps anyhow; ADR 0028 update 2026-10-17, verified
     # with the skip-tree; Krishiv code never names anyhow and maps iceberg errors to its own).
-    { crate = "anyhow", wrappers = ["codspeed", "prost-derive", "iceberg"], reason = "libraries use thiserror (ADR 0028)" },
+    # `wasmtime-environ` and `wasmprinter` (both pulled in by wasmtime, whose error type can wrap
+    # anyhow): only `krishiv-ext-wasm`, which is behind a feature no artifact turns on, and which
+    # maps wasmtime errors to its own (ADR 0022 update 2026-12-22; owner decision 2026-12-25:
+    # the exception is for wasmtime's crates only).
+    { crate = "anyhow", wrappers = ["codspeed", "prost-derive", "iceberg", "wasmtime-environ", "wasmprinter"], reason = "libraries use thiserror (ADR 0028)" },
     # OpenDAL stays off every path (design/P3-lakehouse.md §5.1): iceberg file access goes
     # through Krishiv's own StorageFactory over krishiv-io, never iceberg-storage-opendal.
     { crate = "opendal", reason = "iceberg file access goes through krishiv-io (P3 lakehouse §5.1)" },

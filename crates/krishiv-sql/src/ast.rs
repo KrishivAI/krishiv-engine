@@ -556,10 +556,10 @@ pub enum SqlSecurity {
     Definer,
 }
 
-/// What follows `RETURN` in a [`CreateFunction`].
+/// What follows `RETURN` in a [`CreateFunction`], or `AS` when its `LANGUAGE` is not SQL.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FunctionBody {
-    /// An expression or a query.
+    /// An expression, a query or another language's source.
     pub kind: FunctionBodyKind,
     /// Source text of the body, which the function's plan keeps so errors
     /// raised while the function is used point into it.
@@ -575,6 +575,9 @@ pub enum FunctionBodyKind {
     /// `RETURN query`: a table function's body (a scalar function's is a
     /// scalar subquery).
     Query(Box<Query>),
+    /// `LANGUAGE name ... AS $$...$$` (Krishiv): the source of a function in
+    /// another language, or its base64 module, exactly as written.
+    Source(String),
 }
 
 /// `CREATE [OR REPLACE] FUNCTION [IF NOT EXISTS] name AS 'python' USING PYTHON 'registered'`:

@@ -6,7 +6,7 @@
 use super::*;
 use krishiv_common::config::ARROW_MAX_RECORDS_PER_BATCH;
 use krishiv_common::error::{KrishivError, KrishivUdfNotAvailable};
-use krishiv_plan::{ExprNode, FunctionId, ResolvedExpr};
+use krishiv_plan::{ExprNode, FunctionId, PythonEvalType, ResolvedExpr};
 use krishiv_types::DataType;
 use krishiv_types::arrow::client_arrow_type;
 
@@ -35,6 +35,14 @@ impl WorkerContext {
     #[must_use]
     pub fn with_python_udfs(mut self, runtime: Arc<dyn UdfRuntime>) -> Self {
         self.python = Some(runtime);
+        self
+    }
+
+    /// The same context calling WebAssembly UDFs through `runtime`. A plan
+    /// calling one without it fails with `KRISHIV_UDF_NOT_AVAILABLE`.
+    #[must_use]
+    pub fn with_wasm_udfs(mut self, runtime: Arc<dyn UdfRuntime>) -> Self {
+        self.wasm = Some(runtime);
         self
     }
 }
@@ -99,14 +107,39 @@ impl Instantiation<'_> {
             let ExprNode::Resolved(ResolvedExpr::Function(f)) = &c.call.node else {
                 return Err(internal("a PythonEval call is not a function".to_owned()));
             };
-            let FunctionId::PythonUdf {
-                name,
-                version,
-                eval_type,
-                thread_safe,
-            } = &f.id
-            else {
-                return Err(internal("a PythonEval call is not a Python UDF".to_owned()));
+            let (runtime, name, version, eval_type, thread_safe, digest) = match &f.id {
+                FunctionId::PythonUdf {
+                    name,
+                    version,
+                    eval_type,
+                    thread_safe,
+                } => (
+                    &self.worker.python,
+                    name,
+                    version,
+                    *eval_type,
+                    *thread_safe,
+                    None,
+                ),
+                // A module gets and returns whole Arrow batches, like Spark's
+                // scalar Arrow UDFs, and an instance is never shared.
+                FunctionId::WasmUdf {
+                    name,
+                    version,
+                    digest,
+                } => (
+                    &self.worker.wasm,
+                    name,
+                    version,
+                    PythonEvalType::ScalarArrow,
+                    false,
+                    Some(*digest),
+                ),
+                _ => {
+                    return Err(internal(
+                        "a PythonEval call is not a Python or WebAssembly UDF".to_owned(),
+                    ));
+                }
             };
             let unavailable = || {
                 KrishivError::from(KrishivUdfNotAvailable {
@@ -114,7 +147,7 @@ impl Instantiation<'_> {
                     version: version.to_string(),
                 })
             };
-            let runtime = self.worker.python.as_ref().ok_or_else(unavailable)?;
+            let runtime = runtime.as_ref().ok_or_else(unavailable)?;
             let args: Vec<&Expr> = f.args.iter().map(AsRef::as_ref).collect();
             let args = compile_all(&args, layout, schema, &values)?;
             let arg_types = udf_arg_types(&f.args)?;
@@ -123,8 +156,9 @@ impl Instantiation<'_> {
             let udf = runtime.prepare(&UdfCallSpec {
                 name: name.clone(),
                 version: *version,
-                eval_type: *eval_type,
-                thread_safe: *thread_safe,
+                eval_type,
+                thread_safe,
+                digest,
                 arg_types,
                 return_type: f.data_type.clone(),
                 return_arrow: client.clone(),

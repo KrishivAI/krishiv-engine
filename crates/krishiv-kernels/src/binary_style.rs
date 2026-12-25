@@ -227,8 +227,9 @@ const BASE64_TABLE: [u8; 256] = {
 };
 
 /// `java.util.Base64.getDecoder().decode`: standard alphabet, padding optional, no whitespace,
-/// nothing after the padding, unused trailing bits not checked.
-fn base64_decode(text: &str) -> Option<Vec<u8>> {
+/// nothing after the padding, unused trailing bits not checked. `None` when the text is not that.
+#[must_use]
+pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let b = text.as_bytes();
     let mut out = Vec::with_capacity(b.len().div_ceil(4).saturating_mul(3));
     let mut acc = 0_u32;

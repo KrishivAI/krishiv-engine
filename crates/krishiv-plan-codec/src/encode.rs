@@ -1094,6 +1094,15 @@ impl Encoder {
                 eval_type: eval_type.code(),
                 thread_safe: *thread_safe,
             }),
+            FunctionId::WasmUdf {
+                name,
+                version,
+                digest,
+            } => pb::function::Id::WasmUdf(pb::WasmUdfFunction {
+                name: name.clone(),
+                version: u64::from(*version),
+                digest: digest.to_vec(),
+            }),
             _ => return Err(unresolved("a function identity this version does not know")),
         };
         Ok(pb::Function {

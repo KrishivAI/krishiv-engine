@@ -133,6 +133,8 @@ pub struct WorkerContext {
     udfs: Option<Arc<UdfLibrary>>,
     /// Resolves the Python UDFs a plan names (design P2-T059).
     python: Option<Arc<dyn crate::python_eval::UdfRuntime>>,
+    /// Resolves the WebAssembly UDFs a plan names.
+    wasm: Option<Arc<dyn crate::python_eval::UdfRuntime>>,
     relations: Option<Arc<krishiv_memory::RelationStore>>,
     spill: Option<SpillScope>,
     scopes: Option<Arc<dyn SpillScopes>>,
@@ -230,6 +232,7 @@ impl WorkerContext {
             tables,
             udfs: None,
             python: None,
+            wasm: None,
             relations: None,
             spill: None,
             scopes: None,

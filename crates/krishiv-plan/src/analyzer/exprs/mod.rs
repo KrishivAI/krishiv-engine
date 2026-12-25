@@ -366,7 +366,10 @@ fn default_argument(
 /// session UDF for unqualified names, and a qualified call to the session
 /// UDF reaches the UDF.
 fn is_builtin_entry(entry: &FunctionEntry) -> bool {
-    !matches!(entry.id, FunctionId::Udf { .. })
+    !matches!(
+        entry.id,
+        FunctionId::Udf { .. } | FunctionId::WasmUdf { .. }
+    )
 }
 
 /// A bound argument as coercion sees it.

@@ -11,6 +11,9 @@ same binary. A UDF implements `ScalarUdf` from `krishiv-udf-sdk` (re-exported by
 a built-in. Aggregate UDFs implement `AggregateUdf` and are registered with `register_udaf` (see
 [Aggregate UDFs](#aggregate-udfs)).
 
+A function that must not be able to reach the rest of the process can be compiled to WebAssembly instead: see
+[Functions in WebAssembly](../guides/wasm-functions.md).
+
 ## A complete example
 
 The code needs only the `krishiv` crate (`cargo add krishiv`); Arrow types come from `krishiv::arrow`. Both

@@ -127,7 +127,7 @@ impl Parser<'_> {
 
     /// `codeLiteral`: a dollar-quoted string with a non-empty body; the body and the literal's
     /// span. An empty body fails at the closing tag, as ANTLR does (the tags are its own tokens).
-    fn code_literal(&mut self) -> PR<(String, Span)> {
+    pub(super) fn code_literal(&mut self) -> PR<(String, Span)> {
         let Some(t) = self.tok(0).filter(|t| t.kind == TokenKind::DollarString) else {
             return self.fail();
         };

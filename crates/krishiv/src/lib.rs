@@ -12,8 +12,8 @@
 //!
 //! Every feature links something. `iceberg` (`catalogs`: declared `iceberg-rest` catalogs), `connect`
 //! (`connect`: Spark Connect server), `flight-sql` (`flight_sql`, implies `connect`) and `mcp` (`mcp`) re-export
-//! the crate of that name, which keeps its own semver. The others are `delta`, `cloud`, `collations-icu` (on by
-//! default), `ui`, `unstable-ir`, `tokio-console`, `telemetry-logs` and `telemetry-otlp`; `full` turns on the
+//! the crate of that name, which keeps its own semver. The others are `delta`, `cloud`, `extensions-wasm`
+//! (`LANGUAGE WASM` functions; not in `full`), `collations-icu` (on by default), `ui`, `unstable-ir`, `tokio-console`, `telemetry-logs` and `telemetry-otlp`; `full` turns on the
 //! optional backends together. The 0.3 names `kafka`, `cdc`, `python`, `celeborn`, `mimalloc` and `wasm-udf` did nothing and are
 //! gone: a `Cargo.toml` that names one fails with "feature not found".
 //!
