@@ -463,6 +463,26 @@ impl DeltaTable {
         self.inner.snapshot.version()
     }
 
+    /// When the snapshot's commit was made, in microseconds since the Unix epoch: its in-commit
+    /// timestamp when the table keeps those, else the modification time of its commit file.
+    ///
+    /// # Errors
+    /// When the commit cannot be read, for one because log cleanup removed its file.
+    pub async fn commit_time_us(&self) -> Result<i64, KrishivError> {
+        let snapshot = Arc::clone(&self.inner.snapshot);
+        let root = self.inner.engine.table_root().as_str().to_owned();
+        let millis = self
+            .inner
+            .engine
+            .delta_blocking(move |e| {
+                snapshot
+                    .get_timestamp(e)
+                    .map_err(|err| from_kernel(&err, &root))
+            })
+            .await??;
+        Ok(millis.saturating_mul(1000))
+    }
+
     /// The table's columns in the engine's Arrow forms.
     #[must_use]
     pub fn schema(&self) -> SchemaRef {

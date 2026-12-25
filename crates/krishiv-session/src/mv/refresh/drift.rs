@@ -185,12 +185,6 @@ fn differing(
     Ok((found, count))
 }
 
-fn now_us() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_micros()).unwrap_or(i64::MAX))
-}
-
 /// Whether a check is due `interval` after the one that started at `last`.
 fn due(last: Option<i64>, now: i64, interval: Duration) -> bool {
     let interval = i64::try_from(interval.as_micros()).unwrap_or(i64::MAX);
