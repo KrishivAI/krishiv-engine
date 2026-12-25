@@ -97,6 +97,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.session.memoryLimit", &SESSION_MEMORY_LIMIT),
     ("krishiv.statement.resultDir", &STATEMENT_RESULT_DIR),
     ("krishiv.statement.resultTtl", &STATEMENT_RESULT_TTL),
+    ("krishiv.statement.resultUrl", &STATEMENT_RESULT_URL),
     ("spark.sql.binaryOutputStyle", &BINARY_OUTPUT_STYLE),
     ("spark.sql.mapKeyDedupPolicy", &MAP_KEY_DEDUP_POLICY),
     ("krishiv.advisor.skew.minRows", &ADVISOR_SKEW_MIN_ROWS),
@@ -502,7 +503,6 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         "krishiv.state.maxInstancesPerWorker",
         &STATE_MAX_INSTANCES_PER_WORKER,
     ),
-    ("krishiv.statement.resultUrl", &STATEMENT_RESULT_URL),
     (
         "krishiv.statement.streamIdleTimeout",
         &STATEMENT_STREAM_IDLE_TIMEOUT,

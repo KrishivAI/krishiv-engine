@@ -80,6 +80,7 @@ pub(in crate::analyzer) use pretty::outer_names;
 mod semantic;
 mod shortcircuit;
 pub(in crate::analyzer) mod star;
+mod subquery_node;
 mod time;
 
 use calls::*;

@@ -765,8 +765,8 @@ async fn hf_paths_read_through_the_resolve_endpoint_with_a_bearer_token() {
     }
 }
 
-/// A gated dataset without a (or with a wrong) token fails with a store
-/// error that names the path but never the token; no panic (P2-T195).
+/// A gated dataset without a (or with a wrong) token fails with the
+/// access-denied store error, never with the token; no panic (P2-T195).
 #[tokio::test]
 async fn hf_without_a_token_on_a_gated_dataset_is_a_store_error() {
     let server = serve_gated(parquet_bytes(), Some("hf_right"));
@@ -789,7 +789,7 @@ async fn hf_without_a_token_on_a_gated_dataset_is_a_store_error() {
         )
         .unwrap();
         let e = sched.context().head(&store, &path).await.unwrap_err();
-        assert_eq!(e.error_class(), ErrorClass::KrishivObjectStoreRequestFailed);
+        assert_eq!(e.error_class(), ErrorClass::KrishivObjectStoreAccessDenied);
         assert!(!format!("{e:?}").contains("Wrong-9"));
     }
     // The right token reads.
