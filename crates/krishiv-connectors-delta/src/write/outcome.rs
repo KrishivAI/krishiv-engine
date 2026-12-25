@@ -3,9 +3,29 @@
 //! committed, the version that already held it, or the unchanged version of a write that made no
 //! commit. Rows are not counted here.
 
-use krishiv_exec::planner::{SkipReason, TableVersion, TableWriteOutcome};
+use std::borrow::Cow;
+
+use krishiv_exec::planner::{
+    SkipReason, TableVersion, TableWriteOutcome, WRITE_TABLE_UUID_METRIC, WriteOutcomeCell,
+};
+use krishiv_exec::{ExtraMetrics, Metric};
 
 use crate::commit::{Committed, StagedCommit, StagedRemoves};
+use crate::table::DeltaTable;
+
+/// The metrics of a write whose sink recorded `cell`, with the id of the existing `table` it wrote. A
+/// write that creates or replaces a table names no id: the commit's answer does not carry the new one.
+pub(super) fn metrics(cell: &WriteOutcomeCell, table: Option<&DeltaTable>) -> ExtraMetrics {
+    let mut all = cell.extra_metrics();
+    if let Some(table) = table.filter(|_| !all.is_empty()) {
+        let id = table.snapshot().table_configuration().metadata().id();
+        all.push((
+            Cow::Borrowed(WRITE_TABLE_UUID_METRIC),
+            Metric::Text(id.to_owned()),
+        ));
+    }
+    all
+}
 
 /// The files a commit adds and removes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

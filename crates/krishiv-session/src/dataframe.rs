@@ -1671,6 +1671,7 @@ impl DataFrame {
             format_set: false,
             replace_under: None,
             overwrite_dynamic: None,
+            table: None,
         }
     }
 

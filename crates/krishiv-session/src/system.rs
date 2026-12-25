@@ -825,6 +825,8 @@ pub(crate) struct Finished<'a> {
     pub(crate) totals: Option<Totals>,
     /// The advisor's hints; `None` when none was computed.
     pub(crate) hints: Option<Vec<HintRow>>,
+    /// What the sink of a table write reported.
+    pub(crate) wrote: Option<crate::events::Written>,
 }
 
 /// The query-wide counters of a finished query.
@@ -1129,6 +1131,7 @@ impl QueryLog {
                 operators: Vec::new(),
                 totals: None,
                 hints: None,
+                wrote: None,
             },
         );
     }
@@ -1211,6 +1214,7 @@ impl QueryLog {
                 operators: Vec::new(),
                 totals: None,
                 hints: None,
+                wrote: None,
             },
         );
         id
@@ -1240,6 +1244,7 @@ impl QueryLog {
                 operators: Vec::new(),
                 totals: None,
                 hints: None,
+                wrote: None,
             },
         );
         self.note_error(&id, error);
@@ -1256,7 +1261,28 @@ impl QueryLog {
         self.history.update(&self.session_id, id, |row| {
             row.state = state;
             row.error_class = (state != "cancelled").then(|| class.to_owned());
+            if let Some(target) = row.used.files.clone() {
+                row.used.files_settled(&target, None);
+            }
         });
+    }
+
+    /// Records on row `id` how its file write to `target` went.
+    pub(crate) fn settle_files(
+        &self,
+        id: &str,
+        target: &crate::events::Wrote,
+        outcome: &'static str,
+    ) {
+        self.history.update(&self.session_id, id, |row| {
+            row.used.files_settled(target, Some(outcome));
+        });
+    }
+
+    /// Row `id` runs a query whose files are committed to `target` after it ended.
+    pub(crate) fn await_files(&self, id: &str, target: crate::events::Wrote) {
+        self.history
+            .update(&self.session_id, id, |row| row.used.files = Some(target));
     }
 
     /// Records the message of `error` on the row `id`: the client form (operator-only parameters

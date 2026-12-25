@@ -18,6 +18,10 @@ use crate::metrics::{ExtraMetrics, Metric};
 /// The name of the operator metric that carries a write's [`TableWriteOutcome`].
 pub const WRITE_OUTCOME_METRIC: &str = "write.outcome";
 
+/// The name of the operator metric that carries the id of the table written, when the outcome's
+/// [`TableVersion`] does not (Delta's `metaData.id`).
+pub const WRITE_TABLE_UUID_METRIC: &str = "write.table_uuid";
+
 /// Identifies one state of a table (commit protocol §4). Distinct from the
 /// user-facing time-travel spec.
 #[derive(Debug, Clone, PartialEq, Eq)]

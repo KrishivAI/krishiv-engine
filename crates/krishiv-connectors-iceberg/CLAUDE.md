@@ -32,6 +32,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `manifest_cache.rs` decoded manifests as `Arc<[LiveEntry]>` keyed by path, length and the inherited list fields
 - `data_file.rs` a written file's manifest entry
 - `append.rs` an append's metadata, as Java's `SnapshotProducer`/`MergeAppend`
+- `write_outcome.rs` what a commit did, as the sinks' `write.outcome` metrics
 - `rolling.rs` the new manifests' layout as Java's `writeDataManifests`
 - `merge.rs` manifest merging as Java's `MergeAppend`
 - `commit.rs` the append commit loop `commit_append` over the crate-private `CommitTable` and `CommitClock`

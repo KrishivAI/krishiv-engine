@@ -739,7 +739,11 @@ impl Sink for DeltaWriteSink {
     }
 
     fn extra_metrics(&self) -> ExtraMetrics {
-        self.outcome.extra_metrics()
+        let table = match &self.target {
+            Target::Existing(t) => Some(t),
+            Target::Create(_) | Target::Replace(_) => None,
+        };
+        outcome::metrics(&self.outcome, table)
     }
 
     fn global_state(&self, ctx: &TaskContext) -> krishiv_exec::Result<GlobalState> {

@@ -24,7 +24,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/cdf/` the change data feed, read only: `bounds.rs` `ChangeRange` of two `ChangeBound`s and the session zone
 - `src/commit/` `commit`: the commit loop over `StagedCommit`
 - Krishiv-owned log actions: `StagedCommit::actions` (`src/commit/actions.rs`, `src/commit/protocol.rs`, `src/commit/column_mapping.rs`)
-- `src/write/` the write path: `sink.rs` `DeltaWriteSink` and `NewDeltaTable`
+- `src/write/` the write path: `sink.rs` `DeltaWriteSink` and `NewDeltaTable`; `outcome.rs` what the commit did, as the sinks' `write.outcome` metrics
 - `src/write/dml.rs` `DeltaRowLevel`, the `RowLevelTable` of `DeltaTable::row_level(Delete | Update | Merge)`
 - `src/write/merge.rs` what `DeltaRowLevel` commits for a `MERGE`
 - `src/write/dv.rs` merge-on-read: `DeltaRowLevel::merge_on_read`

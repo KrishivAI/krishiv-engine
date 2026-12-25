@@ -2,6 +2,7 @@
 //! Session methods of the write path: target paths, qualified paths and the helpers that read the session state.
 
 use super::*;
+use crate::events::{COMMITTED, DEDUPLICATED, SKIPPED, Wrote};
 
 impl Session {
     /// As [`Self::run`] for a query the engine runs for itself: its rows go to the engine, not to
@@ -460,6 +461,7 @@ impl Session {
             skip_duplicate_check,
             replace_under,
             overwrite_dynamic,
+            table,
         } = target;
         let mode = SaveMode::parse(&mode)?;
         if !skip_duplicate_check {
@@ -571,26 +573,49 @@ impl Session {
         if dry {
             return Ok(Vec::new());
         }
+        // A DataFrame's write by path is in no statement, so no check of one listed it.
+        let unlisted = table.is_none()
+            && !env.used.writes_a_path()
+            && !super::ran::command_uses().is_some_and(|u| u.writes_a_path());
+        let used = if unlisted {
+            let path = Securable::Path(OptionValue::from_user("path", checked.shown.clone()));
+            Arc::new(env.used.with_write(&path, Privilege::Modify))
+        } else {
+            Arc::clone(&env.used)
+        };
+        let wrote = table.map_or(Wrote::Path, Wrote::Table);
+        // The query's profile waits here for the commit below.
+        let hold: Arc<crate::profile_history::HistoryHold> = Arc::default();
+        let held_env = QueryEnv {
+            history_hold: Some(Arc::clone(&hold)),
+            used,
+            ..env.clone()
+        };
         // The admission permit before anything is replaced: `DirectoryWrite::begin` deletes what
         // an overwrite replaces, which a refused or cancelled query must not have done.
         // Admitted by the caller already (it changed something before this write), else here.
         let mut admitted = Some(match pre.take() {
-            Some(admitted) => admitted,
+            Some(admitted) => {
+                if unlisted {
+                    self.note_used(admitted.log_id(), &held_env);
+                }
+                admitted
+            }
             None => {
-                self.admit_query(env, false, krishiv_sql::StatementClass::Write)
+                self.admit_query(&held_env, false, krishiv_sql::StatementClass::Write)
                     .await?
             }
         });
-        // The query's profile waits here for the commit below.
-        let hold: Arc<crate::profile_history::HistoryHold> = Arc::default();
         // Dropped with the future (a cancelled write), it records the held entry as cancelled.
         let hold_guard = crate::profile_history::HoldGuard::new(
             Arc::clone(&hold),
             self.state.runtime.profile_history.clone(),
         );
-        let held_env = QueryEnv {
-            history_hold: Some(Arc::clone(&hold)),
-            ..env.clone()
+        // The outcome of a write that ends without running its query.
+        let unrun_as = |admitted: Option<&Admitted>, outcome| {
+            if let Some(a) = admitted {
+                self.state.queries.settle_files(a.log_id(), &wrote, outcome);
+            }
         };
         let written = async {
             let job = job_uuid();
@@ -603,6 +628,7 @@ impl Session {
             crate::action::commit_point();
             if super::writes::key_already_committed(&env.config, &options, &io, &store, &at).await?
             {
+                unrun_as(admitted.as_ref(), DEDUPLICATED);
                 return Ok(Vec::new());
             }
             // A key the directory cannot record (no commit log) is refused before `begin`, which deletes
@@ -629,6 +655,7 @@ impl Session {
             .await?
             .map(|w| w.partitioned(!partitions.is_empty() || bucket.is_some())) else {
                 // `ignore` found the path: nothing is written.
+                unrun_as(admitted.as_ref(), SKIPPED);
                 return Ok(Vec::new());
             };
             let write = match &replace_under {
@@ -671,6 +698,8 @@ impl Session {
             // The row was made before the query was planned, so without the versions it reads.
             if let Some(admitted) = &admitted {
                 self.note_used(admitted.log_id(), &held_env);
+                let queries = &self.state.queries;
+                queries.await_files(admitted.log_id(), wrote.clone());
             }
             let (rows, _, row_id) = self
                 .run_on_query_logged(&plan, worker, &held_env, false, admitted.take())
@@ -704,7 +733,11 @@ impl Session {
             }
             .await;
             let committed = match after_run {
-                Ok(committed) => committed,
+                Ok(committed) => {
+                    let queries = &self.state.queries;
+                    queries.settle_files(&row_id, &wrote, COMMITTED);
+                    committed
+                }
                 Err(error) => {
                     self.state.queries.fail(&row_id, &error);
                     return Err(error);
