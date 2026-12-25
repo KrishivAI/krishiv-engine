@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use arrow_array::{ArrayRef, Int64Array, RecordBatch};
+use arrow_cast::display::array_value_to_string;
 use arrow_schema::{DataType as ArrowDataType, Field, Schema};
 use futures::executor::block_on;
 use futures::future::BoxFuture;
@@ -16,8 +17,9 @@ use krishiv_exec::python_eval::{PreparedUdf, UdfCallSpec, UdfRuntime};
 use krishiv_exec::python_udtf::{UdtfAnalysis, UdtfAnalyzeSpec};
 use krishiv_plan::PythonEvalType;
 use krishiv_session::{
-    AllowAll, ArgField, EngineRuntime, InvokeContext, Principal, PrincipalKind, PythonUdfDef,
-    PythonUdtfDef, ReturnField, ScalarUdf, Session, Signature, UdfArg, UdfError,
+    AccessDecision, AccessPolicy, AllowAll, ArgField, EngineRuntime, InvokeContext, PolicyVersion,
+    Principal, PrincipalKind, Privilege, PythonUdfDef, PythonUdtfDef, ReturnField, ScalarUdf,
+    Securable, Session, Signature, UdfArg, UdfError,
 };
 use krishiv_types::{DataType, StructField, StructType};
 
@@ -56,6 +58,22 @@ fn run(s: &Session, sql: &str) -> Result<usize, KrishivError> {
     })
 }
 
+/// The rows of `sql`: a line per row, its values separated by commas.
+fn text(s: &Session, sql: &str) -> String {
+    let batches = block_on(async { s.sql(sql).await?.collect().await }).expect(sql);
+    let mut out = String::new();
+    for batch in &batches {
+        for row in 0..batch.num_rows() {
+            let values: Vec<String> = (batch.columns().iter())
+                .map(|column| array_value_to_string(column, row).expect(sql))
+                .collect();
+            out.push_str(&values.join(","));
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// The message of the refusal of `sql`, whose class must be the read-only one.
 fn refusal(s: &Session, sql: &str) -> String {
     let e = run(s, sql).expect_err(sql);
@@ -70,9 +88,9 @@ fn refusal(s: &Session, sql: &str) -> String {
 #[test]
 fn built_in_functions_run() {
     let (_, caller, _dir) = sessions();
-    assert_eq!(run(&caller, "SELECT upper('a'), abs(-1)").unwrap(), 1);
-    assert_eq!(run(&caller, "SELECT sum(id) FROM range(4)").unwrap(), 1);
-    assert_eq!(run(&caller, "SELECT explode(array(1, 2))").unwrap(), 2);
+    assert_eq!(text(&caller, "SELECT upper('a'), abs(-1)"), "A,1\n");
+    assert_eq!(text(&caller, "SELECT sum(id) FROM range(4)"), "6\n");
+    assert_eq!(text(&caller, "SELECT explode(array(1, 2))"), "1\n2\n");
 }
 
 #[test]
@@ -386,5 +404,49 @@ fn variables_are_left_as_written() {
     for session in [caller.clone_session().unwrap(), caller] {
         assert!(!session.substitutes_variables());
         assert_eq!(text(&session), "${env:PATH}");
+    }
+}
+
+/// Denies the use of functions.
+struct NoFunctions;
+
+impl AccessPolicy for NoFunctions {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let function = matches!(securable, Securable::Function(_));
+        let decision = if function && privilege == Privilege::Select {
+            AccessDecision::Deny {
+                reason: "private".to_owned(),
+            }
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// The lookup records the function before its privilege is checked; a caller who may not use it is
+/// not told that it is a user function.
+#[test]
+fn a_denied_user_function_is_answered_as_denied() {
+    let (base, _, _dir) = sessions();
+    run(&base, "CREATE FUNCTION f(x INT) RETURNS INT RETURN x").unwrap();
+    let caller = base.new_built_ins_only_session_as_with_profile(
+        Principal::new("mia", PrincipalKind::User),
+        Arc::new(NoFunctions),
+        base.spark_profile(),
+    );
+    for sql in ["SELECT f(1)", "SELECT id FROM range(3) WHERE f(id) = 1"] {
+        let e = run(&caller, sql).expect_err(sql);
+        let class = e.error_class().name();
+        assert_eq!(class, "KRISHIV_INSUFFICIENT_PERMISSIONS", "{sql}: {e}");
     }
 }

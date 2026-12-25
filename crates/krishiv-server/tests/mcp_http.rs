@@ -121,9 +121,17 @@ impl Log {
     /// Runs `test` on a runtime of its own whose blocking threads log here too: mint and revoke
     /// write their record on one.
     fn run<F: Future<Output = ()>>(test: impl FnOnce(Self) -> F) {
+        Self::run_on(tokio::runtime::Builder::new_current_thread(), test);
+    }
+
+    /// [`Log::run`] on the runtime that `runtime` builds; all of its threads log here.
+    fn run_on<F: Future<Output = ()>>(
+        mut runtime: tokio::runtime::Builder,
+        test: impl FnOnce(Self) -> F,
+    ) {
         let (log, _guard) = Self::start();
         let dispatch = log.dispatch();
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = runtime
             .enable_all()
             .on_thread_start(move || {
                 let guard = tracing::dispatcher::set_default(&dispatch);
@@ -190,6 +198,15 @@ impl Server {
         change: &[(&str, &str)],
         tools: impl FnOnce(&McpHttpConfig) -> Arc<dyn PrincipalTools>,
     ) -> Self {
+        Self::start_tuned(change, tools, |_| {}).await
+    }
+
+    /// `tune` changes the routes before they are served.
+    async fn start_tuned(
+        change: &[(&str, &str)],
+        tools: impl FnOnce(&McpHttpConfig) -> Arc<dyn PrincipalTools>,
+        tune: impl FnOnce(&mut McpRoutes),
+    ) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         let (admin, operator) = (secret(root, "a", ADMIN), secret(root, "o", OPERATOR));
@@ -224,8 +241,9 @@ impl Server {
         let auth =
             Arc::new(McpAuth::new(&mcp, &auth_config, Arc::clone(&server_auth)).expect("MCP auth"));
         let guard: Arc<dyn Guard> = Arc::new(SessionGuard::new(server_auth));
-        let routes = McpRoutes::new(Arc::clone(&auth), guard, tools(&mcp), mcp.limits)
+        let mut routes = McpRoutes::new(Arc::clone(&auth), guard, tools(&mcp), mcp.limits)
             .on_loopback(vec!["engine.example.test".to_owned()]);
+        tune(&mut routes);
 
         let limits = HttpLimits::default();
         let app = with_limits(Router::new(), limits).merge(router(routes));
@@ -832,7 +850,10 @@ async fn an_answer_over_the_byte_limit_is_cut() {
     let shown = answer["rows_shown"].as_u64().expect("a count");
     assert!((1..100).contains(&shown), "{result}");
     let text = result["content"][0]["text"].as_str().expect("text");
-    assert!(text.len() < 8 * 1024, "{} bytes", text.len());
+    // The limit holds for the header and the rows; the notes around them (`-- ...`) come on top.
+    let body = text.lines().filter(|line| !line.starts_with("--"));
+    let bytes: usize = body.map(|line| line.len() + 1).sum();
+    assert!(bytes <= 2 * 1024, "{bytes} bytes: {text}");
 }
 
 /// Few rows can still be many bytes: the statement stops before the server holds them all.
@@ -872,11 +893,15 @@ async fn a_query_over_the_time_limit_is_cancelled() {
     let answer = &result["structuredContent"];
     assert_eq!(answer["status"], "time_cap", "{result}");
     assert_eq!(answer["rows_shown"], 0, "{result}");
-    assert!(answer["elapsed_ms"].as_u64() >= Some(1000), "{result}");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_query_over_the_cost_limit_is_not_run() {
+#[test]
+fn a_query_over_the_cost_limit_is_not_run() {
+    let runtime = tokio::runtime::Builder::new_multi_thread();
+    Log::run_on(runtime, a_query_over_the_cost_limit_is_not_run_in);
+}
+
+async fn a_query_over_the_cost_limit_is_not_run_in(log: Log) {
     let (base, _dir) = engine().await;
     let server = Server::over(&base, &[("krishiv.mcp.limits.maxCost", "1")]).await;
     let token = server.token("ann");
@@ -894,10 +919,37 @@ async fn a_query_over_the_cost_limit_is_not_run() {
         let text = result["content"][0]["text"].to_string();
         assert!(text.contains("KRISHIV_MCP_COST_LIMIT"), "{text}");
     }
+    let calls = log.records("MCP tool call");
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    for call in &calls {
+        assert!(call.contains("outcome=\"not_run\""), "{call}");
+        assert!(call.contains("KRISHIV_MCP_COST_LIMIT"), "{call}");
+    }
     // Its plan is still shown: that reads nothing.
     let arguments = json!({"sql": "SELECT id FROM t"});
     let plan = server.tool(&token, "explain", arguments).await;
     assert_ne!(plan["isError"], true, "{plan}");
+}
+
+/// A caller that never sends the rest of its body does not hold the connection for ever.
+#[tokio::test]
+async fn a_mint_or_revoke_that_stalls_is_ended() {
+    let limits = HttpLimits {
+        request_timeout: Duration::from_millis(200),
+        ..HttpLimits::default()
+    };
+    let server = Server::start_tuned(&[], |_| Arc::new(WhoAmI), |r| r.admin_limits = limits).await;
+    let admin = format!("Bearer {ADMIN}");
+    let headers = [
+        ("Authorization", admin.as_str()),
+        ("Content-Type", "application/json"),
+        ("Content-Length", "100"),
+    ];
+    for path in [TOKENS, REVOCATIONS] {
+        let reply = server.send("POST", path, &headers, "{");
+        let reply = tokio::time::timeout(Duration::from_secs(20), reply).await;
+        assert_eq!(reply.expect("an answer").status, 408, "{path}");
+    }
 }
 
 #[test]

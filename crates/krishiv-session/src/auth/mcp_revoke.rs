@@ -43,9 +43,10 @@ pub enum RevokeError {
         "the {0} is empty, too long, or has a control or format character: nothing was revoked"
     )]
     Name(&'static str),
-    /// The revocation holds in this process, and only there.
+    /// The revocation holds in this process. Whether the file holds it too is not known: the write
+    /// can fail after the new file is in place.
     #[error(
-        "the revocation is active now but was not saved, so it will not survive a restart: {0}"
+        "the revocation is active now, but it could not be confirmed as saved, so do not rely on it after a restart: {0}"
     )]
     NotSaved(String),
 }

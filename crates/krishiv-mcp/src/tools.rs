@@ -16,7 +16,7 @@ use arrow_array::types::ByteViewType;
 use arrow_array::{Array as _, ArrayRef, GenericByteViewArray, RecordBatchOptions};
 use futures::StreamExt as _;
 use krishiv_common::error::{
-    KrishivError, KrishivMcpCostLimit, KrishivMcpQueueFull, KrishivMcpResultTooWide,
+    ErrorClass, KrishivError, KrishivMcpCostLimit, KrishivMcpQueueFull, KrishivMcpResultTooWide,
 };
 use krishiv_session::agent::{
     AgentLimits, AgentRender, AgentResult, AgentStatus, AgentStop, DEFAULT_MAX_BYTES,
@@ -185,7 +185,8 @@ pub struct Answer {
     /// The same answer as data (`structuredContent`); errors and the scan-estimate
     /// gate answer have none.
     pub structured: Option<Value>,
-    /// Whether the statement did not run: the answer is the scan-estimate gate's.
+    /// Whether the statement did not run: the scan-estimate gate or the cost limit stopped it, or
+    /// the queue was full.
     pub not_run: bool,
 }
 
@@ -778,12 +779,15 @@ impl Tools {
         }
         if self.waiting.fetch_add(1, Ordering::AcqRel) >= QUEUE_DEPTH {
             self.waiting.fetch_sub(1, Ordering::AcqRel);
-            return plain_err(
-                &KrishivMcpQueueFull {
-                    max_queued: QUEUE_DEPTH.to_string(),
-                }
-                .into(),
-            );
+            return Answer {
+                not_run: true,
+                ..plain_err(
+                    &KrishivMcpQueueFull {
+                        max_queued: QUEUE_DEPTH.to_string(),
+                    }
+                    .into(),
+                )
+            };
         }
         // Released when the permit arrives or when the caller drops this
         // future while it waits.
@@ -809,7 +813,10 @@ impl Tools {
                     text: sql,
                     first_line: 1,
                 };
-                Answer::err(render_error(&e, Some(&source), Some(&id)))
+                Answer {
+                    not_run: e.error_class() == ErrorClass::KrishivMcpCostLimit,
+                    ..Answer::err(render_error(&e, Some(&source), Some(&id)))
+                }
             }
         }
     }
@@ -1147,7 +1154,8 @@ impl Tail {
                 self.rows -= n;
                 self.batches.pop_front();
             } else {
-                *front = front.slice(extra, n - extra);
+                // Copied, or the rows cut off would stay held through the buffers they share.
+                *front = compact(front.slice(extra, n - extra));
                 self.bytes = self.bytes.saturating_add(batch_bytes(front));
                 self.rows -= extra;
             }
@@ -1677,7 +1685,7 @@ mod queue_tests {
         }
         assert_eq!(tools.waiting.load(Ordering::Acquire), QUEUE_DEPTH);
         let refused = tools.run("SELECT 1", &limits).await;
-        assert!(refused.is_error, "{}", refused.text);
+        assert!(refused.is_error && refused.not_run, "{}", refused.text);
         assert!(
             refused.text.contains("KRISHIV_MCP_QUEUE_FULL")
                 && !refused.text.contains("INVALID_PARAMETER_VALUE"),
@@ -1730,8 +1738,9 @@ mod pattern_tests {
 
 #[cfg(test)]
 mod tail_tests {
-    use super::Tail;
-    use arrow_array::{Int64Array, RecordBatch};
+    use super::{Tail, batch_bytes};
+    use arrow_array::cast::AsArray as _;
+    use arrow_array::{BinaryViewArray, Int64Array, RecordBatch, StringViewArray};
     use std::sync::Arc;
 
     fn batch(values: &[i64]) -> RecordBatch {
@@ -1773,5 +1782,33 @@ mod tail_tests {
         t.push(&batch(&[3, 4]));
         assert_eq!(t.rows, 3);
         assert_eq!(t.batches.front().map(RecordBatch::num_rows), Some(1));
+    }
+
+    #[test]
+    fn a_cut_front_batch_holds_only_the_rows_that_are_left() {
+        const LONG: usize = 1000;
+        let long = |n: usize| (0..n).map(|_| "x".repeat(LONG)).collect::<Vec<_>>();
+        let views = |n: usize| {
+            let text = StringViewArray::from_iter_values(long(n));
+            let bytes = BinaryViewArray::from_iter_values(long(n));
+            RecordBatch::try_from_iter([
+                ("s", Arc::new(text) as arrow_array::ArrayRef),
+                ("b", Arc::new(bytes) as arrow_array::ArrayRef),
+            ])
+            .expect("two columns")
+        };
+        let mut t = Tail::new(10);
+        t.push(&views(10));
+        t.compact_last();
+        t.push(&views(8));
+        t.compact_last();
+        let front = t.batches.front().expect("a front batch");
+        assert_eq!(front.num_rows(), 2);
+        let text = front.column(0).as_string_view().data_buffers();
+        let bytes = front.column(1).as_binary_view().data_buffers();
+        for buffers in [text, bytes] {
+            assert_eq!(buffers.iter().fold(0, |sum, b| sum + b.len()), 2 * LONG);
+        }
+        assert_eq!(t.bytes, t.batches.iter().map(batch_bytes).sum::<usize>());
     }
 }

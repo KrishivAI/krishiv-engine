@@ -16,7 +16,7 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use krishiv_common::config::{Config, ConfigValue, METRICS_ENABLED, PARTITION_OVERWRITE_MODE};
 use krishiv_common::error::{
-    AllPartitionColumnsNotAllowed, ErrorQueryContext, InternalError, KrishivError,
+    AllPartitionColumnsNotAllowed, ErrorClass, ErrorQueryContext, InternalError, KrishivError,
     KrishivUnsupportedFeature, PartitionColumnNotFoundInSchema,
 };
 use krishiv_common::names::check_column_name_duplication;
@@ -1398,16 +1398,18 @@ impl Session {
                     Ok((analyzed, _)) => {
                         krishiv_plan::user_function(analyzed.plan.root()).map(str::to_owned)
                     }
+                    // The caller may not know what the policy keeps from them: its refusal stands.
+                    Err(e) if e.error_class() == ErrorClass::KrishivInsufficientPermissions => None,
                     Err(_) => refused.name(),
                 };
                 if let Some(name) = name {
                     let written = builtins_only::calls(plan, &name);
-                    return Err(self.refuse_user_function(written.as_deref()));
+                    return Err(self.refuse_user_function(written.as_deref(), env.quiet_denials()));
                 }
                 // A global view another of the caller's sessions made can read a table over a user's
                 // data source; its code runs only from physical planning on.
                 if analyzed.is_ok() && env.catalog.loaded_user_code() {
-                    return Err(self.refuse_user_source());
+                    return Err(self.refuse_user_source(env.quiet_denials()));
                 }
             }
             analyzed.map(|(analyzed, keeps)| (analyzed, keeps, version))

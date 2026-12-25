@@ -120,7 +120,11 @@ fn a_failed_write_still_revokes_and_says_so() {
     std::fs::remove_dir_all(&home).unwrap();
     let error = list.revoke(Revoke::Token("one"), T).unwrap_err();
     assert!(matches!(error, RevokeError::NotSaved(_)));
-    assert!(error.to_string().contains("will not survive a restart"));
+    assert!(
+        error
+            .to_string()
+            .contains("could not be confirmed as saved")
+    );
     assert!(list.is_revoked(&caller("a", "one", T as f64)));
 }
 

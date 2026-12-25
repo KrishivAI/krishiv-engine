@@ -127,10 +127,20 @@ impl Limiter {
         self: &Arc<Self>,
         principal: &str,
         token_id: &str,
+    ) -> Result<Running, OverLimit> {
+        let mut table = self.table();
+        // Read under the lock, so that the times in a window are in order.
+        let now = Instant::now();
+        self.admit_at(&mut table, principal, token_id, now)
+    }
+
+    fn admit_at(
+        self: &Arc<Self>,
+        table: &mut Table,
+        principal: &str,
+        token_id: &str,
         now: Instant,
     ) -> Result<Running, OverLimit> {
-        let mut guard = self.table();
-        let table = &mut *guard;
         table.sweep(now);
         let entry = table.principals.entry(principal.to_owned()).or_default();
         if entry.running >= self.concurrent {
@@ -178,7 +188,7 @@ mod tests {
         jti: &str,
         at: Instant,
     ) -> Result<Running, OverLimit> {
-        limiter.admit(who, jti, at)
+        limiter.admit_at(&mut limiter.table(), who, jti, at)
     }
 
     #[test]
