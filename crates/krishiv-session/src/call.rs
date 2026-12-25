@@ -25,7 +25,7 @@ use crate::dataframe::DataFrame;
 use crate::session::Session;
 
 /// Spark's documentation root, as the other arity errors name it.
-const DOC_ROOT: &str = "https://spark.apache.org/docs/latest";
+pub(crate) const DOC_ROOT: &str = "https://spark.apache.org/docs/latest";
 
 fn quote(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))

@@ -865,6 +865,8 @@ impl QueryFunctions {
                     qualify: Some(&qualify),
                     qualify_table: Some(&qualify_table),
                     stored_body: stored_in.is_some(),
+                    #[cfg(feature = "lance")]
+                    search_catalogs: &[],
                     namespace: stored_in
                         .clone()
                         .unwrap_or_else(|| self.catalog.current_namespace()),
