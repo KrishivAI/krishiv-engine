@@ -34,6 +34,94 @@
     "sqlState" : "08004",
     "audience" : "operator"
   },
+  "KRISHIV_AI_INDEX" : {
+    "message" : [
+      "The AI index <index> on <table> cannot be used:"
+    ],
+    "subClass" : {
+      "ALREADY_EXISTS" : {
+        "message" : [
+          "the table already has the AI index <existing>. A table holds one; drop it first, or use IF NOT EXISTS with its name."
+        ]
+      },
+      "BUILDER_HAS_POLICY" : {
+        "message" : [
+          "a row filter or a column mask applies to the user who builds the index, so it would miss rows. Build it as a user who reads the whole table."
+        ]
+      },
+      "COLUMN_MASKED" : {
+        "message" : [
+          "the column <column> is masked for this user, so its vectors cannot be searched."
+        ]
+      },
+      "CONFLICT" : {
+        "message" : [
+          "another build of the index finished first. This build was removed; run REFRESH AI INDEX again if the table changed since."
+        ]
+      },
+      "DAMAGED" : {
+        "message" : [
+          "the index files cannot be read: <reason>. Drop the index and create it again."
+        ]
+      },
+      "DIMENSION_MISMATCH" : {
+        "message" : [
+          "the vectors of column <column> have different lengths: <expected> and <actual>. An index needs one length."
+        ]
+      },
+      "FORMAT_TOO_NEW" : {
+        "message" : [
+          "the index was written by a newer version (it needs reader <required>, this one is <supported>). Upgrade, or drop the index and create it again."
+        ]
+      },
+      "KEY_NOT_UNIQUE" : {
+        "message" : [
+          "the KEY columns <columns> do not identify a row: a value occurs more than once."
+        ]
+      },
+      "KEY_NULL" : {
+        "message" : [
+          "the KEY column <column> holds NULL."
+        ]
+      },
+      "KEY_REQUIRED" : {
+        "message" : [
+          "an index over the text column <column> needs a KEY."
+        ]
+      },
+      "NOT_FOUND" : {
+        "message" : [
+          "the table has no AI index of this name."
+        ]
+      },
+      "NOT_IN_CLUSTER" : {
+        "message" : [
+          "an AI index is not searched on a cluster yet. Run the query on one node."
+        ]
+      },
+      "NOT_OWNER" : {
+        "message" : [
+          "only the owner of the index may do this."
+        ]
+      },
+      "UNSUPPORTED_COLUMN" : {
+        "message" : [
+          "the column <column> has the type <type>. An index is built over one ARRAY of FLOAT column."
+        ]
+      },
+      "UNSUPPORTED_OPTION" : {
+        "message" : [
+          "<option> is not supported. <hint>"
+        ]
+      },
+      "UNSUPPORTED_TABLE" : {
+        "message" : [
+          "the table is <kind>. An index is built over an Iceberg or a Delta table of a catalog."
+        ]
+      }
+    },
+    "sqlState" : "0A000"
+  },
   "KRISHIV_ARTIFACT_LIMIT" : {
     "message" : [
       "Cannot add the artifact <name>: <limitName> allows at most <limit> bytes. Release the session's artifacts (ReleaseSession, or spark.stop() in the client) or raise \"<limitName>\"."
@@ -312,6 +400,18 @@
       "Couldn't load table <table> in catalog <catalog>."
     ],
     "sqlState" : "42P01"
+  },
+  "KRISHIV_ICEBERG_PROPERTY_COMMIT_FAILED" : {
+    "message" : [
+      "The change of the property <property> of the Iceberg table <table> was not applied in any of <attempts> requests: other commits moved the table each time. Nothing was changed. Raising \"commit.retry.num-retries\" or \"commit.retry.total-timeout-ms\" on the table allows more attempts."
+    ],
+    "sqlState" : "40001"
+  },
+  "KRISHIV_ICEBERG_PROPERTY_COMMIT_STATE_UNKNOWN" : {
+    "message" : [
+      "The change of the property <property> of the Iceberg table <table> may or may not have been applied: <reason>. Look at the table's properties before running it again."
+    ],
+    "sqlState" : "40003"
   },
   "KRISHIV_ICEBERG_REFS_COMMIT_FAILED" : {
     "message" : [

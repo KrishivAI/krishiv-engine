@@ -811,6 +811,38 @@ fn catalog_managed_without_in_commit_timestamps_is_an_invalid_protocol() {
     );
 }
 
+/// An index tells a changed file by its deletes: a file with a deletion vector names it, one
+/// without has no text, and every scan unit is named once.
+#[test]
+fn the_data_files_carry_their_deletion_vectors() {
+    use krishiv_exec::planner::TableProvider;
+
+    let env = Env::fixture("deletion-vectors");
+    let table = env.open().unwrap();
+    let found = table.data_files().unwrap().unwrap();
+    assert_eq!(found.version, table.version().to_string());
+    assert_eq!(found.files.len(), table.units().len());
+    for (file, unit) in found.files.iter().zip(table.units()) {
+        let rows = unit.dv.cardinality().unwrap().unwrap();
+        assert!(rows > 0);
+        assert!(
+            file.deletes.starts_with(&format!("{rows}:")),
+            "{}",
+            file.deletes
+        );
+        assert!(file.file.size > 0);
+    }
+    assert!(!table.table_id().is_empty());
+
+    let env = Env::fixture("session-appends");
+    let found = env.open().unwrap().data_files().unwrap().unwrap();
+    assert!(!found.files.is_empty());
+    assert!(found.files.iter().all(|f| f.deletes.is_empty()));
+    // Without column mapping a column has no id of its own: its name stands for it.
+    assert!(!found.columns.is_empty());
+    assert!(found.columns.iter().all(|(name, id)| name == id));
+}
+
 /// The deletion-vector table spans row groups: five of up to 8,332 rows (more than one
 /// 8,192-row batch), with deleted rows at both edges of each row group and of each batch.
 #[test]

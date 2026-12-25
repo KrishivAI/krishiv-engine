@@ -526,6 +526,45 @@ fn the_open_row_group_counts_toward_the_written_size() {
     assert!(enc.take_bytes().is_none());
 }
 
+/// The AI index writes one list per row group and reads lists back by their
+/// row groups: no list may share a group with the next one.
+#[test]
+fn a_flush_per_list_gives_every_list_its_own_row_groups() {
+    let o = options(&[("parquet.block.size", "16384"), ("compression", "none")]);
+    // The third list is far over the block size, the fourth is one row.
+    let lists = [100, 7, 40_000, 1, 2_000];
+    let mut enc = encoder(&ids(1).schema(), &o).unwrap();
+    let mut out = Vec::new();
+    for rows in lists {
+        // Two batches a list: a batch does not end a group, a flush does.
+        let batch = ids(rows);
+        let half = batch.num_rows() / 2;
+        enc.write(&batch.slice(0, half)).unwrap();
+        enc.write(&batch.slice(half, batch.num_rows() - half))
+            .unwrap();
+        enc.flush().unwrap();
+        // A second flush adds no empty group.
+        enc.flush().unwrap();
+        while let Some(bytes) = enc.take_bytes() {
+            out.extend_from_slice(&bytes);
+        }
+    }
+    out.extend_from_slice(&enc.finish().unwrap().tail);
+    let file = Bytes::from(out);
+    let reader = SerializedFileReader::new(file.clone()).unwrap();
+    let mut groups = reader.metadata().row_groups().iter().map(|g| g.num_rows());
+    for (i, rows) in lists.into_iter().enumerate() {
+        let (mut left, mut taken) = (i64::from(rows), 0);
+        while left > 0 {
+            left -= groups.next().unwrap();
+            taken += 1;
+        }
+        assert_eq!(left, 0, "list {i} shares a row group");
+        assert_eq!(taken > 1, rows == 40_000, "list {i}: {taken} row groups");
+    }
+    assert_eq!(groups.next(), None);
+}
+
 #[test]
 fn an_encoder_failure_is_a_write_failure() {
     let schema = ids(1).schema();

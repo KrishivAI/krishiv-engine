@@ -70,6 +70,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/column_stats.rs` `ANALYZE TABLE.. FOR COLUMNS`
 - `src/table_commands/row_level.rs` copy-on-write `DELETE`/`UPDATE` on a table whose provider offers `TableProvider::row_level`
 - `src/table_commands/merge.rs` copy-on-write `MERGE INTO` over the same `RowLevelTable`, generic over the table
+- `src/ai_index/` `CREATE`, `REFRESH`, `DROP` and `SHOW AI INDEX`: options, table property, manifest, build; `search.rs` opens an index for `vector_search`
 - `src/table_commands/ingest.rs` `Session::ingest`
 - `src/table_commands/files.rs` a managed table's directory
 - `src/table_commands/assign.rs` an `INSERT`'s column matching, `can_store` and `overflow_in_table_insert`

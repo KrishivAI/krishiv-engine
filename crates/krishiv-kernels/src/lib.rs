@@ -57,6 +57,7 @@ pub mod interval_calendar;
 pub mod interval_cast;
 pub mod interval_make;
 pub mod json;
+pub mod kmeans;
 pub mod list;
 pub mod map;
 pub mod math;

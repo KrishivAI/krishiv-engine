@@ -13,6 +13,7 @@ the entries hold rules and limits that the lines here leave out. Add or change a
 One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
 - `vector`: `vector_inner_product`/`l2_distance`/`cosine_similarity`/`l1,l2,inf` norms over `&[f32]`, bit for bit Spark 4.2.0's `VectorFunctionImplUtils`
+- `kmeans`: `train`/`assign`, the lists of an IVF-flat AI index; same centroids whatever the thread count
 - `policy`, `ops`, `dispatch`: overflow policies, operations, and the CPU target choice (its cap is tested in `tests/target_cap.rs`)
 - `chunk`: the generic 64-row chunk engine; monomorphs `<L_SCALAR, R_SCALAR>` × policy, chosen once per batch
 - `Dispatch`: `KernelCtx` picks the CPU target at run time

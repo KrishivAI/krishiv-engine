@@ -1,0 +1,782 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The read side of an AI index: before a query with a `vector_search` is planned, the index of the
+//! searched column is opened (its manifest, its files table and its centroids), matched with the
+//! data files of the version the query reads, and given to the planner through the query's catalog.
+//! While the query runs, [`Cursor`] reads the inverted lists nearest to the query vector.
+//!
+//! An index only makes a search faster, so one that cannot be used (missing, of a newer format,
+//! damaged, of another column, removed by a refresh in the meantime) means an exact search, with a
+//! log line. Only failures of the query itself (memory, cancellation, the catalog) fail it.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+use std::ops::Range;
+use std::sync::Arc;
+
+use arrow_array::RecordBatch;
+use arrow_array::cast::AsArray;
+use arrow_array::types::{Float32Type, Int32Type, Int64Type};
+use arrow_schema::{DataType as ArrowType, Field, Schema, SchemaRef};
+use futures::future::BoxFuture;
+use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_exec::planner::{DataFileIdentity, DataFiles, TableProviderResolver, searched_column};
+use krishiv_exec::{CandidateCursor, RowAt, VectorIndex, VectorMetric};
+use krishiv_io::parquet::ParquetFormat;
+use krishiv_io::{
+    ByteRange, ColumnPath, FieldMapping, FileFormat as _, FileRef, FormatOptions, IoContext,
+    RowSelection, ScanOptions, ScanRequest, ScanStream, VersionToken,
+};
+use krishiv_kernels::vector::{cosine_similarity, inner_product, l2_distance};
+use krishiv_memory::Reservation;
+use krishiv_plan::{LogicalPlan, PlanNode, ReadSource, Scan};
+
+use super::build::Unregister;
+use super::manifest::{Folder, Loaded, Manifest, Pointer, StoredFile};
+use super::options::{Kind, Metric};
+use super::property::{Held, On, Op};
+use super::show::has_no_index;
+use crate::catalog_decl::CatalogStorage;
+use crate::session::{QueryEnv, Session};
+use crate::store::CatalogStore as _;
+
+/// Why an index cannot be used, or the failure of the query.
+enum Refused {
+    /// The search is exact.
+    Unusable(String),
+    /// The query fails.
+    Failed(KrishivError),
+}
+
+impl From<krishiv_memory::MemoryError> for Refused {
+    fn from(error: krishiv_memory::MemoryError) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
+impl From<KrishivError> for Refused {
+    fn from(error: KrishivError) -> Self {
+        if is_unreadable(&error) || has_no_index(&error) {
+            Self::Unusable(error.to_string())
+        } else {
+            Self::Failed(error)
+        }
+    }
+}
+
+type Opened<T> = std::result::Result<T, Refused>;
+
+fn unusable(reason: impl Into<String>) -> Refused {
+    Refused::Unusable(reason.into())
+}
+
+/// Whether a file of the index is gone or cannot be read: a refresh removes the files of the build
+/// before it, also under a running query.
+fn is_unreadable(error: &KrishivError) -> bool {
+    matches!(
+        error.error_class(),
+        ErrorClass::FailedReadFileFileNotExist
+            | ErrorClass::FailedReadFileNoHint
+            | ErrorClass::FailedReadFileCannotReadFileFooter
+    )
+}
+
+/// Where one inverted list lies.
+#[derive(Debug, Clone)]
+struct List {
+    /// Place in [`Opening::list_files`].
+    file: usize,
+    /// Its rows in that file.
+    rows: Range<u64>,
+}
+
+/// The parts of [`Opening`] read from the index's files; empty when they give no lists.
+#[derive(Default)]
+struct Lists {
+    dimension: usize,
+    files: Vec<FileRef>,
+    places: Vec<Option<u32>>,
+    centroids: Vec<f32>,
+    lists: Vec<List>,
+    list_files: Vec<FileRef>,
+    rows: u64,
+}
+
+/// An index opened for one query.
+struct Opening {
+    name: String,
+    metric: VectorMetric,
+    dimension: usize,
+    /// The files of the query's version whose rows the index knows.
+    files: Vec<FileRef>,
+    /// The place in `files` of each file id of the index; `None` for one the version does not
+    /// have, or has with rows the index may miss.
+    places: Vec<Option<u32>>,
+    /// The centroids, one after the other.
+    centroids: Vec<f32>,
+    lists: Vec<List>,
+    list_files: Vec<FileRef>,
+    rows: u64,
+    io: IoContext,
+    // Dropped in this order: the memory goes back before its consumer does.
+    _held: Reservation,
+    _registered: Unregister,
+}
+
+/// The index as the planner and the search loop see it.
+struct Index(Arc<Opening>);
+
+impl fmt::Debug for Index {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Index")
+            .field("name", &self.0.name)
+            .field("metric", &self.0.metric)
+            .field("lists", &self.0.lists.len())
+            .field("files", &self.0.files.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl VectorIndex for Index {
+    fn name(&self) -> &str {
+        &self.0.name
+    }
+
+    fn metric(&self) -> VectorMetric {
+        self.0.metric
+    }
+
+    fn files(&self) -> &[FileRef] {
+        &self.0.files
+    }
+
+    fn lists(&self) -> usize {
+        self.0.lists.len()
+    }
+
+    fn rows(&self) -> u64 {
+        self.0.rows
+    }
+
+    fn cursor(
+        &self,
+        query: &[f32],
+        memory: Reservation,
+    ) -> krishiv_exec::Result<Box<dyn CandidateCursor>> {
+        // Another length than the index's: the exact search raises the error of the vector
+        // functions if a visible row differs, and answers if none does.
+        let usable = query.len() == self.0.dimension;
+        let order = if usable {
+            self.0.nearest(query)
+        } else {
+            Vec::new()
+        };
+        Ok(Box::new(Cursor {
+            index: Arc::clone(&self.0),
+            query: query.to_vec(),
+            order,
+            read: 0,
+            usable,
+            memory,
+        }))
+    }
+}
+
+/// `row`'s score against `query`, as the vector functions compute it; `None` for a row without one.
+fn score(metric: VectorMetric, query: &[f32], row: &[f32]) -> Option<f64> {
+    let score = match metric {
+        VectorMetric::L2 => l2_distance(query, row),
+        VectorMetric::InnerProduct => inner_product(query, row),
+        VectorMetric::Cosine => cosine_similarity(query, row)?,
+        _ => return None,
+    };
+    (!score.is_nan()).then(|| f64::from(score))
+}
+
+impl Opening {
+    /// The lists that hold rows, the one with the best centroid first.
+    fn nearest(&self, query: &[f32]) -> Vec<usize> {
+        let mut ranked: Vec<(f64, usize)> = self
+            .centroids
+            .chunks_exact(self.dimension)
+            .zip(&self.lists)
+            .enumerate()
+            .filter(|(_, (_, list))| !list.rows.is_empty())
+            .map(|(at, (centroid, _))| {
+                // Lower is nearer; a centroid without a score comes last.
+                let rank = match score(self.metric, query, centroid) {
+                    Some(s) if self.metric == VectorMetric::L2 => s,
+                    Some(s) => -s,
+                    None => f64::INFINITY,
+                };
+                (rank, at)
+            })
+            .collect();
+        ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        ranked.into_iter().map(|(_, at)| at).collect()
+    }
+}
+
+/// Reads an index's lists, nearest first.
+struct Cursor {
+    index: Arc<Opening>,
+    query: Vec<f32>,
+    /// The lists to read, nearest first.
+    order: Vec<usize>,
+    /// How many of them were read.
+    read: usize,
+    usable: bool,
+    memory: Reservation,
+}
+
+impl CandidateCursor for Cursor {
+    fn next(&mut self, lists: usize) -> BoxFuture<'_, krishiv_exec::Result<Option<Vec<RowAt>>>> {
+        Box::pin(async move {
+            if !self.usable {
+                return Ok(None);
+            }
+            let found = self.next_lists(lists).await;
+            // The caller charges the rows it is given.
+            self.memory.shrink(self.memory.size());
+            match found {
+                Err(error) if is_unreadable(&error) => {
+                    self.usable = false;
+                    tracing::warn!(
+                        index = %self.index.name,
+                        %error,
+                        "an AI index could not be read; the search is exact"
+                    );
+                    Ok(None)
+                }
+                found => found,
+            }
+        })
+    }
+}
+
+impl Cursor {
+    async fn next_lists(&mut self, lists: usize) -> krishiv_exec::Result<Option<Vec<RowAt>>> {
+        let index = Arc::clone(&self.index);
+        let end = self.read.saturating_add(lists).min(self.order.len());
+        if self.read >= end {
+            return Ok(None);
+        }
+        // One scan for each file, so its footer is read once.
+        let mut by_file: BTreeMap<usize, Vec<Range<u64>>> = BTreeMap::new();
+        for &at in self.order.get(self.read..end).unwrap_or_default() {
+            if let Some(list) = index.lists.get(at) {
+                by_file
+                    .entry(list.file)
+                    .or_default()
+                    .push(list.rows.clone());
+            }
+        }
+        let schema = list_schema(index.dimension);
+        let mut found = Vec::new();
+        for (file, rows) in by_file {
+            let Some(file) = index.list_files.get(file) else {
+                continue;
+            };
+            let mut request = request(&schema, &["file", "pos", "vector"]);
+            request.selection = Some(RowSelection::from_ranges(rows));
+            let mut stream = open(&index.io, file, &request, self.memory.split(0)).await?;
+            while let Some(batch) = stream.next_batch().await? {
+                let needed = batch.num_rows().saturating_mul(size_of::<RowAt>());
+                self.memory.grow(needed).await?;
+                if index.candidates(&self.query, &batch, &mut found).is_none() {
+                    // Not the columns this version writes: read as a damaged file.
+                    self.usable = false;
+                    tracing::warn!(
+                        index = %index.name,
+                        "an AI index's list file is damaged; the search is exact"
+                    );
+                    return Ok(None);
+                }
+            }
+        }
+        self.read = end;
+        Ok(Some(found))
+    }
+}
+
+impl Opening {
+    /// Adds the scored rows of `batch` that the query's version still has; `None` when the batch
+    /// is not one of a list file.
+    fn candidates(&self, query: &[f32], batch: &RecordBatch, out: &mut Vec<RowAt>) -> Option<()> {
+        let files = batch.column(0).as_primitive_opt::<Int32Type>()?;
+        let positions = batch.column(1).as_primitive_opt::<Int64Type>()?;
+        let vectors = Vectors::of(batch.column(2), self.dimension)?;
+        for (row, (&file, &position)) in files.values().iter().zip(positions.values()).enumerate() {
+            let known = self.places.get(usize::try_from(file).ok()?)?;
+            let position = u64::try_from(position).ok()?;
+            let Some(file) = *known else { continue };
+            if let Some(score) = score(self.metric, query, vectors.row(row)?) {
+                out.push(RowAt {
+                    file,
+                    row: position,
+                    score,
+                });
+            }
+        }
+        Some(())
+    }
+}
+
+/// The vectors of a batch, all of one length and without NULLs.
+struct Vectors<'a> {
+    values: &'a [f32],
+    dimension: usize,
+}
+
+impl<'a> Vectors<'a> {
+    /// A scan gives a fixed-size list or a plain one; both hold their rows back to back.
+    fn of(column: &'a arrow_array::ArrayRef, dimension: usize) -> Option<Self> {
+        let rows = column.len();
+        let values = if let Some(fixed) = column.as_fixed_size_list_opt() {
+            if usize::try_from(fixed.value_length()).ok()? != dimension {
+                return None;
+            }
+            // Already sliced to the rows of the array.
+            fixed
+                .values()
+                .as_primitive_opt::<Float32Type>()?
+                .values()
+                .as_ref()
+        } else {
+            let list = column.as_list_opt::<i32>()?;
+            if list.offsets().lengths().any(|n| n != dimension) {
+                return None;
+            }
+            let start = usize::try_from(list.offsets().first()).ok()?;
+            let all: &[f32] = list
+                .values()
+                .as_primitive_opt::<Float32Type>()?
+                .values()
+                .as_ref();
+            all.get(start..)?
+        };
+        let values = values.get(..rows.checked_mul(dimension)?)?;
+        Some(Self { values, dimension })
+    }
+
+    fn row(&self, row: usize) -> Option<&'a [f32]> {
+        let start = row.checked_mul(self.dimension)?;
+        self.values.get(start..start.checked_add(self.dimension)?)
+    }
+}
+
+fn vector_type(dimension: usize) -> ArrowType {
+    let item = Arc::new(Field::new("item", ArrowType::Float32, false));
+    ArrowType::FixedSizeList(item, i32::try_from(dimension).unwrap_or(i32::MAX))
+}
+
+fn list_schema(dimension: usize) -> SchemaRef {
+    Arc::new(Schema::new(vec![
+        Field::new("list_id", ArrowType::Int32, false),
+        Field::new("file", ArrowType::Int32, false),
+        Field::new("pos", ArrowType::Int64, false),
+        Field::new("vector", vector_type(dimension), false),
+    ]))
+}
+
+fn centroid_schema(dimension: usize) -> SchemaRef {
+    Arc::new(Schema::new(vec![
+        Field::new("list_id", ArrowType::Int32, false),
+        Field::new("vector", vector_type(dimension), false),
+        Field::new("list_file", ArrowType::Int32, false),
+        Field::new("row_group", ArrowType::Int32, false),
+        Field::new("rows", ArrowType::Int64, false),
+    ]))
+}
+
+fn files_schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![
+        Field::new("id", ArrowType::Int32, false),
+        Field::new("path", ArrowType::Utf8, false),
+        Field::new("size", ArrowType::Int64, false),
+        Field::new("deletes", ArrowType::Utf8, false),
+    ]))
+}
+
+fn request(schema: &SchemaRef, columns: &[&str]) -> ScanRequest {
+    let columns = columns.iter().map(|c| ColumnPath::new(*c)).collect();
+    let mut request = ScanRequest::new(Arc::clone(schema), columns);
+    request.mapping = FieldMapping::ByName {
+        case_sensitive: true,
+    };
+    request
+}
+
+async fn open(
+    io: &IoContext,
+    file: &FileRef,
+    request: &ScanRequest,
+    memory: Reservation,
+) -> krishiv_exec::Result<ScanStream> {
+    ScanStream::open(
+        io,
+        &ParquetFormat,
+        file.clone(),
+        ByteRange::whole(file.size),
+        request,
+        &FormatOptions::defaults(ParquetFormat.options()),
+        memory,
+        ScanOptions::default(),
+    )
+    .await
+}
+
+fn stored(folder: &Folder, file: &StoredFile) -> FileRef {
+    FileRef {
+        store: folder.store().clone(),
+        path: folder.child(&file.path),
+        size: file.size,
+        version: VersionToken::Immutable,
+        modified_micros: None,
+    }
+}
+
+/// Whether every row a file has under the deletes `now` was in it under the deletes `built`. The
+/// texts name the deletes, so the same ones or more of them can only have removed rows; anything
+/// else (a RESTORE, a rewritten deletion vector) cannot be told, and the file is read again.
+fn only_grew(built: &str, now: &str) -> bool {
+    if built.is_empty() || built == now {
+        return true;
+    }
+    let now: HashSet<&str> = now.split(',').collect();
+    built.split(',').all(|delete| now.contains(delete))
+}
+
+/// The state of [`Session::open_index`] once the manifest is known.
+struct Reader<'a> {
+    folder: &'a Folder,
+    memory: Reservation,
+}
+
+impl Reader<'_> {
+    /// What the newest build holds for the files of `version`; no lists for `index_type 'none'`,
+    /// or `'auto'` on a small table.
+    async fn lists(&mut self, pointer: &Pointer, version: &DataFiles) -> Opened<Lists> {
+        let manifest: Manifest = match self.folder.current().await? {
+            Some((_, Loaded::Ready(manifest))) => *manifest,
+            Some((_, Loaded::TooNew { required, .. })) => {
+                return Err(unusable(format!(
+                    "it needs a reader of format version {required}"
+                )));
+            }
+            Some((_, Loaded::Damaged(reason))) => return Err(unusable(reason)),
+            None => return Err(unusable("its folder is empty")),
+        };
+        if manifest.table_uuid != pointer.table_uuid || manifest.column_id != pointer.column_id {
+            return Err(unusable("it was built for another table or column"));
+        }
+        let (Kind::IvfFlat, Some(dimension), Some(centroids), Some(files)) = (
+            manifest.kind,
+            manifest.dimension,
+            &manifest.centroids,
+            &manifest.files,
+        ) else {
+            return Ok(Lists::default());
+        };
+        if dimension == 0 {
+            return Ok(Lists::default());
+        }
+        let dimension =
+            usize::try_from(dimension).map_err(|_| unusable("its vectors are too long"))?;
+        let count =
+            usize::try_from(manifest.lists).map_err(|_| unusable("it has too many lists"))?;
+        let (files, places) = self.files(files, version).await?;
+        let (centroids, lists) = self
+            .centroids(centroids, dimension, (count, manifest.list_files.len()))
+            .await?;
+        Ok(Lists {
+            dimension,
+            files,
+            places,
+            centroids,
+            lists,
+            list_files: manifest
+                .list_files
+                .iter()
+                .map(|f| stored(self.folder, f))
+                .collect(),
+            rows: manifest.rows,
+        })
+    }
+
+    /// The covered files of the query's version, and the place among them of each file id.
+    async fn files(
+        &mut self,
+        table: &StoredFile,
+        version: &DataFiles,
+    ) -> Opened<(Vec<FileRef>, Vec<Option<u32>>)> {
+        let known: HashMap<&str, &DataFileIdentity> = version
+            .files
+            .iter()
+            .map(|f| (f.file.path.as_ref(), f))
+            .collect();
+        let schema = files_schema();
+        let request = request(&schema, &["id", "path", "size", "deletes"]);
+        let file = stored(self.folder, table);
+        let mut stream = open(self.folder.io(), &file, &request, self.memory.split(0)).await?;
+        let (mut files, mut places) = (Vec::new(), Vec::new());
+        while let Some(batch) = stream.next_batch().await? {
+            let entry = size_of::<Option<u32>>() + size_of::<FileRef>();
+            self.memory
+                .grow(batch.num_rows().saturating_mul(entry))
+                .await?;
+            let columns = (
+                batch.column(0).as_primitive_opt::<Int32Type>(),
+                batch.column(1).as_string_opt::<i32>(),
+                batch.column(2).as_primitive_opt::<Int64Type>(),
+                batch.column(3).as_string_opt::<i32>(),
+            );
+            let (Some(ids), Some(paths), Some(sizes), Some(deletes)) = columns else {
+                return Err(unusable("its files table has other columns"));
+            };
+            for row in 0..batch.num_rows() {
+                if usize::try_from(ids.value(row)) != Ok(places.len()) {
+                    return Err(unusable("its files table is not in order"));
+                }
+                let covered = known.get(paths.value(row)).filter(|f| {
+                    u64::try_from(sizes.value(row)) == Ok(f.file.size)
+                        && only_grew(deletes.value(row), &f.deletes)
+                });
+                places.push(match covered {
+                    Some(f) => {
+                        let place = u32::try_from(files.len())
+                            .map_err(|_| unusable("it has too many files"))?;
+                        files.push(f.file.clone());
+                        Some(place)
+                    }
+                    None => None,
+                });
+            }
+        }
+        Ok((files, places))
+    }
+
+    /// The centroids, one after the other, and where each one's list lies.
+    async fn centroids(
+        &mut self,
+        table: &StoredFile,
+        dimension: usize,
+        (lists, list_files): (usize, usize),
+    ) -> Opened<(Vec<f32>, Vec<List>)> {
+        let bytes = lists
+            .saturating_mul(dimension)
+            .saturating_mul(size_of::<f32>())
+            .saturating_add(lists.saturating_mul(size_of::<List>()));
+        self.memory.grow(bytes).await?;
+        let schema = centroid_schema(dimension);
+        let request = request(&schema, &["list_id", "vector", "list_file", "rows"]);
+        let file = stored(self.folder, table);
+        let mut stream = open(self.folder.io(), &file, &request, self.memory.split(0)).await?;
+        let (mut centroids, mut places) = (Vec::new(), Vec::new());
+        // The rows already given out in each list file: its lists lie in the order of their ids.
+        let mut used = vec![0_u64; list_files];
+        while let Some(batch) = stream.next_batch().await? {
+            let columns = (
+                batch.column(0).as_primitive_opt::<Int32Type>(),
+                Vectors::of(batch.column(1), dimension),
+                batch.column(2).as_primitive_opt::<Int32Type>(),
+                batch.column(3).as_primitive_opt::<Int64Type>(),
+            );
+            let (Some(ids), Some(vectors), Some(in_files), Some(rows)) = columns else {
+                return Err(unusable("its centroids have other columns"));
+            };
+            for row in 0..batch.num_rows() {
+                if usize::try_from(ids.value(row)) != Ok(places.len()) || places.len() == lists {
+                    return Err(unusable("its centroids are not in order"));
+                }
+                let (Ok(file), Ok(count)) = (
+                    usize::try_from(in_files.value(row)),
+                    u64::try_from(rows.value(row)),
+                ) else {
+                    return Err(unusable("a list has no place"));
+                };
+                let range = if count == 0 {
+                    0..0
+                } else {
+                    let used = used
+                        .get_mut(file)
+                        .ok_or_else(|| unusable("a list names a file the index does not have"))?;
+                    let start = *used;
+                    *used = start
+                        .checked_add(count)
+                        .ok_or_else(|| unusable("a list is too long"))?;
+                    start..*used
+                };
+                places.push(List { file, rows: range });
+            }
+            centroids.extend_from_slice(vectors.values);
+        }
+        if places.len() != lists {
+            return Err(unusable("some of its centroids are missing"));
+        }
+        Ok((centroids, places))
+    }
+}
+
+impl Session {
+    /// Opens the index of every column a `vector_search` of `plan` searches, for its planning.
+    pub(crate) async fn open_vector_indexes(
+        &self,
+        plan: &Arc<LogicalPlan>,
+        env: &QueryEnv,
+    ) -> Result<(), KrishivError> {
+        let mut searched = Vec::new();
+        searches(plan, &mut HashSet::new(), &mut searched);
+        for (scan, column) in &searched {
+            if env.catalog.vector_index(scan, column).is_some() {
+                continue;
+            }
+            match Box::pin(self.open_index(scan, column, env)).await {
+                Ok(Some(index)) => env.catalog.add_vector_index(scan, column, Arc::new(index)),
+                Ok(None) => {}
+                Err(Refused::Unusable(reason)) => {
+                    tracing::warn!(%column, %reason, "an AI index is not used; the search is exact");
+                }
+                Err(Refused::Failed(error)) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    /// The table a scan reads, as the statements on its index name it; `None` for one that cannot
+    /// have an index.
+    fn index_table_of(&self, scan: &Scan, env: &QueryEnv) -> Opened<Option<On>> {
+        let ReadSource::Table { name, .. } = &scan.source else {
+            return Ok(None);
+        };
+        if crate::system::is_system_table(name) {
+            return Ok(None);
+        }
+        if env.catalog.declared_provider(name, scan.version).is_some() {
+            let vended = name.first().is_some_and(|catalog| {
+                self.declared_catalogs().storage(catalog) == Some(CatalogStorage::Vended)
+            });
+            return if vended {
+                Ok(None)
+            } else {
+                Ok(Some(On::declared(name)?))
+            };
+        }
+        #[cfg(feature = "delta")]
+        if let Some(key) = env.catalog.permanent_entry(name)
+            && let Some((namespace, table)) = key.split_once('.')
+            && let Some(table) = self.state.catalog.store.table(namespace, table)
+            && table.view.is_none()
+            && crate::table_commands::is_delta_table(&table)
+        {
+            return Ok(Some(On::delta(table)));
+        }
+        Ok(None)
+    }
+
+    /// The index on `column` of the table `scan` reads, matched with the files of the version it
+    /// reads; `None` when the table has none.
+    async fn open_index(&self, scan: &Scan, column: &str, env: &QueryEnv) -> Opened<Option<Index>> {
+        let Some(on) = self.index_table_of(scan, env)? else {
+            return Ok(None);
+        };
+        let state = self.ai_index_property(&on, "", Op::Get).await?;
+        let Held::Ours(pointer, _) = state.held() else {
+            return Ok(None);
+        };
+        let Some(version) = env.catalog.provider(scan)?.data_files()? else {
+            return Ok(None);
+        };
+        let same_column = version
+            .columns
+            .iter()
+            .any(|(name, id)| name == column && *id == pointer.column_id);
+        if !same_column {
+            return Ok(None);
+        }
+
+        let folder = self.ai_index_folder(&on, &pointer.location)?;
+        let pool = Arc::clone(&self.state.memory);
+        let consumer = pool.register("ai index", None);
+        let registered = Unregister {
+            memory: Arc::clone(&pool),
+            consumer,
+        };
+        let mut reader = Reader {
+            folder: &folder,
+            memory: Reservation::new(pool, consumer),
+        };
+        let lists = match reader.lists(&pointer, &version).await {
+            Ok(lists) => lists,
+            // The metric is the index's all the same: the search is exact under it.
+            Err(Refused::Unusable(reason)) => {
+                tracing::warn!(%column, %reason, "an AI index is not used; the search is exact");
+                Lists::default()
+            }
+            Err(failed) => return Err(failed),
+        };
+        Ok(Some(Index(Arc::new(Opening {
+            name: pointer.name.clone(),
+            metric: match pointer.metric {
+                Metric::Cosine => VectorMetric::Cosine,
+                Metric::L2 => VectorMetric::L2,
+                Metric::InnerProduct => VectorMetric::InnerProduct,
+            },
+            dimension: lists.dimension,
+            files: lists.files,
+            places: lists.places,
+            centroids: lists.centroids,
+            lists: lists.lists,
+            list_files: lists.list_files,
+            rows: lists.rows,
+            io: folder.io().clone(),
+            _held: reader.memory,
+            _registered: registered,
+        }))))
+    }
+}
+
+/// The scan and column of every `vector_search` in `plan`, those of its subqueries included.
+fn searches(plan: &Arc<LogicalPlan>, seen: &mut HashSet<usize>, out: &mut Vec<(Scan, String)>) {
+    if !seen.insert(Arc::as_ptr(plan).addr()) {
+        return;
+    }
+    if let PlanNode::VectorSearch { input, column, .. } = &plan.node
+        && let Some((scan, column, _)) = searched_column(input, column)
+    {
+        out.push((scan.clone(), column.name.clone()));
+    }
+    let mut below = Vec::new();
+    plan.for_each_child(&mut |child| below.push(Arc::clone(child)));
+    plan.for_each_expr(&mut |e| crate::recursion::subquery_plans(e, &mut below));
+    for child in &below {
+        searches(child, seen, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{VectorMetric, only_grew, score};
+
+    #[test]
+    fn a_file_is_covered_only_while_its_deletes_grow() {
+        assert!(only_grew("", ""));
+        assert!(only_grew("", "a@1+0"));
+        assert!(only_grew("a@1+0", "a@1+0"));
+        assert!(only_grew("a@1+0", "a@1+0,b@2+0"));
+        // A RESTORE brought rows back, or another deletion vector replaced the first.
+        assert!(!only_grew("a@1+0", ""));
+        assert!(!only_grew("a@1+0", "b@2+0"));
+        assert!(!only_grew("a@1+0,b@2+0", "a@1+0"));
+    }
+
+    #[test]
+    fn a_row_without_a_score_is_no_candidate() {
+        assert_eq!(score(VectorMetric::Cosine, &[1.0, 0.0], &[0.0, 0.0]), None);
+        assert_eq!(score(VectorMetric::L2, &[1.0], &[f32::NAN]), None);
+        assert_eq!(score(VectorMetric::L2, &[1.0], &[4.0]), Some(3.0));
+        assert_eq!(
+            score(VectorMetric::InnerProduct, &[2.0], &[f32::INFINITY]),
+            Some(f64::INFINITY)
+        );
+    }
+}

@@ -143,7 +143,8 @@ fn own_keys(node: &LogicalPlan, inputs: &[Vec<Key>]) -> Option<Vec<Key>> {
         | PlanNode::JoinHint { .. }
         | PlanNode::Repartition { .. }
         | PlanNode::SecurityBarrier { .. }
-        | PlanNode::Sample { .. } => first()?,
+        | PlanNode::Sample { .. }
+        | PlanNode::VectorSearch { .. } => first()?,
         PlanNode::Shift { offset, .. } => first()?
             .into_iter()
             .map(|k| {

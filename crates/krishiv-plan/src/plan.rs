@@ -119,6 +119,23 @@ impl PartialEq for SampleBounds {
 
 impl Eq for SampleBounds {}
 
+/// The query vector of a [`PlanNode::VectorSearch`], compared bit for bit (so a plan stays `Eq`).
+#[derive(Debug, Clone)]
+pub struct QueryVector(pub Arc<[f32]>);
+
+impl PartialEq for QueryVector {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self
+                .0
+                .iter()
+                .zip(other.0.iter())
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+    }
+}
+
+impl Eq for QueryVector {}
+
 /// What a [`PlanNode::ColumnNames`] does with its input's columns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -411,6 +428,26 @@ pub enum PlanNode {
         bounds: SampleBounds,
         /// The `REPEATABLE` seed; `None` draws one per physical plan.
         seed: Option<i64>,
+    },
+    /// `vector_search(TABLE t, 'c', q)` (Krishiv's own): the `top_k` rows of
+    /// `input` whose vector `column` is nearest to `query`, best first, then
+    /// the score. Rows without a score are not returned. The metric is the
+    /// one of the table's AI index (cosine without one), so it is chosen by
+    /// the physical planner, not here. Rewrites never move a filter or a
+    /// limit across it.
+    VectorSearch {
+        /// Input.
+        input: Arc<LogicalPlan>,
+        /// The vector column of `input`.
+        column: Arc<Expr>,
+        /// The vector searched for: finite and not empty.
+        query: QueryVector,
+        /// Rows returned at most.
+        top_k: u32,
+        /// Read every row instead of an index's candidates.
+        exact: bool,
+        /// The `score` column, after the input's columns.
+        output: BoundColumn,
     },
     /// `Dataset.observe(name, metrics)` (Spark's `CollectMetrics`): rows
     /// pass through unchanged while the metrics (aggregate expressions, as
@@ -1210,6 +1247,7 @@ impl LogicalPlan {
             | PlanNode::Unpivot { input, .. }
             | PlanNode::Window { input, .. }
             | PlanNode::Sample { input, .. }
+            | PlanNode::VectorSearch { input, .. }
             | PlanNode::ReplicateRows { input, .. }
             | PlanNode::MapPartitions { input, .. }
             | PlanNode::GroupMap { input, .. } => f(input),
@@ -1282,6 +1320,7 @@ impl LogicalPlan {
             | PlanNode::Unpivot { input, .. }
             | PlanNode::Window { input, .. }
             | PlanNode::Sample { input, .. }
+            | PlanNode::VectorSearch { input, .. }
             | PlanNode::ReplicateRows { input, .. }
             | PlanNode::MapPartitions { input, .. }
             | PlanNode::GroupMap { input, .. } => f(input),
@@ -1358,6 +1397,7 @@ impl LogicalPlan {
                 SqlArgs::Named(m) => m.values().for_each(f),
             },
             PlanNode::Project { exprs, .. } => exprs.iter().for_each(f),
+            PlanNode::VectorSearch { column, .. } => f(column),
             PlanNode::PartialAggregate {
                 keys, aggregates, ..
             } => keys.iter().chain(aggregates).for_each(f),
@@ -1486,6 +1526,7 @@ impl LogicalPlan {
                 SqlArgs::Named(m) => m.values_mut().for_each(f),
             },
             PlanNode::Project { exprs, .. } => exprs.iter_mut().for_each(f),
+            PlanNode::VectorSearch { column, .. } => f(column),
             PlanNode::WithColumns { columns, .. } => {
                 columns.iter_mut().for_each(|(_, e)| f(e));
             }
@@ -1606,6 +1647,11 @@ impl LogicalPlan {
                 | PlanNode::Sample { input, .. }
                 | PlanNode::CollectMetrics { input, .. }
                 | PlanNode::ReplicateRows { input, .. } => p = input,
+                PlanNode::VectorSearch { input, output, .. } => {
+                    let mut out = input.resolved_output()?;
+                    out.push(output.clone());
+                    return Some(out);
+                }
                 PlanNode::Union { inputs, .. } => {
                     let mut out = inputs.first()?.resolved_output()?;
                     for i in &inputs[1..] {

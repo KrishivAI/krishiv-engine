@@ -261,6 +261,7 @@ impl Session {
                     krishiv_common::experimental::is_enabled(&env.config, "connectorSdk"),
                 )
                 .await?;
+            self.open_vector_indexes(analyzed.plan.root(), env).await?;
             Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
         };
         let stats = ProviderStatistics(Arc::clone(&tables));

@@ -402,6 +402,11 @@ fn survey(plan: &Arc<LogicalPlan>) -> Found {
                 if matches!(&p.node, PlanNode::CollectMetrics { .. }) {
                     found.observed = true;
                 }
+                // A refresh of the table's AI index changes the answer and
+                // not the table.
+                if matches!(&p.node, PlanNode::VectorSearch { .. }) {
+                    found.nondeterministic = true;
+                }
                 // An unseeded sample draws its seed per physical plan.
                 if let PlanNode::Sample { seed: None, .. } = &p.node {
                     found.nondeterministic = true;

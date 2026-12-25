@@ -111,6 +111,7 @@ value_types!(
     f32,
     f64,
     str,
+    [f32],
     String,
     // Arrow schemas and types are values.
     arrow_schema::Schema,
@@ -160,7 +161,7 @@ impl<T: PlanData> sealed::Sealed for Box<T> {}
 impl<T: PlanData> PlanData for Box<T> {}
 // Shared ownership of an immutable value (`Arc<Expr>`, `SchemaRef`) is
 // still a value; `Arc<dyn Trait>` is not, since no trait object is
-// `PlanData` (only `str` among the unsized types).
+// `PlanData` (only `str` and `[f32]` among the unsized types).
 impl<T: PlanData + ?Sized> sealed::Sealed for Arc<T> {}
 impl<T: PlanData + ?Sized> PlanData for Arc<T> {}
 

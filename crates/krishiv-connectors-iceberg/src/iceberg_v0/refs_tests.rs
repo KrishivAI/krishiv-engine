@@ -32,7 +32,7 @@ use super::scan::snapshot_refs;
 const UUID: &str = "9c12d441-03fe-4693-9a96-a0705ddf69c1";
 
 /// What a request meets before it is checked.
-enum Before {
+pub(super) enum Before {
     /// Another writer's ref updates land first.
     Other(Vec<TableUpdate>),
     /// The answer says nothing.
@@ -45,17 +45,17 @@ enum Before {
     Replaced,
 }
 
-struct Memory {
+pub(super) struct Memory {
     meta: Mutex<TableMetadata>,
     script: Mutex<VecDeque<Before>>,
     requests: Mutex<u32>,
     /// The manifest lists of the snapshots requests added.
     lists: Mutex<Vec<String>>,
-    io: FileIO,
+    pub(super) io: FileIO,
 }
 
 impl Memory {
-    fn new(meta: TableMetadata) -> Self {
+    pub(super) fn new(meta: TableMetadata) -> Self {
         Self {
             meta: Mutex::new(meta),
             script: Mutex::default(),
@@ -65,12 +65,12 @@ impl Memory {
         }
     }
 
-    fn then(self, before: Before) -> Self {
+    pub(super) fn then(self, before: Before) -> Self {
         self.script.lock().unwrap().push_back(before);
         self
     }
 
-    fn metadata(&self) -> TableMetadata {
+    pub(super) fn metadata(&self) -> TableMetadata {
         self.meta.lock().unwrap().clone()
     }
 
@@ -84,7 +84,7 @@ impl Memory {
             .collect()
     }
 
-    fn requests(&self) -> u32 {
+    pub(super) fn requests(&self) -> u32 {
         *self.requests.lock().unwrap()
     }
 }
@@ -597,7 +597,7 @@ fn set(name: &str, reference: Value) -> TableUpdate {
     }
 }
 
-fn two() -> TableMetadata {
+pub(super) fn two() -> TableMetadata {
     table(&[(1, None), (2, Some(1))], json!({"main": branch(2)}))
 }
 

@@ -641,6 +641,11 @@ impl<'a> Estimator<'a> {
                 let rows = est.rows.min(n);
                 est.with_rows(rows)
             }
+            PlanNode::VectorSearch { input, top_k, .. } => {
+                let est = RelStats::clone(&self.plan(input));
+                let rows = est.rows.min(f64::from(*top_k));
+                est.with_rows(rows)
+            }
             // Spark's `Sample` statistics: the input's rows times the fraction.
             PlanNode::Sample { input, bounds, .. } => {
                 let est = RelStats::clone(&self.plan(input));

@@ -28,6 +28,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/analyzer/hints.rs` hint resolution; `src/analyzer/hints/approx_nearest.rs` `APPROX_NEAREST(<table>[, recall])`
 - `src/analyzer/windows.rs` window binding and extraction into `Window` relations
 - `src/analyzer/repartition.rs` `DISTRIBUTE BY`
+- `src/analyzer/vector_search.rs` `vector_search(TABLE t, 'c', query)` into `PlanNode::VectorSearch`
 - `src/analyzer/python_relations.rs` resolves `MapPartitions`, `GroupMap`, `CoGroupMap` built over unresolved inputs
 - `src/analyzer/char_varchar.rs` `CHAR(n)` / `VARCHAR(n)`
 - `src/analyzer/prefix.rs` the prefix cache: a plan that is the last analysed root plus steps above it starts Resolve from the kept `Rel`

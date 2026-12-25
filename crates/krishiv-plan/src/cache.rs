@@ -1349,6 +1349,25 @@ impl Encoder {
                 self.expr(count, bias);
                 self.plan(input, bias);
             }
+            PlanNode::VectorSearch {
+                input,
+                column,
+                query,
+                top_k,
+                exact,
+                output,
+            } => {
+                self.tag("VectorSearch");
+                self.expr(column, bias);
+                self.num(query.0.len() as u64);
+                for v in query.0.iter() {
+                    self.num(u64::from(v.to_bits()));
+                }
+                self.num(u64::from(*top_k));
+                self.flag(*exact);
+                self.bound(output, bias);
+                self.plan(input, bias);
+            }
             PlanNode::Sample {
                 input,
                 bounds,
