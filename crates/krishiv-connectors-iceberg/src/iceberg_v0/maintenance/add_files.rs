@@ -15,7 +15,7 @@
 //! Goldens: `tests/fixtures/iceberg-1.12.0/add-files/`.
 
 mod metrics;
-mod name_mapping;
+pub(super) mod name_mapping;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Instant;
@@ -53,7 +53,7 @@ use crate::plan::file_metrics::FileMetrics;
 use crate::plan::{EntryStatus, WriterMetrics};
 
 /// The property holding a table's name mapping.
-const NAME_MAPPING: &str = "schema.name-mapping.default";
+pub(super) const NAME_MAPPING: &str = "schema.name-mapping.default";
 /// The property that lets a v1 table's manifests leave out the snapshot id.
 const ID_INHERITANCE: &str = "compatibility.snapshot-id-inheritance.enabled";
 /// Footers read at once at most, whatever `parallelism` asks for.
@@ -126,6 +126,8 @@ pub(super) struct Request {
     pub(super) source: String,
     pub(super) filter: Vec<(String, String)>,
     pub(super) check_duplicates: bool,
+    /// Skip a tracked partition without files instead of refusing it (`snapshot` only).
+    pub(super) ignore_missing_files: bool,
     pub(super) parallelism: usize,
 }
 
@@ -151,7 +153,7 @@ struct Partition {
     folder: String,
 }
 
-fn argument(message: impl Into<String>) -> KrishivError {
+pub(super) fn argument(message: impl Into<String>) -> KrishivError {
     KrishivIcebergProcedureArgument {
         message: message.into(),
     }
@@ -160,7 +162,7 @@ fn argument(message: impl Into<String>) -> KrishivError {
 
 /// The parts of a table identifier; a part may be quoted with backticks, a doubled one standing for itself, and a
 /// quoted part may be empty.
-fn identifier(text: &str) -> Vec<String> {
+pub(super) fn identifier(text: &str) -> Vec<String> {
     let (mut parts, mut part) = (Vec::new(), String::new());
     let mut quoted = false;
     let mut chars = text.trim().chars().peekable();
@@ -260,7 +262,7 @@ async fn import_files(
 }
 
 /// `importSparkTable`: the files of a session catalog table.
-async fn import_table(
+pub(super) async fn import_table(
     target: &Target<'_>,
     meta: &TableMetadata,
     request: &Request,
@@ -278,7 +280,8 @@ async fn import_table(
             .map(|(values, at)| (tracked_texts(&source.partition_columns, values), at.clone()))
             .collect();
         let kept = partitions(meta, spec, candidates, &request.filter)?;
-        let (found, kept) = tracked_files(target.registered, kept).await?;
+        let (found, kept) =
+            tracked_files(target.registered, kept, request.ignore_missing_files).await?;
         let chosen = in_partitions(&found, &kept);
         let files = data_files(target, meta, spec, &format, chosen, request).await?;
         return append(target, meta, files, true).await;
@@ -311,10 +314,11 @@ fn tracked_texts<'a>(columns: &[String], values: &'a [(String, String)]) -> Vec<
 
 /// The files directly in each tracked partition's location, and the partitions with their locations as the files
 /// name them. A partition without a file is refused: object stores have no folders, so an empty one looks like the
-/// missing one Spark refuses. So are two partitions at one location, whose files would have two sets of values.
+/// missing one Spark refuses (skipped with `ignore_missing`). So are two partitions at one location, whose files would have two sets of values.
 async fn tracked_files(
     registered: &Registered,
     partitions: Vec<Partition>,
+    ignore_missing: bool,
 ) -> Result<(Vec<Found>, Vec<Partition>), KrishivError> {
     let mut found = Vec::new();
     let mut located = Vec::with_capacity(partitions.len());
@@ -331,6 +335,9 @@ async fn tracked_files(
         let listed = list(registered, &partition.folder).await?;
         found.extend(listed.into_iter().filter(|f| f.folder == folder));
         if found.len() == before {
+            if ignore_missing {
+                continue;
+            }
             return Err(argument(format!(
                 "Unable to list files in partition: {}",
                 partition.folder

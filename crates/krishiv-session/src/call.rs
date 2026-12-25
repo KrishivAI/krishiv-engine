@@ -17,7 +17,8 @@ use krishiv_common::error::{
     WrongNumArgsWithoutSuggestion,
 };
 use krishiv_plan::procedure::{
-    ProcedureContext, ProcedureParameter, ProcedureSource, ProcedureType, ProcedureValue,
+    AbsentSource, ProcedureContext, ProcedureParameter, ProcedureSource, ProcedureType,
+    ProcedureValue,
 };
 use krishiv_sql::ast::{BinaryOp, Call, DdlName, Expr, ExprKind};
 
@@ -128,8 +129,11 @@ impl Session {
         let mut ctx = ProcedureContext::new(
             catalog.clone(),
             Some(std::sync::Arc::clone(&self.state.memory)),
-        );
-        let privilege = if loaded.modifies_table() {
+        )
+        .with_current_catalog(self.state.catalog.current_catalog());
+        let privilege = if loaded.creates_table() {
+            Some(krishiv_plan::analyzer::Privilege::Create)
+        } else if loaded.modifies_table() {
             Some(krishiv_plan::analyzer::Privilege::Modify)
         } else if loaded.reads_table() {
             Some(krishiv_plan::analyzer::Privilege::Select)
@@ -144,8 +148,9 @@ impl Session {
             .map(|t| table_ident(&catalog, &t))
             .transpose()?;
         // `CALL` itself needs `MANAGE` on the cluster (checked before dispatch); a procedure that
-        // changes a table also needs the write privilege on it, and one that tells about a table
-        // the read privilege, asked before it opens the table.
+        // changes a table also needs the write privilege on it, one that creates a table the create
+        // privilege on it and on a location it is given, and one that tells about a table the read
+        // privilege, asked before it opens the table.
         if let (Some(id), Some(privilege)) = (&named, privilege) {
             self.authorize_privilege(
                 &krishiv_plan::analyzer::Securable::Table(id.clone()),
@@ -154,9 +159,23 @@ impl Session {
             )
             .await?;
         }
+        if let Some(location) = loaded.new_location(&args).filter(|l| !l.is_empty()) {
+            let qualified = self.qualify_path(&location)?;
+            self.authorize_privilege(
+                &krishiv_plan::analyzer::Securable::Path(
+                    krishiv_common::secret::OptionValue::from_user("path", qualified),
+                ),
+                krishiv_plan::analyzer::Privilege::Create,
+                krishiv_sql::StatementClass::Admin,
+            )
+            .await?;
+        }
         if let Some(source) = loaded.source_table(&args).filter(|s| !s.is_empty()) {
-            let source = self.procedure_source(&view, &catalog, &source).await?;
-            ctx = ctx.with_source(source);
+            ctx = match self.procedure_source(&view, &catalog, &source).await? {
+                Source::Table(source) => ctx.with_source(Some(*source)),
+                Source::Path => ctx,
+                Source::Absent(absent) => ctx.with_absent_source(absent),
+            };
         }
         // The table whose cached state the call makes stale.
         let target = named.filter(|_| loaded.modifies_table());
@@ -224,9 +243,9 @@ impl Session {
         value_of(&batch, ty)
     }
 
-    /// The session catalog's table that a procedure's source argument names, once the caller may read it; `None` for a
-    /// name of another catalog, for a path (`` parquet.`path` ``, once the caller may read the qualified path) and for a
-    /// table that does not exist. The right is asked for before the lookup, so a refusal does not tell whether the
+    /// The session catalog's table that a procedure's source argument names, once the caller may read it; absent for a
+    /// name of another catalog and for a table that does not exist, and a path for `` parquet.`path` `` (once the
+    /// caller may read the qualified path). The right is asked for before the lookup, so a refusal does not tell whether the
     /// table exists; a table with a row filter or a column mask is refused, as its files hold what the caller may not
     /// see.
     async fn procedure_source(
@@ -234,7 +253,7 @@ impl Session {
         view: &crate::catalog_registry::DeclaredView,
         catalog: &str,
         source: &str,
-    ) -> Result<Option<ProcedureSource>, KrishivError> {
+    ) -> Result<Source, KrishivError> {
         let mut parts: Vec<String> =
             krishiv_sql::parse_multipart_identifier(source, &krishiv_sql::ParserOptions::default())
                 .map_err(|_| unparsable_table(source))?
@@ -260,7 +279,7 @@ impl Session {
                     )
                     .await?;
                 }
-                return Ok(None);
+                return Ok(Source::Path);
             }
             [first, _, ..] if first.eq_ignore_ascii_case(crate::catalog::CATALOG) => {
                 parts.remove(0);
@@ -268,17 +287,23 @@ impl Session {
             [first, _, ..]
                 if first.eq_ignore_ascii_case(catalog) || view.canonical(first).is_some() =>
             {
-                return Ok(None);
+                return Ok(Source::Absent(AbsentSource::OtherCatalog(first.clone())));
             }
             _ => {}
         }
+        let written = parts.join(".");
         let (namespace, name) = match parts.as_slice() {
             [name] if session.current_catalog() == crate::catalog::CATALOG => {
                 (session.current_namespace(), name.to_lowercase())
             }
             [name] => ("default".to_owned(), name.to_lowercase()),
             [namespace, name] => (namespace.to_lowercase(), name.to_lowercase()),
-            _ => return Ok(None),
+            _ => return Ok(Source::Absent(AbsentSource::Missing(written))),
+        };
+        let shown = if parts.len() == 1 {
+            format!("{namespace}.{written}")
+        } else {
+            written
         };
         self.authorize_privilege(
             &krishiv_plan::analyzer::Securable::Table(krishiv_plan::analyzer::TableIdent {
@@ -291,7 +316,7 @@ impl Session {
         )
         .await?;
         let Some(table) = session.store.table(&namespace, &name) else {
-            return Ok(None);
+            return Ok(Source::Absent(AbsentSource::Missing(shown)));
         };
         let provider = table.view.is_none().then(|| table.provider.clone());
         let partitions = table
@@ -300,11 +325,56 @@ impl Session {
             .iter()
             .map(|p| (p.spec.clone(), location_text(&p.location)))
             .collect();
-        Ok(Some(
+        let columns = table
+            .columns
+            .iter()
+            .map(|c| {
+                let mut column = krishiv_plan::analyzer::TableColumn::new(
+                    c.name.clone(),
+                    c.data_type.clone(),
+                    c.nullable,
+                );
+                column.char_varchar.clone_from(&c.char_varchar);
+                column
+            })
+            .collect();
+        let comments = table
+            .columns
+            .iter()
+            .filter_map(|c| Some((c.name.clone(), c.comment.clone()?)))
+            .collect();
+        Ok(Source::Table(Box::new(
             ProcedureSource::new(location_text(&table.location), provider)
-                .with_partitions(table.layout.partition_columns.clone(), partitions),
-        ))
+                .with_partitions(table.layout.partition_columns.clone(), partitions)
+                .with_definition(shown, columns, comments, table.properties.clone())
+                .with_bucketing(table.layout.bucket.as_ref().map(bucket_text)),
+        )))
     }
+}
+
+/// What a procedure's source argument names.
+enum Source {
+    /// A table of the session catalog.
+    Table(Box<ProcedureSource>),
+    /// Files at a path, which the procedure reads itself.
+    Path,
+    /// No table of the session catalog.
+    Absent(AbsentSource),
+}
+
+/// A bucketing as Spark's `BucketSpec.toString` prints it.
+fn bucket_text(bucket: &crate::store::BucketMeta) -> String {
+    let mut text = format!(
+        "{} buckets, bucket columns: [{}]",
+        bucket.num_buckets,
+        bucket.columns.join(", ")
+    );
+    if !bucket.sort_columns.is_empty() {
+        text.push_str(", sort columns: [");
+        text.push_str(&bucket.sort_columns.join(", "));
+        text.push(']');
+    }
+    text
 }
 
 /// A procedure's `table` argument (`ns.t`, or `cat.ns.t` naming the catalog the call runs in,

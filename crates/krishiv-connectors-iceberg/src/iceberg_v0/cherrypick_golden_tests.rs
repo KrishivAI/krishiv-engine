@@ -78,6 +78,10 @@ impl Replay {
     }
 
     /// The result row of `sql` with its ids as labels, or the error's text.
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "the Result is the procedure's answer under test; reading the call may panic"
+    )]
     fn call(&mut self, sql: &str) -> Result<Value, String> {
         let body = sql.strip_prefix("CALL cat.system.").unwrap();
         let (name, args) = body.strip_suffix(')').unwrap().split_once('(').unwrap();
@@ -339,6 +343,10 @@ impl CommitTable for Raced {
 }
 
 /// `publish_changes(wap_id)` while another writer publishes `first`.
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "the Result is the procedure's answer under test; the set-up may panic"
+)]
 fn race(t: &Replay, wap_id: &str, first: &'static str) -> Result<(i64, i64), KrishivError> {
     let (_, io, clock) = t.table().maintenance_parts(io_clock).unwrap();
     let raced = Raced {

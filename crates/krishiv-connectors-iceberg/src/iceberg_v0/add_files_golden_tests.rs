@@ -29,7 +29,7 @@ use crate::plan::VersionSpec;
 
 /// The clock of a scenario: the wall clock, which the `iceberg` crate stamps a commit without a snapshot (the name
 /// mapping's) with. It refuses a snapshot more than a minute away from that.
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     let since = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap();
@@ -37,9 +37,9 @@ fn now_ms() -> i64 {
 }
 
 /// Where the copy of the recorded source files is.
-const SOURCE: &str = "file:/wh/src";
+pub(super) const SOURCE: &str = "file:/wh/src";
 
-fn fixtures() -> PathBuf {
+pub(super) fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/iceberg-1.12.0/add-files")
 }
 
@@ -89,7 +89,7 @@ impl ProcedureTables for Sources {
 }
 
 /// The text between the parenthesis at `s[open]` and its partner, and what follows it.
-fn parens(s: &str) -> (&str, &str) {
+pub(super) fn parens(s: &str) -> (&str, &str) {
     let open = s.find('(').unwrap();
     let mut depth = 0;
     for (i, c) in s.char_indices().skip_while(|(i, _)| *i < open) {
@@ -107,7 +107,7 @@ fn parens(s: &str) -> (&str, &str) {
 
 /// The metadata of a table Spark creates with `CREATE TABLE t <ddl>`, then the scenario's
 /// `ALTER TABLE … PARTITION FIELD`.
-fn metadata(ddl: &str, alter: Option<&str>) -> Value {
+pub(super) fn metadata(ddl: &str, alter: Option<&str>) -> Value {
     let (columns, rest) = parens(ddl);
     let names: Vec<(String, String)> = split_top(columns)
         .iter()
@@ -211,7 +211,7 @@ fn metadata(ddl: &str, alter: Option<&str>) -> Value {
 }
 
 /// The arguments of `CALL cat.system.add_files(…)`.
-fn arguments(sql: &str, p: &dyn Procedure) -> Vec<V> {
+pub(super) fn arguments(sql: &str, p: &dyn Procedure) -> Vec<V> {
     let params = p.parameters();
     let mut args = vec![V::Null; params.len()];
     let body = &sql[sql.find('(').unwrap() + 1..sql.len() - 1];
@@ -229,7 +229,7 @@ fn arguments(sql: &str, p: &dyn Procedure) -> Vec<V> {
         args[at] = match params[at].data_type {
             ProcedureType::String => V::String(unquote(value)),
             ProcedureType::Boolean => V::Boolean(value.eq_ignore_ascii_case("true")),
-            ProcedureType::Long => V::Long(value.parse().unwrap()),
+            ProcedureType::Long | ProcedureType::Int => V::Long(value.parse().unwrap()),
             ProcedureType::StringMap => {
                 let items: Vec<String> = split_top(parens(value).0)
                     .iter()
@@ -248,7 +248,7 @@ fn arguments(sql: &str, p: &dyn Procedure) -> Vec<V> {
     args
 }
 
-fn result_rows(batch: &RecordBatch) -> Value {
+pub(super) fn result_rows(batch: &RecordBatch) -> Value {
     let columns: Vec<&Int64Array> = batch
         .columns()
         .iter()
@@ -335,7 +335,7 @@ fn file_row(meta: &iceberg::spec::TableMetadata, spec_id: i32, f: &DataFile) -> 
 }
 
 /// The live data files of the current snapshot, sorted.
-fn files(env: &Env, catalog: &Hadoop) -> Vec<Value> {
+pub(super) fn files(env: &Env, catalog: &Hadoop) -> Vec<Value> {
     let meta = catalog.metadata();
     let Some(s) = meta.current_snapshot() else {
         return Vec::new();

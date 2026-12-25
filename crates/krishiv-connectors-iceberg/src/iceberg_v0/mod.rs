@@ -137,6 +137,8 @@ mod scan_tests;
 #[cfg(test)]
 mod sink_tests;
 #[cfg(test)]
+mod snapshot_golden_tests;
+#[cfg(test)]
 mod statistics_tests;
 #[cfg(test)]
 mod summary_golden_tests;

@@ -32,6 +32,7 @@ pub(crate) mod refs;
 pub(crate) mod rewrite_manifests;
 pub(crate) mod rewrite_options;
 pub(crate) mod rewrite_plan;
+pub(crate) mod snapshot;
 pub(crate) mod sort_order;
 
 /// `(name, location)` of each other table of a namespace.
@@ -71,6 +72,22 @@ pub trait ProcedureTables: fmt::Debug + Send + Sync {
     ) -> BoxFuture<'a, Result<Option<add_files::SourceTable>, KrishivError>> {
         let _ = name;
         Box::pin(async { Ok(None) })
+    }
+
+    /// The new table `name` of the catalog, staged: nothing exists until the first commit through the returned
+    /// table's committer, which creates the table together with what it commits, and fails when a table of that
+    /// name exists by then.
+    ///
+    /// # Errors
+    /// `KRISHIV_UNSUPPORTED_FEATURE` when the catalog cannot stage a table; a missing namespace, a table that
+    /// exists, or the catalog's failure.
+    fn stage_table<'a>(
+        &'a self,
+        name: &'a str,
+        table: snapshot::NewTable,
+    ) -> BoxFuture<'a, Result<IcebergTable, KrishivError>> {
+        let _ = (name, table);
+        Box::pin(async { Err(unsupported("snapshot")) })
     }
 }
 
@@ -228,10 +245,30 @@ const MIGRATE_ORDER: &[&str] = &[
     "table",
 ];
 
+/// `SnapshotTableProcedure`'s parameters.
+const SNAPSHOT: &[ProcedureParameter] = &[
+    req("source_table", T::String),
+    req("table", T::String),
+    opt("location", T::String),
+    opt("properties", T::StringMap),
+    opt("parallelism", T::Int),
+    opt("ignore_missing_files", T::Boolean),
+];
+/// Computed as `ADD_FILES_ORDER` is.
+const SNAPSHOT_ORDER: &[&str] = &[
+    "parallelism",
+    "location",
+    "ignore_missing_files",
+    "source_table",
+    "properties",
+    "table",
+];
+
 /// The procedures of an Iceberg catalog's `system` namespace.
-const NAMES: [&str; 14] = [
+const NAMES: [&str; 15] = [
     "add_files",
     "migrate",
+    "snapshot",
     "expire_snapshots",
     "rewrite_manifests",
     "rewrite_data_files",
@@ -334,6 +371,7 @@ impl Procedure for Maintenance {
         match self.name {
             "add_files" => ADD_FILES,
             "migrate" => MIGRATE,
+            "snapshot" => SNAPSHOT,
             "expire_snapshots" => EXPIRE_SNAPSHOTS,
             "rewrite_manifests" => REWRITE_MANIFESTS,
             "rewrite_data_files" => REWRITE_DATA_FILES,
@@ -353,6 +391,7 @@ impl Procedure for Maintenance {
         match self.name {
             "add_files" => ADD_FILES_ORDER.to_vec(),
             "migrate" => MIGRATE_ORDER.to_vec(),
+            "snapshot" => SNAPSHOT_ORDER.to_vec(),
             "expire_snapshots" => EXPIRE_SNAPSHOTS_ORDER.to_vec(),
             "rewrite_data_files" => REWRITE_DATA_FILES_ORDER.to_vec(),
             "remove_orphan_files" => REMOVE_ORPHAN_FILES_ORDER.to_vec(),
@@ -369,14 +408,29 @@ impl Procedure for Maintenance {
     }
 
     fn source_table(&self, args: &[ProcedureValue]) -> Option<String> {
-        match args.get(1) {
-            Some(ProcedureValue::String(t)) if self.name == "add_files" => Some(t.clone()),
+        let at = match self.name {
+            "add_files" => 1,
+            "snapshot" => 0,
+            _ => return None,
+        };
+        match args.get(at) {
+            Some(ProcedureValue::String(t)) => Some(t.clone()),
             _ => None,
         }
     }
 
+    fn creates_table(&self) -> bool {
+        self.name == "snapshot"
+    }
+
+    fn new_location(&self, args: &[ProcedureValue]) -> Option<String> {
+        (self.name == "snapshot")
+            .then(|| snapshot::location(args))
+            .flatten()
+    }
+
     fn table(&self, args: &[ProcedureValue]) -> Option<String> {
-        match args.first() {
+        match args.get(usize::from(self.name == "snapshot")) {
             Some(ProcedureValue::String(t)) => Some(t.clone()),
             _ => None,
         }
@@ -390,6 +444,14 @@ impl Procedure for Maintenance {
         Box::pin(async move {
             if self.name == "add_files" {
                 return self.add_files(&args, ctx.source.as_ref()).await;
+            }
+            if self.name == "snapshot" {
+                let files = snapshot::run(self.tables.as_ref(), ctx, &args).await?;
+                return batch(
+                    self.name,
+                    vec![Field::new("imported_files_count", DataType::Int64, false)],
+                    vec![Arc::new(Int64Array::from(vec![files]))],
+                );
             }
             if self.name == "migrate" {
                 return Err(refuse_migrate(&args, &ctx.catalog));
@@ -468,6 +530,7 @@ impl Maintenance {
                 source: source.to_owned(),
                 filter,
                 check_duplicates,
+                ignore_missing_files: false,
                 parallelism,
             },
         )

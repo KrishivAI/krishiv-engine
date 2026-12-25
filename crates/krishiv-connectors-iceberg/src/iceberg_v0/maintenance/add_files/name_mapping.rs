@@ -14,7 +14,7 @@ const PARQUET_FIELD_ID: &str = "PARQUET:field_id";
 
 /// The mapping of `schema` as pretty-printed JSON, byte for byte what Java's
 /// `NameMappingParser.toJson` writes (Jackson's default printer).
-pub(super) fn mapping_json(schema: &Schema) -> String {
+pub(in crate::iceberg_v0::maintenance) fn mapping_json(schema: &Schema) -> String {
     let mut out = String::new();
     write_fields(
         &mut out,
