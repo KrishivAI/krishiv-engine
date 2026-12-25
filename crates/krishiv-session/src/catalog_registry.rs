@@ -51,6 +51,7 @@ use krishiv_plan::analyzer::{
 };
 
 pub use views::CallerViews;
+pub(crate) use views::RecordedView;
 
 use crate::auth::{InboundCredential, Method};
 use crate::catalog_decl::{
@@ -903,6 +904,8 @@ pub(crate) struct DeclaredLoads {
     inputs: Option<QueryInputs>,
     loaded: Mutex<BTreeMap<DeclaredKey, Arc<dyn DeclaredTable>>>,
     opened: Mutex<BTreeMap<DeclaredKey, Arc<dyn TableProvider>>>,
+    /// The names that are no table, with the metric view each is (`None`: neither).
+    views: Mutex<views::RecordedViews>,
 }
 
 /// A query's scan inputs, before the server-mode confinement is applied (it is built on the
@@ -1027,6 +1030,7 @@ impl Catalog for DeclaredCatalog {
                 .load_declared_with(&self.1, id, version, form, inputs)
                 .await?
             else {
+                self.record_view(id).await?;
                 return Ok(None);
             };
             if let Some(table) = loaded.table {
