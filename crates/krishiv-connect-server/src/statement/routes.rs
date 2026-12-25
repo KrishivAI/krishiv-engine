@@ -942,15 +942,19 @@ async fn restored(
     let bytes = stored.manifest.total_bytes();
     let store = Arc::clone(&inner.store);
     let rid = id.to_owned();
-    tokio::task::spawn_blocking(move || store.adopt(&rid, bytes))
+    // Held until a record owns the bytes: a request cancelled here gives them back.
+    let adopted = tokio::task::spawn_blocking(move || store.adopt(&rid, bytes))
         .await
         .map_err(|e| internal("a restored result", &e))??;
-    let restored = inner.registry.restore(id, owner, stored, age);
-    // Lost to another request (or to the shutdown): give the bytes back, keep the files.
-    if !matches!(restored, Some((_, true))) {
-        inner.store.release(bytes);
+    // Lost to another request or to the shutdown: the bytes go back, the files stay.
+    let Some((record, added, removals)) = inner.registry.restore(id, owner, stored, age) else {
+        return Ok(None);
+    };
+    if added {
+        adopted.keep();
     }
-    Ok(restored.map(|(r, _)| r))
+    run::remove_results(inner, removals);
+    Ok(Some(record))
 }
 
 /// Fetches from the object store the chunks of a restored result that are not on local disk.

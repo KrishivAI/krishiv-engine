@@ -6,7 +6,7 @@
 //! fingerprint, the role and the access-policy version, never the statement's text or a token.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -252,10 +252,19 @@ impl ResultObjectStore {
             Err(object_store::Error::NotFound { .. }) => return Ok(false),
             Err(e) => return Err(failed(&e)),
         };
+        // The file is made with its guard in one blocking task: whenever this future is dropped,
+        // the guard is dropped with it (or with the task's unread answer) and the file goes.
+        let at = partial.to_owned();
+        let (file, _partial) = tokio::task::spawn_blocking(move || {
+            #[expect(clippy::disallowed_methods, reason = "on the blocking pool")]
+            let file = std::fs::File::create(&at)?;
+            Ok::<_, std::io::Error>((file, Partial(at)))
+        })
+        .await
+        .map_err(|e| failed(&e))?
+        .map_err(|e| failed(&e))?;
         let written = async {
-            let mut file = tokio::fs::File::create(partial)
-                .await
-                .map_err(|e| failed(&e))?;
+            let mut file = tokio::fs::File::from_std(file);
             let mut stream = got.into_stream();
             while let Some(part) = stream.next().await {
                 file.write_all(&part.map_err(|e| failed(&e))?)
@@ -266,9 +275,6 @@ impl ResultObjectStore {
             tokio::fs::rename(partial, to).await.map_err(|e| failed(&e))
         }
         .await;
-        if written.is_err() {
-            let _ = tokio::fs::remove_file(partial).await;
-        }
         written.map(|()| true)
     }
 
@@ -333,6 +339,19 @@ impl ResultObjectStore {
                 self.delete(paths).await;
             }
         }
+    }
+}
+
+/// A download's partial file, removed on drop (after the rename there is nothing to remove).
+struct Partial(PathBuf);
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "one unlink; a drop cannot await the blocking pool"
+        )]
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -407,6 +426,51 @@ mod tests {
         let mut v = stored(&["int"]).to_json();
         v["format_version"] = json!(FORMAT_VERSION + 1);
         assert_eq!(Stored::from_json(&v), None);
+    }
+
+    /// A fetch dropped mid-download (its request was cancelled) leaves no partial file (#1388).
+    #[tokio::test]
+    async fn a_dropped_fetch_removes_its_partial_file() {
+        use object_store::throttle::{ThrottleConfig, ThrottledStore};
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        tokio::fs::create_dir(&source).await.unwrap();
+        tokio::fs::write(source.join("chunk-0.arrows"), b"data")
+            .await
+            .unwrap();
+        let memory = Arc::new(InMemory::new());
+        let prefix = ObjPath::from("results");
+        ResultObjectStore::new(Arc::clone(&memory) as Arc<dyn ObjectStore>, prefix.clone())
+            .publish(ID, &source, &stored(&["int"]))
+            .await
+            .unwrap();
+        let slow = ThrottledStore::new(
+            memory,
+            ThrottleConfig {
+                wait_get_per_byte: Duration::from_secs(60),
+                ..ThrottleConfig::default()
+            },
+        );
+        let remote = ResultObjectStore::new(Arc::new(slow), prefix);
+
+        let to = dir.path().join("copy");
+        let partial = dir.path().join("copy.part");
+        {
+            let fetch = remote.fetch(ID, 0, &to, &partial);
+            tokio::pin!(fetch);
+            let started = async {
+                while !tokio::fs::try_exists(&partial).await.unwrap() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            tokio::select! {
+                r = &mut fetch => panic!("the download cannot finish: {r:?}"),
+                () = started => {}
+            }
+        }
+        assert!(!tokio::fs::try_exists(&partial).await.unwrap());
+        assert!(!tokio::fs::try_exists(&to).await.unwrap());
     }
 
     #[tokio::test]

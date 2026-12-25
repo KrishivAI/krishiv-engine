@@ -328,7 +328,7 @@ fn same_layout(a: &ArrowType, b: &ArrowType) -> bool {
 }
 
 /// Removes the kept results `removals` names (on the blocking pool; from a drop, as a task).
-fn remove_results(inner: &Arc<StatementInner>, removals: Vec<Removal>) {
+pub(super) fn remove_results(inner: &Arc<StatementInner>, removals: Vec<Removal>) {
     if removals.is_empty() {
         return;
     }
