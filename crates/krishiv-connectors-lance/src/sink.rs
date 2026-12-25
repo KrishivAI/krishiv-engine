@@ -296,6 +296,7 @@ impl DriverWriter {
     ) -> Result<(), KrishivError> {
         let mut bytes = 0;
         if let Target::RowLevel(changes) = &self.job.target {
+            row_level::check_rewritten(&batch, &self.job.stored)?;
             let rows = split(&batch, changes.keeps_row_ids())?;
             drop(batch);
             for address in rows.deleted {

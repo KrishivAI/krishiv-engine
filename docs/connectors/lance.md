@@ -65,7 +65,9 @@ out. `UPDATE` and `DELETE` can use them in conditions and new values. The two ve
 
 - Fixed-size vectors are read as arrays and blobs as `BINARY`.
 - JSON columns are read as strings, and WKB columns as `GEOMETRY` or `GEOGRAPHY`. A write stores them in the table's own form; text that is
-  not JSON fails the write.
+  not JSON fails the write. JSON numbers that are not whole 64-bit ones are stored as 64-bit floats, as every Lance writer does, so digits
+  past that precision are lost. `UPDATE` writes a changed row again with all its columns: it fails when a JSON column of such a
+  row has a number (stored as a decimal by another program, or set by the statement) that would lose digits this way.
 - Unsigned integer and `bfloat16` columns are refused by name.
 - A new table has no fixed-size vector, JSON or spatial columns yet. Writes into a table that already has them keep the column's type.
 

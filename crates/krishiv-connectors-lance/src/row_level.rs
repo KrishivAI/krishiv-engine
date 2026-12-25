@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
-use arrow_array::{BooleanArray, RecordBatch};
+use arrow_array::{Array as _, BooleanArray, RecordBatch};
 use arrow_schema::Schema;
 use arrow_select::filter::filter_record_batch;
 use futures::{StreamExt, TryStreamExt};
@@ -41,6 +41,7 @@ use lance_table_runtime::rowids::load_row_id_sequence;
 use tokio::runtime::Handle;
 
 use crate::error::internal;
+use crate::extension;
 use crate::options::LanceWriteOptions;
 use crate::scan::LanceScan;
 use crate::sink::{Job, LanceWrite, Target};
@@ -114,6 +115,31 @@ pub(crate) struct Split {
     pub(crate) fresh: Option<RecordBatch>,
     /// Rows to write that keep the id of the row they replace, and the addresses of those.
     pub(crate) moved: Option<(RecordBatch, Vec<u64>)>,
+}
+
+/// Checks that the stored rows which `batch` writes again keep their values in the columns `stored`.
+pub(crate) fn check_rewritten(batch: &RecordBatch, stored: &Schema) -> Result<(), KrishivError> {
+    let layout = Layout::of(&batch.schema());
+    if !layout.ids || layout.columns == 0 {
+        return Ok(());
+    }
+    let writes = if layout.write {
+        batch.column(layout.columns + 2).as_boolean_opt()
+    } else {
+        None
+    };
+    let rewritten: Vec<bool> = addresses(batch, layout)?
+        .iter()
+        .enumerate()
+        .map(|(row, address)| {
+            address.is_some() && writes.is_none_or(|w| w.is_valid(row) && w.value(row))
+        })
+        .collect();
+    let columns = batch.columns().iter().take(layout.columns);
+    for (column, field) in columns.zip(stored.fields()) {
+        extension::check_rewritten(column, field, &rewritten)?;
+    }
+    Ok(())
 }
 
 /// Takes `batch` apart. With `keep_ids`, rows that replace a stored one are set apart.
