@@ -9,7 +9,12 @@ pub mod catalog;
 pub mod client;
 #[cfg(test)]
 pub(crate) mod fake_metastore;
+// Not in a build yet: the Kerberos context that calls these two comes with the feature `kerberos`.
+#[cfg(test)]
+mod keytab;
 pub mod limits;
+#[cfg(test)]
+mod sasl;
 #[cfg(test)]
 pub(crate) mod test_server;
 pub mod types;
