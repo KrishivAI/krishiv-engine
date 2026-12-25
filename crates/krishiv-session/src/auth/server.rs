@@ -206,7 +206,7 @@ impl ServerAuth {
     ///
     /// # Errors
     /// [`RevokeError::Name`] and [`RevokeError::Full`] when nothing was revoked; [`RevokeError::NotSaved`] when the
-    /// revocation is active but would not survive a restart.
+    /// revocation is active and could not be confirmed as saved, so do not rely on it after a restart.
     pub fn revoke(&self, what: &[Revoke<'_>], until: Option<u64>) -> Result<(), RevokeError> {
         self.revocations.revoke_all(what, until, unix_now())
     }

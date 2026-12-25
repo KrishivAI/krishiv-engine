@@ -62,7 +62,8 @@ pub enum RevokeError {
     Name(&'static str),
     /// The list is at its size limit, so nothing was revoked.
     Full,
-    /// The revocation holds in this process, and only there.
+    /// The revocation holds in this process. Whether the file holds it too is not known: the write can fail after the
+    /// new file is in place.
     NotSaved(String),
     /// The shorter list could not be saved, so the entries still hold.
     NotLifted(String),
@@ -80,7 +81,7 @@ impl std::fmt::Display for RevokeError {
             ),
             Self::NotSaved(why) => write!(
                 f,
-                "the revocation is active now but was not saved, so it will not survive a restart: {why}"
+                "the revocation is active now, but it could not be confirmed as saved, so do not rely on it after a restart: {why}"
             ),
             Self::NotLifted(why) => {
                 write!(f, "the list could not be saved, so nothing was lifted: {why}")

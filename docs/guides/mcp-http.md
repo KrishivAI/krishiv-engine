@@ -144,7 +144,7 @@ revocation made before the token's `iat` is sure to cover it: a `jti` entry can 
 `--principal` entry covers only tokens issued up to then. Run `--principal` once that `iat` has passed, or stop the
 account at the provider.
 
-If the command fails because the file could not be written, the revocation is active but a restart would lose it. Fix
+If the command fails because the file could not be written, the revocation is active but a restart may lose it. Fix
 the file and run the command again.
 
 ## Replace the key

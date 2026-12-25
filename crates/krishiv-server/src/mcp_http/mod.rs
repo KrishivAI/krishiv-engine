@@ -13,7 +13,7 @@ mod tools;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -27,6 +27,7 @@ use krishiv_mcp::tools::Answer;
 use krishiv_session::auth::{McpAuth, McpCaller, McpLimits};
 use serde_json::{Map, Value};
 
+use crate::admin::{HttpLimits, with_limits};
 use crate::admin_v1::browser::host_allowed;
 use crate::admin_v1::rest::json_response;
 use crate::guard::{Guard, peer_leaf_of, peer_of};
@@ -80,6 +81,8 @@ pub struct McpRoutes {
     pub loopback: bool,
     /// Host names served besides the loopback ones.
     pub allowed_hosts: Vec<String>,
+    /// The request limits of the mint and revoke routes; the defaults unless changed.
+    pub admin_limits: HttpLimits,
 }
 
 impl McpRoutes {
@@ -99,6 +102,7 @@ impl McpRoutes {
             limits,
             loopback: false,
             allowed_hosts: Vec::new(),
+            admin_limits: HttpLimits::default(),
         }
     }
 
@@ -144,7 +148,8 @@ impl Shared {
 }
 
 /// `/mcp`, the mint and revoke routes and, with a local issuer, its public keys. Merge it into the
-/// admin listener's router after the general request limits are applied: a tool call may outlive them.
+/// admin listener's router after the general request limits are applied: a tool call may outlive them. The mint and revoke
+/// routes get [`McpRoutes::admin_limits`] here.
 pub fn router(routes: McpRoutes) -> Router {
     let shared = Arc::new(Shared {
         limiter: routes.limiter,
@@ -155,14 +160,17 @@ pub fn router(routes: McpRoutes) -> Router {
         allowed_hosts: routes.allowed_hosts,
         auth: routes.auth,
     });
-    let mut router = Router::new()
-        .route(MCP_PATH, any(serve_mcp))
+    let admin_routes = Router::new()
         .route(TOKENS_PATH, post(admin::mint))
-        .route(REVOCATIONS_PATH, post(admin::revoke));
+        .route(REVOCATIONS_PATH, post(admin::revoke))
+        .with_state(Arc::clone(&shared));
+    let mut router = Router::new().route(MCP_PATH, any(serve_mcp));
     if shared.auth.jwks().is_some() {
         router = router.route(JWKS_PATH, get(jwks));
     }
-    router.with_state(shared)
+    router
+        .with_state(shared)
+        .merge(with_limits(admin_routes, routes.admin_limits))
 }
 
 async fn serve_mcp(State(shared): State<Arc<Shared>>, mut req: Request) -> Response {
@@ -180,9 +188,7 @@ async fn serve_mcp(State(shared): State<Arc<Shared>>, mut req: Request) -> Respo
     else {
         return unauthorized();
     };
-    let admitted = shared
-        .limiter
-        .admit(&caller.principal, &caller.token_id, Instant::now());
+    let admitted = shared.limiter.admit(&caller.principal, &caller.token_id);
     let running = match admitted {
         Ok(running) => running,
         Err(over) => {

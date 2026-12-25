@@ -456,3 +456,47 @@ fn a_row_filter_or_mask_that_calls_a_user_function_is_refused() {
         assert!(!e.to_string().contains("secret_fn"), "{e}");
     }
 }
+
+/// Denies the use of functions.
+struct NoFunctions;
+
+impl AccessPolicy for NoFunctions {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let function = matches!(securable, Securable::Function(_));
+        let decision = if function && privilege == Privilege::Select {
+            AccessDecision::Deny {
+                reason: "private".to_owned(),
+            }
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// The lookup records the function before its privilege is checked; a caller who may not use it is
+/// not told that it is a user function.
+#[test]
+fn a_denied_user_function_is_answered_as_denied() {
+    let (base, _, _dir) = sessions();
+    run(&base, "CREATE FUNCTION f(x INT) RETURNS INT RETURN x").unwrap();
+    let caller = base.new_built_ins_only_session_as_with_profile(
+        Principal::new("mia", PrincipalKind::User),
+        Arc::new(NoFunctions),
+        base.spark_profile(),
+    );
+    for sql in ["SELECT f(1)", "SELECT id FROM range(3) WHERE f(id) = 1"] {
+        let e = run(&caller, sql).expect_err(sql);
+        let class = e.error_class().name();
+        assert_eq!(class, "KRISHIV_INSUFFICIENT_PERMISSIONS", "{sql}: {e}");
+    }
+}

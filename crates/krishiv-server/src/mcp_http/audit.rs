@@ -122,8 +122,8 @@ impl End {
     fn of(answer: &Answer) -> Self {
         Self {
             outcome: match answer {
-                Answer { is_error: true, .. } => "error",
                 Answer { not_run: true, .. } => "not_run",
+                Answer { is_error: true, .. } => "error",
                 _ => "ok",
             },
             error_class: answer.is_error.then(|| error_class(&answer.text)).flatten(),
@@ -207,5 +207,14 @@ mod tests {
             not_run: true,
         };
         assert_eq!(End::of(&gated).outcome, "not_run");
+        let refused = Answer {
+            text: "{\"error_class\":\"KRISHIV_MCP_COST_LIMIT\",\"message\":\"m\"}\n".to_owned(),
+            is_error: true,
+            structured: None,
+            not_run: true,
+        };
+        let end = End::of(&refused);
+        assert_eq!(end.outcome, "not_run");
+        assert_eq!(end.error_class.as_deref(), Some("KRISHIV_MCP_COST_LIMIT"));
     }
 }

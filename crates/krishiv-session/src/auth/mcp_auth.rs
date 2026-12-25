@@ -442,8 +442,8 @@ impl McpAuth {
     /// # Errors
     ///
     /// [`RevokeError::Name`] when no token can match and [`RevokeError::Full`] when the list has no room: nothing was
-    /// revoked. [`RevokeError::NotSaved`] when the
-    /// revocation is active and the file could not be written, so it will not survive a restart.
+    /// revoked. [`RevokeError::NotSaved`] when the revocation is active and could not be confirmed as saved, so do
+    /// not rely on it after a restart.
     pub fn revoke(&self, admin: &str, what: Revoke<'_>) -> Result<(), RevokeError> {
         let now = unix_now();
         let result = self.revocations.revoke(what, now);
