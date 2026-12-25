@@ -106,3 +106,34 @@ fn a_missing_batch_of_the_log_fails_the_read() {
     let error = ids(&s, &root).unwrap_err();
     assert!(error.contains("doesn't exist"), "{error}");
 }
+
+/// A directory a Spark 4.2.0 stream wrote, with a compacted log and a data file the log does
+/// not list (`tests/fixtures/spark-4.2.0/streaming-sink/generate.py`). The expected ids are
+/// Spark's own reads of it.
+#[test]
+fn a_directory_written_by_spark_reads_as_spark_reads_it() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/spark-4.2.0/streaming-sink/out");
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("out");
+    let log = root.join("_spark_metadata");
+    std::fs::create_dir_all(&log).unwrap();
+    for data in data_files(&fixture) {
+        std::fs::copy(&data, root.join(data.file_name().unwrap())).unwrap();
+    }
+    // The log names files by the path the generator wrote them at.
+    let written_at = "file:///work/out";
+    let here = format!("file://{}", root.display());
+    for entry in std::fs::read_dir(fixture.join("_spark_metadata")).unwrap() {
+        let entry = entry.unwrap();
+        let text = std::fs::read_to_string(entry.path()).unwrap();
+        assert!(text.contains(written_at));
+        std::fs::write(log.join(entry.file_name()), text.replace(written_at, &here)).unwrap();
+    }
+    let s = Session::new().unwrap();
+    assert_eq!(ids(&s, &root).unwrap(), [0, 1, 2, 3]);
+    s.conf()
+        .set("spark.sql.streaming.fileStreamSink.ignoreMetadata", "true")
+        .unwrap();
+    assert_eq!(ids(&s, &root).unwrap(), [0, 1, 2, 3, 3]);
+}
