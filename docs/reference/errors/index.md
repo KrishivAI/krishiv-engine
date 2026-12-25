@@ -1804,12 +1804,14 @@ Krishiv raises.
 | [`KRISHIV_ICEBERG_REFS_COMMIT_STATE_UNKNOWN`](krishiv.md#krishiv_iceberg_refs_commit_state_unknown) | `40003` |
 | [`KRISHIV_IDEMPOTENCY_KEY_REUSED`](krishiv.md#krishiv_idempotency_key_reused) | `22023` |
 | [`KRISHIV_INGEST_FENCED`](krishiv.md#krishiv_ingest_fenced) | `55000` |
+| [`KRISHIV_INGEST_HISTORY_GAP`](krishiv.md#krishiv_ingest_history_gap) | `55000` |
 | [`KRISHIV_INGEST_IDLE`](krishiv.md#krishiv_ingest_idle) | `HY008` |
 | [`KRISHIV_INGEST_LIMIT`](krishiv.md#krishiv_ingest_limit) | `53400` |
 | [`KRISHIV_INGEST_MARK_LOST`](krishiv.md#krishiv_ingest_mark_lost) | `55000` |
 | [`KRISHIV_INGEST_OFFSET`](krishiv.md#krishiv_ingest_offset) | `22023` |
 | [`KRISHIV_INGEST_STREAM_ID`](krishiv.md#krishiv_ingest_stream_id) | `22023` |
 | [`KRISHIV_INGEST_TABLE_CHANGED`](krishiv.md#krishiv_ingest_table_changed) | `55000` |
+| [`KRISHIV_INGEST_TARGET_NOT_EMPTY`](krishiv.md#krishiv_ingest_target_not_empty) | `55000` |
 | [`KRISHIV_INGEST_UNSUPPORTED_TABLE`](krishiv.md#krishiv_ingest_unsupported_table) | `0A000` |
 | [`KRISHIV_INSUFFICIENT_PERMISSIONS`](krishiv.md#krishiv_insufficient_permissions) | `42501` |
 | [`KRISHIV_INVALID_ARROW_DATA`](krishiv.md#krishiv_invalid_arrow_data) | `22000` |
@@ -1846,6 +1848,10 @@ Krishiv raises.
 | [`KRISHIV_OBJECT_STORE_REQUEST_FAILED`](krishiv.md#krishiv_object_store_request_failed) | `58030` |
 | [`KRISHIV_OBSERVATION_REUSED`](krishiv.md#krishiv_observation_reused) | `42K0E` |
 | [`KRISHIV_OPERATION_LIMIT`](krishiv.md#krishiv_operation_limit) | `53400` |
+| [`KRISHIV_POSTGRES_CDC_FAILED`](krishiv.md#krishiv_postgres_cdc_failed) | `58000` |
+| [`KRISHIV_POSTGRES_CDC_GAP`](krishiv.md#krishiv_postgres_cdc_gap) | `55000` |
+| [`KRISHIV_POSTGRES_CDC_SCHEMA_CHANGED`](krishiv.md#krishiv_postgres_cdc_schema_changed) | `55000` |
+| [`KRISHIV_POSTGRES_CDC_TABLE_STOPPED`](krishiv.md#krishiv_postgres_cdc_table_stopped) | `55000` |
 | [`KRISHIV_PYTHON_ARTIFACT_REFUSED`](krishiv.md#krishiv_python_artifact_refused) | `22023` |
 | [`KRISHIV_PYTHON_DATA_SOURCE_LIMIT`](krishiv.md#krishiv_python_data_source_limit) | `53400` |
 | [`KRISHIV_PYTHON_UDF_EVAL_TYPE_MISMATCH`](krishiv.md#krishiv_python_udf_eval_type_mismatch) | `39000` |

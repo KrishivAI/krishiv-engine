@@ -1,18 +1,100 @@
 # krishiv-connectors-cdc
 
 **Layer:** L5 (may depend only on crates in L5 or lower; `cargo xtask layering`).  
-**Real code arrives:** P4.
+**Plan:** P4-T021; design `../krishiv-internal/design/0.4-postgres-cdc.md`.
 
 ## Purpose
-Change data capture source connectors.
+Change data capture source connectors. Today: the PostgreSQL source (feature `postgres-cdc`). `readStream` does not
+reach it yet, so no artifact links the crate.
+
+## Layout
+- `src/position.rs` (tests in `position_tests.rs`): the position a stream leaves in its target's commits, for every kind
+  of source, and what a start makes of the target's history. It knows no table format; `History` reads one.
+- `src/postgres/client.rs` (tests in `client_tests.rs`): sign-in, simple queries, the replication stream, over any
+  byte stream the caller opened.
+- `src/postgres/copy.rs` (tests in `copy_tests.rs`): the first copy of a table: adding it to the publication, the
+  exported snapshot and its position, and the rows as inserts at that position.
+- `src/postgres/lsn.rs`: log positions.
+- `src/postgres/reader.rs`: bounds-checked reads and `ProtocolError`.
+- `src/postgres/frame.rs`: `CopyData` bodies of the replication stream (data, keepalive, standby status).
+- `src/postgres/pgoutput.rs`: `pgoutput` protocol 1 messages.
+- `src/postgres/boundary.rs` (tests in `boundary_tests.rs`): the positions a stream may be cut at, and the size limit.
+- `src/postgres/slot.rs` (tests in `slot_tests.rs`): the slot record in its state path, the tables that read the slot,
+  and the position that may be confirmed.
+- `src/postgres/rows.rs` (tests in `rows_tests.rs`): changes to Arrow rows with `_change_type`, `_sequence` and
+  `_unchanged`; the supported column types.
+- `src/postgres/segment.rs` (tests in `segment_tests.rs`): the spool; a segment of the log as Arrow files per table,
+  written once by the slot's reader and read by the tasks.
+- `src/postgres/feed.rs` (tests in `feed_tests.rs`): reads the slot for all its tables into segments, with its own
+  timer for the status messages; stops reading when the spool is full, but not before the end of an epoch that a table
+  replays (its files are deleted only after its commit, so waiting for room would never end).
+- `src/postgres/log.rs` (tests in `log_tests.rs`): the segments in memory, what each table still needs of them, and
+  where a table's rows stop.
+- `src/postgres/source.rs` (tests in `source_tests.rs`; kills and slow sinks in
+  `source_faults_tests.rs`): one `StreamSource` per table over the slot's one reader.
+- `src/postgres/server.rs` (tests in `server_tests.rs`): the start checks (server, slot, publication) and the log a slot
+  holds back, with its warnings and its present reader. It only reads.
+- `src/postgres/create.rs` (tests in `create_tests.rs`): makes the slot and the publication when the caller permits it,
+  and checks those that exist; managed and provided publications.
+- `src/postgres/leave.rs` (tests in `leave_tests.rs`): takes tables out of the slot's record, then out of a managed
+  publication, and reports each step.
+- `src/postgres/options.rs` (tests in `options_tests.rs`): the options of a slot and of a table.
+- `src/postgres/partitions.rs` (tests in `partitions_tests.rs`): the partitions a table's copy has, and those that were
+  attached with rows, detached or dropped since, which the stream does not tell. It only finds them.
+- `src/postgres/progress.rs` (tests in `progress_tests.rs`): what each table of the slot is doing, and how far behind.
+- `src/progress.rs` (tests in `progress_tests.rs`): the progress event of a stream of any source, at most one in 10 s.
+  A view only: a start never reads it. Nothing sends it yet.
+- `tests/golden.rs` over `tests/data/pgoutput-<major>.txt`, written by `tests/data/generate.sh` (needs Docker).
+- `tests/live.rs`: the client against a real Postgres (ignored by default, needs Docker).
+- `tests/live/faults.rs`: the tables of one slot while a real server is written to: the process is killed, the server
+  ends the connection, the server crashes, tables join, stop and are copied again; every row once, and
+  nothing confirmed that is not durable. Its soak runs for `KRISHIV_CDC_SOAK_MINUTES`.
+- `tests/live/partitions.rs`: which changes of partitions count as missed.
+- `tests/live/refused.rs`: a slot lost to a small disk and its new copy; a restored server and a promoted standby.
 
 ## Invariants
-- Behind an additive Cargo feature; ordering and delivery guarantees per ADR 0016.
-- `#![forbid(unsafe_code)]`.
-- No `unwrap`/`expect`/`panic` in library code; errors carry a Spark error class + SQLSTATE.
+- Resume from `Commit::end`, never from `Begin::commit` or `Commit::commit`.
+- `standby_status(durable)` lets the server drop its log: pass only a position whose commit is durable in every
+  attached table. `Slot::advance` is the only place that works it out.
+- A target's history decides where a stream goes on, never a hint from outside. A position that cannot be read stops the
+  start; passing it over would load rows twice.
+- Only `create.rs` makes the pipeline's own slot and publication, and only as `Permission` allows. A provided publication
+  is never changed. Only `leave.rs` takes a table out of the managed one, and only after the slot's record is durably
+  without it: a table that is attached but not published loses changes unseen. Nothing drops a slot to free the
+  server's disk: that loses changes, so it is a warning.
+- A change of the slot's tables counts only after its file is written; a damaged newest file is an error, never a
+  reason to read the one before.
+- `Value::Unchanged` is not NULL, and the non-key values of `OldRow::Key` are not NULL either: both mean "not sent".
+- A copy is one commit at the snapshot's position, made after `TableCopy::next` gave `None`. A copy that broke off is
+  thrown away and starts again from `Slot::join`; the hold stays, so the log after the new snapshot is there.
+- A table changed between the snapshot and the lock is refused (`CopyError::Changed`): the snapshot would show it
+  empty, or with columns it no longer has.
+- `pg_publication_tables` answers from today's catalog, also inside the snapshot, while `pg_attribute` answers from the
+  snapshot. Without its own check, a column dropped in between looks like one that the publication leaves out.
+- A row's `commit_lsn` is the transaction's **end**. It is known only at the commit, so spooled rows do not have it and
+  `TableSchema::complete` adds it.
+- The server never says that a column was renamed. The query compares its columns with those of each file (`rows::fit`):
+  a new one ends it and joins the next start; one that is gone, or has another type, stops its table alone. The user's
+  `ColumnMapping` says where the values of a gone column are, or that it is NULL. Never fill in NULL without that. A
+  column dropped and added again with the same name and type goes unseen.
+- A file reaches to the end of its last transaction, not to where the log is by then: else a query that starts again
+  with new columns would be given a file with the old ones.
+- An error names the table and column, never the value: it is the customer's data.
+- Sign-in is SCRAM-SHA-256 only, and `AuthenticationOk` before the server's own proof is refused.
+- After a half-read answer, a half-sent message or a stream message that cannot be read, the connection gives
+  `ClientError::Broken` for good: reading on would mix answers up or lose a change.
+- The crate opens no socket: address checks and TLS are the caller's (ADR 0068).
+- Of `postgres-protocol` only SCRAM and the client messages are used. Its `backend::Message` does not know
+  `CopyBothResponse` and reserves the length a server claims, so `client.rs` frames messages itself, with a limit.
+- A decoder never panics and never allocates for a count the message cannot hold (fuzz target `pgoutput_decode`).
+- Goldens come from a real server, never from memory.
+- `#![forbid(unsafe_code)]`; no `unwrap`/`expect`/`panic` in library code. `ProtocolError` is internal to the
+  connector; the source maps it to a Spark error class + SQLSTATE.
 
 ## ADRs (in `../krishiv-internal/adr/`)
-0014, 0015, 0016
+0023, 0068
 
 ## Test
-`cargo nextest run -p krishiv-connectors-cdc --no-tests=pass` · `cargo clippy -p krishiv-connectors-cdc --all-targets -- -D warnings`
+Live: `KRISHIV_TEST_POSTGRES_MAJOR=17 cargo nextest run -p krishiv-connectors-cdc --all-features --run-ignored only` ·
+`cargo nextest run -p krishiv-connectors-cdc --all-features` ·
+`cargo clippy -p krishiv-connectors-cdc --all-targets --all-features -- -D warnings`

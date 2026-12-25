@@ -1,10 +1,112 @@
 ---
-description: "Change data capture: not available in 0.3."
+description: "Change data capture from PostgreSQL: what the connector does, what it creates on the server, and its limits."
 ---
 
 # Change data capture
 
-**Source: no. Sink: no. Streaming: no.** The `krishiv-connectors-cdc` crate and the `cdc` cargo feature are reserved names with no code in 0.3. No artifact
-reads a change stream. Delta's change data feed is a different thing: Krishiv reads it from a Delta table (see [Delta](delta.md)).
+**Source: PostgreSQL, not reachable yet. Sink: no.** The `krishiv-connectors-cdc` crate holds a native PostgreSQL source (cargo feature
+`postgres-cdc`), but `readStream` does not know it and no artifact links it. This page says how the source behaves, for those who review it or
+build on the crate. Delta's change data feed is a different thing: Krishiv reads it from a Delta table (see [Delta](delta.md)).
 
-**What to do instead.** Land the changes as files and read them in batch, or apply them with `MERGE INTO` on a [Delta table](delta.md).
+**What to do until then.** Land the changes as files and read them in batch, or apply them with `MERGE INTO` on a [Delta table](delta.md).
+
+## What it reads
+
+The source reads PostgreSQL's logical replication stream (`pgoutput`). It first copies a table from a snapshot, then goes on with the changes from
+exactly that position. One pipeline has one replication slot, and all its tables share it.
+
+Each row has the table's columns and three more:
+
+| Column | Type | Holds |
+|---|---|---|
+| `_change_type` | string | `insert`, `delete`, `update_preimage` or `update_postimage` |
+| `_sequence` | struct of `commit_lsn` bigint, `change_lsn` bigint, `commit_ts` timestamp | the order of the changes; compare the fields in this order |
+| `_unchanged` | array of string | the columns whose value the server did not send |
+
+**A column named in `_unchanged` reads NULL, but its value is not NULL.** PostgreSQL leaves out a large (TOASTed) value that an update did not
+touch, and the non-key columns of an old row when only the key is logged. Keep the value you have for such a column.
+
+An update has an `update_preimage` row only with `REPLICA IDENTITY FULL`, or when the key changed.
+
+The supported column types are `boolean`, `smallint`, `integer`, `bigint`, `real`, `double precision`, `text`, `varchar` and `char`. A table with
+a column of another type is refused, with the name of the column.
+
+## What the server needs
+
+- `wal_level = logical`, and a free replication slot. The first copy of a table needs one more, temporary slot while it runs.
+- A role with the `REPLICATION` attribute that may read the tables. It signs in with SCRAM-SHA-256; other methods are refused.
+- A primary key or a `REPLICA IDENTITY` on every table. Without one the server refuses updates and deletes of a published table.
+
+## The slot and the publication
+
+A slot makes the server keep its log until somebody reads it, so the source creates one only when the start of the pipeline permits it:
+
+| Permission | What may be created |
+|---|---|
+| existing only | Nothing. A missing slot or publication is an error. |
+| create, confirmed | Both, for the first time. If one exists already, the start fails and leaves nothing behind. |
+| resume creation | What an earlier start did not finish. What exists is checked, then used. |
+
+The slot is named `krishiv_<pipeline id>`. Creating it waits until every transaction that is writing at that moment has ended, so one long
+transaction holds up the start.
+
+There are two kinds of publication:
+
+- **Managed** (no `publication` option). It has the name of the slot, the pipeline's role owns it, and the source adds and drops its tables. The
+  role must own those tables too, because PostgreSQL asks that of whoever adds a table to a publication.
+- **Provided** (`publication` names it). The source never changes it. If a table is missing, the error has the `ALTER PUBLICATION` statement to run.
+
+When a table leaves the pipeline, the source first records that the slot does not wait for it any more, and then takes it out of a managed
+publication. A provided publication keeps the table, and the source reports that; remove it there with
+`ALTER PUBLICATION <name> DROP TABLE ONLY <table>`, or the server goes on sending its changes. A table that comes back later is copied again.
+The target table and its rows stay as they are.
+
+## The log on the server's disk
+
+While a pipeline is stopped or slow, its slot keeps the server's log, and the disk can fill. The source warns when:
+
+- the slot keeps more than `slotLogWarningBytes`;
+- more than half of the server's own limit, `max_slot_wal_keep_size`, is used;
+- the server no longer guarantees the log of the slot.
+
+**The source never drops a slot to free disk space,** because that loses the changes in it. Set `max_slot_wal_keep_size` on the server to protect its
+disk: past that limit the server gives up the slot, and the tables need a new copy. To remove the slot of a pipeline that will not run again, stop
+the pipeline and run `SELECT pg_drop_replication_slot('krishiv_<pipeline id>')`.
+
+## Limits
+
+- **Truncate.** A `TRUNCATE` stops the table; it needs a new copy. A truncate of a single partition is **not seen**: a managed publication
+  publishes partitions as their parent table (`publish_via_partition_root`), and the server sends nothing for it.
+- **Partitions.** `ATTACH`, `DETACH` and `DROP` of a partition bring or remove rows without any change in the stream. The target keeps the old
+  rows, or misses the new ones, until the table is copied again. The source can compare the table's partitions with those it copied, and names each
+  one that is gone or was attached with rows. A partition made with `CREATE TABLE ... PARTITION OF`, or attached while empty, needs nothing. If
+  the user of the connection may not read an attached partition itself, or it is large, it counts as attached with rows. Rows loaded in a
+  savepoint of the transaction that attaches the partition are not noticed.
+- **Changed columns.** An added column ends the query; the next start reads it, as a nullable column. A column that is dropped or renamed stops
+  its table with an error that names it, because the stream does not tell a rename from a dropped and an added column. Say which it was in
+  `columnMapping`: `{"old_name": "new_name"}` for a rename, `{"old_name": null}` to go on with NULL. A column with another type stops its table
+  until it is copied again. The other tables go on. A column dropped and added again with the same name and type goes unseen.
+- **Large transactions.** One transaction has to fit in `spoolBytes` on local disk; the error names the option.
+
+## Options
+
+Names are case-insensitive. Sizes are whole numbers of bytes, without a unit. All tables of a pipeline give the same values, except `table`,
+`tableSchema` and `columnMapping`.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `host` | required | The server's host name or address |
+| `port` | `5432` | The server's port |
+| `user` | required | The role to sign in with |
+| `password` | required | Its password; never shown in errors |
+| `database` | required | The database with the tables |
+| `pipelineId` | required | 26 lower-case letters and digits; the slot is named after it |
+| `publication` | managed | A publication that you manage yourself |
+| `table` | required | The table's name, without quotes and in its exact case |
+| `tableSchema` | `public` | The table's schema |
+| `columnMapping` | none | JSON object: for a column that is gone, its new name, or `null` to fill it with NULL |
+| `slotLogWarningBytes` | no warning | Warn when the slot keeps more log than this |
+| `spoolBytes` | `8589934592` (8 GiB) | Stop reading while the files that tables still need have this size |
+| `segmentLogBytes` | `67108864` (64 MiB) | The most log read into one segment, unless one transaction is larger |
+| `batchBytes` | `16777216` (16 MiB) | Write rows to a file when those in memory have this size |
+| `segmentLingerMs` | `1000` | The longest wait for a segment to fill, in milliseconds |

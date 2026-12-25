@@ -24,6 +24,9 @@ const MAX_SNAPSHOT_AGE_MS: i64 = 5 * DAY_MS;
 const MIN_SNAPSHOTS_TO_KEEP: i64 = 1;
 /// Java's `DELETE_NUM_RETRIES`.
 const DELETE_RETRIES: usize = 3;
+/// The start of the name of the tag on an ingest stream's last commit; the rest is the hash of the
+/// stream's source (`SourceKey::iceberg_tag` in `krishiv-connectors-cdc`).
+pub(crate) const STREAM_TAG_PREFIX: &str = "krishiv_cdc_";
 
 /// The arguments of one `expire_snapshots` call.
 #[derive(Debug, Clone, Default)]
@@ -141,7 +144,9 @@ pub(crate) fn plan(
             | SnapshotRetention::Tag { max_ref_age_ms } => (*max_ref_age_ms, ()),
         };
         let max_ref_age = own_max_ref_age.unwrap_or(defaults.max_ref_age_ms);
-        if now.saturating_sub(t) > max_ref_age {
+        // A stream's tag never ages out: a quiet table's last commit may be old, and what drops
+        // the tag is the end of the stream.
+        if !is_stream_tag(name, r) && now.saturating_sub(t) > max_ref_age {
             dropped.push(name.clone());
         } else {
             kept_refs.push((name, r));
@@ -176,6 +181,8 @@ pub(crate) fn plan(
             }
         }
     }
+    let history = stream_history(meta, &kept_refs);
+    retained.extend(&history);
     // Explicit ids first (Java's `idsToRemove`): one a kept ref names is refused.
     let mut remove: Vec<i64> = Vec::new();
     for &id in &args.snapshot_ids {
@@ -192,6 +199,12 @@ pub(crate) fn plan(
             return Err(argument(format!(
                 "Cannot expire {id}. Still referenced by refs: [{}]",
                 named.join(", ")
+            )));
+        }
+        if history.contains(&id) {
+            return Err(argument(format!(
+                "Cannot expire {id}. An ingest stream resumes from an older snapshot of `main`, \
+                 which a tag `{STREAM_TAG_PREFIX}*` names"
             )));
         }
         remove.push(id);
@@ -238,6 +251,34 @@ pub(crate) fn plan(
         plan.schemas.sort_unstable();
     }
     Ok(plan)
+}
+
+fn is_stream_tag(name: &str, r: &iceberg::spec::SnapshotReference) -> bool {
+    name.starts_with(STREAM_TAG_PREFIX) && matches!(r.retention, SnapshotRetention::Tag { .. })
+}
+
+/// `main`'s snapshots from its head down to the oldest one a stream's tag names; empty without
+/// such a tag. A starting stream looks for its last commit along this chain, and a tag keeps its
+/// own snapshot only.
+fn stream_history(
+    meta: &TableMetadata,
+    refs: &[(&String, &iceberg::spec::SnapshotReference)],
+) -> HashSet<i64> {
+    let tagged: HashSet<i64> = refs
+        .iter()
+        .filter(|(name, r)| is_stream_tag(name, r))
+        .map(|(_, r)| r.snapshot_id)
+        .collect();
+    if tagged.is_empty() {
+        return HashSet::new();
+    }
+    let head = refs.iter().find(|(name, _)| *name == "main");
+    let chain = super::refs::ancestors(meta, head.map(|(_, r)| r.snapshot_id));
+    let kept = chain
+        .iter()
+        .rposition(|id| tagged.contains(id))
+        .map_or(0, |oldest| oldest + 1);
+    chain.into_iter().take(kept).collect()
 }
 
 /// The snapshots the kept refs reference: a branch its head and every ancestor, a tag its head

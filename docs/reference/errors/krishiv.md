@@ -444,6 +444,14 @@ SQLSTATE `55000`.
 Another call has taken over the ingest stream <streamId> of the table <tableName>: the table holds the offset <found>, this call expected <expected>. Nothing of this group was written. If no other program uses this stream id, open the stream again and go on after the offset it answers.
 ~~~
 
+## KRISHIV_INGEST_HISTORY_GAP
+
+SQLSTATE `55000`.
+
+~~~text
+The stream from <source> cannot go on in the table <table>: <reason>. Changes in between may be lost. Copy the table again.
+~~~
+
 ## KRISHIV_INGEST_IDLE
 
 SQLSTATE `HY008`.
@@ -490,6 +498,14 @@ SQLSTATE `55000`.
 
 ~~~text
 The table <tableName> changed while the ingest stream <streamId> was open: <change>. The rows after the offset <committed> were not written. Open the stream again; it is checked against the table as it is now.
+~~~
+
+## KRISHIV_INGEST_TARGET_NOT_EMPTY
+
+SQLSTATE `55000`.
+
+~~~text
+The table <table> has rows, but its history has no position of the stream from <source>. A first load would repeat rows that are already there. Copy the table again, which replaces its rows, or use an empty table.
 ~~~
 
 ## KRISHIV_INGEST_UNSUPPORTED_TABLE
@@ -778,6 +794,38 @@ SQLSTATE `53400`.
 
 ~~~text
 Cannot start a new operation: <limitName> allows at most <limit> live operations per session. Wait for one to finish or release it (ReleaseExecute, or interrupt it in the client), or raise "<limitName>".
+~~~
+
+## KRISHIV_POSTGRES_CDC_FAILED
+
+SQLSTATE `58000`.
+
+~~~text
+Reading changes from PostgreSQL failed: <reason>. The query can be started again: it goes on from its last commit.
+~~~
+
+## KRISHIV_POSTGRES_CDC_GAP
+
+SQLSTATE `55000`.
+
+~~~text
+The table <table> was read up to <position>, but the changes from PostgreSQL start at <start>: those in between are lost to this query. Copy the table again.
+~~~
+
+## KRISHIV_POSTGRES_CDC_SCHEMA_CHANGED
+
+SQLSTATE `55000`.
+
+~~~text
+The columns of the PostgreSQL table <table> changed after <position>: <columns>. Everything before was read. Start the query again with the new columns. For a column that was dropped or renamed, say in the option columnMapping which column has its values now, or null. A column whose type changed needs a new copy of the table.
+~~~
+
+## KRISHIV_POSTGRES_CDC_TABLE_STOPPED
+
+SQLSTATE `55000`.
+
+~~~text
+The PostgreSQL table <table> cannot be read after <position>: <reason>. Everything before was read, and other tables go on. Copy the table again.
 ~~~
 
 ## KRISHIV_PYTHON_ARTIFACT_REFUSED
