@@ -447,7 +447,7 @@ async fn a_kept_answer_is_for_the_person_or_for_one_app() {
         c.principal = c.principal.with_acting_app(id);
         c
     };
-    for c in [&person, &app("app:a")] {
+    for c in [&person, &app("a")] {
         g.admit(c, S1).await.unwrap();
         g.admit(c, S2).await.unwrap();
     }
@@ -456,11 +456,11 @@ async fn a_kept_answer_is_for_the_person_or_for_one_app() {
         2,
         "one question for the person, one for the app"
     );
-    let e = g.admit(&app("app:b"), S1).await.unwrap_err();
+    let e = g.admit(&app("b"), S1).await.unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::KrishivComputeRunRequired);
     let seen = stub.seen.lock().unwrap();
     let apps: Vec<_> = seen.iter().map(|r| r.acting_app.as_deref()).collect();
-    assert_eq!(apps, [None, Some("app:a"), Some("app:b")]);
+    assert_eq!(apps, [None, Some("a"), Some("b")]);
     assert_eq!(seen[0].subject, seen[1].subject);
 }
 

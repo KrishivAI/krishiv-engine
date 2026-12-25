@@ -62,7 +62,7 @@ impl Fixture {
             .build()
             .unwrap();
         let person = base.new_session_as(ana(), Arc::new(AllowAll));
-        let app = base.new_session_as(ana().with_acting_app("app:sales"), Arc::new(AllowAll));
+        let app = base.new_session_as(ana().with_acting_app("sales"), Arc::new(AllowAll));
         ok(&person, "CREATE TABLE t (a INT, b STRING) USING parquet");
         ok(&person, "INSERT INTO t VALUES (1, 'x'), (2, 'y')");
         ok(&person, "CREATE VIEW v AS SELECT a FROM t");

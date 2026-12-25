@@ -197,8 +197,8 @@ async fn an_allowed_answer_and_what_the_request_carries() {
 #[test]
 fn the_app_is_in_the_body_only_when_there_is_one() {
     assert!(request_body(&request()).get("acting_app").is_none());
-    let body = request_body(&request().with_acting_app(Some("app:orders".to_owned())));
-    assert_eq!(body["acting_app"], "app:orders");
+    let body = request_body(&request().with_acting_app(Some("orders".to_owned())));
+    assert_eq!(body["acting_app"], "orders");
     assert_eq!(body["subject"]["name"], "alice");
 }
 

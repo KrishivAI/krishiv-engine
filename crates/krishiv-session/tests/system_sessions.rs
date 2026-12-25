@@ -401,7 +401,7 @@ fn a_session_with_an_app_shows_it() {
     let rt = EngineRuntime::builder().build().unwrap();
     let via = Session::builder()
         .runtime(Arc::clone(&rt))
-        .principal(Principal::new("ana", PrincipalKind::User).with_acting_app("app:orders"))
+        .principal(Principal::new("ana", PrincipalKind::User).with_acting_app("orders"))
         .access_policy(Arc::new(MonitorForAdmin))
         .build()
         .unwrap();
@@ -414,10 +414,7 @@ fn a_session_with_an_app_shows_it() {
         "SELECT coalesce(acting_app, '-') FROM system.sessions WHERE principal = 'ana' \
          ORDER BY acting_app NULLS LAST",
     );
-    assert_eq!(
-        sessions,
-        [Some("app:orders".to_owned()), Some("-".to_owned())]
-    );
+    assert_eq!(sessions, [Some("orders".to_owned()), Some("-".to_owned())]);
     let queries = column(
         &admin,
         "SELECT concat(query_text, '|', coalesce(acting_app, '-')) FROM system.queries \
@@ -426,7 +423,7 @@ fn a_session_with_an_app_shows_it() {
     assert_eq!(
         queries,
         [
-            Some("SELECT 1|app:orders".to_owned()),
+            Some("SELECT 1|orders".to_owned()),
             Some("SELECT 2|-".to_owned())
         ]
     );
