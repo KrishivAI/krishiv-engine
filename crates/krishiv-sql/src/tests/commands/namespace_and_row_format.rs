@@ -334,3 +334,100 @@ fn row_format_must_fit_the_file_format() {
         ok(sql);
     }
 }
+
+/// Spark's `cleanTableProperties`: the statements that take `TBLPROPERTIES` for a table, and
+/// `ALTER VIEW`, refuse the keys Spark keeps for a clause or for itself.
+/// `ALTER TABLE ... SET` of `provider`, `location` and `owner` is from Spark runs (the goldens in
+/// `tests/fixtures/iceberg-1.12.0/`); the other cases follow Spark 4.2.0's source and were not run.
+#[test]
+fn reserved_table_properties_are_refused() {
+    let provider = "please use the USING clause to specify it";
+    let location = "please use the LOCATION clause to specify it";
+    let owner = "it will be set to the current user";
+    let list = "please remove it from the TBLPROPERTIES list.";
+    for (sql, property, msg) in [
+        (
+            "ALTER TABLE t SET TBLPROPERTIES ('provider'='x')",
+            "provider",
+            provider,
+        ),
+        (
+            "ALTER TABLE t SET TBLPROPERTIES (a=1, location='/x')",
+            "location",
+            location,
+        ),
+        (
+            "ALTER TABLE t UNSET TBLPROPERTIES ('owner')",
+            "owner",
+            owner,
+        ),
+        (
+            "ALTER TABLE t UNSET TBLPROPERTIES IF EXISTS ('owner')",
+            "owner",
+            owner,
+        ),
+        (
+            "ALTER TABLE t SET TBLPROPERTIES ('external'='true')",
+            "external",
+            "please use CREATE EXTERNAL TABLE",
+        ),
+        (
+            "ALTER TABLE t SET TBLPROPERTIES ('collation'='UTF8_LCASE')",
+            "collation",
+            "please use the DEFAULT COLLATION clause to specify it",
+        ),
+        (
+            "ALTER TABLE t SET TBLPROPERTIES ('is_managed_location'='true')",
+            "is_managed_location",
+            list,
+        ),
+        (
+            "ALTER TABLE t SET TBLPROPERTIES ('table_type'='x')",
+            "table_type",
+            list,
+        ),
+        (
+            "ALTER VIEW v SET TBLPROPERTIES ('owner'='me')",
+            "owner",
+            owner,
+        ),
+        (
+            "ALTER VIEW v UNSET TBLPROPERTIES ('provider')",
+            "provider",
+            provider,
+        ),
+        (
+            "CREATE TABLE t (a INT) TBLPROPERTIES ('owner'='me', 'location'='/x')",
+            "owner",
+            owner,
+        ),
+        (
+            "CREATE TABLE t LIKE u TBLPROPERTIES ('provider'='x')",
+            "provider",
+            provider,
+        ),
+    ] {
+        assert_error(
+            sql,
+            ErrorClass::UnsupportedFeatureSetTableProperty,
+            &[("property", property), ("msg", msg)],
+            true,
+        );
+    }
+    // The key list's own checks come first.
+    assert_eq!(
+        err("ALTER TABLE t SET TBLPROPERTIES ('owner'='a', 'owner'='b')")
+            .error
+            .error_class(),
+        ErrorClass::DuplicateKey
+    );
+    // Other keys, another case, and the lists Spark does not clean.
+    for sql in [
+        "ALTER TABLE t SET TBLPROPERTIES ('comment'='c')",
+        "ALTER TABLE t SET TBLPROPERTIES ('Owner'='me')",
+        "ALTER TABLE t SET SERDEPROPERTIES ('owner'='me')",
+        "CREATE VIEW v TBLPROPERTIES ('owner'='me') AS SELECT 1",
+    ] {
+        ok(sql);
+    }
+}

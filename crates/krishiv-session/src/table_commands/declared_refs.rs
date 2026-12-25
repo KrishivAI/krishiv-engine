@@ -40,7 +40,17 @@ impl Session {
         let long = |n: Option<i64>| n.map_or(ProcedureValue::Null, ProcedureValue::Long);
         let mut named: Vec<String> = namespace.to_vec();
         named.push(table.clone());
-        let shown = crate::call::quote_all(&named);
+        let not_found = || TableOrViewNotFound {
+            // Iceberg's `NoSuchTableException` prints the identifier plain (golden `create-branch.missing-table`).
+            relation_name: named.join("."),
+            search_path: self.search_path(),
+        };
+        // No namespace: with two parts, `table_ident` would read the catalog's name as one.
+        if namespace.is_empty() {
+            return Err(not_found().into());
+        }
+        // The full name: `table_ident` and the connector drop a leading part that equals the catalog's name.
+        let shown = crate::call::quote_all(&parts);
         let args = match &a.action {
             AlterTableAction::CreateRef(def) => vec![
                 text(&shown),
@@ -116,12 +126,7 @@ impl Session {
         // Frames and plans that read the table analyze again, whether or not the commit landed.
         built.invalidate(&caller, &id);
         result.map_err(|e| match e.error_class() {
-            ErrorClass::KrishivIcebergProcedureTableNotFound => TableOrViewNotFound {
-                // Iceberg's `NoSuchTableException` prints the identifier plain (golden `create-branch.missing-table`).
-                relation_name: named.join("."),
-                search_path: self.search_path(),
-            }
-            .into(),
+            ErrorClass::KrishivIcebergProcedureTableNotFound => not_found().into(),
             _ => e,
         })?;
         self.empty_frame().await

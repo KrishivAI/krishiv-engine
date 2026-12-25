@@ -9,6 +9,8 @@
 use super::*;
 use krishiv_common::error::ErrorClass;
 
+mod alter_errors;
+mod alter_fields;
 mod alter_paths;
 mod analyze;
 mod namespace_and_row_format;
@@ -120,6 +122,14 @@ fn alter_table_statements() {
         "ALTER TABLE t CHANGE a AFTER b",
         "ALTER TABLE t CHANGE a SET NOT NULL",
         "ALTER TABLE t CHANGE a DROP NOT NULL",
+        "ALTER TABLE t CHANGE COLUMN a a BIGINT",
+        "ALTER TABLE t CHANGE a A BIGINT COMMENT 'c' AFTER b",
+        "ALTER TABLE t CHANGE comment comment STRING",
+        "ALTER TABLE t CHANGE type type STRING FIRST",
+        "ALTER TABLE t CHANGE a.b b INT FIRST",
+        "ALTER TABLE t ALTER COLUMN a TYPE BIGINT",
+        "ALTER TABLE t ALTER a FIRST",
+        "ALTER TABLE t ALTER a AFTER b",
         "ALTER TABLE t ALTER COLUMN a COMMENT 'the a'",
         "ALTER TABLE t ALTER a SET NOT NULL",
         "ALTER TABLE t ALTER a DROP NOT NULL",
@@ -141,69 +151,6 @@ fn alter_table_statements() {
         "ALTER TABLE IDENTIFIER('ta' || 'b') ADD COLUMN c2 INT",
         "ALTER TABLE IDENTIFIER('tab') RENAME TO IDENTIFIER('tab_renamed')",
     ]));
-}
-
-/// `ALTER TABLE` errors, positions and precedence as Spark 4.2 raises them.
-#[test]
-fn alter_table_errors() {
-    let d = ParserOptions::default();
-    // A bare `CHANGE` names what the change needs, over the statement.
-    let sql = "ALTER TABLE test_change CHANGE a";
-    let e = err(sql);
-    assert_eq!(e.error.error_class(), ErrorClass::LegacyErrorTemp0035);
-    assert_eq!(
-        e.error.message_parameters(),
-        [(
-            "message",
-            "ALTER TABLE table CHANGE COLUMN requires a TYPE, a SET/DROP, a COMMENT, or a FIRST/AFTER"
-                .to_owned()
-        )]
-    );
-    assert_eq!(e.span.range(), 0..sql.len());
-    // A computed column name is rejected at the `(` in the legacy
-    // identifier mode, as in Spark.
-    let legacy = ParserOptions {
-        legacy_identifier_clause: true,
-        ..d
-    };
-    for (sql, at) in [
-        ("ALTER TABLE t ADD COLUMN IDENTIFIER('c') INT", 35..36),
-        ("ALTER TABLE t DROP COLUMN IDENTIFIER('c')", 36..37),
-        ("ALTER TABLE t RENAME COLUMN IDENTIFIER('a') TO b", 38..39),
-        (
-            "ALTER TABLE t ALTER COLUMN IDENTIFIER('c') COMMENT 'x'",
-            37..38,
-        ),
-    ] {
-        let e = parse_statement(sql, &legacy).unwrap_err();
-        assert_eq!(e.error.error_class(), ErrorClass::ParseSyntaxError, "{sql}");
-        assert_eq!(e.span.range(), at, "{sql}");
-    }
-    // So is a computed rename target.
-    let e = parse_statement("ALTER TABLE t RENAME TO IDENTIFIER('u')", &legacy).unwrap_err();
-    assert_eq!(e.error.error_class(), ErrorClass::ParseSyntaxError);
-    // The same statements parse outside the legacy mode.
-    for sql in [
-        "ALTER TABLE t ADD COLUMN IDENTIFIER('c') INT",
-        "ALTER TABLE t RENAME TO IDENTIFIER('u')",
-    ] {
-        assert!(parse_statement(sql, &d).is_ok(), "{sql}");
-    }
-    // Unknown actions fail where they stand (positions from Spark 4.2.0).
-    let e = err("ALTER TABLE t SET FOO 'x'");
-    assert_eq!(e.error.error_class(), ErrorClass::ParseSyntaxError);
-    assert_eq!(e.span.range(), 18..21);
-    let e = err("ALTER TABLE t PARTITION (c = 1) SET FOO 'x'");
-    assert_eq!(e.error.error_class(), ErrorClass::ParseSyntaxError);
-    assert_eq!(e.span.range(), 36..39);
-    // `RENAME` needs `COLUMN` or `TO`: Spark fails at the column.
-    let e = err("ALTER TABLE t RENAME a TO b");
-    assert_eq!(e.error.error_class(), ErrorClass::ParseSyntaxError);
-    assert_eq!(e.span.range(), 21..22);
-    // Partition specs to drop are comma-separated.
-    let e = err("ALTER TABLE t DROP IF EXISTS PARTITION (c = 'Us') PARTITION (d = 2) PURGE");
-    assert_eq!(e.error.error_class(), ErrorClass::ParseSyntaxError);
-    assert_eq!(e.span.range(), 50..59);
 }
 
 /// Property lists: `SET` needs a value for every key and `UNSET` takes

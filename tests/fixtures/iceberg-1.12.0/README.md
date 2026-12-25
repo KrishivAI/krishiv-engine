@@ -34,3 +34,10 @@ docstring), delete the `*.crc` files, and replace `changelog/wh/`.
 columns only, and its vectorized reader refuses the shredded files it writes. Regenerate with
 `tests/scripts/gen_iceberg_variant_goldens.py` (command in its docstring), delete the `*.crc` files, and replace
 `variant/wh/`.
+
+`alter-spark-<version>.json` (ALTER TABLE): 137 cases of `ALTER TABLE` and `COMMENT ON TABLE` as Spark 3.5.9, 4.0.0 and
+4.1.0 with Iceberg 1.12.0 run them. Per statement: the result or the error (Java class, message, condition, SQLSTATE),
+whether it committed, and the table's metadata after it (schemas, partition specs, sort orders, properties). Table state
+and commits are the same in the three versions, except `alter.several` (several columns in one `ALTER COLUMN`), which
+3.5.9 refuses to parse; 3.5.9 also names some analyzer errors differently. Regenerate with
+`tests/scripts/gen_iceberg_alter_goldens.py` (command in its docstring).

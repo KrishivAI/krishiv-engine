@@ -62,6 +62,8 @@ pub(crate) mod write;
 pub(crate) mod write_metrics;
 
 #[cfg(test)]
+mod alter_tests;
+#[cfg(test)]
 mod append_tests;
 #[cfg(test)]
 #[cfg(feature = "cloud")]

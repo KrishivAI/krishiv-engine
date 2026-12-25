@@ -14,16 +14,16 @@
 use super::metric_view::ViewHead;
 use super::{Close, Fail, PR, Parser};
 use crate::ast::{
-    AddResource, AlterColumnAction, AlterNamespace, AlterNamespaceAction, AlterTable,
-    AlterTableAction, AlterView, AlterViewAction, Analyze, AnalyzeColumns, AnalyzeTables, Cache,
-    CacheKind, Call, ChangeColumnAction, ColumnDef, ColumnName, CreatePermanentView, DdlName,
-    Delete, Describe, DescribeKind, DescribeMode, DirectoryFormat, DropPermanentView,
-    FunctionScope, Ident, Insert, InsertClause, InsertDirectory, ListResource, LoadData, Merge,
-    MergeAction, MergeClause, MergeInsert, MergeMatched, MergeSource, NamespaceKind, NumKind,
-    PartitionSpec, PartitionSpecPart, PartitionWithLocation, PermanentViewColumn, Query, RefDef,
-    RefMode, Refresh, RefreshKind, Relation, RelationExt, Repair, RepairAction, ResourceType,
-    SchemaBinding, SchemaBindingClause, SetExprKind, Show, ShowKind, ShowPattern, Span,
-    SqlSecurity, Statement, Truncate, Update, UpdateAssignment,
+    AddResource, AlterNamespace, AlterNamespaceAction, AlterTable, AlterTableAction, AlterView,
+    AlterViewAction, Analyze, AnalyzeColumns, AnalyzeTables, Cache, CacheKind, Call,
+    ChangeColumnAction, ColumnDef, ColumnName, CreatePermanentView, DdlName, Delete, Describe,
+    DescribeKind, DescribeMode, DirectoryFormat, DropPermanentView, FunctionScope, Ident, Insert,
+    InsertClause, InsertDirectory, ListResource, LoadData, Merge, MergeAction, MergeClause,
+    MergeInsert, MergeMatched, MergeSource, NamespaceKind, NumKind, PartitionSpec,
+    PartitionSpecPart, PartitionWithLocation, PermanentViewColumn, Query, RefDef, RefMode, Refresh,
+    RefreshKind, Relation, RelationExt, Repair, RepairAction, ResourceType, SchemaBinding,
+    SchemaBindingClause, SetExprKind, Show, ShowKind, ShowPattern, Span, SqlSecurity, Statement,
+    Truncate, Update, UpdateAssignment,
 };
 use krishiv_common::error::{
     LegacyErrorTemp0035, LegacyErrorTemp0064, MergeInsertValueCountMismatch, MergeWithoutWhen,
@@ -332,6 +332,9 @@ impl<'s> Parser<'s> {
     /// bare `CHANGE`).
     fn alter_table_action(&mut self, statement_start: usize) -> PR<AlterTableAction> {
         let start = self.start();
+        if let Some(action) = self.alter_fields_action(start, statement_start)? {
+            return Ok(action);
+        }
         if self.eat_kw("ADD") {
             // `ADD [COLUMN|COLUMNS] ...` or `ADD [IF NOT EXISTS]
             // PARTITION ...`.
@@ -418,109 +421,10 @@ impl<'s> Parser<'s> {
             });
         }
         if self.eat_kw("CHANGE") {
-            // `CHANGE [COLUMN] name ...`: a bare name is
-            // `_LEGACY_ERROR_TEMP_0035`, as in Spark.
-            self.eat_kw("COLUMN");
-            let name = self.column_path()?;
-            if self.eat_kw("TYPE") {
-                let data_type = self.data_type()?;
-                return Ok(AlterTableAction::ChangeColumn {
-                    name,
-                    action: ChangeColumnAction::Type(data_type),
-                    span: self.span_from(start),
-                });
-            }
-            if self.eat_kw("COMMENT") {
-                let comment = self.string_after()?;
-                return Ok(AlterTableAction::ChangeColumn {
-                    name,
-                    action: ChangeColumnAction::Comment(comment),
-                    span: self.span_from(start),
-                });
-            }
-            if self.eat_kw("FIRST") {
-                return Ok(AlterTableAction::ChangeColumn {
-                    name,
-                    action: ChangeColumnAction::First,
-                    span: self.span_from(start),
-                });
-            }
-            if self.eat_kw("AFTER") {
-                let column = self.column_name()?;
-                return Ok(AlterTableAction::ChangeColumn {
-                    name,
-                    action: ChangeColumnAction::After(column),
-                    span: self.span_from(start),
-                });
-            }
-            if self.kw_at(0, "SET") && self.kw_at(1, "NOT") && self.kw_at(2, "NULL") {
-                self.pos += 3;
-                return Ok(AlterTableAction::ChangeColumn {
-                    name,
-                    action: ChangeColumnAction::SetNotNull,
-                    span: self.span_from(start),
-                });
-            }
-            if self.kw_at(0, "DROP") && self.kw_at(1, "NOT") && self.kw_at(2, "NULL") {
-                self.pos += 3;
-                return Ok(AlterTableAction::ChangeColumn {
-                    name,
-                    action: ChangeColumnAction::DropNotNull,
-                    span: self.span_from(start),
-                });
-            }
-            return Self::fatal(error::legacy_error_temp_0035(
-                "ALTER TABLE table CHANGE COLUMN requires a TYPE, a SET/DROP, a COMMENT, or a FIRST/AFTER"
-                    .to_owned(),
-                self.span_from(statement_start),
-            ));
+            return self.change_column_action(start, statement_start);
         }
         if self.eat_kw("ALTER") {
-            // `ALTER [COLUMN] name ...`.
-            self.eat_kw("COLUMN");
-            let name = self.column_path()?;
-            if self.eat_kw("COMMENT") {
-                let comment = self.string_after()?;
-                return Ok(AlterTableAction::AlterColumn {
-                    name,
-                    action: AlterColumnAction::Comment(comment),
-                    span: self.span_from(start),
-                });
-            }
-            if self.kw_at(0, "SET") && self.kw_at(1, "NOT") && self.kw_at(2, "NULL") {
-                self.pos += 3;
-                return Ok(AlterTableAction::AlterColumn {
-                    name,
-                    action: AlterColumnAction::SetNotNull,
-                    span: self.span_from(start),
-                });
-            }
-            if self.kw_at(0, "DROP") && self.kw_at(1, "NOT") && self.kw_at(2, "NULL") {
-                self.pos += 3;
-                return Ok(AlterTableAction::AlterColumn {
-                    name,
-                    action: AlterColumnAction::DropNotNull,
-                    span: self.span_from(start),
-                });
-            }
-            if self.kw_at(0, "SET") && self.kw_at(1, "DEFAULT") {
-                self.pos += 2;
-                let default = self.expr()?;
-                return Ok(AlterTableAction::AlterColumn {
-                    name,
-                    action: AlterColumnAction::SetDefault(default),
-                    span: self.span_from(start),
-                });
-            }
-            if self.kw_at(0, "DROP") && self.kw_at(1, "DEFAULT") {
-                self.pos += 2;
-                return Ok(AlterTableAction::AlterColumn {
-                    name,
-                    action: AlterColumnAction::DropDefault,
-                    span: self.span_from(start),
-                });
-            }
-            return self.fail();
+            return self.alter_column_action(start, statement_start);
         }
         if self.eat_kw("SET") {
             if self.eat_kw("TBLPROPERTIES") {
@@ -560,6 +464,12 @@ impl<'s> Parser<'s> {
                     to,
                     span: self.span_from(start),
                 });
+            }
+            if self.kw_at(0, "CHANGE") {
+                return self.partition_change_column(statement_start);
+            }
+            if self.kw_at(0, "REPLACE") && self.kw_at(1, "COLUMNS") {
+                return self.partition_replace_columns(statement_start);
             }
             if !self.eat_kw("SET") {
                 return self.fail();
@@ -689,7 +599,7 @@ impl<'s> Parser<'s> {
 
     /// A column of `ADD COLUMNS` with its optional `FIRST` or `AFTER column`, among its descriptors in any order
     /// (a repeat is flagged on the column, which the validator reports as Spark does in its analysis).
-    fn positioned_column(&mut self) -> PR<(ColumnDef, Option<ChangeColumnAction>)> {
+    pub(super) fn positioned_column(&mut self) -> PR<(ColumnDef, Option<ChangeColumnAction>)> {
         let start = self.start();
         let mut position = None;
         let mut def = self.table_column_at(Some(&mut position))?;

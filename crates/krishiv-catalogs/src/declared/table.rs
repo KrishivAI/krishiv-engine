@@ -675,7 +675,7 @@ impl ProcedureTables for RestProcedureTables {
             };
             if !catalog.writes {
                 return Err(unsupported(format!(
-                    "an Iceberg procedure on the table {} (the catalog is declared read-only: \
+                    "an Iceberg procedure or ALTER TABLE on the table {} (the catalog is declared read-only: \
                      set option.write = true)",
                     catalog.relation(&namespace, &table)
                 )));
@@ -683,7 +683,7 @@ impl ProcedureTables for RestProcedureTables {
             let relation = catalog.relation(&namespace, &table);
             if loaded.signing {
                 return Err(unsupported(format!(
-                    "an Iceberg procedure on the REST table {relation} with remote signing"
+                    "an Iceberg procedure or ALTER TABLE on the REST table {relation} with remote signing"
                 )));
             }
             // `storage = vended`: a write credential, asked for before any file is read, so a caller who may not

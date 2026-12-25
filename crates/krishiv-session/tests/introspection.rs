@@ -302,7 +302,7 @@ fn create_table_text_round_trips_quotes_and_hides_secrets() {
     let s = session(dir.path());
     run(
         &s,
-        "CREATE TABLE q (a INT) USING parquet TBLPROPERTIES ('it''s' = 'a\\b', 'my.password' = 'hunter2')",
+        "CREATE TABLE q (a INT) USING parquet TBLPROPERTIES ('it''s' = 'a\\\\b', 'my.password' = 'hunter2')",
     );
     let text = &rows(&s, "SHOW CREATE TABLE q")[0][0];
     assert!(text.contains("'it\\'s' = 'a\\\\b'"), "{text}");

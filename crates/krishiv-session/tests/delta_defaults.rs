@@ -247,8 +247,6 @@ fn krishiv_expectation(case: &str, sql: &str) -> Option<Krishiv> {
         _ if sql.contains("REPLACE WHERE") => Some(Krishiv::FailsAndStops(
             "UNSUPPORTED_FEATURE.TABLE_OPERATION",
         )),
-        // Krishiv's parser has no `REPLACE COLUMNS` yet (Spark refuses its default by name).
-        _ if sql.contains("REPLACE COLUMNS") => Some(Krishiv::Fails("PARSE_SYNTAX_ERROR")),
         // Spark's grammar has no `ADD COLUMN .. GENERATED`; Krishiv names the refusal.
         _ if sql.starts_with("ALTER TABLE")
             && sql.contains("ADD COLUMN")
@@ -257,11 +255,6 @@ fn krishiv_expectation(case: &str, sql: &str) -> Option<Krishiv> {
             Some(Krishiv::FailsAndStops(
                 "UNSUPPORTED_FEATURE.TABLE_OPERATION",
             ))
-        }
-        // Krishiv's parser reads the old `CHANGE COLUMN a b TYPE` form as a bare `CHANGE` (Spark parses
-        // it and fails at `DEFAULT`): a refusal either way, with another class.
-        _ if sql.contains("CHANGE COLUMN") && sql.contains("INT DEFAULT") => {
-            Some(Krishiv::Fails("_LEGACY_ERROR_TEMP_0035"))
         }
         // Renaming a column of a Delta table is D4's (DF-6); refused by name until then.
         _ if sql.starts_with("ALTER TABLE") && sql.contains("RENAME COLUMN") => Some(
@@ -603,6 +596,29 @@ fn invalid_defaults_raise_their_error_classes() {
         let e = run(&s, &sql).expect_err(&sql);
         assert_eq!(e.error_class(), class, "{sql}: {e}");
     }
+}
+
+#[test]
+fn replace_columns_refuses_a_default() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("t").to_string_lossy().into_owned();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    run(
+        &s,
+        &format!("CREATE TABLE t (id BIGINT, v INT) USING delta LOCATION '{path}'"),
+    )
+    .unwrap();
+    let sql = "ALTER TABLE t REPLACE COLUMNS (id BIGINT, v INT DEFAULT 4)";
+    let e = run(&s, sql).expect_err(sql);
+    assert_eq!(
+        e.error_class().name(),
+        "UNSUPPORTED_DEFAULT_VALUE.WITHOUT_SUGGESTION",
+        "{e}"
+    );
+    assert_eq!(e.sql_state(), Some("0A000"), "{e}");
 }
 
 /// Appends a commit that carries the log's last `metaData` with `from` replaced by `to` (what

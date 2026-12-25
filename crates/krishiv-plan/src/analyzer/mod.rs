@@ -83,7 +83,9 @@ mod coerce;
 #[cfg(any(test, feature = "testing"))]
 pub mod contract;
 mod exprs;
+mod field_transform;
 mod table_change;
+mod table_change_json;
 mod time_window;
 
 /// Spark's `toPrettySQL` name of a resolved expression (timestamp literals
@@ -190,6 +192,7 @@ pub use catalog_soft_delete::{CatalogSoftDelete, DroppedKind, DroppedObject};
 pub use catalog_write::{CatalogWrite, CreateMode, NamespaceInfo, TableInfo};
 pub use char_varchar::DeclaredType;
 pub use coerce::{cast_always_refused, cast_may_yield_null};
+pub use field_transform::{FieldTransform, TransformArg, WriteOrderField};
 pub use input_file::bind_input_files;
 pub use metric_view::{is_unplannable, refuse_unplannable};
 pub use sqlfn::{SqlFunction, SqlParam};
@@ -197,6 +200,7 @@ pub use table_change::{
     AlterInput, AlterRules, AlteredTable, CatalogCapabilities, ColumnPosition, NamespaceChange,
     TableChange, TypeWidening, apply_changes,
 };
+pub use table_change_json::{table_changes_from_json, table_changes_to_json};
 pub use time_travel::timestamp_micros;
 pub use up_cast::can_up_cast;
 pub use variables::{LocalFrame, SessionVariable, VariableSnapshot, VariableValue, variable_name};
