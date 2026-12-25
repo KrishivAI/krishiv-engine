@@ -64,6 +64,8 @@ mod aggregate_simple;
 mod aggregate_theta_sketches;
 #[path = "aggregate_tuple_sketches.rs"]
 mod aggregate_tuple_sketches;
+#[path = "ai_search.rs"]
+mod ai_search;
 #[path = "alter_namespace.rs"]
 mod alter_namespace;
 #[path = "analysis_cancel.rs"]
