@@ -42,10 +42,10 @@ use krishiv_exec::JoinType;
 use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction, AggregateOutput, is_moment};
 use krishiv_exec::physical::{
     HashScheme, Partitioning, PhysNode, PhysicalPlan, ProjectItemPlan, StreamAggregatePlan,
-    StreamExchangePlan, TableWriteRequest,
+    StreamExchangePlan, StreamWindowPlan, TableWriteRequest,
 };
 use krishiv_exec::planner::{DELETE_WHERE_OPTION, TableBase, TableVersion, WriteMode};
-use krishiv_exec::window::{FrameBound, WindowFrame, WindowFunction};
+use krishiv_exec::window::{FrameBound, WindowFrame, WindowFunction, WindowPlan};
 use krishiv_plan::{Expr, ExprNode, FunctionId, Literal, ResolvedExpr};
 use krishiv_types::DataType;
 use krishiv_types::arrow::SPARK_TYPE_METADATA_KEY;
@@ -197,6 +197,7 @@ registry! {
     (stream_join_v1, StreamJoinV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamSymmetricJoin` node: the join of two append-only streams, each kept in state for the other (0.4 S13)."),
     (stream_limit_v1, StreamLimitV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamLimit` node: the first rows of an append-only stream over the query's life, their count kept in state (0.4 P4-T034)."),
     (stream_topn_v1, StreamTopnV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamTopN` node: the rows of each partition of a stream whose rank is at most a limit, kept in state (0.4 P4-T034)."),
+    (stream_window_v1, StreamWindowV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamWindow` node: window functions over the partitions of a stream, whose rows are kept in state until the watermark closes them (0.4 P4-T034)."),
     (struct_field, StructField, POST_MIGRATION_READER_VERSION, Semantic, "A struct field access (`GetStructField`: the analyzer-resolved field of a struct)."),
     (table_delete_where, TableDeleteWhere, POST_MIGRATION_READER_VERSION, Semantic, "A metadata-only `DELETE` (`RowLevelWrite` with the `__krishiv_delete_where` option, Spark's `SupportsDeleteV2.deleteWhere`, design 0.4-commit-protocol §3): the table removes the whole files its exactly translated read filter selects, with no input rows. A reader without it would run the table's rewriter over no rows and delete nothing."),
     (table_write, TableWrite, POST_MIGRATION_READER_VERSION, Semantic, "The `TableWrite` node: rows written into a table provider's sink (its writer, or the rewriter of its row-level table), resolved at instantiation; design P3-PR-DML §7."),
@@ -621,6 +622,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             PhysNode::StreamDedup(_) => Some(Feature::StreamDedupV1),
             PhysNode::StreamLimit(_) => Some(Feature::StreamLimitV1),
             PhysNode::StreamTopN(_) => Some(Feature::StreamTopnV1),
+            PhysNode::StreamWindow(_) => Some(Feature::StreamWindowV1),
             PhysNode::CollectMetrics { .. } => Some(Feature::Observe),
             PhysNode::PythonAggregate {
                 window: Some(_), ..
@@ -920,8 +922,12 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
             .iter()
             .flatten()
             .for_each(|i| f(Construct::Item(i))),
-        PhysNode::Window { window, .. } => {
-            for function in &window.functions {
+        PhysNode::Window {
+            window: WindowPlan { functions, .. },
+            ..
+        }
+        | PhysNode::StreamWindow(StreamWindowPlan { functions, .. }) => {
+            for function in functions {
                 f(Construct::Window(&function.function));
                 f(Construct::Frame(&function.frame));
                 if let WindowFunction::Aggregate(a) = &function.function {
@@ -1147,10 +1153,12 @@ fn arrow_types_of(node: &PhysNode) -> Vec<&arrow_schema::DataType> {
         _ => None,
     };
     match node {
-        PhysNode::Window { window: w, .. } => {
-            w.functions
-                .iter()
-                .for_each(|f| window(&f.function, &mut out));
+        PhysNode::Window {
+            window: WindowPlan { functions, .. },
+            ..
+        }
+        | PhysNode::StreamWindow(StreamWindowPlan { functions, .. }) => {
+            functions.iter().for_each(|f| window(&f.function, &mut out));
         }
         PhysNode::Aggregate { aggregate, .. }
         | PhysNode::StreamIncAggregate(StreamAggregatePlan { aggregate, .. })
@@ -1197,6 +1205,9 @@ fn types_of<'a>(node: &'a PhysNode) -> Vec<&'a DataType> {
     }
     if let PhysNode::StreamTopN(t) = node {
         out.extend(t.partition_by.iter().map(|k| &k.data_type));
+    }
+    if let PhysNode::StreamWindow(w) = node {
+        out.extend(w.partition_by.iter().map(|k| &k.data_type));
     }
     if let PhysNode::StreamSymmetricJoin(j) = node {
         out.extend(j.keys.iter().map(|k| &k.data_type));
@@ -1352,6 +1363,7 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
         | PhysNode::StreamDedup(_)
         | PhysNode::StreamLimit(_)
         | PhysNode::StreamTopN(_)
+        | PhysNode::StreamWindow(_)
         | PhysNode::StreamRecomputeGroups(_) => {}
     }
     // Expressions share subtrees: each is visited once.

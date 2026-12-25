@@ -106,8 +106,12 @@ pub enum EmitStep {
     Batch(Batch),
     /// No output in this step (e.g. a state flush); call again.
     Continue,
-    /// Out of memory: the driver spills, then calls again.
-    NeedMemory,
+    /// Out of memory: the driver spills this operator's cache, reserves `bytes` when that freed
+    /// nothing, then calls again (as krishiv-exec's `NeedMemory { bytes }`).
+    NeedMemory {
+        /// The bytes the step needs.
+        bytes: usize,
+    },
     /// Emission for the trigger ended; checkpoint barriers carry the state snapshots.
     Done(Option<Vec<StateSnapshot>>),
 }

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The stream nodes of an incremental plan from their wire forms (feature `ivm_v1`, 0.4 M1 design §8) of a stream join
-//! (`stream_join_v1`), a stream deduplication (`stream_dedup_v1`), a stream limit (`stream_limit_v1`) and a stream top-N
-//! (`stream_topn_v1`), checked on decode (kept out of `decode.rs`, which is near the file-size cap).
+//! The stream nodes from their wire forms, checked on decode: an incremental plan (feature `ivm_v1`, 0.4 M1 design
+//! §8), a stream join (`stream_join_v1`), a stream deduplication (`stream_dedup_v1`), a stream limit
+//! (`stream_limit_v1`), a stream top-N (`stream_topn_v1`) and a stream window (`stream_window_v1`). Kept out of
+//! `decode.rs`, which is near the file-size cap.
 
 use krishiv_exec::aggregate::AggregateOutput;
 use krishiv_exec::physical::{
@@ -9,12 +10,14 @@ use krishiv_exec::physical::{
     StreamDedupKind, StreamDedupPlan, StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan,
     StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey,
     StreamJoinRange, StreamJoinSide, StreamJoinTime, StreamJoinType, StreamLimitPlan,
-    StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
+    StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan, StreamWindowOutput,
+    StreamWindowPlan,
 };
 use krishiv_plan::TableVersion;
 
 use crate::decode::{
     Decoder, aggregate, enum_map, rank_like, required, sort_keys, spark_type, usizes,
+    window_function,
 };
 use crate::error::{Result, corrupt};
 use crate::proto as pb;
@@ -211,6 +214,31 @@ impl Decoder {
             return Err(corrupt(fault));
         }
         Ok(PhysNode::StreamTopN(plan))
+    }
+
+    /// A stream window ([`StreamWindowPlan::fault`] says which are corrupt).
+    pub(crate) fn stream_window(&mut self, w: &pb::StreamWindowNode) -> Result<PhysNode> {
+        let plan = StreamWindowPlan {
+            operator_id: operator_id(w.operator_id)?,
+            input: self.boxed(w.input)?,
+            partition_by: stream_keys(&w.partition_by)?,
+            order_by: sort_keys(&w.order_by)?,
+            functions: w
+                .functions
+                .iter()
+                .map(window_function)
+                .collect::<Result<_>>()?,
+            retracts: w.retracts,
+            time: stream_time(w.time.as_ref())?,
+            output: enum_map!(pb::StreamWindowOutput, w.output, "stream window output", {
+                Changelog => StreamWindowOutput::Changelog,
+                Append => StreamWindowOutput::Append,
+            })?,
+        };
+        if let Some(fault) = plan.fault() {
+            return Err(corrupt(fault));
+        }
+        Ok(PhysNode::StreamWindow(plan))
     }
 
     /// A stream join ([`StreamSymmetricJoinPlan::fault`] says which are corrupt).

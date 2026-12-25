@@ -263,7 +263,7 @@ impl Run {
                 match self.op.emit(&trigger, local).await? {
                     EmitStep::Batch(out) => read(&out, &mut bag),
                     EmitStep::Continue => {}
-                    EmitStep::NeedMemory => panic!("a barrier without memory"),
+                    EmitStep::NeedMemory { .. } => panic!("a barrier without memory"),
                     EmitStep::Done(snapshots) => {
                         assert_eq!(snapshots.is_some(), kind == BarrierKind::Checkpoint);
                         self.saved.extend(snapshots.into_iter().flatten());

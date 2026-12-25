@@ -65,6 +65,7 @@ impl PhysNode {
             Self::StreamDedup(d) => vec![d.input.as_ref()],
             Self::StreamLimit(l) => vec![l.input.as_ref()],
             Self::StreamTopN(t) => vec![t.input.as_ref()],
+            Self::StreamWindow(w) => vec![w.input.as_ref()],
             Self::StreamIncAggregate(a) | Self::StreamRecomputeGroups(a) => vec![a.input.as_ref()],
             Self::StreamDistinct(d) => vec![d.input.as_ref()],
         }
@@ -142,6 +143,7 @@ impl PhysNode {
             Self::StreamDedup(d) => vec![d.input.as_mut()],
             Self::StreamLimit(l) => vec![l.input.as_mut()],
             Self::StreamTopN(t) => vec![t.input.as_mut()],
+            Self::StreamWindow(w) => vec![w.input.as_mut()],
             Self::StreamIncAggregate(a) | Self::StreamRecomputeGroups(a) => vec![a.input.as_mut()],
             Self::StreamDistinct(d) => vec![d.input.as_mut()],
         }

@@ -233,6 +233,8 @@ message Node {
     StreamLimitNode stream_limit = 45;
     // feature: stream_topn_v1
     StreamTopNNode stream_top_n = 46;
+    // feature: stream_window_v1
+    StreamWindowNode stream_window = 48;
   }
 }
 
@@ -602,6 +604,35 @@ message StreamTopNNode {
   // The partition column whose event time closes a partition. Absent: no partition closes.
   StreamDedupTime time = 8;
   StreamTopNOutput output = 9;
+}
+
+// feature: stream_window_v1
+// What a stream window emits at a barrier.
+enum StreamWindowOutput {
+  STREAM_WINDOW_OUTPUT_UNSPECIFIED = 0;
+  // The changes since the last barrier, as weighted rows.
+  STREAM_WINDOW_OUTPUT_CHANGELOG = 1;
+  // A partition's rows once, when the watermark closes it.
+  STREAM_WINDOW_OUTPUT_APPEND = 2;
+}
+
+// feature: stream_window_v1
+// Window functions over the partitions of a stream (0.4 P4-T034): the input's columns, then one per function.
+message StreamWindowNode {
+  // The stateful operator's stable id in its query (at least 1).
+  uint32 operator_id = 1;
+  uint32 input = 2;
+  // At least the column of `time`.
+  repeated StreamDedupKey partition_by = 3;
+  // Empty if the functions need no order.
+  repeated SortKey order_by = 4;
+  // At least one.
+  repeated WindowFunctionPlan functions = 5;
+  // The input may take rows back.
+  bool retracts = 6;
+  // The partition column whose event time closes a partition. Required.
+  StreamDedupTime time = 7;
+  StreamWindowOutput output = 8;
 }
 
 // feature: observe

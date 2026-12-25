@@ -1028,6 +1028,7 @@ impl Instantiation<'_> {
             | PhysNode::StreamDedup(_)
             | PhysNode::StreamLimit(_)
             | PhysNode::StreamTopN(_)
+            | PhysNode::StreamWindow(_)
             | PhysNode::StreamIncAggregate(_)
             | PhysNode::StreamDistinct(_)
             | PhysNode::StreamRecomputeGroups(_) => Err(internal(

@@ -21,7 +21,7 @@
 //! in steps, each of a bounded number of bytes, and a step that gets no memory changes nothing.
 
 pub mod lower;
-mod order_key;
+pub(crate) mod order_key;
 mod partition;
 #[cfg(test)]
 mod tests;
@@ -165,7 +165,8 @@ struct Edits {
 /// How a step of a scan ended.
 enum Step {
     Read(usize),
-    NeedMemory,
+    /// The bytes the step needs.
+    NeedMemory(usize),
     Over,
 }
 
@@ -732,7 +733,7 @@ impl StreamTopN {
             return Ok(if smaller {
                 Step::Read(bytes)
             } else {
-                Step::NeedMemory
+                Step::NeedMemory(needed)
             });
         }
         for (key, value) in edits.puts {
@@ -924,9 +925,11 @@ impl StreamTopN {
             }
             match self.step(task).await? {
                 Step::Read(bytes) => read += bytes,
-                Step::NeedMemory if task.unsent.is_empty() => return Ok(EmitStep::NeedMemory),
+                Step::NeedMemory(bytes) if task.unsent.is_empty() => {
+                    return Ok(EmitStep::NeedMemory { bytes });
+                }
                 // Sending what is held frees memory.
-                Step::NeedMemory => return Ok(EmitStep::Batch(self.next_output(task)?)),
+                Step::NeedMemory(_) => return Ok(EmitStep::Batch(self.next_output(task)?)),
                 Step::Over => break,
             }
         }

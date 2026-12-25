@@ -404,6 +404,7 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
         StreamDedupPlan, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
         StreamJoinBound, StreamJoinColumn, StreamJoinKey, StreamJoinRange, StreamJoinSide,
         StreamJoinType, StreamLimitPlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
+        StreamWindowOutput, StreamWindowPlan,
     };
     use krishiv_common::error::ErrorClass;
     use krishiv_plan::{ReadSource, Scan};
@@ -506,6 +507,19 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
                 retracts: false,
                 time: None,
                 output: StreamTopNOutput::Complete,
+            }),
+            vec![0],
+        ),
+        (
+            PhysNode::StreamWindow(StreamWindowPlan {
+                operator_id: OperatorId(1),
+                input: Box::new(feed(0)),
+                partition_by: Vec::new(),
+                order_by: vec![crate::SortKey::asc(0)],
+                functions: Vec::new(),
+                retracts: false,
+                time: None,
+                output: StreamWindowOutput::Changelog,
             }),
             vec![0],
         ),
