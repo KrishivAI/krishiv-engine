@@ -11,7 +11,7 @@ use krishiv_common::error::{KrishivAiFunctionCallFailed, KrishivError, KrishivUn
 use krishiv_plan::{AiCall, AiFunction, ai_call};
 use krishiv_types::DataType;
 
-use crate::ai_eval::{AiEvalCall, AiEvalSink, AiRuntime, ResolvedModel, TypedAnswer};
+use crate::ai_eval::{AiEvalCall, AiEvalSink, AiRuntime, QueryUsage, ResolvedModel, TypedAnswer};
 use crate::operators::ScalarExpr;
 use crate::physical::AiCallPlan;
 
@@ -39,6 +39,12 @@ impl WorkerContext {
     pub fn with_ai(mut self, runtime: Arc<dyn AiRuntime>) -> Self {
         self.ai = Some(runtime);
         self
+    }
+
+    /// What the queries run with this context have used of models, when its runtime counts it.
+    #[must_use]
+    pub fn ai_usage(&self) -> Option<Arc<QueryUsage>> {
+        self.ai.as_ref()?.usage()
     }
 }
 
@@ -119,6 +125,7 @@ impl Instantiation<'_> {
             name: call.name(),
             is_try: call.is_try,
             identity: call.identity().into(),
+            template_version: call.template_version,
             params: complete_params(call, &resolved)?,
             typed: self.typed_answer(call, &f.data_type)?,
             resolved,

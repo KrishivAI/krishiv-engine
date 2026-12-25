@@ -76,3 +76,34 @@ pub static AI_MAX_RETRIES: ConfigEntry = ConfigEntry {
     version_added: "0.4.0",
     spark_alias: None,
 };
+
+/// The most tokens one query's AI functions may use.
+pub static AI_QUERY_MAX_TOKENS: ConfigEntry = ConfigEntry {
+    key: "krishiv.ai.query.maxTokens",
+    value_type: ValueType::PositiveInt,
+    default: None,
+    doc: "The most tokens the AI functions of one query may use, input and output together. Before each request, \
+          also one sent again, its input tokens and the most output tokens it may return are set aside; when that \
+          would pass the limit, the request is not sent and the query fails with `KRISHIV_AI_BUDGET_EXCEEDED`. An \
+          answer from the cache uses none. While a limit is set, a completion without the option `max_tokens` is \
+          sent with 4096. Not set: no limit.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// The most money one query's AI functions may cost.
+pub static AI_QUERY_MAX_COST: ConfigEntry = ConfigEntry {
+    key: "krishiv.ai.query.maxCost",
+    value_type: ValueType::Amount,
+    default: None,
+    doc: "The most the AI functions of one query may cost, in the currency of the declared prices \
+          (`krishiv.ai.models.<name>.price.input` and `price.output`, per million tokens). It is checked before \
+          each request as `krishiv.ai.query.maxTokens` is. A query that calls a model without a declared price \
+          fails while this is set, as its cost is not known. Not set: no limit.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};

@@ -61,7 +61,7 @@ pub use advisor::{
 };
 pub use ai::{
     AI_BATCH_MAX_INPUTS, AI_CACHE, AI_MAX_IN_FLIGHT_PER_SESSION, AI_MAX_IN_FLIGHT_PER_TASK,
-    AI_MAX_RETRIES,
+    AI_MAX_RETRIES, AI_QUERY_MAX_COST, AI_QUERY_MAX_TOKENS,
 };
 pub use connect_client::{
     ARROW_PYSPARK_SELF_DESTRUCT_ENABLED, ARROW_USE_LARGE_VAR_TYPES,
@@ -488,6 +488,8 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &AI_MAX_IN_FLIGHT_PER_TASK,
     &AI_MAX_IN_FLIGHT_PER_SESSION,
     &AI_MAX_RETRIES,
+    &AI_QUERY_MAX_TOKENS,
+    &AI_QUERY_MAX_COST,
 ];
 
 /// The largest estimated join build broadcast without a hint (P2-T174

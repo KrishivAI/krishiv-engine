@@ -1866,6 +1866,7 @@ impl Session {
                     crate::query_fold::AdvisorJob::of(physical, &env.config)
                 },
                 withhold_operators: withheld,
+                ai_usage: worker.ai_usage(),
             }),
             None,
         );

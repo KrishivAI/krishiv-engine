@@ -144,6 +144,10 @@ pub enum ValueType {
     /// `timeConf(TimeUnit.MILLISECONDS)`), with the same suffixes as
     /// [`ValueType::Duration`]. Stored as a [`ConfigValue::Duration`].
     Millis,
+    /// An amount of money above zero: a decimal number with at most six
+    /// digits after the point ([`parse_millionths`]), in no named currency.
+    /// Stored as a [`ConfigValue::String`] without surrounding whitespace.
+    Amount,
     /// Any string, stored verbatim.
     String,
     /// A session time zone, stored verbatim after validation: `Z`, a
@@ -214,6 +218,13 @@ impl ValueType {
                     "expected a duration such as `500ms` or `120s` (a bare number is milliseconds)"
                         .to_owned()
                 }),
+            ValueType::Amount => parse_millionths(s)
+                .filter(|millionths| *millionths > 0)
+                .map(|_| ConfigValue::String(Cow::Owned(s.to_owned())))
+                .ok_or_else(|| {
+                    "expected an amount above zero such as `2.50`, with at most six digits after the point"
+                        .to_owned()
+                }),
             ValueType::String => Ok(ConfigValue::String(Cow::Owned(raw.to_owned()))),
             ValueType::TimeZone => {
                 // Untrimmed: Spark's `ZoneId.of` takes the text as given, so
@@ -254,6 +265,7 @@ impl fmt::Display for ValueType {
             ValueType::SignedSize => f.write_str("signed size"),
             ValueType::Duration => f.write_str("duration"),
             ValueType::Millis => f.write_str("duration (bare number: ms)"),
+            ValueType::Amount => f.write_str("amount"),
             ValueType::String => f.write_str("string"),
             ValueType::TimeZone => f.write_str("time zone"),
             ValueType::Enum(allowed) | ValueType::ExactEnum(allowed) => {
@@ -262,6 +274,29 @@ impl fmt::Display for ValueType {
             }
         }
     }
+}
+
+/// Reads a decimal number of at most six digits after the point as a count
+/// of millionths: `2.50` is 2,500,000. `None` for a sign, an exponent, more
+/// digits, or a number too large for a `u64` of millionths. Amounts of money
+/// go through it, so that no sum of them depends on binary rounding.
+#[must_use]
+pub fn parse_millionths(text: &str) -> Option<u64> {
+    let (whole, fraction) = match text.split_once('.') {
+        Some((whole, fraction)) if !fraction.is_empty() => (whole, fraction),
+        Some(_) => return None,
+        None => (text, ""),
+    };
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if whole.is_empty() || !digits(whole) || !digits(fraction) || fraction.len() > 6 {
+        return None;
+    }
+    let fraction: u64 = format!("{fraction:0<6}").parse().ok()?;
+    whole
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(1_000_000)?
+        .checked_add(fraction)
 }
 
 /// Checks the syntax of a Spark session time zone. There is no tz database

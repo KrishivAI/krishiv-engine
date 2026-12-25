@@ -1179,6 +1179,38 @@ fn time_parser_policy_parses_and_defaults() {
 }
 
 #[test]
+fn amounts_are_read_without_rounding() {
+    use super::parse_millionths;
+    for (text, millionths) in [
+        ("0", 0),
+        ("3", 3_000_000),
+        ("2.50", 2_500_000),
+        ("0.000001", 1),
+        ("0.1", 100_000),
+        ("18446744073709.551615", u64::MAX),
+    ] {
+        assert_eq!(parse_millionths(text), Some(millionths), "{text}");
+    }
+    for text in [
+        "",
+        ".",
+        ".5",
+        "5.",
+        "+1",
+        "-1",
+        "1e3",
+        "1 ",
+        "1_0",
+        "0.0000001",
+        "1.2.3",
+        "18446744073709.551616",
+        "٣",
+    ] {
+        assert_eq!(parse_millionths(text), None, "{text}");
+    }
+}
+
+#[test]
 fn ai_entries_parse_and_default() {
     use super::registry::{
         AI_BATCH_MAX_INPUTS, AI_CACHE, AI_MAX_IN_FLIGHT_PER_SESSION, AI_MAX_IN_FLIGHT_PER_TASK,
@@ -1210,6 +1242,23 @@ fn ai_entries_parse_and_default() {
         assert!(c.set(key, "0").is_err(), "{key}");
     }
     assert!(c.set("krishiv.ai.maxRetries", "-1").is_err());
+    // No budget unless one is set, and an amount keeps its digits.
+    use super::registry::{AI_QUERY_MAX_COST, AI_QUERY_MAX_TOKENS};
+    assert!(c.get(&AI_QUERY_MAX_TOKENS).is_none() && c.get(&AI_QUERY_MAX_COST).is_none());
+    c.set("krishiv.ai.query.maxTokens", "5000").unwrap();
+    c.set("krishiv.ai.query.maxCost", " 2.50 ").unwrap();
+    assert_eq!(
+        c.get(&AI_QUERY_MAX_TOKENS).and_then(ConfigValue::as_int),
+        Some(5000)
+    );
+    assert_eq!(
+        c.get(&AI_QUERY_MAX_COST).and_then(ConfigValue::as_str),
+        Some("2.50")
+    );
+    assert!(c.set("krishiv.ai.query.maxTokens", "0").is_err());
+    for bad in ["0", "0.000", "-1", "1e3", "$5", "0.0000001", ""] {
+        assert!(c.set("krishiv.ai.query.maxCost", bad).is_err(), "{bad}");
+    }
     c.set("krishiv.ai.cache", "query").unwrap();
     assert!(c.set("krishiv.ai.cache", "persistent").is_err());
 }

@@ -1163,6 +1163,7 @@ impl Session {
         Ok(match parts.as_slice() {
             [t] if in_system && !self.is_temp_name(t, env) => Some(t.clone()),
             [c, t] if crate::system::is_system(c) => Some(t.clone()),
+            [_, _, _] => return Ok(crate::system::table_key(&parts).map(str::to_owned)),
             _ => None,
         }
         .filter(|t| crate::system::is_system_table(&["system".to_owned(), t.to_lowercase()])))

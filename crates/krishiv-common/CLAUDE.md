@@ -13,6 +13,8 @@ Paths are relative to this crate.
 - `src/config/registry/spill.rs` the `krishiv.spill.*` entries, re-exported by `registry.rs`
 - `src/config/registry/python.rs` the Python UDF entries (`maxRecordsPerBatch`, `pythonUDF.arrow.enabled`, `krishiv.python.udf.threads`), re-exported by `registry.rs`
 - `src/config/registry/result_cache.rs` the `krishiv.resultCache.*` entries, re-exported by `registry.rs` (moved out to keep `registry.rs` under 2,000 lines)
+- `src/config/registry/ai.rs` the `krishiv.ai.*` entries, re-exported by `registry.rs`; an `Amount` value stays a `ConfigValue::String`
+- `src/token_price.rs` `TokenPrice` (a model's declared price per million tokens) and `Cost`, exact integer arithmetic, `to_f64()` only for display
 - `src/config/registry/runtime_filter.rs` the core `krishiv.runtimeFilter.*` entries (enabled, IN-list and exact-set sizes, Bloom caps, adaptive pass rate), re-exported by `registry.rs` (same reason)
 - `src/config/registry/runtime_filter_bloom.rs` the at-scale runtime Bloom entries (`krishiv.runtimeFilter.bloom.atScale`, `memoryTier`), re-exported by `registry.rs` (same reason)
 - `src/config/registry/spill.rs` the `krishiv.spill.*` entries, and `src/config/registry/state.rs` the `krishiv.state.*` entries (the SlateDB state backend: instances per worker, put buffer, block cache), re-exported by `registry.rs` (moved out to keep it under 2,000 lines)

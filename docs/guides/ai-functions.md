@@ -53,6 +53,8 @@ SET krishiv.ai.model.default=small;
 | `krishiv.ai.models.<name>.model` | the provider's own name of the model; `<name>` when left out |
 | `krishiv.ai.models.<name>.version` | a pinned version |
 | `krishiv.ai.models.<name>.dimension` | the length of the vectors of an embedding model |
+| `krishiv.ai.models.<name>.price.input` | the price of a million input tokens; 0 is a price |
+| `krishiv.ai.models.<name>.price.output` | the price of a million output tokens; needs `price.input` |
 | `krishiv.ai.provider.<id>.url` | the address of the provider |
 | `krishiv.ai.provider.<id>.credential` | where the key is: `env:NAME` or `file:/path`, never the key itself |
 
@@ -97,6 +99,52 @@ A failure that can pass, such as a rate limit or a lost connection, is first sen
 
 The [configuration reference](../reference/config/index.md) has the defaults.
 
+## Set a limit for a query
+
+There is no limit by default. Set one on the tokens or on the cost of each query:
+
+<!-- no-run: needs a model provider and the reader's own table -->
+```sql
+SET krishiv.ai.models.small.price.input=0.15;
+SET krishiv.ai.models.small.price.output=0.60;
+SET krishiv.ai.query.maxTokens=200000;
+SET krishiv.ai.query.maxCost=0.50;
+SELECT id, ai_complete(body, 'small', NULL, map('max_tokens', '200')) FROM reviews;
+```
+
+`krishiv.ai.query.maxTokens` counts input and output tokens together. `krishiv.ai.query.maxCost` is in the currency of
+your prices. With a cost limit, a completion needs both prices of its model and an embedding needs the input price; a
+call without them fails.
+
+Before each request, Krishiv sets aside the most it can use: its input tokens and its `max_tokens`. If that would pass
+a limit, the request is not sent and the query fails with
+[`KRISHIV_AI_BUDGET_EXCEEDED`](../reference/errors/krishiv.md#krishiv_ai_budget_exceeded). This means:
+
+- A query can fail before it has used the whole limit. Set `max_tokens` close to the length you expect. While a limit is
+  set, a completion without that option is sent with `max_tokens` 4096.
+- `try_ai_complete` does not catch this error. The query fails as with `ai_complete`.
+- A request that is sent again counts again, and a failed request keeps what it set aside, because the provider may
+  charge for it.
+- Answers the session kept, and `ai_count_tokens`, use none of the limit.
+
+`EXPLAIN` sends no request. Its `AiEval` line shows `up to about N rows` when the number of input rows can be estimated.
+
+## See what the calls used
+
+`system.ai.calls` has a row for each request, also one that failed or was sent again. Inputs answered without a request
+share one row for each batch, with `cached` true.
+
+```sql
+SELECT model, count(*) AS requests, sum(tokens_in) AS tokens_in, sum(tokens_out) AS tokens_out, sum(cost) AS cost
+FROM system.ai.calls
+WHERE NOT cached
+GROUP BY model;
+```
+
+The cost comes from the prices you declared, so it is an estimate of the provider's bill. It is NULL when the model has
+no price or the provider did not report the tokens. The table holds no inputs and no answers. See
+[System tables](../reference/system-tables.md#systemaicalls) for the columns and for who can read which rows.
+
 ## Limits
 
 - No provider ships yet, as said above.
@@ -111,4 +159,5 @@ The [configuration reference](../reference/config/index.md) has the defaults.
 
 ## Related
 
+- [System tables](../reference/system-tables.md) for the other tables about queries.
 - [Vector search with SQL](vector-search.md) for what to do with the embeddings.

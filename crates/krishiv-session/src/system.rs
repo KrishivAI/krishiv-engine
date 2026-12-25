@@ -67,9 +67,45 @@ pub(crate) fn is_system(name: &str) -> bool {
     name.eq_ignore_ascii_case(SYSTEM)
 }
 
-/// Whether a scan of `name` reads a system table: `system.<table>`.
+/// What the catalog says of a system table.
+fn system_table(namespace: &[&str], name: &str, columns: Vec<TableColumn>) -> TableMeta {
+    TableMeta {
+        ident: TableIdent {
+            catalog: SYSTEM.to_owned(),
+            namespace: namespace.iter().map(|&part| part.to_owned()).collect(),
+            name: name.to_lowercase(),
+        },
+        columns,
+        version: None,
+        kind: TableKind::Table,
+        file_metadata: Default::default(),
+        column_comments: Default::default(),
+    }
+}
+
+/// What [`layout`] and [`provider`] call `system.ai.calls`, the one table with a namespace. It is not in
+/// [`TABLES`], so the two-part name ``system.`ai.calls` `` finds nothing.
+pub(crate) const AI_CALLS: &str = "ai.calls";
+
+/// Whether `namespace` and `table` name `system.ai.calls`, in any letter case.
+fn is_ai_calls(namespace: &str, table: &str) -> bool {
+    namespace.eq_ignore_ascii_case("ai") && table.eq_ignore_ascii_case("calls")
+}
+
+/// The table a scan of `name` reads, as [`provider`] takes it: `system.<table>` or `system.ai.calls`.
+pub(crate) fn table_key(name: &[String]) -> Option<&str> {
+    match name {
+        [catalog, table] if is_system(catalog) && table_known(table) => Some(table),
+        [catalog, namespace, table] if is_system(catalog) && is_ai_calls(namespace, table) => {
+            Some(AI_CALLS)
+        }
+        _ => None,
+    }
+}
+
+/// Whether a scan of `name` reads a system table.
 pub(crate) fn is_system_table(name: &[String]) -> bool {
-    matches!(name, [catalog, table] if is_system(catalog) && table_known(table))
+    table_key(name).is_some()
 }
 
 /// Whether `plan` reads only system tables: every leaf a scan of a system table (at least one),
@@ -129,6 +165,22 @@ pub(crate) enum Kind {
 fn layout(table: &str) -> Option<Vec<(&'static str, Kind, bool)>> {
     use Kind::{Buckets, Double, Flag, Hints, Int, IntList, Labels, Long, Text, Time};
     Some(match table.to_ascii_lowercase().as_str() {
+        AI_CALLS => vec![
+            ("query_id", Text, true),
+            ("principal", Text, false),
+            ("function", Text, false),
+            ("model", Text, false),
+            ("provider", Text, false),
+            ("template_version", Int, false),
+            ("started_at", Time, false),
+            ("latency_ms", Long, false),
+            ("rows", Long, false),
+            ("tokens_in", Long, true),
+            ("tokens_out", Long, true),
+            ("cached", Flag, false),
+            ("cost", Double, true),
+            ("error", Text, true),
+        ],
         "capabilities" => vec![
             ("worker_id", Text, false),
             ("kind", Text, false),
@@ -254,30 +306,40 @@ fn layout(table: &str) -> Option<Vec<(&'static str, Kind, bool)>> {
 /// The columns of `table`, `None` for an unknown table (also what `DESCRIBE` and `SHOW COLUMNS`
 /// print, which need `Browse`, not the `Select` that building its rows does).
 pub(crate) fn columns(table: &str) -> Option<Vec<TableColumn>> {
-    Some(
-        layout(table)?
-            .into_iter()
-            .map(|(name, kind, nullable)| TableColumn {
-                name: name.to_owned(),
-                data_type: match kind {
-                    Kind::Text => DataType::String,
-                    Kind::Long => DataType::Long,
-                    Kind::Int => DataType::Integer,
-                    Kind::Flag => DataType::Boolean,
-                    Kind::Time => DataType::Timestamp,
-                    Kind::Double => DataType::Double,
-                    Kind::Labels => labels_type(),
-                    Kind::IntList => DataType::Array(
-                        krishiv_types::ArrayType::new(DataType::Integer, false).into(),
-                    ),
-                    Kind::Buckets => columns::buckets_type(),
-                    Kind::Hints => columns::hints_type(),
-                },
-                nullable,
-                char_varchar: None,
-            })
-            .collect(),
-    )
+    if table.eq_ignore_ascii_case(AI_CALLS) {
+        return None;
+    }
+    layout(table).map(described)
+}
+
+/// The columns of `system.ai.calls`.
+pub(crate) fn ai_calls_columns() -> Vec<TableColumn> {
+    layout(AI_CALLS).map(described).unwrap_or_default()
+}
+
+fn described(layout: Vec<(&'static str, Kind, bool)>) -> Vec<TableColumn> {
+    layout
+        .into_iter()
+        .map(|(name, kind, nullable)| TableColumn {
+            name: name.to_owned(),
+            data_type: match kind {
+                Kind::Text => DataType::String,
+                Kind::Long => DataType::Long,
+                Kind::Int => DataType::Integer,
+                Kind::Flag => DataType::Boolean,
+                Kind::Time => DataType::Timestamp,
+                Kind::Double => DataType::Double,
+                Kind::Labels => labels_type(),
+                Kind::IntList => {
+                    DataType::Array(krishiv_types::ArrayType::new(DataType::Integer, false).into())
+                }
+                Kind::Buckets => columns::buckets_type(),
+                Kind::Hints => columns::hints_type(),
+            },
+            nullable,
+            char_varchar: None,
+        })
+        .collect()
 }
 
 /// `MAP<STRING, STRING>`.
@@ -489,6 +551,9 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
     }
     if table.eq_ignore_ascii_case("catalogs") {
         return crate::system_catalogs::columns(sources);
+    }
+    if table.eq_ignore_ascii_case(AI_CALLS) {
+        return crate::system_ai_calls::columns(sources);
     }
     if table.eq_ignore_ascii_case("queries") {
         let rows = sources.queries.snapshot(sources.monitor.sees_all());
@@ -715,6 +780,8 @@ pub(crate) struct QueryRow {
     pub(crate) spill_files: Option<i64>,
     pub(crate) pipelines: Option<i64>,
     pub(crate) workers: Option<i64>,
+    /// What it used of models; `None` when it made no AI call.
+    pub(crate) ai: Option<AiTotals>,
     /// Why the query was cancelled ([`crate::CancelReason::as_str`]), for a
     /// query cancelled with a reason; `state` stays `cancelled`.
     pub(crate) cancel_reason: Option<&'static str>,
@@ -848,6 +915,37 @@ pub(crate) struct Totals {
     pub(crate) spill_files: Option<i64>,
     pub(crate) pipelines: Option<i64>,
     pub(crate) workers: i64,
+    /// What it used of models; `None` when it made no AI call.
+    pub(crate) ai: Option<AiTotals>,
+}
+
+/// What one query used of models: the AI members of its usage record.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AiTotals {
+    /// Requests sent, retries included.
+    pub(crate) calls: i64,
+    /// Answers taken from the AI cache.
+    pub(crate) cache_hits: i64,
+    /// Input tokens.
+    pub(crate) tokens_in: i64,
+    /// Output tokens.
+    pub(crate) tokens_out: i64,
+    /// What the calls cost at the prices the models are declared with.
+    pub(crate) cost: f64,
+}
+
+impl AiTotals {
+    /// The totals as a record shows them; `None` when no AI call ran.
+    pub(crate) fn of(totals: &krishiv_exec::ai_eval::UsageTotals) -> Option<Self> {
+        let count = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+        (totals.calls > 0 || totals.cache_hits > 0).then(|| Self {
+            calls: count(totals.calls),
+            cache_hits: count(totals.cache_hits),
+            tokens_in: count(totals.tokens_in),
+            tokens_out: count(totals.tokens_out),
+            cost: totals.cost.to_f64(),
+        })
+    }
 }
 
 /// The `system.queries` view of one session: its rows go into its runtime's
@@ -898,6 +996,25 @@ impl QueryLog {
             history,
             ..Self::default()
         }
+    }
+
+    /// Where a query of this session files its AI calls; `query` holds the query's id once it is listed.
+    pub(crate) fn ai_sink(
+        &self,
+        query: Arc<Mutex<Option<String>>>,
+    ) -> Arc<dyn krishiv_exec::ai_eval::CallSink> {
+        Arc::new(crate::system_ai_calls::QueryCalls {
+            history: Arc::clone(&self.history),
+            principal: self.principal.clone(),
+            owner: self.owner.clone(),
+            query,
+        })
+    }
+
+    /// The AI calls of the session's principal, or of every principal.
+    pub(crate) fn ai_calls(&self, sees_all: bool) -> Vec<crate::system_ai_calls::CallRow> {
+        let owner = (!sees_all).then_some(self.owner.as_str());
+        self.history.ai_calls().snapshot(owner)
     }
 
     /// The session's id (UUIDv7).
@@ -1022,6 +1139,7 @@ impl QueryLog {
             spill_files: None,
             pipelines: None,
             workers: None,
+            ai: None,
             cancel_reason: None,
             hints: None,
             event_seq: 0,
@@ -1395,7 +1513,13 @@ impl Catalog for SystemCatalog {
                     return Ok(None);
                 }
             }
-            // Two-part names only: `system.<table>`, with no namespace.
+            if let [namespace] = id.namespace.as_slice()
+                && is_ai_calls(namespace, &id.name)
+            {
+                self.monitor.decide().await;
+                return Ok(Some(system_table(&["ai"], "calls", ai_calls_columns())));
+            }
+            // Every other table has a two-part name: `system.<table>`, with no namespace.
             if !id.namespace.is_empty() {
                 return Ok(None);
             }
@@ -1416,18 +1540,7 @@ impl Catalog for SystemCatalog {
                     self.advice.load().await;
                 }
             }
-            Ok(columns(&id.name).map(|columns| TableMeta {
-                ident: TableIdent {
-                    catalog: SYSTEM.to_owned(),
-                    namespace: Vec::new(),
-                    name: id.name.to_lowercase(),
-                },
-                columns,
-                version: None,
-                kind: TableKind::Table,
-                file_metadata: Default::default(),
-                column_comments: Default::default(),
-            }))
+            Ok(columns(&id.name).map(|columns| system_table(&[], &id.name, columns)))
         })
     }
 }

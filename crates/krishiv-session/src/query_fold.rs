@@ -104,6 +104,7 @@ impl QueryStart {
         log_id: &str,
         hints: Option<Vec<crate::system::HintRow>>,
         withhold_operators: bool,
+        ai_usage: Option<&krishiv_exec::ai_eval::QueryUsage>,
     ) {
         let stored = query.error();
         let (status, error_class) = Status::from_error(error.or(stored.as_ref()));
@@ -221,6 +222,7 @@ impl QueryStart {
                     ),
                     pipelines: shown(i64::try_from(metrics.pipelines.len()).unwrap_or(i64::MAX)),
                     workers: i64::try_from(metrics.workers).unwrap_or(i64::MAX),
+                    ai: ai_usage.and_then(|usage| crate::system::AiTotals::of(&usage.totals())),
                 }),
             },
         );
@@ -273,6 +275,8 @@ pub(crate) struct QueryFold {
     pub(crate) advisor: Option<AdvisorJob>,
     /// The query's operators are not recorded (`QueryEnv::withhold_profile`, review M2).
     pub(crate) withhold_operators: bool,
+    /// What the query used of models, when its worker context counts it.
+    pub(crate) ai_usage: Option<Arc<krishiv_exec::ai_eval::QueryUsage>>,
 }
 
 /// The plan tree (with the planner's facts) and thresholds the advisor reads when the query ends.
@@ -465,6 +469,7 @@ impl QueryFold {
             &self.log_id,
             hints,
             self.withhold_operators,
+            self.ai_usage.as_deref(),
         );
     }
 

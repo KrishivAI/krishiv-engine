@@ -90,7 +90,13 @@ impl ModelProvider for Echo {
 async fn session() -> (Session, Arc<Echo>) {
     let session = Session::new().unwrap();
     let echo = Arc::new(Echo::default());
-    session.state.ai.insert_provider(Arc::<Echo>::clone(&echo));
+    configure(&session, &echo).await;
+    (session, echo)
+}
+
+/// Gives `session` the default model `m`, answered by `echo`.
+async fn configure(session: &Session, echo: &Arc<Echo>) {
+    session.state.ai.insert_provider(Arc::<Echo>::clone(echo));
     for setting in [
         // No request goes there: the provider above answers.
         "krishiv.ai.provider.local.url=http://127.0.0.1:1",
@@ -101,7 +107,6 @@ async fn session() -> (Session, Arc<Echo>) {
     ] {
         session.sql(&format!("SET {setting}")).await.unwrap();
     }
-    (session, echo)
 }
 
 /// The rows of `query`, each with its columns joined by `|`.
@@ -212,4 +217,162 @@ async fn an_unknown_model_fails_without_a_request() {
         .unwrap_err();
     assert!(error.to_string().contains("other"), "{error}");
     assert_eq!(echo.take(), [""; 0]);
+}
+
+/// Allows everything but `MONITOR`, as the policy of an ordinary user does.
+struct NoMonitor;
+
+impl krishiv_plan::analyzer::AccessPolicy for NoMonitor {
+    fn version(&self) -> krishiv_plan::analyzer::PolicyVersion {
+        krishiv_plan::analyzer::PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a krishiv_plan::analyzer::Principal,
+        _: &'a krishiv_plan::analyzer::Securable,
+        privilege: krishiv_plan::analyzer::Privilege,
+    ) -> krishiv_plan::analyzer::BoxFuture<
+        'a,
+        Result<krishiv_plan::analyzer::AccessDecision, KrishivError>,
+    > {
+        use krishiv_plan::analyzer::{AccessDecision, Privilege};
+        let decision = if privilege == Privilege::Monitor {
+            AccessDecision::Deny {
+                reason: "not an operator".to_owned(),
+            }
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// Keeps every event it is sent.
+#[derive(Default)]
+struct Kept(Mutex<Vec<Arc<crate::events::EngineEvent>>>);
+
+impl crate::events::EventSink for Kept {
+    fn name(&self) -> &str {
+        "kept"
+    }
+
+    fn deliver(&self, batch: &[Arc<crate::events::EngineEvent>]) {
+        lock(&self.0).extend(batch.iter().cloned());
+    }
+}
+
+const CALLS: &str =
+    "SELECT function, model, provider, rows, cached, error IS NULL, cost FROM system.ai.calls";
+
+#[tokio::test]
+async fn the_call_table_lists_requests_cache_hits_and_failures() {
+    let (session, _) = session().await;
+    assert_eq!(rows(&session, CALLS).await.unwrap(), [""; 0]);
+    for _ in 0..2 {
+        rows(&session, "SELECT ai_complete('a')").await.unwrap();
+    }
+    rows(&session, "SELECT ai_complete('refuse')")
+        .await
+        .unwrap_err();
+    let mut calls = rows(&session, CALLS).await.unwrap();
+    calls.sort_unstable();
+    assert_eq!(
+        calls,
+        [
+            "ai_complete|m|local|1|false|false|NULL",
+            "ai_complete|m|local|1|false|true|NULL",
+            "ai_complete|m|local|1|true|true|NULL",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_call_table_can_be_described() {
+    let (session, _) = session().await;
+    let described = rows(&session, "DESCRIBE system.ai.calls").await.unwrap();
+    let names: Vec<_> = described
+        .iter()
+        .filter_map(|row| row.split('|').next())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "query_id",
+            "principal",
+            "function",
+            "model",
+            "provider",
+            "template_version",
+            "started_at",
+            "latency_ms",
+            "rows",
+            "tokens_in",
+            "tokens_out",
+            "cached",
+            "cost",
+            "error",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_principal_without_monitor_reads_only_their_own_calls() {
+    use krishiv_plan::analyzer::{Principal, PrincipalKind};
+    let root = Session::new().unwrap();
+    let mut users = Vec::new();
+    for name in ["ada", "bob"] {
+        let user = root.new_session_as(
+            Principal::new(name, PrincipalKind::Service),
+            Arc::new(NoMonitor),
+        );
+        configure(&user, &Arc::<Echo>::default()).await;
+        rows(&user, &format!("SELECT ai_complete('{name}')"))
+            .await
+            .unwrap();
+        users.push(user);
+    }
+    let query = "SELECT DISTINCT principal FROM system.ai.calls ORDER BY 1";
+    let ada = rows(&users[0], query).await.unwrap();
+    let bob = rows(&users[1], query).await.unwrap();
+    assert_eq!((ada.len(), bob.len()), (1, 1));
+    assert_ne!(ada, bob);
+    let all = rows(&root, query).await.unwrap();
+    assert_eq!(all, [ada, bob].concat(), "an operator reads every call");
+}
+
+#[tokio::test]
+async fn the_usage_record_of_a_query_counts_its_calls() {
+    let sink = Arc::<Kept>::default();
+    let runtime = crate::EngineRuntime::builder()
+        .event_sink(Arc::<Kept>::clone(&sink))
+        .build()
+        .unwrap();
+    let session = Session::builder().runtime(runtime).build().unwrap();
+    configure(&session, &Arc::<Echo>::default()).await;
+    for _ in 0..2 {
+        rows(&session, "SELECT ai_complete('a')").await.unwrap();
+    }
+    let usage = || -> Vec<_> {
+        lock(&sink.0)
+            .iter()
+            .filter_map(|event| match event.as_ref() {
+                crate::events::EngineEvent::Query(q) => match &q.kind {
+                    crate::events::QueryEventKind::Finished(f) => f.usage.ai_calls.map(|calls| {
+                        assert!(f.usage.ai_tokens_in.is_some() && f.usage.ai_tokens_out.is_some());
+                        (calls, f.usage.ai_cache_hits)
+                    }),
+                    _ => None,
+                },
+            })
+            .collect()
+    };
+    // The sink runs on a thread of its own.
+    for _ in 0..500 {
+        if usage().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(usage(), [(1, Some(0)), (0, Some(1))]);
 }

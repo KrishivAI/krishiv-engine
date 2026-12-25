@@ -1462,7 +1462,7 @@ impl TableProviderResolver for QueryCatalog {
         }
         match &scan.source {
             ReadSource::Table { name, .. } if crate::system::is_system_table(name) => {
-                let table = name.last().map_or("", String::as_str);
+                let table = crate::system::table_key(name).unwrap_or_default();
                 crate::system::provider(table, &self.system)?
                     .map(|t| t as Arc<dyn TableProvider>)
                     .ok_or_else(|| {

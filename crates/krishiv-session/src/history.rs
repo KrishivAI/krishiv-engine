@@ -314,6 +314,8 @@ pub(crate) struct QueryHistory {
     capacity: usize,
     /// Where every row transition goes as a query event (P3 E9); inactive without a sink.
     events: Arc<crate::events::EventBus>,
+    /// The rows of `system.ai.calls`.
+    ai_calls: crate::system_ai_calls::AiCalls,
 }
 
 /// The rows, oldest first, and how many each principal holds (kept beside
@@ -354,7 +356,13 @@ impl QueryHistory {
             counter: AtomicU64::new(0),
             capacity: capacity.max(1),
             events: Arc::default(),
+            ai_calls: Default::default(),
         }
+    }
+
+    /// The AI calls of the runtime's queries.
+    pub(crate) fn ai_calls(&self) -> &crate::system_ai_calls::AiCalls {
+        &self.ai_calls
     }
 
     /// This history, emitting the events of its rows' transitions to `events`.
@@ -536,6 +544,7 @@ impl QueryHistory {
                 row.spill_files = t.spill_files;
                 row.pipelines = t.pipelines;
                 row.workers = Some(t.workers);
+                row.ai = t.ai;
             }
         });
     }
