@@ -388,6 +388,10 @@ impl RowLevelTable for LanceRowLevel {
         self.scan_of(None)
     }
 
+    fn hidden_columns(&self) -> Vec<arrow_schema::Field> {
+        self.table.hidden_columns()
+    }
+
     fn scan_files(&self, files: &[Vec<u8>]) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         let fragments = files
             .iter()

@@ -244,7 +244,7 @@ fn rows_are_changed_and_deleted_by_their_hidden_columns() {
 
     // The second save's fragment is 1, and its first row is at 1 << 32.
     run(&format!(
-        "UPDATE lance.`{path}` SET id = 20 WHERE _rowaddr = 4294967296"
+        "UPDATE lance.`{path}` SET id = 19 + _fragid WHERE _rowaddr = 4294967296"
     ))
     .unwrap();
     assert_eq!(ints(&s, &path, None, 0), [Some(1), Some(20)]);

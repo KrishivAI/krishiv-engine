@@ -36,6 +36,11 @@ fn row_level(table: &LanceTable, op: RowLevelOperation) -> Arc<dyn RowLevelTable
 
 /// The rows of `scan`: `a`, the fragment and the offset, in table order.
 async fn placed(scan: Arc<dyn krishiv_exec::ScanPushdown>) -> RecordBatch {
+    placed_with(scan, &["a"]).await
+}
+
+/// The rows of `scan`: `columns`, the fragment and the offset, in table order.
+async fn placed_with(scan: Arc<dyn krishiv_exec::ScanPushdown>, columns: &[&str]) -> RecordBatch {
     let source = scan
         .build(ScanPushdowns {
             partition_order: true,
@@ -54,7 +59,14 @@ async fn placed(scan: Arc<dyn krishiv_exec::ScanPushdown>) -> RecordBatch {
         batches.push(next.unwrap().data().clone());
     }
     query.finished().await;
-    concat_batches(&schema, &batches).unwrap()
+    // Without the hidden columns, which a scan that names no columns lists before the place.
+    let kept: Vec<usize> = columns
+        .iter()
+        .chain(&[ROW_FILE_COLUMN, ROW_POSITION_COLUMN])
+        .map(|c| schema.index_of(c).unwrap())
+        .collect();
+    let all = concat_batches(&schema, &batches).unwrap();
+    all.project(&kept).unwrap()
 }
 
 /// The rows of `batch` whose `a` is one of `wanted`.

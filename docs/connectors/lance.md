@@ -23,7 +23,8 @@ spark.sql("SELECT id FROM lance.`/data/people.lance` VERSION AS OF 1").show()
 | Time travel | yes, see [below](#time-travel) |
 | `df.write.format("lance").save(path)` | yes, one table version per write |
 | SQL `INSERT INTO`, `TRUNCATE`, `CREATE TABLE ... AS SELECT`, `saveAsTable` | not supported yet; write with `df.write` |
-| `UPDATE`, `DELETE`, `MERGE INTO` | yes, one commit per statement. `MERGE WITH SCHEMA EVOLUTION`: no |
+| `UPDATE`, `DELETE` | yes, one commit per statement, on a declared table and by path (`` UPDATE lance.`path` SET ... ``) |
+| `MERGE INTO` | not supported yet |
 | `ALTER TABLE`: add, rename, move and drop columns, change comments, set and unset properties | yes, for a table declared with `CREATE TABLE t USING lance LOCATION 'path'`. A column's type, a default and the location cannot change (`UNSUPPORTED_FEATURE.TABLE_OPERATION`) |
 | `partitionBy` | refused: Lance has no partitions |
 | A schema on a read (`.schema(...)`) | refused; the columns come from the table |
@@ -57,7 +58,8 @@ The session setting `krishiv.lance.metadataCache.maxBytes` bounds the cache of m
 ## Hidden columns
 
 `_rowid`, `_rowaddr`, `_fragid`, `_row_created_at_version` and `_row_last_updated_at_version` can be read by name. `SELECT *` leaves them
-out. The conditions of `UPDATE`, `DELETE` and `MERGE` can use them.
+out. `UPDATE` and `DELETE` can use them in conditions and new values. The two version columns are NULL in a table without stable row ids
+(write option `enable_stable_row_ids`): Lance keeps no row versions there.
 
 ## Types
 

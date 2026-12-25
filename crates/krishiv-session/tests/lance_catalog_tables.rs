@@ -274,10 +274,27 @@ fn a_registered_table_is_changed_by_name() {
     create(&s, "t", &text(&table));
     ok(&s, "UPDATE t SET id = 3 WHERE id = 2");
     assert_eq!(ok(&s, "SELECT * FROM t"), [["3"]]);
-    ok(
+    // MERGE is refused by name, and changes nothing.
+    let e = error(
         &s,
         "MERGE INTO t USING (SELECT 4 AS id) s ON t.id = s.id WHEN NOT MATCHED THEN INSERT *",
     );
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
+    assert_eq!(ok(&s, "SELECT * FROM t"), [["3"]]);
+    block_on(async {
+        s.sql("SELECT id + 1 AS id FROM t")
+            .await?
+            .write()
+            .format("lance")
+            .mode("append")
+            .save(&text(&table))
+            .await
+    })
+    .unwrap();
     assert_eq!(ok(&s, "SELECT id FROM t ORDER BY id"), [["3"], ["4"]]);
     ok(&s, "DELETE FROM t WHERE id = 3");
     ok(&s, "ALTER TABLE t ADD COLUMNS (x INT)");
