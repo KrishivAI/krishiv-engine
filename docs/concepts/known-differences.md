@@ -538,6 +538,12 @@ analysis time. They match PySpark 4.2.0's answers (`python/tests/pyspark_udf/udt
   cond` runs as Spark runs it, and `LEFT JOIN LATERAL f(..)` without a condition gives Spark's rows (those of the
   inner join).
 
+## A padded Parquet `BYTE_ARRAY` decimal read as `binary`
+
+A decimal stored as a Parquet `BYTE_ARRAY` in a non-minimal form (extra leading sign bytes) and read as `binary` loses
+those padding bytes: Krishiv returns the minimal form, Spark keeps the stored bytes, and neither raises. Minimally
+encoded `BYTE_ARRAY` decimals and `FIXED_LEN_BYTE_ARRAY` decimals read as their stored bytes, as in Spark.
+
 ## Parquet `VARIANT` annotation settings
 
 Krishiv follows Spark 4.1 and later for the Parquet `VARIANT(1)` annotation: writes annotate every variant group
