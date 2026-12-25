@@ -19,12 +19,16 @@ use krishiv_connectors_lance::{
     ElsewhereCheck, LanceCaches, LanceLocation, LanceReadOptions, LanceRef, LanceTable,
     NewLanceTable,
 };
+#[cfg(feature = "streaming")]
+use krishiv_connectors_lance::{LanceStreamSink, LanceWriteOptions};
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::analyzer::{
     AccessPolicy, AllowAll, Principal, Privilege, Securable, SessionZone, TableColumn, allowed,
     timestamp_micros,
 };
 use krishiv_plan::{ReadSource, TableVersionSpec, TimeTravel, TimeTravelOption};
+#[cfg(feature = "streaming")]
+use krishiv_types::stream::SinkId;
 use krishiv_types::{DataType, StructField};
 use url::Url;
 
@@ -264,6 +268,27 @@ impl LanceReads {
             self.inputs.cache.0.clone(),
             root,
             elsewhere(&self.inputs)?,
+        ))
+    }
+
+    /// The sink that appends a streaming query's batches to the table `source` names.
+    #[cfg(feature = "streaming")]
+    pub(crate) fn stream_sink(
+        &self,
+        source: &ReadSource,
+        options: LanceWriteOptions,
+        sink_id: SinkId,
+    ) -> Result<LanceStreamSink, KrishivError> {
+        let root = self.wanted(source)?.root;
+        let ReadSource::Files { options: reach, .. } = source else {
+            return Err(internal("a Lance table is named by a folder"));
+        };
+        let location = self.location(reach, root)?;
+        Ok(LanceStreamSink::new(
+            location,
+            options,
+            sink_id,
+            self.inputs.runtime.clone(),
         ))
     }
 

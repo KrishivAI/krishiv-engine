@@ -10,6 +10,8 @@
 //! versions.
 
 use std::collections::BTreeMap;
+#[cfg(feature = "streaming")]
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -21,11 +23,15 @@ use krishiv_exec::physical::TableWriteRequest;
 use krishiv_exec::planner::{TableProvider, WriteMode, WriteRequest};
 use krishiv_io::SaveMode;
 use krishiv_plan::analyzer::{Privilege, TableColumn};
+#[cfg(feature = "streaming")]
+use krishiv_plan::analyzer::{Securable, SecurableUse, TableIdent};
 use krishiv_plan::{BoundColumn, ReadSource, Scan};
 
 use super::assign::{
     Source, ansi_store_cast_by_name, assign, legacy_store_cast, overflow_in_table_insert,
 };
+#[cfg(feature = "streaming")]
+use super::lance_alter::is_lance_table;
 use crate::dataframe::{Analysis, DataFrame};
 use crate::functions::{col, lit_null};
 use crate::lance::LANCE;
@@ -130,6 +136,15 @@ fn entry(path: &str, columns: &[TableColumn]) -> CatalogTable {
         data_version: 0,
         stamp: 0,
     }
+}
+
+/// What a streaming query names as the Lance table it appends to.
+#[cfg(feature = "streaming")]
+pub(crate) enum LanceStreamTarget<'a> {
+    /// A catalog table, as written.
+    Table(&'a str),
+    /// A table's folder, with the writer's options.
+    Path(&'a str, &'a BTreeMap<String, OptionValue>),
 }
 
 impl Session {
@@ -268,18 +283,88 @@ impl Session {
             .await
     }
 
-    /// Writes the rows of `df` into the existing Lance table `table`, after its rows or in their
-    /// place: columns by name, values with Spark's store assignment.
-    async fn fill_lance(
+    /// The Lance table a streaming query appends `df` to: the frame with the table's columns,
+    /// the source that names the table, and the right the query needs for as long as it runs.
+    /// The right is asked for before the table is read.
+    #[cfg(feature = "streaming")]
+    pub(crate) async fn lance_stream_target(
         &self,
         df: &DataFrame,
-        source: ReadSource,
+        target: LanceStreamTarget<'_>,
+    ) -> Result<(DataFrame, ReadSource, SecurableUse), KrishivError> {
+        let env = self.query_env();
+        let (source, table, shown, securable) = match target {
+            LanceStreamTarget::Table(written) => {
+                let name = self.writer_table_name(written, &env)?;
+                self.authorize_equivalent(&name, "INSERT INTO {} SELECT 1", &env)
+                    .await?;
+                let table = self.table_for_write(&name, "INSERT INTO", &env).ok();
+                let Some(table) = table.filter(|table| is_lance_table(table)) else {
+                    return Err(crate::streaming::unsupported(format!(
+                        "running a streaming query into the table `{written}`"
+                    )));
+                };
+                let securable = Securable::Table(TableIdent {
+                    catalog: crate::catalog::CATALOG.into(),
+                    namespace: vec![name.namespace.clone()],
+                    name: name.name.clone(),
+                });
+                let source = crate::catalog::table_source(&table);
+                (
+                    source,
+                    (*table).clone(),
+                    format!("`{}`", written),
+                    securable,
+                )
+            }
+            LanceStreamTarget::Path(path, options) => {
+                refuse_read_only(options)?;
+                let qualified = self.qualify_path(path)?;
+                let source = lance_source(&qualified, options);
+                self.authorize_qualified_root(
+                    &qualified,
+                    &[Privilege::Modify],
+                    krishiv_sql::StatementClass::Write,
+                )
+                .await?;
+                let (folder, name) = path_name(&qualified);
+                let search_path = format!(
+                    "[{}]",
+                    crate::call::quote_all(std::slice::from_ref(&folder))
+                );
+                let relation = crate::call::quote_all(&[folder, name]);
+                let shown = format!("`{LANCE}`.{relation}");
+                let Some(columns) = env.catalog.lance().existing_columns(&source).await? else {
+                    return Err(TableOrViewNotFound {
+                        relation_name: relation,
+                        search_path,
+                    }
+                    .into());
+                };
+                let securable = Securable::Path(OptionValue::from_user("path", qualified.as_str()));
+                (source, entry(&qualified, &columns), shown, securable)
+            }
+        };
+        let a = df.analysis().await?;
+        let (stored, _, _) = self.stored_columns(df, &a, &table, &shown)?;
+        let used = SecurableUse {
+            securable,
+            privilege: Privilege::Modify,
+            columns: BTreeSet::new(),
+        };
+        Ok((stored, source, used))
+    }
+
+    /// The rows of `df` as the columns of `table`, matched by position and cast as an
+    /// `INSERT INTO` casts them, with the analysed columns of `df` and where each value
+    /// comes from. `a` is an analysis of `df`.
+    fn stored_columns(
+        &self,
+        df: &DataFrame,
+        a: &Analysis,
         table: &CatalogTable,
-        mode: WriteMode,
-        options: BTreeMap<String, String>,
         shown: &str,
-    ) -> Result<(), KrishivError> {
-        let a = df.action_analysis().await?;
+    ) -> Result<(DataFrame, Vec<TableColumn>, Vec<Source>), KrishivError> {
         let conf = &a.env.analysis.conf;
         let legacy = a
             .env
@@ -337,7 +422,24 @@ impl Session {
                 Ok(value.alias(&column.name))
             })
             .collect::<Result<Vec<_>, KrishivError>>()?;
-        let a = computed.select(checked).action_analysis().await?;
+        Ok((computed.select(checked), output, from))
+    }
+
+    /// Writes the rows of `df` into the existing Lance table `table`, after its rows or in their
+    /// place: columns by name, values with Spark's store assignment.
+    async fn fill_lance(
+        &self,
+        df: &DataFrame,
+        source: ReadSource,
+        table: &CatalogTable,
+        mode: WriteMode,
+        options: BTreeMap<String, String>,
+        shown: &str,
+    ) -> Result<(), KrishivError> {
+        let a = df.action_analysis().await?;
+        let (stored, output, from) = self.stored_columns(&df, &a, table, shown)?;
+        let a = stored.action_analysis().await?;
+
         let columns = a.env.catalog.lance().columns(&source).await?;
         let scan = target_scan(source, &columns);
         self.run_lance_write(&a, scan, mode, options, shown)
