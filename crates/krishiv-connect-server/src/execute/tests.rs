@@ -17,6 +17,7 @@ use krishiv_types::{
 
 use super::arrow::{
     EncodeSettings, chunks, compression_codec, empty_batch, ipc_stream, slices, spark_batch,
+    under_schema,
 };
 use super::schema::{proto_schema, proto_type};
 
@@ -234,6 +235,46 @@ fn views_become_utf8_and_binary_also_when_nested() {
         panic!()
     };
     assert_eq!(f[0].data_type(), &ArrowType::Utf8);
+}
+
+/// A batch keeps its rows under the schema its result was announced with, nested fields included;
+/// a null the schema does not allow, another type or another column count is refused.
+#[test]
+fn a_batch_goes_under_the_announced_schema() {
+    let ints = |v: Vec<Option<i32>>| Arc::new(Int32Array::from(v)) as ArrayRef;
+    let of = |inner: &str, inner_null: bool, null: bool| {
+        let x = Fields::from(vec![Field::new(inner, ArrowType::Int32, inner_null)]);
+        let mut list = ListBuilder::new(arrow_array::builder::Int32Builder::new());
+        list.append_value([Some(1), Some(2)]);
+        let list = list.finish();
+        let item = Arc::new(Field::new(inner, ArrowType::Int32, inner_null));
+        let columns: Vec<ArrayRef> = vec![
+            ints(vec![Some(7)]),
+            Arc::new(StructArray::new(x, vec![ints(vec![Some(1)])], None)),
+            Arc::new(arrow_array::ListArray::new(
+                item,
+                list.offsets().clone(),
+                Arc::clone(list.values()),
+                None,
+            )),
+        ];
+        let fields: Vec<Field> = ["n", "s", "l"]
+            .iter()
+            .zip(&columns)
+            .map(|(n, c)| Field::new(*n, c.data_type().clone(), null))
+            .collect();
+        RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap()
+    };
+    let announced = of("x", false, false);
+    let out = under_schema(of("y", true, true), &announced.schema()).unwrap();
+    assert_eq!(out, announced);
+
+    let schema = |t: ArrowType| Arc::new(Schema::new(vec![Field::new("n", t, false)]));
+    let nulls = column_batch("n", ints(vec![Some(1), None]));
+    under_schema(nulls, &schema(ArrowType::Int32)).unwrap_err();
+    let one = column_batch("n", ints(vec![Some(1)]));
+    under_schema(one.clone(), &schema(ArrowType::Int64)).unwrap_err();
+    under_schema(one, &announced.schema()).unwrap_err();
 }
 
 #[test]

@@ -231,3 +231,27 @@ fn a_session_cannot_set_a_reserved_tag_itself() {
         .unwrap_err();
     assert_eq!(e.error_class().name(), "CANNOT_MODIFY_STATIC_CONFIG");
 }
+
+#[test]
+fn distinct_spaces_of_tagged_and_untagged_queries() {
+    let (s, _sink) = start();
+    run(&s, "SELECT 'a' AS booked_probe", space("sp-1"));
+    run(&s, "SELECT 'b' AS booked_probe", space("sp-2"));
+    run(&s, "SELECT 'c' AS booked_probe", QueryOptions::new());
+    let sql = "SELECT DISTINCT substr(query_text, 9, 1) AS q, \
+               coalesce(platform_tags['space_id'], '-') AS s FROM system.queries \
+               WHERE query_text LIKE concat('%booked', '_probe') ORDER BY q";
+    let batches = block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+    let mut rows = Vec::new();
+    for b in &batches {
+        let cells =
+            [0, 1].map(|c| arrow_cast::cast(b.column(c), &arrow_schema::DataType::Utf8).unwrap());
+        let [q, s] = cells.each_ref().map(|c| {
+            c.as_any()
+                .downcast_ref::<arrow_array::StringArray>()
+                .unwrap()
+        });
+        rows.extend((0..b.num_rows()).map(|i| format!("{} {}", q.value(i), s.value(i))));
+    }
+    assert_eq!(rows, ["a sp-1", "b sp-2", "c -"]);
+}
