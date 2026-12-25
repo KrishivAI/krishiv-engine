@@ -186,6 +186,7 @@ impl IvmAggSpec {
     /// recompute (`float_aggregate`, `order_dependent_aggregate`, ...), so the operator never builds them.
     pub fn new(expr: &AggregateExpr, ansi: bool) -> Result<Self> {
         use AggregateFunction as F;
+        let ansi = expr.ansi_in(ansi);
         let op = match &expr.function {
             F::Count => Op::Count,
             F::Sum => Op::Sum,

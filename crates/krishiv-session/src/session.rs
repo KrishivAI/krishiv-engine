@@ -1550,7 +1550,7 @@ impl Session {
         let mut scopes = definer::scope_texts(
             &expansion.stored_reads,
             &expansion.catalog_reads,
-            &expansion.temp_collations,
+            &expansion.temp_scopes,
             env.analysis.conf.ansi,
             env.analysis.conf.timestamp_ntz,
         );

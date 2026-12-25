@@ -481,6 +481,8 @@ pub(crate) struct StoredRead {
     /// Whether a bare `TIMESTAMP` in the view's text is `TIMESTAMP_NTZ`, as when it was created
     /// ([`ViewDef::timestamp_ntz`](crate::store::ViewDef)): its text analyses under it, not under the reader's.
     pub(crate) timestamp_ntz: bool,
+    /// The ANSI mode the view's text runs in ([`ViewDef::ansi`](crate::store::ViewDef)), `None` for the reader's.
+    pub(crate) ansi: Option<bool>,
 }
 
 /// What `Session::check_stored_views` returns: the evolved view entries to store (as found, as changed) and the

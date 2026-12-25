@@ -277,6 +277,7 @@ fn call(id: FunctionId, args: Vec<Expr>, data_type: DataType) -> Expr {
             data_type,
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
     )))
 }
@@ -343,6 +344,7 @@ fn udf(name: &str, version: u32, args: Vec<Expr>, deterministic: bool) -> Expr {
             data_type: DataType::Integer,
             nullable: true,
             deterministic,
+            ansi: None,
         },
     )))
 }
@@ -628,6 +630,7 @@ fn a_shared_subtree_folds_once() {
                 data_type: DataType::Long,
                 nullable: false,
                 deterministic: true,
+                ansi: None,
             },
         ))));
     }
@@ -980,6 +983,7 @@ fn strings_and_registry_functions_fold() {
         data_type: DataType::Integer,
         nullable: false,
         deterministic: false,
+        ansi: None,
     };
     let expr =
         |f: &ResolvedFunction| Expr::new(ExprNode::Resolved(ResolvedExpr::Function(f.clone())));

@@ -711,6 +711,7 @@ impl Resolver<'_> {
             data_type,
             nullable: ty.nullable,
             deterministic: entry.deterministic,
+            ansi: None,
         };
         // Shown as written: no argument, the `FILTER` after the call.
         let shown = Arc::new(
@@ -1294,6 +1295,7 @@ impl Resolver<'_> {
                         data_type,
                         nullable: ty.nullable,
                         deterministic: entry.deterministic,
+                        ansi: None,
                     },
                 )))
                 .with_origin(e.origin),

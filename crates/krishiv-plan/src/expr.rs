@@ -564,6 +564,9 @@ pub struct ResolvedFunction {
     /// follows from the function's identity in a registry version, which
     /// the analysis fingerprint covers.
     pub deterministic: bool,
+    /// The ANSI mode an aggregate runs in, when a view's text gave it one; `None` is the query's mode. Part of the
+    /// call's identity: `sum(x)` in two modes is two calls. A scalar call has [`ResolvedExpr::EvalMode`] instead.
+    pub ansi: Option<bool>,
 }
 
 /// Expression forms produced by the analyzer.
@@ -1211,6 +1214,7 @@ mod tests {
                 data_type: DataType::Integer,
                 nullable: false,
                 deterministic: true,
+                ansi: None,
             },
         )));
         assert!(negated(&resolved).is_some());

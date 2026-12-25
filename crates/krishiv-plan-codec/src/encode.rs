@@ -1111,6 +1111,7 @@ impl Encoder {
             data_type: Some(spark_type(&f.data_type, &self.nested)?),
             nullable: f.nullable,
             deterministic: f.deterministic,
+            ansi: f.ansi,
         })
     }
 }
@@ -1327,6 +1328,7 @@ fn flagged_schema_bytes(schema: &arrow_schema::Schema, nested: &Cell<bool>) -> V
 
 fn aggregate_expr(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::AggregateExpr> {
     let mut expr = aggregate_function(a, nested)?;
+    expr.ansi = a.ansi;
     if let Some(f) = &a.element {
         expr.result_element =
             flagged_schema_bytes(&arrow_schema::Schema::new(vec![Arc::clone(f)]), nested);

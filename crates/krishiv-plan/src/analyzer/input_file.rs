@@ -959,6 +959,7 @@ impl Binder<'_> {
                 data_type: DataType::String,
                 nullable: false,
                 deterministic: def.deterministic,
+                ansi: None,
             },
         ))));
         let values = [Some(name), field(1), field(2)];

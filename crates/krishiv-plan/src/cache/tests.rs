@@ -67,6 +67,7 @@ fn gt(left: Arc<Expr>, value: i32) -> Expr {
             data_type: DataType::Boolean,
             nullable: false,
             deterministic: true,
+            ansi: None,
         },
     )))
 }
@@ -111,6 +112,7 @@ fn within_group_orderings_enter_the_hash() {
                 data_type: DataType::Boolean,
                 nullable: true,
                 deterministic: true,
+                ansi: None,
             },
         ))));
         project(scan(&[1, 2], &["a", "b"]), &[f])
@@ -289,6 +291,7 @@ fn every_node_and_expression_form_hashes_distinctly() {
                 data_type: DataType::Boolean,
                 nullable: true,
                 deterministic: true,
+                ansi: None,
             },
         ))))
     };
@@ -1038,6 +1041,7 @@ fn the_fingerprint_leaves_out_a_python_registration_version() {
         data_type: DataType::Integer,
         nullable: true,
         deterministic: true,
+        ansi: None,
     };
     assert_eq!(
         fingerprint_bytes(|e| e.function(&call(1), 0)),
@@ -1065,6 +1069,7 @@ fn the_fingerprint_keeps_how_a_python_udf_is_called() {
             data_type: DataType::Integer,
             nullable: true,
             deterministic,
+            ansi: None,
         };
         fingerprint_bytes(|e| e.function(&f, 0))
     };

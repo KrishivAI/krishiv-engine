@@ -1198,6 +1198,8 @@ message AggregateExpr {
   // feature: approx_top_k_aggregates (the approx_top_k family only: `maxItemsTracked`, 1 to 1000000; -1 for a
   // combine without one).
   int32 top_k_max_items = 24;
+  // feature: aggregate_eval_mode (the aggregate's own ANSI mode; absent: its node's)
+  optional bool ansi = 25;
 }
 
 // The call of a session aggregate UDF: its implementation by name and
@@ -1775,6 +1777,8 @@ message Function {
   DataType data_type = 7;
   bool nullable = 8;
   bool deterministic = 9;
+  // feature: aggregate_eval_mode (an aggregate call's own ANSI mode; absent: the query's)
+  optional bool ansi = 12;
 }
 
 // A function of the registry, by name and registry id. A worker must run

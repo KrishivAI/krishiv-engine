@@ -1240,6 +1240,7 @@ mod tests {
                 data_type: DataType::Long,
                 nullable: false,
                 deterministic: true,
+                ansi: None,
             },
         ))));
         let keys = group_joined(vec![k], &[count], &before);

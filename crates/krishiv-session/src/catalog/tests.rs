@@ -80,6 +80,7 @@ fn expanding_a_cycle_is_an_internal_error() {
         keeps: ViewKeeps::default(),
         binding: None,
         collation: krishiv_types::Collation::UTF8_BINARY,
+        ansi: None,
     };
     session.put("a", view("b"), false);
     session.put("b", view("a"), false);
@@ -1146,6 +1147,7 @@ fn a_view_expansion_carries_the_keeps_of_the_entry_it_inlined() {
             keeps: ViewKeeps(vec![Arc::clone(keep)]),
             binding: None,
             collation: krishiv_types::Collation::UTF8_BINARY,
+            ansi: None,
         };
         assert!(catalog.put_with_pins("v", view, Vec::new(), false, false));
     };

@@ -460,6 +460,7 @@ impl Session {
                 definer: None,
                 cte_precedence: None,
                 timestamp_ntz: None,
+                ansi: None,
                 functions: None,
                 revision: 0,
                 author: self.state.principal.name.clone(),

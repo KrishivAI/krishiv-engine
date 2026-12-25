@@ -593,27 +593,30 @@ impl krishiv_plan::analyzer::CatalogResolver for ViewCatalogs {
 
 /// The texts of views that resolve under a scope of their own, one set per scope: a view's literals take its default
 /// collation, the text of a permanent view has its own type of a bare `TIMESTAMP` (a literal, `to_timestamp`, a type
-/// string), and the text of a metastore's view also runs in its ANSI mode, the innermost view's where texts nest. Empty unless a view has a default collation or another setting than the
+/// string), and it runs in the ANSI mode it was created in, the innermost view's where texts nest. Empty unless a view has a default collation or another setting than the
 /// session's, `ansi` and `timestamp_ntz`.
 pub(super) fn scope_texts(
     stored_reads: &[crate::view_schema::StoredRead],
     catalog_reads: &[crate::catalog::CatalogViewRead],
-    temp_collations: &[(krishiv_types::Collation, Arc<LogicalPlan>)],
+    temp_scopes: &[(krishiv_types::Collation, Option<bool>, Arc<LogicalPlan>)],
     ansi: bool,
     timestamp_ntz: bool,
 ) -> Vec<(ViewScope, krishiv_plan::analyzer::views::DefinerTexts)> {
     let default_texts = stored_reads
         .iter()
         .map(|r| (r.collation, &r.query))
-        .chain(temp_collations.iter().map(|(c, q)| (*c, q)));
+        .chain(temp_scopes.iter().map(|(c, _, q)| (*c, q)));
     let collated = default_texts.clone().any(|(c, _)| !c.is_utf8_binary());
     // With every view under the session's settings, the whole query is.
     let modes = stored_reads
         .iter()
-        .any(|r| r.timestamp_ntz != timestamp_ntz)
+        .any(|r| r.ansi.is_some_and(|a| a != ansi) || r.timestamp_ntz != timestamp_ntz)
         || catalog_reads.iter().any(|r| {
             r.ansi.is_some_and(|a| a != ansi) || r.timestamp_ntz.is_some_and(|n| n != timestamp_ntz)
-        });
+        })
+        || temp_scopes
+            .iter()
+            .any(|(_, mode, _)| mode.is_some_and(|a| a != ansi));
     let collations = default_texts.filter(|_| collated).map(|(c, query)| {
         let collation = Some(c);
         (
@@ -626,24 +629,28 @@ pub(super) fn scope_texts(
     });
     let stored_modes = stored_reads
         .iter()
-        .map(|r| (None, Some(r.timestamp_ntz), &r.query));
+        .map(|r| (r.ansi, Some(r.timestamp_ntz), &r.query));
     let catalog_modes = catalog_reads
         .iter()
         .map(|r| (r.ansi, r.timestamp_ntz, &r.query));
-    let modes =
-        stored_modes
-            .chain(catalog_modes)
-            .filter(|_| modes)
-            .map(|(ansi, timestamp_ntz, query)| {
-                (
-                    ViewScope {
-                        collation: None,
-                        ansi,
-                        timestamp_ntz,
-                    },
-                    query,
-                )
-            });
+    let modes = stored_modes
+        .chain(catalog_modes)
+        .chain(
+            temp_scopes
+                .iter()
+                .map(|(_, mode, query)| (*mode, None, query)),
+        )
+        .filter(|_| modes)
+        .map(|(ansi, timestamp_ntz, query)| {
+            (
+                ViewScope {
+                    collation: None,
+                    ansi,
+                    timestamp_ntz,
+                },
+                query,
+            )
+        });
     let mut by: Vec<(ViewScope, Vec<Arc<LogicalPlan>>)> = Vec::new();
     for (scope, query) in collations.chain(modes) {
         match by.iter_mut().find(|(s, _)| *s == scope) {

@@ -16,6 +16,7 @@ fn acc(p: u32) -> Accumulator {
         name: "h".to_owned(),
         mask: None,
         element: None,
+        ansi: None,
     };
     let mut a = Accumulator::new(&e, true).unwrap();
     a.resize(1);
@@ -106,6 +107,7 @@ fn nested_values_are_counted() {
         name: "h".to_owned(),
         mask: None,
         element: None,
+        ansi: None,
     };
     let mut a = Accumulator::new(&e, true).unwrap();
     a.resize(1);

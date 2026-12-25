@@ -105,6 +105,7 @@ fn versioned_call(deterministic: bool, version: u32) -> Arc<Expr> {
             data_type: DataType::Integer,
             nullable: true,
             deterministic,
+            ansi: None,
         },
     ))))
 }
@@ -193,6 +194,7 @@ fn udf_calls_fold_once_their_arguments_do() {
                 data_type,
                 nullable: true,
                 deterministic: true,
+                ansi: None,
             },
         ))))
     }
@@ -211,6 +213,7 @@ fn udf_calls_fold_once_their_arguments_do() {
                 data_type: DataType::Integer,
                 nullable: true,
                 deterministic: true,
+                ansi: None,
             },
         ))))
     }
@@ -318,6 +321,7 @@ fn typed_call(data_type: DataType, literal: Literal) -> Arc<Expr> {
             data_type,
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
     ))))
 }
@@ -414,6 +418,7 @@ fn udf_folding_leaves_unfoldables_in_the_plan() {
         data_type: DataType::Integer,
         nullable: true,
         deterministic: true,
+        ansi: None,
     };
     let variants = [
         ResolvedFunction {
@@ -492,6 +497,7 @@ fn udf_folding_leaves_unfoldables_in_the_plan() {
                 data_type: DataType::Integer,
                 nullable: true,
                 deterministic: true,
+                ansi: None,
             }),
         )))],
     }))
@@ -528,6 +534,7 @@ fn udf_folding_leaves_unfoldables_in_the_plan() {
                 data_type: DataType::Integer,
                 nullable: true,
                 deterministic: true,
+                ansi: None,
             }),
         )))],
     }))

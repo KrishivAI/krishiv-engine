@@ -66,6 +66,7 @@ fn call_id(id: FunctionId, args: Vec<Arc<Expr>>, data_type: DataType) -> Arc<Exp
             data_type,
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
     ))))
 }

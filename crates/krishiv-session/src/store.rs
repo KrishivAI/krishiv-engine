@@ -169,6 +169,10 @@ pub(crate) struct ViewDef {
     /// with the setting at its default reads `TIMESTAMP_LTZ`, as a Spark 4.2.0 run shows).
     /// `None` (a view stored without it) reads as `TIMESTAMP_LTZ`.
     pub(crate) timestamp_ntz: Option<bool>,
+    /// `spark.sql.ansi.enabled` when the view was created or its query last replaced: its text runs
+    /// in that mode whatever the reader's (Spark's `view.sqlConfig.*`, a Spark 4.2.0 run). `None` (a
+    /// view stored without it) runs in the reader's mode.
+    pub(crate) ansi: Option<bool>,
     /// For a `SQL SECURITY DEFINER` view (`Some`, `None` for `INVOKER`): its functions, bound
     /// when its query was created or last replaced (review r8 item 1, ADR 0048 A1). Every name
     /// its text calls bare (scalar or table) that no built-in answers was resolved then, through
@@ -1206,6 +1210,7 @@ mod tests {
                 definer: None,
                 cte_precedence: None,
                 timestamp_ntz: None,
+                ansi: None,
                 functions: None,
                 revision: 0,
                 author: author.into(),

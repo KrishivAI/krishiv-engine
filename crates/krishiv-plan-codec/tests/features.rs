@@ -6,7 +6,10 @@
 #[path = "common/inventory.rs"]
 mod inventory;
 
+use std::sync::Arc;
+
 use krishiv_exec::physical::PhysNode;
+use krishiv_plan::{ExprNode, ResolvedExpr};
 use krishiv_plan_codec::features::{Construct, feature_of};
 use krishiv_plan_codec::proto as pb;
 use krishiv_plan_codec::{
@@ -147,6 +150,10 @@ fn the_header_lists_exactly_the_features_in_use() {
     });
     assert!(plan_features(&zero).is_empty());
     assert_eq!(message("aggregate_filter").features, ["aggregate_filter"]);
+    assert_eq!(
+        message("aggregate_eval_mode").features,
+        ["aggregate_eval_mode"]
+    );
     assert_eq!(message("fused_probe").features, ["fused_probe"]);
     assert_eq!(message("join_filter_bound").features, ["join_filter_bound"]);
     assert_eq!(message("spark_dpp_filter").features, ["spark_dpp_filter"]);
@@ -428,6 +435,11 @@ fn constructs_map_to_one_feature_or_the_baseline() {
         Some(Feature::CapturedEvalMode)
     );
     assert_eq!(Feature::CapturedEvalMode.kind(), FeatureKind::Semantic);
+    assert_eq!(
+        feature_of(Construct::AggregateMode),
+        Some(Feature::AggregateEvalMode)
+    );
+    assert_eq!(Feature::AggregateEvalMode.kind(), FeatureKind::Semantic);
     assert_eq!(feature_of(Construct::Node(&PhysNode::OneRow)), None);
     let null_of = krishiv_exec::physical::ProjectItemPlan::NullOf {
         index: 0,
@@ -1079,6 +1091,43 @@ fn a_reader_without_the_filter_feature_refuses_a_masked_aggregate() {
             missing: vec!["aggregate_filter".to_owned()]
         }
     );
+}
+
+#[test]
+fn a_reader_without_the_aggregate_mode_refuses_the_plan_naming_it() {
+    // Both places a mode can travel: the aggregate itself, and the call a
+    // finalisation of its states names.
+    let mut finalized = inventory::finalize_state();
+    let PhysNode::Project { items, .. } = &mut finalized else {
+        panic!("finalize_state is a projection")
+    };
+    let mut pinned = 0;
+    for item in items {
+        if let krishiv_exec::physical::ProjectItemPlan::Expr { expr, .. } = item
+            && let ExprNode::Resolved(ResolvedExpr::FinalizeState { function, .. }) =
+                &mut Arc::make_mut(expr).node
+        {
+            function.ansi = Some(false);
+            pinned += 1;
+        }
+    }
+    assert_eq!(pinned, 1);
+    for (node, held) in [
+        (inventory::aggregate_eval_mode(), Feature::Window),
+        (finalized, Feature::FinalizeState),
+    ] {
+        let plan = plan_of(node);
+        let bytes = encode(&plan).unwrap();
+        assert_eq!(decode(&bytes).unwrap(), plan);
+        let err =
+            decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([held])).unwrap_err();
+        assert_eq!(
+            err,
+            CodecError::UnsupportedFeatures {
+                missing: vec!["aggregate_eval_mode".to_owned()]
+            }
+        );
+    }
 }
 
 #[test]

@@ -122,6 +122,7 @@ macro_rules! registry {
 // The registry: one line per feature, kept alphabetically sorted by id.
 // (id, variant, legacy level, kind, meaning)
 registry! {
+    (aggregate_eval_mode, AggregateEvalMode, POST_MIGRATION_READER_VERSION, Semantic, "An aggregate computed in a fixed ANSI mode whatever the query's: that of a view created under the other mode."),
     (aggregate_filter, AggregateFilter, POST_MIGRATION_READER_VERSION, Semantic, "An aggregate's `FILTER (WHERE ...)` mask column."),
     (any_value_by_aggregates, AnyValueByAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The `any_value`, `max_by` and `min_by` aggregates."),
     (approx_top_k_aggregates, ApproxTopKAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The `approx_top_k` aggregates (`approx_top_k` with its folded k and maxItemsTracked; `approx_top_k_accumulate` and `approx_top_k_combine` with their folded maxItemsTracked, -1 for a combine without one): a frequent-items sketch per group."),
@@ -288,6 +289,9 @@ pub enum Construct<'a> {
     Lambda,
     /// An expression pinned to an ANSI mode (`ResolvedExpr::EvalMode`).
     EvalMode,
+    /// An aggregate with its own ANSI mode (`AggregateExpr::ansi`,
+    /// `ResolvedFunction::ansi`).
+    AggregateMode,
     /// A finalisation of aggregate states (`ResolvedExpr::FinalizeState`),
     /// or an aggregate promising one row per key (`unique_keys`).
     FinalizeState,
@@ -692,6 +696,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         // it misreads the higher-order call's argument.
         Construct::Lambda => Some(Feature::LambdaFunctions),
         Construct::EvalMode => Some(Feature::CapturedEvalMode),
+        Construct::AggregateMode => Some(Feature::AggregateEvalMode),
         Construct::FinalizeState => Some(Feature::FinalizeState),
         Construct::WriteBucketed => Some(Feature::WriteBucketed),
         Construct::WriteColumnTypes => Some(Feature::WriteColumnTypes),
@@ -890,6 +895,9 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
 fn aggregate_constructs<'a>(a: &'a AggregateExpr, f: &mut impl FnMut(Construct<'a>)) {
     f(Construct::Aggregate(a));
     f(Construct::AggregateFunction(&a.function));
+    if a.ansi.is_some() {
+        f(Construct::AggregateMode);
+    }
     if let Some(element) = &a.element {
         visit_arrow_field(element, f);
     }
@@ -1071,6 +1079,14 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
             ExprNode::Resolved(ResolvedExpr::FinalizeState { .. })
         ) {
             f(Construct::FinalizeState);
+        }
+        let own_mode = match &e.node {
+            ExprNode::Resolved(ResolvedExpr::Function(c)) => c.ansi,
+            ExprNode::Resolved(ResolvedExpr::FinalizeState { function, .. }) => function.ansi,
+            _ => None,
+        };
+        if own_mode.is_some() {
+            f(Construct::AggregateMode);
         }
         f(Construct::Expr(e));
         nested_literal_types(e, f);

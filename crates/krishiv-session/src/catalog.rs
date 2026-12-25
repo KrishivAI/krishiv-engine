@@ -168,6 +168,9 @@ pub(crate) enum TempTable {
         /// The view's `DEFAULT COLLATION` (`UTF8_BINARY` when it has none): the literals of its
         /// text take it, as for a permanent view ([`crate::store::ViewDef::collation`]).
         collation: krishiv_types::Collation,
+        /// The ANSI mode of the session that created the view, which its text runs in ([`crate::store::ViewDef::ansi`]);
+        /// `None` for a view over files, which has nothing to run.
+        ansi: Option<bool>,
     },
 }
 
@@ -188,7 +191,16 @@ impl TempTable {
             keeps: ViewKeeps::default(),
             binding: None,
             collation,
+            ansi: None,
         }
+    }
+
+    /// This view made in ANSI mode `ansi`.
+    pub(crate) fn in_mode(mut self, ansi: bool) -> Self {
+        if let Self::View { ansi: slot, .. } = &mut self {
+            *slot = Some(ansi);
+        }
+        self
     }
 
     /// This view with the `binding` of its creation.
@@ -1721,9 +1733,9 @@ pub(crate) struct Expansion {
     pub(crate) reached: Vec<ReachedView>,
     /// The inlined query of each temporary view read (`AnalysisContext::temp_view_texts`).
     pub(crate) temp_texts: Vec<Arc<LogicalPlan>>,
-    /// The inlined query of each temporary view read that has a default collation of its own,
-    /// with it (beside the stored views', [`crate::view_schema::StoredRead::collation`]).
-    pub(crate) temp_collations: Vec<(krishiv_types::Collation, Arc<LogicalPlan>)>,
+    /// The inlined query of each temporary view read, with its default collation and its ANSI mode
+    /// (beside the stored views', [`crate::view_schema::StoredRead`]).
+    pub(crate) temp_scopes: Vec<(krishiv_types::Collation, Option<bool>, Arc<LogicalPlan>)>,
     /// The names that may be views of a declared catalog and were not loaded yet: the caller loads them and
     /// expands the original plan again.
     pub(crate) missing_views: Vec<krishiv_plan::analyzer::TableIdent>,

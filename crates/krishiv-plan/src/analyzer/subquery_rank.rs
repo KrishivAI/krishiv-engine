@@ -114,6 +114,7 @@ impl Rewriter {
                 data_type: DataType::Integer,
                 nullable: false,
                 deterministic: true,
+                ansi: None,
             },
         ))));
         let window = Arc::new(Expr::new(ExprNode::Window(WindowExpr {

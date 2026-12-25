@@ -51,6 +51,7 @@ impl Resolver<'_> {
                 data_type: DataType::Boolean,
                 nullable: like.ty.nullable,
                 deterministic: true,
+                ansi: None,
             },
         )));
         Ok(Bound {
@@ -140,6 +141,7 @@ impl Resolver<'_> {
                         data_type: DataType::Boolean,
                         nullable,
                         deterministic: true,
+                        ansi: None,
                     },
                 )))
                 .with_origin(origin),

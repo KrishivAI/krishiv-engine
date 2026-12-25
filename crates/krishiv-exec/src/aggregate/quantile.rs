@@ -915,6 +915,7 @@ mod tests {
             name: "q".to_owned(),
             mask: None,
             element: None,
+            ansi: None,
         }
     }
 

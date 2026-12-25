@@ -796,6 +796,7 @@ async fn quantile_aggregates_merge_their_partial_states() {
         name: "q".to_owned(),
         mask: None,
         element: None,
+        ansi: None,
     };
     let aggs = vec![
         with(

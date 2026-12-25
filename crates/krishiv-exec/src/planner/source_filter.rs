@@ -95,6 +95,7 @@ pub(crate) fn and_all(parts: Vec<&Expr>) -> Option<Expr> {
                 data_type: krishiv_types::DataType::Boolean,
                 nullable: true,
                 deterministic: true,
+                ansi: None,
             },
         )))
     })
@@ -121,6 +122,7 @@ pub(crate) fn inferred_not_null(e: &Expr, scan: &[BoundColumn]) -> Vec<Expr> {
                     data_type: krishiv_types::DataType::Boolean,
                     nullable: false,
                     deterministic: true,
+                    ansi: None,
                 },
             )))
         })
@@ -468,6 +470,7 @@ mod tests {
                 data_type: DataType::Boolean,
                 nullable: true,
                 deterministic: true,
+                ansi: None,
             },
         )))
     }

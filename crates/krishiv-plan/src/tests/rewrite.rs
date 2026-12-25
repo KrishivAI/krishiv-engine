@@ -325,6 +325,7 @@ fn resolved_call(args: Vec<Arc<Expr>>, filter: Option<Arc<Expr>>) -> Expr {
             data_type: DataType::Integer,
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
     )))
 }

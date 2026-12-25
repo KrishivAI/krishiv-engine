@@ -471,7 +471,8 @@ impl Running<'_> {
 }
 
 impl Accumulator {
-    /// An accumulator for `expr` (decimal sums are bounded while running,
+    /// An accumulator for `expr`, in the mode `ansi` of the operator unless
+    /// the call has its own ([`AggregateExpr::ansi`]) (decimal sums are bounded while running,
     /// see the module docs). `try_sum` and `try_avg` always fold as if
     /// ANSI were off (an overflow gives NULL instead of an error).
     pub(crate) fn new(expr: &AggregateExpr, ansi: bool) -> Result<Self> {
@@ -480,7 +481,7 @@ impl Accumulator {
         let ansi = if matches!(expr.function, F::TrySum | F::TryAvg) {
             false
         } else {
-            ansi
+            expr.ansi_in(ansi)
         };
         let kind = match (&expr.function, &result) {
             (F::Count, _) => Kind::Count(Vec::new()),

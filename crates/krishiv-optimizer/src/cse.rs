@@ -384,6 +384,7 @@ fn normalize(e: &Arc<Expr>) -> Arc<Expr> {
                                 data_type: f.data_type.clone(),
                                 nullable: f.nullable,
                                 deterministic: f.deterministic,
+                                ansi: None,
                             }),
                         )))
                     }
@@ -1362,6 +1363,7 @@ mod tests {
                 data_type: DataType::Integer,
                 nullable: true,
                 deterministic: true,
+                ansi: None,
             },
         ))))
     }
@@ -1442,6 +1444,7 @@ mod tests {
                 data_type: DataType::Long,
                 nullable: true,
                 deterministic: true,
+                ansi: None,
             },
         ))));
         assert_eq!(flags(&agg), vec![true, false]);

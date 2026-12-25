@@ -22,7 +22,7 @@ use krishiv_types::batch::Weights;
 
 /// The `(avg, sum)` index pairs of `exprs` that [`update_all`] may fold
 /// together: a decimal `avg` and `sum` (not `try_`) of the same raw column,
-/// both without a `FILTER`. Each aggregate is in at most one pair.
+/// both without a `FILTER` and in one ANSI mode. Each aggregate is in at most one pair.
 pub(crate) fn fold_pairs(exprs: &[AggregateExpr]) -> Vec<(usize, usize)> {
     let pairable = |e: &AggregateExpr, f: &AggregateFunction| {
         e.function == *f
@@ -45,6 +45,7 @@ pub(crate) fn fold_pairs(exprs: &[AggregateExpr]) -> Vec<(usize, usize)> {
                 && pairable(e, &AggregateFunction::Sum)
                 && e.args == avg.args
                 && e.arg_type == avg.arg_type
+                && e.ansi == avg.ansi
         });
         if let Some(s) = sum {
             taken[s] = true;

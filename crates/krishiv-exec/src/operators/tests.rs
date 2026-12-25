@@ -1141,6 +1141,7 @@ fn project_threads_the_drivers_partition_to_stateful_functions() {
             data_type: krishiv_types::DataType::Double,
             nullable: false,
             deterministic: false,
+            ansi: None,
         };
         Expr::new(ExprNode::Resolved(ResolvedExpr::Function(f)))
     };

@@ -259,6 +259,7 @@ fn count_plan(batches: &[Batch], udaf: bool) -> Arc<dyn ExecNode> {
             name: "c".to_owned(),
             mask: None,
             element: None,
+            ansi: None,
         };
         let env = UdafEnv {
             library: Arc::new(library),

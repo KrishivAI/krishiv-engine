@@ -168,6 +168,7 @@ pub(super) fn agg(function: AggregateFunction, arg: Option<usize>) -> WindowFunc
         },
         name: "a".to_owned(),
         element: None,
+        ansi: None,
     })
 }
 
@@ -792,6 +793,7 @@ fn decimal_window(function: AggregateFunction, frame: WindowFrame, p: u8, ansi: 
                 arg_type: DataType::Decimal128(p, 0),
                 name: "s".to_owned(),
                 element: None,
+                ansi: None,
             }),
             frame,
             filter: None,
