@@ -99,11 +99,12 @@ async fn step(s: &Session, text: &str) -> Result<(), KrishivError> {
     }
 }
 
-/// The text of an error up to its SQLSTATE or the plan Spark prints after it, on one line.
+/// The text of an error up to its SQLSTATE, its position or the plan Spark prints after it, on one line.
+/// Spark 3.5 has no SQLSTATE in the text and writes a syntax error's position right after the full stop.
 fn headline(text: &str) -> String {
     let text = text.split(";\n").next().unwrap_or_default();
     let text = text.split("SQLSTATE:").next().unwrap_or_default();
-    let text = text.split(" (line ").next().unwrap_or_default();
+    let text = text.split("(line ").next().unwrap_or_default();
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
