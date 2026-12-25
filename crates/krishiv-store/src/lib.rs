@@ -39,12 +39,15 @@ pub mod egress;
 mod error;
 #[cfg(feature = "cloud")]
 mod hf;
+#[cfg(feature = "cloud")]
+mod hf_write;
 mod http_clients;
 mod id;
 mod policy;
 mod refreshing;
 mod scope;
 mod settings;
+mod staged;
 mod stores;
 
 /// Whether this build has the cloud store builders (the `cloud` feature). Another crate in the
@@ -67,6 +70,7 @@ pub use policy::StorePolicy;
 pub use refreshing::RefreshingStore;
 pub use scope::CacheScope;
 pub use settings::{SettingValue, StoreSettings};
+pub use staged::StagedStore;
 pub use stores::{
     AZURE_ACCOUNT_KEY, AZURE_ACCOUNT_NAME, AZURE_AUTH_TYPE, AZURE_ENDPOINT,
     AZURE_OAUTH_ACCESS_TOKEN, AZURE_OAUTH_CLIENT_ENDPOINT, AZURE_OAUTH_CLIENT_ID,

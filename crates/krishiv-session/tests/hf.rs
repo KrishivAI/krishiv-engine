@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `hf://` against a loopback Hub: named files, directories, globs and `@~parquet` listed through the
-//! tree API (with its `Link` paging), and `PATH_NOT_FOUND` for what is not there.
+//! tree API (with its `Link` paging), and `PATH_NOT_FOUND` for what is not there. A write is one
+//! commit: `preupload`, the LFS upload, then `commit` with the branch's commit as its parent.
 
 #![cfg(test)]
 #![cfg(feature = "cloud")]
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::{Arc, Mutex};
 
 use futures::executor::block_on;
@@ -33,12 +34,49 @@ struct Asked {
     range: Option<String>,
     if_match: Option<String>,
     if_unmodified_since: Option<String>,
+    body: Vec<u8>,
+}
+
+/// The write side of the Hub: CSV files go through LFS, the rest inline in the commit. A commit
+/// to the branch `moved` finds it changed.
+fn write_answer(port: u16, path: &str, body: &[u8]) -> (u16, String, Vec<u8>) {
+    let ok = |json: String| (200, String::new(), json.into_bytes());
+    let text = String::from_utf8_lossy(body);
+    if path.contains("/preupload/") {
+        let mode = if text.contains(".csv\"") {
+            "lfs"
+        } else {
+            "regular"
+        };
+        return ok(format!("{{\"files\":[{{\"uploadMode\":\"{mode}\"}}]}}"));
+    }
+    if path.ends_with("/info/lfs/objects/batch") {
+        let oid = text
+            .split_once("\"oid\":\"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map_or("", |(oid, _)| oid);
+        return ok(format!(
+            "{{\"objects\":[{{\"oid\":\"{oid}\",\"actions\":{{\"upload\":\
+             {{\"href\":\"http://127.0.0.1:{port}/upload\"}}}}}}]}}"
+        ));
+    }
+    if path == "/upload" {
+        return ok(String::new());
+    }
+    match path.strip_prefix("/api/datasets/acme/tiny/commit/") {
+        Some("moved") => (412, String::new(), Vec::new()),
+        Some(_) => ok("{}".to_owned()),
+        None => (404, String::new(), Vec::new()),
+    }
 }
 
 /// The status, extra headers and body of one request.
 fn answer(port: u16, method: &str, target: &str, asked: &Asked) -> (u16, String, Vec<u8>) {
     let none = (404, String::new(), Vec::new());
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    if method == "POST" || method == "PUT" {
+        return write_answer(port, path, &asked.body);
+    }
     // Listing refusals, and a next page on another host.
     if let Some(rest) = path.strip_prefix("/api/datasets/acme/") {
         let other = "Link: <http://localhost:1/next>; rel=\"next\"\r\n".to_owned();
@@ -174,12 +212,16 @@ fn serve() -> (u16, Arc<Mutex<Vec<String>>>) {
                     }
                     let request = line.trim().to_owned();
                     let mut asked = Asked::default();
+                    let mut length = 0;
                     loop {
                         let mut h = String::new();
                         if reader.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
                             break;
                         }
                         if let Some((name, value)) = h.split_once(':') {
+                            if name.eq_ignore_ascii_case("content-length") {
+                                length = value.trim().parse().unwrap();
+                            }
                             let field = match name.to_ascii_lowercase().as_str() {
                                 "range" => &mut asked.range,
                                 "if-match" => &mut asked.if_match,
@@ -189,7 +231,13 @@ fn serve() -> (u16, Arc<Mutex<Vec<String>>>) {
                             *field = Some(value.trim().to_owned());
                         }
                     }
-                    seen.lock().unwrap().push(request.clone());
+                    asked.body = vec![0; length];
+                    if reader.read_exact(&mut asked.body).is_err() {
+                        return;
+                    }
+                    // A request line, then the body of what was sent.
+                    let sent = String::from_utf8_lossy(&asked.body);
+                    seen.lock().unwrap().push(format!("{request}\n{sent}"));
                     let mut words = request.split(' ');
                     let method = words.next().unwrap();
                     let target = words.next().unwrap();
@@ -270,4 +318,60 @@ fn a_refused_listing_missing_or_private_and_a_next_page_on_another_host_are_erro
     }
     let seen = log.lock().unwrap();
     assert!(seen.iter().all(|r| !r.contains("/next")), "{seen:?}");
+}
+
+fn write(s: &Session, mode: &str, path: &str) -> Result<(), krishiv_common::error::KrishivError> {
+    block_on(async {
+        let df = s.sql("SELECT 7 AS a").await?;
+        let writer = df.write().option("fs.hf.token", "t").mode(mode);
+        writer.csv(path).await
+    })
+}
+
+/// The body of each commit, in order.
+fn commits(log: &Mutex<Vec<String>>) -> Vec<String> {
+    let seen = log.lock().unwrap();
+    seen.iter()
+        .filter_map(|r| r.split_once('\n'))
+        .filter(|(line, _)| line.contains("/commit/"))
+        .map(|(_, body)| body.to_owned())
+        .collect()
+}
+
+#[test]
+fn a_write_is_one_commit_on_the_commit_it_started_from() {
+    let (port, log) = serve();
+    let s = session(port);
+    write(&s, "append", "hf://datasets/acme/tiny/out").unwrap();
+    let sent = commits(&log);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(
+        sent[0].contains(&format!("\"parentCommit\":\"{COMMIT}\"")),
+        "{sent:?}"
+    );
+    assert!(sent[0].contains("\"lfsFile\""), "{sent:?}");
+    assert!(sent[0].contains("out/_SUCCESS"), "{sent:?}");
+    assert!(!sent[0].contains("deletedFile"), "{sent:?}");
+}
+
+#[test]
+fn an_overwrite_deletes_the_old_files_in_the_same_commit() {
+    let (port, log) = serve();
+    let s = session(port);
+    write(&s, "overwrite", "hf://datasets/acme/tiny/data").unwrap();
+    let sent = commits(&log);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    for old in ["data/a.csv", "data/b.csv", "data/sub dir/c.csv"] {
+        let deleted = format!("\"deletedFile\",\"value\":{{\"path\":\"{old}\"}}");
+        assert!(sent[0].contains(&deleted), "{old}: {sent:?}");
+    }
+    assert!(!sent[0].contains("\"path\":\"other.csv\""), "{sent:?}");
+}
+
+#[test]
+fn a_branch_that_moved_fails_the_write() {
+    let (port, _) = serve();
+    let s = session(port);
+    let err = write(&s, "append", "hf://datasets/acme/tiny@moved/out").unwrap_err();
+    assert!(err.to_string().contains("branch changed"), "{err}");
 }

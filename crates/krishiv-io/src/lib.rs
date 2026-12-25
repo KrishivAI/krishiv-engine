@@ -98,6 +98,8 @@ pub use io::{
 pub use json::JsonFormat;
 /// Whether this build has the cloud store builders, from `krishiv-store`.
 pub use krishiv_store::CLOUD_BUILDERS;
+/// A store that publishes a write at once, from `StoreRegistry::staged_write`.
+pub use krishiv_store::StagedStore;
 /// The egress address rule (design P3-T067 §5.1), from `krishiv-store`.
 pub use krishiv_store::egress;
 /// Per-location credential sources (design P3-T067 §4.1), from `krishiv-store`.

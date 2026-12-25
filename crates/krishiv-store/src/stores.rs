@@ -131,8 +131,8 @@ use crate::credentials::{CredentialCache, two_credential_sources};
 use crate::error::store_failed;
 use crate::error::{Result, unsupported};
 use crate::{
-    CacheScope, CredentialScope, CredentialSource, DEFAULT_REFRESH_SKEW, StoreId, StorePolicy,
-    StoreSettings,
+    CacheScope, CredentialScope, CredentialSource, DEFAULT_REFRESH_SKEW, StagedStore, StoreId,
+    StorePolicy, StoreSettings,
 };
 #[cfg(feature = "cloud")]
 use crate::{RefreshingProvider, RefreshingStore};
@@ -217,7 +217,8 @@ pub enum ObjectScheme {
     /// ranges. The "bucket" is the authority (`host[:port]`).
     Http,
     /// `hf://datasets/<org>/<name>[@revision]/<path>`: a Krishiv extension
-    /// over the Hugging Face `resolve` and tree endpoints (read-only).
+    /// over the Hugging Face `resolve` and tree endpoints. Read-only, except
+    /// through [`StoreRegistry::staged_write`].
     HuggingFace,
 }
 
@@ -863,6 +864,38 @@ impl StoreRegistry {
             scope: self.cache_scope.clone(),
         })
     }
+
+    /// The store that stages the writes of one job to `text` until it is published: `Some` for
+    /// `hf://`, where one job is one commit, and `None` for every other store.
+    ///
+    /// # Errors
+    ///
+    /// As [`open_with_options`](Self::open_with_options); and for `hf://`, a revision that is not
+    /// an existing branch.
+    pub async fn staged_write(
+        &self,
+        text: &str,
+        options: &BTreeMap<String, OptionValue>,
+    ) -> Result<Option<Arc<dyn StagedStore>>> {
+        // Opening first gives the same validation, endpoint and egress checks as a read.
+        self.open_with_options(text, options)?;
+        let url = parse_object_url(text)?;
+        #[cfg(feature = "cloud")]
+        if url.scheme == ObjectScheme::HuggingFace {
+            if url.revision.as_deref() == Some("~parquet") {
+                return Err(unsupported("writing to the converted Parquet of hf://"));
+            }
+            let egress = self.clients.as_ref().filter(|c| c.enforces_egress());
+            let (store, write) = hf_store(&*self.config, options, &url, egress)?;
+            let store = store
+                .staged(write.plain, write.endpoint, write.name)
+                .await
+                .map_err(|e| store_failed(&url.display, 1, &e.to_string()))?;
+            return Ok(Some(Arc::new(store)));
+        }
+        let _ = url;
+        Ok(None)
+    }
 }
 
 impl Drop for StoreRegistry {
@@ -1027,12 +1060,11 @@ fn build(
         // The token is a default header, which the shared clients' fingerprint does not see:
         // this store builds its own client, a policy client when the cache enforces the egress
         // policy (built uncached: default headers are never shared).
-        ObjectScheme::HuggingFace => hf_store(
-            config,
-            options,
-            url,
-            clients.filter(|c| c.enforces_egress()),
-        ),
+        ObjectScheme::HuggingFace => {
+            let egress = clients.filter(|c| c.enforces_egress());
+            let (store, _) = hf_store(config, options, url, egress)?;
+            Ok(Arc::new(store))
+        }
     }
 }
 
@@ -1048,7 +1080,7 @@ fn hf_store(
     options: &BTreeMap<String, OptionValue>,
     url: &ParsedUrl,
     egress: Option<&SharedHttpClients>,
-) -> Result<Arc<dyn ObjectStore>> {
+) -> Result<(crate::hf::HfStore, HfWrite)> {
     use crate::hf::HfStore;
     use object_store::client::{HttpConnector, ReqwestConnector};
     use object_store::http::HttpBuilder;
@@ -1119,13 +1151,29 @@ fn hf_store(
     };
     let files = http(format!("{resolve}/{revision}"))?;
     let commits = http(resolve)?;
-    Ok(Arc::new(HfStore::new(
-        Arc::new(files),
-        Arc::new(commits),
-        listing,
-        api,
-        revision,
-    )))
+    // Upload URLs carry their own authorization: a second client without the token.
+    let plain = object_store::ClientOptions::new().with_allow_http(allows_http(Some(endpoint)));
+    let plain = match egress {
+        Some(clients) => clients.data_only().connect(&plain),
+        None => ReqwestConnector::default().connect(&plain),
+    }
+    .map_err(|e| store_failed(&url.display, 1, &e.to_string()))?;
+    let write = HfWrite {
+        plain,
+        endpoint: url::Url::parse(endpoint)
+            .map_err(|_| invalid_option(HF_ENDPOINT, "expected a URL"))?,
+        name: url.bucket.trim_start_matches("datasets/").to_owned(),
+    };
+    let store = HfStore::new(Arc::new(files), Arc::new(commits), listing, api, revision);
+    Ok((store, write))
+}
+
+/// What staging a write to an `hf://` store needs besides the store.
+#[cfg(feature = "cloud")]
+struct HfWrite {
+    plain: object_store::client::HttpClient,
+    endpoint: url::Url,
+    name: String,
 }
 
 /// Whether `endpoint` (`http://host[:port][/...]`) names a loopback host.

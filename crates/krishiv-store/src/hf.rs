@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The `hf://` dataset store: ranged reads through the Hub's `resolve` endpoint, listings through its
-//! tree API (`api/datasets/<repo>/tree/<revision>`, paged by the `Link` header). Read-only.
+//! tree API (`api/datasets/<repo>/tree/<revision>`, paged by the `Link` header). Read-only, except
+//! the staged store of one write job (`hf_write.rs`).
 //!
 //! A listing first resolves the revision to its commit and lists that commit. Each listed file
 //! carries the commit in its version tag and is read from `resolve/<commit>/`, which cannot change.
@@ -10,13 +11,18 @@ use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use bytes::Bytes;
+use futures::future::{BoxFuture, FutureExt};
 use futures::stream::{self, BoxStream, StreamExt, TryStreamExt};
 use object_store::client::{HttpClient, HttpRequestBody};
 use object_store::path::Path;
 use object_store::{
     CopyOptions, Error, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta,
-    ObjectStore, PutMultipartOptions, PutOptions, PutPayload, PutResult, Result,
+    ObjectStore, PutMode, PutMultipartOptions, PutOptions, PutPayload, PutResult, Result,
 };
+
+use crate::StagedStore;
+use crate::hf_write::{HubUpload, Staged};
 
 const STORE: &str = "hf";
 /// Pages of one listing (up to 1,000 entries each) before it is refused.
@@ -36,15 +42,18 @@ pub(crate) struct HfStore {
     /// `resolve/`: reads of a listed file at its commit.
     commits: Arc<dyn ObjectStore>,
     tree: Arc<Tree>,
+    /// `Some` in the store of one write job.
+    writes: Option<Arc<Staged>>,
 }
 
 #[derive(Debug)]
-struct Tree {
-    client: HttpClient,
+pub(crate) struct Tree {
+    /// Sends the token with every request.
+    pub(crate) client: HttpClient,
     /// `<endpoint>/api/datasets/<org>/<name>`.
-    api: String,
+    pub(crate) api: String,
     /// The revision, percent-encoded.
-    revision: String,
+    pub(crate) revision: String,
 }
 
 /// One entry of a tree page.
@@ -79,7 +88,43 @@ impl HfStore {
             files,
             commits,
             tree,
+            writes: None,
         }
+    }
+
+    /// This store taking one job's writes, on top of the branch's commit now. `plain` sends no
+    /// credentials and `name` is `<org>/<name>`.
+    pub(crate) async fn staged(
+        mut self,
+        plain: HttpClient,
+        endpoint: url::Url,
+        name: String,
+    ) -> Result<Self> {
+        if is_commit(&self.tree.revision) {
+            return Err(failed("writing needs a branch, not a commit"));
+        }
+        let parent = self
+            .tree
+            .commit(&name)
+            .await?
+            .ok_or_else(|| failed("the dataset has no such branch"))?;
+        self.writes = Some(Arc::new(Staged::new(plain, endpoint, name, parent)));
+        Ok(self)
+    }
+}
+
+impl StagedStore for HfStore {
+    fn publish(&self) -> BoxFuture<'_, crate::Result<()>> {
+        async move {
+            let Some(staged) = &self.writes else {
+                return Ok(());
+            };
+            staged
+                .commit(&self.tree)
+                .await
+                .map_err(|e| crate::error::store_failed(&self.to_string(), 1, &e.to_string()))
+        }
+        .boxed()
     }
 }
 
@@ -89,7 +134,7 @@ impl fmt::Display for HfStore {
     }
 }
 
-fn failed(message: impl Into<String>) -> Error {
+pub(crate) fn failed(message: impl Into<String>) -> Error {
     Error::Generic {
         store: STORE,
         source: message.into().into(),
@@ -104,6 +149,25 @@ fn read_only<T>() -> Result<T> {
 }
 
 impl Tree {
+    /// The same dataset read at `commit`.
+    pub(crate) fn at(&self, commit: &str) -> Self {
+        Self {
+            client: self.client.clone(),
+            api: self.api.clone(),
+            revision: commit.to_owned(),
+        }
+    }
+
+    /// The files directly in `folder`.
+    pub(crate) async fn files(&self, folder: Option<&Path>) -> Result<Vec<Path>> {
+        let entries = self.entries(folder, false).await?.entries;
+        Ok(entries
+            .into_iter()
+            .filter(|e| e.size.is_some())
+            .map(|e| e.path)
+            .collect())
+    }
+
     /// One GET of the Hub's API: the `Link` header's next page and the body, or `None` for 404.
     async fn get(&self, url: &str, path: &str) -> Result<Option<(Option<String>, Vec<u8>)>> {
         let request = http::Request::get(url)
@@ -286,16 +350,46 @@ fn meta(location: Path, size: u64, commit: &str, oid: Option<String>) -> ObjectM
 
 #[async_trait]
 impl ObjectStore for HfStore {
-    async fn put_opts(&self, _: &Path, _: PutPayload, _: PutOptions) -> Result<PutResult> {
-        read_only()
+    async fn put_opts(
+        &self,
+        location: &Path,
+        payload: PutPayload,
+        options: PutOptions,
+    ) -> Result<PutResult> {
+        let Some(staged) = &self.writes else {
+            return read_only();
+        };
+        // The Hub has no create-if-absent.
+        if !matches!(options.mode, PutMode::Overwrite) {
+            return Err(Error::NotImplemented {
+                operation: "a conditional put to hf://".to_owned(),
+                implementer: "HfStore".to_owned(),
+            });
+        }
+        staged
+            .put(&self.tree, location, Bytes::from(payload))
+            .await?;
+        Ok(PutResult {
+            e_tag: None,
+            version: None,
+            extensions: Default::default(),
+        })
     }
 
     async fn put_multipart_opts(
         &self,
-        _: &Path,
+        location: &Path,
         _: PutMultipartOptions,
     ) -> Result<Box<dyn MultipartUpload>> {
-        read_only()
+        let Some(staged) = &self.writes else {
+            return read_only();
+        };
+        Ok(Box::new(HubUpload {
+            staged: Arc::clone(staged),
+            tree: Arc::clone(&self.tree),
+            path: location.clone(),
+            parts: Vec::new(),
+        }))
     }
 
     async fn get_opts(&self, location: &Path, mut options: GetOptions) -> Result<GetResult> {
@@ -331,18 +425,33 @@ impl ObjectStore for HfStore {
         &self,
         locations: BoxStream<'static, Result<Path>>,
     ) -> BoxStream<'static, Result<Path>> {
-        locations.map(|_| read_only()).boxed()
+        let writes = self.writes.clone();
+        locations
+            .map(move |location| {
+                let Some(staged) = &writes else {
+                    return read_only();
+                };
+                let location = location?;
+                staged.delete(location.clone());
+                Ok(location)
+            })
+            .boxed()
     }
 
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, Result<ObjectMeta>> {
         let tree = Arc::clone(&self.tree);
+        let writes = self.writes.clone();
         let prefix = prefix.cloned();
         stream::once(async move {
             let Listing { commit, entries } = tree.entries(prefix.as_ref(), true).await?;
-            let files = entries
+            let mut files: Vec<ObjectMeta> = entries
                 .into_iter()
-                .filter_map(|e| e.size.map(|size| Ok(meta(e.path, size, &commit, e.oid))));
-            Ok::<_, Error>(stream::iter(files.collect::<Vec<Result<ObjectMeta>>>()))
+                .filter_map(|e| e.size.map(|size| meta(e.path, size, &commit, e.oid)))
+                .collect();
+            if let Some(staged) = writes {
+                staged.overlay(prefix.as_ref(), &mut files);
+            }
+            Ok::<_, Error>(stream::iter(files.into_iter().map(Ok)))
         })
         .try_flatten()
         .boxed()
