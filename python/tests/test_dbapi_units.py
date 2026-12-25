@@ -96,9 +96,8 @@ def driver(monkeypatch: pytest.MonkeyPatch) -> _Driver:
     fake = _Driver()
     package = types.ModuleType("adbc_driver_flightsql")
     module = types.ModuleType("adbc_driver_flightsql.dbapi")
-    package.DatabaseOptions = _Options  # type: ignore[attr-defined]
-    package.dbapi = module  # type: ignore[attr-defined]
-    module.connect = fake.connect  # type: ignore[attr-defined]
+    vars(package).update(DatabaseOptions=_Options, dbapi=module)
+    vars(module).update(connect=fake.connect)
     monkeypatch.setitem(sys.modules, "adbc_driver_flightsql", package)
     monkeypatch.setitem(sys.modules, "adbc_driver_flightsql.dbapi", module)
     return fake
@@ -289,7 +288,7 @@ def test_errors_map_to_pep_249(error: Exception, kind: type[Exception]) -> None:
 )
 def test_errors_without_a_class_map_by_status(status: str, kind: type[Exception]) -> None:
     error = RuntimeError("m")
-    error.status_code = types.SimpleNamespace(name=status)  # type: ignore[attr-defined]
+    vars(error).update(status_code=types.SimpleNamespace(name=status))
     assert type(_errors.from_adbc(error)) is kind
 
 
