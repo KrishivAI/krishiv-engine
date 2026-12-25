@@ -20,6 +20,7 @@ not.
 
 import json
 import pathlib
+import re
 import shutil
 import sys
 
@@ -290,6 +291,10 @@ data = OUT / "data"
 data.mkdir(parents=True, exist_ok=True)
 for entry in WH.iterdir():
     shutil.copytree(entry, data / entry.name, dirs_exist_ok=True)
+# Windows cannot check out a name that ends in a space (a CHAR key's padding). The location is only where the files
+# are: the partition's value is in its `values`.
+for folder in [f for f in data.rglob("* ") if f.is_dir()]:
+    folder.rename(folder.with_name(folder.name.rstrip(" ")))
 text = json.dumps(
     {
         "format_version": 1,
@@ -300,5 +305,6 @@ text = json.dumps(
     indent=1,
     ensure_ascii=False,
 )
+text = re.sub(r'("location": "[^"]*?) +"', r'\1"', text)
 (OUT / "goldens.json").write_text(text.replace(f"file:{WH}", "{WH}").replace(str(WH), "{WH}") + "\n")
 spark.stop()
