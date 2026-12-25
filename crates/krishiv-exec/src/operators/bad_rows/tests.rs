@@ -93,6 +93,7 @@ fn schema() -> SchemaRef {
 }
 
 /// `a` with the row's position plus one as its weight, read from split 7.
+#[expect(clippy::unwrap_used, reason = "test helper")]
 fn batch(a: &[i64]) -> Batch {
     let data =
         RecordBatch::try_new(schema(), vec![Arc::new(Int64Array::from(a.to_vec()))]).unwrap();
@@ -102,6 +103,7 @@ fn batch(a: &[i64]) -> Batch {
         .with_split(Some(7))
 }
 
+#[expect(clippy::unwrap_used, reason = "test helper")]
 fn ctx(batch_size: usize) -> (Arc<TreePool>, TaskContext) {
     let root = TreePool::new(&MemoryConfig::default());
     let config = ExecConfig {
@@ -171,10 +173,12 @@ fn filter() -> Arc<Filter> {
     )
 }
 
+#[expect(clippy::unwrap_used, reason = "test helper")]
 fn project() -> Arc<Project> {
     Project::try_new(&schema(), vec![ProjectItem::expr("b", Arc::new(Plus100))]).unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "test helper")]
 fn generate() -> Arc<Generate> {
     Generate::try_new(
         &schema(),

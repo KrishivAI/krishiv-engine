@@ -66,7 +66,7 @@ impl BadRecord {
 
     /// The same record at `offset` of its split.
     #[must_use]
-    pub fn at(mut self, offset: impl ToString) -> Self {
+    pub fn at(mut self, offset: &impl ToString) -> Self {
         self.offset = Some(offset.to_string());
         self
     }
@@ -250,7 +250,7 @@ mod tests {
         let error = KrishivError::from(InternalError {
             message: "boom".to_owned(),
         });
-        BadRecord::new(raw, &error).at(7)
+        BadRecord::new(raw, &error).at(&7)
     }
 
     #[test]

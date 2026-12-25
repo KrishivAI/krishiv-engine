@@ -26,6 +26,8 @@ use crate::scan::{ScanOptions, ScanStream};
 use crate::xml_format::XmlFormat;
 
 type Pairs<'a> = &'a [(&'a str, &'a str)];
+/// Column `a`, the scan's counts and the records it kept.
+type Scanned = (Vec<Option<i32>>, ScanUnitMetrics, Vec<BadRecord>);
 
 /// Per format: a file of rows 1, 2 and 3 with bad records between them, how
 /// many are bad, and the options the format needs.
@@ -70,11 +72,15 @@ fn scan(
 }
 
 /// [`scan`], and the records the scan kept for a dead-letter table.
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "test helper: the error under test is the scan's"
+)]
 fn scan_kept(
     format: &dyn FileFormat,
     text: &'static str,
     o: &FormatOptions,
-) -> Result<(Vec<Option<i32>>, ScanUnitMetrics, Vec<BadRecord>), KrishivError> {
+) -> Result<Scanned, KrishivError> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()

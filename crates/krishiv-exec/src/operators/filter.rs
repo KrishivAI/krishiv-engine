@@ -90,7 +90,7 @@ impl Operator for Filter {
         let partition = state.partition.index(input.split());
         let select = |b: &Batch| -> Result<Batch> {
             let mask = self.predicate.evaluate_in(b.data(), partition)?;
-            Ok(b.filter(&mask)?)
+            b.filter(&mask)
         };
         let out = match &self.bad_rows {
             None => select(input)?,

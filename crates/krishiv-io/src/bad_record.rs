@@ -51,7 +51,7 @@ impl Kept {
             let e = cause.unwrap_or_else(|| malformed(raw, None));
             let r = BadRecord::new(raw.as_bytes(), &e);
             match offset {
-                Some(at) => r.at(at),
+                Some(at) => r.at(&at),
                 None => r,
             }
         })
