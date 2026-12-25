@@ -1454,6 +1454,23 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             },
         ),
         (
+            "table_write_ingest_mark",
+            PhysNode::TableWrite {
+                input: boxed(scan()),
+                table: table_scan().scan,
+                request: TableWriteRequest::Write({
+                    let mut w =
+                        WriteRequest::new(WriteMode::Append, "`c`.`db`.`t`", written_schema());
+                    w.options = BTreeMap::from([(
+                        krishiv_exec::planner::INGEST_MARK_OPTION.to_owned(),
+                        "sensor-7:41:99".to_owned(),
+                    )]);
+                    w.write_id = Some("0b7f3a6e-5c1d-4e2a-9f8b-1a2b3c4d5e6f".to_owned());
+                    w
+                }),
+            },
+        ),
+        (
             "table_write_by_filter",
             PhysNode::TableWrite {
                 input: boxed(scan()),

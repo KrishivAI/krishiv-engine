@@ -104,6 +104,7 @@ fn marker(
         table: table.to_owned(),
         write_id,
         idempotency_key: None,
+        ingest_mark: None,
         operation,
         operation_parameters,
         operation_metrics,

@@ -3683,6 +3683,40 @@ fn a_pinned_table_write_needs_its_feature() {
     }
 }
 
+/// An append with a push stream's mark needs `ingest_mark` (semantic: a reader without it would
+/// write the rows and lose the offset); an append without one lists none.
+#[test]
+fn an_append_with_an_ingest_mark_needs_its_feature() {
+    assert_eq!(Feature::IngestMark.kind(), FeatureKind::Semantic);
+    assert_eq!(feature_of(Construct::IngestMark), Some(Feature::IngestMark));
+    let name = "table_write_ingest_mark";
+    let features = message(name).features;
+    assert!(features.contains(&"ingest_mark".to_owned()), "{features:?}");
+    let root = cases().into_iter().find(|(n, _)| n == name).unwrap().1;
+    let bytes = encode(&root).unwrap();
+    let err = decode_with(
+        &bytes,
+        &Limits::default(),
+        &ReaderFeatures::only(
+            Feature::ALL
+                .iter()
+                .copied()
+                .filter(|f| *f != Feature::IngestMark),
+        ),
+    )
+    .unwrap_err();
+    let CodecError::UnsupportedFeatures { missing } = err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(missing, vec!["ingest_mark".to_owned()]);
+    assert_eq!(decode(&bytes).unwrap(), root);
+    let features = message("table_write").features;
+    assert!(
+        !features.contains(&"ingest_mark".to_owned()),
+        "{features:?}"
+    );
+}
+
 /// A metadata-only `DELETE` needs `table_delete_where` (semantic: a reader without it would run
 /// the table's rewriter over no rows and delete nothing); a copy-on-write rewrite lists none.
 #[test]

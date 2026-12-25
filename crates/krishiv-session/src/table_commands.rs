@@ -1976,5 +1976,6 @@ mod merge;
 mod merge_checks;
 mod merge_source;
 mod pipeline;
+pub(crate) mod push_ingest;
 mod row_level;
 pub(crate) use row_level::rewrite_files::RewriteArgs;

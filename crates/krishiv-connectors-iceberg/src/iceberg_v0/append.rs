@@ -51,6 +51,7 @@ use iceberg::spec::{
 };
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_exec::planner::IngestMark;
 
 use super::data_file::check_partition;
 use super::filter::{
@@ -201,6 +202,9 @@ pub(crate) struct NewManifests {
     /// change landing at any point before the request is applied is reverted too. Empty:
     /// properties are kept.
     pub(crate) properties: Vec<(String, String)>,
+    /// The push-ingest mark this append moves ([`Self::set_ingest_mark`]); the commit loop
+    /// compares it with every attempt's base.
+    pub(crate) ingest_mark: Option<IngestMark>,
     /// Attempts prepared so far (Java's `SnapshotProducer.attempt`).
     attempts: u32,
 }
@@ -233,8 +237,45 @@ impl NewManifests {
             schema: None,
             schema_last_column_id: None,
             properties: Vec::new(),
+            ingest_mark: None,
             attempts: 0,
         }
+    }
+
+    /// Writes `mark` with the rows: every attempt sets the stream's table property to its offset
+    /// in the same request that adds the snapshot.
+    pub(crate) fn set_ingest_mark(&mut self, mark: IngestMark) {
+        self.properties
+            .push((ingest_property(mark.stream()), mark.offset().to_string()));
+        self.ingest_mark = Some(mark);
+    }
+}
+
+/// The table property that holds the committed offset of the push-ingest stream `stream`
+/// (design `0.4-push-ingest` §4).
+pub(crate) fn ingest_property(stream: &str) -> String {
+    format!("krishiv.ingest.{stream}")
+}
+
+/// The offset `metadata` holds for the push-ingest stream `stream`; `None` when it holds none.
+///
+/// # Errors
+/// `INTERNAL_ERROR` for a property that is no offset: read as "none", it would let a stream start
+/// over and write its rows twice.
+pub(crate) fn held_ingest_mark(
+    metadata: &TableMetadata,
+    stream: &str,
+) -> Result<Option<i64>, KrishivError> {
+    let property = ingest_property(stream);
+    let Some(value) = metadata.properties().get(&property) else {
+        return Ok(None);
+    };
+    match value.parse::<i64>() {
+        Ok(offset) if offset >= 0 => Ok(Some(offset)),
+        _ => Err(InternalError {
+            message: format!("The table property {property} does not hold an ingest offset."),
+        }
+        .into()),
     }
 }
 
@@ -391,6 +432,7 @@ pub(crate) async fn write_new_manifests(
         schema: None,
         schema_last_column_id: None,
         properties: Vec::new(),
+        ingest_mark: None,
         attempts: 0,
     })
 }

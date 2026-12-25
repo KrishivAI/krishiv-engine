@@ -195,7 +195,7 @@ fn the_registry_is_sorted_and_every_feature_has_goldens() {
         // `nested_types`; and `nested_literals`, whose literal's type is a
         // nested type too, so its plans file there; and `table_delete_where`,
         // whose plan is always a table write, so its plans file under
-        // `table_write`.
+        // `table_write`; likewise `ingest_mark`.
         assert!(
             files > 0
                 || matches!(
@@ -205,6 +205,7 @@ fn the_registry_is_sorted_and_every_feature_has_goldens() {
                         | Feature::NestedLiterals
                         | Feature::FileSourceSchema
                         | Feature::TableDeleteWhere
+                        | Feature::IngestMark
                 ),
             "{id}: no golden files in {}",
             dir.display()

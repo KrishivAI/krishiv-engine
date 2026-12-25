@@ -37,7 +37,9 @@ use krishiv_common::config::{
     Config, ConfigValue, ICEBERG_COMMIT_MAX_INTERVENING, ICEBERG_WRITE_MAX_OPEN_FILES,
     ICEBERG_WRITE_STATISTICS_ENABLED,
 };
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivIngestUnsupportedTable, KrishivUnsupportedFeature,
+};
 use krishiv_exec::planner::{
     MetadataAnswer, MetadataQuestion, RowLevelOperation, RowLevelTable, TableCapabilities,
     TableProvider, WriteMode, WriteRequest,
@@ -579,7 +581,20 @@ impl TableProvider for IcebergTableProvider {
         caps.truncate = writes;
         caps.overwrite_by_filter = writes;
         caps.overwrite_dynamic = writes;
+        caps.ingest_marks = writes;
         caps
+    }
+
+    /// The stream's mark in the metadata a write starts from.
+    fn ingest_mark<'a>(&'a self, stream: &'a str) -> krishiv_exec::planner::HeldMark<'a> {
+        let held = match &self.write {
+            Some(target) => super::append::held_ingest_mark(&target.base, stream),
+            None => Err(KrishivIngestUnsupportedTable {
+                table_name: "the Iceberg table, opened without a way to commit".to_owned(),
+            }
+            .into()),
+        };
+        Box::pin(std::future::ready(held))
     }
 
     /// A copy-on-write row-level table (`row_level.rs`) when the provider

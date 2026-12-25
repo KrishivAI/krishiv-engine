@@ -60,7 +60,7 @@ pub struct IngestTarget {
 
 impl IngestTarget {
     /// The name as SQL writes it, each part quoted.
-    fn quoted(&self) -> String {
+    pub(super) fn quoted(&self) -> String {
         [&self.catalog, &self.schema]
             .into_iter()
             .flatten()
@@ -70,7 +70,7 @@ impl IngestTarget {
             .join(".")
     }
 
-    fn check(&self) -> Result<(), KrishivError> {
+    pub(super) fn check(&self) -> Result<(), KrishivError> {
         let refused = |feature: &str| {
             Err(KrishivUnsupportedFeature {
                 feature: feature.to_owned(),
@@ -92,7 +92,7 @@ impl IngestTarget {
         Ok(())
     }
 
-    fn missing(&self, search_path: String) -> KrishivError {
+    pub(super) fn missing(&self, search_path: String) -> KrishivError {
         krishiv_common::error::TableOrViewNotFound {
             relation_name: self.quoted(),
             search_path,
@@ -115,6 +115,57 @@ impl IngestTarget {
             _ => Ok(()),
         }
     }
+}
+
+/// The columns of a caller's Arrow schema.
+pub(super) fn columns_of(schema: &SchemaRef) -> Result<Vec<TableColumn>, KrishivError> {
+    schema
+        .fields()
+        .iter()
+        .map(|f| {
+            Ok(TableColumn::new(
+                f.name().clone(),
+                DataType::from_arrow_field(f)?,
+                f.is_nullable(),
+            ))
+        })
+        .collect()
+}
+
+/// The schema the engine carries a caller's `schema` in, and what turns one of the caller's
+/// batches into it (`KRISHIV_UNSUPPORTED_FEATURE` for a batch of another schema).
+#[expect(
+    clippy::type_complexity,
+    reason = "one closure, named where it is used"
+)]
+pub(super) fn carried(
+    schema: SchemaRef,
+) -> Result<
+    (
+        SchemaRef,
+        impl Fn(RecordBatch) -> Result<RecordBatch, KrishivError> + Clone + Send + Sync + 'static,
+    ),
+    KrishivError,
+> {
+    let canonical = crate::carrier::canonical_schema(Arc::clone(&schema));
+    let (viewed, _) = crate::carrier::as_views(&canonical, Vec::new())?;
+    let carry = move |batch: RecordBatch| {
+        if batch.schema_ref().fields() != schema.fields() {
+            return Err(KrishivUnsupportedFeature {
+                feature: format!(
+                    "a bulk load whose batches change schema from {schema} to {}",
+                    batch.schema()
+                ),
+            }
+            .into());
+        }
+        let batch = crate::carrier::recarried(&batch, &canonical)?;
+        let (_, mut batch) = crate::carrier::as_views(&canonical, vec![batch])?;
+        batch
+            .pop()
+            .ok_or_else(|| crate::session::internal("a lost bulk load batch".to_owned()))
+    };
+    Ok((viewed, carry))
 }
 
 impl Session {
@@ -171,17 +222,7 @@ impl Session {
         schema: SchemaRef,
         batches: impl Stream<Item = Result<RecordBatch, KrishivError>> + Send + Unpin + 'static,
     ) -> Result<u64, KrishivError> {
-        let columns = schema
-            .fields()
-            .iter()
-            .map(|f| {
-                Ok(TableColumn::new(
-                    f.name().clone(),
-                    DataType::from_arrow_field(f)?,
-                    f.is_nullable(),
-                ))
-            })
-            .collect::<Result<Vec<_>, KrishivError>>()?;
+        let columns = columns_of(&schema)?;
         // Refused before the rows are read: access first, so a refusal tells nothing of the table.
         // The privilege asked is the one of the arm that will run: INSERT for an append to a table
         // that exists, CREATE for a new or replaced one.
@@ -208,26 +249,8 @@ impl Session {
             present
         };
         target.admits(present, self)?;
-        let canonical = crate::carrier::canonical_schema(Arc::clone(&schema));
-        let (viewed, _) = crate::carrier::as_views(&canonical, Vec::new())?;
-        let declared = schema;
-        let batches = batches.map(move |batch| {
-            let batch = batch?;
-            if batch.schema_ref().fields() != declared.fields() {
-                return Err(KrishivUnsupportedFeature {
-                    feature: format!(
-                        "a bulk load whose batches change schema from {declared} to {}",
-                        batch.schema()
-                    ),
-                }
-                .into());
-            }
-            let batch = crate::carrier::recarried(&batch, &canonical)?;
-            let (_, mut batch) = crate::carrier::as_views(&canonical, vec![batch])?;
-            batch
-                .pop()
-                .ok_or_else(|| crate::session::internal("a lost bulk load batch".to_owned()))
-        });
+        let (viewed, carry) = carried(schema)?;
+        let batches = batches.map(move |batch| carry(batch?));
         let table = self
             .spool("bulk_ingest", batches, std::future::ready(Ok(viewed)))
             .await?;

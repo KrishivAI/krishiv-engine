@@ -109,7 +109,7 @@ use krishiv_common::error::{
 };
 
 use super::append::{
-    Attempt, IDEMPOTENCY_KEY_PROP, NewManifests, WRITE_ID_PROP, WriteIds, prepare,
+    Attempt, IDEMPOTENCY_KEY_PROP, NewManifests, WRITE_ID_PROP, WriteIds, held_ingest_mark, prepare,
 };
 use super::filter::FilterError;
 use super::scan::{read_manifest_files, snapshot_refs};
@@ -484,6 +484,7 @@ impl Loop<'_> {
             delete_all(self.cx.io, new, &[]).await;
             return Ok(current);
         }
+        self.check_ingest_mark(new, &current)?;
         // An explicit start validates the first attempt too (Java's
         // `validate` runs on every `apply`); S0 itself has nothing between.
         if self.validation.start.is_some() {
@@ -596,6 +597,7 @@ impl Loop<'_> {
                         }
                         self.resolve(&m);
                         self.check_rebase(&m)?;
+                        self.check_ingest_mark(new, &m)?;
                         self.validate(&m).await?;
                         current = m;
                         continue 'attempts;
@@ -605,6 +607,7 @@ impl Loop<'_> {
                     Probe::Found(m) => return Ok(m),
                     Probe::Moved(m) => {
                         self.check_rebase(&m)?;
+                        self.check_ingest_mark(new, &m)?;
                         self.validate(&m).await?;
                         current = m;
                         continue 'attempts;
@@ -805,6 +808,19 @@ impl Loop<'_> {
         if let Some(head) = self.head(m) {
             self.unresolved.retain(|base| *base == head);
         }
+    }
+
+    /// Passes when the write has no push-ingest mark or `m` holds the offset it expects. This
+    /// write's own late commit was looked for before; the attempt's branch-ref requirement
+    /// excludes a move between this base and the catalog applying the request, since every ingest
+    /// commit adds a snapshot.
+    fn check_ingest_mark(&self, new: &NewManifests, m: &TableMetadata) -> Result<(), End> {
+        let Some(mark) = &new.ingest_mark else {
+            return Ok(());
+        };
+        held_ingest_mark(m, mark.stream())
+            .and_then(|held| mark.check(held, &self.table.name()))
+            .map_err(End::Error)
     }
 
     /// §7.3 step 4a.0 for an append: a rebase across a v2 → v3 upgrade only.
