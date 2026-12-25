@@ -69,7 +69,7 @@ fn both_privileges_of_a_created_table_say_the_same_commit() {
         (table("ice", "t"), Privilege::Create),
         (table("ice", "t"), Privilege::Modify),
     ]);
-    row.wrote(&written("ice.`a.b`.t", committed(iceberg(Some(BIG)))));
+    row.wrote(&written("`ice`.`a.b`.`t`", committed(iceberg(Some(BIG)))));
     assert_eq!(row.writes.len(), 2);
     for r in row.writes.iter() {
         assert_eq!(r.outcome.as_deref(), Some("committed"));
@@ -87,7 +87,7 @@ fn both_privileges_of_a_created_table_say_the_same_commit() {
 fn a_skipped_commit_names_the_unchanged_version_and_a_retry_the_first_one() {
     let mut row = uses(&[(table("ice", "t"), Privilege::Modify)]);
     row.wrote(&written(
-        "`a.b`.t",
+        "`a.b`.`t`",
         TableWriteOutcome::Skipped {
             reason: SkipReason::EmptyCommit,
             base: iceberg(Some(7)),
@@ -98,7 +98,7 @@ fn a_skipped_commit_names_the_unchanged_version_and_a_retry_the_first_one() {
 
     let mut row = uses(&[(table("ice", "t"), Privilege::Modify)]);
     row.wrote(&written(
-        "`a.b`.t",
+        "`a.b`.`t`",
         TableWriteOutcome::Deduplicated {
             version: iceberg(Some(5)),
         },
@@ -111,11 +111,11 @@ fn a_skipped_commit_names_the_unchanged_version_and_a_retry_the_first_one() {
 fn a_delta_retry_names_no_version_since_it_may_be_a_later_one() {
     let version = TableVersion::Delta { version: 9 };
     let mut row = uses(&[(table("spark_catalog", "t"), Privilege::Modify)]);
-    row.wrote(&written("`a.b`.t", committed(version.clone())));
+    row.wrote(&written("`a.b`.`t`", committed(version.clone())));
     assert_eq!(row.writes[0].snapshot_id.as_deref(), Some("9"));
     assert_eq!(row.writes[0].table_uuid.as_deref(), Some("d-1"));
     row.wrote(&written(
-        "`a.b`.t",
+        "`a.b`.`t`",
         TableWriteOutcome::Deduplicated { version },
     ));
     assert_eq!(outcomes(&row), [Some("deduplicated")]);
@@ -127,11 +127,11 @@ fn a_delta_retry_names_no_version_since_it_may_be_a_later_one() {
 fn a_name_fits_whole_parts_only() {
     let all = [(table("ice", "t"), Privilege::Modify)];
     for (name, fits) in [
-        ("ice.`a.b`.t", true),
-        ("`A.B`.T", true),
-        ("t", true),
-        ("other.`a.b`.t", false),
-        ("`a.b`.tt", false),
+        ("`ice`.`a.b`.`t`", true),
+        ("`A.B`.`T`", true),
+        ("`t`", true),
+        ("`other`.`a.b`.`t`", false),
+        ("`a.b`.`tt`", false),
     ] {
         let mut row = uses(&all);
         row.wrote(&written(name, committed(iceberg(Some(1)))));
@@ -145,9 +145,9 @@ fn a_name_that_fits_two_tables_marks_neither() {
         (table("ice", "t"), Privilege::Modify),
         (table("lake", "t"), Privilege::Modify),
     ]);
-    row.wrote(&written("`a.b`.t", committed(iceberg(Some(1)))));
+    row.wrote(&written("`a.b`.`t`", committed(iceberg(Some(1)))));
     assert_eq!(outcomes(&row), [None, None]);
-    row.wrote(&written("lake.`a.b`.t", committed(iceberg(Some(1)))));
+    row.wrote(&written("`lake`.`a.b`.`t`", committed(iceberg(Some(1)))));
     assert_eq!(outcomes(&row), [None, Some("committed")]);
 }
 
