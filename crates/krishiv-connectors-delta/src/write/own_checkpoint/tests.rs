@@ -8,7 +8,8 @@ use std::sync::Arc;
 use arrow_array::RecordBatch;
 use delta_kernel::schema::{DataType, PrimitiveType};
 use delta_kernel::{Engine, FileMeta, Snapshot};
-use krishiv_exec::CancellationToken;
+use krishiv_common::config::Config;
+use krishiv_exec::{CancellationToken, ScanPushdown, ScanPushdowns};
 use krishiv_io::{IoConfig, IoScheduler, StoreId};
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use serde_json::{Value, json};
@@ -17,6 +18,7 @@ use url::Url;
 use super::{KrishivEngineData, Written, is_staged_checkpoint, write};
 use crate::engine::pool::LogPool;
 use crate::engine::{DeltaEngine, DeltaLimits};
+use crate::table::{DeltaTable, oracle_tests};
 use crate::write::now_ms;
 
 const FILE: &str = "00000000000000000003.checkpoint.parquet";
@@ -408,6 +410,77 @@ fn the_memory_of_the_file_keys_comes_back() {
     assert_eq!(env.memory.reserved(), 0);
 }
 
+/// The process's highest resident memory so far, in bytes (Linux).
+fn peak_resident() -> usize {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find(|l| l.starts_with("VmHWM:")).unwrap();
+    let kib: usize = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+    kib * 1024
+}
+
+/// Design test Q8: one million files, first from commit files, whose keys are all remembered, then
+/// from the older checkpoint. The pool's limit holds for what the writer accounts, the resident
+/// memory for the rest (the batches of the replay and the encoder).
+#[test]
+#[ignore = "writes a log of one million files; run it alone (Linux, a release build)"]
+fn a_million_files_stay_within_the_memory_limit() {
+    const COMMITS: usize = 10;
+    const FILES: usize = 100_000;
+    const LIMIT: usize = 512 << 20;
+
+    let mut log = log_of(&case("default"));
+    let good = log[1]
+        .iter()
+        .find(|a| a.get("add").is_some())
+        .unwrap()
+        .clone();
+    log.truncate(1);
+    let memory = MemoryConfig {
+        limit: Some(LIMIT),
+        ..MemoryConfig::default()
+    };
+    let env = Env::with(&log, &memory);
+    let add = |i: usize| {
+        let mut add = good.clone();
+        add["add"]["path"] = json!(format!("p=1/part-{i:05}-{i:036x}.c000.snappy.parquet"));
+        add
+    };
+    // One commit in memory at a time, so that the log's own size does not hide the writer's.
+    for commit in 0..COMMITS {
+        let adds: Vec<Value> = (commit * FILES..(commit + 1) * FILES).map(add).collect();
+        env.commit(commit + 1, &adds);
+    }
+    let all = (COMMITS * FILES) as u64;
+    let last = COMMITS as u64;
+    // Linux: 5 sets the peak back to what is resident now, so the test's own peak does not count.
+    std::fs::write("/proc/self/clear_refs", "5").unwrap();
+    let before = peak_resident();
+
+    let started = std::time::Instant::now();
+    assert_eq!(env.checkpoint(last).unwrap().unwrap().adds, all);
+    let keys = env.memory.peak_reserved();
+    println!(
+        "from the log: {:?}, {keys} bytes reserved",
+        started.elapsed()
+    );
+    assert!(
+        keys > COMMITS * FILES * 60,
+        "the keys are accounted: {keys}"
+    );
+    assert_eq!(env.memory.reserved(), 0);
+
+    env.commit(COMMITS + 1, &[add(COMMITS * FILES)]);
+    let started = std::time::Instant::now();
+    assert_eq!(env.checkpoint(last + 1).unwrap().unwrap().adds, all + 1);
+    assert_eq!(env.memory.reserved(), 0);
+    let resident = peak_resident() - before;
+    println!(
+        "from the checkpoint: {:?}; {resident} bytes resident on top",
+        started.elapsed()
+    );
+    assert!(resident < LIMIT, "{resident} bytes resident on top");
+}
+
 #[test]
 fn only_staged_checkpoints_are_swept() {
     for name in [
@@ -444,5 +517,63 @@ fn a_table_the_kernel_refuses_gets_its_checkpoint_after_a_commit() {
             .block_on(crate::write::checkpoint::checkpoint(&env.engine, 3, "t"));
         assert!(env.log.join(FILE).exists(), "writer version {writer}");
         assert_eq!(env.hint()["version"], json!(3), "writer version {writer}");
+    }
+}
+
+// ---- delta-spark reads the checkpoint (tests/scripts/delta_checkpoint_readback.sh) ------------
+
+/// Step 2 of the script (design test Q6). `SPARK-CREATE.json` names delta-spark's tables, each at
+/// one commit past the version to check point. Krishiv writes the checkpoint of that version into
+/// the copy under `own/`, loses the commits before it, as log cleanup would, and must read what it
+/// reads from the whole log under `delta/`. Step 3 is delta-spark's read of the same copy.
+#[test]
+#[ignore = "step 2 of tests/scripts/delta_checkpoint_readback.sh (needs SPARK-CREATE.json)"]
+fn krishiv_checkpoints_spark_tables() {
+    let out = PathBuf::from(std::env::var("KRISHIV_DELTA_CP_OUT").expect("the output directory"));
+    let created: Value =
+        serde_json::from_slice(&std::fs::read(out.join("SPARK-CREATE.json")).unwrap()).unwrap();
+    let read = |dir: PathBuf| {
+        let env = oracle_tests::Env::at(dir);
+        let table = env
+            .block_on(DeltaTable::open(env.engine.clone(), None, &Config::new()))
+            .unwrap();
+        let source = table.delta_scan().build(ScanPushdowns::default()).unwrap();
+        oracle_tests::rows(&env.run(source), &table.schema())
+    };
+    let tables = created["tables"].as_object().unwrap();
+    assert!(!tables.is_empty());
+    for (name, spark) in tables {
+        let version = spark["checkpoint"].as_u64().unwrap();
+        let dir = out.join("own").join(name);
+        let log = dir.join("_delta_log");
+        let names = || {
+            let mut names: Vec<String> = std::fs::read_dir(&log)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        let mut want = names();
+        let env = oracle_tests::Env::at(dir.clone());
+        let root = env.engine.table_root().to_string();
+        env.block_on(env.engine.delta_blocking(move |e| {
+            let snapshot = Snapshot::builder_for(&root).at_version(version).build(e);
+            write(e, &snapshot.unwrap()).unwrap().unwrap()
+        }))
+        .unwrap();
+        want.push(format!("{version:020}.checkpoint.parquet"));
+        want.push("_last_checkpoint".to_owned());
+        want.sort();
+        assert_eq!(names(), want, "{name}: no other file comes or goes");
+
+        for v in 0..version {
+            std::fs::remove_file(log.join(format!("{v:020}.json"))).unwrap();
+        }
+        let rows = read(dir);
+        assert_eq!(rows, read(out.join("delta").join(name)), "{name}");
+        let ids: Vec<&Value> = rows.iter().map(|r| &r[0]).collect();
+        let spark: Vec<&Value> = spark["ids"].as_array().unwrap().iter().collect();
+        assert_eq!(ids, spark, "{name}");
     }
 }
