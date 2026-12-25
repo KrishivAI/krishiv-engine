@@ -548,8 +548,10 @@ fn a_rejected_commit_aborts_the_job_and_an_unknown_one_does_not() {
     assert_eq!(log.count("abort w-4"), 1);
 
     // The outcome is unknown: aborting could undo a commit that happened.
-    let (log, out, _) = run_at(false, "unknown", Some("w-5"));
+    let (log, out, class) = run_at(false, "unknown", Some("w-5"));
     assert!(out.is_err());
+    let unknown = format!("{:?}", ErrorClass::KrishivWriteCommitStateUnknown);
+    assert_eq!(class, Some(unknown));
     assert_eq!(log.count("abort w-5"), 0);
 }
 

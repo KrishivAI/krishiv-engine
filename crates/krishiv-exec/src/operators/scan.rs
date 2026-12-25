@@ -250,6 +250,40 @@ pub trait ScanPushdown: Send + Sync {
             "this scan does not read in-memory batches".to_owned(),
         ))
     }
+    /// The same scan reading exactly the partitions of `splits`, with the
+    /// pushdown the driver decided, as a distributed task does: the connector
+    /// is asked neither again. The default refuses: only the scans of SDK
+    /// connectors honour it.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a scan that is not a connector's.
+    fn with_connector_splits(
+        &self,
+        splits: &Arc<crate::physical::ConnectorSplits>,
+    ) -> Result<Arc<dyn ScanPushdown>> {
+        let _ = splits;
+        Err(internal(
+            "this scan does not read a connector's partitions".to_owned(),
+        ))
+    }
+    /// Plans the partitions of a connector's scan of `projection` for the
+    /// tasks that will read them. The driver calls it once per scan; it runs
+    /// the connector's code and may wait on the network.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` by default; whatever the connector's planning raises.
+    fn plan_splits<'a>(
+        &'a self,
+        host: crate::connector::PlanHost,
+        projection: &'a [ColumnPath],
+    ) -> futures::future::BoxFuture<'a, Result<crate::physical::PlannedConnectorScan>> {
+        let _ = (host, projection);
+        Box::pin(async {
+            Err(internal(
+                "this scan does not read a connector's partitions".to_owned(),
+            ))
+        })
+    }
     /// Whether rows of this scan can be read again by position
     /// ([`Self::take`]): the same read a second time gives the same rows.
     fn supports_take(&self) -> bool {

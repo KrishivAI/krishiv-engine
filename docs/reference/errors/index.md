@@ -1902,6 +1902,7 @@ Krishiv raises.
 | [`KRISHIV_UNKNOWN_CONFIG`](krishiv.md#krishiv_unknown_config) | `42K0I` |
 | [`KRISHIV_UNKNOWN_FORMAT_OPTION`](krishiv.md#krishiv_unknown_format_option) | `42K06` |
 | [`KRISHIV_UNSUPPORTED_FEATURE`](krishiv.md#krishiv_unsupported_feature) | `0A000` |
+| [`KRISHIV_WRITE_COMMIT_STATE_UNKNOWN`](krishiv.md#krishiv_write_commit_state_unknown) | `40003` |
 | [`KRISHIV_XPATH_FAILED`](krishiv.md#krishiv_xpath_failed) | `22018` |
 
 ## Legacy classes

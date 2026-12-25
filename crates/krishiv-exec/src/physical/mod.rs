@@ -44,11 +44,13 @@
 //!   is lowered into the operators around it ([`instantiate`]).
 
 mod children;
+mod connector_splits;
 pub(crate) mod data;
 mod data_impls;
 mod instantiate;
 pub mod splits;
 mod stream;
+mod task_secrets;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -71,6 +73,10 @@ mod union_columns;
 use plan_walks::{check_shared_reads, next_exchange_id};
 pub(crate) use union_columns::{same_columns, union_mismatch};
 
+pub use connector_splits::{
+    ConnectorPartition, ConnectorSplits, OpaqueBytes, PlannedConnectorScan, PushdownDecision,
+    assign_connector_splits, whole_connector_splits,
+};
 #[cfg(test)]
 pub(crate) use instantiate::node_ids;
 pub(crate) use instantiate::{
@@ -92,6 +98,7 @@ pub use stream::{
     DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan,
     StreamDistinctPlan,
 };
+pub use task_secrets::TaskSecrets;
 
 use crate::aggregate::{AggregateExpr, AggregateOutput};
 use crate::error::Result;
@@ -1378,6 +1385,14 @@ pub struct PhysicalPlan {
     guarded: Vec<ScanId>,
 }
 
+/// The decisions of a plan's SDK connector scans, by scan.
+pub type ConnectorDecisions =
+    std::collections::BTreeMap<ScanId, Box<crate::operators::DecidedScan>>;
+
+fn is_connector(s: &ScanNode) -> bool {
+    matches!(s.scan.source, krishiv_plan::ReadSource::Connector { .. })
+}
+
 impl PhysicalPlan {
     /// A plan of `root`, whose result batches have `schema`, printed as
     /// `explain`, evaluating its expressions with `env`.
@@ -1420,14 +1435,51 @@ impl PhysicalPlan {
         &self.root
     }
 
-    /// Whether a scan in any tree of the plan decided once (a Python data source): such a plan
-    /// holds a bound scan of its query's resolver and cannot leave the process.
+    /// Whether a scan in any tree of the plan other than an SDK connector's decided once (a Python
+    /// data source): such a plan holds a bound scan of its query's resolver and cannot leave the
+    /// process. A connector's decision goes to the tasks with its splits
+    /// ([`PlannedConnectorScan`]), so its scan may.
     pub fn has_decided_scan(&self) -> bool {
         fn any(n: &PhysNode) -> bool {
-            matches!(n, PhysNode::Scan(s) if s.decided.is_some())
+            matches!(n, PhysNode::Scan(s) if s.decided.is_some() && !is_connector(s))
                 || n.children().into_iter().any(any)
         }
         self.roots().any(any)
+    }
+
+    /// Takes the decisions of the plan's SDK connector scans out of it, by scan: what is left is the
+    /// plan a worker decodes. [`Self::put_connector_decisions`] puts them back.
+    pub fn take_connector_decisions(&mut self) -> ConnectorDecisions {
+        let mut taken = ConnectorDecisions::new();
+        self.for_each_connector_scan(&mut |s| {
+            if let Some(decided) = s.decided.take() {
+                taken.insert(s.id, decided);
+            }
+        });
+        taken
+    }
+
+    /// Gives the plan's SDK connector scans the decisions of
+    /// [`Self::take_connector_decisions`], for a plan that runs in the process that made them.
+    pub fn put_connector_decisions(&mut self, decisions: &ConnectorDecisions) {
+        self.for_each_connector_scan(&mut |s| s.decided = decisions.get(&s.id).cloned());
+    }
+
+    fn for_each_connector_scan(&mut self, f: &mut dyn FnMut(&mut ScanNode)) {
+        fn walk(n: &mut PhysNode, f: &mut dyn FnMut(&mut ScanNode)) {
+            if let PhysNode::Scan(s) = n
+                && is_connector(s)
+            {
+                f(s);
+            }
+            for child in n.children_mut() {
+                walk(child, f);
+            }
+        }
+        for shared in &mut self.shared {
+            walk(&mut shared.plan, f);
+        }
+        walk(Arc::make_mut(&mut self.root), f);
     }
 
     /// The plans [`PhysNode::SharedRead`]s read, inner first.

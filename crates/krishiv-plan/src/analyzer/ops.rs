@@ -295,7 +295,12 @@ impl Resolver<'_> {
             })
             .collect();
         let node = PlanNode::Scan(Scan {
-            source: bound.source.clone().with_connector_version(bound.version),
+            source: bound
+                .source
+                .clone()
+                .with_connector_version(bound.version)
+                .with_connector_snapshot(bound.snapshot)
+                .with_connector_options(bound.options.clone()),
             output: out.iter().map(|a| a.col.clone()).collect(),
             version: None,
             variant_requests: Vec::new(),

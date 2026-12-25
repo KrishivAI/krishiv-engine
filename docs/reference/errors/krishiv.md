@@ -190,7 +190,7 @@ The connector <connector> did not find what was asked for: <message>
 SQLSTATE `0A000`.
 
 ~~~text
-The connector <connector> cannot be used here: <reason> Connectors run only in embedded and single-process server mode.
+The connector <connector> cannot be used here: <reason>
 ~~~
 
 ## KRISHIV_DECIMAL_REMAINDER_IMPOSSIBLE
@@ -1226,6 +1226,14 @@ SQLSTATE `0A000`.
 
 ~~~text
 The feature <feature> is not supported by Krishiv yet.
+~~~
+
+## KRISHIV_WRITE_COMMIT_STATE_UNKNOWN
+
+SQLSTATE `40003`.
+
+~~~text
+The commit of write <writeId> through the connector <connector> may or may not have been applied: <message>. Nothing was rolled back. Check the target before writing the data again: repeating a write that was applied duplicates its rows.
 ~~~
 
 ## KRISHIV_XPATH_FAILED

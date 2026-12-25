@@ -796,6 +796,19 @@ pub trait FileSchemaResolver: Send + Sync {
     }
 }
 
+/// What a connector reports of a read when it is analyzed.
+#[derive(Debug, Clone)]
+pub struct ConnectorSchema {
+    /// The columns of the read.
+    pub columns: Vec<TableColumn>,
+    /// The version of the data the connector opened, when it has versions. The plan keeps it, and
+    /// every later open of the read asks for the same one.
+    pub snapshot: Option<u64>,
+    /// The options of the read as the plan carries them: a value the connector does not declare
+    /// harmless is an inline secret.
+    pub options: BTreeMap<String, OptionValue>,
+}
+
 /// Names the columns of a read through a registered connector (IE-11d). The session implements
 /// it over its connector registry and checks `krishiv.experimental.connectorSdk` there, so the
 /// analyzer stays free of the SDK. A plan that reads through a connector depends on what the
@@ -803,7 +816,7 @@ pub trait FileSchemaResolver: Send + Sync {
 /// ([`super::AnalyzedPlan::reads_files`]) and never served from a cache.
 pub trait ConnectorResolver: Send + Sync {
     /// The columns of reading connector `name` with `options` (and the user's `schema`, when
-    /// one was given).
+    /// one was given), and the snapshot it opened.
     ///
     /// # Errors
     /// `KRISHIV_EXPERIMENTAL_FEATURE_DISABLED` when the key is off, `DATA_SOURCE_NOT_FOUND`
@@ -814,7 +827,7 @@ pub trait ConnectorResolver: Send + Sync {
         name: &'a str,
         options: &'a BTreeMap<String, OptionValue>,
         schema: Option<&'a krishiv_types::StructType>,
-    ) -> BoxFuture<'a, Result<Vec<TableColumn>, KrishivError>>;
+    ) -> BoxFuture<'a, Result<ConnectorSchema, KrishivError>>;
 
     /// The version of the connector `name`, which the scan carries to the processes that run it.
     ///

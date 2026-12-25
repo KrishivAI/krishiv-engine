@@ -113,7 +113,11 @@ fn names_are_case_insensitive_and_unique() {
 fn the_resolver_reports_the_connectors_columns() {
     let r = ConnectorSchemas::new(registry(), true);
     let cols = block(r.schema("range", &opts(&[("rows", "3")]), None)).unwrap();
-    let got: Vec<_> = cols.iter().map(|c| (c.name.as_str(), c.nullable)).collect();
+    let got: Vec<_> = cols
+        .columns
+        .iter()
+        .map(|c| (c.name.as_str(), c.nullable))
+        .collect();
     assert_eq!(got, [("id", false), ("name", true)]);
 }
 
@@ -444,4 +448,54 @@ fn paths_named_twice_or_as_no_json_array_are_refused() {
             "{pairs:?}"
         );
     }
+}
+
+/// A connector with an option table: `n` is declared harmless, `code` sensitive.
+struct Tabled;
+
+impl Connector for Tabled {
+    fn name(&self) -> Cow<'_, str> {
+        Cow::Borrowed("tabled")
+    }
+    fn version(&self) -> ConnectorVersion {
+        ConnectorVersion::new(0, 1)
+    }
+    fn options(&self) -> Option<Cow<'_, [krishiv_connector_sdk::OptionSpec]>> {
+        use krishiv_connector_sdk::{OptionKind, OptionSpec};
+        Some(Cow::Owned(vec![
+            OptionSpec::new("n", OptionKind::String, "Rows."),
+            OptionSpec::new("code", OptionKind::String, "A code.").sensitive(),
+        ]))
+    }
+    fn open<'a>(
+        &'a self,
+        _: &'a OpenRequest,
+    ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+        Box::pin(async { Ok(Arc::new(Fixed) as Arc<dyn Table>) })
+    }
+}
+
+#[test]
+fn the_option_table_decides_what_a_plan_hides() {
+    let options: BTreeMap<String, OptionValue> = ["N", "code", "other", "path"]
+        .into_iter()
+        .map(|k| (k.to_owned(), OptionValue::Plain(format!("v-{k}"))))
+        .collect();
+    let hidden = |marked: &BTreeMap<String, OptionValue>| -> Vec<String> {
+        marked
+            .iter()
+            .filter(|(_, v)| !matches!(v, OptionValue::Plain(_)))
+            .map(|(k, _)| k.clone())
+            .collect()
+    };
+    let marked = super::mark_sensitive(&Tabled, &options);
+    assert_eq!(hidden(&marked), ["code", "other"]);
+    assert!(!format!("{marked:?}").contains("v-other"));
+    // The connector reads what no table describes as the ordinary option it is.
+    assert_eq!(hidden(&super::handed_options(&Tabled, &marked)), ["code"]);
+    // Without a table every option but the paths is hidden.
+    assert_eq!(
+        hidden(&super::mark_sensitive(&Named("x"), &options)),
+        ["N", "code", "other"]
+    );
 }

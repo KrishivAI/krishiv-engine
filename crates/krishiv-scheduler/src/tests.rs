@@ -442,3 +442,5 @@ fn a_build_preserving_nested_loop_runs_as_one_task() {
     assert!(!stage(JoinType::Inner));
     assert!(!stage(JoinType::LeftOuter));
 }
+
+mod connector_splits;

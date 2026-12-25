@@ -3883,6 +3883,7 @@ dependencies = [
  "arrow-schema 60.2.0",
  "futures",
  "krishiv-common",
+ "krishiv-connector-sdk",
  "krishiv-exec",
  "krishiv-io",
  "krishiv-memory",
