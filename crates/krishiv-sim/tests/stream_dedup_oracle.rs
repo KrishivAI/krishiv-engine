@@ -331,7 +331,7 @@ impl Task {
                 EmitStep::Done(snapshots) => return snapshots,
                 EmitStep::Batch(batch) => self.take(&batch),
                 EmitStep::Continue => {}
-                EmitStep::NeedMemory => panic!("the pool has no limit"),
+                EmitStep::NeedMemory { .. } => panic!("the pool has no limit"),
             }
         }
     }

@@ -173,6 +173,13 @@ fn the_header_lists_exactly_the_features_in_use() {
     assert_eq!(message("stream_dedup_within").features, ["stream_dedup_v1"]);
     assert_eq!(message("stream_limit").features, ["stream_limit_v1"]);
     assert_eq!(message("stream_topn_append").features, ["stream_topn_v1"]);
+    for name in ["stream_window_changes", "stream_window_append"] {
+        let features = message(name).features;
+        assert!(
+            features.iter().any(|f| f == "stream_window_v1"),
+            "{features:?}"
+        );
+    }
     assert_eq!(
         message("stream_exchange_global").features,
         ["stream_exchange"]
@@ -875,7 +882,7 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
     // A reader without `stream_exchange` refuses a stream plan's exchange
     // and its source (batch instantiation would refuse them anyway), and one
     // without `stream_join_v1` a stream join, and without `stream_dedup_v1` a stream deduplication; the same for a
-    // stream limit and a stream top-N.
+    // stream limit, a stream top-N and a stream window.
     for (name, feature) in [
         ("stream_exchange", "stream_exchange"),
         ("stream_exchange_source", "stream_exchange"),
@@ -883,6 +890,7 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
         ("stream_dedup_window", "stream_dedup_v1"),
         ("stream_limit", "stream_limit_v1"),
         ("stream_topn_changes", "stream_topn_v1"),
+        ("stream_window_changes", "stream_window_v1"),
     ] {
         let bytes = encode(&cases().into_iter().find(|(n, _)| n == name).unwrap().1).unwrap();
         let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
@@ -3096,6 +3104,7 @@ fn ivm_node(m: &mut pb::PhysicalPlan) -> &mut pb::node::Kind {
                     | pb::node::Kind::StreamDedup(_)
                     | pb::node::Kind::StreamLimit(_)
                     | pb::node::Kind::StreamTopN(_)
+                    | pb::node::Kind::StreamWindow(_)
                     | pb::node::Kind::StreamIncAggregate(_)
                     | pb::node::Kind::StreamDistinct(_)
                     | pb::node::Kind::StreamRecomputeGroups(_)
@@ -3521,6 +3530,54 @@ fn malformed_stream_limits_and_top_ns_are_refused() {
             pb::node::Kind::StreamTopN(t) => change(t),
             other => panic!("not a stream top-N: {other:?}"),
         });
+        assert!(matches!(e, CodecError::Corrupt(_)), "{e:?}");
+    }
+}
+
+#[test]
+fn malformed_stream_windows_are_refused() {
+    use krishiv_exec::physical::StreamWindowPlan;
+    type Wire = pb::StreamWindowNode;
+    type OnWire = fn(&mut Wire);
+    type InPlan = fn(&mut StreamWindowPlan);
+    let wire = |change: OnWire| {
+        corrupted("stream_window_changes", |k| match k {
+            pb::node::Kind::StreamWindow(w) => change(w),
+            other => panic!("not a stream window: {other:?}"),
+        })
+    };
+    let plan = |change: InPlan| {
+        let mut w = inventory::stream_window();
+        change(&mut w);
+        encode(&plan_of(PhysNode::StreamWindow(w))).unwrap_err()
+    };
+    let cases: [(OnWire, InPlan, &str); 3] = [
+        (
+            |w| w.functions.clear(),
+            |w| w.functions.clear(),
+            "a stream window without a function",
+        ),
+        (
+            |w| w.time = None,
+            |w| w.time = None,
+            "a stream window without an event time",
+        ),
+        (
+            |w| w.partition_by.clear(),
+            |w| w.partition_by.clear(),
+            "a stream window whose event time is not a partition column",
+        ),
+    ];
+    for (on_wire, in_plan, expected) in cases {
+        assert_eq!(wire(on_wire), CodecError::Corrupt(expected.to_owned()));
+        assert_eq!(plan(in_plan), CodecError::Unsupported(expected.to_owned()));
+    }
+    assert_eq!(
+        wire(|w| w.operator_id = 0),
+        CodecError::Corrupt("a stream operator with id 0".to_owned())
+    );
+    for change in [(|w| w.output = 0) as OnWire, |w| w.output = 99] {
+        let e = wire(change);
         assert!(matches!(e, CodecError::Corrupt(_)), "{e:?}");
     }
 }

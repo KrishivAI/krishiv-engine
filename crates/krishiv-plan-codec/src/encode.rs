@@ -520,6 +520,7 @@ impl Encoder {
             PhysNode::StreamDedup(d) => Kind::StreamDedup(self.stream_dedup(d)?),
             PhysNode::StreamLimit(l) => Kind::StreamLimit(self.stream_limit(l)?),
             PhysNode::StreamTopN(t) => Kind::StreamTopN(self.stream_top_n(t)?),
+            PhysNode::StreamWindow(w) => Kind::StreamWindow(self.stream_window(w)?),
             PhysNode::StreamSymmetricJoin(j) => {
                 Kind::StreamSymmetricJoin(self.stream_symmetric_join(j)?)
             }

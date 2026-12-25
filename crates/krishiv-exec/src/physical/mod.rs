@@ -93,7 +93,7 @@ pub use stream::{
     StreamDedupPlan, StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
     StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange,
     StreamJoinSide, StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamSymmetricJoinPlan,
-    StreamTopNOutput, StreamTopNPlan,
+    StreamTopNOutput, StreamTopNPlan, StreamWindowOutput, StreamWindowPlan,
 };
 
 use crate::aggregate::{AggregateExpr, AggregateOutput};
@@ -831,6 +831,8 @@ pub enum PhysNode {
     StreamLimit(StreamLimitPlan),
     /// The top rows of each partition of a stream (`stream_topn_v1`).
     StreamTopN(StreamTopNPlan),
+    /// Window functions over the partitions of a stream (`stream_window_v1`).
+    StreamWindow(StreamWindowPlan),
 }
 
 /// The bounds on a [`PhysNode::UnionLoop`], decided at planning from the
