@@ -1271,6 +1271,8 @@ fn range_stats(start: i64, end: i64, step: i64, id: AttrId) -> RelStats {
     let mut cols: AttrMap<AttrStats> = Default::default();
     if n > 0 {
         let last = start + (n - 1) * step;
+        // Spark's `Range.computeStats`: no bounds where the element count is not a valid Long.
+        let bounded = i64::try_from(n).is_ok();
         let (lo, hi) = if step > 0 {
             (start, last)
         } else {
@@ -1281,8 +1283,8 @@ fn range_stats(start: i64, end: i64, step: i64, id: AttrId) -> RelStats {
             AttrStats {
                 ndv: rows,
                 null_frac: 0.0,
-                min: Some(lo as f64),
-                max: Some(hi as f64),
+                min: bounded.then_some(lo as f64),
+                max: bounded.then_some(hi as f64),
                 range_estimated: false,
                 source: StatSource::Provided,
             },

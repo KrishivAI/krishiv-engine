@@ -11,4 +11,5 @@ Sort [o_orderkey#0 ASC NULLS FIRST]
          :     +- Scan spark_catalog.default.orders [o_orderkey#0]
          +- Sort [l_orderkey#9]
             +- Exchange hashpartitioning(l_orderkey#9)
-               +- Scan spark_catalog.default.lineitem [l_orderkey#9, l_linenumber#12]
+               +- Filter isnotnull(l_orderkey#9)
+                  +- Scan spark_catalog.default.lineitem [l_orderkey#9, l_linenumber#12], PushedFilters: [isnotnull(l_orderkey#9)]

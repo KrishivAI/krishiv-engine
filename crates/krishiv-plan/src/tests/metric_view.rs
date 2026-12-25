@@ -98,8 +98,8 @@ fn an_aggregate_over_a_read_computes_the_measure_over_the_source() {
         "Aggregate [brand#22], [brand#22, sum(p_size#18) AS measure(total)#23]"
     );
     insta::assert_snapshot!(analyzed.plan.root().to_string(), @"
-    Aggregate [brand#13], [brand#13, sum(p_size#5) AS measure(total)#14]
-    +- Project [p_partkey#0, p_name#1, p_mfgr#2, p_brand#3, p_type#4, p_size#5, p_container#6, p_retailprice#7, p_comment#8, CAST(p_brand#3 AS STRING) AS brand#13]
+    Aggregate [brand#22], [brand#22, sum(p_size#18) AS measure(total)#23]
+    +- Project [p_partkey#0 AS p_partkey#13, p_name#1 AS p_name#14, p_mfgr#2 AS p_mfgr#15, p_brand#3 AS p_brand#16, p_type#4 AS p_type#17, p_size#5 AS p_size#18, p_container#6 AS p_container#19, p_retailprice#7 AS p_retailprice#20, p_comment#8 AS p_comment#21, CAST(p_brand#3 AS STRING) AS brand#22]
        +- Scan spark_catalog.default.part [p_partkey#0, p_name#1, p_mfgr#2, p_brand#3, p_type#4, p_size#5, p_container#6, p_retailprice#7, p_comment#8]
     ");
     // A global aggregate (`SELECT measure(total) FROM mv`, a projection) too.
