@@ -15,6 +15,8 @@ use super::SecurableRef;
 pub(crate) struct RowUses {
     pub(crate) reads: Arc<[SecurableRef]>,
     pub(crate) writes: Arc<[SecurableRef]>,
+    /// The target of the row's file write, whose commit comes after the row's end.
+    pub(crate) files: Option<super::Wrote>,
 }
 
 /// The table a planned scan of a securable reads, and at which version.
@@ -100,6 +102,27 @@ impl StatementUses {
         }
     }
 
+    /// Whether a write by path is listed.
+    pub(crate) fn writes_a_path(&self) -> bool {
+        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.writes.iter().any(|r| r.kind == "path")
+    }
+
+    /// A copy that also lists `securable` as written: a write of one frame is not listed by the frame's
+    /// next action.
+    pub(crate) fn with_write(&self, securable: &Securable, privilege: Privilege) -> Self {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let copy = Self {
+            inner: Mutex::new(inner),
+        };
+        copy.note_write(securable, privilege);
+        copy
+    }
+
     /// Adds a target the statement's write checks asked about.
     pub(crate) fn note_write(&self, securable: &Securable, privilege: Privilege) {
         let r = SecurableRef::new(securable, privilege, Vec::new());
@@ -127,6 +150,7 @@ impl StatementUses {
         RowUses {
             reads: join(&mine.reads, &theirs.reads),
             writes: join(&mine.writes, &theirs.writes),
+            files: None,
         }
     }
 
@@ -153,6 +177,7 @@ impl StatementUses {
         RowUses {
             reads: reads.into(),
             writes: inner.writes.clone().into(),
+            files: None,
         }
     }
 }

@@ -15,26 +15,27 @@ with `EngineRuntimeBuilder::event_sink`. With no sink registered no event is bui
 | `submitted` | the statement was recorded (a refused one too) | `statement_class`, `text` (always literal-masked, whatever `krishiv.system.queryText.literals` says; cut to `krishiv.events.textMaxBytes`) |
 | `queued` | admission holds the query in its queue | |
 | `started` | admission let it run | `resource_group`, `queued_ns` |
-| `finished` | it ended: `state` is `finished`, `failed` or `denied` | `state`, `usage`, `error_class`, `statement_class`, `reads`, `writes` (minor 3, their identity members minor 4), `result_cache_hit` |
+| `finished` | it ended: `state` is `finished`, `failed` or `denied` | `state`, `usage`, `error_class`, `statement_class`, `reads`, `writes` (minor 3, their identity members minor 4, `outcome` minor 5), `result_cache_hit` |
 | `cancelled` | it was cancelled | `reason`, `usage` |
 
 A write whose commit fails after its result stream ended gets a second `finished` (state `failed`) with a higher
-`seq`: keep the highest. Error messages are never carried, only the error class; no credential is.
+`seq`, and a write of files gets a second one when its files are committed (see `outcome` below): keep the highest. Error messages are never carried, only the error class; no credential is.
 Every event has `schema` (`krishiv.event.v1`), `minor`, `seq` (bus-wide: one counter per runtime, so interleaved queries see gaps and a reused operation id never repeats a `seq`; order the events of a query by `seq`), `emitted_at_ms`, `kind` and
 `query` (`query_id`, `session_id`, `principal`, `delegated_by`, `actor`, `compute_id`, `trace_id`, `tags`, and `stage_id`, `task_id`,
 `attempt`, `worker_id`: always null in 0.3, where every event is about the whole query and comes from one process).
 Consumers ignore unknown members and unknown kinds: minor versions only add (minor 1: `usage.planning_ns`;
 minor 2: `actor` in `query` and `usage`, the agent that runs the query for the principal, null without one;
 minor 3: `reads`, `writes` and the audit kinds;
-minor 4: `catalog`, `schema`, `table`, `format`, `table_uuid`, `snapshot_id` and `ref` in `reads` and `writes`).
+minor 4: `catalog`, `schema`, `table`, `format`, `table_uuid`, `snapshot_id` and `ref` in `reads` and `writes`;
+minor 5: `outcome` in `writes`, with the version the write committed).
 
 `reads` and `writes` list securables as `{kind, name, privilege, columns}`: `kind` is `table`, `view`, `path`,
 `namespace`, `function`, ...; `name` is quoted as a denial names it (a path with its credentials redacted);
 `columns` are the columns a read referenced (empty for a write, for a view and for a read of whole rows, such as `count(*)`). `reads` are the `SELECT` checks of the analysis the
 query runs (a frame derived from another, or analyzed again, lists its own reads, never its source's; an answer from the result cache lists the same reads as a run). A read through a view lists the view and the tables under
 it. A `SQL SECURITY DEFINER` view is listed without its tables: they were checked for its owner and not for the principal
-of the query. A table that the query also reads directly is still listed. `writes` are the write, create and drop checks of its SQL statement or table writer (a DataFrame write by path
-lists none yet; a temporary view of the session is no catalog object and is never listed). Both are empty for a query refused before it was admitted.
+of the query. A table that the query also reads directly is still listed. `writes` are the write, create and drop checks of its SQL statement or DataFrame writer, one entry per
+privilege (a `CREATE TABLE AS SELECT` lists its table for `CREATE` and for `MODIFY`; a temporary view of the session is no catalog object and is never listed). Both are empty for a query refused before it was admitted.
 
 A table or view also has `catalog`, `schema` (the namespace; its parts joined by `.`, each quoted when it needs to be) and
 `table`, the bare name. A read of an Iceberg or Delta table also says which version it got (minor 4):
@@ -47,8 +48,26 @@ A table or view also has `catalog`, `schema` (the namespace; its parts joined by
 | `ref` | the branch or tag the query named |
 
 A member that is not known is absent, never null. A table read at two versions is listed twice, with the same columns; a
-self-join at one version once. A read answered from a cached table names the version that filled the cache. `writes` have
-no version yet. The table's location is never in the event.
+self-join at one version once. A read answered from a cached table names the version that filled the cache. The table's
+location is never in the event.
+
+An entry of `writes` says what the write did in `outcome` (minor 5). `format`, `table_uuid`, `snapshot_id` and `ref` then
+describe the version it left; every entry of one table says the same.
+
+| `outcome` | Meaning | `snapshot_id` |
+|---|---|---|
+| `committed` | the write made a commit | the new version |
+| `deduplicated` | an earlier attempt with the same key had landed; nothing was written again | Iceberg: the version of the first attempt. Delta: absent, because the version found can be later than the one that made the change |
+| `skipped` | there was nothing to commit | the unchanged version |
+| `pending` | the query ended and its files are not committed yet | absent |
+
+An Iceberg or Delta write commits inside its query, so its first end event has the outcome. A write of files (a file
+table or a path) commits after its query: its first end event says `pending`, and a second one, with a higher `seq`, says
+`committed`, or has the state `failed` and no `outcome`. The second event does not come when the write was dropped
+between the two steps or its row had left `system.queries` by then, so `pending` as the last word means "not known".
+
+`outcome` is absent for a write that failed, for a write through a connector (`format(...)`) and for a statement that
+reports none, such as `DROP TABLE`. The create or replace of a Delta table has no `table_uuid`.
 
 ## Audit events (minor 3)
 

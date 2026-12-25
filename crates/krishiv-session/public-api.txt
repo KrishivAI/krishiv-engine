@@ -1351,6 +1351,7 @@ pub krishiv_session::events::SecurableRef::format: core::option::Option<alloc::s
 pub krishiv_session::events::SecurableRef::kind: alloc::string::String
 pub krishiv_session::events::SecurableRef::location: core::option::Option<alloc::string::String>
 pub krishiv_session::events::SecurableRef::name: alloc::string::String
+pub krishiv_session::events::SecurableRef::outcome: core::option::Option<alloc::string::String>
 pub krishiv_session::events::SecurableRef::privilege: alloc::string::String
 pub krishiv_session::events::SecurableRef::reference: core::option::Option<alloc::string::String>
 pub krishiv_session::events::SecurableRef::schema: core::option::Option<alloc::string::String>

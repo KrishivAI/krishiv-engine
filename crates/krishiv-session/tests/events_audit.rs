@@ -339,6 +339,68 @@ fn a_count_of_all_rows_names_no_column() {
 }
 
 /// The identities of a read (FEB-4 PR 2): which version of which Delta table a query read.
+fn outcomes(f: &FinishedEvent) -> Vec<Option<&str>> {
+    f.writes.iter().map(|w| w.outcome.as_deref()).collect()
+}
+
+/// The finished events of class `WRITE` once `n` arrived, in order.
+fn writes(sink: &Collect, n: usize) -> Vec<FinishedEvent> {
+    let mut all = sink.finished("WRITE", n);
+    all.retain(|f| f.statement_class.as_deref() == Some("WRITE"));
+    assert_eq!(all.len(), n, "{all:#?}");
+    all
+}
+
+/// Files are committed after the query that wrote them ended: the first event says `pending`, the last
+/// one what became of them.
+#[test]
+fn an_insert_of_files_is_pending_and_then_committed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, sink) = runtime(dir.path());
+    let s = Session::builder().runtime(Arc::clone(&rt)).build().unwrap();
+    run(&s, "CREATE TABLE t (a INT) USING parquet");
+    run(&s, "INSERT INTO t SELECT 1");
+    let ends = writes(&sink, 2);
+    assert_eq!(outcomes(&ends[0]), [Some("pending")], "{ends:#?}");
+    assert_eq!(outcomes(&ends[1]), [Some("committed")], "{ends:#?}");
+    for f in &ends {
+        assert_eq!(f.state, "finished");
+        assert_eq!(f.writes[0].table.as_deref(), Some("t"));
+        assert_eq!(f.writes[0].snapshot_id, None);
+    }
+}
+
+#[test]
+fn a_frame_saved_to_a_path_lists_the_path_and_its_next_action_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, sink) = runtime(dir.path());
+    let s = Session::builder().runtime(Arc::clone(&rt)).build().unwrap();
+    let out = dir.path().join("out");
+    let df = block_on(s.sql("SELECT 1 AS a")).unwrap();
+    block_on(df.write().parquet(out.to_str().unwrap())).unwrap();
+    block_on(df.collect()).unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    let ends = loop {
+        let all: Vec<FinishedEvent> = sink
+            .finished
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, f)| f.clone())
+            .collect();
+        if all.len() >= 3 || Instant::now() > until {
+            break all;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let of_write: Vec<_> = ends.iter().filter(|f| !f.writes.is_empty()).collect();
+    assert_eq!(of_write.len(), 2, "{ends:#?}");
+    assert_eq!(of_write[0].writes[0].kind, "path");
+    assert_eq!(outcomes(of_write[0]), [Some("pending")]);
+    assert_eq!(outcomes(of_write[1]), [Some("committed")]);
+    assert!(ends.last().unwrap().writes.is_empty(), "{ends:#?}");
+}
+
 #[cfg(feature = "delta")]
 mod identities {
     use super::*;
@@ -439,5 +501,35 @@ mod identities {
         let ends = sink.finished("WRITE", 2);
         let insert = ends.iter().find(|f| !f.reads.is_empty()).unwrap();
         assert_eq!(versions(insert), [Some("1")], "{insert:#?}");
+    }
+
+    #[test]
+    fn a_delta_insert_names_its_commit_and_a_retry_says_it_wrote_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (rt, sink) = runtime(dir.path());
+        let s = Session::builder().runtime(Arc::clone(&rt)).build().unwrap();
+        run(
+            &s,
+            &format!(
+                "CREATE TABLE d (a INT) USING delta LOCATION '{}'",
+                dir.path().join("d").display()
+            ),
+        );
+        s.conf()
+            .set("krishiv.write.idempotencyKey", "job-1")
+            .unwrap();
+        run(&s, "INSERT INTO d SELECT 1");
+        run(&s, "INSERT INTO d SELECT 1");
+        // A commit inside the query needs no second event.
+        let ends = writes(&sink, 2);
+        assert_eq!(outcomes(&ends[0]), [Some("committed")], "{ends:#?}");
+        let first = &ends[0].writes[0];
+        assert_eq!(first.format.as_deref(), Some("delta"));
+        assert_eq!(first.snapshot_id.as_deref(), Some("1"));
+        assert!(first.table_uuid.is_some(), "{first:#?}");
+        assert_eq!(outcomes(&ends[1]), [Some("deduplicated")], "{ends:#?}");
+        let retry = &ends[1].writes[0];
+        assert_eq!(retry.snapshot_id, None);
+        assert_eq!(retry.table_uuid, first.table_uuid);
     }
 }

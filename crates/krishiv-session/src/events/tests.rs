@@ -77,6 +77,7 @@ fn finished(seq: u64) -> EngineEvent {
                 table_uuid: None,
                 snapshot_id: None,
                 reference: None,
+                outcome: None,
                 location: None,
             }],
             writes: Vec::new(),
@@ -282,7 +283,7 @@ fn json_has_the_v1_shape_for_every_kind() {
     docs.push(finished(9).to_json());
     for doc in &docs {
         assert_eq!(doc["schema"], SCHEMA_NAME);
-        assert_eq!(doc["minor"], 4);
+        assert_eq!(doc["minor"], 5);
         assert_eq!(doc["query"]["query_id"], "q");
         assert_eq!(doc["query"]["actor"], "agent-7");
         assert_eq!(doc["query"]["tags"]["k"], "v");
@@ -383,7 +384,7 @@ fn audit_events_have_the_v1_shape_and_no_query_member() {
     for (i, (k, name)) in kinds.into_iter().zip(names).enumerate() {
         let doc = audit(k, i as u64).to_json();
         assert_eq!(doc["schema"], SCHEMA_NAME);
-        assert_eq!(doc["minor"], 4);
+        assert_eq!(doc["minor"], 5);
         assert_eq!(doc["kind"], name);
         assert_eq!(doc["seq"], i as u64);
         assert_eq!(doc["compute_id"], "c");
@@ -579,6 +580,7 @@ fn row_marks_name_the_transitions() {
         state: "running",
         started: false,
         ended: false,
+        pending: false,
     };
     let queued = RowMark {
         state: "queued",
@@ -589,6 +591,7 @@ fn row_marks_name_the_transitions() {
         state: "running",
         started: true,
         ended: false,
+        pending: false,
     };
     assert_eq!(
         queued.since(started).collect::<Vec<_>>(),
@@ -598,6 +601,7 @@ fn row_marks_name_the_transitions() {
         state: "finished",
         started: true,
         ended: true,
+        pending: false,
     };
     assert_eq!(
         started.since(ended).collect::<Vec<_>>(),
@@ -610,6 +614,20 @@ fn row_marks_name_the_transitions() {
     };
     assert_eq!(ended.since(failed).collect::<Vec<_>>(), [Transition::Ended]);
     assert_eq!(ended.since(ended).count(), 0);
+    // Files committed after the query ended: a second end says so.
+    let pending = RowMark {
+        pending: true,
+        ..ended
+    };
+    assert_eq!(
+        started.since(pending).collect::<Vec<_>>(),
+        [Transition::Ended]
+    );
+    assert_eq!(
+        pending.since(ended).collect::<Vec<_>>(),
+        [Transition::Ended]
+    );
+    assert_eq!(pending.since(pending).count(), 0);
 }
 
 #[test]

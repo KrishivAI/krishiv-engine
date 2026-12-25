@@ -37,8 +37,10 @@ use crate::system::{QueryRow, now_ms};
 
 mod audit;
 mod uses;
+mod wrote;
 pub use audit::{AuditEvent, AuditEventKind};
 pub(crate) use uses::{ReadIdentity, RowUses, StatementUses};
+pub(crate) use wrote::{COMMITTED, DEDUPLICATED, SKIPPED, Written, Wrote};
 
 /// The `schema` member of a serialized event.
 pub const SCHEMA_NAME: &str = "krishiv.event.v1";
@@ -54,7 +56,7 @@ pub struct SchemaVersion {
 }
 
 /// The version this build writes.
-pub const SCHEMA_VERSION: SchemaVersion = SchemaVersion { major: 1, minor: 4 };
+pub const SCHEMA_VERSION: SchemaVersion = SchemaVersion { major: 1, minor: 5 };
 
 /// Who and what a query event is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -293,15 +295,20 @@ pub struct SecurableRef {
     pub schema: Option<String>,
     /// The bare name of a table or view.
     pub table: Option<String>,
-    /// The table format of a read (`iceberg`, `delta`), when the table has an identity of its own.
+    /// The table format (`iceberg`, `delta`), when the table has an identity of its own.
     pub format: Option<String>,
     /// The table's own id (Iceberg `table-uuid`, Delta `metaData.id`): it outlives a rename.
     pub table_uuid: Option<String>,
-    /// The version read: an Iceberg snapshot id or a Delta version, as decimal text (an Iceberg id does not
-    /// fit a JSON number).
+    /// The version read, or the one a write committed: an Iceberg snapshot id or a Delta version, as
+    /// decimal text (an Iceberg id does not fit a JSON number). A write that was `skipped` names the
+    /// unchanged version.
     pub snapshot_id: Option<String>,
-    /// The branch or tag the version was read through (`ref` in JSON).
+    /// The branch or tag the version was read or written through (`ref` in JSON).
     pub reference: Option<String>,
+    /// What a write did: `committed`, `deduplicated` (an earlier attempt with the same key had landed),
+    /// `skipped` (nothing to commit) or `pending` (files whose commit is still to come: a later event of
+    /// the query says how it went). `None` for a read and for a write that does not report it.
+    pub outcome: Option<String>,
     /// The table's root. Never in the JSON: a path can say more than the reader of an event may know.
     pub location: Option<String>,
 }
@@ -340,6 +347,7 @@ impl SecurableRef {
             table_uuid: None,
             snapshot_id: None,
             reference: None,
+            outcome: None,
             location: None,
         }
     }
@@ -362,6 +370,7 @@ impl SecurableRef {
                 ("table_uuid", &self.table_uuid),
                 ("snapshot_id", &self.snapshot_id),
                 ("ref", &self.reference),
+                ("outcome", &self.outcome),
             ] {
                 if let Some(value) = value {
                     members.insert(key.to_owned(), Value::String(value.clone()));
@@ -1118,7 +1127,7 @@ pub(crate) enum Transition {
     Queued,
     /// `started_ms` was set.
     Started,
-    /// The row ended, or its outcome changed after it ended.
+    /// The row ended, or its outcome or its write's changed after it ended.
     Ended,
 }
 
@@ -1128,6 +1137,8 @@ pub(crate) struct RowMark {
     state: &'static str,
     started: bool,
     ended: bool,
+    /// A write of the row waits for its commit.
+    pending: bool,
 }
 
 impl RowMark {
@@ -1137,6 +1148,7 @@ impl RowMark {
             state: row.state,
             started: row.started_ms.is_some(),
             ended: row.ended_ms.is_some(),
+            pending: row.used.is_pending(),
         }
     }
 
@@ -1144,8 +1156,10 @@ impl RowMark {
     pub(crate) fn since(self, after: Self) -> impl Iterator<Item = Transition> {
         let queued = after.state == "queued" && self.state != "queued";
         let started = after.started && !self.started;
-        // The first end, or a state change of a row that had ended (`QueryLog::fail`).
-        let ended = after.ended && (!self.ended || after.state != self.state);
+        // The first end, or a change of a row that had ended: its state (`QueryLog::fail`), or the files
+        // it wrote are committed now (`QueryLog::settle_files`).
+        let settled = self.pending && !after.pending;
+        let ended = after.ended && (!self.ended || after.state != self.state || settled);
         [
             queued.then_some(Transition::Queued),
             started.then_some(Transition::Started),

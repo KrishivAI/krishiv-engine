@@ -522,6 +522,12 @@ impl QueryHistory {
                 })
                 .collect();
             row.hints = done.hints.as_deref().map(Arc::from);
+            if done.state == "finished" {
+                if let Some(written) = &done.wrote {
+                    row.used.wrote(written);
+                }
+                row.used.files_pending();
+            }
             if let Some(t) = done.totals {
                 row.workload_class = Some(t.workload_class);
                 row.cpu_ns = Some(t.cpu_ns);

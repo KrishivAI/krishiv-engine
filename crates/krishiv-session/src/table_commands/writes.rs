@@ -1483,6 +1483,7 @@ impl Session {
         let mut writer = table_writer(table, df, mode, key)?;
         writer.replace_under = decided.flatten().and_then(|r| r.under.clone());
         writer.overwrite_dynamic = decided.map(|r| r.is_none());
+        writer.table = Some(quoted(&table.namespace, &table.name));
         // Boxed: every statement that writes a table holds this future.
         let location = table.location.display().to_string();
         Box::pin(crate::grants::engine_dir(
