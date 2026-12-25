@@ -28,6 +28,7 @@ use krishiv_exec::exchange::{
 use krishiv_exec::physical::ExchangeId;
 use krishiv_shuffle::LocalShuffle;
 use krishiv_shuffle::frame::{batch_body, body_batch};
+use krishiv_shuffle::stream_flight::{StreamExchangeService, StreamInputs};
 use prost::Message as _;
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
@@ -184,14 +185,18 @@ pub(crate) async fn serve(
     listener: TcpListener,
     node: impl Node,
     rows: Arc<dyn RowSource>,
+    streams: StreamInputs,
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
     let node = NodeServer::new(node)
         .max_decoding_message_size(MAX_MESSAGE)
         .max_encoding_message_size(MAX_MESSAGE);
-    let flight = FlightServiceServer::new(RowService { rows })
-        .max_decoding_message_size(MAX_MESSAGE)
-        .max_encoding_message_size(MAX_MESSAGE);
+    let flight = FlightServiceServer::new(RowService {
+        rows,
+        streams: StreamExchangeService::new(streams),
+    })
+    .max_decoding_message_size(MAX_MESSAGE)
+    .max_encoding_message_size(MAX_MESSAGE);
     Server::builder()
         .initial_connection_window_size(CONNECTION_WINDOW)
         .http2_keepalive_interval(Some(Duration::from_secs(2)))
@@ -203,8 +208,9 @@ pub(crate) async fn serve(
         .map_err(|e| internal(format!("the server: {e}")))
 }
 
-/// The Flight service of a process: only `DoGet`.
+/// The Flight service of a process: `DoGet` for stored rows, `DoExchange` for the pipelined exchanges its tasks read.
 struct RowService {
+    streams: StreamExchangeService,
     rows: Arc<dyn RowSource>,
 }
 
@@ -226,9 +232,9 @@ impl FlightService for RowService {
 
     async fn do_exchange(
         &self,
-        _: Request<Streaming<FlightData>>,
+        request: Request<Streaming<FlightData>>,
     ) -> std::result::Result<Response<Self::DoExchangeStream>, Status> {
-        unimplemented("DoExchange")
+        self.streams.do_exchange(request).await
     }
 
     async fn handshake(

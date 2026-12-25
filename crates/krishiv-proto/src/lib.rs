@@ -13,6 +13,7 @@ pub mod journal;
 pub mod leader;
 pub mod lease;
 pub mod messages;
+pub mod pipe;
 pub mod sched;
 pub mod session;
 pub mod store;

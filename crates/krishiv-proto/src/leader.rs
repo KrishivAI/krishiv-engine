@@ -172,7 +172,7 @@ pub async fn run(args: LeaderArgs, stop: impl Future<Output = ()>) -> Result<()>
     };
     let results = Arc::clone(&office.results);
     tokio::select! {
-        served = serve(listener, control, results, stop) => served,
+        served = serve(listener, control, results, krishiv_shuffle::stream_flight::StreamInputs::new(), stop) => served,
         led = office.lead() => led,
     }
 }

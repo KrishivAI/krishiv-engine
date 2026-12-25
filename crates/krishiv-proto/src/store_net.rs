@@ -229,7 +229,14 @@ pub async fn run(args: StoreArgs, stop: impl Future<Output = ()>) -> Result<()> 
         .to_string();
     emit("listening", json!({ "addr": address, "mode": "store" }));
     let service = Service(Arc::new(Mutex::new(store)));
-    serve(listener, service, Arc::new(NoRows), stop).await
+    serve(
+        listener,
+        service,
+        Arc::new(NoRows),
+        krishiv_shuffle::stream_flight::StreamInputs::new(),
+        stop,
+    )
+    .await
 }
 
 struct Service(Arc<Mutex<FileStore>>);
@@ -398,9 +405,15 @@ mod tests {
         let service = Service(Arc::new(Mutex::new(store)));
         let served = tokio::spawn(async move {
             let stopped = async { drop(stopped.await) };
-            serve(listener, service, Arc::new(NoRows), stopped)
-                .await
-                .unwrap();
+            serve(
+                listener,
+                service,
+                Arc::new(NoRows),
+                krishiv_shuffle::stream_flight::StreamInputs::new(),
+                stopped,
+            )
+            .await
+            .unwrap();
         });
         (address, stop, served)
     }

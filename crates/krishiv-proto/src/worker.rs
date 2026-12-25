@@ -22,6 +22,7 @@ use krishiv_exec::{BroadcastTables, ExecConfig, QueryContext};
 use krishiv_memory::MemoryPool;
 use krishiv_scheduler::produced;
 use krishiv_shuffle::LocalShuffle;
+use krishiv_shuffle::stream_flight::StreamInputs;
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
@@ -96,6 +97,7 @@ pub async fn run(args: WorkerArgs, stop: impl Future<Output = ()>) -> Result<()>
         id: Mutex::new(Identity::new()),
         peers: Arc::new(Peers::new(Handle::current())),
         jobs: Mutex::default(),
+        streams: StreamInputs::new(),
         reports,
         die_holding_outputs: args.die_holding_outputs,
         damage: Mutex::new(args.damage_output.then(|| args.host.dir.clone())),
@@ -129,8 +131,9 @@ pub async fn run(args: WorkerArgs, stop: impl Future<Output = ()>) -> Result<()>
         })
         .map_err(|e| internal(format!("the heartbeat thread: {e}")))?;
     let rows = Arc::new(Held(Arc::clone(&worker)));
+    let streams = worker.streams.clone();
     let result = tokio::select! {
-        served = serve(listener, Control(Arc::clone(&worker)), rows, stop) => served,
+        served = serve(listener, Control(Arc::clone(&worker)), rows, streams, stop) => served,
         () = link.send_reports(inbox) => Ok(()),
     };
     worker.forget_jobs();
@@ -187,6 +190,8 @@ struct Worker {
     id: Mutex<Identity>,
     peers: Arc<Peers>,
     jobs: Mutex<HashMap<u64, Arc<Job>>>,
+    /// The pipelined inputs its tasks wait for.
+    streams: StreamInputs,
     /// Reports with the incarnation that took the task.
     reports: mpsc::UnboundedSender<(u64, TaskReport)>,
     /// See [`WorkerArgs::die_holding_outputs`].
