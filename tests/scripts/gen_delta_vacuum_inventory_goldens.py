@@ -139,7 +139,9 @@ def tree(path: str) -> set[str]:
 
 
 def run(spark: SparkSession, root: str, name: str, case: tuple) -> dict:
-    query, tail, _props, conf = (*case, "", {}, {})[:4] if len(case) == 1 else (*case, {}, {})[:4]
+    query: str = case[0]
+    tail: str = case[1] if len(case) > 1 else ""
+    conf: dict[str, str] = case[3] if len(case) > 3 else {}
     path = os.path.join(root, name, "t")
     shutil.rmtree(os.path.dirname(path), ignore_errors=True)
     spark.sql(
