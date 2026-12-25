@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Unit tests of the Kafka source's pure helpers: rate limit, chunking, names and offset codecs.
 
-use krishiv_common::error::ErrorClass;
+use krishiv_common::error::{ErrorClass, KrishivError};
 
 use super::*;
+use crate::testing::{context, engine_error};
 
 fn parameter(e: &KrishivError, name: &str) -> String {
     e.message_parameters()
@@ -14,7 +15,7 @@ fn parameter(e: &KrishivError, name: &str) -> String {
 }
 
 fn assert_internal<T: std::fmt::Debug>(result: Result<T>, message: &str) {
-    let e = result.unwrap_err();
+    let e = engine_error(&result.unwrap_err());
     assert_eq!(e.error_class(), ErrorClass::InternalError);
     assert_eq!(parameter(&e, "message"), message);
 }
@@ -87,14 +88,14 @@ fn a_split_is_cut_into_a_bounded_number_of_units() {
             ("maxRecordsPerPartition", max),
         ];
         let options = options.map(|(k, v)| (k.to_owned(), v.to_owned())).into();
-        KafkaSource::try_new(SourceId(7), &options).unwrap()
+        KafkaSource::try_new(&options, &context()).unwrap()
     };
     let units = |max: &str, from: i64, to: i64| {
         let (from, to) = (encode_offset(from), encode_offset(to));
         source(max).units(&SplitId::new("t-0"), &from, Some(&to))
     };
     assert_eq!(units("1", 5, 5 + MAX_UNITS).unwrap().len(), 1_000_000);
-    let e = units("1", 5, 6 + MAX_UNITS).unwrap_err();
+    let e = engine_error(&units("1", 5, 6 + MAX_UNITS).unwrap_err());
     assert_eq!(e.error_class(), ErrorClass::KrishivInvalidFormatOptionValue);
     assert_eq!(
         parameter(&e, "reason"),
@@ -153,22 +154,12 @@ fn offsets_round_trip_and_refuse_other_versions() {
 fn units_decode_only_their_own_version() {
     let mut descriptor = 3_i64.to_le_bytes().to_vec();
     descriptor.extend_from_slice(&9_i64.to_le_bytes());
-    let unit = ReadUnit {
-        split: SplitId::new("t-0"),
-        index: 0,
-        version: UNIT_VERSION,
-        descriptor: descriptor.clone().into(),
-    };
-    assert_eq!(decode_unit(&unit).ok(), Some((3, 9)));
-    let other = ReadUnit {
-        version: UNIT_VERSION + 1,
-        ..unit.clone()
-    };
+    let unit = |version, bytes: &[u8]| ReadUnit::new(SplitId::new("t-0"), 0, version, bytes);
+    let whole = unit(UNIT_VERSION, &descriptor);
+    assert_eq!(decode_unit(&whole).ok(), Some((3, 9)));
+    let other = unit(UNIT_VERSION + 1, &descriptor);
     assert_internal(decode_unit(&other), "not a Kafka read unit");
-    let short = ReadUnit {
-        descriptor: descriptor[..8].to_vec().into(),
-        ..unit
-    };
+    let short = unit(UNIT_VERSION, &descriptor[..8]);
     assert_internal(decode_unit(&short), "not a Kafka read unit");
 }
 
@@ -191,5 +182,32 @@ fn schema_follows_include_headers() {
     assert!(plain.fields().iter().all(|f| f.is_nullable()));
     let with = kafka_schema(true);
     assert_eq!(with.fields().len(), 8);
-    assert_eq!(with.field(7).data_type(), &headers_type().to_arrow());
+    assert_eq!(with.field(7).data_type(), &headers_type());
+}
+
+/// The connector names the Arrow types itself; they must stay the engine's.
+#[test]
+fn the_schema_is_the_engines() {
+    use krishiv_types::{ArrayType, DataType as Spark, StructField, StructType};
+
+    let header = StructType::new([
+        StructField::new("key", Spark::String, true),
+        StructField::new("value", Spark::Binary, true),
+    ]);
+    let headers = Spark::Array(Arc::new(ArrayType::new(Spark::Struct(header), true)));
+    let engine = [
+        ("key", Spark::Binary),
+        ("value", Spark::Binary),
+        ("topic", Spark::String),
+        ("partition", Spark::Integer),
+        ("offset", Spark::Long),
+        ("timestamp", Spark::Timestamp),
+        ("timestampType", Spark::Integer),
+        ("headers", headers),
+    ];
+    let fields: Vec<Field> = engine
+        .iter()
+        .map(|(name, t)| t.to_arrow_field(*name, true))
+        .collect();
+    assert_eq!(kafka_schema(true).as_ref(), &Schema::new(fields));
 }

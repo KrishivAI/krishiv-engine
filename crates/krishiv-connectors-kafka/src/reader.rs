@@ -24,16 +24,11 @@ use futures::future::BoxFuture;
 use krafka::admin::{ListOffsetsOptions, OffsetSpec, TopicPartition};
 use krafka::consumer::{AutoOffsetReset, Consumer, IsolationLevel};
 use krafka::{ConsumerRecord, Kafka, KrafkaError, TimestampType};
-use krishiv_common::error::{KafkaDataLossCouldNotReadOffsetRange, KafkaMalformedRecordTimestamp};
-use krishiv_common::secret::REDACTED;
-use krishiv_exec::Result;
-use krishiv_stream::{SplitEvent, SplitReader};
-use krishiv_types::DataType;
-use krishiv_types::batch::Batch;
-use krishiv_types::stream::SourceOffset;
+use krishiv_connector_sdk::{ConnectorError, SourceOffset, SplitEvent, SplitReader};
 
+use crate::error::{self, REDACTED, Result, internal};
 use crate::options::{Hidden, KafkaOptions};
-use crate::source::{Tp, encode_offset, headers_type, internal, name, unknown_partition};
+use crate::source::{Tp, encode_offset, headers_type, name, timestamp_arrow, unknown_partition};
 
 /// How long one `next` waits for records before it reports the split idle.
 const POLL: Duration = Duration::from_millis(100);
@@ -221,7 +216,7 @@ impl KafkaReader {
         self.reseek = false;
         // Does not wait when the position moved, as it has if there is a batch.
         self.count_wait(start, asked).await?;
-        Ok(batch.map_or_else(|| self.nothing(), |b| SplitEvent::Data(Batch::new(b))))
+        Ok(batch.map_or_else(|| self.nothing(), SplitEvent::Data))
     }
 
     /// Whether the consumer went back during a poll that returned the records at `offsets` and left
@@ -428,19 +423,22 @@ impl KafkaReader {
         Ok(())
     }
 
-    fn loss_error(&self, from: i64, until: i64) -> krishiv_common::error::KrishivError {
-        KafkaDataLossCouldNotReadOffsetRange {
-            start_offset: from.to_string(),
-            end_offset: if until == i64::MAX {
-                "latest".to_owned()
-            } else {
-                until.to_string()
-            },
-            topic_partition: name(&self.tp),
-            // Spark names the group; the value of a `kafka.*` option is never shown.
-            group_id: if self.has_group { REDACTED } else { "null" }.to_owned(),
-        }
-        .into()
+    fn loss_error(&self, from: i64, until: i64) -> ConnectorError {
+        let end = if until == i64::MAX {
+            "latest".to_owned()
+        } else {
+            until.to_string()
+        };
+        error::data_loss(
+            "COULD_NOT_READ_OFFSET_RANGE",
+            &[
+                ("startOffset", &from.to_string()),
+                ("endOffset", &end),
+                ("topicPartition", &name(&self.tp)),
+                // Spark names the group; the value of a `kafka.*` option is never shown.
+                ("groupId", if self.has_group { REDACTED } else { "null" }),
+            ],
+        )
     }
 
     async fn earliest(&mut self) -> Result<i64> {
@@ -449,7 +447,7 @@ impl KafkaReader {
             .ok_or_else(|| self.no_partition())
     }
 
-    fn no_partition(&self) -> krishiv_common::error::KrishivError {
+    fn no_partition(&self) -> ConnectorError {
         self.hidden.client_error(
             "list the offsets",
             &format!("the partition {} does not exist", name(&self.tp)),
@@ -517,12 +515,12 @@ impl KafkaReader {
             keys.append_option(r.key.as_deref());
             values.append_option(r.value.as_deref());
             let micros = r.timestamp.checked_mul(1000).ok_or_else(|| {
-                krishiv_common::error::KrishivError::from(KafkaMalformedRecordTimestamp {
-                    topic: r.topic.to_string(),
-                    partition: r.partition.to_string(),
-                    offset: r.offset.to_string(),
-                    timestamp: r.timestamp.to_string(),
-                })
+                error::malformed_timestamp(
+                    &r.topic.to_string(),
+                    &r.partition.to_string(),
+                    &r.offset.to_string(),
+                    &r.timestamp.to_string(),
+                )
             })?;
             timestamps.push(micros);
         }
@@ -535,10 +533,7 @@ impl KafkaReader {
             Arc::new(Int64Array::from_iter_values(
                 records.iter().map(|r| r.offset),
             )),
-            Arc::new(
-                TimestampMicrosecondArray::from(timestamps)
-                    .with_data_type(DataType::Timestamp.to_arrow()),
-            ),
+            Arc::new(TimestampMicrosecondArray::from(timestamps).with_data_type(timestamp_arrow())),
             Arc::new(Int32Array::from_iter_values(
                 records.iter().map(|r| timestamp_type(r.timestamp_type)),
             )),
@@ -564,7 +559,7 @@ fn timestamp_type(t: TimestampType) -> i32 {
 /// The `headers` column: one list of `(key, value)` per record, never null (Spark gives an empty
 /// array for a record without headers).
 fn headers(records: &[ConsumerRecord]) -> Result<ArrayRef> {
-    let ArrowType::List(item) = headers_type().to_arrow() else {
+    let ArrowType::List(item) = headers_type() else {
         return Err(internal("Kafka headers type is not a list"));
     };
     let ArrowType::Struct(fields) = item.data_type().clone() else {

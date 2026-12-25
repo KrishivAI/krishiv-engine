@@ -23,6 +23,36 @@ impl std::fmt::Debug for Lease {
     }
 }
 
+type Matcher = dyn Fn(&str) -> Result<bool, ConnectorError> + Send + Sync;
+
+/// A compiled `java.util.regex` pattern, from [`StreamContext::java_pattern`]. Clones share it.
+#[derive(Clone)]
+pub struct JavaPattern(Arc<Matcher>);
+
+impl JavaPattern {
+    /// Wrap the engine's matcher.
+    #[must_use]
+    pub fn new(
+        matcher: impl Fn(&str) -> Result<bool, ConnectorError> + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(matcher))
+    }
+
+    /// Whether the whole of `text` matches, as Java's `Matcher.matches`.
+    ///
+    /// # Errors
+    /// The match took more steps than the engine allows.
+    pub fn is_match(&self, text: &str) -> Result<bool, ConnectorError> {
+        (self.0)(text)
+    }
+}
+
+impl std::fmt::Debug for JavaPattern {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JavaPattern")
+    }
+}
+
 /// What the engine provides. Implemented by the adapter; a connector never implements it.
 pub trait ContextHost: Send + Sync {
     /// Resolves when the query is cancelled.
@@ -36,6 +66,18 @@ pub trait ContextHost: Send + Sync {
     fn add_metric(&self, name: &str, delta: u64);
     /// Reserve `bytes` of query memory.
     fn reserve(&self, bytes: usize) -> Result<Lease, ConnectorError>;
+    /// Compile a `java.util.regex` pattern. The error's message says what is wrong with it.
+    fn java_pattern(&self, _pattern: &str) -> Result<JavaPattern, ConnectorError> {
+        Err(ConnectorError::unsupported("Java patterns"))
+    }
+    /// The milliseconds of a time string. The error's message says what is wrong with it.
+    fn duration_ms(&self, _text: &str) -> Result<i64, ConnectorError> {
+        Err(ConnectorError::unsupported("time strings"))
+    }
+    /// `text` without what looks like a credential. The default hides all of it.
+    fn redact(&self, _text: &str) -> String {
+        "***".to_owned()
+    }
 }
 
 macro_rules! context {
@@ -117,6 +159,37 @@ context!(
     /// Services during a write.
     WriteContext
 );
+context!(
+    /// Services of a stream, from its opening until the query ends.
+    StreamContext
+);
+
+impl StreamContext {
+    /// Compile a `java.util.regex` pattern, which options taken over from Spark are written in.
+    ///
+    /// # Errors
+    /// The pattern is not valid, or uses a construct the engine does not have; the message says which,
+    /// without naming the option.
+    pub fn java_pattern(&self, pattern: &str) -> Result<JavaPattern, ConnectorError> {
+        self.host.java_pattern(pattern)
+    }
+
+    /// The milliseconds of a time string (`30s`, `15 min`), the value of an
+    /// [`OptionKind::Duration`](crate::OptionKind::Duration).
+    ///
+    /// # Errors
+    /// The text is not a time string; the message says why, without naming the option.
+    pub fn duration_ms(&self, text: &str) -> Result<i64, ConnectorError> {
+        self.host.duration_ms(text)
+    }
+
+    /// `text` without what looks like a credential: for a client library's message, which may quote its
+    /// configuration. The connector removes its own secret option values first.
+    #[must_use]
+    pub fn redact(&self, text: &str) -> String {
+        self.host.redact(text)
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -162,5 +235,21 @@ mod tests {
         assert!(cx.reserve(4).is_ok());
         assert!(cx.reserve(11).is_err());
         assert_eq!(format!("{cx:?}"), "ReadContext");
+    }
+
+    #[test]
+    fn a_host_without_the_stream_services_refuses_them_and_hides_text() {
+        let cx = StreamContext::new(Arc::new(Host(AtomicU64::new(0))));
+        assert!(cx.java_pattern("a.*").is_err());
+        assert!(cx.duration_ms("30s").is_err());
+        assert_eq!(cx.redact("password=x"), "***");
+    }
+
+    #[test]
+    fn a_pattern_asks_the_engines_matcher() {
+        let p = JavaPattern::new(|t| Ok(t == "a"));
+        assert!(p.is_match("a").unwrap());
+        assert!(!p.clone().is_match("b").unwrap());
+        assert_eq!(format!("{p:?}"), "JavaPattern");
     }
 }

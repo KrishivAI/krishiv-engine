@@ -978,3 +978,41 @@ fn a_value_equal_to_the_key_stays() {
         [("confValue", "x".to_owned()), ("confName", key.to_owned())]
     );
 }
+
+#[test]
+fn a_class_name_with_its_parameters_builds_the_same_error() {
+    let typed: KrishivError = InvalidConfValueTimeZone {
+        conf_name: "k.a".to_owned(),
+        conf_value: "x".to_owned(),
+    }
+    .into();
+    let given = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|&(n, v)| (n.to_owned(), v.to_owned()))
+            .collect()
+    };
+    let name = typed.error_class().name();
+    // In either order.
+    for pairs in [
+        [("confName", "k.a"), ("confValue", "x")],
+        [("confValue", "x"), ("confName", "k.a")],
+    ] {
+        let built = KrishivError::from_class_name(name, &given(&pairs)).expect("registered");
+        assert_eq!(built.to_string(), typed.to_string());
+        assert_eq!(built.message_parameters(), typed.message_parameters());
+    }
+    // A missing, an unknown, a doubled or an extra parameter, and an unknown class.
+    for pairs in [
+        &[("confName", "k.a")][..],
+        &[("confName", "k.a"), ("value", "x")],
+        &[("confName", "k.a"), ("confName", "x")],
+        &[("confName", "k.a"), ("confValue", "x"), ("more", "y")],
+    ] {
+        assert!(
+            KrishivError::from_class_name(name, &given(pairs)).is_none(),
+            "{pairs:?}"
+        );
+    }
+    assert!(KrishivError::from_class_name("NO_SUCH_CLASS", &[]).is_none());
+}

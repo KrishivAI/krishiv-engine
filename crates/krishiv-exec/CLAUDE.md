@@ -56,6 +56,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
 - `src/mv_table.rs` the MV table contract the lake connectors implement
 - `src/profile/scans.rs` `profile_scans`: the named tables a plan scans and the columns its filters compare with values by `=`/`IN`
+- `src/connector/` the connector SDK (ADR 0065) on this engine: scans and writes of SDK connectors, the `ContextHost` and error mapping
 - `src/carrier.rs` moves a value between decimal, string, binary and list carriers and between the calendar struct and `Interval(MonthDayNano)`
 - `src/operator.rs` Source, Operator and Sink traits
 - `src/driver.rs` the pipeline driver: yields, memory waits, spill servicing, cancellation

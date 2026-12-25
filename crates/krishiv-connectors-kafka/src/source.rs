@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use arrow_schema::{Field, Schema, SchemaRef};
+use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef, TimeUnit};
 use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
 use krafka::admin::{
@@ -26,19 +26,14 @@ use krafka::admin::{
 };
 use krafka::error::ErrorCode;
 use krafka::{Kafka, KrafkaError};
-use krishiv_common::error::{
-    InternalError, KafkaDataLossAddedPartitionDoesNotStartFromOffsetZero,
-    KafkaDataLossInitialOffsetNotFoundForPartitions, KafkaDataLossPartitionOffsetChanged,
-    KafkaDataLossPartitionsDeleted, KafkaDataLossPartitionsDeletedAndGroupIdConfigPresent,
-    KrishivError,
+use krishiv_connector_sdk::{
+    ConnectorError, ReadLimit, ReadUnit, SourceOffset, SplitId, SplitReader, StreamContext,
+    StreamSource,
 };
-use krishiv_exec::Result;
-use krishiv_stream::{ReadLimit, ReadUnit, SplitReader, StreamSource};
-use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
-use krishiv_types::{ArrayType, DataType, StructField, StructType};
 use tokio::sync::{Mutex, OnceCell};
 use tokio::time::Instant;
 
+use crate::error::{Result, data_loss, internal};
 use crate::options::{EARLIEST, KafkaOptions, LATEST, StartingOffsets, Strategy, invalid};
 use crate::ranges::{Range, at_least, cut, pieces};
 use crate::reader::KafkaReader;
@@ -58,7 +53,6 @@ pub(crate) type Tp = (String, i32);
 /// The Kafka source.
 #[derive(Debug)]
 pub struct KafkaSource {
-    id: SourceId,
     schema: SchemaRef,
     options: KafkaOptions,
     kafka: OnceCell<Kafka>,
@@ -85,10 +79,9 @@ impl KafkaSource {
     /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` with Spark's message, `KRISHIV_UNSUPPORTED_FEATURE` for
     /// an option Krishiv does not take yet, `KRISHIV_KAFKA_CLIENT_ERROR` for a client option the client
     /// refuses.
-    pub fn try_new(id: SourceId, options: &BTreeMap<String, String>) -> Result<Self> {
-        let options = KafkaOptions::parse(options)?;
+    pub fn try_new(options: &BTreeMap<String, String>, context: &StreamContext) -> Result<Self> {
+        let options = KafkaOptions::parse(options, context)?;
         Ok(Self {
-            id,
             schema: kafka_schema(options.include_headers),
             options,
             kafka: OnceCell::new(),
@@ -292,7 +285,7 @@ impl KafkaSource {
     }
 
     /// Spark's `failOnDataLoss`: the error, or a warning and `Ok`.
-    fn data_loss(&self, message: &str, error: impl FnOnce() -> KrishivError) -> Result<()> {
+    fn data_loss(&self, message: &str, error: impl FnOnce() -> ConnectorError) -> Result<()> {
         if self.options.fail_on_data_loss {
             return Err(error());
         }
@@ -311,7 +304,7 @@ impl KafkaSource {
     async fn check_specific(
         &self,
         specified: &BTreeMap<Tp, i64>,
-        mismatch: impl Fn(&[Tp], &[Tp]) -> KrishivError,
+        mismatch: impl Fn(&[Tp], &[Tp]) -> ConnectorError,
     ) -> Result<()> {
         self.specific_checked
             .get_or_try_init(|| async {
@@ -427,11 +420,13 @@ impl KafkaSource {
             self.data_loss(
                 &format!("Added partition {name} starts from {earliest} instead of 0"),
                 || {
-                    KafkaDataLossAddedPartitionDoesNotStartFromOffsetZero {
-                        topic_partition: name.clone(),
-                        start_offset: earliest.to_string(),
-                    }
-                    .into()
+                    data_loss(
+                        "ADDED_PARTITION_DOES_NOT_START_FROM_OFFSET_ZERO",
+                        &[
+                            ("topicPartition", &name),
+                            ("startOffset", &earliest.to_string()),
+                        ],
+                    )
                 },
             )?;
         }
@@ -458,16 +453,15 @@ impl KafkaSource {
             let group = self.options.group_id.is_some();
             self.data_loss(&format!("{partitions} are gone"), || {
                 if group {
-                    KafkaDataLossPartitionsDeletedAndGroupIdConfigPresent {
-                        partitions: partitions.clone(),
-                        group_id_config: GROUP_ID_CONFIG.to_owned(),
-                    }
-                    .into()
+                    data_loss(
+                        "PARTITIONS_DELETED_AND_GROUP_ID_CONFIG_PRESENT",
+                        &[
+                            ("partitions", &partitions),
+                            ("groupIdConfig", GROUP_ID_CONFIG),
+                        ],
+                    )
                 } else {
-                    KafkaDataLossPartitionsDeleted {
-                        partitions: partitions.clone(),
-                    }
-                    .into()
+                    data_loss("PARTITIONS_DELETED", &[("partitions", &partitions)])
                 }
             })?;
             // Not failing: a deleted partition is dropped from the next offsets.
@@ -483,12 +477,14 @@ impl KafkaSource {
                 self.data_loss(
                     &format!("Partition {name}'s offset was changed from {begin} to {latest}"),
                     || {
-                        KafkaDataLossPartitionOffsetChanged {
-                            topic_partition: name.clone(),
-                            prev_offset: begin.to_string(),
-                            new_offset: latest.to_string(),
-                        }
-                        .into()
+                        data_loss(
+                            "PARTITION_OFFSET_CHANGED",
+                            &[
+                                ("topicPartition", &name),
+                                ("prevOffset", &begin.to_string()),
+                                ("newOffset", &latest.to_string()),
+                            ],
+                        )
                     },
                 )?;
             }
@@ -729,10 +725,6 @@ impl KafkaSource {
 }
 
 impl StreamSource for KafkaSource {
-    fn id(&self) -> SourceId {
-        self.id
-    }
-
     fn schema(&self) -> SchemaRef {
         Arc::clone(&self.schema)
     }
@@ -799,7 +791,7 @@ impl StreamSource for KafkaSource {
 
     fn combine_positions(
         &self,
-        _split: SplitId,
+        _split: &SplitId,
         _units: &[(ReadUnit, SourceOffset)],
     ) -> Result<SourceOffset> {
         Err(internal(
@@ -823,29 +815,32 @@ impl StreamSource for KafkaSource {
 /// `includeHeaders`.
 fn kafka_schema(include_headers: bool) -> SchemaRef {
     let mut fields = vec![
-        DataType::Binary.to_arrow_field("key", true),
-        DataType::Binary.to_arrow_field("value", true),
-        DataType::String.to_arrow_field("topic", true),
-        DataType::Integer.to_arrow_field("partition", true),
-        DataType::Long.to_arrow_field("offset", true),
-        DataType::Timestamp.to_arrow_field("timestamp", true),
-        DataType::Integer.to_arrow_field("timestampType", true),
+        Field::new("key", DataType::BinaryView, true),
+        Field::new("value", DataType::BinaryView, true),
+        Field::new("topic", DataType::Utf8View, true),
+        Field::new("partition", DataType::Int32, true),
+        Field::new("offset", DataType::Int64, true),
+        Field::new("timestamp", timestamp_arrow(), true),
+        Field::new("timestampType", DataType::Int32, true),
     ];
     if include_headers {
-        fields.push(headers_type().to_arrow_field("headers", true));
+        fields.push(Field::new("headers", headers_type(), true));
     }
-    Arc::new(Schema::new(fields.into_iter().collect::<Vec<Field>>()))
+    Arc::new(Schema::new(fields))
 }
 
-/// `array<struct<key: string, value: binary>>`.
+/// Spark's `timestamp`: microseconds in UTC.
+pub(crate) fn timestamp_arrow() -> DataType {
+    DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()))
+}
+
+/// `array<struct<key: string, value: binary>>`, with the item name the engine gives an array.
 pub(crate) fn headers_type() -> DataType {
-    DataType::Array(Arc::new(ArrayType::new(
-        DataType::Struct(StructType::new([
-            StructField::new("key", DataType::String, true),
-            StructField::new("value", DataType::Binary, true),
-        ])),
-        true,
-    )))
+    let header = DataType::Struct(Fields::from(vec![
+        Field::new("key", DataType::Utf8View, true),
+        Field::new("value", DataType::BinaryView, true),
+    ]));
+    DataType::List(Arc::new(Field::new("element", header, true)))
 }
 
 /// The row limit of a trigger: the smaller of `maxOffsetsPerTrigger` and the coordinator's.
@@ -935,16 +930,11 @@ fn unit(split: &SplitId, index: u32, from: i64, to: i64) -> ReadUnit {
     let mut descriptor = [0; 16];
     descriptor[..8].copy_from_slice(&from.to_le_bytes());
     descriptor[8..].copy_from_slice(&to.to_le_bytes());
-    ReadUnit {
-        split: split.clone(),
-        index,
-        version: UNIT_VERSION,
-        descriptor: Arc::from(descriptor.as_slice()),
-    }
+    ReadUnit::new(split.clone(), index, UNIT_VERSION, &descriptor)
 }
 
 /// Spark's error when `startingOffsets` does not name the partitions read.
-fn offsets_mismatch(specified: &[Tp], assigned: &[Tp]) -> KrishivError {
+fn offsets_mismatch(specified: &[Tp], assigned: &[Tp]) -> ConnectorError {
     let reason = format!(
         "If startingOffsets contains specific offsets, you must specify all TopicPartitions.\n\
          Use -1 for latest, -2 for earliest, if you don't care.\n\
@@ -957,7 +947,7 @@ fn offsets_mismatch(specified: &[Tp], assigned: &[Tp]) -> KrishivError {
 
 /// Spark's `KAFKA_TIMESTAMP_OFFSET_DOES_NOT_MATCH_ASSIGNED`, whose class has no SQLSTATE, as the
 /// option's error.
-fn timestamps_mismatch(specified: &[Tp], assigned: &[Tp]) -> KrishivError {
+fn timestamps_mismatch(specified: &[Tp], assigned: &[Tp]) -> ConnectorError {
     let reason = format!(
         "Partitions specified for Kafka timestamp based start offsets don't match what are \
          assigned. Maybe topic partitions are created \nor deleted while the query is running, or \
@@ -984,11 +974,11 @@ pub(crate) fn scala_set(tps: &[Tp]) -> String {
     format!("{prefix}({})", names(tps).join(", "))
 }
 
-fn initial_not_found(tp: &Tp) -> KrishivError {
-    KafkaDataLossInitialOffsetNotFoundForPartitions {
-        partitions: scala_set(std::slice::from_ref(tp)),
-    }
-    .into()
+fn initial_not_found(tp: &Tp) -> ConnectorError {
+    data_loss(
+        "INITIAL_OFFSET_NOT_FOUND_FOR_PARTITIONS",
+        &[("partitions", &scala_set(std::slice::from_ref(tp)))],
+    )
 }
 
 pub(crate) fn parse_split(split: &SplitId) -> Result<Tp> {
@@ -1037,13 +1027,6 @@ fn decode_unit(unit: &ReadUnit) -> Result<(i64, i64)> {
 pub(crate) fn unknown_partition(e: &KrafkaError) -> bool {
     matches!(e, KrafkaError::UnknownTopic { .. })
         || matches!(e, KrafkaError::Broker { code, .. } if *code == ErrorCode::UnknownTopicOrPartition)
-}
-
-pub(crate) fn internal(message: &str) -> KrishivError {
-    InternalError {
-        message: message.to_owned(),
-    }
-    .into()
 }
 
 #[cfg(test)]
