@@ -123,6 +123,10 @@ telemetry-otlp = [
     "dep:tracing-subscriber",
 ]
 
+# EN-B1 (experimental): the HTTP sender of the event file (`events/http.rs`), over the reqwest + rustls the OIDC and OTLP
+# features already use. Not in any release feature list until the receiving route exists.
+events-http = ["dep:reqwest", "dep:url"]
+
 # Structured JSON logs with the query's ids and a per-callsite rate limit (`logging.rs`).
 telemetry-logs = [
     "dep:thiserror",

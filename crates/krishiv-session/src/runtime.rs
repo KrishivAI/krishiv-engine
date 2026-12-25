@@ -453,7 +453,7 @@ impl EngineRuntime {
             }
             None => None,
         };
-        let events = Arc::new(Self::event_bus(&config, sinks));
+        let events = Arc::new(Self::event_bus(&config, sinks)?);
         let interval = config
             .get(&krishiv_common::config::EVENTS_PROGRESS_INTERVAL)
             .and_then(krishiv_common::config::ConfigValue::as_duration)
@@ -1004,7 +1004,7 @@ impl EngineRuntime {
     fn event_bus(
         config: &Config,
         sinks: Vec<Arc<dyn crate::events::EventSink>>,
-    ) -> crate::events::EventBus {
+    ) -> Result<crate::events::EventBus, KrishivError> {
         use krishiv_common::config as c;
         let bus = crate::events::EventBus::new(
             config
@@ -1041,10 +1041,43 @@ impl EngineRuntime {
                     .unwrap_or(8),
             )));
         }
+        Self::register_http_sender(config, &bus)?;
         for sink in sinks {
             bus.register(sink);
         }
-        bus
+        Ok(bus)
+    }
+
+    /// The HTTP sender of the event file, registered after the file sink so the bus flushes the file first.
+    #[cfg(feature = "events-http")]
+    fn register_http_sender(
+        config: &Config,
+        bus: &crate::events::EventBus,
+    ) -> Result<(), KrishivError> {
+        if let Some(settings) = crate::events::http::Settings::from_config(config)? {
+            let sink = crate::events::http::HttpSink::start(settings)?;
+            bus.set_http_counters(Arc::clone(sink.counters()));
+            bus.register(Arc::new(sink));
+        }
+        Ok(())
+    }
+
+    /// Without the `events-http` feature an enabled sender is a startup error, never silently off.
+    #[cfg(not(feature = "events-http"))]
+    fn register_http_sender(
+        config: &Config,
+        _bus: &crate::events::EventBus,
+    ) -> Result<(), KrishivError> {
+        if krishiv_common::experimental::is_enabled(config, "events.http") {
+            return Err(KrishivError::from(
+                krishiv_common::error::KrishivInvalidConfigValue {
+                    value: "'true'".to_owned(),
+                    key: "\"krishiv.experimental.events.http\"".to_owned(),
+                    reason: "this build has no `events-http` feature".to_owned(),
+                },
+            ));
+        }
+        Ok(())
     }
 
     /// Registers the engine gauges on the runtime's registry: closures over
@@ -1062,6 +1095,29 @@ impl EngineRuntime {
             let events = Arc::clone(self.history.events());
             metrics.add_gauge("krishiv.events.dropped", Vec::new(), move || {
                 Some(events.dropped_total())
+            })?;
+        }
+        if let Some(http) = self.history.events().http_counters() {
+            use std::sync::atomic::Ordering::Relaxed;
+            let c = Arc::clone(http);
+            metrics.add_gauge("krishiv.events.http.sent", Vec::new(), move || {
+                Some(c.sent.load(Relaxed))
+            })?;
+            let c = Arc::clone(http);
+            metrics.add_gauge("krishiv.events.http.rejected", Vec::new(), move || {
+                Some(c.rejected.load(Relaxed))
+            })?;
+            let c = Arc::clone(http);
+            metrics.add_gauge("krishiv.events.http.lost_segments", Vec::new(), move || {
+                Some(c.lost_segments.load(Relaxed))
+            })?;
+            let c = Arc::clone(http);
+            metrics.add_gauge("krishiv.events.http.lag_bytes", Vec::new(), move || {
+                Some(c.lag_bytes.load(Relaxed))
+            })?;
+            let c = Arc::clone(http);
+            metrics.add_gauge("krishiv.events.http.last_success", Vec::new(), move || {
+                Some(c.last_success_ms.load(Relaxed))
             })?;
         }
         {
