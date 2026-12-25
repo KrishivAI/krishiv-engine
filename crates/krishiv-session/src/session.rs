@@ -29,8 +29,7 @@ use krishiv_exec::{
     ExecConfig, Executor, MetricsSnapshot, QueryContext, QueryId, Scheduler, WorkloadClass,
 };
 use krishiv_io::{
-    DirectoryWrite, IoScheduler, SaveMode, StoreId, StoreRegistry, is_spark_file_source,
-    parse_object_url,
+    DirectoryWrite, IoScheduler, SaveMode, StoreId, is_spark_file_source, parse_object_url,
 };
 use krishiv_memory::{MemoryPool, RelationStore, SpillConfig, SpillManager, SpillScope};
 use krishiv_plan::analyzer::QueryContext as PlanQueryContext;
@@ -1210,21 +1209,6 @@ impl Session {
             .io
             .context()
             .with_principal(Arc::clone(&self.state.principal))
-    }
-
-    /// The directory relative paths are resolved from.
-    pub(crate) fn cwd(&self) -> &str {
-        &self.state.cwd
-    }
-
-    /// A store registry reading with this session's credential scope (E15).
-    pub(crate) fn scoped_stores(&self, config: &Arc<Config>) -> Arc<StoreRegistry> {
-        Arc::new(
-            self.state
-                .runtime
-                .query_stores(Arc::clone(config))
-                .with_cache_scope(self.credential_scope()),
-        )
     }
 
     /// The analysis inputs of one query.
