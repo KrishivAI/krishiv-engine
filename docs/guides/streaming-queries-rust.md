@@ -8,8 +8,8 @@ The Rust API has Spark's `readStream` and `writeStream` as `Session::read_stream
 names, defaults and checks follow Spark 4.2.
 
 This is a preview. A query runs in your process, with a temporary checkpoint: **after a restart it begins again from the
-start of its source.** Do not use it yet where a restart must lose or repeat nothing. The Python package, SQL and the
-JavaScript package cannot start a streaming query yet.
+start of its source.** Do not use it yet where a restart must lose or repeat nothing. The Python package has the
+[same preview](streaming-queries-python.md); SQL and the JavaScript package cannot start a streaming query yet.
 
 Build with the `streaming` feature, which is off by default:
 

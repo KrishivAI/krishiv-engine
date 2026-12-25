@@ -304,7 +304,6 @@ def test_same_semantics(df) -> None:
     "call",
     [
         lambda df: df.inputFiles(),
-        lambda df: df.writeStream,
         lambda df: df.withWatermark("a", "1 minute"),
         lambda df: df.dropDuplicatesWithinWatermark(),
     ],
@@ -393,7 +392,7 @@ def test_active_session() -> None:
 
 @pytest.mark.parametrize(
     "name",
-    ["readStream", "streams", "tvf"],
+    ["tvf"],
 )
 def test_session_properties_the_engine_lacks_are_not_implemented(spark: SparkSession, name: str) -> None:
     with pytest.raises(errors.PySparkNotImplementedError, match="NOT_IMPLEMENTED"):
@@ -415,8 +414,10 @@ def test_session_udtf_is_an_unsupported_attribute(spark: SparkSession) -> None:
     assert hasattr(spark, "udtf") is False
 
 
-def test_write_stream_is_an_attribute_error_too(df) -> None:
-    assert hasattr(df, "writeStream") is False
+def test_write_stream_of_a_batch_frame_is_an_analysis_error(df) -> None:
+    with pytest.raises(errors.AnalysisException) as caught:
+        _ = df.writeStream
+    assert caught.value.getCondition() == "WRITE_STREAM_NOT_ALLOWED"
 
 
 @pytest.mark.parametrize(

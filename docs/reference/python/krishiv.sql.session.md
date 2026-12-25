@@ -511,10 +511,10 @@ def read(self) -> DataFrameReader
 
 ```python
 @property
-def readStream(self) -> Any
+def readStream(self) -> DataStreamReader
 ```
 
-Not available: streaming reads are not part of 0.3 (`NOT_IMPLEMENTED`).
+Reads a stream as a streaming `DataFrame`, as `pyspark.sql.SparkSession.readStream`.
 
 ### `removeTag`
 
@@ -571,10 +571,10 @@ Ends this session; the next `getOrCreate` makes a new one.
 
 ```python
 @property
-def streams(self) -> Any
+def streams(self) -> StreamingQueryManager
 ```
 
-Not available: streaming queries are not part of 0.3 (`NOT_IMPLEMENTED`).
+The streaming queries of this session, as `pyspark.sql.SparkSession.streams`.
 
 ### `table`
 

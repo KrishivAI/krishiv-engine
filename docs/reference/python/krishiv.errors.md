@@ -451,6 +451,14 @@ def stopIndex(self) -> int
 def summary(self) -> str
 ```
 
+## `StreamingQueryException`
+
+```python
+class StreamingQueryException(PySparkException)
+```
+
+A streaming query that ended with an error, as `pyspark.errors.StreamingQueryException`.
+
 ## `UnknownException`
 
 ```python

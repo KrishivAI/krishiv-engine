@@ -1,0 +1,361 @@
+# SPDX-License-Identifier: Apache-2.0
+"""``spark.readStream``, ``df.writeStream`` and ``spark.streams``.
+
+The error classes, the return values and the texts are those of a PySpark 4.3.0 run, except
+where a test says that the engine cannot run something yet (``KRISHIV_UNSUPPORTED_FEATURE``).
+"""
+
+from __future__ import annotations
+
+import threading
+import uuid
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import pytest
+
+from krishiv import errors
+from krishiv.sql import DataFrame, Row, SparkSession
+from krishiv.sql.streaming import StreamingQuery, StreamingQueryException
+
+#: Long enough for a busy machine; a passing test never waits this long.
+WAIT = 60
+
+
+@pytest.fixture
+def spark() -> Iterator[SparkSession]:
+    session = SparkSession.builder.getOrCreate()
+    yield session
+    for query in session.streams.active:
+        query.stop()
+    session.streams.resetTerminated()
+
+
+@pytest.fixture
+def ticks(spark: SparkSession) -> DataFrame:
+    return spark.readStream.format("rate-micro-batch").option("rowsPerBatch", 5).load()
+
+
+def condition(caught: pytest.ExceptionInfo[errors.PySparkException]) -> str | None:
+    return caught.value.getCondition()
+
+
+def test_is_streaming(spark: SparkSession, ticks: DataFrame) -> None:
+    assert ticks.isStreaming is True
+    assert ticks.filter("value > 1").select("value").isStreaming is True
+    assert spark.range(3).isStreaming is False
+    assert ticks.columns == ["timestamp", "value"]
+
+
+def test_memory_sink_holds_the_rows_of_the_processed_batches(spark: SparkSession, ticks: DataFrame) -> None:
+    query = ticks.filter("value % 2 = 0").select("value").writeStream.format("memory").queryName("py_evens").start()
+    first_batch = threading.Event()
+    for _ in range(WAIT * 20):
+        if query.lastProgress is not None:
+            first_batch.set()
+            break
+        first_batch.wait(0.05)
+    assert first_batch.is_set()
+    query.stop()
+    values = [r.value for r in spark.sql("SELECT value FROM py_evens ORDER BY value").collect()]
+    assert values[:3] == [0, 2, 4]
+    assert values == list(range(0, 2 * len(values), 2))
+
+
+def test_query_handle(spark: SparkSession, ticks: DataFrame) -> None:
+    seen = threading.Event()
+    query = ticks.writeStream.queryName("handle").foreachBatch(lambda _df, _id: seen.set()).start()
+    assert seen.wait(WAIT)
+    assert isinstance(query, StreamingQuery)
+    assert query.name == "handle"
+    assert uuid.UUID(query.id) != uuid.UUID(query.runId)
+    assert query.isActive is True
+    assert query.exception() is None
+    assert set(query.status) == {"message", "isDataAvailable", "isTriggerActive"}
+    assert query.awaitTermination(0.05) is False
+    assert [q.id for q in spark.streams.active] == [query.id]
+    found = spark.streams.get(query.id)
+    assert found is not None
+    assert found.runId == query.runId
+    query.stop()
+    assert query.isActive is False
+    assert query.awaitTermination() is None
+    assert query.awaitTermination(1) is True
+    assert spark.streams.active == []
+    assert spark.streams.get(query.id) is None
+
+
+def test_progress(ticks: DataFrame) -> None:
+    third = threading.Event()
+    query = ticks.writeStream.foreachBatch(lambda _df, i: third.set() if i == 2 else None).start()
+    assert third.wait(WAIT)
+    query.stop()
+    progress = query.recentProgress
+    assert [p["batchId"] for p in progress][:2] == [0, 1]
+    last = query.lastProgress
+    assert last is not None
+    assert last["id"] == query.id
+    assert last["runId"] == query.runId
+    assert last["name"] is None
+    assert last["batchDuration"] >= 0
+    assert last["timestamp"].endswith("Z")
+
+
+def test_explain_prints_the_physical_plan(ticks: DataFrame, capsys: pytest.CaptureFixture[str]) -> None:
+    query = ticks.writeStream.format("noop").start()
+    query.explain()
+    query.stop()
+    assert "Physical Plan" in capsys.readouterr().out
+
+
+def test_foreach_batch_gets_a_batch_frame_and_its_number(ticks: DataFrame) -> None:
+    got: list[tuple[int, list[int], bool]] = []
+    second = threading.Event()
+
+    def sink(batch: DataFrame, batch_id: int) -> None:
+        got.append((batch_id, sorted(r.value for r in batch.collect()), batch.isStreaming))
+        if batch_id == 1:
+            second.set()
+
+    query = ticks.writeStream.foreachBatch(sink).start()
+    assert second.wait(WAIT)
+    query.stop()
+    assert got[:2] == [(0, [0, 1, 2, 3, 4], False), (1, [5, 6, 7, 8, 9], False)]
+
+
+def test_foreach_function(ticks: DataFrame) -> None:
+    rows: list[Row] = []
+    enough = threading.Event()
+
+    def sink(row: Row) -> None:
+        rows.append(row)
+        if len(rows) == 5:
+            enough.set()
+
+    query = ticks.select("value").writeStream.foreach(sink).start()
+    assert enough.wait(WAIT)
+    query.stop()
+    assert sorted(r.value for r in rows[:5]) == [0, 1, 2, 3, 4]
+    assert isinstance(rows[0], Row)
+
+
+class Writer:
+    """A foreach writer that records its calls."""
+
+    def __init__(self, accept: bool, fail: bool) -> None:
+        self.accept, self.fail = accept, fail
+        self.calls: list[object] = []
+        self.closed = threading.Event()
+
+    def open(self, partition_id: int, epoch_id: int) -> bool:
+        self.calls.append(("open", epoch_id))
+        return self.accept
+
+    def process(self, row: Row) -> None:
+        self.calls.append("process")
+        if self.fail:
+            raise ValueError("no thanks")
+
+    def close(self, error: Exception | None) -> None:
+        self.calls.append(("close", error is None))
+        self.closed.set()
+
+
+def test_foreach_writer_open_process_close(ticks: DataFrame) -> None:
+    writer = Writer(accept=True, fail=False)
+    query = ticks.writeStream.foreach(writer).start()
+    assert writer.closed.wait(WAIT)
+    query.stop()
+    first = writer.calls[: writer.calls.index(("close", True)) + 1]
+    assert first[0] == ("open", 0)
+    assert set(first[1:-1]) <= {"process"}
+
+
+def test_foreach_writer_that_declines_gets_no_rows_and_is_closed(ticks: DataFrame) -> None:
+    writer = Writer(accept=False, fail=False)
+    query = ticks.writeStream.foreach(writer).start()
+    assert writer.closed.wait(WAIT)
+    query.stop()
+    assert "process" not in writer.calls
+
+
+def test_foreach_writer_failure_reaches_close_and_ends_the_query(ticks: DataFrame) -> None:
+    writer = Writer(accept=True, fail=True)
+    query = ticks.writeStream.foreach(writer).start()
+    with pytest.raises(StreamingQueryException, match="no thanks") as caught:
+        query.awaitTermination(WAIT)
+    assert condition(caught) == "STREAM_FAILED"
+    assert ("close", False) in writer.calls
+
+
+def test_failed_foreach_batch_ends_the_query(spark: SparkSession, ticks: DataFrame) -> None:
+    def sink(_batch: DataFrame, _id: int) -> None:
+        raise ValueError("sink is full")
+
+    query = ticks.writeStream.foreachBatch(sink).start()
+    with pytest.raises(StreamingQueryException) as caught:
+        query.awaitTermination(WAIT)
+    assert condition(caught) == "STREAM_FAILED"
+    text = str(caught.value)
+    assert text.startswith(f"[STREAM_FAILED] Query [id = {query.id}, runId = {query.runId}] terminated with exception:")
+    assert text.count("[FOREACH_BATCH_USER_FUNCTION_ERROR]") == 1
+    assert "sink is full" in text
+    assert query.isActive is False
+    assert isinstance(query.exception(), StreamingQueryException)
+    with pytest.raises(StreamingQueryException, match="sink is full"):
+        spark.streams.awaitAnyTermination(WAIT)
+    spark.streams.resetTerminated()
+    assert spark.streams.awaitAnyTermination(0) is False
+
+
+def test_the_last_of_foreach_and_foreach_batch_wins(ticks: DataFrame) -> None:
+    rows: list[Row] = []
+    batch = threading.Event()
+    query = ticks.writeStream.foreach(rows.append).foreachBatch(lambda _df, _id: batch.set()).start()
+    assert batch.wait(WAIT)
+    query.stop()
+    assert rows == []
+
+
+def test_two_active_queries_cannot_share_a_name(ticks: DataFrame) -> None:
+    writer = ticks.writeStream.format("noop").queryName("twice")
+    query = writer.start()
+    with pytest.raises(errors.IllegalArgumentException, match="Cannot start query with name twice as a query with"):
+        writer.start()
+    query.stop()
+
+
+@pytest.mark.parametrize("trigger", [{"once": True}, {"availableNow": True}])
+def test_a_bounded_trigger_ends_by_itself(ticks: DataFrame, trigger: dict[str, Any]) -> None:
+    batches: list[int] = []
+    query = ticks.writeStream.trigger(**trigger).foreachBatch(lambda _df, i: batches.append(i)).start()
+    assert query.awaitTermination(WAIT) is True
+    assert batches[0] == 0
+
+
+@pytest.mark.parametrize(
+    "text", ["10 seconds", "interval 2 minutes", "1.5 seconds", "1 day 2 hours", "10 MILLISECONDS", "0 seconds"]
+)
+def test_trigger_intervals_spark_takes(ticks: DataFrame, text: str) -> None:
+    writer = ticks.writeStream
+    assert writer.trigger(processingTime=text) is writer
+
+
+@pytest.mark.parametrize(
+    ("trigger", "cls", "expected"),
+    [
+        ({"processingTime": "1 month"}, errors.IllegalArgumentException, "_LEGACY_ERROR_TEMP_3262"),
+        ({"processingTime": "-1 second"}, errors.IllegalArgumentException, None),
+        ({"processingTime": "abc"}, errors.PySparkException, "INVALID_INTERVAL_FORMAT.UNRECOGNIZED_NUMBER"),
+        ({"processingTime": "5"}, errors.PySparkException, "INVALID_INTERVAL_FORMAT.MISSING_UNIT"),
+        ({"processingTime": " "}, errors.PySparkValueError, "VALUE_NOT_NON_EMPTY_STR"),
+        ({"once": False}, errors.PySparkValueError, "VALUE_NOT_ALLOWED"),
+        ({"availableNow": False}, errors.PySparkValueError, "VALUE_NOT_ALLOWED"),
+        ({}, errors.PySparkValueError, "ONLY_ALLOW_SINGLE_TRIGGER"),
+        ({"once": True, "availableNow": True}, errors.PySparkValueError, "ONLY_ALLOW_SINGLE_TRIGGER"),
+    ],
+)
+def test_trigger_refusals(
+    ticks: DataFrame, trigger: dict[str, Any], cls: type[errors.PySparkException], expected: str | None
+) -> None:
+    with pytest.raises(cls) as caught:
+        ticks.writeStream.trigger(**trigger)
+    assert condition(caught) == expected
+
+
+@pytest.mark.parametrize(
+    ("call", "cls", "expected"),
+    [
+        (lambda s, d: d.collect(), errors.AnalysisException, "_LEGACY_ERROR_TEMP_3102"),
+        (lambda s, d: s.range(1).writeStream, errors.AnalysisException, "WRITE_STREAM_NOT_ALLOWED"),
+        (
+            lambda s, d: d.writeStream.outputMode("xx").format("noop").start(),
+            errors.IllegalArgumentException,
+            "STREAMING_OUTPUT_MODE.INVALID",
+        ),
+        (lambda s, d: d.writeStream.queryName(""), errors.PySparkValueError, "VALUE_NOT_NON_EMPTY_STR"),
+        (lambda s, d: s.readStream.load(" "), errors.PySparkValueError, "VALUE_NOT_NON_EMPTY_STR"),
+        (lambda s, d: s.readStream.table(1), errors.PySparkTypeError, "NOT_STR"),
+        (lambda s, d: s.streams.awaitAnyTermination(-1), errors.PySparkValueError, "VALUE_NOT_POSITIVE"),
+        (lambda s, d: s.streams.awaitAnyTermination("x"), errors.PySparkValueError, "VALUE_NOT_POSITIVE"),
+    ],
+)
+def test_refusals(
+    spark: SparkSession,
+    ticks: DataFrame,
+    call: Callable[[SparkSession, DataFrame], object],
+    cls: type[errors.PySparkException],
+    expected: str,
+) -> None:
+    with pytest.raises(cls) as caught:
+        call(spark, ticks)
+    assert condition(caught) == expected
+
+
+@pytest.mark.parametrize("timeout", [0, -1, "x"])
+def test_await_termination_wants_a_positive_timeout(ticks: DataFrame, timeout: object) -> None:
+    query = ticks.writeStream.format("noop").start()
+    with pytest.raises(errors.PySparkValueError) as caught:
+        query.awaitTermination(timeout)  # ty: ignore[invalid-argument-type]
+    query.stop()
+    assert condition(caught) == "VALUE_NOT_POSITIVE"
+    assert caught.value.getMessageParameters() == {"arg_name": "timeout", "arg_value": type(timeout).__name__}
+
+
+def test_get_wants_a_uuid(spark: SparkSession) -> None:
+    with pytest.raises(errors.IllegalArgumentException, match="Invalid UUID string: nope"):
+        spark.streams.get("nope")
+
+
+def test_foreach_wants_callable_attributes(ticks: DataFrame) -> None:
+    class Bad:
+        process = 1
+
+    with pytest.raises(errors.PySparkAttributeError) as caught:
+        ticks.writeStream.foreach(Bad())
+    assert condition(caught) == "ATTRIBUTE_NOT_CALLABLE"
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda s, d: s.readStream.name("src"),
+        lambda s, d: s.readStream.changes("t"),
+        lambda s, d: d.writeStream.clusterBy("value"),
+        lambda s, d: s.streams.addListener(None),
+        lambda s, d: s.streams.removeListener(None),
+    ],
+)
+def test_calls_the_engine_lacks_are_not_implemented(
+    spark: SparkSession, ticks: DataFrame, call: Callable[[SparkSession, DataFrame], object]
+) -> None:
+    with pytest.raises(errors.PySparkNotImplementedError) as caught:
+        call(spark, ticks)
+    assert condition(caught) == "NOT_IMPLEMENTED"
+
+
+def test_what_the_runtime_cannot_run_yet_is_refused_at_start(ticks: DataFrame, tmp_path) -> None:
+    writer = ticks.writeStream.format("noop").option("checkpointLocation", str(tmp_path / "ckpt"))
+    with pytest.raises(errors.PySparkException) as caught:
+        writer.start()
+    assert condition(caught) == "KRISHIV_UNSUPPORTED_FEATURE"
+
+
+def test_an_observation_on_a_stream_is_refused_at_the_call(ticks: DataFrame) -> None:
+    from krishiv.sql import Observation
+    from krishiv.sql import functions as sf
+
+    with pytest.raises(errors.IllegalArgumentException) as e:
+        ticks.observe(Observation("on_stream"), sf.count(sf.lit(1)).alias("n"))
+    assert e.value.getCondition() is None
+    assert str(e.value).startswith("Observation does not support streaming Datasets.This is because")
+
+
+def test_an_observation_by_name_keeps_the_frame_a_stream_and_cannot_run_yet(ticks: DataFrame) -> None:
+    from krishiv.sql import functions as sf
+
+    observed = ticks.observe("by_name", sf.count(sf.lit(1)).alias("n"))
+    assert observed.isStreaming is True
+    with pytest.raises(errors.PySparkException) as e:
+        observed.writeStream.format("noop").start()
+    assert condition(e) == "KRISHIV_UNSUPPORTED_FEATURE"
