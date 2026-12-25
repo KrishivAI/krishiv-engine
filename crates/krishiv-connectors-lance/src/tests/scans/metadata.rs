@@ -72,7 +72,9 @@ async fn a_row_is_known_by_its_fragment_and_place() {
 
     let second = 1_i64 << 32;
     let expected = |a: i64, address: i64, fragment: i64| {
-        [address, address, fragment, 1, 1, a].map(Some).to_vec()
+        let versions = [None, None];
+        let place = [address, address, fragment].map(Some);
+        [&place[..], &versions, &[Some(a)]].concat()
     };
     let expected = [
         expected(0, 0, 0),
@@ -92,6 +94,36 @@ async fn a_row_is_known_by_its_fragment_and_place() {
 }
 
 #[tokio::test]
+async fn a_table_with_stable_row_ids_knows_the_versions_of_its_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let params = WriteParams {
+        data_storage_version: Some(LanceFileVersion::V2_3),
+        session: Some(lance_session(&local(), dir.path())),
+        enable_stable_row_ids: true,
+        ..Default::default()
+    };
+    let first = batch(0..2);
+    let schema = first.schema();
+    InsertBuilder::new(url(dir.path()).as_str())
+        .with_params(&params)
+        .execute_stream(RecordBatchIterator::new([Ok(first)], schema))
+        .await
+        .unwrap();
+    write(dir.path(), batch(2..4)).await;
+    let table = plan(dir.path(), LanceRef::Latest, nowhere()).await.unwrap();
+
+    let columns: [&[&str]; 4] = [
+        &["_rowid"],
+        &["_row_created_at_version"],
+        &["_row_last_updated_at_version"],
+        &["a"],
+    ];
+    let read = run(&table, Some(&columns), &query()).await.unwrap();
+    let expected = [[0, 1, 1, 0], [1, 1, 1, 1], [2, 2, 2, 2], [3, 2, 2, 3]];
+    assert_eq!(rows(&read), expected.map(|row| row.map(Some).to_vec()));
+}
+
+#[tokio::test]
 async fn deleted_rows_leave_the_places_of_the_others() {
     let dir = tempfile::tempdir().unwrap();
     delete(&write(dir.path(), batch(10..15)).await, &[0, 2]).await;
@@ -108,12 +140,13 @@ async fn a_selective_filter_keeps_the_places_of_its_rows() {
     let table = wide(dir.path()).await;
     let path = |c: &str| ColumnPath(vec![c.to_owned()]);
     let pushdowns = ScanPushdowns {
-        projection: Some(vec![path("_rowid"), path("a")]),
+        projection: Some(vec![path("_rowid"), path("a"), path("t")]),
         filters: vec![on_a(CmpOp::Eq, 5_000, RowLevel::Full)],
         ..ScanPushdowns::default()
     };
+    // The wide `t` makes reading `a` first worthwhile; its text is the number of `a`.
     let read = run_with(&table, pushdowns, &query()).await.unwrap();
-    assert_eq!(rows(&read), [[Some(5_000), Some(5_000)]]);
+    assert_eq!(rows(&read), [[Some(5_000); 3]]);
 }
 
 #[tokio::test]

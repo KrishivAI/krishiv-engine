@@ -403,7 +403,8 @@ impl LanceSource {
             )
             .with_base_schedulers(global.schedulers.clone())
             .with_reader_priority(u32::try_from(index).unwrap_or(u32::MAX));
-        let whole = reading(config.clone(), &self.schemas.metadata);
+        let stable = table.manifest().uses_stable_row_ids();
+        let whole = reading(config.clone(), &self.schemas.metadata, stable);
         let batch_size = self
             .table
             .batch_size
