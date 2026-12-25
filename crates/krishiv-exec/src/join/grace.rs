@@ -36,6 +36,7 @@ use krishiv_types::batch::Batch;
 use super::block::block_chunks;
 use super::build::BuildGlobal;
 use super::keys::{Hashing, MAX_DEPTH, PARTITIONS};
+use super::output_cap::OutputCap;
 use super::probe::{Cursor, Tables};
 use super::table::{JoinTable, RowArena, key_bytes};
 use super::{Counter, Shared, take_batch};
@@ -896,7 +897,11 @@ pub(crate) async fn step(
     let built = build
         .built()
         .ok_or_else(|| internal("hash join probed before its build".to_owned()))?;
-    let (hashing, limit) = (&build.hashing, ctx.query().config().batch_size.max(1));
+    let hashing = &build.hashing;
+    let cap = OutputCap::new(
+        ctx.query().config().batch_size,
+        ctx.query().pool().effective_limit(),
+    );
     let partition = ctx.partition();
     if let Some((merge, _held)) = &mut st.merge {
         if let Some(out) = merge.step(shared, hashing, ctx).await? {
@@ -916,7 +921,7 @@ pub(crate) async fn step(
         if let Some((p, from)) = &mut st.emitting {
             let table = tables.get(*p).and_then(Option::as_ref);
             let (out, done) = match table {
-                Some(t) => super::probe::emit_build(shared, hashing.rows(), t, from, limit)?,
+                Some(t) => super::probe::emit_build(shared, hashing.rows(), t, from, cap)?,
                 None => (None, true),
             };
             if done {
@@ -928,7 +933,7 @@ pub(crate) async fn step(
     if let Some(a) = &mut st.active {
         if let Some(from) = &mut a.emit {
             let (out, done) =
-                super::probe::emit_build(shared, hashing.rows(), &a.table, from, limit)?;
+                super::probe::emit_build(shared, hashing.rows(), &a.table, from, cap)?;
             if done {
                 end_partition(st, ctx);
             }
@@ -936,7 +941,7 @@ pub(crate) async fn step(
         }
         if let Some(c) = &mut a.cursor {
             let tables = Tables::Single(&a.table);
-            let (out, done) = c.next(shared, &tables, limit, partition)?;
+            let (out, done) = c.next(shared, &tables, cap, partition)?;
             if done {
                 a.cursor = None;
             }
