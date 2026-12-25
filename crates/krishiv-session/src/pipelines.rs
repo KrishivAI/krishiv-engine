@@ -608,6 +608,8 @@ fn unsupported(feature: &str) -> KrishivError {
 }
 
 #[cfg(test)]
+mod shared_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
 

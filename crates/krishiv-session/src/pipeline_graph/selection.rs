@@ -9,14 +9,15 @@ use krishiv_sql::ParserOptions;
 
 use super::{GraphName, NameScope, parse_name};
 
-/// The datasets a run updates.
+/// The datasets a run updates. A run also refreshes every dataset that reads a selected one, so a
+/// selection never leaves the pipeline out of step; Spark refreshes only the named ones.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunSelection {
     /// Every dataset, from where the last run stopped.
     Refresh,
     /// Every dataset, reset and recomputed.
     FullRefresh,
-    /// Only the named datasets; one of the two sets may be empty, never both.
+    /// The named datasets and those downstream of them; one of the two sets may be empty, never both.
     Datasets {
         /// The datasets to update.
         refresh: BTreeSet<GraphName>,

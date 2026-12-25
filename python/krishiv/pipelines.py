@@ -598,7 +598,8 @@ class PipelinePlan:
     """What a pipeline's definitions change, member by member (:meth:`Pipeline.dry_run`)."""
 
     pipeline_id: str | None
-    version: int
+    #: The deployed version; ``None`` when nothing was deployed yet, as in a first dry run.
+    version: int | None
     members: list[MemberPlan]
 
 

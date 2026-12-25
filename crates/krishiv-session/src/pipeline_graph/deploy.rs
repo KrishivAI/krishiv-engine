@@ -412,6 +412,30 @@ mod tests {
     }
 
     #[test]
+    fn a_start_is_the_pipelines_clients_unless_made_by_hand() {
+        let text = "CREATE MATERIALIZED VIEW a AS SELECT 1 AS x;";
+        let client = start(text, RunSelection::Refresh, false).unwrap();
+        assert_eq!(client.deploy.surface, Surface::Sdp);
+        assert_eq!(client.deploy.display_name, None);
+        assert!(!client.deploy.force);
+        assert_eq!(client.run.unwrap().trigger, RunTrigger::Sdp);
+
+        let by_hand = start(text, RunSelection::Refresh, false)
+            .unwrap()
+            .by_hand()
+            .named(Some("daily".to_owned()))
+            .forced(true);
+        assert_eq!(by_hand.deploy.surface, Surface::Api);
+        assert_eq!(by_hand.deploy.display_name.as_deref(), Some("daily"));
+        assert!(by_hand.deploy.force);
+        assert_eq!(by_hand.run.unwrap().trigger, RunTrigger::Manual);
+
+        let dry = start(text, RunSelection::Refresh, true).unwrap().by_hand();
+        assert_eq!(dry.deploy.surface, Surface::Api);
+        assert!(dry.run.is_none());
+    }
+
+    #[test]
     fn a_graph_that_cannot_run_is_refused() {
         let refused = |text| class(start(text, RunSelection::Refresh, true));
         assert_eq!(
