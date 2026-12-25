@@ -18,7 +18,7 @@ const CREATE: &str = "CREATE TABLE lake.db.t (id BIGINT, name STRING) USING iceb
 const READ: &str = "SELECT id, name FROM lake.db.t ORDER BY id";
 
 /// A session over `dir/catalog.db` that writes, with `warehouse` when given.
-fn lake(dir: &Path, warehouse: Option<&str>) -> Session {
+pub(super) fn lake(dir: &Path, warehouse: Option<&str>) -> Session {
     let u = uri(dir);
     let mut settings = vec![
         ("krishiv.catalog.lake.type", "sql"),
@@ -29,7 +29,7 @@ fn lake(dir: &Path, warehouse: Option<&str>) -> Session {
     session(DeclMode::Embedded, &settings, &[])
 }
 
-fn warehouse(dir: &Path) -> String {
+pub(super) fn warehouse(dir: &Path) -> String {
     format!("file://{}/wh", dir.display())
 }
 
@@ -39,7 +39,7 @@ fn file(dir: &Path) -> IcebergSqlCatalog {
 }
 
 /// Where the current metadata file of `namespace.table` is.
-fn metadata(dir: &Path, namespace: &[&str], table: &str) -> String {
+pub(super) fn metadata(dir: &Path, namespace: &[&str], table: &str) -> String {
     file(dir)
         .load_table(&ns(namespace), table)
         .unwrap()
@@ -381,4 +381,106 @@ fn a_catalog_file_of_spark_takes_ddl_and_appends() {
         "ALTER TABLE lake.krishiv.old_name RENAME TO krishiv.new_name",
     );
     ok(&s, "DROP TABLE lake.krishiv.gone");
+}
+
+/// CTAS, `REPLACE TABLE`, `CREATE OR REPLACE TABLE` and RTAS, with the rows each leaves.
+#[test]
+fn ctas_and_replace_write_the_table_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = lake(dir.path(), Some(&warehouse(dir.path())));
+    ok(&s, "CREATE SCHEMA lake.db");
+    ok(
+        &s,
+        "CREATE TABLE lake.db.src (id BIGINT, name STRING) USING iceberg",
+    );
+    ok(&s, "INSERT INTO lake.db.src VALUES (1, 'a'), (2, 'b')");
+    ok(
+        &s,
+        "CREATE TABLE lake.db.t USING iceberg AS SELECT id, name FROM lake.db.src",
+    );
+    assert_eq!(rows(&s, READ), pairs(&[(1, "a"), (2, "b")]));
+    ok(&s, "INSERT INTO lake.db.t VALUES (3, 'c')");
+    // The replacement may read the table it replaces.
+    ok(
+        &s,
+        "REPLACE TABLE lake.db.t USING iceberg AS SELECT id + 1 AS id, name FROM lake.db.t WHERE id > 1",
+    );
+    assert_eq!(rows(&s, READ), pairs(&[(3, "b"), (4, "c")]));
+    ok(
+        &s,
+        "CREATE OR REPLACE TABLE lake.db.t (name STRING, id BIGINT) USING iceberg",
+    );
+    assert_eq!(rows(&s, READ), pairs(&[]));
+    ok(&s, "INSERT INTO lake.db.t VALUES ('d', 5)");
+    assert_eq!(rows(&s, READ), pairs(&[(5, "d")]));
+    ok(
+        &s,
+        "CREATE OR REPLACE TABLE lake.db.fresh AS SELECT id, name FROM lake.db.t",
+    );
+    assert_eq!(
+        rows(&s, "SELECT id, name FROM lake.db.fresh"),
+        pairs(&[(5, "d")])
+    );
+}
+
+/// A taken name, a missing table and a missing schema; none changes the catalog.
+#[test]
+fn a_ctas_or_replace_that_cannot_be_done_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = lake(dir.path(), Some(&warehouse(dir.path())));
+    ok(&s, "CREATE SCHEMA lake.db");
+    ok(&s, CREATE);
+    ok(&s, "INSERT INTO lake.db.t VALUES (1, 'a')");
+    let as_select = "USING iceberg AS SELECT 2L AS id, 'b' AS name";
+    for (statement, expected) in [
+        ("CREATE TABLE lake.db.t", "TABLE_OR_VIEW_ALREADY_EXISTS"),
+        ("REPLACE TABLE lake.db.missing", "TABLE_OR_VIEW_NOT_FOUND"),
+        ("REPLACE TABLE lake.nope.t", "TABLE_OR_VIEW_NOT_FOUND"),
+        ("CREATE TABLE lake.nope.t", "SCHEMA_NOT_FOUND"),
+        ("CREATE OR REPLACE TABLE lake.nope.t", "SCHEMA_NOT_FOUND"),
+    ] {
+        assert_eq!(
+            fails(&s, &format!("{statement} {as_select}")),
+            expected,
+            "{statement}"
+        );
+    }
+    ok(
+        &s,
+        &format!("CREATE TABLE IF NOT EXISTS lake.db.t {as_select}"),
+    );
+    assert_eq!(
+        fails(
+            &s,
+            "REPLACE TABLE lake.db.missing (id BIGINT) USING iceberg"
+        ),
+        "TABLE_OR_VIEW_NOT_FOUND"
+    );
+    assert_eq!(rows(&s, READ), pairs(&[(1, "a")]));
+    assert_eq!(file(dir.path()).list_tables(&ns(&["db"])).unwrap(), ["t"]);
+}
+
+/// The UPDATE of the row is refused: the replace fails, the row still names the old table and its rows are read.
+#[test]
+fn a_refused_replace_leaves_the_old_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = lake(dir.path(), Some(&warehouse(dir.path())));
+    ok(&s, "CREATE SCHEMA lake.db");
+    ok(&s, CREATE);
+    ok(&s, "INSERT INTO lake.db.t VALUES (1, 'a')");
+    let before = metadata(dir.path(), &["db"], "t");
+    Connection::open(dir.path().join("catalog.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE UPDATE ON iceberg_tables BEGIN SELECT RAISE(ABORT, 'no'); END;",
+        )
+        .unwrap();
+    for sql in [
+        "REPLACE TABLE lake.db.t (id BIGINT) USING iceberg",
+        "REPLACE TABLE lake.db.t AS SELECT 2L AS id",
+    ] {
+        fails(&s, sql);
+        assert_eq!(metadata(dir.path(), &["db"], "t"), before, "{sql}");
+    }
+    assert_eq!(rows(&s, READ), pairs(&[(1, "a")]));
 }

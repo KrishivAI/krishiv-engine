@@ -440,3 +440,36 @@ fn a_catalog_without_write_refuses_ddl() {
     let wrote = |c: &String| !c.starts_with("Get");
     assert!(!held.calls.iter().any(wrote), "{:?}", held.calls);
 }
+
+/// CTAS, `REPLACE TABLE`, `CREATE OR REPLACE TABLE` and RTAS, with the rows each leaves.
+#[test]
+fn ctas_and_replace_write_the_table_once() {
+    let fake = Fake::start();
+    let s = fake.session();
+    let created = "CREATE TABLE gl.db.t USING iceberg AS SELECT 1L AS id, 'a' AS name";
+    ok(&s, created);
+    ok(&s, "INSERT INTO gl.db.t VALUES (2, 'b')");
+    assert_eq!(rows(&s, READ), pairs(&[(1, "a"), (2, "b")]));
+    assert_eq!(class(&s, created), "TABLE_OR_VIEW_ALREADY_EXISTS");
+    let before = fake.parameter("db", "t", "metadata_location");
+    // The replacement may read the table it replaces.
+    ok(
+        &s,
+        "REPLACE TABLE gl.db.t USING iceberg AS SELECT id + 1 AS id, name FROM gl.db.t",
+    );
+    assert_eq!(rows(&s, READ), pairs(&[(2, "a"), (3, "b")]));
+    assert_eq!(
+        fake.parameter("db", "t", "previous_metadata_location"),
+        before
+    );
+    ok(
+        &s,
+        "CREATE OR REPLACE TABLE gl.db.t (name STRING, id BIGINT) USING iceberg",
+    );
+    assert_eq!(rows(&s, READ), pairs(&[]));
+    assert_eq!(
+        class(&s, "REPLACE TABLE gl.db.missing AS SELECT 1L AS id"),
+        "TABLE_OR_VIEW_NOT_FOUND"
+    );
+    assert_eq!(fake.tables(), [("db".to_owned(), "t".to_owned())]);
+}

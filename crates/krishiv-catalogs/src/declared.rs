@@ -415,10 +415,15 @@ mod metastore_test_tables;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]
+mod replace_tests;
+#[cfg(test)]
 mod rewrite_sort_tests;
 #[cfg(test)]
 #[cfg(all(unix, feature = "sqlite"))]
 mod sql_ddl_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod sql_merge_tests;
 #[cfg(test)]
 #[cfg(all(unix, feature = "sqlite"))]
 mod sql_tests;

@@ -71,7 +71,7 @@ table of the catalog is read-only: `INSERT`, `DELETE`, `UPDATE` and `MERGE` are 
 appends, and two such statements running at once can both insert the same key, as in Spark. A `DELETE` whose condition selects whole data files (by partition or by column statistics) removes them without
 rewriting anything, as Spark does. `USE lake.ns` makes `ns` the current namespace, so bare names resolve there. Not
 yet available: `INSERT ... PARTITION`, a dynamic partition overwrite, `REPLACE WHERE`, a multi-table insert, a writer's
-create, replace or overwrite, and `MERGE INTO` a table whose `write.merge.mode` is `merge-on-read` or whose format
+create, replace or overwrite (the SQL statements below do these), and `MERGE INTO` a table whose `write.merge.mode` is `merge-on-read` or whose format
 version is 3 (refused with `KRISHIV_UNSUPPORTED_FEATURE`). Use Spark for those, or write the table as Delta or Parquet.
 
 On an Iceberg REST catalog, `option.write` also allows `CREATE`, `ALTER` and `DROP SCHEMA`, `CREATE TABLE` and `DROP
@@ -79,8 +79,18 @@ TABLE`. `CREATE TABLE` takes columns, `COMMENT`, `TBLPROPERTIES`, `LOCATION`, `P
 EXISTS`; partition transforms, column comments and column defaults are refused. `DROP SCHEMA` drops only an empty
 schema, with or without `CASCADE`, as Iceberg's Spark catalog does.
 
+These statements work on the Iceberg tables of `sql`, `hive` and `glue` catalogs too, as do `INSERT`, `DELETE`, `UPDATE`
+and `MERGE INTO`.
+
 `CREATE TABLE ... AS SELECT` stages the table, writes the query's rows and creates the table with them in one commit,
 so a failed query leaves no table.
+
+`REPLACE TABLE` and `CREATE OR REPLACE TABLE`, with columns or `AS SELECT`, give an existing table a new schema,
+partitioning and rows in one commit. The table keeps its identity, its history (older snapshots, with the old
+rows, stay in the table) and the properties the statement does not set; a failed query leaves the old table as it was,
+and the query may read the table it replaces. `REPLACE TABLE` needs the table to exist;
+`CREATE OR REPLACE TABLE` creates a missing one. A commit by another writer between the start of the statement and its
+end makes it fail with `KRISHIV_ICEBERG_COMMIT_CONFLICT`: run it again.
 
 ## Declare a catalog
 

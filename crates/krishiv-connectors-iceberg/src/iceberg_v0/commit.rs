@@ -119,6 +119,11 @@ use super::validate::{Validation, validate};
 /// The check named by a conflict whose overwrite found a file to remove no
 /// longer live (Java's `failMissingDeletePaths`).
 pub(crate) const CHECK_MISSING: &str = "files to delete";
+/// The check of a commit that creates or replaces the table ([`CommitTable::commits_once`]).
+pub(super) const CHECK_ONCE: &str = "table definition";
+/// What the conflict of a table that commits once says.
+pub(super) const CHANGED_MEANWHILE: &str = "the table was created, changed or dropped by another \
+                                            writer while the statement ran.";
 /// The check of a metadata-only DELETE whose row filter matches a file a
 /// concurrent commit added only in part.
 pub(crate) const CHECK_PARTIAL: &str = "files matched in part";
@@ -177,6 +182,12 @@ pub(crate) enum CommitOutcome {
 pub(crate) trait CommitTable: Send + Sync {
     /// The table's name, for messages.
     fn name(&self) -> String;
+
+    /// Whether the commit creates or replaces the table: a conflict is then final, and a request
+    /// without an answer is looked for in the table but never sent again.
+    fn commits_once(&self) -> bool {
+        false
+    }
 
     /// Sends one request: `requirements` checked and `updates` applied
     /// atomically ([`CommitOutcome`] has the status mapping).
@@ -578,6 +589,15 @@ impl Loop<'_> {
                         }
                         self.last_answer = reason;
                     }
+                    // The one request of a statement that creates or replaces the table: its base is
+                    // the statement's, so nothing can be rebased (Java's replace transaction).
+                    CommitOutcome::Conflict { .. } if self.table.commits_once() => {
+                        return Err(self.conflict(
+                            &current,
+                            CHECK_ONCE,
+                            CHANGED_MEANWHILE.to_owned(),
+                        ));
+                    }
                     CommitOutcome::Conflict { stale } => {
                         self.last_answer = if stale {
                             "a stale request (the table moved on another branch)".to_owned()
@@ -608,6 +628,10 @@ impl Loop<'_> {
                         self.validate(&m).await?;
                         current = m;
                         continue 'attempts;
+                    }
+                    // Sent again it could replace a commit made since the first request.
+                    Probe::StillUnknown if self.table.commits_once() => {
+                        return Err(End::Exhausted);
                     }
                     Probe::StillUnknown => {}
                 }
@@ -687,7 +711,8 @@ impl Loop<'_> {
                 return Ok(Probe::Found(m));
             }
             self.resolve(&m);
-            if matches!(self.head(&m), Some(head) if head != base) {
+            // The staged table's branch says nothing about the real one's.
+            if !self.table.commits_once() && matches!(self.head(&m), Some(head) if head != base) {
                 return Ok(Probe::Moved(m));
             }
         }
@@ -802,6 +827,9 @@ impl Loop<'_> {
     /// Settles the unresolved attempts whose base the branch has left in
     /// `m`, where this write's snapshot is absent (§7.2.1 step 3).
     fn resolve(&mut self, m: &TableMetadata) {
+        if self.table.commits_once() {
+            return;
+        }
         if let Some(head) = self.head(m) {
             self.unresolved.retain(|base| *base == head);
         }

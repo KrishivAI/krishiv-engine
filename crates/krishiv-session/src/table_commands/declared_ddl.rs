@@ -4,7 +4,10 @@
 //! catalog is current, for a table), and the catalog's write half ([`CatalogWrite`]) makes the
 //! change under the session's principal. A catalog without `option.write` refuses by name.
 //!
-//! Not here, refused by name: `CREATE OR REPLACE`, `CREATE TABLE LIKE`, `ALTER TABLE` other
+//! `REPLACE TABLE` and `CREATE OR REPLACE TABLE` need a catalog that replaces a table in one step
+//! ([`CatalogWrite::replaces_tables`]).
+//!
+//! Not here, refused by name: `CREATE TABLE LIKE`, `ALTER TABLE` other
 //! than `RENAME TO` (the catalog refuses it), `TEMPORARY`, and the clauses a catalog table cannot hold.
 
 use std::collections::BTreeMap;
@@ -167,7 +170,7 @@ impl Session {
         let Some(write) = catalog.as_write() else {
             return Err(refused(&id.catalog, "CREATE TABLE"));
         };
-        if t.or_replace || t.replace_only {
+        if (t.or_replace || t.replace_only) && !write.replaces_tables() {
             return Err(unsupported("CREATE OR REPLACE TABLE in a declared catalog"));
         }
         if t.temporary {
@@ -291,7 +294,11 @@ impl Session {
                     .map_or(p, |c| c.name.clone())
             })
             .collect();
-        let mode = if t.if_not_exists {
+        let mode = if t.replace_only {
+            CreateMode::Replace
+        } else if t.or_replace {
+            CreateMode::CreateOrReplace
+        } else if t.if_not_exists {
             CreateMode::IgnoreIfExists
         } else {
             CreateMode::ErrorIfExists
@@ -302,7 +309,13 @@ impl Session {
         };
         // The staged table is loaded by the analysis that is planned, where the writer looks.
         if let Some(meta) = analysis.env.catalog.stage_declared(info, mode).await? {
-            self.run_declared_write(&analysis, &meta, WriteMode::Append, BTreeMap::new())
+            // Spark writes a replaced table's rows as an overwrite of everything.
+            let write = if mode.replaces() {
+                WriteMode::Truncate
+            } else {
+                WriteMode::Append
+            };
+            self.run_declared_write(&analysis, &meta, write, BTreeMap::new())
                 .await?;
         }
         Ok(Some(self.empty_frame().await?))

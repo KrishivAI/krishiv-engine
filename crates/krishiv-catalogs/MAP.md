@@ -147,8 +147,15 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `src/declared/sql_ddl.rs` (features `session` + `sqlite`) the session DDL of a `sql` catalog with `option.write = true`, after Iceberg's
   `JdbcCatalog`: names keep their case, namespaces nest, a table goes to `<warehouse>/<levels>/<table>`, `DROP TABLE` keeps the files, `PURGE`
   refused, `RENAME TO` one transaction. `sql_ddl_tests.rs`; `tests/scripts/sql_catalog_interop.sh` (PyIceberg and Spark on the same file).
-- `src/declared/iceberg_ddl.rs` (features `hive-session`, `glue-session` or `sqlite`) what CREATE TABLE of `sql_ddl.rs` and `metastore_ddl.rs`
-  share: `table_properties`, `create_iceberg` (the connector's `create_table` on the I/O runtime, `on_io`).
+- `src/declared/iceberg_ddl.rs` (features `hive-session`, `glue-session` or `sqlite`) what CREATE and REPLACE TABLE of `sql_ddl.rs`
+  and `metastore_ddl.rs` share: `table_properties` and `TableStatement`, which the catalog fills with what it found under the name
+  (`NameState`). `run` makes the plain statement (the connector's `create_table`, or `StagedBase::replace` and one swap of the pointer);
+  `stage` gives the table a CTAS or RTAS writes into, committed once by the insert. A REPLACE of a missing table is
+  `TABLE_OR_VIEW_NOT_FOUND` before anything is written; the connector calls run on the I/O runtime (`on_io`).
+- `src/declared/table/staged.rs` (feature `session`) the REST side of the same: `RestCatalog::staged_table` gives the table of a staged create or a
+  `Replacement`, and `StagedCommit::body` puts its requirements and updates into the one request that also adds the snapshot. A replace is
+  sent once: a conflict is final, as in Iceberg's Java client. `replace_tests.rs` (against `tests/fixtures/iceberg-1.12.0/rest-replace.json`).
+- `src/declared/sql_merge_tests.rs` MERGE and UPDATE on the tables of a `sql` catalog, against the Spark goldens of `dml_tests.rs`.
 - `src/declared/hadoop.rs` (feature `session`; IF-2a PR 2) `IcebergHadoopFactory`, the `hadoop` factory (`CatalogType::Hadoop`, Spark's
   `type = hadoop`; `krishiv-cli`/`krishiv-python` register it with `catalog-iceberg-rest` or `catalog-sql`): `warehouse` an absolute path,
   `file:/` or `file:///` (in server mode under `allowedRoots`), an object store refused at startup (`KRISHIV_UNSUPPORTED_FEATURE`, pointing to

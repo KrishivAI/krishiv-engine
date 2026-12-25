@@ -36,7 +36,7 @@ const METADATA_PATH: &str = "write.metadata.path";
 /// The definition of a table to create.
 #[derive(Debug, Clone)]
 pub struct NewTable<'a> {
-    location: &'a str,
+    pub(super) location: &'a str,
     columns: &'a StructType,
     partition_columns: &'a [String],
     properties: BTreeMap<String, String>,
@@ -97,29 +97,15 @@ pub async fn create_table(
 ) -> Result<CreateOutcome, KrishivError> {
     let name = creator.name();
     let metadata = new_metadata(&name, table)?;
-    let location = MetadataLocation::try_new_with_metadata(&metadata).map_err(from_iceberg)?;
-    let file = location.to_string();
-    creator.check_location(metadata.location())?;
-    if let Some(path) = metadata.properties().get(METADATA_PATH) {
-        creator.check_location(path)?;
-    }
-    creator.check_location(&file)?;
     let registered = Registered {
         io,
         paths,
         manifests: Arc::default(),
     };
-    write_metadata(&registered, &metadata, &location).await?;
-    match creator.create(&file, &metadata).await {
+    match register(creator, &registered, &metadata).await {
         SwapOutcome::Swapped => Ok(CreateOutcome::Created),
-        SwapOutcome::Conflict => {
-            delete_metadata(&registered, &name, &file).await;
-            Ok(CreateOutcome::Exists)
-        }
-        SwapOutcome::Failed(e) => {
-            delete_metadata(&registered, &name, &file).await;
-            Err(e)
-        }
+        SwapOutcome::Conflict => Ok(CreateOutcome::Exists),
+        SwapOutcome::Failed(e) => Err(e),
         SwapOutcome::Unknown(reason) => Err(KrishivIcebergCommitStateUnknown {
             table: name,
             snapshot_id: "none (CREATE TABLE)".to_owned(),
@@ -130,65 +116,138 @@ pub async fn create_table(
     }
 }
 
-/// The metadata of the new table `name`: fresh field ids from 1, no snapshot.
-pub(super) fn new_metadata(name: &str, table: NewTable<'_>) -> Result<TableMetadata, KrishivError> {
-    let NewTable {
-        location,
-        columns,
-        partition_columns,
-        mut properties,
-    } = table;
-    let version = format_version(name, properties.get(FORMAT_VERSION))?;
-    properties.retain(|k, _| !TableProperties::RESERVED_PROPERTIES.contains(&k.as_str()));
-    properties
-        .entry(PARQUET_COMPRESSION.0.to_owned())
-        .or_insert_with(|| PARQUET_COMPRESSION.1.to_owned());
-
-    let mut ids = Ids {
-        table: name,
-        last: 0,
+/// Writes `metadata` as a table's first metadata file and registers it with `creator`. The file is deleted again
+/// when the catalog did not take the table, and kept when nobody knows whether it did.
+pub(super) async fn register(
+    creator: &dyn TableCreator,
+    registered: &Registered,
+    metadata: &TableMetadata,
+) -> SwapOutcome {
+    let file = match write_first(creator, registered, metadata).await {
+        Ok(f) => f,
+        Err(e) => return SwapOutcome::Failed(e),
     };
-    let fields = columns
-        .fields()
-        .iter()
-        .map(|f| ids.field(f))
-        .collect::<Result<Vec<_>, _>>()?;
-    let schema = Schema::builder()
-        .with_fields(fields)
-        .build()
-        .map_err(from_iceberg)?;
-    if let Some(column) = properties
-        .keys()
-        .filter_map(|k| k.strip_prefix(METRICS_COLUMN))
-        .find(|c| schema.field_by_name(c).is_none())
-    {
-        return Err(unsupported(
-            name,
-            format!("the property {METRICS_COLUMN}{column}, which names no column of the table"),
-        ));
+    let outcome = creator.create(&file, metadata).await;
+    if matches!(outcome, SwapOutcome::Conflict | SwapOutcome::Failed(_)) {
+        delete_metadata(registered, &creator.name(), &file).await;
     }
+    outcome
+}
 
-    let mut spec = UnboundPartitionSpec::builder().with_spec_id(0);
-    for column in partition_columns {
-        let field = position(columns, column)
-            .and_then(|i| schema.as_struct().fields().get(i))
-            .ok_or_else(|| ColumnNotDefinedInTable {
-                col_type: "partition".to_owned(),
-                col_name: column.clone(),
-                table_name: name.to_owned(),
-                table_cols: columns
-                    .fields()
-                    .iter()
-                    .map(StructField::name)
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            })?;
-        if !field.field_type.is_primitive() {
+/// Writes a table's first metadata file where the catalog's rules allow it, and returns its location.
+async fn write_first(
+    creator: &dyn TableCreator,
+    registered: &Registered,
+    metadata: &TableMetadata,
+) -> Result<String, KrishivError> {
+    let location = MetadataLocation::try_new_with_metadata(metadata).map_err(from_iceberg)?;
+    let file = location.to_string();
+    creator.check_location(metadata.location())?;
+    if let Some(path) = metadata.properties().get(METADATA_PATH) {
+        creator.check_location(path)?;
+    }
+    creator.check_location(&file)?;
+    write_metadata(registered, metadata, &location).await?;
+    Ok(file)
+}
+
+/// A table definition in iceberg-rust's terms, before the final field ids are known.
+pub(super) struct Parts {
+    /// The columns, with placeholder field ids.
+    pub(super) schema: Schema,
+    /// The placeholder ids of the partition columns, in order.
+    pub(super) partition_by: Vec<i32>,
+    /// The properties to store: the definition's without the reserved ones, and the defaults
+    /// Java stores in every table.
+    pub(super) properties: BTreeMap<String, String>,
+    /// The format version the definition asks for.
+    pub(super) version: Option<FormatVersion>,
+}
+
+impl Parts {
+    /// Checks `table` and converts it.
+    pub(super) fn new(name: &str, table: NewTable<'_>) -> Result<Self, KrishivError> {
+        let NewTable {
+            location: _,
+            columns,
+            partition_columns,
+            mut properties,
+        } = table;
+        let version = format_version(name, properties.get(FORMAT_VERSION))?;
+        properties.retain(|k, _| !TableProperties::RESERVED_PROPERTIES.contains(&k.as_str()));
+        properties
+            .entry(PARQUET_COMPRESSION.0.to_owned())
+            .or_insert_with(|| PARQUET_COMPRESSION.1.to_owned());
+
+        let mut ids = Ids {
+            table: name,
+            last: 0,
+        };
+        let fields = columns
+            .fields()
+            .iter()
+            .map(|f| ids.field(f))
+            .collect::<Result<Vec<_>, _>>()?;
+        let schema = Schema::builder()
+            .with_fields(fields)
+            .build()
+            .map_err(from_iceberg)?;
+        if let Some(column) = properties
+            .keys()
+            .filter_map(|k| k.strip_prefix(METRICS_COLUMN))
+            .find(|c| schema.field_by_name(c).is_none())
+        {
             return Err(unsupported(
                 name,
-                format!("partitioning by the nested column {}", field.name),
+                format!(
+                    "the property {METRICS_COLUMN}{column}, which names no column of the table"
+                ),
             ));
         }
+
+        let mut partition_by = Vec::with_capacity(partition_columns.len());
+        for column in partition_columns {
+            let field = position(columns, column)
+                .and_then(|i| schema.as_struct().fields().get(i))
+                .ok_or_else(|| ColumnNotDefinedInTable {
+                    col_type: "partition".to_owned(),
+                    col_name: column.clone(),
+                    table_name: name.to_owned(),
+                    table_cols: columns
+                        .fields()
+                        .iter()
+                        .map(StructField::name)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                })?;
+            if !field.field_type.is_primitive() {
+                return Err(unsupported(
+                    name,
+                    format!("partitioning by the nested column {}", field.name),
+                ));
+            }
+            partition_by.push(field.id);
+        }
+        Ok(Self {
+            schema,
+            partition_by,
+            properties,
+            version,
+        })
+    }
+}
+
+/// The metadata of the new table `name`: fresh field ids from 1, no snapshot.
+pub(super) fn new_metadata(name: &str, table: NewTable<'_>) -> Result<TableMetadata, KrishivError> {
+    let location = table.location.to_owned();
+    let Parts {
+        schema,
+        partition_by,
+        properties,
+        version,
+    } = Parts::new(name, table)?;
+    let mut spec = UnboundPartitionSpec::builder().with_spec_id(0);
+    for field in partition_by.iter().filter_map(|&id| schema.field_by_id(id)) {
         spec = spec
             .add_partition_field(field.id, field.name.clone(), Transform::Identity)
             .map_err(from_iceberg)?;
@@ -196,11 +255,11 @@ pub(super) fn new_metadata(name: &str, table: NewTable<'_>) -> Result<TableMetad
 
     let creation = TableCreation::builder()
         .name(name.to_owned())
-        .location(location.to_owned())
+        .location(location)
         .schema(schema)
         .partition_spec(spec.build())
         .properties(properties)
-        .format_version(version)
+        .format_version(version.unwrap_or(FormatVersion::V2))
         .build();
     let built = TableMetadataBuilder::from_table_creation(creation)
         .and_then(TableMetadataBuilder::build)
@@ -222,16 +281,20 @@ fn position(columns: &StructType, name: &str) -> Option<usize> {
     })
 }
 
-fn format_version(name: &str, value: Option<&String>) -> Result<FormatVersion, KrishivError> {
+fn format_version(
+    name: &str,
+    value: Option<&String>,
+) -> Result<Option<FormatVersion>, KrishivError> {
     match value.map(|v| v.trim()) {
-        None | Some("2") => Ok(FormatVersion::V2),
-        Some("1") => Ok(FormatVersion::V1),
-        Some("3") => Ok(FormatVersion::V3),
+        None => Ok(None),
+        Some("1") => Ok(Some(FormatVersion::V1)),
+        Some("2") => Ok(Some(FormatVersion::V2)),
+        Some("3") => Ok(Some(FormatVersion::V3)),
         Some(other) => Err(unsupported(name, format!("Iceberg format version {other}"))),
     }
 }
 
-fn unsupported(table: &str, operation: String) -> KrishivError {
+pub(super) fn unsupported(table: &str, operation: String) -> KrishivError {
     UnsupportedFeatureTableOperation {
         table_name: table.to_owned(),
         operation,

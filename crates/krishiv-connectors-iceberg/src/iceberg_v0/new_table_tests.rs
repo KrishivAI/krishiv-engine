@@ -19,14 +19,14 @@ use crate::pointer_store::{SwapOutcome, TableCreator};
 const NAME: &str = "cat.db.t";
 
 #[derive(Clone, Copy)]
-enum Answer {
+pub(super) enum Answer {
     Take,
     Exists,
     Unknown,
     Failed,
 }
 
-struct Creator {
+pub(super) struct Creator {
     answer: Answer,
     /// Refuses every location that contains this text.
     refused: Option<&'static str>,
@@ -35,7 +35,7 @@ struct Creator {
 }
 
 impl Creator {
-    fn new(answer: Answer) -> Self {
+    pub(super) fn new(answer: Answer) -> Self {
         Self {
             answer,
             refused: None,
@@ -80,7 +80,7 @@ impl TableCreator for Creator {
     }
 }
 
-fn columns() -> StructType {
+pub(super) fn columns() -> StructType {
     StructType::new([
         StructField::new("id", DataType::Long, false)
             .with_metadata(Metadata::with_comment("the key")),
@@ -101,11 +101,11 @@ fn run(env: &Env, creator: &Creator, table: NewTable<'_>) -> Result<CreateOutcom
 }
 
 /// The metadata files under `location`.
-fn files(location: &str) -> usize {
+pub(super) fn files(location: &str) -> usize {
     std::fs::read_dir(local_path(location).join("metadata")).map_or(0, Iterator::count)
 }
 
-fn location(env: &Env) -> String {
+pub(super) fn location(env: &Env) -> String {
     krishiv_exec::files::file_url(&env.dir.path().join("t"))
 }
 

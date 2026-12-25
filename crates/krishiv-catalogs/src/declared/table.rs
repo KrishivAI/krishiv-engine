@@ -48,7 +48,7 @@ use krishiv_connectors_iceberg::pointer_store::PointerStore;
 use krishiv_connectors_iceberg::procedure as maintenance_procedure;
 use krishiv_connectors_iceberg::{
     IcebergMetadata, IcebergTable, IcebergTableProvider, ProcedureTables, RestCommitTransport,
-    StorageRegistration, TransportFailure, TransportReply,
+    StagedTable, StorageRegistration, TransportFailure, TransportReply,
 };
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::TableVersion;
@@ -858,6 +858,7 @@ impl RestTable {
                     .as_ref()
                     .map(|c| Arc::clone(c) as Arc<dyn RestCommitTransport>),
                 pointer_store: None,
+                staged: None,
             };
             let (provider, registration) =
                 open_iceberg(table, registration, &inputs, "the Iceberg REST table").await?;
@@ -885,6 +886,8 @@ pub(super) struct OpenTable {
     pub(super) committer: Option<Arc<dyn RestCommitTransport>>,
     /// The metadata pointer a catalog without a commit endpoint moves, when the table writes.
     pub(super) pointer_store: Option<Arc<dyn PointerStore>>,
+    /// The table a CTAS or REPLACE prepared, which this table's first commit creates or replaces.
+    pub(super) staged: Option<Arc<StagedTable>>,
 }
 
 /// The connector's provider of `table` read through `registration`, and the registration, which the caller keeps
@@ -915,6 +918,9 @@ pub(super) async fn open_iceberg(
         }
         if let Some(store) = table.pointer_store {
             opened = opened.with_pointer_store(store);
+        }
+        if let Some(staged) = table.staged {
+            opened = opened.with_staged(staged);
         }
         let open = IcebergTableProvider::open(&opened, &table.spec, &config, slots);
         let provider = match handle {
@@ -948,8 +954,8 @@ pub(crate) struct RestCommitter {
     /// (as `REFRESH TABLE` does) so the session's next read and write start from the new metadata.
     cache: SharedCache,
     epoch: Arc<AtomicU64>,
-    /// The staged metadata of a table the catalog does not hold yet: the commit creates it.
-    pub(super) staged: Option<Arc<serde_json::Value>>,
+    /// The create or replace that the first commit of a staged table makes with its rows.
+    staged: Option<Arc<staged::StagedCommit>>,
 }
 
 impl std::fmt::Debug for RestCommitter {
@@ -992,9 +998,13 @@ impl RestCommitTransport for RestCommitter {
         self.relation.clone()
     }
 
+    fn commits_once(&self) -> bool {
+        self.staged.is_some()
+    }
+
     async fn post_commit(&self, body: Vec<u8>) -> Result<TransportReply, TransportFailure> {
         let body = match &self.staged {
-            Some(metadata) => staged::create_commit(&body, metadata).ok_or_else(|| {
+            Some(commit) => commit.body(&body).ok_or_else(|| {
                 TransportFailure::new(false, "the staged table's metadata is incomplete")
             })?,
             None => body,
