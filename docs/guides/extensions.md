@@ -12,7 +12,7 @@ package and its signature before it stores it. This is new in 0.4.0.
 
 ## Install a package
 
-An installation needs two files in the same folder:
+An installation needs two files in the same place, a local folder or a web server:
 
 - the package, for example `acme_geo-1.2.0.kext`
 - its Sigstore signature bundle, `acme_geo-1.2.0.kext.sigstore.json`
@@ -31,8 +31,19 @@ manifest; upper and lower case are the same.
 `SHOW EXTENSIONS` returns the `name`, `version` and `sha256` of each stored package. It lists what is in the folder. It
 does not repeat the checks, so a package that you have since blocked is still listed.
 
-Only a local path or a `file:` address works. `INSTALL` without `FROM`, `FROM CORE`, `FROM COMMUNITY`, and addresses
-such as `https://` or `s3://` fail with `KRISHIV_UNSUPPORTED_FEATURE`.
+`FROM` takes a local path, a `file:` address or an `https://` address:
+
+<!-- no-run: needs a web server with a signed package -->
+```sql
+INSTALL acme_geo FROM 'https://downloads.example.com/acme_geo-1.2.0.kext';
+```
+
+Krishiv adds `.sigstore.json` to the address to find the signature bundle. The address cannot contain a user name, a
+password or a query (`?...`). `http://` works only for a server on the same machine. A download follows the
+`krishiv.io.egress.*` settings, also when the server redirects it.
+
+`INSTALL` without `FROM`, `FROM CORE`, `FROM COMMUNITY`, and other addresses such as `s3://` fail with
+`KRISHIV_UNSUPPORTED_FEATURE`. `LOAD` takes a name or a local file, not a web address.
 
 ### Install the same version again
 
@@ -133,8 +144,9 @@ signature. The engine writes a warning to its log. A server does not start with 
 
 - `INSTALL` and `LOAD` need `MANAGE` on the cluster. Without it the statement fails with
   `KRISHIV_INSUFFICIENT_PERMISSIONS`, whether or not the extension or the file exists.
-- For a statement that names a file, the user also needs read access to the package and to its signature bundle. When `krishiv.io.local.allowedRoots` is
-  set, both must be inside those folders, after symbolic links are followed. See
+- For a statement that names a file or a web address, the user also needs read access to the package and to its
+  signature bundle. Nothing is downloaded before both are allowed. When `krishiv.io.local.allowedRoots` is set, local
+  files must be inside those folders, after symbolic links are followed. See
   [Securing a single-node server](single-node-server-security.md#path-confinement).
 - `SHOW EXTENSIONS` only reads. It needs no administrator rights.
 
@@ -144,8 +156,9 @@ Nothing is stored when a check fails.
 
 | Error | Cause |
 |---|---|
-| `KRISHIV_EXTENSION_NOT_AVAILABLE` | The package file does not exist or cannot be read, the extension is not installed, or the store cannot be read or written. |
+| `KRISHIV_EXTENSION_NOT_AVAILABLE` | The package does not exist or cannot be read, the extension is not installed, or the store cannot be read or written. |
 | `KRISHIV_EXTENSION_INVALID` | A check refused the package: its signature, publisher, name, version, size, manifest or functions. The message says which. |
-| `KRISHIV_UNSUPPORTED_FEATURE` | The source is not a local file, or `LOAD` passed all checks and stopped. |
+| `KRISHIV_OBJECT_STORE_REQUEST_FAILED` | The web server could not be reached or answered with an error other than "not found". |
+| `KRISHIV_UNSUPPORTED_FEATURE` | The source is not a local file or an `https://` address, or `LOAD` passed all checks and stopped. |
 | `KRISHIV_INVALID_CONFIG_VALUE` | A `krishiv.extensions.*` setting is wrong. |
 | `KRISHIV_INSUFFICIENT_PERMISSIONS` | The user may not install or load extensions on this server, or may not read the file. |

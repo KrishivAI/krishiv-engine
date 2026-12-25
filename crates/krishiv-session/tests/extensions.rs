@@ -138,13 +138,12 @@ fn a_package_that_fails_a_check_is_not_stored() {
 }
 
 #[test]
-fn sources_that_are_not_files_are_not_supported_yet() {
+fn tiers_and_store_addresses_are_not_supported_yet() {
     let s = Setup::new().session(&[UNSIGNED]);
     for sql in [
         "INSTALL geo",
         "INSTALL geo FROM core",
         "INSTALL geo FROM community",
-        "INSTALL geo FROM 'https://example.com/geo.kext'",
         "INSTALL geo FROM 's3://bucket/geo.kext'",
     ] {
         refused(&s, sql, "KRISHIV_UNSUPPORTED_FEATURE");
@@ -340,4 +339,164 @@ fn install_verifies_the_bundle_next_to_the_file() {
         assert!(error.contains(part), "{part}: {error}");
     }
     assert!(!Path::new(&setup.path("store")).exists());
+}
+
+/// `INSTALL` from a web address. The store clients allow `http://` for this machine only, so the tests use it.
+#[cfg(feature = "cloud")]
+mod download {
+    use std::io::{BufRead, BufReader, Write};
+    use std::sync::Mutex;
+
+    use super::*;
+
+    /// A plain web server on this machine: it answers `GET` with the whole file or 404 and any other request with
+    /// 405. It logs the request lines.
+    fn serve(files: Vec<(&'static str, Vec<u8>)>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&log);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let mut header = String::new();
+                while reader.read_line(&mut header).unwrap_or(0) > 0 && !header.trim().is_empty() {
+                    header.clear();
+                }
+                let file = request
+                    .strip_prefix("GET /")
+                    .and_then(|rest| rest.split_once(' '))
+                    .map(|(name, _)| files.iter().find(|(file, _)| *file == name));
+                let (status, body) = match file {
+                    Some(Some((_, body))) => ("200 OK", body.as_slice()),
+                    Some(None) => ("404 Not Found", &[][..]),
+                    None => ("405 Method Not Allowed", &[][..]),
+                };
+                seen.lock().unwrap().push(request.trim().to_owned());
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                // The client may close the connection before it has read the body.
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body);
+            }
+        });
+        (address, log)
+    }
+
+    #[test]
+    fn a_package_is_installed_from_a_web_server() {
+        let setup = Setup::new();
+        let (address, log) = serve(vec![("geo.kext", PACKAGE.to_vec())]);
+        let install = format!("INSTALL acme_geo FROM '{address}/geo.kext'");
+        // Without a bundle the package is unsigned, and that is refused by default.
+        refused(&setup.session(&[]), &install, "is not signed");
+        let s = setup.session(&[UNSIGNED]);
+        assert!(run(&s, "SHOW EXTENSIONS").unwrap().is_empty());
+        run(&s, &install).unwrap();
+        assert_eq!(run(&s, "SHOW EXTENSIONS").unwrap()[0][0], "acme_geo");
+        let seen = log.lock().unwrap();
+        assert_eq!(seen.len(), 4, "{seen:?}");
+        assert!(seen[0].starts_with("GET /geo.kext "), "{seen:?}");
+        assert!(
+            seen[1].starts_with("GET /geo.kext.sigstore.json "),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn a_bundle_from_the_server_is_checked() {
+        let setup = Setup::new();
+        let (address, _) = serve(vec![
+            ("geo.kext", PACKAGE.to_vec()),
+            ("geo.kext.sigstore.json", b"{}".to_vec()),
+            ("big.kext", PACKAGE.to_vec()),
+            ("big.kext.sigstore.json", vec![b' '; (1 << 20) + 1]),
+        ]);
+        let s = setup.session(&[]);
+        for (file, part) in [
+            ("geo.kext", "the signature could not be verified"),
+            ("big.kext", "the bundle is too large"),
+        ] {
+            let sql = format!("INSTALL acme_geo FROM '{address}/{file}'");
+            refused(&s, &sql, part);
+            refused(&s, &sql, "KRISHIV_EXTENSION_INVALID");
+        }
+        assert!(run(&s, "SHOW EXTENSIONS").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_missing_or_too_large_package_stops_before_its_bundle() {
+        let setup = Setup::new();
+        let (address, log) = serve(vec![("geo.kext", PACKAGE.to_vec())]);
+        let s = setup.session(&[UNSIGNED, ("krishiv.extensions.maxPackageBytes", "10")]);
+        let missing = format!("INSTALL acme_geo FROM '{address}/none.kext'");
+        refused(&s, &missing, "KRISHIV_EXTENSION_NOT_AVAILABLE");
+        let large = format!("INSTALL acme_geo FROM '{address}/geo.kext'");
+        refused(&s, &large, "more than the limit of 10");
+        let seen = log.lock().unwrap();
+        assert!(
+            seen.iter().all(|r| !r.contains("sigstore")),
+            "a bundle was requested: {seen:?}"
+        );
+    }
+
+    /// Denies reading paths that end in a suffix.
+    struct NoRead(&'static str);
+
+    impl AccessPolicy for NoRead {
+        fn version(&self) -> PolicyVersion {
+            NoManage.version()
+        }
+
+        fn check<'a>(
+            &'a self,
+            _: &'a Principal,
+            securable: &'a Securable,
+            privilege: Privilege,
+        ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+            let denied = privilege == Privilege::Select
+                && matches!(securable, Securable::Path(path) if path.as_plain().is_some_and(|p| p.ends_with(self.0)));
+            let decision = if denied {
+                AccessDecision::Deny {
+                    reason: "private".to_owned(),
+                }
+            } else {
+                AccessDecision::Allow
+            };
+            Box::pin(std::future::ready(Ok(decision)))
+        }
+    }
+
+    #[test]
+    fn a_denied_address_is_never_requested() {
+        let setup = Setup::new();
+        let (address, log) = serve(vec![("geo.kext", PACKAGE.to_vec())]);
+        let policies: [Arc<dyn AccessPolicy>; 3] = [
+            Arc::new(NoManage),
+            Arc::new(NoRead(".kext")),
+            Arc::new(NoRead(".sigstore.json")),
+        ];
+        for policy in policies {
+            let s = Session::builder()
+                .runtime(setup.runtime(&[UNSIGNED]))
+                .access_policy(policy)
+                .build()
+                .unwrap();
+            let sql = format!("INSTALL acme_geo FROM '{address}/geo.kext'");
+            refused(&s, &sql, "KRISHIV_INSUFFICIENT_PERMISSIONS");
+        }
+        assert!(log.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn plain_http_to_another_machine_is_refused() {
+        let s = Setup::new().session(&[UNSIGNED]);
+        let sql = "INSTALL acme_geo FROM 'http://example.com/geo.kext'";
+        assert!(run(&s, sql).is_err());
+    }
 }

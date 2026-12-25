@@ -25,5 +25,5 @@ pub use error::{ExtensionError, Mismatch, Refusal};
 pub use manifest::{ApiVersion, Capability, Function, HOST_API, Manifest, Provides, Runtime};
 pub use settings::{Mode, Settings};
 pub use sigstore::SigstoreVerifier;
-pub use store::{Installed, Store, read_files};
+pub use store::{Installed, MAX_BUNDLE_BYTES, Store, read_files};
 pub use trust::{GITHUB_ISSUER, Publisher, Signer, TrustPolicy};

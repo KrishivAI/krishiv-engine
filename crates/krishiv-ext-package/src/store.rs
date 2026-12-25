@@ -20,7 +20,8 @@ use crate::trust::TrustPolicy;
 const LAYOUT: &str = "v1";
 const PACKAGE_SUFFIX: &str = ".kext";
 const BUNDLE_SUFFIX: &str = ".kext.sigstore.json";
-const MAX_BUNDLE_BYTES: usize = 1 << 20;
+/// The most bytes a signature bundle may have.
+pub const MAX_BUNDLE_BYTES: usize = 1 << 20;
 
 /// The local store of installed extensions.
 #[derive(Debug, Clone)]

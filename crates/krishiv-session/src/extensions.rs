@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `[FORCE] INSTALL name FROM '<file>'`, `LOAD [EXTENSION] name | '<file>'` and `SHOW EXTENSIONS` (ADR 0064).
+//! `[FORCE] INSTALL name FROM '<file>' | '<https URL>'`, `LOAD [EXTENSION] name | '<file>'` and `SHOW EXTENSIONS` (ADR 0064).
 //!
-//! `INSTALL` reads a package file and its signature bundle (`<file>.sigstore.json`), checks both against the
-//! runtime's `krishiv.extensions.*` settings and stores the package. `LOAD` repeats
+//! `INSTALL` reads a package and its signature bundle (the same path or URL with `.sigstore.json` added), checks both against the
+//! runtime's `krishiv.extensions.*` settings and stores the package. A download goes through the store clients,
+//! so the runtime's egress policy holds for it and for every redirect. `LOAD` repeats
 //! every check with the settings of now, reads the signatures of the functions, and then stops with
 //! `KRISHIV_UNSUPPORTED_FEATURE`: this build has no WebAssembly host. Nothing of a package runs here.
 
@@ -10,7 +11,11 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use krishiv_common::error::KrishivError;
-use krishiv_ext_package::{ExtensionError, Function, Refusal, Request, check, read_files};
+use krishiv_exec::files::LocatedPath;
+use krishiv_ext_package::{
+    ExtensionError, Function, MAX_BUNDLE_BYTES, Refusal, Request, check, read_files,
+};
+use krishiv_io::ObjectUpTo;
 use krishiv_plan::analyzer::Privilege;
 use krishiv_sql::StatementClass;
 use krishiv_sql::ast::{ExtensionSource, InstallExtension, LoadExtension, LoadTarget};
@@ -28,7 +33,7 @@ const SHOW_EXTENSIONS: &[CommandColumn] = &[
 ];
 
 impl Session {
-    /// `[FORCE] INSTALL name FROM '<file>' [VERSION 'v']`.
+    /// `[FORCE] INSTALL name FROM '<file>' | '<https URL>' [VERSION 'v']`.
     pub(crate) async fn exec_install(
         &self,
         statement: InstallExtension,
@@ -41,36 +46,49 @@ impl Session {
             force,
             span: _,
         } = statement;
-        let file = match source {
-            Some(ExtensionSource::Location(file)) if is_local(&file) => file,
-            Some(ExtensionSource::Location(_)) => {
-                return Err(unsupported_statement("INSTALL FROM an address"));
-            }
-            _ => {
-                return Err(unsupported_statement(
-                    "INSTALL without FROM '<package file>'",
-                ));
-            }
+        let Some(ExtensionSource::Location(address)) = source else {
+            return Err(unsupported_statement(
+                "INSTALL without FROM '<package file>'",
+            ));
         };
-        let (package, shown) = self.readable_file(&file, "INSTALL FROM", env).await?;
-        let (bundle, _) = self
-            .readable_file(&format!("{file}.sigstore.json"), "INSTALL FROM", env)
-            .await?;
+        let bundle = format!("{address}.sigstore.json");
         let settings = self.state.runtime.extensions.clone();
+        let limit = settings.max_package_bytes;
+        // Both files are authorized before either is read, and a wrong setting is reported before a download.
+        let (shown, package, signature, (store, verifier)) = if is_local(&address) {
+            let (package, shown) = self.readable_file(&address, "INSTALL FROM", env).await?;
+            let (bundle, _) = self.readable_file(&bundle, "INSTALL FROM", env).await?;
+            let settings = settings.clone();
+            self.blocking(move || {
+                let trust = (settings.store()?, settings.verifier()?);
+                let (package, signature) = read_files(&shown, &package, &bundle, limit)?;
+                Ok((shown, package, signature, trust))
+            })
+            .await?
+        } else if is_web(&address) {
+            let package = self.readable_address(&address, env).await?;
+            let bundle = self.readable_address(&bundle, env).await?;
+            let checked = settings.clone();
+            let trust = self
+                .blocking(move || Ok((checked.store()?, checked.verifier()?)))
+                .await?;
+            let (package, signature) = download(&package, &bundle, limit, env).await?;
+            (address, package, signature, trust)
+        } else {
+            return Err(unsupported_statement(
+                "INSTALL FROM an address that is not https://",
+            ));
+        };
         // The names of extensions are lower case; SQL names are not case-sensitive.
         let name = name.to_ascii_lowercase();
         self.blocking(move || {
-            let store = settings.store()?;
-            let verifier = settings.verifier()?;
-            let limit = settings.max_package_bytes;
-            let (bytes, signature) = read_files(&shown, &package, &bundle, limit)?;
             let request = Request {
                 shown: &shown,
                 name: Some(&name),
                 version: version.as_deref(),
             };
             let checked = store.install(
-                &bytes,
+                &package,
                 signature.as_deref(),
                 request,
                 &settings.policy,
@@ -219,6 +237,19 @@ impl Session {
         Ok((path, checked.shown))
     }
 
+    /// The object a web address names, once the policy allows reading it. Nothing is requested here.
+    async fn readable_address(
+        &self,
+        url: &str,
+        env: &QueryEnv,
+    ) -> Result<LocatedPath, KrishivError> {
+        const CLASS: StatementClass = StatementClass::Admin;
+        let at = self.locate_write_text(url, &BTreeMap::new(), env)?;
+        let checked = crate::access::physical(self, at, Privilege::Select, CLASS)?;
+        crate::access::authorize_checked(self, &checked, &[Privilege::Select], CLASS).await?;
+        Ok(checked.at)
+    }
+
     /// Runs file and signature work off the async threads.
     async fn blocking<T: Send + 'static>(
         &self,
@@ -233,6 +264,53 @@ impl Session {
         rx.await
             .map_err(|_| internal("an extension command ended without a result".to_owned()))?
     }
+}
+
+/// The package and its signature bundle, `None` when the server has no bundle: whether an unsigned package may be
+/// installed is for the checks to say.
+async fn download(
+    package: &LocatedPath,
+    bundle: &LocatedPath,
+    limit: usize,
+    env: &QueryEnv,
+) -> Result<(Vec<u8>, Option<Vec<u8>>), KrishivError> {
+    let get = async |at: &LocatedPath, limit: usize| {
+        let limit = u64::try_from(limit).unwrap_or(u64::MAX);
+        env.io.get_object_up_to(&at.store, &at.path, limit).await
+    };
+    let invalid = |refusal| ExtensionError::Invalid {
+        extension: package.display.clone(),
+        refusal,
+    };
+    let bytes = match get(package, limit).await? {
+        ObjectUpTo::Found(bytes) => bytes.to_vec(),
+        ObjectUpTo::TooLarge(size) => {
+            let size = usize::try_from(size).unwrap_or(usize::MAX);
+            return Err(invalid(Refusal::TooLarge { size, limit }).into());
+        }
+        _ => {
+            return Err(ExtensionError::NotAvailable {
+                extension: package.display.clone(),
+                reason: "there is no such file".to_owned(),
+            }
+            .into());
+        }
+    };
+    let signature = match get(bundle, MAX_BUNDLE_BYTES).await? {
+        ObjectUpTo::Found(bytes) => Some(bytes.to_vec()),
+        ObjectUpTo::TooLarge(_) => {
+            return Err(invalid(Refusal::Signature("the bundle is too large".to_owned())).into());
+        }
+        _ => None,
+    };
+    Ok((bytes, signature))
+}
+
+/// Whether `text` is a web address. The store layer refuses `http://` for any host but this machine.
+fn is_web(text: &str) -> bool {
+    text.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")
+    })
 }
 
 /// Whether `text` is a path of this machine by its form. Checked before a store is built for it.
