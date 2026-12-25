@@ -5,3 +5,4 @@ pub mod file;
 pub mod memory;
 pub mod rate;
 pub mod rate_per_second;
+pub mod socket;
