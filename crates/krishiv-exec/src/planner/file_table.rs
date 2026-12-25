@@ -135,10 +135,22 @@ impl FileTable {
         // whose footers outgrow the metadata cache reads them twice.
         let mut pins = io.metadata_pins();
         in_order(&files, width, |f| {
-            let read = io.read_metadata(format.as_ref(), f, MetadataNeeds::default(), &options);
+            // Each read is a task of its own: this future is one task, and
+            // decoding every footer in it holds the reads to one thread.
+            // The task starts at the first poll, not here, where a whole
+            // chunk's would start at once.
+            let (io, format, options) = (&io, &format, &options);
             let path = f.display_path();
             async move {
-                match read.await {
+                let read = io
+                    .prefetch_metadata(
+                        Arc::clone(format),
+                        f.clone(),
+                        MetadataNeeds::default(),
+                        options.clone(),
+                    )
+                    .await;
+                match read {
                     Ok(meta) => Ok(Some(meta)),
                     Err(e) if scan_options.skips(&e) => {
                         tracing::warn!(path, error = %e, "skipped a file whose metadata cannot be read");
