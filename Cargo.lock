@@ -3751,6 +3751,7 @@ dependencies = [
  "object_store",
  "parquet 60.2.0",
  "proptest",
+ "prost-reflect",
  "quick-xml 0.41.0",
  "rustix",
  "serde_json",

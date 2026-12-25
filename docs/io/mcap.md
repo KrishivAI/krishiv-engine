@@ -4,7 +4,7 @@ description: "Read and write MCAP robot logs (ROS 2, Foxglove): the message enve
 
 # MCAP (preview)
 
-**Source (read): yes. Sink (write): yes, message rows.** Batch only. Every wheel, binary and image. **Preview:** the format name and every
+**Source (read): yes. Sink (write): yes, message rows or struct columns as Protobuf.** Batch only. Every wheel, binary and image. **Preview:** the format name and every
 option below are a Krishiv extension, since Spark has no MCAP source, and they may change before the format is stable.
 
 [MCAP](https://mcap.dev/spec) is the container format ROS 2 and Foxglove use for robot logs. A file holds schemas, channels
@@ -100,6 +100,39 @@ Each task writes one file, in the order its rows arrive, and there is no order a
 `sortWithinPartitions("log_time")` for one time-ordered file. Chunks are compressed with `zstd` (`compression` =
 `none` turns that off), and every file has a summary section with chunk indexes.
 
+### Typed messages (Protobuf)
+
+Rows with a `message` struct column and no `payload` are encoded as Protobuf, one message per row, and the descriptor
+built from the struct's type is stored as the channel's schema, so a viewer can decode the file:
+
+```python
+(poses.select(col("t_ns").alias("log_time"), struct("x", "y", "frame").alias("message"))
+      .coalesce(1)
+      .sortWithinPartitions("log_time")
+      .write.format("mcap").option("topic", "/pose").save("poses"))
+```
+
+| Column | Required | Written as |
+|---|---|---|
+| `message` | yes | a `struct`, the message; NULL is refused |
+| `log_time` | yes | as above |
+| `topic` | or the `topic` option, not both | the channel's topic |
+| `publish_time`, `sequence` | no | as above |
+
+The message is `krishiv.Message` (`message_encoding` and `schema_encoding` are `protobuf`), a proto3 descriptor with
+every singular field `optional`, so a NULL field is left out and a zero is written:
+
+| Spark type | Protobuf type |
+|---|---|
+| `boolean`; `tinyint`, `smallint`, `int`, `date` (day number); `bigint` | `bool`; `int32`; `int64` |
+| `float`, `double`, `string`, `binary` | `float`, `double`, `string`, `bytes` |
+| `timestamp` | `google.protobuf.Timestamp` |
+| `struct`, `array`, `map` (string, integer or boolean keys) | a nested message, a repeated field, a map field |
+
+A type outside this table (such as `decimal`, `timestamp_ntz`, an interval or `variant`), an array or map directly
+inside an array or as a map's value, a field name that is not a Protobuf identifier, and two field names that differ
+only in case or `_` (Protobuf's JSON names would collide) are refused when the write is planned.
+
 ## Filters and splits
 
 - `topics` and `WHERE topic = ...` or `topic IN (...)` skip the chunks that hold none of those topics.
@@ -150,7 +183,7 @@ whole, so its map is measured before it is parsed rather than bounded from the r
 | a chunk compression other than none, `zstd` or `lz4`, a time that does not fit in `bigint`, or a write of a column the format does not take | `KRISHIV_UNSUPPORTED_FEATURE` |
 | an option value that is not valid, such as `startTime` after `endTime` | `KRISHIV_INVALID_FORMAT_OPTION_VALUE` |
 
-**Not available yet:** building messages from struct columns on write, and decoding ROS 2 CDR, `ros1msg`, FlatBuffers, CBOR or MessagePack payloads (read them
+**Not available yet:** ROS 2 or FlatBuffers output on write, and decoding ROS 2 CDR, `ros1msg`, FlatBuffers, CBOR or MessagePack payloads (read them
 as bytes from `payload`). The side tables cannot be written.
 
 ## Options
@@ -162,12 +195,13 @@ warning that names the closest known one; with `krishiv.io.strictOptions=true` i
 
 | Option | Type | Default | Session setting used when the option is not given | Meaning |
 |---|---|---|---|---|
-| `compression` | `zstd`, `none` | `zstd` | — | How a write compresses its chunks. |
+| `compression` | `zstd`, `none` | `zstd` | — | The chunk compression of a write. A read takes each chunk's own. |
 | `endTime` | string | unset | — | The `log_time` to stop before, exclusive: nanoseconds since the epoch, or a timestamp: RFC 3339 with `Z` or a numeric offset, or `yyyy-MM-dd[ HH:mm:ss[.fff]]` read as UTC (named time zones are not accepted). Chunks that start at or after it are skipped. |
-| `includeSchema` | boolean | `false` | — | Adds the `schema_encoding` and `schema_data` columns to the messages table. |
+| `includeSchema` | boolean | `false` | — | Whether the messages table also has `schema_encoding` and `schema_data`, the channel's schema as stored. A write needs them for a channel with a schema. |
 | `krishiv.mcap.maxChunkBytes` | integer 1 to 1073741824 | `268435456` | — | The most bytes one chunk (its records, compressed and uncompressed) or record may hold; a larger one fails with KRISHIV_COMPRESSED_CHUNK_TOO_LARGE before it is inflated. |
 | `startTime` | string | unset | — | The earliest `log_time` to read, inclusive: nanoseconds since the epoch, or a timestamp: RFC 3339 with `Z` or a numeric offset, or `yyyy-MM-dd[ HH:mm:ss[.fff]]` read as UTC (named time zones are not accepted). Chunks that end before it are skipped. |
 | `table` | `messages`, `channels`, `schemas`, `attachments`, `metadata` | `messages` | — | What to read: messages (the default, one row per message), or the side tables channels, schemas, attachments or metadata. |
+| `topic` | string | unset | — | The topic of every message of a typed write (rows with a `message` struct and no `topic` column). |
 | `topics` | string | unset | — | A comma-separated list of topics to read, each the exact topic name (spaces are not trimmed: `/a,/b` names `/a` and `/b`, while `/a, /b` names `/a` and a topic that starts with a space); unset reads every topic. Chunks without a listed topic are skipped. A topic whose name holds a comma, or the empty topic name, cannot be listed here: select it with `WHERE topic = ...`, which also skips the chunks without it. |
 
 <!-- docs-io:options:end -->

@@ -32,6 +32,7 @@ mod options;
 
 #[cfg(test)]
 mod tests;
+mod typed_write;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -43,6 +44,7 @@ use self::decode::{McapDecoder, Plan, plan_of};
 use self::encode::McapEncoder;
 use self::meta::{McapMetadata, read_meta};
 use self::options::{McapOptions, OPTIONS, Table};
+use self::typed_write::TypedEncoder;
 use crate::error::{FormatError, FormatResult};
 use crate::format::{
     Capabilities, Decoder, Encoder, FileFormat, FileMetadata, MetadataNeeds, ScanUnit, Splittable,
@@ -260,12 +262,19 @@ impl FileFormat for McapFormat {
         schema: SchemaRef,
         o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Box<dyn Encoder>>> {
-        Box::pin(std::future::ready(
-            McapEncoder::new(&schema, o).map(|e| Box::new(e) as Box<dyn Encoder>),
-        ))
+        let writer = if typed_write::is_typed(&schema) {
+            TypedEncoder::new(&schema, o).map(|e| Box::new(e) as Box<dyn Encoder>)
+        } else {
+            McapEncoder::new(&schema, o).map(|e| Box::new(e) as Box<dyn Encoder>)
+        };
+        Box::pin(std::future::ready(writer))
     }
 
     fn check_write(&self, schema: &SchemaRef, o: &FormatOptions) -> FormatResult<()> {
-        encode::check(schema, o)
+        if typed_write::is_typed(schema) {
+            typed_write::check(schema, o)
+        } else {
+            encode::check(schema, o)
+        }
     }
 }

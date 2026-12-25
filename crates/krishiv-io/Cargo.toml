@@ -84,6 +84,8 @@ arrow-buffer.workspace = true
 krishiv-alloc = { path = "../krishiv-alloc", features = ["heap-stats"] }
 criterion.workspace = true
 tempfile.workspace = true
+# Checks that the descriptors the MCAP writer builds are ones other Protobuf libraries accept.
+prost-reflect.workspace = true
 proptest = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
