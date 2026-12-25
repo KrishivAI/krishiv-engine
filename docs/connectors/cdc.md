@@ -1,5 +1,5 @@
 ---
-description: "Change data capture from PostgreSQL and MySQL: what the connectors do, what they need from the server, and their limits."
+description: "Change data capture from PostgreSQL, MySQL and SQL Server: what the connectors do, what they need from the server, and their limits."
 ---
 
 # Change data capture
@@ -147,3 +147,75 @@ the log on every version; such a child table is refused unless you accept that.
 `TIME`, `GEOMETRY` and `VECTOR` columns, and date and time columns in the format from before MySQL 5.6.4, are refused with the name of the column.
 So are text columns in a character set other than `utf8mb4`, `utf8mb3`, `ascii`, `latin1` and `binary`. `BIGINT UNSIGNED` is `decimal(20,0)`.
 `TINYINT(1)` is a `tinyint`: the log does not tell it from other `TINYINT` columns. A zero date (`0000-00-00`) is an error.
+
+## SQL Server
+
+**Source: SQL Server's change data capture, not reachable yet.** The crate's cargo feature `sqlserver-cdc` reads the change tables that the
+server's own capture job fills. It has been tested with scripted answers only, not yet against a real server.
+
+Each table is read on its own, with queries. Nothing is kept on local disk: after a failure the same changes are read from the server again,
+for as long as the server keeps them. Krishiv changes nothing on the server.
+
+Rows have three added columns, as with PostgreSQL, but the order has other types:
+
+| Column | Type | Holds |
+|---|---|---|
+| `_change_type` | string | `insert`, `delete` or `update_postimage` |
+| `_sequence` | struct of `commit_lsn` binary, `change_lsn` binary, `commit_ts` timestamp | the order of the changes; compare the first two fields |
+| `_unchanged` | array of string | the large columns whose value the server did not send |
+
+`change_lsn` is empty for the rows of the first copy. `commit_ts` comes from the server's local time and can be an hour off when the clocks
+change; never order by it.
+
+An update that changes the key, and every update of a table without a key, arrives as a `delete` and an `insert`. If the server left out a
+large value of such an update, the read fails with the name of the column, because the inserted row would lack the value. In a `delete`, a large
+column without a value is always named in `_unchanged`: the server does not say whether the value was NULL.
+
+### What SQL Server needs
+
+- Change data capture on the database (`sys.sp_cdc_enable_db`) and on each table (`sys.sp_cdc_enable_table`). If one is missing, the error has
+  the statement to run.
+- A change table with the column `__$command_id`. If it is missing, install the server's last cumulative update.
+- A running capture job, so SQL Server Agent must run. Without it no changes arrive.
+- A SQL login that may `SELECT` from the table and is in the role of the capture instance, if it has one. The connection always uses TLS and
+  checks the certificate. With `VIEW SERVER STATE`, a restored database is recognised; without it there is a warning.
+- Changes kept long enough. The server deletes them after 3 days by default, whether or not Krishiv has read them. Keep them for 7 days or more.
+- For the first copy: `ALLOW_SNAPSHOT_ISOLATION ON` for the database, and a primary key or unique index in the capture instance. A table without
+  one can only be read from now on.
+
+The first copy takes no locks. A change made just as it starts can be in the copy and in the stream after it, so apply the rows by key.
+
+### What stops a SQL Server table
+
+| Event | What happens |
+|---|---|
+| Changes deleted before they were read | The table stops; it needs a new copy |
+| The database was restored, or is another one | The table stops |
+| A column dropped or renamed, unless `columnMapping` says where its values are; a changed type | The table stops |
+| A second capture instance with new columns | The query ends; the next start reads them |
+
+A column added to the table is not in its capture instance, so it is not read. Krishiv warns, with the statement that makes a second capture
+instance, and moves to that instance by itself.
+
+There are also warnings when a read is more than half of the retention behind, when the last captured commit is older than 15 minutes, and when
+partitions can be switched: rows moved by `SWITCH PARTITION` are not in the change table and cannot be seen.
+
+### SQL Server types
+
+| SQL Server | Krishiv |
+|---|---|
+| `bit` | `boolean` |
+| `tinyint`, `smallint` | `smallint` |
+| `int`, `bigint` | `int`, `bigint` |
+| `real`, `float` | `float`, `double` |
+| `decimal`, `numeric` | `decimal` with the same precision and scale |
+| `money`, `smallmoney` | `decimal(19,4)`, `decimal(10,4)` |
+| `date` | `date` |
+| `datetime`, `smalldatetime`, `datetime2` | `timestamp_ntz` |
+| `datetimeoffset` | `timestamp`; the offset itself is not kept |
+| `char`, `varchar`, `nchar`, `nvarchar`, `text`, `ntext`, `xml` | `string` |
+| `uniqueidentifier` | `string`, in capitals |
+| `binary`, `varbinary`, `image`, `rowversion` | `binary` |
+
+A captured column of another type, such as `time`, `sql_variant`, `geometry` or `hierarchyid`, is refused with its name. Computed columns are
+left out.

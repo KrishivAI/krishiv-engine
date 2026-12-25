@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of changes to Arrow rows.
 
 use arrow_array::Array;
 use arrow_array::cast::AsArray;

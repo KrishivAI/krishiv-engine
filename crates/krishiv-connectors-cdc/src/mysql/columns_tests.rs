@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of a table map's columns and their values.
 
 use bytes::Bytes;
 
