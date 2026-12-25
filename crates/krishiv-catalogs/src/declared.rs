@@ -416,13 +416,16 @@ mod unity_write_tests;
 mod vended_read_tests;
 #[cfg(test)]
 mod vended_write_tests;
-#[cfg(all(test, unix, feature = "sqlite"))]
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
 mod view_session_tests;
 #[cfg(test)]
 mod view_tests;
-#[cfg(all(test, unix, feature = "sqlite"))]
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
 mod view_write_session_tests;
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod view_write_tests;
 #[cfg(test)]
 mod write_tests;

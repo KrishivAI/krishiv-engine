@@ -231,10 +231,9 @@ impl RestClient {
     fn check_written(&self, what: &str, body: &[u8]) -> Result<(), String> {
         let loaded = types::parse_limited(body, self.config.limits.max_depth)
             .and_then(LoadedView::from_json)
-            .map_err(|e| RestError::from(e).detail())?;
+            .map_err(|e| e.detail())?;
         for location in loaded.metadata_location.iter().chain([&loaded.location]) {
-            check_location(&self.name, what, location, &*self.policy)
-                .map_err(|e| KrishivError::from(e).to_string())?;
+            check_location(&self.name, what, location, &*self.policy).map_err(|e| e.to_string())?;
         }
         Ok(())
     }

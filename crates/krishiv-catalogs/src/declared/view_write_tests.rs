@@ -38,7 +38,7 @@ fn draft(sql: &str) -> ViewDraft {
         sql: sql.into(),
         dialect: "spark".into(),
     };
-    let mut draft = ViewDraft::new(stored.columns.clone(), text);
+    let mut draft = ViewDraft::new(stored.columns, text);
     draft.default_namespace = vec!["db".into()];
     draft.properties = map(&[("k", "v")]);
     draft
