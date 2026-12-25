@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use krishiv_plan::analyzer::{NameForm, StoredView};
 use krishiv_session::catalog_decl::DeclMode;
-use krishiv_session::catalog_registry::{CallerCatalog, CatalogCaller, CatalogFactory, ScanInputs};
+use krishiv_session::catalog_registry::{CallerCatalog, CatalogCaller, CatalogFactory};
 use krishiv_store::egress::PrivateAddresses;
 use serde_json::Value;
 
@@ -147,7 +147,7 @@ fn a_rest_catalog_loads_lists_and_drops_views() {
 mod sql {
     use krishiv_common::config::Config;
     use krishiv_connectors_iceberg::testing::LocalIo;
-    use krishiv_session::catalog_registry::ScopedStores;
+    use krishiv_session::catalog_registry::{ScanInputs, ScopedStores};
 
     use super::super::sql_tests::{catalog_file, class, embedded, ns};
     use super::*;

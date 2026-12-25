@@ -20,7 +20,8 @@ use krishiv_plan::analyzer::{
 use krishiv_session::auth::{Role, RolePolicy};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CatalogDeps, CatalogFactory, CatalogSetup, ServerIdentity,
+    CallerCatalog, CallerViews, CatalogCaller, CatalogDeps, CatalogFactory, CatalogSetup,
+    ServerIdentity,
 };
 use krishiv_session::{
     AccessDecision, AccessPolicy, EngineRuntime, Principal, PrincipalKind, Privilege, Securable,
@@ -544,4 +545,60 @@ fn time_travel_on_a_view_is_refused_by_clause_and_by_option() {
         assert_eq!(error.error_class().name(), refused, "{key}");
     }
     assert_eq!(int(&s, "SELECT n FROM lake.db.v"), 1);
+}
+
+/// Spark plans the command, which has no columns, and fails on the view's first one (golden
+/// `view-spark-4.1.0.json`); the command never runs.
+#[test]
+fn a_view_whose_text_is_a_command_has_no_column_to_read() {
+    let state = Arc::new(State::with(&[
+        ("v", "DROP VIEW lake.db.other"),
+        ("other", "SELECT 1 AS n"),
+    ]));
+    let e = failure(&admin(&state), "SELECT * FROM lake.db.v");
+    assert_eq!(e.error_class().name(), "COLUMN_ORDINAL_OUT_OF_BOUNDS");
+    assert!(
+        e.to_string().contains(
+            "The number of columns in the table is 0, but the column ordinal is 0.\n\
+             Attributes are the following: ."
+        ),
+        "{e}"
+    );
+    assert_eq!(state.names(), ["other", "v"]);
+}
+
+/// The stored column is an `INT` and the text gives a `BIGINT`: `BINDING` (the default) only up-casts,
+/// `COMPENSATION` casts to the stored type.
+#[test]
+fn the_schema_binding_mode_decides_whether_a_wider_column_is_read() {
+    let state = Arc::new(State::with(&[("v", "SELECT CAST(7 AS BIGINT) AS n")]));
+    let s = admin(&state);
+    let sql = "SELECT n FROM lake.db.v";
+    let key = "krishiv.iceberg.view.schemaBindingMode";
+    assert_eq!(class(&s, sql), "CANNOT_UP_CAST_DATATYPE");
+    s.conf().set(key, "COMPENSATION").unwrap();
+    assert_eq!(int(&s, sql), 7);
+    s.conf().set(key, "BINDING").unwrap();
+    assert_eq!(class(&s, sql), "CANNOT_UP_CAST_DATATYPE");
+}
+
+/// A session asks `as_views` first; a caller that does not gets Spark's refusal, never an empty answer.
+#[test]
+fn listing_or_dropping_views_where_none_are_stored_names_the_missing_ability() {
+    let lake = ServerIdentity(Arc::new(Lake(Arc::new(State {
+        no_views: true,
+        ..State::default()
+    }))));
+    let caller = CatalogCaller::server("lake");
+    let id = TableIdent {
+        catalog: "lake".to_owned(),
+        namespace: vec!["db".to_owned()],
+        name: "v".to_owned(),
+    };
+    let listed = block_on(CallerViews::list_views(&lake, &caller, &id.namespace)).unwrap_err();
+    let dropped = block_on(CallerViews::drop_view(&lake, &caller, &id)).unwrap_err();
+    for e in [listed, dropped] {
+        assert_eq!(e.error_class().name(), "MISSING_CATALOG_ABILITY.VIEWS");
+        assert!(e.to_string().contains("lake"), "{e}");
+    }
 }

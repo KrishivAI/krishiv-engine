@@ -3,6 +3,8 @@
 //! with Iceberg 1.12.0 answered (`tests/fixtures/iceberg-1.12.0/view-spark-4.1.0.json`). The view
 //! documents Spark wrote are installed in the catalog file as its `CREATE VIEW` left them.
 
+#![expect(clippy::unwrap_used, clippy::panic, reason = "test helpers")]
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
