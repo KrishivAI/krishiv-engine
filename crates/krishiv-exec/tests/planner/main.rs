@@ -54,6 +54,7 @@ mod share_literal;
 mod share_scan;
 mod share_subtree;
 mod shared;
+mod smj_order;
 mod sorted_runs;
 mod split_order;
 mod splits;
