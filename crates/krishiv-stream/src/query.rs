@@ -178,6 +178,21 @@ async fn run_generation(
     if restored.is_some_and(|m| !m.state.is_empty()) {
         return Err(unsupported("restoring operator state"));
     }
+    // The source was built, with its id, before the start read the checkpoint.
+    if !matches!(started.sources.as_slice(), [s] if s.id == run.source.id) {
+        return Err(unsupported(
+            "a source whose id is not its place in the plan",
+        ));
+    }
+    for removed in &started.removed_sources {
+        env.warn(&format!(
+            "the checkpoint's source {} is no longer in the query; its id is not used again",
+            removed
+                .name
+                .as_deref()
+                .map_or_else(|| removed.id.to_string(), |n| format!("`{n}`"))
+        ));
+    }
     if started.failed_starts.warn() {
         env.warn(&format!(
             "the query failed to start {} times since its newest checkpoint",
@@ -257,7 +272,7 @@ async fn run_generation(
     let config = LoopConfig {
         generation: started.generation,
         writer,
-        sources: vec![run.source.id],
+        sources: started.sources.clone(),
         tasks: task_ids,
         limit: run.limit.clone(),
         conf,

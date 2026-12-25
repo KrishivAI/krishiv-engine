@@ -43,7 +43,7 @@ use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_types::stream::{
-    EpochContext, EpochId, EpochRecord, ProfileKind, SourceId, SourceSplit, TaskId,
+    EpochContext, EpochId, EpochRecord, ProfileKind, SourceEntry, SourceId, SourceSplit, TaskId,
 };
 
 use super::cut::{NoDataRule, OperatorNoData, first_seen, has_new_data, read_starts};
@@ -81,8 +81,8 @@ pub struct LoopConfig {
     pub generation: u32,
     /// This generation's writer id, in every file's header (R13).
     pub writer: WriterId,
-    /// The query's streaming sources.
-    pub sources: Vec<SourceId>,
+    /// The query's streaming sources in plan order; every record lists them (design D9).
+    pub sources: Vec<SourceEntry>,
     /// The live source tasks (R3).
     pub tasks: Vec<TaskId>,
     /// The sources' read limit (`maxOffsetsPerTrigger` and the like).
@@ -263,7 +263,7 @@ impl<'a> EpochBatchedLoop<'a> {
     ) -> Result<Offsets, KrishivError> {
         let mut listed = Vec::new();
         for source in &self.core.config.sources {
-            listed.extend(self.core.io.splits(*source).await?);
+            listed.extend(self.core.io.splits(source.id).await?);
         }
         let mut known = self.resolved.clone();
         if let Some(record) = &self.replay {
@@ -294,14 +294,14 @@ impl<'a> EpochBatchedLoop<'a> {
         for source in &self.core.config.sources {
             let from: Offsets = starts
                 .iter()
-                .filter(|(s, _)| s.source == *source)
+                .filter(|(s, _)| s.source == source.id)
                 .map(|(s, o)| (s.clone(), o.clone()))
                 .collect();
             let io = self.core.io;
-            targets.extend(if wrapped.contains(source) {
-                io.latest_offset(*source, &from, &ReadLimit::All).await?
+            targets.extend(if wrapped.contains(&source.id) {
+                io.latest_offset(source.id, &from, &ReadLimit::All).await?
             } else {
-                io.prepare_available_now(*source, &from).await?
+                io.prepare_available_now(source.id, &from).await?
             });
         }
         Ok(targets)
@@ -694,7 +694,7 @@ impl<'a> EpochBatchedLoop<'a> {
         // R2: list, resolve each new split's start once.
         let mut listed = Vec::new();
         for source in &self.core.config.sources {
-            listed.extend(self.core.io.splits(*source).await?);
+            listed.extend(self.core.io.splits(source.id).await?);
         }
         // AvailableNow: a split found after the run's start is not read in this run (S4 §3.2).
         if let CutBound::UpTo { targets, .. } = &self.bound {
@@ -718,10 +718,10 @@ impl<'a> EpochBatchedLoop<'a> {
         for source in &self.core.config.sources {
             let from: Offsets = starts
                 .iter()
-                .filter(|(s, _)| s.source == *source)
+                .filter(|(s, _)| s.source == source.id)
                 .map(|(s, o)| (s.clone(), o.clone()))
                 .collect();
-            ends.extend(self.source_cut(*source, &from).await?);
+            ends.extend(self.source_cut(source.id, &from).await?);
         }
         // R9 / R8.
         let first_epoch = self.previous_end.is_none() && epoch == EpochId::FIRST;
@@ -737,6 +737,7 @@ impl<'a> EpochBatchedLoop<'a> {
                 batch_timestamp_us,
                 watermark: self.watermarks.next_record_view(),
             },
+            sources: self.core.config.sources.clone(),
             end_offsets: Some(ends),
             start_offsets: new_starts,
             static_versions: BTreeMap::new(),

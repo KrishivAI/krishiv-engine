@@ -9,12 +9,14 @@
 //! may be fallen back from, an intact newer one may not).
 
 use krishiv_common::error::{KrishivError, StreamingCheckpointMissingMetadataFile};
+use krishiv_types::stream::{EpochId, EpochRecord};
 
 use crate::checkpoint_file::{CheckpointFileError, WriterId};
 use crate::checkpoint_root::CheckpointRoot;
 use crate::generation::{self, GenerationEnd, GenerationFiles, GenerationRestore, GenerationStart};
 use crate::manifest::Manifest;
 use crate::metadata::{CheckpointMetadata, METADATA_PATH, decode_metadata, encode_metadata};
+use crate::record::{decode_record, record_path};
 
 /// A checkpoint root as one generation sees it: every file it creates carries `writer`.
 #[derive(Debug, Clone)]
@@ -260,6 +262,53 @@ impl CheckpointLog {
                 g.parse::<u32>().ok()
             })
             .max())
+    }
+
+    /// The newest generation with a `generations/<g>.restore`, and that file; the decode error
+    /// when it does not read.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn newest_restore(
+        &self,
+    ) -> Result<Option<(u32, Result<GenerationRestore, CheckpointFileError>)>, KrishivError> {
+        let names = self.root.list("generations").await?;
+        let Some(g) = names
+            .iter()
+            .filter_map(|n| n.strip_suffix(".restore")?.parse::<u32>().ok())
+            .max()
+        else {
+            return Ok(None);
+        };
+        Ok(self
+            .root
+            .get(&GenerationRestore::path(g))
+            .await?
+            .map(|b| (g, GenerationRestore::decode(&b))))
+    }
+
+    /// The newest epoch record, and its epoch; the decode error when it does not read.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn newest_record(
+        &self,
+    ) -> Result<Option<(EpochId, Result<EpochRecord, CheckpointFileError>)>, KrishivError> {
+        let names = self.root.list("epochs").await?;
+        // `<e>.cut.json` does not parse as a number.
+        let Some(epoch) = names
+            .iter()
+            .filter_map(|n| n.strip_suffix(".json")?.parse::<u64>().ok())
+            .max()
+            .map(EpochId)
+        else {
+            return Ok(None);
+        };
+        Ok(self
+            .root
+            .get(&record_path(epoch))
+            .await?
+            .map(|b| (epoch, decode_record(&b).map(|d| d.body))))
     }
 
     /// Reads `generations/<g>.end`: `None` when absent, the decode error when it does not read.

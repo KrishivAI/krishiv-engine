@@ -22,6 +22,7 @@ use crate::lower::tests::{leaf, lowered};
 use crate::recovery::VerifyError;
 use crate::sinks::foreach::ForeachBatchSink;
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
+use crate::source_ids::PlanSources;
 use crate::sources::memory::MemorySource;
 
 struct Checks;
@@ -117,6 +118,7 @@ impl Query {
                 key_group_hash: 1,
                 key_groups: 128,
                 plan_features: ReaderFeatures::all(),
+                sources: PlanSources::Unnamed(1),
                 started_at_ms: 1_765_000_000_000,
             },
             key_group_ranges: 2,

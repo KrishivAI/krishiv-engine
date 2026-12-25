@@ -29,6 +29,7 @@ pub mod recovery;
 pub mod sink;
 pub mod sinks;
 pub mod source;
+pub mod source_ids;
 pub mod sources;
 pub mod task;
 pub mod trigger;

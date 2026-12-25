@@ -4,19 +4,21 @@
 //! (create-if-absent), and the confs a record pins ([`PINNED_SPARK_CONFS`], Spark's
 //! `OffsetSeqMetadata.relevantSQLConfs`). The record is the analogue of one Spark offset log entry:
 //! `batchWatermarkMs` is the context's eviction value, `batchTimestampMs` its batch timestamp, the
-//! per-source offsets its `end_offsets` (S2 T18 checks this against a Spark 4.2.0 run). The JSON
+//! per-source offsets its `end_offsets` (S2 T18 checks this against a Spark 4.2.0 run). `sources`
+//! lists the run's sources with their ids (design D9), and an offset names one of them. The JSON
 //! uses lists of entries and hex for opaque bytes, like the manifest.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use krishiv_common::config::{SparkDefault, spark_default};
 use krishiv_types::stream::{
-    DurableRef, EpochContext, EpochId, EpochRecord, ProfileKind, SourceId, SourceOffset,
-    SourceSplit, SplitId, StaticVersion, WatermarkView,
+    DurableRef, EpochContext, EpochId, EpochRecord, ProfileKind, SourceEntry, SourceId,
+    SourceOffset, SourceSplit, SplitId, StaticVersion, WatermarkView,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_file::{self, CheckpointFileError, Decoded, WriterId, hex, unhex};
+use crate::source_ids::check_sources;
 
 /// The record format version this build writes; it reads this one and the one before (ADR 0026).
 pub const RECORD_FORMAT_VERSION: u16 = 1;
@@ -103,7 +105,8 @@ pub fn encode_record(
 ///
 /// # Errors
 /// [`CheckpointFileError`] for an unreadable version, a torn or corrupt file, or a body that is not
-/// a valid record (a repeated split, source or conf key, bad hex).
+/// a valid record (a repeated split, source, source name or conf key, some sources named and
+/// others not, an offset of a source the record does not list, bad hex).
 pub fn decode_record(bytes: &[u8]) -> Result<Decoded<EpochRecord>, CheckpointFileError> {
     let (format_version, file_body): (u16, wire::RecordJson) = checkpoint_file::decode(
         RECORD_KIND,
@@ -203,6 +206,8 @@ mod wire {
         batch_timestamp_us: i64,
         watermark_for_late_events_us: i64,
         watermark_for_eviction_us: i64,
+        #[serde(with = "crate::source_ids::entries")]
+        sources: Vec<SourceEntry>,
         end_offsets: Option<Vec<SplitOffsetJson>>,
         start_offsets: Vec<SplitOffsetJson>,
         static_versions: Vec<StaticJson>,
@@ -347,6 +352,7 @@ mod wire {
                 batch_timestamp_us: r.context.batch_timestamp_us,
                 watermark_for_late_events_us: r.context.watermark.for_late_events_us,
                 watermark_for_eviction_us: r.context.watermark.for_eviction_us,
+                sources: r.sources.clone(),
                 end_offsets: r.end_offsets.as_ref().map(offsets_json),
                 start_offsets: offsets_json(&r.start_offsets),
                 static_versions: r
@@ -374,6 +380,22 @@ mod wire {
         }
 
         pub(super) fn into_record(self) -> Parse<EpochRecord> {
+            check_sources(&self.sources, None)?;
+            let end_offsets = self.end_offsets.map(offsets).transpose()?;
+            let start_offsets = offsets(self.start_offsets)?;
+            let listed: BTreeSet<SourceId> = self.sources.iter().map(|s| s.id).collect();
+            if let Some(split) = end_offsets
+                .iter()
+                .flatten()
+                .chain(&start_offsets)
+                .map(|(split, _)| split)
+                .find(|split| !listed.contains(&split.source))
+            {
+                return Err(format!(
+                    "an offset has source id {}, which `sources` does not list",
+                    split.source
+                ));
+            }
             Ok(EpochRecord {
                 context: EpochContext {
                     epoch: EpochId(self.epoch),
@@ -383,8 +405,9 @@ mod wire {
                         for_eviction_us: self.watermark_for_eviction_us,
                     },
                 },
-                end_offsets: self.end_offsets.map(offsets).transpose()?,
-                start_offsets: offsets(self.start_offsets)?,
+                sources: self.sources,
+                end_offsets,
+                start_offsets,
                 static_versions: unique(
                     "static_versions",
                     self.static_versions.into_iter().map(|s| {
