@@ -37,8 +37,9 @@ impl fmt::Display for EpochId {
     }
 }
 
-/// A source of a streaming query, by its ordinal in the plan (Spark's `sources/<n>` checkpoint
-/// directory uses the same ordinal).
+/// A source of a streaming query. The checkpoint gives each source its id once and never again to
+/// another one; the ids of a new query are its sources' positions in the plan. The source's log is
+/// `sources/<id>`, as in Spark's checkpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SourceId(pub u32);
 

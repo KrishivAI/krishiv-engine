@@ -226,6 +226,29 @@ impl CheckpointLog {
             .max())
     }
 
+    /// The newest generation with a `generations/<g>.restore`, and that file; the decode error
+    /// when it does not read.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn newest_restore(
+        &self,
+    ) -> Result<Option<(u32, Result<GenerationRestore, CheckpointFileError>)>, KrishivError> {
+        let names = self.root.list("generations").await?;
+        let Some(g) = names
+            .iter()
+            .filter_map(|n| n.strip_suffix(".restore")?.parse::<u32>().ok())
+            .max()
+        else {
+            return Ok(None);
+        };
+        Ok(self
+            .root
+            .get(&GenerationRestore::path(g))
+            .await?
+            .map(|b| (g, GenerationRestore::decode(&b))))
+    }
+
     /// Reads `generations/<g>.end`: `None` when absent, the decode error when it does not read.
     ///
     /// # Errors
