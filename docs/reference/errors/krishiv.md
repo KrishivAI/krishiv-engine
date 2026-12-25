@@ -113,6 +113,14 @@ SQLSTATE `0A000`.
 The catalog <catalog> serves <relationName> with <feature>, which Krishiv does not support yet, so the table was not read.
 ~~~
 
+## KRISHIV_CLOUD_FILES_QUEUE_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The queue of file notifications could not <operation>: <reason>. Check 'cloudFiles.queueUrl' or 'cloudFiles.queueName' and that the service can be reached; the log has the details.
+~~~
+
 ## KRISHIV_COMMIT_LOG_CORRUPT
 
 SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.

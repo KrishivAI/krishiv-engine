@@ -1,0 +1,37 @@
+# krishiv-connectors-cloudfiles
+
+**Layer:** L5 (may depend only on crates in L5 or lower; `cargo xtask layering`).
+
+## Purpose
+The queues behind `cloudFiles.useNotifications`: each implements `krishiv_stream::sources::notifications::NotificationQueue`,
+and the file source in krishiv-stream decides what a message means for the query. `sqs.rs` is the queue on Amazon SQS,
+`address.rs` checks `cloudFiles.queueUrl`, `client.rs` signs, sends and retries, `message.rs` reads S3 events (plain, through
+SNS, through EventBridge), `json.rs` parses untrusted JSON, `error.rs` has the failures, `fake.rs` is the service the tests
+talk to. `transport.rs` reads an answer and retries, for both clouds.
+
+`azure.rs` is the queue on Azure Queue Storage. In `azure/`: `address.rs` finds the storage account from the input path and
+checks `cloudFiles.queueName`, `auth.rs` signs a request (account key, shared access signature or bearer token), `client.rs`
+sends, `xml.rs` parses untrusted XML, `message.rs` reads Event Grid blob events, `fake.rs` is the service.
+
+`gcs.rs` is a Pub/Sub subscription with the events of a Google Cloud Storage bucket: names, messages and acknowledgements. The calls go
+through its trait `PubSubClient`, which only the tests implement so far; the client is to come from `krishiv-connectors-pubsub`, the
+only Pub/Sub client in the repo.
+
+## Invariants
+- Messages are untrusted. They name files and nothing else: size and time come from the store, no URL in a message is
+  opened (an SNS `SubscribeURL` too), and one that is too large or not understood is `Malformed`, never an error.
+- An object key is decoded here, once, as its message format says; the source checks it against the input path.
+- Requests go to an SQS host, to the queue host of the input path's storage account, or to the endpoint of the server's configuration, never to another host of a queue URL. The
+  endpoint is not a stream option. Redirects are not followed.
+- No queue URL, receipt, message, credential or text from the service in an error; the service's code only.
+- `cloudFiles.connectionString` gives credentials only; its account must be the input path's, and it wins over the provider.
+- A renamed directory has no event that names its files: the next full listing finds them.
+- A failed acknowledgement is counted, not raised: the message comes back and the source drops it.
+- `#![forbid(unsafe_code)]`.
+- No `unwrap`/`expect`/`panic` in library code; bytes from the network give an error, never a panic.
+
+## ADRs (in `../krishiv-internal/adr/`)
+0014, 0016, 0026, 0028. Design: `../krishiv-internal/design/0.4-cloudfiles-parity.md`, section 5.
+
+## Test
+`cargo nextest run -p krishiv-connectors-cloudfiles` · `cargo clippy -p krishiv-connectors-cloudfiles --all-targets -- -D warnings`

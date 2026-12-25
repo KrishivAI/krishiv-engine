@@ -35,6 +35,9 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   a checkpoint through the join's overlay. An empty key list is refused. `dedup/tests.rs`: against a reference model,
   restores, more tasks, fewer tasks refused, a full pool; `dedup/tests/goldens.rs` replays `tests/spark-golden/streaming/dedup/spark-4.2.0.json`.
   `dedup/lower.rs`: `dedup_spec`, the plan node to a `StreamDedupSpec`.
+  `dedup/arrival.rs`: `ArrivalDedup`, the file source's `krishiv.fileSource.dedupKeys`: `StreamDedup` with the hidden
+  arrival column as its event time. A key is new again `dedupWindow` after its first row (not extended by later rows); a
+  row with a null key passes; the watermark is ignored. An idle source leaves the state in place until the next batch.
 - `limit.rs` (P4-T034): `StreamLimit`, the first `n` rows to arrive over the query's life; one count, on the task that
   owns the empty key's group, written at a checkpoint when it changed. `limit/tests/goldens.rs` replays the limit runs of
   `tests/spark-golden/streaming/limit/spark-4.2.0.json`; the shapes that need more than a limit are skipped by name.
@@ -81,6 +84,12 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
 - `sources/fingerprint.rs`: `Fingerprints`, `krishiv.fileSource.skipDuplicateContent`: a file with the size, partition
   values and SHA-256 of a loaded one is skipped, in doubt it is loaded; hashes in `sources/<id>/<k>.hashes`, the
   decision in the log entry (`SourceLogEntry::skipped`); a file is hashed before `cleanSource` removes it.
+- `sources/arrival.rs`: the `dedupKeys` and `dedupWindow` options and the hidden `_krishiv_arrival` column. The time is
+  chosen when a batch is cut, never goes back and is in the log entry (`arrival_us`), so a replay has the same one. All
+  rows of an epoch have the time of its last batch. A key column with a comma in its name cannot be given.
+- `sources/notifications.rs`, `sources/file/notified.rs`: `cloudFiles.useNotifications`: the `NotificationQueue` a caller
+  connects and which of its files belong to the input; receiving instead of listing. A message is acknowledged only
+  when its files are in the durable log or need no entry; messages are untrusted (size and time come from the store).
 - `sinks.rs` + `sinks/`: `console.rs` (Spark's `show` text), `memory.rs` (named in-process tables, output modes, restart rule), `foreach.rs` (`foreach` row-scoped, `foreachBatch` batch-scoped).
 - `task/` (S3): `run.rs` `StreamTask` (the long-running loop: `FrameInput` -> `FrameStep` -> `FrameOutput`, the S2 §2
   seam: `FrameInput::next` yields `(input index, frame)` and `barrier_positions`; `FrameStep::accept` then `next_output`

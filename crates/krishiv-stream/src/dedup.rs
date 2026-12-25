@@ -48,6 +48,7 @@ use crate::join::layout::{NULL_TIME, ROW_PREFIX_LEN, expired_buckets};
 use crate::join::overlay::Overlay;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 
+pub mod arrival;
 pub mod lower;
 #[cfg(test)]
 mod tests;

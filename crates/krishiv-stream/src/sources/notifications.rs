@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `cloudFiles.useNotifications`: a cloud queue tells which files arrived, so a cut does not list
+//! the input directory every time.
+//!
+//! The source log stays the truth. A message only suggests a path: [`FileSource`] asks the store
+//! for the file, applies the same rules as to a listed file and drops a file that is already in
+//! the log. The directory is still listed when a query starts and every `backfillInterval`, so a
+//! lost message delays a file and does not lose it.
+//!
+//! Messages are untrusted. [`Scope`] accepts a path only inside the input path, compared by whole
+//! path segments; size and time come from the store and never from the message.
+//!
+//! The queue itself is the caller's [`NotificationQueue`]: this crate has no cloud client.
+//!
+//! [`FileSource`]: super::file::FileSource
+
+use std::fmt;
+
+use futures::future::BoxFuture;
+
+use krishiv_common::secret::SecretString;
+use krishiv_exec::Result;
+
+use super::file::{invalid_for, path_parts};
+
+/// The format whose options these are.
+const FORMAT: &str = "cloudFiles";
+
+/// One day, `cloudFiles.backfillInterval` when it is not given.
+///
+/// A deliberate difference: the documented default is no backfill, and then a lost message is a
+/// lost file that nobody notices.
+pub const DEFAULT_BACKFILL_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// The highest `cloudFiles.fetchParallelism`.
+pub const MAX_FETCH_PARALLELISM: usize = 64;
+
+/// The URL of a queue. It can hold a credential (a SAS token), so `Debug` does not show it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct QueueUrl(String);
+
+impl QueueUrl {
+    /// The URL as the user wrote it.
+    #[must_use]
+    pub fn new(url: String) -> Self {
+        Self(url)
+    }
+
+    /// The URL itself. Never put it in a log or an error.
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for QueueUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("QueueUrl(<redacted>)")
+    }
+}
+
+/// Which queue the notifications come from. Its form says which cloud's client reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum QueueAddress {
+    /// `cloudFiles.queueUrl`: a queue of Amazon SQS.
+    Url(QueueUrl),
+    /// `cloudFiles.queueName`: a queue in the Azure storage account of the input path.
+    Azure {
+        /// The queue's name.
+        name: String,
+        /// `cloudFiles.connectionString`: the credentials for the queue. None: those of the
+        /// input path.
+        connection_string: Option<SecretString>,
+    },
+    /// `cloudFiles.subscription`: a subscription of Google Cloud Pub/Sub.
+    PubSub {
+        /// The subscription's id, or its full name with the project.
+        subscription: String,
+        /// `cloudFiles.projectId`. None: the project of the full name or of the credentials.
+        project: Option<String>,
+    },
+}
+
+/// The options of `cloudFiles.useNotifications = true`.
+///
+/// They are not part of the source's identity: a query may change between listing and
+/// notifications at any restart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationOptions {
+    /// The queue, made by the user.
+    pub queue: QueueAddress,
+    /// `cloudFiles.backfillInterval`: how long after a listing the directory is listed again.
+    pub backfill_interval_ms: i64,
+    /// `cloudFiles.fetchParallelism`: how many requests for messages run at the same time.
+    pub fetch_parallelism: usize,
+}
+
+/// A file named by a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotifiedFile {
+    /// The bucket or container, as it stands between `://` and the next `/` of a path.
+    pub bucket: String,
+    /// The object's key, decoded: the queue's client undoes the encoding of its message format.
+    pub key: String,
+}
+
+/// One message of a queue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// What acknowledges the message.
+    pub receipt: String,
+    /// What the message says.
+    pub body: NoticeBody,
+}
+
+/// The content of a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoticeBody {
+    /// Files that were created.
+    Files(Vec<NotifiedFile>),
+    /// A valid message about something else, such as a test event or a removed file.
+    Nothing,
+    /// Not a message of a known form.
+    Malformed,
+}
+
+/// A queue of messages about new files.
+pub trait NotificationQueue: Send + Sync + fmt::Debug {
+    /// Up to `max` messages; none when the queue is empty for now. A message that is not
+    /// acknowledged comes back later.
+    fn receive(&self, max: usize) -> BoxFuture<'_, Result<Vec<Notice>>>;
+
+    /// Removes messages from the queue; returns how many could not be removed.
+    fn acknowledge<'a>(&'a self, receipts: &'a [String]) -> BoxFuture<'a, Result<usize>>;
+}
+
+/// What became of the messages and files of a queue since the source was made.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NotificationCounts {
+    /// Messages received.
+    pub received: u64,
+    /// Messages of no known form. They are acknowledged, otherwise they come back for ever.
+    pub malformed: u64,
+    /// Files outside the input path. Acknowledged for the same reason.
+    pub refused: u64,
+    /// Files below the input path that are no input: hidden, or not matched by the pattern.
+    pub ignored: u64,
+    /// Files that were loaded already.
+    pub duplicate: u64,
+    /// Files that were gone when the store was asked.
+    pub missing: u64,
+    /// Files older than `maxFileAge` allows.
+    pub too_old: u64,
+    /// Messages that could not be acknowledged; they come back and are dropped then.
+    pub unacknowledged: u64,
+}
+
+/// Where a file named by a message lies.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Place {
+    /// Below the input path: its path, written as the input path is.
+    Input(String),
+    /// Below the input path, but a directory marker.
+    Ignored,
+    /// Outside the input path, or not a plain path.
+    Refused,
+}
+
+/// The input path, as messages are checked against it.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Scope {
+    /// `scheme://bucket` as the user wrote it.
+    prefix: String,
+    bucket: String,
+    /// The segments every key starts with.
+    base: Vec<String>,
+}
+
+impl Scope {
+    /// The scope of `input_path`; `glob_base` is the deepest directory above all matches when the
+    /// path has a pattern.
+    ///
+    /// # Errors
+    /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` for a path without a bucket.
+    pub(super) fn new(input_path: &str, glob_base: Option<&str>) -> Result<Self> {
+        let parts = input_path.split_once("://").and_then(|(scheme, rest)| {
+            let (bucket, key) = rest.split_once('/').unwrap_or((rest, ""));
+            (!scheme.is_empty() && !bucket.is_empty()).then_some((scheme, bucket, key))
+        });
+        let Some((scheme, bucket, key)) = parts else {
+            let reason = "file notifications need an input path in a cloud bucket";
+            return Err(invalid_for(
+                FORMAT,
+                "cloudFiles.useNotifications",
+                "true",
+                reason,
+            ));
+        };
+        Ok(Self {
+            prefix: format!("{scheme}://{bucket}"),
+            bucket: bucket.to_owned(),
+            base: path_parts(glob_base.unwrap_or(key)),
+        })
+    }
+
+    /// Where `file` lies. Whole segments are compared, so `data` does not hold `data-private`, and
+    /// a key with an empty segment, `.` or `..` is refused, whatever a store would make of it. So is
+    /// one that has `.` or `..` only once its escapes are decoded, in case a store does that; the
+    /// next listing finds such a file if it is real.
+    pub(super) fn place(&self, file: &NotifiedFile) -> Place {
+        let (key, marker) = match file.key.strip_suffix('/') {
+            Some(key) => (key, true),
+            None => (file.key.as_str(), false),
+        };
+        let segments: Vec<&str> = key.split('/').collect();
+        let plain = segments.iter().all(|s| !matches!(*s, "" | "." | ".."));
+        let decoded = (key.to_ascii_lowercase().replace("%2e", ".")).replace("%2f", "/");
+        let plain = plain && decoded.split('/').all(|s| !matches!(s, "." | ".."));
+        let inside = segments.len() >= self.base.len()
+            && self.base.iter().zip(&segments).all(|(base, s)| base == s);
+        if file.bucket != self.bucket || !plain || !inside {
+            return Place::Refused;
+        }
+        if marker || segments.len() == self.base.len() {
+            return Place::Ignored;
+        }
+        Place::Input(format!("{}/{key}", self.prefix))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn place(scope: &Scope, bucket: &str, key: &str) -> Place {
+        scope.place(&NotifiedFile {
+            bucket: bucket.to_owned(),
+            key: key.to_owned(),
+        })
+    }
+
+    /// Design note 0.4-cloudfiles-parity section 5 and its security review, point 2.
+    #[test]
+    fn only_whole_segments_below_the_input_path_are_accepted() {
+        let scope = Scope::new("s3a://b/data/in/", None).unwrap();
+        let input = |path: &str| Place::Input(path.to_owned());
+        assert_eq!(
+            place(&scope, "b", "data/in/x.json"),
+            input("s3a://b/data/in/x.json")
+        );
+        assert_eq!(
+            place(&scope, "b", "data/in/d/x"),
+            input("s3a://b/data/in/d/x")
+        );
+        for key in [
+            "data/in-private/x",
+            "data/x",
+            "data",
+            "other/data/in/x",
+            "data/in/../../secret",
+            "data/in/./x",
+            "data/in//x",
+            "data/in/%2e%2E/secret",
+            "data/in/.%2e/secret",
+            "data/in/%2e/x",
+            "data/in/..%2Fsecret",
+            "data/in/a%2f..%2F..%2fsecret",
+            "/data/in/x",
+            "..",
+            "",
+            "/",
+        ] {
+            assert_eq!(place(&scope, "b", key), Place::Refused, "{key}");
+        }
+        // Spark writes a `/` in a partition value as `%2F`.
+        for key in ["data/in/p=a%2Fb/x", "data/in/a%2Eb", "data/in/..x"] {
+            let path = format!("s3a://b/{key}");
+            assert_eq!(place(&scope, "b", key), Place::Input(path));
+        }
+        assert_eq!(place(&scope, "b2", "data/in/x"), Place::Refused);
+        assert_eq!(place(&scope, "B", "data/in/x"), Place::Refused);
+        assert_eq!(place(&scope, "b", "data/in"), Place::Ignored);
+        assert_eq!(place(&scope, "b", "data/in/"), Place::Ignored);
+        assert_eq!(place(&scope, "b", "data/in/d/"), Place::Ignored);
+    }
+
+    #[test]
+    fn a_whole_bucket_and_a_pattern_have_a_scope_and_a_local_path_has_none() {
+        let bucket = Scope::new("s3://b", None).unwrap();
+        assert_eq!(
+            place(&bucket, "b", "x"),
+            Place::Input("s3://b/x".to_owned())
+        );
+        assert_eq!(place(&bucket, "b", ""), Place::Refused);
+        let glob = Scope::new("s3://b/in/*/x", Some("in/")).unwrap();
+        assert_eq!(
+            place(&glob, "b", "in/1/x"),
+            Place::Input("s3://b/in/1/x".to_owned())
+        );
+        assert_eq!(place(&glob, "b", "out/1/x"), Place::Refused);
+        for path in ["/data/in", "data", "file:///data", "://b/in"] {
+            let e = Scope::new(path, None).unwrap_err();
+            assert!(e.to_string().contains("useNotifications"), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_queue_url_is_not_shown() {
+        let url = QueueUrl::new("https://q.example/in?sig=secret".to_owned());
+        assert!(!format!("{url:?}").contains("secret"));
+        assert!(url.expose().contains("secret"));
+    }
+}

@@ -3484,6 +3484,28 @@ name = "krishiv-connectors-cdc"
 version = "0.3.0"
 
 [[package]]
+name = "krishiv-connectors-cloudfiles"
+version = "0.3.0"
+dependencies = [
+ "arrow-cast 60.2.0",
+ "aws-lc-rs",
+ "chrono",
+ "futures",
+ "krishiv-aws",
+ "krishiv-common",
+ "krishiv-exec",
+ "krishiv-store",
+ "krishiv-stream",
+ "quick-xml 0.41.0",
+ "reqwest 0.13.5",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "krishiv-connectors-delta"
 version = "0.3.0"
 dependencies = [

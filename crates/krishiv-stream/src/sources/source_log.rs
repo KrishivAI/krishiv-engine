@@ -54,6 +54,9 @@ pub struct SourceLogEntry {
     pub options_hash: String,
     /// Earlier entries that do not count: not read, and their files not seen.
     pub voids: Vec<u64>,
+    /// When the files were selected, in microseconds since the epoch: the arrival time of their rows. Never before
+    /// that of an earlier entry. `None` in an entry of an older build.
+    pub arrival_us: Option<i64>,
 }
 
 /// The durable log of one source.

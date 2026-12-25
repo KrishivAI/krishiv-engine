@@ -16,6 +16,7 @@ use arrow_schema::Schema;
 use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
 use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_common::secret::SecretString;
 use krishiv_exec::Result as ExecResult;
 use krishiv_stream::checkpoint_file;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
@@ -23,6 +24,7 @@ use krishiv_stream::sources::cloud_files::CloudFilesOptions;
 use krishiv_stream::sources::file::{
     FileDecoder, FileEntry, FileSource, FileSourceOptions, FileStore,
 };
+use krishiv_stream::sources::notifications::{QueueAddress, QueueUrl};
 use krishiv_stream::sources::schema_evolution::SchemaEvolutionMode;
 use krishiv_stream::sources::source_log::{SourceLog, SourceLogEntry};
 use krishiv_stream::{ReadLimit, StreamSource, WriterId};
@@ -245,6 +247,24 @@ fn unsupported_unknown_and_bad_options_are_refused_by_name() -> TestResult {
         ("cloudFiles.includeExistingFiles", "yes"),
         ("cloudFiles.allowOverwrites", "maybe"),
         ("cloudFiles.useNotifications", "true"),
+        ("cloudFiles.useNotifications", "yes"),
+        (
+            "cloudFiles.queueUrl",
+            "https://sqs.us-east-2.amazonaws.com/1/q",
+        ),
+        ("cloudFiles.queueUrl", " "),
+        ("cloudFiles.backfillInterval", "0s"),
+        ("cloudFiles.backfillInterval", "soon"),
+        ("cloudFiles.fetchParallelism", "0"),
+        ("cloudFiles.fetchParallelism", "65"),
+        ("cloudFiles.queueName", "q"),
+        ("cloudFiles.queueName", " "),
+        ("cloudFiles.connectionString", "AccountKey=hidden"),
+        ("cloudFiles.clientSecret", "hidden"),
+        ("cloudFiles.privateKey", "hidden"),
+        ("cloudFiles.subscription", "s"),
+        ("cloudFiles.subscription", " "),
+        ("cloudFiles.projectId", "p"),
         ("cloudFiles.useManagedFileEvents", "true"),
         ("cloudFiles.useIncrementalListing", "auto"),
         ("cloudFiles.validateOptions", "false"),
@@ -264,7 +284,7 @@ fn unsupported_unknown_and_bad_options_are_refused_by_name() -> TestResult {
         );
         let text = error.to_string();
         assert!(
-            text.contains(name) && text.contains("cloudFiles"),
+            text.contains(name) && text.contains("cloudFiles") && !text.contains("hidden"),
             "{name}: {text}"
         );
     }
@@ -367,6 +387,71 @@ fn the_mode_decides_whether_data_is_rescued_by_default() -> TestResult {
     Ok(())
 }
 
+/// `cloudFiles.queueName` and `cloudFiles.connectionString`, read 2026-12-25:
+/// <https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/options>.
+#[test]
+fn an_azure_queue_has_a_name_and_a_hidden_connection_string() -> TestResult {
+    let on = ("cloudFiles.useNotifications", "true");
+    let name = ("cloudFiles.queueName", "events");
+    let connection = ("cloudFiles.connectionString", "AccountKey=hidden");
+    let parsed = parse(&[on, name, connection])?;
+    assert!(!format!("{parsed:?}").contains("hidden"));
+    let expected = |connection_string| QueueAddress::Azure {
+        name: "events".to_owned(),
+        connection_string,
+    };
+    assert_eq!(
+        parsed.notifications.ok_or("no notifications")?.queue,
+        expected(Some(SecretString::new("AccountKey=hidden")))
+    );
+    let parsed = parse(&[on, name])?;
+    assert_eq!(
+        parsed.notifications.ok_or("no notifications")?.queue,
+        expected(None)
+    );
+    let url = ("cloudFiles.queueUrl", "https://q.example/q?sig=hidden");
+    for refused in [
+        &[on, name, url][..],
+        &[on, url, connection],
+        &[on, connection],
+    ] {
+        let error = parse(refused).err().ok_or("accepted")?;
+        assert!(!error.to_string().contains("hidden"), "{error}");
+    }
+    Ok(())
+}
+
+/// `cloudFiles.subscription` and `cloudFiles.projectId`, read 2026-12-25 on the same page.
+#[test]
+fn a_google_subscription_excludes_the_queues_of_the_other_clouds() -> TestResult {
+    let on = ("cloudFiles.useNotifications", "true");
+    let subscription = ("cloudFiles.subscription", "events");
+    let project = ("cloudFiles.projectId", "proj-1");
+    for (given, expected) in [
+        (&[on, subscription][..], None),
+        (&[on, subscription, project], Some("proj-1".to_owned())),
+    ] {
+        assert_eq!(
+            parse(given)?.notifications.ok_or("no notifications")?.queue,
+            QueueAddress::PubSub {
+                subscription: "events".to_owned(),
+                project: expected,
+            }
+        );
+    }
+    for other in [
+        ("cloudFiles.queueUrl", "https://q.example/q?sig=hidden"),
+        ("cloudFiles.queueName", "q"),
+        ("cloudFiles.connectionString", "AccountKey=hidden"),
+    ] {
+        let error = parse(&[on, subscription, other]).err().ok_or("accepted")?;
+        let text = error.to_string();
+        assert!(text.contains(other.0) && !text.contains("hidden"), "{text}");
+    }
+    assert!(parse(&[on, ("cloudFiles.queueName", "q"), project]).is_err());
+    Ok(())
+}
+
 // Type widening page (read 2026-12-25): `prefersDecimal` cannot be false in this mode.
 #[test]
 fn type_widening_needs_prefers_decimal() -> TestResult {
@@ -376,6 +461,41 @@ fn type_widening_needs_prefers_decimal() -> TestResult {
     let error = off.for_mode(Widen, true).err().ok_or("accepted")?;
     assert!(error.to_string().contains("prefersDecimal"), "{error}");
     parse(&[("prefersDecimal", "true")])?.for_mode(Widen, true)?;
+    Ok(())
+}
+
+/// Options of the file notification mode, design note 0.4-cloudfiles-parity, section 5: only a queue
+/// the user made, and a listing once a day unless told otherwise.
+#[test]
+fn notifications_need_a_queue_and_never_show_its_url() -> TestResult {
+    let url = "https://account.queue.example/q?sig=hidden";
+    let on = ("cloudFiles.useNotifications", "true");
+    let parsed = parse(&[on, ("cloudFiles.queueUrl", url)])?;
+    assert!(!format!("{parsed:?}").contains("hidden"));
+    let found = parsed.notifications.ok_or("no notifications")?;
+    assert_eq!(
+        found.queue,
+        QueueAddress::Url(QueueUrl::new(url.to_owned()))
+    );
+    assert_eq!(found.backfill_interval_ms, 86_400_000);
+    assert_eq!(found.fetch_parallelism, 1);
+
+    let parsed = parse(&[
+        on,
+        ("CLOUDFILES.QUEUEURL", url),
+        ("cloudFiles.backfillInterval", "6 hours"),
+        ("cloudFiles.fetchParallelism", "4"),
+    ])?;
+    let found = parsed.notifications.ok_or("no notifications")?;
+    assert_eq!(found.backfill_interval_ms, 21_600_000);
+    assert_eq!(found.fetch_parallelism, 4);
+
+    let unused = parse(&[("cloudFiles.backfillInterval", "1 week")])?;
+    assert_eq!(unused.notifications, None);
+    let error = parse(&[("cloudFiles.queueUrl", url)])
+        .err()
+        .ok_or("a queue without notifications")?;
+    assert!(!format!("{error} {error:?}").contains("hidden"));
     Ok(())
 }
 

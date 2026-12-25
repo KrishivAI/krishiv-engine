@@ -385,6 +385,52 @@
         {
           "artifact": "wheel",
           "available": false,
+          "reason": "no artifact links `krishiv-connectors-cloudfiles` yet; the facade and the CLI have no `cloudfiles` feature until a session can start a cloudFiles stream (ADR 0066)"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-cloudfiles` yet; the facade and the CLI have no `cloudfiles` feature until a session can start a cloudFiles stream (ADR 0066)"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-cloudfiles` yet; the facade and the CLI have no `cloudfiles` feature until a session can start a cloudFiles stream (ADR 0066)"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-cloudfiles` yet; the facade and the CLI have no `cloudfiles` feature until a session can start a cloudFiles stream (ADR 0066)"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-cloudfiles` yet; the facade and the CLI have no `cloudfiles` feature until a session can start a cloudFiles stream (ADR 0066)"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-cloudfiles` yet; the facade and the CLI have no `cloudfiles` feature until a session can start a cloudFiles stream (ADR 0066)"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-cloudfiles` yet; the facade and the CLI have no `cloudfiles` feature until a session can start a cloudFiles stream (ADR 0066)"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-cloudfiles` yet; the facade and the CLI have no `cloudfiles` feature until a session can start a cloudFiles stream (ADR 0066)"
+        }
+      ],
+      "key": "cloudfiles",
+      "name": "File notifications for cloudFiles (Amazon SQS, Azure Queue Storage)"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
           "reason": "no artifact links `krishiv-connectors-cdc` yet; the facade and the CLI have no `cdc` feature until the connector does something (ADR 0066)"
         },
         {

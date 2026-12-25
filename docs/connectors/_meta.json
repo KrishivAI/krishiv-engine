@@ -9,6 +9,7 @@
   "object-stores": "Object stores: S3, GCS, Azure, HTTP",
   "python-data-sources": "Python data sources",
   "sdk": "Connector SDK (Rust)",
+  "cloud-files": "cloudFiles: file notifications",
   "kafka": "Kafka",
   "kinesis": "Amazon Kinesis",
   "cdc": "Change data capture"

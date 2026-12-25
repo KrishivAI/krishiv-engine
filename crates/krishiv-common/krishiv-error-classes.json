@@ -83,6 +83,12 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_CLOUD_FILES_QUEUE_ERROR" : {
+    "message" : [
+      "The queue of file notifications could not <operation>: <reason>. Check 'cloudFiles.queueUrl' or 'cloudFiles.queueName' and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_COMMIT_LOG_CORRUPT" : {
     "message" : [
       "The commit log of <root> cannot be read: <reason>. Nothing was changed; a missing or damaged entry under \"_krishiv_log\" needs the directory restored from a copy."

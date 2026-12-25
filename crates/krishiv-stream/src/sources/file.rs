@@ -19,6 +19,10 @@
 //! `krishiv.fileSource.skipDuplicateContent` leaves out files with the content of a loaded one, see
 //! [`super::fingerprint`].
 //!
+//! [`FileSource::with_notifications`] takes new files from a queue of the cloud's messages, see
+//! [`super::notifications`]. The directory is still listed at a start and at every backfill
+//! interval, and the log alone decides what is loaded.
+//!
 //! Limits: the store reads a whole file into memory, and the set of seen files is never pruned.
 
 use std::collections::{BTreeMap, HashSet};
@@ -37,10 +41,15 @@ use krishiv_types::batch::Batch;
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
 use serde::{Deserialize, Serialize};
 
+mod notified;
+
+use self::notified::{Listing, Notified};
+use super::arrival::{self, DedupOptions};
 use super::clean_log::CleanLog;
 use super::clean_policy::{CleanPolicy, split_location};
 use super::cleaner::Cleaner;
 use super::fingerprint::{self, ContentDigest, Fingerprints};
+use super::notifications::{NotificationCounts, NotificationOptions, NotificationQueue, Scope};
 use super::path_glob::PathGlob;
 use super::source_log::{SkippedCopy, SourceLog, SourceLogEntry};
 use crate::checkpoint_file::WriterId;
@@ -51,6 +60,8 @@ const FORMAT: &str = "file";
 const SPLIT: &str = "0";
 const OFFSET_VERSION: u16 = 1;
 const UNIT_VERSION: u16 = 1;
+/// A unit whose rows carry their arrival time: it stands between the batch and the path.
+const ARRIVAL_UNIT_VERSION: u16 = 2;
 /// Spark's default `maxFileAge`: seven days.
 const DEFAULT_MAX_FILE_AGE_MS: i64 = 7 * 24 * 3600 * 1000;
 
@@ -58,7 +69,7 @@ const DEFAULT_MAX_FILE_AGE_MS: i64 = 7 * 24 * 3600 * 1000;
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileEntry {
-    /// The path (or key) as the store names it.
+    /// The path (or key) as the store names it: literal, so a `%` in it is no escape.
     pub path: String,
     /// Its size in bytes.
     pub size: u64,
@@ -134,6 +145,9 @@ pub struct FileSourceOptions {
     /// `krishiv.fileSource.skipDuplicateContent`: whether a file with the content of a loaded one
     /// is left out. With `allow_overwrites`, also a file written again with the same content.
     pub skip_duplicate_content: bool,
+    /// `krishiv.fileSource.dedupKeys` and `dedupWindow`: the rows then carry their arrival time in one more column,
+    /// [`arrival::ARRIVAL_COLUMN`], for [`crate::dedup::arrival::ArrivalDedup`].
+    pub dedup: Option<DedupOptions>,
 }
 
 impl FileSourceOptions {
@@ -235,6 +249,7 @@ impl FileSourceOptions {
             allow_overwrites: false,
             path_glob: None,
             skip_duplicate_content: fingerprint::parse_option(FORMAT, options)?,
+            dedup: arrival::parse_options(FORMAT, options)?,
         })
     }
 }
@@ -342,6 +357,7 @@ pub struct FileSource {
     store: Arc<dyn FileStore>,
     decoder: FileDecoder,
     options: FileSourceOptions,
+    input_path: String,
     /// The parts of the input path: names below it are tested for hiding, not the path itself.
     input_parts: Vec<String>,
     /// [`FileSourceOptions::identity_hash`].
@@ -354,6 +370,8 @@ pub struct FileSource {
     clock: WallClock,
     /// Present when copies are skipped.
     fingerprints: Option<Arc<Fingerprints>>,
+    /// Present when messages name the new files.
+    notified: Option<Notified>,
     log: Mutex<Log>,
 }
 
@@ -383,6 +401,10 @@ impl FileSource {
         input_path: &str,
     ) -> Result<Self> {
         options.check_archive_dir(input_path)?;
+        let schema = match &options.dedup {
+            Some(dedup) => arrival::with_arrival(FORMAT, &schema, &dedup.keys)?,
+            None => schema,
+        };
         let options_hash = options.identity_hash(input_path);
         let input_parts = match &options.path_glob {
             Some(glob) => path_parts(glob.base()),
@@ -397,6 +419,7 @@ impl FileSource {
             store,
             decoder,
             options,
+            input_path: input_path.to_owned(),
             input_parts,
             options_hash,
             durable: None,
@@ -404,6 +427,7 @@ impl FileSource {
             cleaner: Mutex::new(None),
             clock: Arc::new(system_time_ms),
             fingerprints,
+            notified: None,
             log: Mutex::new(Log::new()),
         })
     }
@@ -422,11 +446,35 @@ impl FileSource {
         self
     }
 
-    /// The source with `clock` in place of the system's time, for [`CleanSource::Policy`].
+    /// The source with `clock` in place of the system's time, for [`CleanSource::Policy`], the
+    /// arrival times and the backfill interval of [`Self::with_notifications`].
     #[must_use]
     pub fn with_clock(mut self, clock: WallClock) -> Self {
         self.clock = clock;
         self
+    }
+
+    /// The source with new files named by the messages of `queue`. It needs the durable log of
+    /// [`Self::with_log`]: a message is acknowledged once its files are in it. A query may start
+    /// with or without this whatever its earlier runs did.
+    ///
+    /// # Errors
+    /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` for an input path that is not in a cloud bucket.
+    pub fn with_notifications(
+        mut self,
+        queue: Arc<dyn NotificationQueue>,
+        options: &NotificationOptions,
+    ) -> Result<Self> {
+        let base = self.options.path_glob.as_ref().map(PathGlob::base);
+        let scope = Scope::new(&self.input_path, base)?;
+        self.notified = Some(Notified::new(queue, scope, options));
+        Ok(self)
+    }
+
+    /// What became of the messages so far; `None` without notifications.
+    #[must_use]
+    pub fn notification_counts(&self) -> Option<NotificationCounts> {
+        self.notified.as_ref().map(Notified::counts)
     }
 
     /// Reads the durable log at a start whose restored position is `position` (`-1` for none).
@@ -473,6 +521,9 @@ impl FileSource {
         }
         log.opened = true;
         *self.lock() = log;
+        if let Some(notified) = &self.notified {
+            notified.reset();
+        }
         Ok(())
     }
 
@@ -557,14 +608,18 @@ impl FileSource {
 
     /// What a file is known by once read: two files of the same identity are read once.
     fn identity(&self, file: &FileEntry) -> String {
-        let path = &file.path;
+        self.path_identity(&file.path, file.modified_ms)
+    }
+
+    /// The identity of a file at `path`; the time counts only with `allowOverwrites`.
+    fn path_identity(&self, path: &str, modified_ms: i64) -> String {
         let name = if self.options.file_name_only {
             path.rsplit('/').next().unwrap_or(path).to_owned()
         } else {
-            path.clone()
+            path.to_owned()
         };
         if self.options.allow_overwrites {
-            format!("{name}\0{}", file.modified_ms)
+            format!("{name}\0{modified_ms}")
         } else {
             name
         }
@@ -581,27 +636,46 @@ impl FileSource {
         }
     }
 
+    /// The oldest modification time that is still loaded, if `maxFileAge` applies.
+    fn threshold(&self, log: &Log) -> Option<i64> {
+        // Spark ignores `maxFileAge` when `latestFirst` meets `maxFilesPerTrigger`
+        // (`FileStreamSource.scala:105-110`): the oldest files would never be read.
+        let age_applies = !(self.options.latest_first && self.options.max_files.is_some());
+        log.newest_ms
+            .filter(|_| age_applies)
+            .zip(self.options.max_file_age_ms)
+            .map(|(newest, age)| newest.saturating_sub(age))
+    }
+
+    /// The most files and bytes of one cut under `limit` and the options.
+    fn limits(&self, limit: &ReadLimit) -> (Option<u64>, Option<u64>) {
+        let (mut max_files, mut max_bytes) = (self.options.max_files, self.options.max_bytes);
+        apply_limit(limit, &mut max_files, &mut max_bytes);
+        (max_files, max_bytes)
+    }
+
     /// The next entry selected from `listed`, with its number; `None` when there is nothing new.
     /// The first entry of a `cloudFiles` source is made even without files: it fixes
-    /// `includeExistingFiles`.
-    fn select(&self, listed: Vec<FileEntry>, limit: &ReadLimit) -> Option<(usize, SourceLogEntry)> {
+    /// `includeExistingFiles`. The flag tells whether the limits left files out.
+    fn select(
+        &self,
+        listed: Vec<FileEntry>,
+        limit: &ReadLimit,
+    ) -> (Option<(usize, SourceLogEntry)>, bool) {
         let log = self.lock();
         let number = log.entries.len();
         let include_existing_files = self.options.include_existing_files.filter(|_| number == 0);
+        // Kept with deduplication off too, so that it can be turned on later. Never before the last one.
+        let newest_us = log.entries.iter().rev().find_map(|e| e.arrival_us);
+        let arrival_us = Some((self.clock)().saturating_mul(1000)).max(newest_us);
         let entry = |files| SourceLogEntry {
             files,
             include_existing_files,
             options_hash: self.options_hash.clone(),
+            arrival_us,
             ..SourceLogEntry::default()
         };
-        // Spark ignores `maxFileAge` when `latestFirst` meets `maxFilesPerTrigger`
-        // (`FileStreamSource.scala:105-110`): the oldest files would never be read.
-        let age_applies = !(self.options.latest_first && self.options.max_files.is_some());
-        let threshold = log
-            .newest_ms
-            .filter(|_| age_applies)
-            .zip(self.options.max_file_age_ms)
-            .map(|(newest, age)| newest.saturating_sub(age));
+        let threshold = self.threshold(&log);
         let mut fresh: Vec<FileEntry> = listed
             .into_iter()
             .filter(|f| {
@@ -616,10 +690,10 @@ impl FileSource {
         }
         if include_existing_files == Some(false) {
             // Every file already there, whatever the limits: one left out would be read later.
-            return Some((number, entry(fresh)));
+            return (Some((number, entry(fresh))), false);
         }
-        let (mut max_files, mut max_bytes) = (self.options.max_files, self.options.max_bytes);
-        apply_limit(limit, &mut max_files, &mut max_bytes);
+        let (max_files, max_bytes) = self.limits(limit);
+        let found = fresh.len();
         let mut taken: Vec<FileEntry> = Vec::new();
         let mut bytes = 0u64;
         for file in fresh {
@@ -641,7 +715,8 @@ impl FileSource {
             taken.push(file);
         }
         let make = !taken.is_empty() || include_existing_files.is_some();
-        make.then(|| (number, entry(taken)))
+        let more = taken.len() < found;
+        (make.then(|| (number, entry(taken))), more)
     }
 
     async fn cut(&self, start: i64, limit: &ReadLimit) -> Result<i64> {
@@ -655,14 +730,38 @@ impl FileSource {
                 "'cloudFiles.cleanSource' needs the source's durable log, and it is not open",
             ));
         }
+        if !opened && self.notified.is_some() {
+            return Err(internal(
+                "'cloudFiles.useNotifications' needs the source's durable log, and it is not open",
+            ));
+        }
         if start < last {
             // Batches above the start exist already: adopt them, select nothing new.
             return Ok(last);
         }
-        let listed = self.store.list().await?;
-        let Some((number, mut entry)) = self.select(listed, limit) else {
-            return Ok(last);
+        let now = (self.clock)();
+        let listing = self.notified.as_ref().is_none_or(|n| n.must_list(now));
+        let (selected, more) = match &self.notified {
+            Some(notified) if !listing => {
+                let (max_files, max_bytes) = self.limits(limit);
+                let received = notified.receive(self, max_files, max_bytes).await?;
+                self.select(received, limit)
+            }
+            _ => self.select(self.store.list().await?, limit),
         };
+        let last = match selected {
+            Some((number, entry)) => self.append(number, entry).await?,
+            None => last,
+        };
+        if let Some(notified) = &self.notified {
+            let listing = listing.then_some(Listing { at: now, more });
+            notified.settle(self, listing).await;
+        }
+        Ok(last)
+    }
+
+    /// Makes `entry` number `number` of the log, durable first, and gives the last number.
+    async fn append(&self, number: usize, mut entry: SourceLogEntry) -> Result<i64> {
         // The files an entry 0 only names are not loaded, so nothing is a copy of them.
         let fingerprints = self.fingerprints.as_ref();
         let fingerprints = fingerprints.filter(|_| entry.include_existing_files != Some(false));
@@ -691,6 +790,23 @@ impl FileSource {
     fn units(&self, split: &SplitId, from: i64, to: i64) -> Result<Vec<ReadUnit>> {
         let log = self.lock();
         let mut units = Vec::new();
+        // The rows of an epoch arrive together, with its last batch.
+        let arrival = match &self.options.dedup {
+            Some(_) if to > from => {
+                let entry = usize::try_from(to).ok().and_then(|to| log.entries.get(to));
+                let arrival_us = entry.and_then(|entry| entry.arrival_us).ok_or_else(|| {
+                    internal(
+                        "a batch of the file source's log has no arrival time to deduplicate by",
+                    )
+                })?;
+                Some(arrival_us.to_le_bytes())
+            }
+            _ => None,
+        };
+        let version = match arrival {
+            Some(_) => ARRIVAL_UNIT_VERSION,
+            None => UNIT_VERSION,
+        };
         for id in (from + 1)..=to {
             let batch = log
                 .read_files(id)
@@ -699,11 +815,12 @@ impl FileSource {
                 let index = u32::try_from(units.len())
                     .map_err(|_| internal("an epoch holds too many files"))?;
                 let mut bytes = id.to_le_bytes().to_vec();
+                bytes.extend(arrival.into_iter().flatten());
                 bytes.extend_from_slice(file.path.as_bytes());
                 units.push(ReadUnit {
                     split: split.clone(),
                     index,
-                    version: UNIT_VERSION,
+                    version,
                     descriptor: bytes.into(),
                 });
             }
@@ -900,9 +1017,16 @@ impl StreamSource for FileSource {
     fn reader(&self, unit: ReadUnit) -> BoxFuture<'_, Result<Box<dyn SplitReader>>> {
         let opened = (|| {
             let bytes: &[u8] = &unit.descriptor;
-            let (id, path) = match bytes.split_first_chunk::<8>() {
-                Some((id, path)) if unit.version == UNIT_VERSION => (i64::from_le_bytes(*id), path),
-                _ => return Err(internal("not a file read unit")),
+            let not_a_unit = || internal("not a file read unit");
+            let (id, rest) = bytes.split_first_chunk::<8>().ok_or_else(not_a_unit)?;
+            let id = i64::from_le_bytes(*id);
+            let (arrival_us, path) = match (unit.version, &self.options.dedup) {
+                (UNIT_VERSION, None) => (None, rest),
+                (ARRIVAL_UNIT_VERSION, Some(_)) => {
+                    let (time, path) = rest.split_first_chunk::<8>().ok_or_else(not_a_unit)?;
+                    (Some(i64::from_le_bytes(*time)), path)
+                }
+                _ => return Err(not_a_unit()),
             };
             let path = String::from_utf8(path.to_vec())
                 .map_err(|_| internal("a file read unit's path is not UTF-8"))?;
@@ -911,6 +1035,7 @@ impl StreamSource for FileSource {
                 decoder: Arc::clone(&self.decoder),
                 path,
                 batch: id,
+                arrival_us,
                 done: false,
             }) as Box<dyn SplitReader>)
         })();
@@ -954,6 +1079,8 @@ struct FileReader {
     decoder: FileDecoder,
     path: String,
     batch: i64,
+    /// Written into every row when rows are deduplicated.
+    arrival_us: Option<i64>,
     done: bool,
 }
 
@@ -964,7 +1091,10 @@ impl SplitReader for FileReader {
                 return Ok(SplitEvent::End);
             }
             let bytes = self.store.read(&self.path).await?;
-            let batch = (self.decoder)(&self.path, &bytes)?;
+            let mut batch = (self.decoder)(&self.path, &bytes)?;
+            if let Some(arrival_us) = self.arrival_us {
+                batch = arrival::stamp(&batch, arrival_us)?;
+            }
             self.done = true;
             Ok(SplitEvent::Data(batch))
         }

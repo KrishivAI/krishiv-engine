@@ -32,6 +32,8 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 - **JDBC.** `format("jdbc")` and `USING jdbc` are recognised as Spark's JDBC source and fail: there is no JDBC reader or writer. Use a
   [Python data source](python-data-sources.md) for a database, or export the table to Parquet.
 - **Kafka and CDC.** The crates exist and hold no code yet; see [Kafka](kafka.md) and [CDC](cdc.md).
+- **`cloudFiles` notifications.** The code to read new files from a queue exists, but no session can use it yet; see
+  [cloudFiles: file notifications](cloud-files.md).
 - **Amazon Kinesis.** The connector's code exists, but no session can use it yet; see [Kinesis](kinesis.md).
 - **Streaming** sources and sinks of any kind, including Python streaming data sources.
 - **Iceberg writes**, **Hive metastore**, **Unity Catalog**, **AWS Glue**: see their pages.

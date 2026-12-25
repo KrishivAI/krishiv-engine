@@ -13,18 +13,27 @@
 //! What the public pages say of it was read on 2026-12-25:
 //! <https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/schema>.
 //!
+//! With `useNotifications` the files come from a queue the user made (`queueUrl`, `queueName`),
+//! listed again every `backfillInterval`; the caller connects the queue ([`NotificationOptions`]).
+//!
 //! An option this build does not implement is refused by name, never ignored: a silent
 //! default could skip files or read them twice.
 
 use std::collections::BTreeMap;
 
 use krishiv_common::error::KrishivError;
+use krishiv_common::secret::SecretString;
 use krishiv_exec::Result;
 use krishiv_types::equals_ignore_case;
 
+use super::arrival;
 use super::clean_policy::CleanPolicy;
 use super::file::{CleanSource, FileSourceOptions, invalid_for, parse_duration_ms};
 use super::fingerprint::{self, SKIP_DUPLICATE_CONTENT};
+use super::notifications::{
+    DEFAULT_BACKFILL_INTERVAL_MS, MAX_FETCH_PARALLELISM, NotificationOptions, QueueAddress,
+    QueueUrl,
+};
 use super::schema_evolution::SchemaEvolutionMode;
 
 const FORMAT: &str = "cloudFiles";
@@ -62,10 +71,9 @@ const GENERIC_NOT_YET: [&str; 4] = [
 ];
 
 /// Options of `cloudFiles` this build knows and does not implement.
-const NOT_YET: [&str; 6] = [
+const NOT_YET: [&str; 5] = [
     "schemaLocation",
     "schemaEvolutionMode",
-    "fetchParallelism",
     "pathRewrites",
     "resourceTag",
     "listOnStart",
@@ -89,6 +97,9 @@ pub struct CloudFilesOptions {
     /// Whether the readers match column names by case (`readerCaseSensitive`, default `true`): a
     /// column that differs only by case is then an unknown one, and rescued.
     pub reader_case_sensitive: bool,
+    /// The queue that names new files, with `cloudFiles.useNotifications`. The caller connects it
+    /// ([`FileSource::with_notifications`](super::file::FileSource::with_notifications)).
+    pub notifications: Option<NotificationOptions>,
 }
 
 impl CloudFilesOptions {
@@ -112,11 +123,13 @@ impl CloudFilesOptions {
                 path_glob: None,
                 include_existing_files: Some(true),
                 skip_duplicate_content: fingerprint::parse_option(FORMAT, options)?,
+                dedup: arrival::parse_options(FORMAT, options)?,
             },
             input_dir: String::new(),
             format_options: BTreeMap::new(),
             rescued_column: None,
             reader_case_sensitive: true,
+            notifications: None,
         };
         let mut strict_globber = false;
         for (name, value) in options {
@@ -138,7 +151,10 @@ impl CloudFilesOptions {
                 parsed.name_rescued_column(name, value)?;
             } else if name.eq_ignore_ascii_case(READER_CASE_SENSITIVE) {
                 parsed.reader_case_sensitive = flag(name, value)?;
-            } else if lower != "path" && !name.eq_ignore_ascii_case(SKIP_DUPLICATE_CONTENT) {
+            } else if lower != "path"
+                && !name.eq_ignore_ascii_case(SKIP_DUPLICATE_CONTENT)
+                && !arrival::is_option(name)
+            {
                 parsed.format_options.insert(name.clone(), value.clone());
             }
         }
@@ -182,6 +198,7 @@ impl CloudFilesOptions {
         if let Some(policy) = policy {
             parsed.source.clean_source = CleanSource::Policy(policy);
         }
+        parsed.notifications = notifications(of)?;
         Ok(parsed)
     }
 
@@ -322,25 +339,162 @@ impl CloudFilesOptions {
             "rescueddatacolumn" => self.name_rescued_column(name, value)?,
             "allowoverwrites" => self.source.allow_overwrites = flag(name, value)?,
             // `false` asks for what this build does: directory listing.
-            "usenotifications" | "usemanagedfileevents" | "useincrementallisting" => {
+            "usemanagedfileevents" | "useincrementallisting" => {
                 if flag(name, value)? {
                     return Err(invalid(name, value, "only 'false' is supported yet"));
                 }
             }
             // Read together, once the path is known.
-            "cleansource" | "cleansource.retentionduration" | "cleansource.movedestination" => {}
+            "cleansource"
+            | "cleansource.retentionduration"
+            | "cleansource.movedestination"
+            | "usenotifications"
+            | "queueurl"
+            | "queuename"
+            | "connectionstring"
+            | "subscription"
+            | "projectid"
+            | "backfillinterval"
+            | "fetchparallelism" => {}
+            // Not shown: some of these options are credentials, such as `cloudFiles.clientSecret`.
             _ if NOT_YET.iter().any(|o| o.eq_ignore_ascii_case(own)) => {
-                return Err(invalid(name, value, "the option is not supported yet"));
+                return Err(invalid(name, NOT_SHOWN, "the option is not supported yet"));
             }
             _ => {
                 return Err(invalid(
                     name,
-                    value,
+                    NOT_SHOWN,
                     "the option is unknown or not supported",
                 ));
             }
         }
         Ok(())
+    }
+}
+
+/// Stands for a value that can carry a credential.
+const NOT_SHOWN: &str = "(not shown)";
+
+/// The options of file notifications; `of` finds an option by its name in lower case. The values are
+/// checked without notifications too. No error shows the queue's URL or the
+/// connection string: they can carry a credential.
+fn notifications<'a>(of: impl Fn(&str) -> Option<&'a str>) -> Result<Option<NotificationOptions>> {
+    const USE: &str = "cloudFiles.useNotifications";
+    let backfill_interval_ms = match of("backfillinterval") {
+        None => DEFAULT_BACKFILL_INTERVAL_MS,
+        Some(value) => parse_duration_ms(value)
+            .or_else(|| parse_interval_ms(value))
+            .filter(|ms| *ms > 0)
+            .ok_or_else(|| {
+                invalid(
+                    "cloudFiles.backfillInterval",
+                    value,
+                    "it must be a positive duration, such as '1 day' or '6h'",
+                )
+            })?,
+    };
+    let fetch_parallelism = match of("fetchparallelism") {
+        None => 1,
+        Some(value) => value
+            .trim()
+            .parse()
+            .ok()
+            .filter(|n| (1..=MAX_FETCH_PARALLELISM).contains(n))
+            .ok_or_else(|| {
+                invalid(
+                    "cloudFiles.fetchParallelism",
+                    value,
+                    &format!("it must be a whole number from 1 to {MAX_FETCH_PARALLELISM}"),
+                )
+            })?,
+    };
+    let on = of("usenotifications").map_or(Ok(false), |value| flag(USE, value))?;
+    let queue = queue_address(&of)?;
+    match (on, queue) {
+        (false, Some((option, _))) => Err(invalid(
+            option,
+            NOT_SHOWN,
+            "it needs 'cloudFiles.useNotifications' = 'true'",
+        )),
+        (false, None) => Ok(None),
+        (true, None) => Err(invalid(
+            USE,
+            "true",
+            "it needs 'cloudFiles.queueUrl' (Amazon SQS), 'cloudFiles.queueName' (Azure) or 'cloudFiles.subscription' (Google Cloud), a queue that already receives the events of the input's bucket or container; creating one is not supported",
+        )),
+        (true, Some((_, queue))) => Ok(Some(NotificationOptions {
+            queue,
+            backfill_interval_ms,
+            fetch_parallelism,
+        })),
+    }
+}
+
+/// The queue that the options name, with the option that names it.
+fn queue_address<'a>(
+    of: &impl Fn(&str) -> Option<&'a str>,
+) -> Result<Option<(&'static str, QueueAddress)>> {
+    const URL: &str = "cloudFiles.queueUrl";
+    const NAME: &str = "cloudFiles.queueName";
+    const CONNECTION: &str = "cloudFiles.connectionString";
+    const SUBSCRIPTION: &str = "cloudFiles.subscription";
+    const PROJECT: &str = "cloudFiles.projectId";
+    let given = |option: &str, own: &str| match of(own).map(str::trim) {
+        Some("") => Err(invalid(option, NOT_SHOWN, "it is empty")),
+        value => Ok(value.map(str::to_owned)),
+    };
+    let connection_string = given(CONNECTION, "connectionstring")?;
+    let project = given(PROJECT, "projectid")?;
+    let (url, name) = (given(URL, "queueurl")?, given(NAME, "queuename")?);
+    if let Some(subscription) = given(SUBSCRIPTION, "subscription")? {
+        let other = [
+            (URL, url.is_some()),
+            (NAME, name.is_some()),
+            (CONNECTION, connection_string.is_some()),
+        ];
+        if let Some((other, _)) = other.iter().find(|(_, given)| *given) {
+            return Err(invalid(
+                SUBSCRIPTION,
+                &subscription,
+                &format!("it cannot be used together with '{other}'"),
+            ));
+        }
+        let address = QueueAddress::PubSub {
+            subscription,
+            project,
+        };
+        return Ok(Some((SUBSCRIPTION, address)));
+    }
+    if let Some(project) = project {
+        return Err(invalid(
+            PROJECT,
+            &project,
+            "it needs 'cloudFiles.subscription'",
+        ));
+    }
+    match (url, name) {
+        (Some(_), Some(name)) => Err(invalid(
+            NAME,
+            &name,
+            "it cannot be used together with 'cloudFiles.queueUrl'",
+        )),
+        (None, Some(name)) => {
+            let connection_string = connection_string.map(SecretString::new);
+            Ok(Some((
+                NAME,
+                QueueAddress::Azure {
+                    name,
+                    connection_string,
+                },
+            )))
+        }
+        (_, None) if connection_string.is_some() => Err(invalid(
+            CONNECTION,
+            NOT_SHOWN,
+            "it needs 'cloudFiles.queueName'",
+        )),
+        (Some(url), None) => Ok(Some((URL, QueueAddress::Url(QueueUrl::new(url))))),
+        (None, None) => Ok(None),
     }
 }
 
