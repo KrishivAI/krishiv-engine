@@ -1226,7 +1226,19 @@ impl Parser<'_> {
             self.case_expr()?
         } else if (is("CAST") || is("TRY_CAST")) && call {
             self.pos += 2;
-            let expr = boxed(self.expr()?);
+            // `cast(not AS string)` casts the column `not` (Spark 4.2.0),
+            // where `SELECT not AS x` negates the column `as`.
+            let expr = if !self.opts.enforce_reserved_keywords
+                && self.kw_at(0, "NOT")
+                && self.kw_at(1, "AS")
+                && !self.kw_at(2, "AS")
+            {
+                let at = self.pos;
+                let column = ExprKind::Column(vec![self.keyword_ident()]);
+                boxed(self.mk(column, at))
+            } else {
+                boxed(self.expr()?)
+            };
             self.expect_kw("AS")?;
             let data_type = Box::new(self.data_type()?);
             // After a bare type keyword, ANTLR is still predicting the
