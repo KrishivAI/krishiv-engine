@@ -442,6 +442,8 @@ mod observe_goldens;
 mod observe_python_udf;
 #[path = "offset_regexp.rs"]
 mod offset_regexp;
+#[path = "on_bad_record.rs"]
+mod on_bad_record;
 #[path = "orc_reads.rs"]
 mod orc_reads;
 #[path = "ordered_collect.rs"]
@@ -508,6 +510,8 @@ mod range_tvf;
 mod read_only_use;
 #[path = "read_user_schema_goldens.rs"]
 mod read_user_schema_goldens;
+#[path = "reader_table_options.rs"]
+mod reader_table_options;
 #[path = "recursion.rs"]
 mod recursion;
 #[path = "regexp_extract_all.rs"]

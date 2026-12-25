@@ -2,6 +2,7 @@
 //! Writing rows: INSERT, INSERT OVERWRITE, saveAsTable, the v2 writer and their authorization.
 
 use super::*;
+use crate::dead_letters::DeadLetters;
 
 impl Session {
     /// The permanent table `name` for a command that writes it. A Delta table is refused by name
@@ -219,6 +220,10 @@ impl Session {
             return Err(unsupported(
                 "INSERT ... PARTITION or REPLACE into a declared catalog's table",
             ));
+        }
+        // Asked before the defaults or the source are read, so a refused write reads no file.
+        if let Some(d) = &declared {
+            self.ensure_declared_writable(d, &env).await?;
         }
         let name = match &declared {
             Some(d) => d.entry().0,
@@ -1409,6 +1414,7 @@ impl Session {
         let mut writer = table_writer(table, df, mode, key)?;
         writer.replace_under = decided.flatten().and_then(|r| r.under.clone());
         writer.overwrite_dynamic = decided.map(|r| r.is_none());
+        writer.bad_records = Some(DeadLetters::of(&table.namespace, &table.name));
         // Boxed: every statement that writes a table holds this future.
         let location = table.location.display().to_string();
         Box::pin(crate::grants::engine_dir(

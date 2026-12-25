@@ -10,7 +10,9 @@
 use std::sync::LazyLock;
 
 use crate::error::{Result, unsupported};
-use crate::options::{FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec};
+use crate::options::{
+    FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec, on_bad_record_spec,
+};
 use crate::text::invalid_option;
 
 /// How malformed records are handled.
@@ -102,6 +104,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
             metadata_key: false,
             doc: "How corrupt records are handled: FAILFAST (the default, as Spark's) fails the read; PERMISSIVE and DROPMALFORMED drop the rest of the block (PERMISSIVE keeps one null row).",
         },
+        on_bad_record_spec(),
         OptionSpec {
             name: "datetimeRebaseMode",
             kind: OptionKind::Enum(REBASE_MODES),
@@ -192,6 +195,8 @@ pub(crate) struct AvroOptions {
     pub record_namespace: String,
     pub positional: bool,
     pub mode: Mode,
+    /// Whether dropped records go to a dead-letter table.
+    pub keep_bad: bool,
     pub rebase: Rebase,
     /// The rows a written block holds at most, when below the default.
     pub block_rows: Option<usize>,
@@ -232,6 +237,7 @@ impl AvroOptions {
                 Some("PERMISSIVE") => Mode::Permissive,
                 _ => Mode::FailFast,
             },
+            keep_bad: crate::bad_record::keeps_bad(o),
             rebase: match o.str("datetimeRebaseMode") {
                 Some("CORRECTED") => Rebase::Corrected,
                 Some("LEGACY") => Rebase::Legacy,

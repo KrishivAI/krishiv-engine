@@ -444,6 +444,7 @@ fn task_ctx(partition: u32) -> TestResult<StreamTaskContext> {
         generation: 0,
         conf: Arc::default(),
         key_groups: 0..1,
+        released: krishiv_stream::ReleasedThrough::default(),
         exec: krishiv_exec::testing::standalone_task_context()?,
     })
 }

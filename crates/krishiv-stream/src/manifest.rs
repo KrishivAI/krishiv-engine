@@ -16,8 +16,24 @@ use krishiv_types::stream::{
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_file::{self, CheckpointFileError, WriterId, WrittenBy};
+use crate::data_loss::SourceLoss;
 use crate::plan_check::{OperatorDescriptor, OperatorKind, StateSchemas, StoredOperator};
+use crate::propagate::StatefulOpId;
 use crate::sink::{PreparedTxn, TxnPayload};
+use crate::ttl::{StateTtl, TtlClock};
+
+/// The plan feature of a checkpoint whose state was ever written with a TTL (S14). It is a
+/// feature of the checkpoint and not of a plan, so the plan codec does not know it: a build
+/// without state TTL refuses the checkpoint by this id.
+pub const STATE_TTL_FEATURE: &str = "state-ttl";
+
+/// The ids of `features` this build lacks: neither `reader` has them nor the checkpoint format.
+pub(crate) fn missing_features<'a>(
+    reader: &ReaderFeatures,
+    features: impl IntoIterator<Item = &'a str>,
+) -> Vec<String> {
+    reader.missing(features.into_iter().filter(|f| *f != STATE_TTL_FEATURE))
+}
 
 /// The manifest format version this build writes; it reads this one and the one before (ADR 0026).
 pub const MANIFEST_FORMAT_VERSION: u16 = 1;
@@ -69,6 +85,22 @@ pub struct Manifest {
     /// restore, under both `onCorruptCheckpoint` values (design D5). Unknown ids are kept, so the
     /// refusal can name them.
     pub plan_features: BTreeSet<String>,
+    /// Late input rows per operator from the query's start through this epoch. Empty when none
+    /// were dropped, and in a manifest written before the field.
+    pub late_rows: BTreeMap<StatefulOpId, u64>,
+    /// Input rows whose event time was too far ahead of the clock, per watermark, from the
+    /// query's start through this epoch. Empty when none were seen, and in a manifest written
+    /// before the field.
+    pub future_rows: BTreeMap<WatermarkId, u64>,
+    /// Records left out (`onBadRecord=skip|dead_letter`) from the query's start through this
+    /// epoch. Zero in a manifest written before the field.
+    pub bad_records: u64,
+    /// What each split lost before the query read it, from the query's start through this epoch
+    /// (`failOnDataLoss` off). Empty when nothing was, and in a manifest written before the field.
+    pub source_loss: BTreeMap<SourceSplit, SourceLoss>,
+    /// The query's data time once this epoch is committed, in microseconds since the epoch;
+    /// `None` when unknown, and in a manifest written before the field.
+    pub data_time_us: Option<i64>,
 }
 
 /// The version of this build, written into every manifest it creates.
@@ -78,7 +110,7 @@ impl Manifest {
     /// The plan features of this manifest that `reader` does not implement, sorted (E22).
     #[must_use]
     pub fn missing_plan_features(&self, reader: &ReaderFeatures) -> Vec<String> {
-        reader.missing(self.plan_features.iter().map(String::as_str))
+        missing_features(reader, self.plan_features.iter().map(String::as_str))
     }
 }
 
@@ -229,6 +261,41 @@ mod wire {
         engine_version: String,
         /// Sorted and unique (ADR 0040).
         plan_features: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        late_rows: Vec<LateRowsJson>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        future_rows: Vec<FutureRowsJson>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bad_records: Option<u64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        source_loss: Vec<SourceLossJson>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data_time_us: Option<i64>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LateRowsJson {
+        operator: u32,
+        rows: u64,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct FutureRowsJson {
+        watermark: u32,
+        rows: u64,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SourceLossJson {
+        source: u32,
+        split: String,
+        gaps: u64,
+        missing: u64,
+        unknown_gaps: u64,
+        last_from: OffsetJson,
     }
 
     #[derive(Serialize, Deserialize)]
@@ -241,6 +308,16 @@ mod wire {
         lineage: String,
         lineage_version: u16,
         states: Vec<StateJson>,
+        /// Absent without a TTL, so such a manifest reads the same to a build without S14.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ttl: Option<TtlJson>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct TtlJson {
+        duration_us: i64,
+        clock: String,
     }
 
     /// A schema is Spark's JSON form of its struct type (`DataType.json`), kept as that string so
@@ -388,6 +465,7 @@ mod wire {
             .step_by(2)
             .map(|i| {
                 s.get(i..i + 2)
+                    .filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()))
                     .and_then(|d| u8::from_str_radix(d, 16).ok())
                     .ok_or_else(|| format!("bad hex {s:?}"))
             })
@@ -448,6 +526,10 @@ mod wire {
                         })
                     })
                     .collect::<Parse<_>>()?,
+                ttl: op.ttl.map(|t| TtlJson {
+                    duration_us: t.duration_us,
+                    clock: t.clock.name().to_owned(),
+                }),
             })
         }
 
@@ -470,6 +552,20 @@ mod wire {
                     ));
                 }
             }
+            let ttl = match self.ttl {
+                None => None,
+                Some(t) if t.duration_us <= 0 => {
+                    return Err(format!(
+                        "operator {} has a TTL of {} us",
+                        self.id, t.duration_us
+                    ));
+                }
+                Some(t) => Some(StateTtl {
+                    duration_us: t.duration_us,
+                    clock: TtlClock::from_name(&t.clock)
+                        .ok_or_else(|| format!("unknown TTL clock {:?}", t.clock))?,
+                }),
+            };
             Ok((
                 StateOperatorId(self.id),
                 StoredOperator {
@@ -480,6 +576,7 @@ mod wire {
                         lineage,
                         states,
                     },
+                    ttl,
                 },
             ))
         }
@@ -687,6 +784,36 @@ mod wire {
                 next_operator_id: m.next_operator_id,
                 engine_version: m.engine_version.clone(),
                 plan_features: m.plan_features.iter().cloned().collect(),
+                late_rows: m
+                    .late_rows
+                    .iter()
+                    .map(|(&operator, &rows)| LateRowsJson { operator, rows })
+                    .collect(),
+                future_rows: m
+                    .future_rows
+                    .iter()
+                    .map(|(&watermark, &rows)| FutureRowsJson {
+                        watermark: watermark.0,
+                        rows,
+                    })
+                    .collect(),
+                bad_records: (m.bad_records > 0).then_some(m.bad_records),
+                source_loss: m
+                    .source_loss
+                    .iter()
+                    .map(|(s, loss)| SourceLossJson {
+                        source: s.source.0,
+                        split: s.split.as_str().to_owned(),
+                        gaps: loss.gaps,
+                        missing: loss.missing,
+                        unknown_gaps: loss.unknown_gaps,
+                        last_from: OffsetJson {
+                            version: loss.last_from.version,
+                            bytes: hex(&loss.last_from.bytes),
+                        },
+                    })
+                    .collect(),
+                data_time_us: m.data_time_us,
             })
         }
 
@@ -738,6 +865,13 @@ mod wire {
             }
             if self.plan_features.iter().any(String::is_empty) {
                 return Err("a plan feature id is empty".to_owned());
+            }
+            if operators.values().any(|op| op.ttl.is_some())
+                && !self.plan_features.iter().any(|f| f == STATE_TTL_FEATURE)
+            {
+                return Err(format!(
+                    "an operator has a TTL without the plan feature {STATE_TTL_FEATURE}"
+                ));
             }
             let sinks = unique(
                 "sinks",
@@ -837,6 +971,33 @@ mod wire {
                 next_operator_id: self.next_operator_id,
                 engine_version: self.engine_version,
                 plan_features: self.plan_features.into_iter().collect(),
+                late_rows: unique(
+                    "late_rows",
+                    self.late_rows.into_iter().map(|l| Ok((l.operator, l.rows))),
+                )?,
+                future_rows: unique(
+                    "future_rows",
+                    self.future_rows
+                        .into_iter()
+                        .map(|f| Ok((WatermarkId(f.watermark), f.rows))),
+                )?,
+                bad_records: self.bad_records.unwrap_or(0),
+                source_loss: unique(
+                    "source_loss",
+                    self.source_loss.into_iter().map(|l| {
+                        let loss = SourceLoss {
+                            gaps: l.gaps,
+                            missing: l.missing,
+                            unknown_gaps: l.unknown_gaps,
+                            last_from: SourceOffset {
+                                version: l.last_from.version,
+                                bytes: unhex(&l.last_from.bytes)?,
+                            },
+                        };
+                        Ok((source_split(l.source, &l.split), loss))
+                    }),
+                )?,
+                data_time_us: self.data_time_us,
             })
         }
     }
@@ -844,3 +1005,8 @@ mod wire {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{MANIFEST_FORMAT_VERSION, Manifest, SinkGroup, SinkManifest};
+}

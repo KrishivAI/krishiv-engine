@@ -11,23 +11,29 @@ use krishiv_plan::{AttrId, Expr, ExprNode, ResolvedExpr, ResolvedFunction};
 use super::{Values, compile_all, compile_one, project_op};
 use crate::error::Result;
 use crate::operator::Operator;
-use crate::operators::{NullOf, ProjectItem};
+use crate::operators::{BadRows, NullOf, ProjectItem};
 use crate::physical::ProjectItemPlan;
 use crate::planner::eval::Compiled;
 
 /// The operator of a [`PhysNode::Project`](crate::physical::PhysNode::Project): a [`Project`](crate::operators::Project), or a
 /// [`FinalizeProject`](crate::aggregate::FinalizeProject) when an item is a
 /// [`ResolvedExpr::FinalizeState`] (the only place one may stand; anywhere
-/// else, a nested one included, the compiler refuses it).
+/// else, a nested one included, the compiler refuses it). With `bad`, a
+/// `Project` skips the rows an item fails on; a `FinalizeProject` never does.
 pub(crate) fn project_node_op(
     schema: &SchemaRef,
     layout: &[AttrId],
     items: &[ProjectItemPlan],
     nullable: Option<&[bool]>,
+    bad: Option<BadRows>,
     v: &Values<'_>,
 ) -> Result<Arc<dyn Operator>> {
     if !items.iter().any(|i| finalize_state(i).is_some()) {
-        return Ok(project_op(schema, layout, items, nullable, v)? as Arc<dyn Operator>);
+        let op = project_op(schema, layout, items, nullable, v)?;
+        return Ok(match bad {
+            Some(bad) => op.skipping(bad),
+            None => op,
+        });
     }
     use crate::aggregate::{FinalizeCall, FinalizeItem, FinalizeProject};
     let items = items

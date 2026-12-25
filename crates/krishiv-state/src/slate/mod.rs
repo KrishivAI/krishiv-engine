@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The `SlateDb` state backend (S0 §4, ADR 0019; SlateDB 0.18.1, WAL off).
 //!
-//! - **One instance per open handle**, at a new path `state/<op>/<name>/<start>-<end>/<uuid>` under the backend
+//! - **One instance per open handle**, at a new path `state/<op>/<name>/<start>-<end>/g<generation>-<uuid>` under the backend
 //!   root. A clone into a path that already holds one returns it as it is (SlateDB `clone.rs`), so a fixed path
 //!   would let a replacement task read a dead attempt's flushed, uncommitted writes.
 //! - `put`/`delete`/`delete_range` buffer in the handle; `flush` writes them into the instance (memtable, then L0
@@ -11,7 +11,7 @@
 //!   with `CheckpointScope::All` (which waits for the memtable to reach L0) and no expiry; it resolves once the
 //!   checkpoint is stored, so every object the snapshot names is durable (S0 §5.1).
 //! - `delete_range` is a scan of the range and point deletes: SlateDB 0.18.1 has no range tombstone.
-//! - Restore is only `open(.., Some(snapshot))`: a clone of the snapshot's checkpoint into a new instance,
+//! - Restore is only `open(.., &[snapshot])`: a clone of the snapshot's checkpoint into a new instance,
 //!   projected to the handle's key groups. A snapshot that does not check out is a hard error, never empty state.
 //! - **Nothing relies on SlateDB's writer fencing** (design §2 item 4): a late task of an old generation writes
 //!   only into its own instance, and a clone reads only files its checkpoint pins, so an old writer that keeps
@@ -19,18 +19,19 @@
 //! - A failed `flush` or `commit_epoch` (a fenced writer, a store error, a checkpoint whose outcome is unknown)
 //!   breaks the handle: every later `flush` and `commit_epoch` fails. The operator reopens from the manifest.
 //! - The flushed objects of an epoch that never commits stay in the old instance; the restore never reads them
-//!   (it clones a checkpoint into a new instance), and S7's retention removes the instance.
+//!   (it clones a checkpoint into a new instance), and the sweep of a later generation removes the instance (`retention.rs`).
 
 mod compaction_store;
 mod handle_bytes;
+mod retention;
 
 use std::collections::VecDeque;
 use std::fmt;
 use std::ops::Range;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
-use ::slatedb::admin::Admin;
+use ::slatedb::admin::{Admin, CloneBuilder};
 use ::slatedb::config::{CheckpointOptions, CheckpointScope, FlushOptions, FlushType, Settings};
 use ::slatedb::db_cache::DbCache;
 use ::slatedb::db_cache::moka::{MokaCache, MokaCacheOptions};
@@ -55,9 +56,9 @@ use uuid::Uuid;
 use self::compaction_store::CompactionStore;
 pub use self::handle_bytes::SLATEDB_FORMAT_VERSION;
 use self::handle_bytes::SlateHandle;
-use crate::backend::{InvalidWrite, Result, StateBackend, StateHandle, internal};
+use crate::backend::{InvalidWrite, Result, StateBackend, StateHandle, SweepReport, internal};
 use crate::key::{KeyRef, in_groups};
-use crate::snapshot::{StateNamespace, StateSnapshot};
+use crate::snapshot::{StateNamespace, StateSnapshot, check_sources, overlap};
 
 /// The backend name in a [`StateSnapshot`] this backend wrote.
 pub const SLATEDB_BACKEND: &str = "slatedb";
@@ -141,6 +142,8 @@ pub struct SlateDbBackend {
     instance_ids: Arc<dyn Fn() -> u128 + Send + Sync>,
     /// Test-only changes to every instance's SlateDB settings (small L0 files, a fast compactor).
     tune: Option<fn(&mut Settings)>,
+    /// What the sweep's collector passes have seen.
+    passes: Arc<Mutex<retention::Passes>>,
     /// [`MAX_UNFLUSHED_ROWS`], lower in tests.
     max_unflushed_rows: usize,
 }
@@ -170,6 +173,7 @@ impl SlateDbBackend {
             next_cache_id: Arc::new(AtomicU64::new(1)),
             instance_ids: Arc::new(|| Uuid::new_v4().as_u128()),
             tune: None,
+            passes: Arc::default(),
             max_unflushed_rows: MAX_UNFLUSHED_ROWS,
         }
     }
@@ -220,8 +224,8 @@ impl SlateDbBackend {
         Path::from_iter(self.root.parts().chain(rel.parts()))
     }
 
-    /// Opens a SlateDB writer on the instance at `rel` (crate-private so a test can open a second one).
-    pub(crate) async fn open_writer(&self, rel: &Path) -> Result<Db, ::slatedb::Error> {
+    /// The SlateDB settings of every instance.
+    fn settings(&self) -> Settings {
         let mut settings = Settings {
             wal_enabled: false,
             max_unflushed_bytes: MAX_UNFLUSHED_BYTES,
@@ -241,6 +245,12 @@ impl SlateDbBackend {
         if let Some(tune) = self.tune {
             tune(&mut settings);
         }
+        settings
+    }
+
+    /// Opens a SlateDB writer on the instance at `rel` (crate-private so a test can open a second one).
+    pub(crate) async fn open_writer(&self, rel: &Path) -> Result<Db, ::slatedb::Error> {
+        let mut settings = self.settings();
         // The compactor gets a store of its own, so its options go to its builder and not into the settings.
         let compactor = settings.compactor_options.take();
         let mut db = Db::builder(self.full(rel), Arc::clone(&self.store))
@@ -261,60 +271,81 @@ impl SlateDbBackend {
     async fn open_handle(
         &self,
         ns: &StateNamespace,
+        generation: u32,
         groups: Range<u32>,
-        from: Option<&StateSnapshot>,
+        from: &[StateSnapshot],
     ) -> Result<Box<dyn StateHandle>> {
         if groups.start > groups.end || groups.end > KEY_GROUPS {
             return Err(internal(format!("invalid key-group range {groups:?}")));
         }
-        let source = from.map(|s| check_snapshot(ns, &groups, s)).transpose()?;
+        let sources = from
+            .iter()
+            .map(|s| check_snapshot(ns, s))
+            .collect::<Result<Vec<_>>>()?;
+        let owned: Vec<_> = sources
+            .iter()
+            .map(|s| (s.epoch, s.groups.clone()))
+            .collect();
+        let restored = check_sources(&groups, &owned)
+            .map_err(|why| load_err(&format!("restore of {ns:?}"), &why))?;
         let rel = Path::from_iter([
             "state".to_owned(),
             ns.operator.to_string(),
             ns.name.to_string(),
             format!("{}-{}", groups.start, groups.end),
-            Uuid::from_u128((self.instance_ids)()).to_string(),
+            format!("g{generation}-{}", Uuid::from_u128((self.instance_ids)())),
         ]);
-        if let Some(src) = &source
-            && !groups.is_empty()
-        {
+        // One clone over every source that owns some of `groups`, each cut to its part of them.
+        let mut depth = 0;
+        let mut specs = Vec::with_capacity(sources.len());
+        for src in &sources {
+            let part = overlap(&groups, &src.groups);
+            if part.is_empty() {
+                continue;
+            }
+            depth = depth.max(src.depth.saturating_add(1));
             let src_path =
                 Path::parse(&src.path).map_err(|e| load_err("snapshot instance path", &e))?;
             let mut spec = CloneSourceSpec::with_checkpoint(self.full(&src_path), src.checkpoint);
-            if groups != src.groups {
-                spec = spec.with_projection_range(key_range(&groups));
+            // SlateDB refuses a union of ranges that meet, so each of several is cut to its own.
+            if part != src.groups || sources.len() > 1 {
+                spec = spec.with_projection_range(key_range(&part));
             }
-            Admin::builder(self.full(&rel), Arc::clone(&self.store))
+            specs.push(spec);
+        }
+        let mut specs = specs.into_iter();
+        if let Some(first) = specs.next() {
+            let clone = Admin::builder(self.full(&rel), Arc::clone(&self.store))
                 .build()
-                .create_clone_builder_from_source(spec)
-                .build()
-                .await
-                .map_err(|e| {
-                    load_err(
-                        &format!("restore of {ns:?} from checkpoint e{}", src.epoch.0),
-                        &e,
-                    )
-                })?;
+                .create_clone_builder_from_source(first);
+            let clone = specs.fold(clone, CloneBuilder::with_source);
+            clone.build().await.map_err(|e| {
+                let epoch = restored.map_or(0, |e| e.0);
+                load_err(&format!("restore of {ns:?} from checkpoint e{epoch}"), &e)
+            })?;
         }
         let db = self
             .open_writer(&rel)
             .await
             .map_err(|e| load_err(&format!("open of {ns:?}"), &e))?;
         let mut snapshots = VecDeque::new();
-        if let Some(src) = &source {
+        if let Some(epoch) = restored {
             let snap = db
                 .snapshot()
                 .map_err(|e| load_err(&format!("open of {ns:?}"), &e))?;
-            snapshots.push_back((src.epoch, snap));
+            snapshots.push_back((epoch, snap));
         }
+        let admin = Admin::builder(self.full(&rel), Arc::clone(&self.store)).build();
         Ok(Box::new(SlateDbHandle {
             db,
+            admin,
             rel,
             ns: ns.clone(),
             groups,
             snapshots,
-            history_complete: source.is_none(),
-            depth: source.as_ref().map_or(0, |s| s.depth.saturating_add(1)),
+            checkpoints: VecDeque::new(),
+            history_complete: restored.is_none(),
+            depth,
             buffer: Vec::new(),
             buffered: 0,
             unflushed: Unflushed {
@@ -342,11 +373,8 @@ fn key_range(groups: &Range<u32>) -> (std::ops::Bound<Bytes>, std::ops::Bound<By
     )
 }
 
-fn check_snapshot(
-    ns: &StateNamespace,
-    groups: &Range<u32>,
-    s: &StateSnapshot,
-) -> Result<SlateHandle> {
+/// Checks `s` on its own and returns its handle.
+fn check_snapshot(ns: &StateNamespace, s: &StateSnapshot) -> Result<SlateHandle> {
     let fail =
         |why: &str| -> Result<SlateHandle> { Err(load_err(&format!("restore of {ns:?}"), &why)) };
     // The checksum covers the backend and the version, so a flipped version is damage, not a
@@ -384,10 +412,10 @@ fn check_snapshot(
     let Some(h) = SlateHandle::decode(&s.handle) else {
         return fail("malformed snapshot handle");
     };
-    if h.groups != s.groups || groups.start < s.groups.start || groups.end > s.groups.end {
+    if h.groups != s.groups {
         return fail(&format!(
-            "key groups {groups:?} not within the snapshot's {:?}",
-            s.groups
+            "key groups {:?} are not the {:?} the handle was written for",
+            s.groups, h.groups
         ));
     }
     Ok(h)
@@ -416,10 +444,19 @@ impl StateBackend for SlateDbBackend {
     fn open<'a>(
         &'a self,
         ns: &'a StateNamespace,
+        generation: u32,
         groups: Range<u32>,
-        from: Option<&'a StateSnapshot>,
+        from: &'a [StateSnapshot],
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>>> {
-        self.open_handle(ns, groups, from).boxed()
+        self.open_handle(ns, generation, groups, from).boxed()
+    }
+
+    fn sweep<'a>(
+        &'a self,
+        generation: u32,
+        retained: &'a [StateSnapshot],
+    ) -> BoxFuture<'a, Result<SweepReport>> {
+        self.sweep_instances(generation, retained).boxed()
     }
 }
 
@@ -518,6 +555,10 @@ struct SlateDbHandle {
     groups: Range<u32>,
     /// Snapshots of the newest committed epochs, oldest first.
     snapshots: VecDeque<(EpochId, Arc<DbSnapshot>)>,
+    /// This instance's own checkpoints not yet released, oldest first.
+    checkpoints: VecDeque<(EpochId, Uuid)>,
+    /// Deletes released checkpoints.
+    admin: Admin,
     /// Whether every epoch this instance committed still has its snapshot (not restored, none dropped).
     history_complete: bool,
     /// The ancestry depth at open (one more than the source's; 0 for a new instance).
@@ -689,6 +730,7 @@ impl SlateDbHandle {
             }
         };
         self.snapshots.push_back((epoch, snap));
+        self.checkpoints.push_back((epoch, ck.id));
         while self.snapshots.len() > READ_EPOCHS {
             self.snapshots.pop_front();
             self.history_complete = false;
@@ -783,6 +825,21 @@ impl StateHandle for SlateDbHandle {
 
     fn commit_epoch(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<StateSnapshot>> {
         self.commit(epoch).boxed()
+    }
+
+    fn release(&mut self, through: EpochId) -> BoxFuture<'_, ()> {
+        async move {
+            while let Some(&(epoch, id)) = self.checkpoints.front()
+                && epoch <= through
+            {
+                // A checkpoint already gone is a success. After a failure the rest waits for the next call.
+                if self.admin.delete_checkpoint(id).await.is_err() {
+                    return;
+                }
+                self.checkpoints.pop_front();
+            }
+        }
+        .boxed()
     }
 }
 

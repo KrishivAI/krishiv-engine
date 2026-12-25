@@ -11,6 +11,8 @@ use krishiv_exec::Result;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
 
+use crate::data_loss::SourceGap;
+
 /// A streaming source. Offsets in records and manifests are keyed by `SourceSplit` (source id,
 /// split), so two sources never collide.
 pub trait StreamSource: Send + Sync + fmt::Debug {
@@ -32,6 +34,12 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         false
     }
 
+    /// The gaps the source found since the last call, while it listed its splits or cut an epoch
+    /// ([`DataLossGuard::take`](crate::DataLossGuard::take)). Asked after each cut. Default: none.
+    fn take_gaps(&self) -> Vec<SourceGap> {
+        Vec::new()
+    }
+
     /// The current splits, re-listed for each epoch record.
     fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>>>;
 
@@ -50,6 +58,66 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         start: &'a BTreeMap<SplitId, SourceOffset>,
         limit: &'a ReadLimit,
     ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>>;
+
+    /// The newest positions the source knew when it last answered [`StreamSource::latest_offset`]
+    /// with `cut`: the end of its data at that time, past `cut` when the read limit held the cut
+    /// back. `None` when it does not know; the query then has no data time.
+    fn head(
+        &self,
+        _cut: &BTreeMap<SplitId, SourceOffset>,
+    ) -> Option<BTreeMap<SplitId, SourceOffset>> {
+        None
+    }
+
+    /// Whether reading `split` through `at` covers everything before `head`. A source whose
+    /// offsets have an order compares them; the default takes equal ones only.
+    fn reached(&self, _split: &SplitId, at: &SourceOffset, head: &SourceOffset) -> bool {
+        at == head
+    }
+
+    /// Whether `AvailableNow` reads this source by its read limit up to targets fixed at the
+    /// run's start (Spark's `SupportsTriggerAvailableNow`, S4 §3.2). Default: no (`rate`, `socket`).
+    fn supports_available_now(&self) -> bool {
+        false
+    }
+
+    /// Spark's `prepareForTriggerAvailableNow`, once per `AvailableNow` run start (S4 §3.2): the
+    /// targets the run reads up to, per split of `start`, in a form only this source reads back
+    /// in [`StreamSource::latest_offset_until`] (the file source keeps its listing). Asked only
+    /// when [`StreamSource::supports_available_now`].
+    ///
+    /// # Errors
+    /// The source's error; by default `INTERNAL_ERROR`.
+    fn prepare_available_now<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
+        let _ = start;
+        Box::pin(std::future::ready(Err(
+            krishiv_common::error::KrishivError::from(krishiv_common::error::InternalError {
+                message: format!("source {} does not support AvailableNow", self.id().0),
+            }),
+        )))
+    }
+
+    /// [`StreamSource::latest_offset`] never past `until`, the targets of
+    /// [`StreamSource::prepare_available_now`] (S4 §3.2); a split `until` lacks does not move.
+    ///
+    /// # Errors
+    /// The source's error; by default `INTERNAL_ERROR`.
+    fn latest_offset_until<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+        limit: &'a ReadLimit,
+        until: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
+        let _ = (start, limit, until);
+        Box::pin(std::future::ready(Err(
+            krishiv_common::error::KrishivError::from(krishiv_common::error::InternalError {
+                message: format!("source {} does not read up to a target", self.id().0),
+            }),
+        )))
+    }
 
     /// The read units of `split` in `[from, to)` (`to = None`: unbounded, continuous).
     /// Deterministic, so a replay reads the same units.
@@ -73,8 +141,11 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         units: &[(ReadUnit, SourceOffset)],
     ) -> Result<SourceOffset>;
 
-    /// After a checkpoint is durable, with the manifest's offsets: cleanup hooks (file
-    /// `cleanSource`, Kafka consumer-group commit for monitoring).
+    /// After an epoch's commit marker is durable, with a committed manifest's offsets: cleanup
+    /// hooks (file `cleanSource`, Kafka consumer-group commit for monitoring). A destructive
+    /// source may be held one usable manifest behind. A restart repeats the last call, so it must
+    /// be idempotent. After a fall-back or a restart the offsets may be lower than an earlier call's:
+    /// a source ignores what it has already done and never moves a stored position back.
     fn committed<'a>(
         &'a self,
         offsets: &'a BTreeMap<SplitId, SourceOffset>,
@@ -124,6 +195,10 @@ pub enum SplitEvent {
     Idle,
     /// The unit is finished.
     End,
+    /// The unit is finished and so is its split: the source has no more rows for it, ever (a
+    /// bounded split, a removed partition). The task reports the split in its next ack's
+    /// `ended_splits` (S2 R3), so the coordinator stops assigning it.
+    SplitEnd,
 }
 
 /// Reads one [`ReadUnit`].
@@ -134,6 +209,17 @@ pub trait SplitReader: Send {
 
     /// The offset after the last row returned.
     fn position(&self) -> SourceOffset;
+
+    /// The gaps the reader found since the last call
+    /// ([`DataLossGuard::take`](crate::DataLossGuard::take)). Asked at each cut. Default: none.
+    fn take_gaps(&mut self) -> Vec<SourceGap> {
+        Vec::new()
+    }
+}
+
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
 }
 
 #[cfg(test)]

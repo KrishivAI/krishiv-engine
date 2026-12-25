@@ -114,7 +114,8 @@ fn late_mask(
     Ok((keep.count_set_bits() < keep.len()).then_some(keep))
 }
 
-fn event_times(
+/// The event times of `batch`'s rows, null where the row has none.
+pub(crate) fn event_times(
     batch: &Batch,
     column: EventTimeColumn,
 ) -> Result<PrimitiveArray<TimestampMicrosecondType>, KrishivError> {
@@ -161,6 +162,11 @@ fn bad(what: &str) -> KrishivError {
         message: format!("late-row filter on an invalid event-time column: {what}"),
     }
     .into()
+}
+
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{EventTimeColumn, LateFiltered, LateSplit, late_filter, late_split};
 }
 
 #[cfg(test)]

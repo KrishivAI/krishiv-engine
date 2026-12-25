@@ -83,7 +83,7 @@ fn rows(source: &RateMicroBatchSource, units: &[ReadUnit]) -> TestResult<Vec<[i6
                         rows.push([ts.value(i) / 1000, value.value(i)]);
                     }
                 }
-                SplitEvent::End => break,
+                SplitEvent::End | SplitEvent::SplitEnd => break,
                 SplitEvent::Watermark(_) | SplitEvent::Idle => {}
             }
         }
@@ -278,5 +278,20 @@ fn the_trait_accessors_and_the_refusals_of_the_rate_source() -> TestResult {
     // The continuous profile is not served; a commit has nothing to do.
     assert!(source.combine_positions(split.clone(), &[]).is_err());
     now(source.committed(&Offsets::from([(split, first)])))?;
+    Ok(())
+}
+
+#[test]
+fn the_cut_is_the_head_and_a_later_cut_reaches_an_earlier_one() -> TestResult {
+    let source = source(&[("rowsPerBatch", "3")])?;
+    let from = start(&source)?;
+    let first = now(source.latest_offset(&from, &ReadLimit::All))?;
+    let second = now(source.latest_offset(&first, &ReadLimit::All))?;
+    assert_eq!(source.head(&first), Some(first.clone()));
+    for (split, at) in &first {
+        let later = &second[split];
+        assert!(source.reached(split, at, at) && source.reached(split, later, at));
+        assert!(!source.reached(split, at, later));
+    }
     Ok(())
 }

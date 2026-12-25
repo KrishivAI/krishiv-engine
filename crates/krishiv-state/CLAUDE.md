@@ -15,9 +15,11 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
 ## Layout
 - `snapshot.rs`: `KeyGroup`, `StateOperatorId`, `StateNamespace`, `StateSnapshot` (S0 §4, §5.2; plain data, no
   serde: the manifest's JSON form is krishiv-stream's).
-- `backend.rs`: `StateBackend` (`open(ns, groups, from)`, the only restore path) and `StateHandle` (sorted
+- `backend.rs`: `StateBackend` (`open(ns, generation, groups, from: &[StateSnapshot])`, the only restore path;
+  several snapshots = a rescale: one epoch, disjoint, together covering `groups`, checked by `snapshot::check_sources`;
+  `sweep(generation, retained)` -> `SweepReport`) and `StateHandle` (sorted
   `multi_get` / `scan_range` of committed epochs, buffered `put`/`delete`/`delete_range`, `flush`, `commit_epoch` ->
-  `StateSnapshot`) (S0 §4).
+  `StateSnapshot`, `release(through)`: drops its own snapshots of departed epochs, never fails) (S0 §4).
 - `key.rs`: `KeyRef` and the key layout `(key_group u16 BE, key)`, window-first `(key_group, window_end_us, key)`;
   signed parts order-preserving (`ordered_i64`: BE, sign bit flipped). `MAX_KEY_BYTES` = 65,535 for the whole encoded
   key (SlateDB stores key lengths as u16 and panics at flush past it); a handle refuses a longer key with
@@ -28,7 +30,7 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   is sticky: `put`/`delete` cannot fail (S0 §4), so it fails the next `flush` and every later `commit_epoch`. Tests `memory/tests.rs`.
 - `slate/` (feature `slatedb`, default on; dependents take it off until a binary needs durable state):
   `SlateDbBackend` over SlateDB 0.18.1, WAL off (ADR 0019 update 2026-12-10). One instance per open handle at a new
-  path `state/<op>/<name>/<start>-<end>/<uuid>` under the backend root (a clone into an existing clone's path returns
+  path `state/<op>/<name>/<start>-<end>/g<generation>-<uuid>` under the backend root (a clone into an existing clone's path returns
   it as it is, so a fixed path would let a replacement task read a dead attempt's flushed writes). Writes buffer in
   the handle; `flush` writes them into the instance; reads use the SlateDB snapshot of the last commit (the newest
   `READ_EPOCHS` = 4 epochs stay readable). An instance holds at most
@@ -37,13 +39,16 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   holds its key hashes and index in memory), read ahead at most 32 MiB and, through
   `compaction_store.rs` (the compactor's own store), read no further while more than 16 MiB of output is being uploaded. `commit_epoch` = write, memtable flush,
   checkpoint `e<epoch>` with `CheckpointScope::All`, no expiry. `delete_range` = scan + point deletes (no range tombstone in 0.18.1), one call
-  per key group. Restore = clone of the snapshot's checkpoint into a new instance, projected to the handle's key
-  groups. A failed flush/commit (fenced, store error) breaks the handle. `handle_bytes.rs`: snapshot handle format 1
+  per key group. Restore = one clone over the checkpoints of every snapshot that owns some of the handle's key
+  groups into a new instance, each projected to its part (the ancestry depth is the deepest source's plus one). A failed flush/commit (fenced, store error) breaks the handle. `handle_bytes.rs`: snapshot handle format 1
   (epoch, groups, checkpoint id, ancestry depth for S7's restart limit, instance path relative to the root, so a
   copied root restores; `SlateDbBackend::ancestry_depth`). `with_instance_ids` replaces the random uuid
   (deterministic simulation); an id must never repeat under one root. Errors:
   `CANNOT_LOAD_STATE_STORE.UNCATEGORIZED` (open, restore, read; `UNEXPECTED_VERSION` for a newer format),
-  `CANNOT_WRITE_STATE_STORE.CANNOT_COMMIT` (flush, commit). `SlateDbBackend::local` fsyncs. Fencing and durability
+  `CANNOT_WRITE_STATE_STORE.CANNOT_COMMIT` (flush, commit). `SlateDbBackend::local` fsyncs. `retention.rs`: the sweep
+  removes instances of older generations no retained snapshot names, children first; one a clone still pins (an
+  unnamed checkpoint without expiry) loses its named checkpoints and gets a collector pass with the backend's own
+  options (never a lower minimum age); one whose parent lies outside this root (a copied root) is never deleted. Fencing and durability
   tests: `slate/tests.rs`.
 - `wide/` (0.4 S8, design `design/0.4-S8-wide-hot-keys.md` in krishiv-internal): state for wide keys that never
   holds one key's rows in memory. `encode.rs` key layout: header `(kg)(key escaped)0x00`, row
@@ -67,7 +72,7 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   with `KRISHIV_BLESS=1` to rewrite it, pinned key bytes, bounded memory) and `tests/wide/spill.rs`
   (one epoch over its budget, merges of many runs, failed spills; `KRISHIV_WIDE_KEY_MB=2048` for the full size).
 - `tests/conformance.rs`: the suite every backend passes (Memory and SlateDb): committed-only reads, restore and
-  narrower restore, relocation (SlateDb), eviction with pre-1970 windows, failed epoch, bad snapshots, and a
+  narrower restore, rescale (up, down, repeated, from an older epoch, empty; misfit snapshots refused), relocation (SlateDb), eviction with pre-1970 windows, failed epoch, bad snapshots, and a
   proptest against a `BTreeMap` model.
 
 ## ADRs (in `../krishiv-internal/adr/`)

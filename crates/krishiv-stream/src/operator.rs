@@ -10,9 +10,10 @@ use krishiv_exec::exchange::stream::BarrierFrame;
 use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_state::StateSnapshot;
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{EpochContext, WatermarkView};
+use krishiv_types::stream::{EpochContext, NoDataEpoch, WatermarkView};
 
 use crate::context::StreamTaskContext;
+use crate::late_rows::LateRows;
 
 /// A stateful streaming operator. Only the owning driver touches its `LocalState` (ADR 0007).
 pub trait StreamStateOp: Send + Sync {
@@ -53,6 +54,21 @@ pub trait StreamStateOp: Send + Sync {
         target: usize,
         local: &'a mut LocalState,
     ) -> BoxFuture<'a, Result<usize>>;
+
+    /// When this operator asks for an epoch with no new data (S2 R8). The default is
+    /// [`NoDataEpoch::Never`].
+    fn no_data_epoch(&self) -> NoDataEpoch {
+        NoDataEpoch::Never
+    }
+
+    /// The late input rows dropped since the last call, one entry per operator that dropped
+    /// some. The step asks after each [`StreamStateOp::process`] that took its input, never
+    /// after one that asked for memory, so an operator counts rows when it takes the batch.
+    /// Counted are input rows, before any partial aggregation; Spark's
+    /// `numRowsDroppedByWatermark` is a separate count.
+    fn take_late(&self, _local: &mut LocalState) -> Vec<LateRows> {
+        Vec::new()
+    }
 }
 
 /// Why [`StreamStateOp::emit`] is called.
@@ -79,8 +95,17 @@ pub enum EmitStep {
     Batch(Batch),
     /// No output in this step (e.g. a state flush); call again.
     Continue,
-    /// Out of memory: the driver spills, then calls again.
-    NeedMemory,
+    /// Out of memory: the driver spills this operator's cache, reserves `bytes` when that freed
+    /// nothing, then calls again (as krishiv-exec's `NeedMemory { bytes }`).
+    NeedMemory {
+        /// The bytes the step needs.
+        bytes: usize,
+    },
     /// Emission for the trigger ended; checkpoint barriers carry the state snapshots.
     Done(Option<Vec<StateSnapshot>>),
+}
+
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{EmitStep, EmitTrigger, StreamStateOp};
 }

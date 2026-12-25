@@ -16,6 +16,7 @@ use crate::checkpoint_file::{CheckpointFileError, WriterId};
 const W: WriterId = WriterId([1; 16]);
 use crate::plan_check::{OperatorDescriptor, OperatorKind, StateSchemas, StoredOperator};
 use crate::sink::{PreparedTxn, TxnPayload};
+use crate::ttl::{StateTtl, TtlClock};
 
 fn split(source: u32, name: &str) -> SourceSplit {
     SourceSplit {
@@ -101,6 +102,22 @@ pub(crate) fn sample() -> Manifest {
         operators: sample_operators(),
         next_operator_id: 6,
         engine_version: "0.4.0-test".to_owned(),
+        late_rows: BTreeMap::from([(1, 7)]),
+        future_rows: BTreeMap::from([(WatermarkId(0), 2)]),
+        bad_records: 3,
+        source_loss: BTreeMap::from([(
+            SourceSplit {
+                source: SourceId(1),
+                split: SplitId::new("old"),
+            },
+            crate::SourceLoss {
+                gaps: 3,
+                missing: 40,
+                unknown_gaps: 1,
+                last_from: SourceOffset::new(1, b"17"),
+            },
+        )]),
+        data_time_us: Some(1_700_000_000_000_000),
         plan_features: ["limit_offset".to_owned(), "window".to_owned()].into(),
     }
 }
@@ -154,6 +171,7 @@ pub(crate) fn sample_operators() -> BTreeMap<StateOperatorId, StoredOperator> {
                 ordinal: 0,
                 lineage_version: 1,
                 descriptor: agg,
+                ttl: None,
             },
         ),
         (
@@ -162,6 +180,7 @@ pub(crate) fn sample_operators() -> BTreeMap<StateOperatorId, StoredOperator> {
                 ordinal: 1,
                 lineage_version: 1,
                 descriptor: dedupe,
+                ttl: None,
             },
         ),
     ])
@@ -186,6 +205,91 @@ fn round_trip() {
         "\"engine_version\":\"0.4.0-test\",\"plan_features\":[\"limit_offset\",\"window\"]"
     ));
     assert_eq!(Manifest::path(EpochId(12)), "manifests/12.json");
+}
+
+/// The late-row, future-row and lost-record totals and the data time are optional: a manifest
+/// without them is what an older build wrote, and it reads as nothing counted and no data time.
+#[test]
+fn a_manifest_without_late_rows_and_data_time_reads() {
+    let full = String::from_utf8(sample().encode(W).unwrap()).unwrap();
+    assert!(full.contains("\"future_rows\"") && full.contains("\"source_loss\""));
+    assert!(full.contains("\"bad_records\":3"));
+    assert!(full.contains("\"late_rows\"") && full.contains("\"data_time_us\""));
+    let mut old = sample();
+    old.late_rows.clear();
+    old.future_rows.clear();
+    old.source_loss.clear();
+    old.bad_records = 0;
+    old.data_time_us = None;
+    let bytes = old.encode(W).unwrap();
+    let text = String::from_utf8(bytes.clone()).unwrap();
+    assert!(!text.contains("future_rows") && !text.contains("source_loss"));
+    assert!(!text.contains("bad_records"));
+    assert!(!text.contains("late_rows") && !text.contains("data_time_us"));
+    assert_eq!(Manifest::decode(&bytes).unwrap(), old);
+}
+
+/// `sample()` with a one hour event time TTL on operator 5, and the plan feature of it.
+pub(crate) fn sample_with_ttl() -> Manifest {
+    let mut m = sample();
+    m.operators.get_mut(&StateOperatorId(5)).unwrap().ttl = Some(StateTtl {
+        duration_us: 3_600_000_000,
+        clock: TtlClock::Event,
+    });
+    m.plan_features.insert(STATE_TTL_FEATURE.to_owned());
+    m
+}
+
+#[test]
+fn an_operators_ttl_round_trips_and_is_absent_without_one() {
+    let text = String::from_utf8(sample().encode(W).unwrap()).unwrap();
+    assert!(!text.contains("ttl"), "{text}");
+    let m = sample_with_ttl();
+    let bytes = m.encode(W).unwrap();
+    assert_eq!(Manifest::decode(&bytes).unwrap(), m);
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.contains(r#""ttl":{"duration_us":3600000000,"clock":"event"}"#));
+}
+
+#[test]
+fn a_bad_ttl_is_refused() {
+    type Edit = fn(&mut serde_json::Value);
+    let edits: [(&str, Edit); 4] = [
+        ("unknown TTL clock", |b| {
+            b["operators"][1]["ttl"]["clock"] = "wall".into();
+        }),
+        ("has a TTL of 0 us", |b| {
+            b["operators"][1]["ttl"]["duration_us"] = 0.into();
+        }),
+        ("unknown field", |b| {
+            b["operators"][1]["ttl"]["mode"] = "x".into();
+        }),
+        ("without the plan feature state-ttl", |b| {
+            b["plan_features"] = serde_json::json!(["limit_offset", "window"]);
+        }),
+    ];
+    for (want, edit) in edits {
+        let mut body =
+            serde_json::to_value(wire::ManifestJson::from_manifest(&sample_with_ttl()).unwrap())
+                .unwrap();
+        edit(&mut body);
+        let bytes = crate::checkpoint_file::encode(KIND, 1, W, &body).unwrap();
+        let error = Manifest::decode(&bytes).unwrap_err();
+        assert!(
+            matches!(error, CheckpointFileError::Body { .. }),
+            "{want}: {error:?}"
+        );
+        assert!(error.to_string().contains(want), "{want}: {error}");
+    }
+}
+
+/// T4: this build reads a `state-ttl` checkpoint; a build that knows only the plan codec's
+/// features (every build before S14) names it as missing.
+#[test]
+fn only_a_build_with_state_ttl_has_its_feature() {
+    let all = krishiv_plan_codec::ReaderFeatures::all();
+    assert!(sample_with_ttl().missing_plan_features(&all).is_empty());
+    assert_eq!(all.missing([STATE_TTL_FEATURE]), [STATE_TTL_FEATURE]);
 }
 
 #[test]

@@ -259,5 +259,10 @@ fn missing_start() -> CheckpointFileError {
     CheckpointFileError::Header("the generation record is missing".to_owned())
 }
 
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::CheckpointLog;
+}
+
 #[cfg(test)]
 mod tests;

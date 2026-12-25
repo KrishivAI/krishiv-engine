@@ -8,7 +8,7 @@
 //! | 4 + 4 | key-group range `[start, end)` the instance owns |
 //! | 16 | SlateDB checkpoint id (UUID) |
 //! | 2 | ancestry depth: 0 when the instance reads no other instance's files, else one more than its deepest source's |
-//! | 2 + n | instance path relative to the backend root, UTF-8 (`state/<op>/<name>/<start>-<end>/<uuid>`) |
+//! | 2 + n | instance path relative to the backend root, UTF-8 (`state/<op>/<name>/<start>-<end>/g<generation>-<uuid>`) |
 //!
 //! The path is relative so a copied checkpoint root restores from its new place (relocation, T011).
 

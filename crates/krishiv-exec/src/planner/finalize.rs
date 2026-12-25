@@ -78,6 +78,7 @@ impl Planner<'_> {
             &input.layout,
             &items,
             None,
+            None,
             &Values {
                 env: &self.env,
                 subqueries: &[],

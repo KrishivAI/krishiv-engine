@@ -25,6 +25,7 @@
 //! - **`UNION`.** See [`union`] for how `UNION ALL` fan-in and the `UNION`
 //!   (distinct) breaker are split between tasks.
 
+mod bad_rows;
 mod expand;
 mod expr;
 mod file_scan;
@@ -49,6 +50,7 @@ pub(crate) mod table_write;
 mod tail;
 pub(crate) mod union;
 
+pub(crate) use bad_rows::{BadRows, dead_letters, is_row_failure};
 pub use expand::{Expand, NullOf};
 pub use expr::{FnPredicate, Predicate, ScalarExpr};
 pub(crate) use file_scan::spark_dir_text;
@@ -140,6 +142,30 @@ impl PartitionState {
     /// their own partitions).
     pub(crate) fn index(&self, split: Option<u32>) -> u32 {
         split.unwrap_or(self.partition).wrapping_sub(self.base)
+    }
+}
+
+/// Per-driver local state of `Filter` and `Project`: the partition, and where
+/// the rows their expressions fail on are kept.
+pub(crate) struct RowState {
+    pub(crate) partition: PartitionState,
+    /// Where they are counted or kept; `None` when the query has no collector.
+    pub(crate) kept: Option<std::sync::Arc<krishiv_types::bad_record::BadRecords>>,
+}
+
+impl RowState {
+    /// The state of the operator `ctx` belongs to, which leaves out `bad`.
+    ///
+    /// # Errors
+    /// As [`BadRows::collector`].
+    pub(crate) fn of(
+        ctx: &crate::context::TaskContext,
+        bad: Option<&BadRows>,
+    ) -> crate::error::Result<Self> {
+        Ok(Self {
+            partition: PartitionState::of(ctx),
+            kept: bad.map(|b| b.collector(ctx)).transpose()?.flatten(),
+        })
     }
 }
 

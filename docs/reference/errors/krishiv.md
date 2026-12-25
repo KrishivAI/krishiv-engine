@@ -1,5 +1,6 @@
 ---
 description: "Krishiv error classes (names starting KRISHIV_): SQLSTATE and message of each."
+hide: true
 ---
 
 # Krishiv error classes
@@ -851,6 +852,14 @@ SQLSTATE `42704`.
 The role <role> does not exist. Create it with CREATE ROLE first.
 ~~~
 
+## KRISHIV_ROW_TOO_LARGE_TO_READ
+
+SQLSTATE `54000`.
+
+~~~text
+Reading the <format> file <path> needs more than <limit> bytes decoded at once for one row, for one stripe's string dictionaries or for the file footer, which Krishiv does not decode. The file is corrupt or crafted, or holds values too large to read; Spark reads single values up to 2 GiB. Split large values into smaller rows; for dictionaries, write smaller stripes or turn dictionary encoding off.
+~~~
+
 ## KRISHIV_SAMPLE_FRACTION_OUT_OF_RANGE
 
 SQLSTATE `22023`.
@@ -1027,6 +1036,46 @@ SQLSTATE `54000`.
 A streaming state key of <keyBytes> bytes in <namespace> is longer than the limit of <maxBytes> bytes. The key holds the grouping, join or deduplication columns of a stateful operator: use shorter key values, or group by a hash of the long column.
 ~~~
 
+## KRISHIV_STATE_TTL_CHANGELOG_INPUT
+
+SQLSTATE `0A000`.
+
+~~~text
+A state time-to-live (krishiv.stream.stateTtl) cannot be used in this query: <source> delivers updates and deletes, and one that arrives after its key expired could not be applied. Say what such a change should do by setting krishiv.ivm.lateRetraction, or unset krishiv.stream.stateTtl.
+~~~
+
+## KRISHIV_STATE_TTL_CLOCK_CHANGED
+
+SQLSTATE `22023`.
+
+~~~text
+The checkpoint's state expires on the <previous> clock, but krishiv.stream.stateTtl.clock is now <current>. Set krishiv.stream.stateTtl.clock back to <previous>, or start the query with a new checkpoint location.
+~~~
+
+## KRISHIV_STATE_TTL_COMPLETE_MODE
+
+SQLSTATE `0A000`.
+
+~~~text
+A state time-to-live (krishiv.stream.stateTtl) cannot be used in the complete output mode, which writes every group in each epoch: an expired group would disappear from the result. Use the update output mode, or unset krishiv.stream.stateTtl.
+~~~
+
+## KRISHIV_STATE_TTL_NEEDS_WATERMARK
+
+SQLSTATE `22023`.
+
+~~~text
+A state time-to-live (krishiv.stream.stateTtl) on the event clock needs an event-time watermark, and this query has none, so its state would never expire. Define one with withWatermark, or set krishiv.stream.stateTtl.clock=processing.
+~~~
+
+## KRISHIV_STATE_TTL_PROCESSING_NONDETERMINISTIC
+
+SQLSTATE `22023`.
+
+~~~text
+A state time-to-live on the processing clock expires keys by the time an epoch runs, so its results are not repeatable, which krishiv.deterministicOrder=true requires. Set krishiv.stream.stateTtl.clock=event, or krishiv.deterministicOrder=false.
+~~~
+
 ## KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE
 
 SQLSTATE `22023`.
@@ -1057,6 +1106,14 @@ SQLSTATE `54000`.
 
 ~~~text
 The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count.
+~~~
+
+## KRISHIV_STREAM_REAL_TIME_BATCH_DURATION
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: the batch duration should not be negative
 ~~~
 
 ## KRISHIV_STREAM_STATE_ANCESTRY_LIMIT

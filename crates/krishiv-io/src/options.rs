@@ -243,6 +243,23 @@ impl FormatOptions {
     }
 }
 
+/// The option that says what a read does with a record it cannot decode.
+pub const ON_BAD_RECORD: &str = "onBadRecord";
+
+/// The [`ON_BAD_RECORD`] option of a format that also has a `mode` option:
+/// [`OptionSchema::parse`] sets `mode` from it.
+#[must_use]
+pub fn on_bad_record_spec() -> OptionSpec {
+    OptionSpec {
+        name: ON_BAD_RECORD,
+        kind: OptionKind::Enum(&["fail", "skip", "dead_letter"]),
+        default: OptionDefault::None,
+        conf_fallback: None,
+        metadata_key: false,
+        doc: "What a read does with a malformed record: `fail` stops the query, `skip` drops the record and counts it in the scan's `scan_bad_records` metric, `dead_letter` drops and counts it too and writes it to the table `<target>__bad` with the reason (only for a query that writes a table). Not together with `mode`; unset, `mode` decides.",
+    }
+}
+
 impl OptionSchema {
     /// The spec of `name` (case-insensitive).
     #[must_use]
@@ -317,6 +334,7 @@ impl OptionSchema {
                 ignored.push(key.clone());
             }
         }
+        self.bad_record_mode(&mut values)?;
         for spec in self.options {
             if values.contains_key(spec.name) {
                 continue;
@@ -531,6 +549,29 @@ impl OptionSchema {
             s if s.eq_ignore_ascii_case("false") => Ok(false),
             _ => Err(self.invalid(key, raw, "expected `true` or `false`")),
         }
+    }
+
+    /// Turns `onBadRecord` into the `mode` the decoders read. `values` holds
+    /// only what the caller set, so a `mode` in it was set by the caller too:
+    /// the two together are refused, also when they agree.
+    fn bad_record_mode(&self, values: &mut BTreeMap<&'static str, Value>) -> Result<()> {
+        let Some(Value::Str(action)) = values.get(ON_BAD_RECORD) else {
+            return Ok(());
+        };
+        if values.contains_key("mode") {
+            return Err(self.invalid(
+                ON_BAD_RECORD,
+                action,
+                "it cannot be set together with the option \"mode\"; set one of the two",
+            ));
+        }
+        let mode = if action == "fail" {
+            "FAILFAST"
+        } else {
+            "DROPMALFORMED"
+        };
+        values.insert("mode", Value::Str(mode.to_owned()));
+        Ok(())
     }
 
     fn invalid(&self, key: &str, value: &str, reason: &str) -> krishiv_common::error::KrishivError {

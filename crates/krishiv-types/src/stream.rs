@@ -215,6 +215,18 @@ pub struct EpochContext {
     pub watermark: WatermarkView,
 }
 
+/// Which profile created an epoch's record (S4 §1): informational for replay and `system.*`,
+/// never used to decide a cut (a record is replayed as recorded whatever the run's profile, S4 §5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ProfileKind {
+    /// Records flow at once; the record holds no cut (S0 §2.5).
+    Continuous,
+    /// A processing-time trigger: epochs cut on a wall-clock grid.
+    EpochBatched,
+    /// `Once` or `AvailableNow`: epochs up to a target, then the query ends.
+    Triggered,
+}
+
 /// The record of one epoch, written before the epoch runs (the analogue of Spark's offset log
 /// entry, S0 §2.1). Its `context` reaches the tasks in the `EpochStart` frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,11 +235,59 @@ pub struct EpochRecord {
     pub context: EpochContext,
     /// Epoch-batched / triggered: the cut; continuous: `None` (the cut file is written at `Injected`).
     pub end_offsets: Option<BTreeMap<SourceSplit, SourceOffset>>,
+    /// Every split first assigned in this epoch, with its start from the source's
+    /// `initial_offset`, asked once: replay, retry and restart read it here, never the source (S2 R2).
+    pub start_offsets: BTreeMap<SourceSplit, SourceOffset>,
+    /// Optional per static source (S13 part B): the version a stream-static join reads in this epoch.
+    pub static_versions: BTreeMap<SourceId, StaticVersion>,
     /// Whether the epoch is checkpointed; every generation obeys it. Always true in
     /// epoch-batched / triggered.
     pub checkpoint: bool,
     /// The confs that must not change on replay; fixed for a run.
     pub conf: BTreeMap<String, String>,
+    /// The profile of the run that created the record (S4 §1).
+    pub profile: ProfileKind,
+}
+
+/// The version of a static (batch) source an epoch reads (S0 §2.1, S2 §5).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum StaticVersion {
+    /// A table format's version (Delta version, Iceberg snapshot id).
+    TableVersion(i64),
+    /// A durable reference to the file list the epoch reads.
+    Files(DurableRef),
+}
+
+/// A durable reference to a checkpoint file, relative to the checkpoint's root.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DurableRef(pub Arc<str>);
+
+impl DurableRef {
+    /// A reference from its path under the checkpoint root.
+    #[must_use]
+    pub fn new(path: &str) -> Self {
+        Self(Arc::from(path))
+    }
+
+    /// The path under the checkpoint root.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// When a stateful operator asks for an epoch with no new data (S2 R8; Spark's
+/// `shouldRunAnotherBatch`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum NoDataEpoch {
+    /// Never (stateless operators, a stream-stream join without a state-cleanup predicate).
+    #[default]
+    Never,
+    /// When its input watermark of the new record exceeds the eviction value of the last one
+    /// (append/update aggregates, dedup, a join with a state-cleanup predicate, an event-time timeout).
+    OnWatermarkAdvance,
+    /// After every epoch with no new data (a processing-time timeout).
+    Always,
 }
 
 #[cfg(test)]
@@ -293,12 +353,27 @@ mod tests {
             ctx.watermark.for_eviction_us
         );
         let r = EpochRecord {
+            profile: ProfileKind::EpochBatched,
             context: ctx.clone(),
             end_offsets: None,
+            start_offsets: BTreeMap::new(),
+            static_versions: BTreeMap::from([
+                (SourceId(0), StaticVersion::TableVersion(4)),
+                (
+                    SourceId(1),
+                    StaticVersion::Files(DurableRef::new("static/1/2")),
+                ),
+            ]),
             checkpoint: true,
             conf: BTreeMap::new(),
         };
         assert_eq!(r.context, ctx);
+        assert_eq!(
+            r.static_versions.get(&SourceId(1)),
+            Some(&StaticVersion::Files(DurableRef::new("static/1/2")))
+        );
+        assert_eq!(DurableRef::new("a/b").as_str(), "a/b");
+        assert_eq!(NoDataEpoch::default(), NoDataEpoch::Never);
         assert_eq!(SplitId::new("s").as_str(), "s");
     }
 }

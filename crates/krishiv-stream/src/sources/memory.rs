@@ -174,6 +174,49 @@ impl StreamSource for MemorySource {
         ready(self.cut(start)).boxed()
     }
 
+    fn head(
+        &self,
+        cut: &BTreeMap<SplitId, SourceOffset>,
+    ) -> Option<BTreeMap<SplitId, SourceOffset>> {
+        Some(cut.clone())
+    }
+
+    fn reached(&self, _split: &SplitId, at: &SourceOffset, head: &SourceOffset) -> bool {
+        matches!((decode(at), decode(head)), (Ok(at), Ok(head)) if at >= head)
+    }
+
+    fn supports_available_now(&self) -> bool {
+        // Spark's `MemoryStream` implements `SupportsTriggerAvailableNow` (memory.scala:206).
+        true
+    }
+
+    fn prepare_available_now<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
+        ready(self.cut(start)).boxed()
+    }
+
+    fn latest_offset_until<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+        _limit: &'a ReadLimit,
+        until: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
+        let ends = self.cut(start).and_then(|ends| {
+            ends.into_iter()
+                .map(|(split, end)| {
+                    let end = match until.get(&split) {
+                        Some(target) => encode(decode(&end)?.min(decode(target)?)),
+                        None => start.get(&split).cloned().unwrap_or(end),
+                    };
+                    Ok((split, end))
+                })
+                .collect()
+        });
+        ready(ends).boxed()
+    }
+
     fn read_units(
         &self,
         split: SplitId,

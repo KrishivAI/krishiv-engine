@@ -6,6 +6,7 @@ use krishiv_exec::exchange::stream::InputState;
 use krishiv_state::StateSnapshot;
 use krishiv_types::stream::{EpochId, SourceOffset, SourceSplit, TaskId, WatermarkId};
 
+use crate::data_loss::SourceGap;
 use crate::propagate::StatefulOpId;
 use crate::sink::PreparedTxn;
 use crate::source::ReadUnit;
@@ -23,14 +24,19 @@ pub struct BarrierAck {
     pub source_positions: Vec<(SourceSplit, ReadUnit, SourceOffset)>,
     /// Assigner tasks: the event-time stats of the epoch's rows per watermark.
     pub event_time: Vec<(WatermarkId, EventTimeStats)>,
-    /// Assigner tasks: each hosted assigner's value, microseconds.
-    pub watermarks: Vec<(WatermarkId, i64)>,
+    /// Assigner tasks: each hosted assigner's value, microseconds, and its state (the
+    /// continuous profile leaves `Idle` assigners out of the min, S2 R6).
+    pub watermarks: Vec<(WatermarkId, i64, InputState)>,
     /// Assigner tasks: per-split values (a restore seeds them).
     pub split_watermarks: Vec<(SourceSplit, i64, InputState)>,
     /// Stateful tasks at checkpoint barriers: the snapshots of `commit_epoch`.
     pub state: Vec<StateSnapshot>,
     /// Sink tasks at checkpoint barriers (row-scoped sinks at every barrier).
     pub prepared: Vec<PreparedTxn>,
+    /// Source tasks: splits that reached their end in the epoch (into the manifest's `ended_splits`).
+    pub ended_splits: Vec<SourceSplit>,
+    /// Source tasks, continuous: splits found mid-epoch; the coordinator assigns them from a later record (S2 R2).
+    pub new_splits: Vec<SourceSplit>,
     /// Rows the task read in the epoch (`StreamingQueryProgress`).
     pub rows_in: u64,
     /// Rows the task wrote in the epoch.
@@ -38,6 +44,14 @@ pub struct BarrierAck {
     /// Stateful tasks: per operator, the late rows dropped in the epoch (Spark's
     /// `numRowsDroppedByWatermark`; folded by [`LateRowsTally`](crate::LateRowsTally)).
     pub late_rows: Vec<(StatefulOpId, u64)>,
+    /// Assigner tasks: per watermark, the rows of the epoch dated too far ahead
+    /// ([`EventTimeGuard`](crate::EventTimeGuard)).
+    pub future_rows: Vec<(WatermarkId, u64)>,
+    /// Records the task left out in the epoch (`onBadRecord=skip|dead_letter`).
+    pub bad_records: u64,
+    /// Source tasks: gaps the readers found in the epoch, with `failOnDataLoss` off
+    /// ([`DataLossGuard`](crate::DataLossGuard)).
+    pub source_gaps: Vec<SourceGap>,
 }
 
 /// Max, min, average and count of the event times an assigner saw (Spark's `EventTimeStats`,
@@ -102,6 +116,11 @@ impl EventTimeStats {
         let weight = other.count as f64 / self.count as f64;
         self.avg_us += (other.avg_us - self.avg_us) * weight;
     }
+}
+
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{BarrierAck, EventTimeStats};
 }
 
 #[cfg(test)]

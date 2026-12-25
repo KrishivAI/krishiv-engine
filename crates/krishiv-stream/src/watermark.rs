@@ -218,3 +218,8 @@ impl WatermarkTracker {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{START_WATERMARK_US, WatermarkPolicy, WatermarkTracker, floor_to_ms};
+}

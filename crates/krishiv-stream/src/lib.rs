@@ -10,49 +10,53 @@
 #![forbid(unsafe_code)]
 
 pub mod ack;
+pub mod bad_records;
 pub mod checkpoint_file;
 pub mod checkpoint_log;
 pub mod checkpoint_root;
 pub mod context;
 pub mod coordinator;
+pub mod data_loss;
 pub mod delivery;
+pub mod future_rows;
 pub mod generation;
 pub mod join_bounds;
 pub mod late;
 pub mod late_rows;
 pub mod manifest;
+pub mod marker;
 pub mod operator;
 pub mod output_mode;
 pub mod plan_check;
 pub mod propagate;
+pub mod record;
 pub mod recovery;
+pub mod released;
 pub mod sink;
 pub mod sinks;
 pub mod source;
 pub mod sources;
+mod tally;
 pub mod task;
+pub mod trigger;
+pub mod ttl;
 pub mod watermark;
 
-pub use ack::{BarrierAck, EventTimeStats};
-pub use checkpoint_file::WriterId;
-pub use checkpoint_log::CheckpointLog;
-pub use context::StreamTaskContext;
-pub use delivery::{
-    DeliveryMode, SINK_DELIVERY_OPTION, effective_delivery, requested_delivery,
-    requested_delivery_key,
-};
-pub use late::{EventTimeColumn, LateFiltered, LateSplit, late_filter, late_split};
-pub use late_rows::{
-    LateRowsAlert, LateRowsPolicy, LateRowsTally, QuerySurface, side_output_rows,
-    side_output_schema, side_output_table,
-};
-pub use manifest::{MANIFEST_FORMAT_VERSION, Manifest, SinkGroup, SinkManifest};
-pub use operator::{EmitStep, EmitTrigger, StreamStateOp};
-pub use output_mode::{JoinKind, OutputMode, ShapeNode, check_streaming};
-pub use propagate::{OutputWatermark, PropNode, StatefulOpId, operator_views};
-pub use sink::{
-    Delivery, PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink, StreamSinkWriter,
-    TxnPayload,
-};
-pub use source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
-pub use watermark::{START_WATERMARK_US, WatermarkPolicy, WatermarkTracker, floor_to_ms};
+pub use ack::exports::*;
+pub use bad_records::exports::*;
+pub use checkpoint_file::exports::*;
+pub use checkpoint_log::exports::*;
+pub use context::exports::*;
+pub use data_loss::exports::*;
+pub use delivery::exports::*;
+pub use future_rows::exports::*;
+pub use late::exports::*;
+pub use late_rows::exports::*;
+pub use manifest::exports::*;
+pub use operator::exports::*;
+pub use output_mode::exports::*;
+pub use propagate::exports::*;
+pub use released::exports::*;
+pub use sink::exports::*;
+pub use source::exports::*;
+pub use watermark::exports::*;

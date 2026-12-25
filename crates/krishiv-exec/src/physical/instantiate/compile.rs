@@ -60,7 +60,7 @@ pub(crate) fn filter_op(
     layout: &[AttrId],
     predicate: &Expr,
     v: &Values<'_>,
-) -> Result<Arc<dyn Operator>> {
+) -> Result<Arc<Filter>> {
     let e = compile_one(predicate, layout, schema, v)?;
     Ok(Filter::new(Arc::clone(schema), Arc::new(Compiled(e))))
 }
@@ -117,17 +117,11 @@ pub(crate) fn generate_op(
     outer: bool,
     arg: &Expr,
     v: &Values<'_>,
-) -> Result<Arc<dyn Operator>> {
+) -> Result<Arc<Generate>> {
     let e = compile_one(arg, layout, schema, v)?;
     // The argument is a column of the input, read but not carried.
     let skip = krishiv_plan::generator_arg(arg).and_then(|id| layout.iter().position(|a| *a == id));
-    Ok(Generate::try_new(
-        schema,
-        kind,
-        outer,
-        Arc::new(Compiled(e)),
-        skip,
-    )?)
+    Generate::try_new(schema, kind, outer, Arc::new(Compiled(e)), skip)
 }
 
 /// The exact window group limit `plan` over batches of `schema`.

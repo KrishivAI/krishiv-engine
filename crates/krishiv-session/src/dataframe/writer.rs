@@ -33,6 +33,8 @@ pub struct DataFrameWriter {
     pub(crate) replace_under: Option<String>,
     /// [`WriteTarget::overwrite_dynamic`](crate::session::WriteTarget).
     pub(crate) overwrite_dynamic: Option<bool>,
+    /// [`WriteTarget::bad_records`](crate::session::WriteTarget).
+    pub(crate) bad_records: Option<crate::dead_letters::DeadLetters>,
 }
 
 impl DataFrameWriter {
@@ -224,6 +226,7 @@ impl DataFrameWriter {
             skip_duplicate_check: self.skip_duplicate_check,
             replace_under: self.replace_under,
             overwrite_dynamic: self.overwrite_dynamic,
+            bad_records: self.bad_records,
         };
         let df = match &target.bucket {
             Some(b) => b.with_bucket_id(&self.df).await?,

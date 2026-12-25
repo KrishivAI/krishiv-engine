@@ -34,11 +34,14 @@ object_store.workspace = true
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
 thiserror.workspace = true
+tracing.workspace = true
 # The checkpoint files' `writer` id (S0 §5.1, design D6).
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
+# The TTL state against a reference model (S14, T11), among others.
 proptest = { workspace = true, features = ["std"] }
 arrow-array.workspace = true
 async-trait.workspace = true
+futures = { workspace = true, features = ["executor"] }
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
