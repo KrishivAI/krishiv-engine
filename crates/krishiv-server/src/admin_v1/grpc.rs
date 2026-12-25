@@ -17,10 +17,11 @@ use super::{
     AdminError, AdminService, AdminServiceServer, Call, CancelQueriesByTagRequest,
     CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse, DrainRequest,
     DrainResponse, ErrorKind, GetCapabilitiesRequest, GetCapabilitiesResponse, GetConfigRequest,
-    GetConfigResponse, GetDrainStatusRequest, GetDrainStatusResponse, GetReadinessRequest,
-    GetReadinessResponse, GetResourceGroupConfigRequest, GetResourceGroupConfigResponse,
-    GetVersionRequest, GetVersionResponse, KillSessionRequest, KillSessionResponse,
-    ListQueriesRequest, ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
+    GetConfigResponse, GetDiagnosticBundleRequest, GetDiagnosticBundleResponse,
+    GetDrainStatusRequest, GetDrainStatusResponse, GetReadinessRequest, GetReadinessResponse,
+    GetResourceGroupConfigRequest, GetResourceGroupConfigResponse, GetVersionRequest,
+    GetVersionResponse, KillSessionRequest, KillSessionResponse, ListQueriesRequest,
+    ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
     ListSessionsRequest, ListSessionsResponse, ReloadResourceGroupConfigRequest,
     ReloadResourceGroupConfigResponse, ReplaceResourceGroupConfigRequest,
     ReplaceResourceGroupConfigResponse, ResumeServingRequest, ResumeServingResponse,
@@ -181,6 +182,13 @@ impl AdminService for Service {
         request: tonic::Request<ReloadResourceGroupConfigRequest>,
     ) -> Result<tonic::Response<ReloadResourceGroupConfigResponse>, Status> {
         self.run("ReloadResourceGroupConfig", request).await
+    }
+
+    async fn get_diagnostic_bundle(
+        &self,
+        request: tonic::Request<GetDiagnosticBundleRequest>,
+    ) -> Result<tonic::Response<GetDiagnosticBundleResponse>, Status> {
+        self.run("GetDiagnosticBundle", request).await
     }
 
     async fn get_config(

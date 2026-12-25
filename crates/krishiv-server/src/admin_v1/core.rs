@@ -12,9 +12,9 @@ use super::action::{self, Action};
 use super::idempotency::{Idempotency, MAX_ID_LEN, Run};
 use super::{
     AdminApi, AdminError, AdminResult, Call, CancelQueriesByTagRequest, CancelQueryRequest,
-    DrainRequest, GetCapabilitiesRequest, GetConfigRequest, GetDrainStatusRequest,
-    GetReadinessRequest, GetResourceGroupConfigRequest, GetVersionRequest, KillSessionRequest,
-    ListQueriesRequest, ListResourceGroupsRequest, ListSessionsRequest,
+    DrainRequest, GetCapabilitiesRequest, GetConfigRequest, GetDiagnosticBundleRequest,
+    GetDrainStatusRequest, GetReadinessRequest, GetResourceGroupConfigRequest, GetVersionRequest,
+    KillSessionRequest, ListQueriesRequest, ListResourceGroupsRequest, ListSessionsRequest,
     ReloadResourceGroupConfigRequest, ReplaceResourceGroupConfigRequest, ResumeServingRequest,
     SetConfigDefaultsRequest, SetLogLevelRequest, ValidateResourceGroupConfigRequest,
 };
@@ -232,6 +232,10 @@ impl Core {
                     .reload_resource_group_config(call, r)
                     .await?
                     .encode_to_vec())
+            }
+            "GetDiagnosticBundle" => {
+                let r = GetDiagnosticBundleRequest::decode(request).map_err(bad)?;
+                Ok(api.get_diagnostic_bundle(call, r).await?.encode_to_vec())
             }
             "GetConfig" => {
                 let r = GetConfigRequest::decode(request).map_err(bad)?;

@@ -210,6 +210,22 @@
         },
         "type": "object"
       },
+      "GetDiagnosticBundleRequest": {
+        "properties": {
+          "queryId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GetDiagnosticBundleResponse": {
+        "properties": {
+          "bundle": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "GetDrainStatusRequest": {
         "properties": {},
         "type": "object"
@@ -724,7 +740,7 @@
   },
   "info": {
     "title": "krishiv.admin.v1",
-    "version": "5"
+    "version": "6"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -1050,6 +1066,44 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ListQueriesResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/queries/{query_id}/diagnostics": {
+      "get": {
+        "operationId": "GetDiagnosticBundle",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "query_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetDiagnosticBundleResponse"
                 }
               }
             },

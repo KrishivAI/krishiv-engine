@@ -319,6 +319,30 @@
         }
       }
     },
+    "GetDiagnosticBundleRequest": {
+      "fields": {
+        "query_id": {
+          "jsonName": "queryId",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "GetDiagnosticBundleResponse": {
+      "fields": {
+        "bundle": {
+          "jsonName": "bundle",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
     "GetDrainStatusRequest": {
       "fields": {}
     },
@@ -1371,6 +1395,17 @@
       "response": "GetConfigResponse",
       "serverStreaming": false
     },
+    "GetDiagnosticBundle": {
+      "clientStreaming": false,
+      "http": {
+        "method": "GET",
+        "path": "/queries/{query_id}/diagnostics"
+      },
+      "privilege": "authenticated",
+      "request": "GetDiagnosticBundleRequest",
+      "response": "GetDiagnosticBundleResponse",
+      "serverStreaming": false
+    },
     "GetDrainStatus": {
       "clientStreaming": false,
       "http": {
@@ -1527,5 +1562,5 @@
     }
   },
   "package": "krishiv.admin.v1",
-  "revision": 5
+  "revision": 6
 }

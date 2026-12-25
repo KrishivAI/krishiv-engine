@@ -82,6 +82,22 @@ written as `?` except ids and error class names. Records written outside a query
 task, are not attributed to a session and are not raised. The raise is held in memory by the server that took the
 call.
 
+## Diagnostic bundle for one query
+
+To report a problem with a query, fetch its diagnostic bundle by query id:
+
+```sh
+curl "$ADMIN/api/admin/v1/queries/$QUERY_ID/diagnostics" -H "Authorization: Bearer $TOKEN"
+```
+
+The `bundle` field is a JSON document with the server version, the query's state, timings, error class, statement and
+stored profile. It holds no rows and no error message, and every literal in the statement and the plan is masked.
+The profile is there only when the server keeps history (`krishiv.history.path`); otherwise `profile_absent` says
+why. You can fetch the bundle of your own query. A caller with `monitor` can fetch anyone's, and also gets the
+server's configuration, with sensitive values withheld. The configuration is the server's, not the overrides one
+session set. Table and column names, tags and the user name stay readable, so look through the document before you
+send it on.
+
 ## Metrics
 
 Metric names, labels and units are in [metrics v1](../reference/metrics-v1.md). Query-level numbers are in
