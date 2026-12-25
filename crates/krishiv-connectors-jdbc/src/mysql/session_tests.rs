@@ -74,6 +74,6 @@ fn the_driver_dials_only_the_given_address_and_never_a_socket() {
     assert_eq!(opts.ip_or_hostname(), "db.example");
     assert!(
         opts.ssl_opts()
-            .is_some_and(|tls| tls.accept_invalid_certs())
+            .is_some_and(mysql_async::SslOpts::accept_invalid_certs)
     );
 }

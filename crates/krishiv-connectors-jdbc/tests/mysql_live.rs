@@ -8,7 +8,7 @@
 //!     cargo nextest run -p krishiv-connectors-jdbc --features mysql --test mysql_live --run-ignored only
 //! ```
 #![cfg(all(test, feature = "mysql"))]
-#![expect(clippy::unwrap_used, clippy::panic, reason = "test code")]
+#![expect(clippy::unwrap_used, reason = "test code")]
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;

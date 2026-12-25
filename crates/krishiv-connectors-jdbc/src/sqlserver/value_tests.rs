@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
 
-fn text_as(text: &str, column: ColumnType) -> Result<String, ServerError> {
+fn text_as(text: &str, column: &ColumnType) -> Result<String, ServerError> {
     let parameter = Parameter::Text(text.to_owned());
-    value(&parameter, Some(&column)).map(|data| format!("{data:?}"))
+    value(&parameter, Some(column)).map(|data| format!("{data:?}"))
 }
 
 #[test]
@@ -32,7 +32,7 @@ fn a_decimal_the_driver_cannot_hold_stays_text() {
     for text in [smallest.as_str(), "1E+5", "", "+1", ".5", "NaN"] {
         assert!(numeric(text).is_none(), "{text}");
     }
-    let sent = text_as(&smallest, ColumnType::Decimal(38, 38)).unwrap();
+    let sent = text_as(&smallest, &ColumnType::Decimal(38, 38)).unwrap();
     assert!(sent.starts_with("String"), "{sent}");
 }
 
@@ -67,7 +67,7 @@ fn dates_the_server_cannot_hold_are_refused_without_the_value() {
         ("10000-01-01 00:00:00.0", ColumnType::Timestamp),
         ("2024-01-01 24:00:00.0", ColumnType::TimestampNtz),
     ] {
-        let error = text_as(text, column).unwrap_err();
+        let error = text_as(text, &column).unwrap_err();
         assert!(error.state().is_none());
         assert!(!error.to_string().contains(text), "{error}");
     }
