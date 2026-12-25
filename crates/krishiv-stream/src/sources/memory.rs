@@ -174,6 +174,17 @@ impl StreamSource for MemorySource {
         ready(self.cut(start)).boxed()
     }
 
+    fn head(
+        &self,
+        cut: &BTreeMap<SplitId, SourceOffset>,
+    ) -> Option<BTreeMap<SplitId, SourceOffset>> {
+        Some(cut.clone())
+    }
+
+    fn reached(&self, _split: &SplitId, at: &SourceOffset, head: &SourceOffset) -> bool {
+        matches!((decode(at), decode(head)), (Ok(at), Ok(head)) if at >= head)
+    }
+
     fn supports_available_now(&self) -> bool {
         // Spark's `MemoryStream` implements `SupportsTriggerAvailableNow` (memory.scala:206).
         true

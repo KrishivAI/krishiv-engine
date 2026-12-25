@@ -13,6 +13,7 @@ use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochContext, NoDataEpoch, WatermarkView};
 
 use crate::context::StreamTaskContext;
+use crate::late_rows::LateRows;
 
 /// A stateful streaming operator. Only the owning driver touches its `LocalState` (ADR 0007).
 pub trait StreamStateOp: Send + Sync {
@@ -58,6 +59,15 @@ pub trait StreamStateOp: Send + Sync {
     /// [`NoDataEpoch::Never`].
     fn no_data_epoch(&self) -> NoDataEpoch {
         NoDataEpoch::Never
+    }
+
+    /// The late input rows dropped since the last call, one entry per operator that dropped
+    /// some. The step asks after each [`StreamStateOp::process`] that took its input, never
+    /// after one that asked for memory, so an operator counts rows when it takes the batch.
+    /// Counted are input rows, before any partial aggregation; Spark's
+    /// `numRowsDroppedByWatermark` is a separate count.
+    fn take_late(&self, _local: &mut LocalState) -> Vec<LateRows> {
+        Vec::new()
     }
 }
 

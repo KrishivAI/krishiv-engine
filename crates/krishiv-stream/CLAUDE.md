@@ -35,6 +35,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `manifest.rs` the checkpoint manifest
 - `record.rs` the epoch record and the continuous cut file
 - `marker.rs` the commit marker
+- `coordinator/data_time.rs` a stream's data time; `coordinator/facts.rs` what each epoch hands to `CoordinatorIo`
 - `released.rs` the newest epoch the coordinator released
 - `trigger.rs` Spark's triggers and the profile each one runs
 - `task/` the long-running task: `run.rs` the loop, `align.rs` barrier alignment, `barrier.rs` the operator chain,
@@ -46,7 +47,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `propagate.rs` each stateful operator's input watermark
 - `output_mode.rs` Spark's streaming plan checks
 - `late.rs` the late-row filter
-- `late_rows.rs` the late-row policy, counts and side table
+- `late_rows.rs` the late-row policy and counts; `late_rows/side.rs` the side table's writer and the sinks it needs
 - `delivery.rs` the delivery mode
 - `join_bounds.rs` a stream-stream join's state bounds
 

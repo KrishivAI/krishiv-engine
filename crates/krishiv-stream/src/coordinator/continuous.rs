@@ -57,6 +57,7 @@ use krishiv_types::stream::{EpochContext, EpochId, EpochRecord, SourceSplit, Tas
 
 use super::cadence::{BarrierKinds, Cadence, CommitGroups};
 use super::cut::barrier_positions;
+use super::data_time::DataTime;
 use super::epoch::EpochPhase;
 use super::io::{CoordinatorEvent, CoordinatorIo, Offsets};
 use super::loop_core::{Generation, LoopCore, internal, raced};
@@ -66,6 +67,7 @@ use super::source_commit::SourceCommits;
 use super::store::CheckpointStore;
 use super::watermark::{TaskAck, WatermarkTracker};
 use super::write::{Write, WriteDone, WriteKind};
+use crate::late_rows::LateRowsTally;
 use crate::manifest::Manifest;
 use crate::marker::{encode_marker, marker_path};
 use crate::record::{EpochCut, cut_path, encode_record, record_path};
@@ -266,6 +268,11 @@ impl<'a> ContinuousLoop<'a> {
         }
         self.replay_through = newest_cut;
         self.stored_cuts = self.cuts.keys().copied().collect();
+        self.core.late_rows = LateRowsTally::restored(resume.late_rows);
+        self.core.data_time = DataTime::new(
+            self.core.config.sources.iter().copied(),
+            resume.data_time_us,
+        );
         self.core.ended_splits = resume.ended_splits;
         self.core.source_commits =
             SourceCommits::resume(resume.durable, resume.committed, resume.manifests);

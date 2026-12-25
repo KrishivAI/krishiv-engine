@@ -661,3 +661,24 @@ fn available_now_still_cuts_a_listed_file_that_vanished() -> TestResult {
     assert_eq!(failed, [false, true, false]);
     Ok(())
 }
+
+/// A cut the read limit held back is not the head: files wait behind it.
+#[test]
+fn the_head_is_known_only_when_a_cut_took_every_listed_file() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    four_files(&store);
+    let src = source(&store, &[("maxFilesPerTrigger", "3")])?;
+    let mut at = Offsets::new();
+    for split in now(src.splits())? {
+        let offset = now(src.initial_offset(split.clone(), true))?;
+        at.insert(split, offset);
+    }
+    let first = now(src.latest_offset(&at, &ReadLimit::All))?;
+    assert_eq!(src.head(&first), None);
+    let second = now(src.latest_offset(&first, &ReadLimit::All))?;
+    assert_eq!(src.head(&second), Some(second.clone()));
+    for (split, end) in &second {
+        assert!(src.reached(split, end, end) && !src.reached(split, &first[split], end));
+    }
+    Ok(())
+}

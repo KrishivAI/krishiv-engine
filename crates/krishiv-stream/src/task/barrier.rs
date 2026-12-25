@@ -39,7 +39,7 @@
 //! epoch's batch timestamp into exec expressions goes through the per-epoch context factory
 //! later.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
@@ -50,13 +50,16 @@ use krishiv_exec::{FlushOutput, LocalState, Operator, OperatorOutput, TaskContex
 use krishiv_memory::MemoryError;
 use krishiv_state::StateSnapshot;
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{EpochContext, SourceSplit, WatermarkView};
+use krishiv_types::stream::{EpochContext, EpochId, SourceSplit, WatermarkView};
 
 use super::run::{FrameStep, SourcePositions, StepInput, cancellable};
 use super::source::{WATERMARK_RUN, yield_once};
 use crate::ack::BarrierAck;
 use crate::context::StreamTaskContext;
+use crate::late_rows::LateRowsWriter;
 use crate::operator::{EmitStep, EmitTrigger, StreamStateOp};
+use crate::propagate::StatefulOpId;
+use crate::sink::PreparedTxn;
 
 /// One operator of a task's chain.
 #[derive(Clone)]
@@ -161,6 +164,13 @@ pub struct BarrierStep {
     rows_in: u64,
     rows_out: u64,
     ack: Option<BarrierAck>,
+    /// Late input rows per operator since the last ack.
+    late_rows: BTreeMap<StatefulOpId, u64>,
+    /// Where the late rows go; `None` drops them.
+    side: Option<LateRowsWriter>,
+    /// The epoch late rows belong to. Unlike `epoch` it stays set during the barrier's drains,
+    /// where a later stage may still find late rows.
+    late_epoch: Option<EpochId>,
 }
 
 impl fmt::Debug for BarrierStep {
@@ -231,7 +241,18 @@ impl BarrierStep {
             rows_in: 0,
             rows_out: 0,
             ack: None,
+            late_rows: BTreeMap::new(),
+            side: None,
+            late_epoch: None,
         })
+    }
+
+    /// Writes the late rows to `side` instead of dropping them. Its transaction is prepared at
+    /// the checkpoint barrier and goes into the ack beside the main sink's.
+    #[must_use]
+    pub fn with_side_output(mut self, side: LateRowsWriter) -> Self {
+        self.side = Some(side);
+        self
     }
 
     async fn on_epoch_start(&mut self, ctx: Arc<EpochContext>) -> Result<(), KrishivError> {
@@ -273,6 +294,7 @@ impl BarrierStep {
                 });
             }
         }
+        self.late_epoch = Some(ctx.epoch);
         self.epoch = Some(ctx);
         Ok(())
     }
@@ -460,6 +482,13 @@ impl BarrierStep {
                     return Ok(None);
                 }
                 settle(&mut self.granted[s], &self.task.exec);
+                for late in op.take_late(local) {
+                    let count = self.late_rows.entry(late.operator).or_default();
+                    *count = count.saturating_add(late.rows);
+                    if let (Some(side), Some(epoch)) = (&mut self.side, self.late_epoch) {
+                        side.write(late, epoch).await?;
+                    }
+                }
                 out
             }
         };
@@ -567,7 +596,13 @@ impl BarrierStep {
                     return Ok(Drained::Done);
                 };
                 if let Some(b) = ack {
-                    self.ack = Some(self.take_ack_of(b));
+                    let prepared = match &mut self.side {
+                        Some(side) if b.kind == BarrierKind::Checkpoint => {
+                            vec![side.prepare(b.epoch).await?]
+                        }
+                        _ => Vec::new(),
+                    };
+                    self.ack = Some(self.take_ack_of(b, prepared));
                 }
                 Ok(Drained::Frame(frame))
             }
@@ -583,7 +618,7 @@ impl BarrierStep {
         }
     }
 
-    fn take_ack_of(&mut self, barrier: BarrierFrame) -> BarrierAck {
+    fn take_ack_of(&mut self, barrier: BarrierFrame, prepared: Vec<PreparedTxn>) -> BarrierAck {
         BarrierAck {
             epoch: barrier.epoch,
             generation: self.task.generation,
@@ -593,12 +628,12 @@ impl BarrierStep {
             watermarks: Vec::new(),
             split_watermarks: Vec::new(),
             state: std::mem::take(&mut self.snapshots),
-            prepared: Vec::new(),
+            prepared,
             ended_splits: std::mem::take(&mut self.ended_splits),
             new_splits: Vec::new(),
             rows_in: std::mem::take(&mut self.rows_in),
             rows_out: std::mem::take(&mut self.rows_out),
-            late_rows: Vec::new(),
+            late_rows: std::mem::take(&mut self.late_rows).into_iter().collect(),
         }
     }
 

@@ -101,6 +101,8 @@ pub(crate) fn sample() -> Manifest {
         operators: sample_operators(),
         next_operator_id: 6,
         engine_version: "0.4.0-test".to_owned(),
+        late_rows: BTreeMap::from([(1, 7)]),
+        data_time_us: Some(1_700_000_000_000_000),
         plan_features: ["limit_offset".to_owned(), "window".to_owned()].into(),
     }
 }
@@ -186,6 +188,21 @@ fn round_trip() {
         "\"engine_version\":\"0.4.0-test\",\"plan_features\":[\"limit_offset\",\"window\"]"
     ));
     assert_eq!(Manifest::path(EpochId(12)), "manifests/12.json");
+}
+
+/// The late-row totals and the data time are optional: a manifest without them is what an older
+/// build wrote, and it reads as nothing counted and no data time.
+#[test]
+fn a_manifest_without_late_rows_and_data_time_reads() {
+    let full = String::from_utf8(sample().encode(W).unwrap()).unwrap();
+    assert!(full.contains("\"late_rows\"") && full.contains("\"data_time_us\""));
+    let mut old = sample();
+    old.late_rows.clear();
+    old.data_time_us = None;
+    let bytes = old.encode(W).unwrap();
+    let text = String::from_utf8(bytes.clone()).unwrap();
+    assert!(!text.contains("late_rows") && !text.contains("data_time_us"));
+    assert_eq!(Manifest::decode(&bytes).unwrap(), old);
 }
 
 #[test]

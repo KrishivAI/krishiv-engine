@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_file::{self, CheckpointFileError, WriterId, WrittenBy};
 use crate::plan_check::{OperatorDescriptor, OperatorKind, StateSchemas, StoredOperator};
+use crate::propagate::StatefulOpId;
 use crate::sink::{PreparedTxn, TxnPayload};
 
 /// The manifest format version this build writes; it reads this one and the one before (ADR 0026).
@@ -68,6 +69,12 @@ pub struct Manifest {
     /// restore, under both `onCorruptCheckpoint` values (design D5). Unknown ids are kept, so the
     /// refusal can name them.
     pub plan_features: BTreeSet<String>,
+    /// Late input rows per operator from the query's start through this epoch. Empty when none
+    /// were dropped, and in a manifest written before the field.
+    pub late_rows: BTreeMap<StatefulOpId, u64>,
+    /// The query's data time once this epoch is committed, in microseconds since the epoch;
+    /// `None` when unknown, and in a manifest written before the field.
+    pub data_time_us: Option<i64>,
 }
 
 /// The version of this build, written into every manifest it creates.
@@ -228,6 +235,17 @@ mod wire {
         engine_version: String,
         /// Sorted and unique (ADR 0040).
         plan_features: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        late_rows: Vec<LateRowsJson>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data_time_us: Option<i64>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LateRowsJson {
+        operator: u32,
+        rows: u64,
     }
 
     #[derive(Serialize, Deserialize)]
@@ -687,6 +705,12 @@ mod wire {
                 next_operator_id: m.next_operator_id,
                 engine_version: m.engine_version.clone(),
                 plan_features: m.plan_features.iter().cloned().collect(),
+                late_rows: m
+                    .late_rows
+                    .iter()
+                    .map(|(&operator, &rows)| LateRowsJson { operator, rows })
+                    .collect(),
+                data_time_us: m.data_time_us,
             })
         }
 
@@ -837,6 +861,11 @@ mod wire {
                 next_operator_id: self.next_operator_id,
                 engine_version: self.engine_version,
                 plan_features: self.plan_features.into_iter().collect(),
+                late_rows: unique(
+                    "late_rows",
+                    self.late_rows.into_iter().map(|l| Ok((l.operator, l.rows))),
+                )?,
+                data_time_us: self.data_time_us,
             })
         }
     }

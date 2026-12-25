@@ -13,7 +13,7 @@ use krishiv_types::stream::{EpochId, WatermarkView};
 use super::*;
 use crate::late::{EventTimeColumn, late_filter, late_split};
 
-fn conf(value: Option<&str>) -> BTreeMap<String, String> {
+pub(super) fn conf(value: Option<&str>) -> BTreeMap<String, String> {
     value
         .map(|v| BTreeMap::from([("krishiv.stream.lateRows".to_owned(), v.to_owned())]))
         .unwrap_or_default()
@@ -47,7 +47,7 @@ fn the_side_output_table_is_beside_the_target() {
     assert_eq!(side_output_table("db.sales"), "db.sales__late");
 }
 
-fn ts_batch(times: &[Option<i64>], weights: Weights) -> Batch {
+pub(super) fn ts_batch(times: &[Option<i64>], weights: Weights) -> Batch {
     let schema = Arc::new(Schema::new(vec![
         Field::new("k", DataType::Int64, false),
         Field::new(
@@ -68,7 +68,7 @@ fn ts_batch(times: &[Option<i64>], weights: Weights) -> Batch {
     Batch::with_weights(data, weights).unwrap()
 }
 
-fn ints(batch: &Batch, name: &str) -> Vec<i64> {
+pub(super) fn ints(batch: &Batch, name: &str) -> Vec<i64> {
     let i = batch.schema().index_of(name).unwrap();
     batch
         .data()

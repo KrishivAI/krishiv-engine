@@ -51,6 +51,22 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         limit: &'a ReadLimit,
     ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>>;
 
+    /// The newest positions the source knew when it last answered [`StreamSource::latest_offset`]
+    /// with `cut`: the end of its data at that time, past `cut` when the read limit held the cut
+    /// back. `None` when it does not know; the query then has no data time.
+    fn head(
+        &self,
+        _cut: &BTreeMap<SplitId, SourceOffset>,
+    ) -> Option<BTreeMap<SplitId, SourceOffset>> {
+        None
+    }
+
+    /// Whether reading `split` through `at` covers everything before `head`. A source whose
+    /// offsets have an order compares them; the default takes equal ones only.
+    fn reached(&self, _split: &SplitId, at: &SourceOffset, head: &SourceOffset) -> bool {
+        at == head
+    }
+
     /// Whether `AvailableNow` reads this source by its read limit up to targets fixed at the
     /// run's start (Spark's `SupportsTriggerAvailableNow`, S4 §3.2). Default: no (`rate`, `socket`).
     fn supports_available_now(&self) -> bool {

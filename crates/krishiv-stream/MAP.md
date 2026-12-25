@@ -85,6 +85,17 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `late_rows.rs` (+ `late_rows/tests.rs`): `LateRowsPolicy` (`krishiv.stream.lateRows`), `QuerySurface`, `LateRowsTally`,
   `LateRowsAlert`, `side_output_rows`/`side_output_schema`/`side_output_table` (S5 step C: late rows are counted per
   operator from `BarrierAck::late_rows`, alerted per epoch, and optionally written to `<target>__late`).
+- `late_rows/side.rs` (+ `late_rows/side/tests.rs`; STREAM-LATE): `LateRows`, what `StreamStateOp::take_late` gives after a
+  `process` that took its input (input rows, before partial aggregation; not Spark's `numRowsDroppedByWatermark`);
+  `LateRowsWriter`, which `BarrierStep::with_side_output` writes to and prepares at a `Checkpoint` barrier only, into the
+  same ack as the main sink's transaction; `resolve_side_output`, which refuses an explicit `side_output` at start unless
+  both sinks are `exactly_once`, and falls back to counting under `auto`.
+- `coordinator/facts.rs`: `EpochFacts`, the late rows per operator and the data time of one epoch, asked through
+  `CoordinatorIo::epoch_facts`. The totals live in the manifest (optional fields), so a restart keeps them and a replayed
+  epoch counts once.
+- `coordinator/data_time.rs` (+ `data_time/tests.rs`; FEB-2): every source change visible at the data time is in the
+  committed output. The clock is read before the source is asked for its head; the time moves when a commit reaches that
+  head, never back. A source whose `head` is `None` leaves it empty.
 - `propagate.rs` (+ `propagate/tests.rs`): `operator_views`, `PropNode`, `OutputWatermark`, `StatefulOpId` (S5 step B;
   each stateful operator's input watermark, Spark's `PropagateWatermarkSimulator`).
 - `join_bounds.rs` (+ `join_bounds/tests.rs`): `Conjunct`, `TimeTerm`, `JoinInputs`, `StateCleanup`, `state_value_watermark`,

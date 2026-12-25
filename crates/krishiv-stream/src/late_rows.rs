@@ -26,6 +26,10 @@ use krishiv_types::stream::EpochId;
 
 use crate::propagate::StatefulOpId;
 
+mod side;
+
+pub use side::{LateRows, LateRowsWriter, resolve_side_output};
+
 /// The columns [`side_output_rows`] appends, in order: the epoch, the operator and the late-event
 /// watermark the rows were late against (microseconds).
 pub const SIDE_OUTPUT_COLUMNS: [&str; 3] = ["_epoch", "_operator", "_watermark_us"];
@@ -171,6 +175,16 @@ impl LateRowsTally {
         Self::default()
     }
 
+    /// A tally that goes on from `totals`, those of the manifest the query restarts from: an
+    /// epoch after it is run again and counts its late rows again.
+    #[must_use]
+    pub fn restored(totals: BTreeMap<StatefulOpId, u64>) -> Self {
+        Self {
+            open: BTreeMap::new(),
+            totals,
+        }
+    }
+
     /// Adds one ack's per-operator counts (`BarrierAck::late_rows`) to `epoch`. The coordinator
     /// calls it once per accepted ack (acks of another generation are dropped before).
     pub fn record(&mut self, epoch: EpochId, late_rows: &[(StatefulOpId, u64)]) {
@@ -231,8 +245,8 @@ impl LateRowsTally {
 /// What the crate root re-exports from this module.
 pub(crate) mod exports {
     pub use super::{
-        LateRowsAlert, LateRowsPolicy, LateRowsTally, QuerySurface, side_output_rows,
-        side_output_schema, side_output_table,
+        LateRows, LateRowsAlert, LateRowsPolicy, LateRowsTally, LateRowsWriter, QuerySurface,
+        resolve_side_output, side_output_rows, side_output_schema, side_output_table,
     };
 }
 

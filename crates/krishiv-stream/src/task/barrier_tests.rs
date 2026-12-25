@@ -27,6 +27,8 @@ use crate::operator::{EmitStep, EmitTrigger, StreamStateOp};
 use crate::source::ReadUnit;
 use krishiv_types::stream::{SourceId, SourceOffset, SourceSplit, SplitId};
 
+mod late;
+
 type Log = Arc<Mutex<Vec<String>>>;
 
 fn exec(q: &Arc<QueryContext>, op: u32) -> Arc<TaskContext> {
