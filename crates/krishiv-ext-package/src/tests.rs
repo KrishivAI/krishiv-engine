@@ -642,3 +642,22 @@ fn the_store_lists_what_is_installed() {
     };
     assert_eq!(store.list().unwrap(), [expected]);
 }
+
+#[test]
+fn a_package_and_its_bundle_are_read_up_to_the_limit() {
+    let folder = tempfile::tempdir().unwrap();
+    let package = folder.path().join("a.kext");
+    let bundle = folder.path().join("a.kext.sigstore.json");
+    let read = || read_files("shown.kext", &package, &bundle, 4);
+    let missing = read().unwrap_err().to_string();
+    assert!(missing.contains("shown.kext"), "{missing}");
+    assert!(missing.contains("no such file"), "{missing}");
+    fs::write(&package, b"1234567890").unwrap();
+    assert_eq!(read().unwrap(), (b"12345".to_vec(), None));
+    fs::write(&bundle, BUNDLE).unwrap();
+    assert_eq!(read().unwrap().1.as_deref(), Some(BUNDLE));
+    fs::remove_file(&package).unwrap();
+    fs::create_dir(&package).unwrap();
+    let folder_given = read().unwrap_err().to_string();
+    assert!(folder_given.contains("not a file"), "{folder_given}");
+}

@@ -108,6 +108,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.events.file.maxBytes", &EVENTS_FILE_MAX_BYTES),
     ("krishiv.events.file.maxFiles", &EVENTS_FILE_MAX_FILES),
     ("krishiv.events.queueCapacity", &EVENTS_QUEUE_CAPACITY),
+    ("krishiv.extensions.directory", &EXTENSIONS_DIRECTORY),
     ("krishiv.extensions.trustRoot", &EXTENSIONS_TRUST_ROOT),
     ("krishiv.io.cache.memoryBytes", &IO_CACHE_MEMORY_BYTES),
     ("krishiv.io.json.exactStrings", &IO_JSON_EXACT_STRINGS),

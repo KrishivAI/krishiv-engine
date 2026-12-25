@@ -4103,6 +4103,7 @@ dependencies = [
  "krishiv-connector-sdk",
  "krishiv-connectors-delta",
  "krishiv-exec",
+ "krishiv-ext-package",
  "krishiv-functions",
  "krishiv-io",
  "krishiv-kernels",

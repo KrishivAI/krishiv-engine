@@ -2,12 +2,13 @@
 //! The `krishiv.extensions.*` settings, read into the policy, the verifier and the size limit of the checks.
 
 use std::collections::HashSet;
-use std::fs;
+use std::ffi::OsString;
 use std::path::PathBuf;
+use std::{env, fs};
 
 use krishiv_common::config::{
     Config, ConfigEntry, ConfigValue, EXTENSIONS_ALLOW_UNSIGNED, EXTENSIONS_ALLOWED,
-    EXTENSIONS_BLOCKED, EXTENSIONS_MAX_PACKAGE_BYTES, EXTENSIONS_TRUST_ROOT,
+    EXTENSIONS_BLOCKED, EXTENSIONS_DIRECTORY, EXTENSIONS_MAX_PACKAGE_BYTES, EXTENSIONS_TRUST_ROOT,
 };
 use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue};
 use serde::Deserialize as _;
@@ -15,6 +16,7 @@ use serde::Deserialize as _;
 use crate::check::DEFAULT_MAX_PACKAGE_BYTES;
 use crate::digest::Digest;
 use crate::sigstore::SigstoreVerifier;
+use crate::store::Store;
 use crate::trust::{Publisher, TrustPolicy};
 
 /// Where the engine runs, which decides whether unsigned packages can be allowed at all.
@@ -34,13 +36,15 @@ pub struct Settings {
     /// The largest package, in bytes.
     pub max_package_bytes: usize,
     trust_root: Option<PathBuf>,
+    directory: Option<PathBuf>,
 }
 
 impl Settings {
     /// Reads the settings. A list with one wrong entry is refused as a whole.
     ///
     /// # Errors
-    /// `KRISHIV_INVALID_CONFIG_VALUE` for a value that cannot be read, and for `allowUnsigned` on a server.
+    /// `KRISHIV_INVALID_CONFIG_VALUE` for a value that cannot be read, for a relative `directory` and for
+    /// `allowUnsigned` on a server.
     pub fn from_config(config: &Config, mode: Mode) -> Result<Self, KrishivError> {
         let allowed = publishers(text(config, &EXTENSIONS_ALLOWED))?;
         let blocked = digests(text(config, &EXTENSIONS_BLOCKED))?;
@@ -63,11 +67,32 @@ impl Settings {
                 usize::try_from(bytes).unwrap_or(usize::MAX)
             });
         let trust_root = text(config, &EXTENSIONS_TRUST_ROOT);
+        let directory = match text(config, &EXTENSIONS_DIRECTORY) {
+            "" => default_directory(|name| env::var_os(name)),
+            given if PathBuf::from(given).is_absolute() => Some(PathBuf::from(given)),
+            given => {
+                let reason = "the path is not absolute";
+                return Err(invalid(&EXTENSIONS_DIRECTORY, given, reason));
+            }
+        };
         Ok(Self {
             policy,
             max_package_bytes,
             trust_root: (!trust_root.is_empty()).then(|| PathBuf::from(trust_root)),
+            directory,
         })
+    }
+
+    /// The store of installed packages.
+    ///
+    /// # Errors
+    /// `KRISHIV_INVALID_CONFIG_VALUE` when no folder is set and the environment names no home folder either.
+    pub fn store(&self) -> Result<Store, KrishivError> {
+        let reason = "neither this key nor KRISHIV_HOME is set, and the user has no home folder";
+        self.directory
+            .as_deref()
+            .map(Store::at)
+            .ok_or_else(|| invalid(&EXTENSIONS_DIRECTORY, "", reason))
     }
 
     /// The verifier of signatures, with the trust root of the settings or the built-in one.
@@ -91,6 +116,20 @@ fn text<'a>(config: &'a Config, entry: &'a ConfigEntry) -> &'a str {
         .get(entry)
         .and_then(ConfigValue::as_str)
         .map_or("", str::trim)
+}
+
+/// The folder used when none is set. A variable that is empty or holds a relative path counts as not set.
+fn default_directory(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let folder = |name: &str| {
+        variable(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    if let Some(home) = folder("KRISHIV_HOME") {
+        return Some(home.join("extensions"));
+    }
+    let home = folder("HOME").or_else(|| folder("USERPROFILE"))?;
+    Some(home.join(".krishiv").join("extensions"))
 }
 
 fn publishers(text: &str) -> Result<Vec<Publisher>, KrishivError> {
@@ -189,6 +228,42 @@ mod tests {
                 .allows_unsigned()
         );
         refused(read(&unsigned, Mode::Server), "allowUnsigned");
+    }
+
+    #[test]
+    fn the_folder_is_the_key_or_a_home_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let path = |name: &str| root.path().join(name);
+        let default = |set: &[(&str, PathBuf)]| {
+            default_directory(|name| {
+                let found = set.iter().find(|(n, _)| *n == name);
+                found.map(|(_, value)| value.clone().into_os_string())
+            })
+        };
+        let user = path("user").join(".krishiv").join("extensions");
+        assert_eq!(
+            default(&[("KRISHIV_HOME", path("k")), ("HOME", path("user"))]),
+            Some(path("k").join("extensions"))
+        );
+        for unusable in ["", "relative"] {
+            assert_eq!(
+                default(&[("KRISHIV_HOME", unusable.into()), ("HOME", path("user"))]),
+                Some(user.clone())
+            );
+        }
+        assert_eq!(default(&[("USERPROFILE", path("user"))]), Some(user));
+        assert_eq!(default(&[]), None);
+
+        let given = path("given");
+        let settings = read(&[("directory", given.to_str().unwrap())], Mode::Server).unwrap();
+        assert_eq!(settings.directory, Some(given));
+        assert!(settings.store().unwrap().list().unwrap().is_empty());
+        let nowhere = Settings {
+            directory: None,
+            ..settings
+        };
+        refused(nowhere.store(), "krishiv.extensions.directory");
+        refused(read(&[("directory", "a/b")], Mode::Server), "not absolute");
     }
 
     #[test]

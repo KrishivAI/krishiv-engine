@@ -30,6 +30,18 @@ pub static EXTENSIONS_BLOCKED: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// `krishiv.extensions.directory`.
+pub static EXTENSIONS_DIRECTORY: ConfigEntry = ConfigEntry {
+    key: "krishiv.extensions.directory",
+    value_type: ValueType::String,
+    default: Some(ConfigValue::String(Cow::Borrowed(""))),
+    doc: "The folder installed extension packages are kept in, as an absolute path. Empty: `extensions` in the folder of the environment variable `KRISHIV_HOME`, else `.krishiv/extensions` in the user's home folder. The folder is created by the first `INSTALL`; its files are checked again each time they are loaded.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
 /// `krishiv.extensions.trustRoot`.
 pub static EXTENSIONS_TRUST_ROOT: ConfigEntry = ConfigEntry {
     key: "krishiv.extensions.trustRoot",

@@ -244,6 +244,8 @@ mod explain_analyze_tpch;
 mod explain_graph;
 #[path = "explain_ids.rs"]
 mod explain_ids;
+#[path = "extensions.rs"]
+mod extensions;
 #[path = "file_bool_options.rs"]
 mod file_bool_options;
 #[path = "from_corrupt_badrecord.rs"]

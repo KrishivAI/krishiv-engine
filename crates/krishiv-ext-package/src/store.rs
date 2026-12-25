@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The folder installed packages are kept in, each under the digest of its file.
 //!
-//! `<home>/extensions/v1/wasm/<name>/<version>/<sha256>.kext`, with the signature bundle next to it as
+//! `<directory>/v1/wasm/<name>/<version>/<sha256>.kext`, with the signature bundle next to it as
 //! `<sha256>.kext.sigstore.json`. The folder is not trusted: every load repeats every check.
 
 use std::fs::{self, File};
@@ -43,8 +43,14 @@ impl Store {
     /// The store below Krishiv's home folder. Nothing is created until the first install.
     #[must_use]
     pub fn new(home: &Path) -> Self {
+        Self::at(&home.join("extensions"))
+    }
+
+    /// The store in a folder of its own.
+    #[must_use]
+    pub fn at(directory: &Path) -> Self {
         Self {
-            root: home.join("extensions").join(LAYOUT).join("wasm"),
+            root: directory.join(LAYOUT).join("wasm"),
         }
     }
 
@@ -199,6 +205,36 @@ impl Store {
             .map_err(|reason| ExtensionError::not_available(name, reason))?;
         Ok(self.root.join(name).join(version))
     }
+}
+
+/// Reads the package file at `package` and, when there is one, its signature bundle at `bundle`. Neither is
+/// checked here; [`Store::install`] does that. `shown` names the package in errors.
+///
+/// Reading stops one byte after `max_bytes`, so that the check refuses a larger file without it being read whole.
+///
+/// # Errors
+/// [`ExtensionError::NotAvailable`] when there is no such package file or one of the files cannot be read.
+pub fn read_files(
+    shown: &str,
+    package: &Path,
+    bundle: &Path,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, Option<Vec<u8>>), ExtensionError> {
+    let read = |path: &Path, limit: usize| {
+        // Opening a named pipe would wait for its writer.
+        match fs::metadata(path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(ExtensionError::not_available(shown, e.to_string())),
+            Ok(found) if !found.is_file() => {
+                return Err(ExtensionError::not_available(shown, "it is not a file"));
+            }
+            Ok(_) => {}
+        }
+        read_limited(path, limit).map_err(|e| ExtensionError::not_available(shown, e.to_string()))
+    };
+    let found = read(package, max_bytes)?
+        .ok_or_else(|| ExtensionError::not_available(shown, "there is no such file"))?;
+    Ok((found, read(bundle, MAX_BUNDLE_BYTES)?))
 }
 
 fn unreadable(name: &str, e: &std::io::Error) -> ExtensionError {

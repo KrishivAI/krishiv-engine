@@ -8,6 +8,7 @@ fn extension_keys_are_startup_settings_that_allow_nothing_by_default() {
     for entry in [
         &EXTENSIONS_ALLOWED,
         &EXTENSIONS_BLOCKED,
+        &EXTENSIONS_DIRECTORY,
         &EXTENSIONS_TRUST_ROOT,
         &EXTENSIONS_ALLOW_UNSIGNED,
         &EXTENSIONS_MAX_PACKAGE_BYTES,

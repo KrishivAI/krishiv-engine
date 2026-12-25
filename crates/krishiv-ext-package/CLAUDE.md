@@ -13,7 +13,7 @@ Paths are relative to this crate.
 - `src/trust.rs` `TrustPolicy`, allow-list entries (`Publisher`) and `Signer`, the identity a bundle proves
 - `src/manifest.rs` `manifest.toml`, `HOST_API`, names, versions and capabilities
 - `src/archive.rs` the strict in-memory ZIP reader
-- `src/store.rs` `Store`: `<home>/extensions/v1/wasm/<name>/<version>/<sha256>.kext` and its bundle;
+- `src/store.rs` `Store`: `<directory>/v1/wasm/<name>/<version>/<sha256>.kext` and its bundle; `read_files`;
   `list` names what is there without checking it
 - `src/settings.rs` `Settings`: the policy, the size limit and the trust root from the `krishiv.extensions.*` keys, per `Mode`
 - `src/error.rs` `ExtensionError` (`KRISHIV_EXTENSION_INVALID`, `KRISHIV_EXTENSION_NOT_AVAILABLE`), one `Refusal` per check
