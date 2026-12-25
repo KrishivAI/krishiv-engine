@@ -17,7 +17,6 @@ use std::time::SystemTime;
 
 use krishiv_common::error::{
     DataflowGraphNotFound, KrishivError, KrishivPipelineStorageRequired,
-    MultipartFlowNameNotSupported,
     SparkConnectIllegalStateExecutionStateExecuteHolderAlreadyExistsGraph,
     TempViewNameTooManyNameParts,
 };
@@ -347,26 +346,7 @@ fn define_flow(
     location: SourceLocation,
     session: &krishiv_session::Session,
 ) -> Result<GraphName, KrishivError> {
-    let implicit = flow.is_implicit();
-    let name = parse_name(&flow.name, &session.parser_options())?;
-    if !implicit && name.len() > 1 {
-        return Err(MultipartFlowNameNotSupported {
-            flow_name: flow.name,
-        }
-        .into());
-    }
-    let target = parse_name(&flow.target, &session.parser_options())?;
-    let written = GraphName::unqualified(target.clone());
-    let unqualified =
-        (implicit && builder.is_temporary_view(&written)) || builder.is_sink(&written);
-    let (name, target) = if unqualified {
-        (GraphName::unqualified(name), written)
-    } else {
-        (
-            GraphName::qualified(name, builder.scope())?,
-            GraphName::qualified(target, builder.scope())?,
-        )
-    };
+    let (name, target) = builder.flow_names(&flow.name, &flow.target, &session.parser_options())?;
     let scope = builder.scope().clone();
     builder.add_flow(GraphFlow {
         name: name.clone(),

@@ -39,7 +39,8 @@ pub enum LifecycleState {
 }
 
 impl LifecycleState {
-    fn as_str(self) -> &'static str {
+    /// The state in lower case: `active`, `paused` or `stopped`.
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Active => "active",
             Self::Paused => "paused",

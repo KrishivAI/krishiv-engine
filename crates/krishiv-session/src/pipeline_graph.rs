@@ -13,8 +13,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use krishiv_common::error::{
-    KrishivError, KrishivUnsupportedFeature, PipelineDuplicateIdentifiersFlow,
-    PipelineDuplicateIdentifiersOutput, RunEmptyPipeline,
+    KrishivError, KrishivUnsupportedFeature, MultipartFlowNameNotSupported,
+    PipelineDuplicateIdentifiersFlow, PipelineDuplicateIdentifiersOutput, RunEmptyPipeline,
 };
 use krishiv_common::names::quote_parts;
 use krishiv_sql::{ParserOptions, parse_multipart_identifier};
@@ -41,6 +41,14 @@ pub fn parse_name(name: &str, parser: &ParserOptions) -> Result<Vec<String>, Kri
     parse_multipart_identifier(name, parser)
         .map(|name| name.parts.into_iter().map(|part| part.value).collect())
         .map_err(|e| e.error)
+}
+
+/// The columns of a table definition's schema written as DDL (`id BIGINT, name STRING`).
+///
+/// # Errors
+/// Spark's parse error for text that is no column list.
+pub fn parse_schema(ddl: &str, parser: &ParserOptions) -> Result<StructType, KrishivError> {
+    crate::dataframe::parse_schema_ddl(ddl, parser)
 }
 
 /// The name of a dataset or flow, as its parts. Qualified names have three (catalog, schema, name);
@@ -326,6 +334,38 @@ impl PipelineGraphBuilder {
     /// Whether `name` is a sink defined so far.
     pub fn is_sink(&self, name: &GraphName) -> bool {
         self.sinks.iter().any(|s| s.name == *name)
+    }
+
+    /// The full names of a flow and its target, both as the client wrote them. A flow named like its
+    /// target is the implicit flow of that dataset; flows of temporary views and sinks keep their
+    /// names as written, and every other name takes a missing catalog and schema from the scope.
+    ///
+    /// # Errors
+    /// Spark's parse error for either name, and `MULTIPART_FLOW_NAME_NOT_SUPPORTED` for a flow with
+    /// a name of its own of more than one part.
+    pub fn flow_names(
+        &self,
+        flow: &str,
+        target: &str,
+        parser: &ParserOptions,
+    ) -> Result<(GraphName, GraphName), KrishivError> {
+        let implicit = flow == target;
+        let name = parse_name(flow, parser)?;
+        if !implicit && name.len() > 1 {
+            return Err(MultipartFlowNameNotSupported {
+                flow_name: flow.to_owned(),
+            }
+            .into());
+        }
+        let target = parse_name(target, parser)?;
+        let written = GraphName::unqualified(target.clone());
+        if (implicit && self.is_temporary_view(&written)) || self.is_sink(&written) {
+            return Ok((GraphName::unqualified(name), written));
+        }
+        Ok((
+            GraphName::qualified(name, &self.scope)?,
+            GraphName::qualified(target, &self.scope)?,
+        ))
     }
 
     /// The finished graph, checked in Spark's order: something to run, then outputs, then flows.

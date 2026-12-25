@@ -31,6 +31,7 @@ mod conf;
 mod deploy;
 mod diff;
 mod lifecycle;
+mod names;
 mod plans;
 mod policy;
 mod record;
