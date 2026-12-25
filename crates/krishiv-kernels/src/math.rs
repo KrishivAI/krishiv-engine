@@ -121,32 +121,32 @@ impl UnaryFn {
         Some(match self {
             Self::Sqrt => x.sqrt(),
             Self::Cbrt => fdlibm::cbrt(x),
-            Self::Exp => libm::exp(x),
-            Self::Expm1 => libm::expm1(x),
+            Self::Exp => fdlibm::exp(x),
+            Self::Expm1 => fdlibm::expm1(x),
             Self::Ln => return (x > 0.0 || x.is_nan()).then(|| fdlibm::log(x)),
-            Self::Log2 => return (x > 0.0 || x.is_nan()).then(|| libm::log(x) / LN_2),
+            Self::Log2 => return (x > 0.0 || x.is_nan()).then(|| fdlibm::log(x) / LN_2),
             Self::Log10 => return (x > 0.0 || x.is_nan()).then(|| fdlibm::log10(x)),
-            Self::Log1p => return (x > -1.0 || x.is_nan()).then(|| libm::log1p(x)),
+            Self::Log1p => return (x > -1.0 || x.is_nan()).then(|| fdlibm::log1p(x)),
             Self::Sin => libm::sin(x),
             Self::Cos => libm::cos(x),
             Self::Tan => libm::tan(x),
             Self::Asin => libm::asin(x),
             Self::Acos => libm::acos(x),
             Self::Atan => libm::atan(x),
-            Self::Sinh => libm::sinh(x),
-            Self::Cosh => libm::cosh(x),
+            Self::Sinh => fdlibm::sinh(x),
+            Self::Cosh => fdlibm::cosh(x),
             Self::Tanh => fdlibm::tanh(x),
             Self::Asinh if version < SparkVersion::V4_2 => {
                 if x == f64::NEG_INFINITY {
                     x
                 } else {
-                    libm::log(x + (x * x + 1.0).sqrt())
+                    fdlibm::log(x + (x * x + 1.0).sqrt())
                 }
             }
-            Self::Asinh => libm::asinh(x),
-            Self::Acosh if version < SparkVersion::V4_2 => libm::log(x + (x * x - 1.0).sqrt()),
+            Self::Asinh => asinh(x),
+            Self::Acosh if version < SparkVersion::V4_2 => fdlibm::log(x + (x * x - 1.0).sqrt()),
             Self::Acosh => fdlibm::acosh(x),
-            Self::Atanh => 0.5 * (libm::log1p(x) - libm::log1p(-x)),
+            Self::Atanh => 0.5 * (fdlibm::log1p(x) - fdlibm::log1p(-x)),
             Self::Cot => 1.0 / libm::tan(x),
             Self::Csc => 1.0 / libm::sin(x),
             Self::Sec => 1.0 / libm::cos(x),
@@ -162,6 +162,22 @@ impl UnaryFn {
             }
         })
     }
+}
+
+/// Spark 4.2's `asinh` (`s_asinh.c`'s formula over `StrictMath`).
+fn asinh(x: f64) -> f64 {
+    let ax = x.abs();
+    let w = if !ax.is_finite() || ax < 1.0 / f64::from(1_u32 << 28) {
+        return x;
+    } else if ax > f64::from(1_u32 << 28) {
+        fdlibm::log(ax) + fdlibm::log(2.0)
+    } else if ax > 2.0 {
+        fdlibm::log(2.0 * ax + 1.0 / ((x * x + 1.0).sqrt() + ax))
+    } else {
+        let t = x * x;
+        fdlibm::log1p(ax + t / (1.0 + (1.0 + t).sqrt()))
+    };
+    w.copysign(x)
 }
 
 /// `ln(2)`, the divisor of Spark's `log2` (`ln(x) / ln(2)`).
@@ -207,7 +223,7 @@ impl BinaryFn {
     #[must_use]
     pub fn apply(self, l: f64, r: f64) -> Option<f64> {
         Some(match self {
-            Self::Pow => java_pow(l, r),
+            Self::Pow => fdlibm::pow(l, r),
             // Spark calls `atan2(y + 0.0, x + 0.0)`: both -0.0 become +0.0.
             Self::Atan2 => fdlibm::atan2(l + 0.0, r + 0.0),
             Self::Hypot => fdlibm::hypot(l, r),
@@ -218,18 +234,6 @@ impl BinaryFn {
                 fdlibm::log(r) / fdlibm::log(l)
             }
         })
-    }
-}
-
-/// `Math.pow`: `pow(x, +-0)` is 1, any NaN operand gives NaN, and so does
-/// `pow(+-1, +-infinity)` (C99's `pow` returns 1 for both).
-fn java_pow(x: f64, y: f64) -> f64 {
-    if y == 0.0 {
-        1.0
-    } else if x.is_nan() || y.is_nan() || (x.abs() == 1.0 && y.is_infinite()) {
-        f64::NAN
-    } else {
-        libm::pow(x, y)
     }
 }
 

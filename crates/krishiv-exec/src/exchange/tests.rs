@@ -2,7 +2,7 @@
 //! Tests for the exchange: hash and round-robin routing, gather, broadcast and range writes, and splitting batches by partition.
 use std::sync::Arc;
 
-use arrow_array::{Array, Int64Array, RecordBatch, StringArray};
+use arrow_array::{Array, Int64Array, RecordBatch, StringArray, StringViewArray};
 use arrow_schema::{DataType, Field, Schema};
 
 use super::{reduce_partitions, route, split};
@@ -199,6 +199,38 @@ fn split_keeps_every_row_once_in_input_order() {
     assert_eq!(one.len(), 1);
     assert_eq!(one[0], (1, b.clone()));
     assert!(split(&b.slice(0, 0), &[]).unwrap().is_empty());
+}
+
+#[test]
+fn a_partitions_frame_carries_only_its_own_view_strings() {
+    let strings: Vec<String> = (0..4_000).map(|i| format!("{i:0>64}")).collect();
+    let schema = Arc::new(Schema::new(vec![Field::new(
+        "s",
+        DataType::Utf8View,
+        false,
+    )]));
+    let b = RecordBatch::try_new(
+        schema,
+        vec![Arc::new(StringViewArray::from_iter_values(&strings))],
+    )
+    .unwrap();
+    let ipc_bytes = |rb: &RecordBatch| -> usize {
+        let mut w = arrow_ipc::writer::StreamWriter::try_new(Vec::new(), &rb.schema()).unwrap();
+        w.write(rb).unwrap();
+        w.into_inner().unwrap().len()
+    };
+    let whole = ipc_bytes(&b);
+    let routes: Vec<u32> = (0..4_000).map(|i| i % 8).collect();
+    let parts = split(&b, &routes).unwrap();
+    let sent: usize = parts.iter().map(|(_, r)| ipc_bytes(r)).sum();
+    // Eight schemas and headers more than the whole batch, not eight copies
+    // of its strings.
+    assert!(sent < whole * 3 / 2, "{sent} for {whole}");
+    // One reduce partition, a few rows of a larger batch's buffers.
+    let few = b.slice(10, 8);
+    let one = split(&few, &[0; 8]).unwrap();
+    assert!(ipc_bytes(&one[0].1) < whole / 10);
+    assert_eq!(one[0].1, few);
 }
 
 /// An exchange recording what its one writer wrote and whether it

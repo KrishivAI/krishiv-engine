@@ -94,7 +94,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   parses `string -> TIMESTAMP[_NTZ]` (`cast/timestamp.rs`: the full Spark grammar, region ids resolved against the bundled database; a bare
   time of day is `KRISHIV_UNSUPPORTED_FEATURE` until the query clock reaches the kernels).
 - `math` (P2-T026): the `double` functions (`UnaryFn`/`BinaryFn`: `sqrt` .. `signum`, `pow`, `atan2`, `hypot`, `log`; pure-Rust `libm`
-  plus the fdlibm ports of `math/fdlibm.rs` for `cbrt`/`log10`/`hypot`/`acosh`/`tanh`/`atan2`, so results do not depend on the CPU or libc;
+  plus the fdlibm ports of `math/fdlibm.rs` for every `StrictMath` answer (`exp`/`expm1`/`ln`/`log2`/`log10`/`log1p`/`pow`/`sinh`/`cosh`/`cbrt`/`hypot`/`asinh`/`acosh`/`atanh`/`tanh`/`atan2`), so results do not depend on the CPU or libc;
   `asinh`/`acosh` follow the `SparkVersion`), `round`/`bround`/`ceil`/`floor` (`math/round.rs`: integral with ANSI overflow, `double` through
   the shortest decimal text like `BigDecimal.valueOf`, exact decimals with `round_decimal_type`, `ceil`/`floor` of doubles to `bigint`),
   `pmod` (`math/pmod.rs`: Java `int`/`long` wrap in `(r + n) % n`), `greatest`/`least` (`math/extremum.rs`: NULLs skipped, NaN greatest,
