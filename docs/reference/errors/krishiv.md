@@ -596,6 +596,14 @@ SQLSTATE `0A000`.
 The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>
 ~~~
 
+## KRISHIV_KINESIS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Kinesis client could not <operation>: <reason>. Check the options of the stream and that the service can be reached; the log has the details.
+~~~
+
 ## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.JOIN_TYPE
 
 SQLSTATE `0A000`.
@@ -1146,6 +1154,14 @@ SQLSTATE `55000`.
 
 ~~~text
 Streaming source <sourceId> of query <queryId> cannot keep its schema in <location>: it holds the schema of source <ownerSourceId> of query <ownerQueryId>. Give each source its own cloudFiles.schemaLocation; a query with a new checkpoint needs a new one too.
+~~~
+
+## KRISHIV_STREAM_SOURCE_DATA_LOSS
+
+SQLSTATE `22000`.
+
+~~~text
+Some data of the <format> split <split> may have been lost: the query needs <wanted>, but <available>. To continue with the data that is left, set the option `failOnDataLoss` to `false`.
 ~~~
 
 ## KRISHIV_STREAM_SOURCE_OPTIONS_CHANGED
