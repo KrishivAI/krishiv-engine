@@ -6,15 +6,17 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arrow_schema::{DataType as Arrow, Field, Schema, SchemaRef};
-use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_common::secret::OptionValue;
+use krishiv_common::Principal;
+use krishiv_common::error::{ErrorClass, KrishivError, KrishivSecretNotFound};
+use krishiv_common::secret::{OptionValue, SecretString};
 use krishiv_connector_sdk::{
     BoxFuture, BoxStream, Connector, ConnectorError, ConnectorVersion, OpenRequest, PlanContext,
     ReadContext, ReadTask, ScanPlan, ScanRequest, Table,
 };
+use krishiv_io::{IoConfig, IoContext, IoScheduler};
 use krishiv_plan::analyzer::ConnectorResolver as _;
 
-use super::{ConnectorRegistry, ConnectorSchemas, krishiv_error, sdk_options};
+use super::{ConnectorRegistry, ConnectorSchemas, krishiv_error, resolve_references, sdk_options};
 
 #[derive(Debug)]
 struct Fixed;
@@ -147,6 +149,76 @@ fn a_secret_reference_is_refused() {
     let mut o = opts(&[]);
     o.insert("token".into(), OptionValue::reference("scope", "key"));
     let e = sdk_options("range", &o).unwrap_err();
+    assert_eq!(class(&e), ErrorClass::KrishivConnectorInvalidOption);
+}
+
+/// Knows `scope`/`key` only.
+#[derive(Debug)]
+struct OneSecret;
+
+impl krishiv_io::SecretResolver for OneSecret {
+    fn resolve<'a>(
+        &'a self,
+        _: &'a Principal,
+        scope: &'a str,
+        key: &'a str,
+    ) -> futures::future::BoxFuture<'a, krishiv_io::Result<SecretString>> {
+        let known = (scope, key) == ("scope", "key");
+        Box::pin(async move {
+            if known {
+                Ok(SecretString::new("hunter2-hunter2"))
+            } else {
+                Err(KrishivSecretNotFound {
+                    scope: scope.to_owned(),
+                    key: key.to_owned(),
+                }
+                .into())
+            }
+        })
+    }
+}
+
+fn with_one_secret() -> IoContext {
+    IoScheduler::new(IoConfig::default())
+        .context()
+        .with_secrets(Arc::new(OneSecret))
+}
+
+fn with_secret(option: &str, key: &str) -> BTreeMap<String, OptionValue> {
+    let mut o = opts(&[]);
+    o.insert(option.into(), OptionValue::reference("scope", key));
+    o
+}
+
+/// The connector gets the value; an error that echoes it does not carry it on.
+#[test]
+fn a_secret_reference_is_resolved_for_the_open() {
+    let io = with_one_secret();
+    let r = ConnectorSchemas::new(registry(), true).with_io(io.clone());
+    let options = with_secret("token", "key");
+    let e = block(r.schema("range", &options, None)).unwrap_err();
+    assert_eq!(class(&e), ErrorClass::KrishivConnectorIo);
+    let text = format!("{e} {e:?}");
+    assert!(text.contains("***"), "{text}");
+    assert!(!text.contains("hunter2"), "{text}");
+    // The plan's options keep the reference.
+    assert_eq!(options, with_secret("token", "key"));
+    // An option whose name says nothing about a secret is still handled as one.
+    let resolved = block(resolve_references(&with_secret("n", "key"), &io)).unwrap();
+    assert!(!format!("{resolved:?}").contains("hunter2"));
+    let sdk = sdk_options("range", &resolved).unwrap();
+    assert_eq!(sdk.secret("n").unwrap().expose(), "hunter2-hunter2");
+    assert!(!format!("{sdk:?}").contains("hunter2"));
+}
+
+#[test]
+fn an_unknown_secret_and_a_missing_context_refuse_the_open() {
+    let io = with_one_secret();
+    let r = ConnectorSchemas::new(registry(), true).with_io(io);
+    let e = block(r.schema("range", &with_secret("token", "other"), None)).unwrap_err();
+    assert_eq!(class(&e), ErrorClass::KrishivSecretNotFound);
+    let r = ConnectorSchemas::new(registry(), true);
+    let e = block(r.schema("range", &with_secret("token", "key"), None)).unwrap_err();
     assert_eq!(class(&e), ErrorClass::KrishivConnectorInvalidOption);
 }
 

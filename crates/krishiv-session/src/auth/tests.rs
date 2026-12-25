@@ -25,7 +25,7 @@ fn peer(last: u8) -> SocketAddr {
 }
 
 /// A secret file with `contents` and `mode`.
-pub(super) fn secret_file(dir: &Path, name: &str, contents: &str, mode: u32) -> String {
+pub(crate) fn secret_file(dir: &Path, name: &str, contents: &str, mode: u32) -> String {
     let path = dir.join(name);
     let mut f = std::fs::File::create(&path).unwrap();
     f.write_all(contents.as_bytes()).unwrap();
@@ -671,6 +671,8 @@ fn failure_logs_never_contain_the_token() {
 }
 
 mod roles {
+    use std::sync::Arc;
+
     use krishiv_plan::analyzer::{PolicyVersion, Privilege, Securable, TableIdent};
 
     use super::super::{Role, RolePolicy};
@@ -736,7 +738,7 @@ mod roles {
                     scope: "s".to_owned(),
                 },
                 Privilege::Usage,
-                Some(Role::Operator),
+                Some(Role::Admin),
             ),
             (sys("metrics"), Privilege::Monitor, Some(Role::Viewer)),
             (sys("system"), Privilege::Monitor, Some(Role::Operator)),
@@ -764,6 +766,28 @@ mod roles {
         let strict = RolePolicy::new(Some(Role::Operator), Role::Admin, PolicyVersion(1));
         assert!(!strict.allows(&sys("udf"), Privilege::Usage));
         assert!(!p.allows(&sys("cluster"), Privilege::Manage));
+    }
+
+    /// `minRole = operator` lowers `USAGE` on that scope only.
+    #[test]
+    fn a_secret_scope_is_for_admins_unless_declared_for_operators() {
+        let secret = |scope: &str| Securable::Secret {
+            scope: scope.to_owned(),
+        };
+        let shared = Arc::new(std::iter::once("shared".to_owned()).collect());
+        let policy = |role| {
+            RolePolicy::new(Some(role), Role::Admin, PolicyVersion(1))
+                .with_operator_scopes(Arc::clone(&shared))
+        };
+        for (role, on_shared, on_other) in [
+            (Role::Viewer, false, false),
+            (Role::Operator, true, false),
+            (Role::Admin, true, true),
+        ] {
+            let p = policy(role);
+            assert_eq!(p.allows(&secret("shared"), Privilege::Usage), on_shared);
+            assert_eq!(p.allows(&secret("other"), Privilege::Usage), on_other);
+        }
     }
 
     #[test]

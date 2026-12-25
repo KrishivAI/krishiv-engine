@@ -169,6 +169,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         "krishiv.memory.spillWaitTimeout",
         &MEMORY_SPILL_WAIT_TIMEOUT,
     ),
+    ("krishiv.secrets.refreshInterval", &SECRETS_REFRESH_INTERVAL),
     ("krishiv.sql.legacy.javaCharsets", &LEGACY_JAVA_CHARSETS),
     (
         "krishiv.statement.maxStoreBytes",
@@ -338,6 +339,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.python.worker.memoryLimit",
         &PYTHON_WORKER_MEMORY_LIMIT,
+    ),
+    (
+        "krishiv.secrets.maxStaleIntervals",
+        &SECRETS_MAX_STALE_INTERVALS,
     ),
     (
         "krishiv.server.readiness.interval",
@@ -643,6 +648,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.optimizer.semiJoinThroughJoin",
         &SEMI_JOIN_THROUGH_JOIN,
+    ),
+    (
+        "krishiv.parquet.encryption.keyService",
+        &PARQUET_ENCRYPTION_KEY_SERVICE,
     ),
     (
         "krishiv.sql.pyspark.plotting.max_rows",
@@ -987,6 +996,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.io.parquet.dictionaryFilter.enabled",
         &IO_PARQUET_DICTIONARY_FILTER_ENABLED,
+    ),
+    (
+        "krishiv.parquet.encryption.maxCacheLifetime",
+        &PARQUET_ENCRYPTION_MAX_CACHE_LIFETIME,
     ),
     (
         "krishiv.stream.maxActiveQueriesPerPrincipal",

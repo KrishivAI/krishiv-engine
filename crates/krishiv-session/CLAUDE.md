@@ -58,9 +58,11 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/resource_groups/` `ResourceGroups`, an `AdmissionController` over a Trino-shaped group file, selectors, and the tree with its dispatcher
 - `src/dataframe/metadata.rs` `DataFrame::schema_for_metadata` / `analyzed_for_metadata`
 - `src/access.rs` `StatementInfo` / `Session::statement_info`, write/DDL checks, `Session::authorize_privilege`, the `krishiv::audit` denial record
+- `src/parquet_keys.rs` the runtime's Parquet key service from `krishiv.parquet.encryption.*`
 - `src/egress.rs` the runtime's egress policy from `krishiv.io.egress.*`, the store clients' scope from the admin-set `fs.*` endpoints
 - `src/catalog_decl.rs` `CatalogDeclarations::parse`
 - `src/catalog_registry.rs` `CatalogFactory`, `CatalogDeps`, `CatalogSetup`, `CatalogRegistry`, `DeclaredView`
+- `src/secrets.rs` + `src/secrets/` the secret scopes behind `secret('<scope>', '<key>')`: declarations, providers, `SessionSecrets`, `check_server_secrets`
 - `src/system_catalogs.rs` `system.catalogs`: visible catalogs only, never a URI or credential
 - `src/analyze.rs` `Session::analyze` / `analyze_plan` and `Analysis::to_json`, the `krishiv.analyze.v1` document
 - `src/auth/` server authentication: `Role`, `Credentials` / `Authenticated` / `AuthFailure`, `basic.rs` `basic_header`

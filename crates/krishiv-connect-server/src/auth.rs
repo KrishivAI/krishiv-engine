@@ -463,9 +463,12 @@ pub fn provider_sessions(
     extra: Option<ExtraProvider>,
 ) -> Result<Box<SessionFactory>, KrishivError> {
     let config = config.clone();
+    let operator_scopes = base.runtime().operator_secret_scopes();
     let policy = move |role: Option<Role>| {
-        let roles: Arc<dyn AccessPolicy> =
-            Arc::new(RolePolicy::new(role, Role::Admin, PolicyVersion(0)));
+        let roles: Arc<dyn AccessPolicy> = Arc::new(
+            RolePolicy::new(role, Role::Admin, PolicyVersion(0))
+                .with_operator_scopes(Arc::clone(&operator_scopes)),
+        );
         let inner = match &extra {
             None => roles,
             Some(extra) => {

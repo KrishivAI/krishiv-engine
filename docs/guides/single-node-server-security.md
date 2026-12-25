@@ -72,6 +72,8 @@ Store options set by a client are split into two groups:
 - **Everything else** (endpoints, regions, accounts, proxies, key files) needs the admin role on the cluster. This
   check runs on reads, writes, `CREATE TABLE ... OPTIONS`, `SET` and `spark.conf.set`, before the value is used or stored.
 
+To keep a credential out of queries altogether, declare a [secret scope](secret-scopes.md) and let clients name its values.
+
 S3 regions are validated, so a region cannot point the client at another host.
 
 Embedded use, where the Python or Rust code runs in your own process, is not affected by these rules.

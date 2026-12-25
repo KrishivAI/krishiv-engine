@@ -31,6 +31,7 @@ A query is stored and served only when all of these hold:
 - it calls no non-deterministic function (`rand`, `uuid`, `input_file_name`, ...), no clock or
   session function (`current_timestamp`, `now`, `current_date`, `current_user`, `version`, ...), and no
   function registered in the session (its identity is a name and a version, not the code);
+- it reads no [encrypted Parquet file](../io/parquet.md): the right to a key is checked on every read;
 - its result fits `krishiv.resultCache.maxBytes`.
 
 The key is the query's normalized plan, the table versions it was pinned to, the principal and the

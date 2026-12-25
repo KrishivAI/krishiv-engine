@@ -75,3 +75,68 @@ rows of every row group the scan does not skip, including rows a filter would dr
 `FAILED_READ_FILE.NO_HINT` with the file's path. Such a scan applies no row-level filter and no runtime filter other
 than dynamic partition pruning. Set
 `spark.sql.variant.pushVariantIntoScan` to `false` to evaluate extractions above the scan instead.
+
+## Encrypted files
+
+Krishiv reads and writes files with Parquet modular encryption (`AES_GCM_V1`), in the layout Spark writes with
+`PropertiesDrivenCryptoFactory`: each file has its own random data keys, and the file stores them wrapped with your
+master keys. An option names a master key by its id, never by its value.
+
+<!-- no-run: needs a server with a Parquet key service -->
+```python
+(df.write.option("parquet.encryption.footer.key", "footer-key")
+   .option("parquet.encryption.column.keys", "payroll-key:salary,address.street")
+   .parquet("people/"))
+```
+
+- `parquet.encryption.footer.key` with `parquet.encryption.column.keys` encrypts the footer and the named columns.
+  Columns you do not name are written **unencrypted**, unless `parquet.encryption.complete.columns` is `true`: then
+  they are encrypted with the footer's key.
+- `parquet.encryption.uniform.key` encrypts the footer and every column with one master key.
+- `parquet.encryption.plaintext.footer` leaves the footer readable and signs it. Readers without a key then see the
+  schema and the unencrypted columns.
+
+To read, no option is needed. A query that needs a column whose master key you may not use fails with
+`KRISHIV_PARQUET_KEY_UNAVAILABLE`; a query over the other columns works. A file that was changed, or a wrong key,
+fails with `KRISHIV_PARQUET_DECRYPTION_FAILED`.
+
+### Master keys
+
+The administrator chooses the key service when the server starts:
+
+| Setting | Meaning |
+|---|---|
+| `krishiv.parquet.encryption.keyService` | `none` (default) or `secrets` |
+| `krishiv.parquet.encryption.keys.<id>` | With `secrets`: the master key `<id>`, as `secret('<scope>','<key>')`. The secret is the base64 text of a 128 or 256-bit key. |
+| `krishiv.parquet.encryption.maxCacheLifetime` | The longest time an unwrapped key is reused (default 10 minutes) |
+
+A Rust application that embeds the engine can register its own service with `parquet_key_service` on the runtime
+builder.
+
+A file can name a key management service; Krishiv never connects to it.
+
+Unwrapped keys are kept in memory per user, but the right to use a key is checked again on every use. When you take a
+user's right to a key away, the user's next query fails. A query that is already running keeps its keys. Rows that the
+user cached with `CACHE TABLE` or `df.cache()` stay readable for that user until `UNCACHE TABLE`.
+
+### What Krishiv does not store
+
+What Krishiv learns from an encrypted file stays with the query that read it, also for the file's unencrypted columns:
+
+- Its results are never kept in the result cache.
+- `ANALYZE TABLE ... FOR COLUMNS`, and `ANALYZE TABLE ... PARTITION` without `NOSCAN`, are refused, because they would
+  store statistics. Spark accepts them.
+- The query history leaves out the table's statistics. It keeps the operators' row counts, also on disk: whoever can
+  read the history folder sees these counts, for example with `krishiv ui --profiles <dir>`.
+
+Rows that you write to another table are protected by the options of that write, not by those of the source file.
+Rows that spill to local disk are not encrypted.
+
+### Limits
+
+- `AES_GCM_CTR_V1`, 192-bit keys, key material outside the file and key rotation are not supported.
+- Delta and Iceberg writes refuse the encryption options.
+- A distributed plan refuses an encrypted file: only the server's own process reads the keys.
+- A Bloom filter on an encrypted column is refused when you write.
+- One file can ask the key service for at most 256 keys.
+- Reads of encrypted files skip row groups by statistics, but not by page index, Bloom filter or dictionary.

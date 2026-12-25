@@ -52,12 +52,15 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/key_bounds.rs` `key_bounds`: units' integer key ranges when exact statistics prove them disjoint but for shared ends
 - `src/scan.rs` `ScanStream`; `src/write.rs` `FileWriter`
 - `src/io/mod.rs` `IoContext` and `IoScheduler`, the only path to object stores
+- `src/io/cached_secrets.rs` `CachedSecrets`, the secrets one query resolved, and `SecretRefresh`, when it asks again
 - `src/io/inferred.rs` `InferredSchemas`: the schemas formats inferred, per format, parsed options and file keys, next to the metadata cache
 - `src/schema_map.rs` `SchemaMapper`; `src/options.rs` typed format options
 - `src/partition/user_value.rs` a partition value read as a user schema's type, as Spark 4.2.0's `PartitioningUtils` converts it
 - `src/runtime_filter/mod.rs` runtime filters and their key normalization
 - `src/parquet/mod.rs` `ParquetFormat`; `src/parquet/decode.rs` and `write.rs` the reader and writer
 - `src/scan_gate.rs` `ScanGate`, admission of the decode working sets of a query's scan streams
+- `src/io/parquet_keys.rs` the context's `ParquetKeys`
+- `src/parquet/encryption/` Parquet modular encryption: key service, key cache, footer opening, module walk, write properties
 - `src/parquet/thrift_guard.rs` structural check of a footer before arrow-rs decodes it
 - `src/json/` JSON format: `utf8.rs` malformed UTF-8 of a line or whole file without an `encoding` as Jackson decodes it
 - Nanosecond timestamps in JSON/CSV: `csv/convert.rs` `Kind::TimestampNanos(p)`/`TimestampNtzNanos(p)`

@@ -154,8 +154,9 @@ pub(crate) struct ParquetDecoder {
     /// The column chunk ranges of every unit planned at the start, sorted
     /// by start: what [`Self::check_page_headers`] looks pushed ranges up
     /// in (pruned units may stay; checking their chunks is harmless), with
-    /// the codec their pages are compressed with.
-    chunk_ranges: Vec<(Range<u64>, Compression)>,
+    /// the codec their pages are compressed with; `None` for an encrypted
+    /// chunk, whose modules are walked instead of its page headers.
+    chunk_ranges: Vec<(Range<u64>, Option<Compression>)>,
     meta: Arc<ParquetMetadata>,
     /// Runtime filters (file level) and the generation each had when the
     /// remaining units were last pruned with it.
@@ -368,10 +369,11 @@ impl ParquetDecoder {
                 .map_err(FormatError::Other)?
         };
         let (mask, leaves) = projection_mask(meta, &req.projection, &variant_leaves);
+        meta.check_readable(&leaves)?;
         let mask_kept = mask.clone();
         let converts = !req.variant_requests.is_empty() || !meta.variants.roots.is_empty();
         let mut planned = Vec::with_capacity(units.units.len());
-        let mut chunk_ranges: Vec<(Range<u64>, Compression)> = Vec::new();
+        let mut chunk_ranges: Vec<(Range<u64>, Option<Compression>)> = Vec::new();
         let mut pruned = 0u64;
         for u in &units.units {
             let rows = usize::try_from(u.rows)
@@ -398,7 +400,8 @@ impl ParquetDecoder {
                     u64::try_from(c.dictionary_page_offset().unwrap_or(c.data_page_offset()))
                         .ok()?;
                 let len = u64::try_from(c.compressed_size()).ok()?;
-                Some((start..start.checked_add(len)?, c.compression()))
+                let codec = c.crypto_metadata().is_none().then(|| c.compression());
+                Some((start..start.checked_add(len)?, codec))
             }));
             let chunks: Vec<Range<u64>> = chunk_ranges[first..]
                 .iter()
@@ -496,9 +499,12 @@ impl ParquetDecoder {
         // unit that has a selection (a take, a deletion vector: W2a), when
         // the scan allows it. Row numbers stay file positions when pages
         // are skipped (`page_stage/take_tests.rs`).
-        let page = o.bool("pageIndex").unwrap_or(true);
-        let bloom = o.bool("bloomFilter").unwrap_or(true);
-        let dict = o.bool("dictionaryFilter").unwrap_or(true);
+        // Indexes, Bloom filters and dictionaries of an encrypted file are
+        // modules of their own, which the page stage does not decrypt.
+        let stage = |name| !meta.encrypted && o.bool(name).unwrap_or(true);
+        let page = stage("pageIndex");
+        let bloom = stage("bloomFilter");
+        let dict = stage("dictionaryFilter");
         // The row filter reads the predicate's and the runtime filters'
         // columns under a projection of its own: an offset index attached
         // for some of a row group's fetched columns and not others would
@@ -521,6 +527,7 @@ impl ParquetDecoder {
         attach_leaves.extend(projection_mask(meta, &filter_columns, &[]).1);
         attach_leaves.sort_unstable();
         attach_leaves.dedup();
+        meta.check_readable(&attach_leaves)?;
         let mut page_takes = false;
         let pages = if page || bloom || dict {
             let units: Vec<usize> = planned.iter().map(|u| u.index).collect();
@@ -845,7 +852,11 @@ impl ParquetDecoder {
                     .zip(at(c.end))
                     .and_then(|(from, to)| held.get(from..to))
                 {
-                    super::thrift_guard::check_pages(chunk, *codec).map_err(|why| {
+                    match codec {
+                        Some(codec) => super::thrift_guard::check_pages(chunk, *codec),
+                        None => super::encryption::modules::walk_chunk(chunk),
+                    }
+                    .map_err(|why| {
                         FormatError::Corrupt(format!("a page header is malformed: {why}"))
                     })?;
                 }
@@ -1075,7 +1086,7 @@ impl ParquetDecoder {
     fn push_chunks(&mut self, ranges: Vec<Range<u64>>, bytes: Vec<Bytes>) -> FormatResult<()> {
         if let Err(e) = self.check_page_headers(&ranges, &bytes) {
             self.poisoned = true;
-            return Err(e);
+            return Err(self.meta.data_error(e));
         }
         self.pushed.extend(ranges.iter().cloned());
         let decoder = self.decoder()?;
@@ -1176,7 +1187,7 @@ impl Decoder for ParquetDecoder {
                 "the decoder failed earlier".to_owned(),
             ));
         }
-        let result = self.step_inner();
+        let result = self.step_inner().map_err(|e| self.meta.data_error(e));
         self.poisoned = result.is_err();
         result
     }

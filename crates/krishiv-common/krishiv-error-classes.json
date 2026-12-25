@@ -569,6 +569,18 @@
     ],
     "sqlState" : "53400"
   },
+  "KRISHIV_PARQUET_DECRYPTION_FAILED" : {
+    "message" : [
+      "The encrypted Parquet file could not be decrypted: <reason>."
+    ],
+    "sqlState" : "KD001"
+  },
+  "KRISHIV_PARQUET_KEY_UNAVAILABLE" : {
+    "message" : [
+      "The encryption key <keyId> of a Parquet file is not available: <reason>."
+    ],
+    "sqlState" : "42704"
+  },
   "KRISHIV_PYTHON_ARTIFACT_REFUSED" : {
     "message" : [
       "The Python artifact <name> cannot be used by UDF workers: <reason>. Add a smaller or a well-formed artifact (zip, jar, tar, tar.gz or tgz archives), or raise the server's artifact limit."
@@ -721,6 +733,18 @@
       "requirement failed: Sampling fraction (<fraction>) must be on interval [0, 1] without replacement"
     ],
     "sqlState" : "22023"
+  },
+  "KRISHIV_SECRET_NOT_FOUND" : {
+    "message" : [
+      "No secret `<key>` can be read in the secret scope `<scope>`: the scope is not declared for this principal, or it has no such key. Check the names, and ask an administrator which scopes the server declares (`krishiv.secrets.NAME.provider`)."
+    ],
+    "sqlState" : "42704"
+  },
+  "KRISHIV_SECRET_UNAVAILABLE" : {
+    "message" : [
+      "The secret scope `<scope>` (provider `<provider>`) could not be read. The server log has the reason."
+    ],
+    "sqlState" : "08000"
   },
   "KRISHIV_SERVER_DRAINING" : {
     "message" : [

@@ -91,9 +91,9 @@ pub use io::{
     FileRef, Held, HeldUntilBound, InferKey, InferredSchemas, IoConfig, IoContext, IoCounters,
     IoScheduler, KeyFact, KeyFactKey, KeyFacts, LATENCY_BUCKETS, LatencyHistogram, MetadataPins,
     ObjectScheme, OnExceeded, OpenedStore, ParsedUrl, PinnedStore, PutIfAbsent, QueryIoMemory,
-    ReadBudget, SampleKey, SecretResolver, StoreId, StorePolicy, StoreRegistry, StoreSettings,
-    Tail, VersionToken, infer_schema_cached, is_server_scoped_option, parse_object_url,
-    query_registry, register, register_with_options,
+    ReadBudget, SampleKey, SecretRefresh, SecretResolver, StoreId, StorePolicy, StoreRegistry,
+    StoreSettings, Tail, VersionToken, infer_schema_cached, is_server_scoped_option,
+    parse_object_url, query_registry, register, register_with_options,
 };
 pub use json::JsonFormat;
 /// Whether this build has the cloud store builders, from `krishiv-store`.
@@ -112,6 +112,7 @@ pub use options::{
     FILE_SOURCE_OPTIONS, FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec,
     OptionWarning,
 };
+pub use parquet::encryption::{KeyRequest, ParquetKeyService, ParquetKeys, SecretsKeyService};
 pub use registry::{FormatRegistry, SPARK_FILE_SOURCES, is_spark_file_source};
 pub use take::{RowFile, TakeRequest, TakeStream, take};
 

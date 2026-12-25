@@ -56,6 +56,7 @@ object_store = { workspace = true, features = ["fs"] }
 parquet = { workspace = true, features = [
     "arrow",
     "brotli",
+    "encryption",
     "flate2-zlib-rs",
     "lz4",
     "simdutf8",
@@ -63,6 +64,11 @@ parquet = { workspace = true, features = [
     "zstd",
 ] }
 quick-xml.workspace = true
+# Key wrapping of encrypted Parquet files (`parquet/encryption/`).
+aes-gcm.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+zeroize.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 # Runtime-filter Bloom filters hash as Parquet's (XXH64, P2-T163).
 twox-hash = { workspace = true, features = ["xxhash64"] }

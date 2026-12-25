@@ -24,6 +24,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use super::encryption::reader::{self, FooterBytes, Hidden};
 use super::thrift_guard;
 use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef, TimeUnit};
 use parquet::DecodeResult;
@@ -36,6 +37,7 @@ use parquet::schema::types::ColumnDescriptor;
 use crate::error::{FormatError, FormatResult};
 use crate::format::FileMetadata;
 use crate::io::{FileRef, IoContext};
+use crate::options::FormatOptions;
 use crate::request::{ColumnPath, ScalarValue};
 use crate::stats::{ColumnStatistics, FileStatistics, Precision};
 
@@ -111,6 +113,10 @@ pub struct ParquetMetadata {
     /// takes its column chunks from these bytes instead of reading them
     /// again (counted in `heap`, so the cache's byte bound covers them).
     whole_file: Option<bytes::Bytes>,
+    /// Leaf columns whose key this reader did not get, with the reason: raised when one is read.
+    pub(crate) hidden: Hidden,
+    /// Some part of the file is encrypted.
+    pub(crate) encrypted: bool,
 }
 
 impl ParquetMetadata {
@@ -119,6 +125,25 @@ impl ParquetMetadata {
         self.heap = self.heap.saturating_add(bytes.len());
         self.whole_file = Some(bytes);
         self
+    }
+
+    /// Refuses a read of `leaves` when this reader has no key for one.
+    pub(crate) fn check_readable(&self, leaves: &[usize]) -> FormatResult<()> {
+        match leaves.iter().find_map(|l| self.hidden.get(l)) {
+            Some(why) => Err(FormatError::Other(why.clone())),
+            None => Ok(()),
+        }
+    }
+
+    /// `e` from a read of this file's data: in an encrypted file, damaged
+    /// pages are ones that do not decrypt.
+    pub(crate) fn data_error(&self, e: FormatError) -> FormatError {
+        match e {
+            FormatError::Corrupt(_) if self.encrypted => {
+                reader::failed("a page does not decrypt or is malformed")
+            }
+            e => e,
+        }
     }
 }
 
@@ -146,6 +171,10 @@ impl FileMetadata for ParquetMetadata {
     fn whole_file(&self) -> Option<&bytes::Bytes> {
         self.whole_file.as_ref()
     }
+
+    fn cacheable(&self) -> bool {
+        !self.encrypted
+    }
 }
 
 fn footer_error(e: impl std::fmt::Display) -> FormatError {
@@ -161,6 +190,7 @@ pub(crate) async fn read(
     io: &IoContext,
     file: &FileRef,
     options: SchemaOptions,
+    o: &FormatOptions,
 ) -> FormatResult<ParquetMetadata> {
     if file.size < 12 {
         return Err(footer_error(format!(
@@ -172,15 +202,8 @@ pub(crate) async fn read(
     // configured speculative read size.
     let tail = io.get_tail(file, 8).await?;
     let magic = tail.bytes.get(tail.bytes.len().saturating_sub(4)..);
-    if magic == Some(ENCRYPTED_MAGIC.as_slice()) {
-        return Err(FormatError::Other(
-            krishiv_common::error::KrishivUnsupportedFeature {
-                feature: "Parquet files with encrypted footers".to_owned(),
-            }
-            .into(),
-        ));
-    }
-    if magic != Some(MAGIC.as_slice()) {
+    let sealed = magic == Some(ENCRYPTED_MAGIC.as_slice());
+    if !sealed && magic != Some(MAGIC.as_slice()) {
         return Err(footer_error("no Parquet magic at the end of the file"));
     }
     // The footer length is untrusted: check it against the file before
@@ -206,12 +229,22 @@ pub(crate) async fn read(
     // if any, is the one read the decoder would ask for.
     let footer_start = file.size - 8 - footer_len;
     let mut reads = 1;
+    // An encrypted footer is ciphertext here: its structure is checked once it is decrypted.
+    let guard = |footer: &[u8]| {
+        if sealed {
+            Ok(())
+        } else {
+            thrift_guard::check(footer).map_err(guard_error)
+        }
+    };
+    let mut parts = vec![(tail.start..file.size, tail.bytes.clone())];
     let tail_footer = usize::try_from(footer_start.saturating_sub(tail.start))
         .ok()
         .and_then(|skipped| tail.bytes.get(skipped..n - 8))
         .ok_or_else(|| footer_error("the footer lies outside the tail"))?;
-    if footer_start >= tail.start {
-        thrift_guard::check(tail_footer).map_err(guard_error)?;
+    let footer = if footer_start >= tail.start {
+        guard(tail_footer)?;
+        tail.bytes.slice_ref(tail_footer)
     } else {
         reads += 1;
         let missing = footer_start..tail.start;
@@ -225,20 +258,38 @@ pub(crate) async fn read(
         let mut whole = Vec::with_capacity(head.len() + tail_footer.len());
         whole.extend_from_slice(head);
         whole.extend_from_slice(tail_footer);
-        thrift_guard::check(&whole).map_err(guard_error)?;
+        guard(&whole)?;
+        let whole = bytes::Bytes::from(whole);
         // The decoder looks a range up in one buffer: pushed as two pieces
         // (the read and the tail) the footer would be fetched a third time.
-        decoder
-            .push_range(footer_start..file.size - 8, bytes::Bytes::from(whole))
-            .map_err(footer_error)?;
-    }
-    decoder
-        .push_range(tail.start..file.size, tail.bytes.clone())
-        .map_err(footer_error)?;
+        parts.insert(0, (footer_start..file.size - 8, whole.clone()));
+        whole
+    };
     // A tail from byte 0 is the whole file (`get_tail` never reads past it).
     let whole =
         (tail.start == 0 && tail.bytes.len() as u64 == file.size).then(|| tail.bytes.clone());
     drop(tail);
+    let bytes = FooterBytes {
+        size: file.size,
+        footer,
+        parts,
+    };
+    let finish = |meta, hidden, encrypted| {
+        let described = describe_with(&Arc::new(meta), file.size, options, hidden, encrypted)?;
+        Ok(match whole {
+            Some(bytes) => described.with_whole_file(bytes),
+            None => described,
+        })
+    };
+    if sealed {
+        let (meta, hidden) = reader::open(io, &bytes, None, o).await?;
+        return finish(meta, hidden, true);
+    }
+    for (range, part) in &bytes.parts {
+        decoder
+            .push_range(range.clone(), part.clone())
+            .map_err(footer_error)?;
+    }
     let meta = loop {
         let step = super::contain("reading the footer", FormatError::CorruptFooter, || {
             decoder.try_decode().map_err(footer_error)
@@ -263,11 +314,17 @@ pub(crate) async fn read(
             }
         }
     };
-    let described = describe(&Arc::new(meta), file.size, options)?;
-    Ok(match whole {
-        Some(bytes) => described.with_whole_file(bytes),
-        None => described,
-    })
+    if !reader::has_encrypted_columns(&meta) {
+        return finish(meta, Hidden::new(), false);
+    }
+    // The footer is plain, so without a key service the plain columns still read.
+    let (meta, hidden) = if io.parquet_keys().is_some() {
+        reader::open(io, &bytes, Some(&meta), o).await?
+    } else {
+        let hidden = reader::all_hidden(&meta);
+        (meta, hidden)
+    };
+    finish(meta, hidden, true)
 }
 
 /// Checks `meta` (of a `size`-byte file) and describes it for the framework.
@@ -280,8 +337,18 @@ pub(crate) fn describe(
     size: u64,
     options: SchemaOptions,
 ) -> FormatResult<ParquetMetadata> {
+    describe_with(meta, size, options, Hidden::new(), false)
+}
+
+fn describe_with(
+    meta: &Arc<ParquetMetaData>,
+    size: u64,
+    options: SchemaOptions,
+    hidden: Hidden,
+    encrypted: bool,
+) -> FormatResult<ParquetMetadata> {
     super::contain("reading the schema", FormatError::CorruptFooter, || {
-        describe_checked(meta, size, options)
+        describe_checked(meta, size, options, hidden, encrypted)
     })
 }
 
@@ -289,8 +356,10 @@ fn describe_checked(
     meta: &Arc<ParquetMetaData>,
     size: u64,
     options: SchemaOptions,
+    hidden: Hidden,
+    encrypted: bool,
 ) -> FormatResult<ParquetMetadata> {
-    let row_groups = check(meta, size)?;
+    let row_groups = check(meta, size, &hidden)?;
     let footer_names_nanos = super::intervals::footer_schema(
         meta.file_metadata().key_value_metadata(),
     )
@@ -367,7 +436,7 @@ fn describe_checked(
         let mut columns = Vec::new();
         for (j, col) in rg.columns().iter().enumerate() {
             let d = descr.column(j);
-            if d.max_rep_level() > 0 {
+            if d.max_rep_level() > 0 || hidden.contains_key(&j) {
                 continue;
             }
             let path = ColumnPath(d.path().parts().to_vec());
@@ -415,12 +484,18 @@ fn describe_checked(
         statistics,
         heap,
         whole_file: None,
+        hidden,
+        encrypted,
     })
 }
 
 /// The row count and byte extent of every row group, checked against the
-/// file.
-fn check(meta: &ParquetMetaData, size: u64) -> FormatResult<Vec<(u64, Range<u64>)>> {
+/// file. The offsets of a `hidden` column are unknown, and never used.
+fn check(
+    meta: &ParquetMetaData,
+    size: u64,
+    hidden: &Hidden,
+) -> FormatResult<Vec<(u64, Range<u64>)>> {
     let leaves = meta.file_metadata().schema_descr().num_columns();
     let mut out = Vec::with_capacity(meta.num_row_groups());
     for (i, rg) in meta.row_groups().iter().enumerate() {
@@ -434,6 +509,9 @@ fn check(meta: &ParquetMetaData, size: u64) -> FormatResult<Vec<(u64, Range<u64>
         }
         let mut extent: Option<Range<u64>> = None;
         for (j, c) in rg.columns().iter().enumerate() {
+            if hidden.contains_key(&j) {
+                continue;
+            }
             if c.file_path().is_some() {
                 return Err(footer_error(format!(
                     "column chunk {j} of row group {i} is stored in another file"

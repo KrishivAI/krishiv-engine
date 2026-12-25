@@ -114,6 +114,9 @@ pub enum KeyUnknown {
     /// A column is a partition column or not a column of the files: nothing
     /// is read.
     NotFileColumns,
+    /// A file is encrypted: what a count learns must not reach another query,
+    /// so nothing is read.
+    Encrypted,
     /// The count did not finish within `after`.
     TimedOut {
         /// The time it had.
@@ -178,6 +181,7 @@ impl fmt::Display for KeyOutcome {
                     KeyUnknown::NotFileColumns => {
                         f.write_str("not columns of the files, nothing read")
                     }
+                    KeyUnknown::Encrypted => f.write_str("the files are encrypted, nothing read"),
                     KeyUnknown::TimedOut { after } => {
                         write!(f, "timed out after {} ms", after.as_millis())
                     }
@@ -392,6 +396,9 @@ impl FileTable {
                 .any(|c| self.table_schema().index_of(c).is_err() || self.is_partition_column(c))
         {
             return Ok(self.keep_outcome(outcome(KeyResult::Unknown(KeyUnknown::NotFileColumns))));
+        }
+        if self.encrypted() {
+            return Ok(self.keep_outcome(outcome(KeyResult::Unknown(KeyUnknown::Encrypted))));
         }
         let format = self.format();
         let files: Vec<CacheKey> = self

@@ -5,7 +5,7 @@
 use krishiv_common::error::{
     KrishivError, KrishivInsufficientPermissions, KrishivUnsupportedFeature,
 };
-use krishiv_common::secret::{OptionValue, SecretValue};
+use krishiv_common::secret::{OptionValue, SecretValue, is_valid_scope};
 
 use super::catalog::{
     AccessDecision, AccessPolicy, CatalogResolver, Principal, Privilege, Securable, TableIdent,
@@ -140,6 +140,13 @@ async fn decide_quietly(
     privilege: Privilege,
 ) -> Result<(), KrishivError> {
     let denied = || insufficient_permissions(principal, securable, privilege);
+    // Nobody holds anything on a name no scope can have, and no provider (a policy service, a
+    // grants store) is asked about one. Analysis, writes and decoded plans all come through here.
+    if let Securable::Secret { scope } = securable
+        && !is_valid_scope(scope)
+    {
+        return Err(denied());
+    }
     if privilege.changes() {
         match policy.check(principal, securable, Privilege::Select).await {
             // A write-only principal (reads denied) may still write.

@@ -93,6 +93,7 @@ mod observation;
 pub mod otlp;
 #[cfg(feature = "unstable-ir")]
 pub mod parameter_types;
+mod parquet_keys;
 /// The renderer behind [`DataFrame::show`], for Spark Connect's `show_string` and `html_string`.
 #[cfg(feature = "unstable-ir")]
 #[doc(hidden)]
@@ -197,6 +198,7 @@ pub use krishiv_udf_sdk::{
 };
 pub use memory_table::{BatchSource, PlannedRead, SourcePlanner};
 pub use observation::Observation;
+pub use parquet_keys::is_parquet_keys_key;
 pub use profile::{ExplainVerbose, OptimizerStep, VERBOSE_FORMAT, VERBOSE_VERSION};
 pub use python_sources::{PythonSourceIdentity, SourceGuard, SourceLoad};
 #[cfg(feature = "unstable-ir")]
@@ -209,6 +211,8 @@ pub use python_udfs::{MAX_PYTHON_SOURCE_CALLS, python_source_call, run_python_so
 #[cfg(feature = "unstable-ir")]
 pub use python_udfs::{python_udf_call_name, python_udtf_call_name};
 pub use runtime::{EngineRuntime, EngineRuntimeBuilder};
+pub use secrets::{SecretProvider, SecretProviderFactory, SecretReadError};
+pub use secrets::{check_server_secrets, is_secret_declaration_key};
 pub use session::{RecordBatchStream, Session, SessionBuilder};
 #[cfg(feature = "unstable-ir")]
 pub use session::{SqlOutcome, SqlQuery};

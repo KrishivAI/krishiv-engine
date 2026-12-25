@@ -117,6 +117,8 @@ pub struct EngineRuntime {
     egress: Arc<krishiv_io::egress::EgressPolicy>,
     /// The declared catalogs (design P3-T067 §2.3), shared by every session.
     pub(crate) catalogs: Arc<crate::catalog_registry::CatalogRegistry>,
+    /// The declared secret scopes (`krishiv.secrets.<scope>.*`), shared by every session.
+    pub(crate) secrets: Arc<crate::secrets::SecretScopes>,
     /// The connectors' streaming sources, by `readStream` format.
     #[cfg(feature = "streaming")]
     pub(crate) stream_sources: crate::stream_sources::StreamSources,
@@ -126,6 +128,9 @@ pub struct EngineRuntime {
     /// The Delta snapshot cache of every session of the runtime (ADR 0037; keyed by the
     /// principal too, so a session never reads a snapshot read under another's credentials).
     pub(crate) delta: Arc<crate::delta::DeltaCache>,
+    /// The key service of encrypted Parquet files with its cache of unwrapped keys (kept per
+    /// principal), shared by every session. `None`: the runtime has no key service.
+    parquet_keys: Option<Arc<krishiv_io::ParquetKeys>>,
 }
 
 /// The running queries by worker-local index, and the sessions closed
@@ -178,6 +183,8 @@ pub struct EngineRuntimeBuilder {
     executor: Option<Arc<dyn Executor>>,
     catalogs: Option<crate::catalog_registry::CatalogSetup>,
     sinks: Vec<Arc<dyn crate::events::EventSink>>,
+    secret_providers: Vec<Arc<dyn crate::secrets::SecretProviderFactory>>,
+    parquet_keys: Option<Arc<dyn krishiv_io::ParquetKeyService>>,
     #[cfg(feature = "streaming")]
     stream_sources: Vec<Arc<dyn crate::stream_sources::StreamSourceFactory>>,
 }
@@ -226,14 +233,34 @@ impl EngineRuntimeBuilder {
         self
     }
 
+    /// Registers a provider of secret values under its own name, which a scope then declares with
+    /// `krishiv.secrets.<scope>.provider` (a later one of the same name replaces it).
+    pub fn secret_provider(
+        mut self,
+        factory: Arc<dyn crate::secrets::SecretProviderFactory>,
+    ) -> Self {
+        self.secret_providers.push(factory);
+        self
+    }
+
     /// The runtime.
     ///
     /// # Errors
     /// Configuration errors; `INTERNAL_ERROR` if the executor's runtimes
     /// cannot start; every startup refusal of a catalog declaration
-    /// ([`Self::catalogs`]); `KRISHIV_CONNECTOR_DUPLICATE` for a stream source whose name is taken.
+    /// ([`Self::catalogs`]) or a secret scope (`krishiv.secrets.<scope>.*`);
+    /// `KRISHIV_CONNECTOR_DUPLICATE` for a stream source whose name is taken.
     pub fn build(self) -> Result<Arc<EngineRuntime>, KrishivError> {
         EngineRuntime::new(self, false)
+    }
+
+    /// Wraps and unwraps the keys of encrypted Parquet files with `service`, a key management
+    /// service of the host, instead of `krishiv.parquet.encryption.keyService`. It is asked with
+    /// the principal of the session that reads or writes, and decides whether that principal may
+    /// use the key.
+    pub fn parquet_key_service(mut self, service: Arc<dyn krishiv_io::ParquetKeyService>) -> Self {
+        self.parquet_keys = Some(service);
+        self
     }
 
     /// Registers a connector's streaming source ([`crate::stream_sources`]): `readStream.format`
@@ -312,6 +339,8 @@ impl EngineRuntime {
             executor: None,
             catalogs: None,
             sinks: Vec::new(),
+            secret_providers: Vec::new(),
+            parquet_keys: None,
             #[cfg(feature = "streaming")]
             stream_sources: Vec::new(),
         }
@@ -358,6 +387,18 @@ impl EngineRuntime {
         &self.catalogs
     }
 
+    /// The secret scopes declared with `minRole = operator`, whose `USAGE` the operator role holds
+    /// ([`crate::auth::RolePolicy::with_operator_scopes`]).
+    #[must_use]
+    pub fn operator_secret_scopes(&self) -> Arc<std::collections::BTreeSet<String>> {
+        Arc::clone(self.secrets.operator_scopes())
+    }
+
+    /// The runtime's Parquet keys, when it has a key service.
+    pub(crate) fn parquet_keys(&self) -> Option<&Arc<krishiv_io::ParquetKeys>> {
+        self.parquet_keys.as_ref()
+    }
+
     /// The private runtime of a session built without one.
     pub(crate) fn private(
         pairs: Vec<(String, String)>,
@@ -375,6 +416,8 @@ impl EngineRuntime {
             executor,
             catalogs,
             sinks,
+            secret_providers,
+            parquet_keys,
             #[cfg(feature = "streaming")]
             stream_sources,
         } = builder;
@@ -395,12 +438,29 @@ impl EngineRuntime {
             }
             .into());
         }
+        // The secret scopes are not configuration: taken out here, no session lists them.
+        let (scopes, pairs): (Vec<_>, Vec<_>) = pairs
+            .into_iter()
+            .partition(|(k, _)| crate::secrets::is_secret_declaration_key(k));
+        // Master key declarations are not configuration: taken out here, no session lists them.
+        let (key_declarations, pairs): (Vec<_>, Vec<_>) = pairs
+            .into_iter()
+            .partition(|(k, _)| crate::parquet_keys::is_parquet_keys_key(k));
         crate::conf::check_pairs(&pairs)?;
         let (config, _) = Config::from_pairs(pairs.iter().cloned())?;
+        let mut others = pairs.clone();
+        others.extend(catalogs.iter().flat_map(|c| c.settings().iter().cloned()));
+        let secrets = Arc::new(crate::secrets::SecretScopes::build(
+            &scopes,
+            &config,
+            &others,
+            &secret_providers,
+        )?);
         let executor: Arc<dyn Executor> = match executor {
             Some(e) => e,
             None => TokioExecutor::new(&ExecutorConfig::default().with_config(&config))?,
         };
+        let parquet_keys = crate::parquet_keys::build(&key_declarations, &config, parquet_keys)?;
         let memory_tree = TreePool::new(&MemoryConfig::from_config(&config));
         // The egress policy (design P3-T067 §5): fixed at startup; in force when
         // `krishiv.io.egress.privateAddresses = deny` (the server's default).
@@ -539,10 +599,12 @@ impl EngineRuntime {
             io,
             egress,
             catalogs,
+            secrets,
             #[cfg(feature = "streaming")]
             stream_sources,
             private,
             delta,
+            parquet_keys,
         };
         runtime.register_gauges()?;
         Ok(Arc::new(runtime))
@@ -608,7 +670,10 @@ impl EngineRuntime {
         // In server mode a session never declares a catalog (decision 7).
         let server = self.catalogs.mode() == crate::catalog_decl::DeclMode::Server;
         if let Some((key, _)) = session_pairs.iter().find(|(k, _)| {
-            runtime_owned(k) || (server && crate::catalog_decl::is_declaration_key(k))
+            runtime_owned(k)
+                || crate::secrets::is_secrets_key(k)
+                || crate::parquet_keys::is_parquet_keys_key(k)
+                || (server && crate::catalog_decl::is_declaration_key(k))
         }) {
             return Err(CannotModifyStaticConfig {
                 key: format!("\"{key}\""),

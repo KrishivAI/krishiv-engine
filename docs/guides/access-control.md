@@ -40,8 +40,8 @@ confine paths. `catalog` is refused for now.
 | A caller with the role | May |
 |---|---|
 | `viewer` | see metadata; read `system.queries`, `system.sessions` and `system.streams` (own rows), `system.capabilities` and `system.metrics`. It cannot read your tables. |
-| `operator` | also read every table, view, function and path, use secrets and connections, see others' queries and stop them |
-| `admin` | also write, create and drop, change cluster-wide settings, and run client code such as Python UDFs |
+| `operator` | also read every table, view, function and path, use connections and the [secret scopes](secret-scopes.md) opened to it (`minRole`), see others' queries and stop them |
+| `admin` | also write, create and drop, use every secret scope, change cluster-wide settings, and run client code such as Python UDFs |
 
 A principal with no role is denied everything. The matrix has no per-table rules: for allow or deny per object on a
 server, use the `external` provider. For authentication and token roles see

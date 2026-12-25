@@ -47,12 +47,12 @@ mod oidc_config;
 mod principals;
 mod program;
 mod roles;
-mod secret_ref;
+pub(crate) mod secret_ref;
 mod server;
 mod throttle;
 #[cfg(feature = "tls")]
 mod tls;
-mod tls_config;
+pub(crate) mod tls_config;
 mod tokens;
 
 #[cfg(test)]
@@ -71,7 +71,7 @@ mod oidc_http_tests;
 #[cfg(feature = "oidc")]
 mod oidc_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::fmt;
 use std::net::SocketAddr;

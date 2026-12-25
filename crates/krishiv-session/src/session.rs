@@ -1211,11 +1211,20 @@ impl Session {
     }
 
     /// The I/O context of this session's principal (E15, E12).
-    fn scoped_io(&self) -> krishiv_io::IoContext {
-        self.state
-            .io
-            .context()
-            .with_principal(Arc::clone(&self.state.principal))
+    pub(crate) fn scoped_io(&self) -> krishiv_io::IoContext {
+        let io = crate::parquet_keys::attach(self.state.io.context(), &self.state.runtime)
+            .with_principal(Arc::clone(&self.state.principal));
+        let scopes = &self.runtime().secrets;
+        if scopes.is_empty() {
+            return io;
+        }
+        io.with_refreshed_secrets(
+            Arc::new(crate::secrets::SessionSecrets {
+                scopes: Arc::clone(scopes),
+                policy: Arc::clone(&self.state.policy),
+            }),
+            scopes.refresh(),
+        )
     }
 
     /// A store registry reading with this session's credential scope (E15).
@@ -1380,10 +1389,13 @@ impl Session {
             table_functions: Arc::clone(&udtfs) as _,
             sql: Some(Arc::new(BindingFrontend(Frontend { options: parser }))),
             files: Some(Arc::new(crate::delta::SessionFiles { files, delta })),
-            connectors: Some(Arc::new(krishiv_exec::connector::ConnectorSchemas::new(
-                Arc::clone(&self.state.connectors),
-                krishiv_common::experimental::is_enabled(&config, "connectorSdk"),
-            ))),
+            connectors: Some(Arc::new(
+                krishiv_exec::connector::ConnectorSchemas::new(
+                    Arc::clone(&self.state.connectors),
+                    krishiv_common::experimental::is_enabled(&config, "connectorSdk"),
+                )
+                .with_io(io.clone()),
+            )),
             variables: Arc::clone(&variables),
             // `DataFrame::analyzed_for_metadata` / `schema_for_metadata` switch one analysis to
             // `Metadata`; every other analysis may run the plan.
@@ -1878,7 +1890,11 @@ impl Session {
         self.watch_scan_bytes(&query, &env.config, limits.max_scan_bytes, &row_id);
         // A plan the wire format cannot carry fails as a submit failure does:
         // its row records the error.
-        let submitted = match crate::plan_round_trip::round_trip(physical, &env.config) {
+        let submitted = match crate::plan_round_trip::round_trip(
+            physical,
+            &env.config,
+            env.catalog.reads_encrypted(),
+        ) {
             Ok(decoded) => {
                 let physical = decoded.as_ref().unwrap_or(physical);
                 // Submitted from a task of its own: instantiation runs on the blocking pool and

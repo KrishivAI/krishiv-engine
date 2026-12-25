@@ -361,3 +361,33 @@ pub static BINARY_FILE_MAX_LENGTH: ConfigEntry = ConfigEntry {
     version_added: "0.4.0",
     spark_alias: Some("spark.sql.sources.binaryFile.maxLength"),
 };
+
+/// Where the master keys of Parquet modular encryption come from.
+pub static PARQUET_ENCRYPTION_KEY_SERVICE: ConfigEntry = ConfigEntry {
+    key: "krishiv.parquet.encryption.keyService",
+    value_type: ValueType::Enum(&["none", "secrets"]),
+    default: Some(ConfigValue::String(Cow::Borrowed("none"))),
+    doc: "The service that wraps and unwraps the keys of encrypted Parquet files. `secrets` uses \
+          the master keys declared as `krishiv.parquet.encryption.keys.<id> = \
+          secret('<scope>','<key>')`, each the base64 text of a 128 or 256-bit key. With `none` \
+          encrypted columns are not readable and encrypted writes fail. The service a file names \
+          is never used.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// The longest time an unwrapped Parquet key is reused.
+pub static PARQUET_ENCRYPTION_MAX_CACHE_LIFETIME: ConfigEntry = ConfigEntry {
+    key: "krishiv.parquet.encryption.maxCacheLifetime",
+    value_type: ValueType::Duration,
+    default: Some(ConfigValue::Duration(Duration::from_secs(600))),
+    doc: "The longest time an unwrapped Parquet key is reused, for the same principal only. The \
+          option `parquet.encryption.cache.lifetime.seconds` can shorten it, not lengthen it. A \
+          withdrawn right to a key takes effect after at most this time.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};

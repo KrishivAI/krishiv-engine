@@ -53,6 +53,8 @@ pub struct FileTable {
     scan: FileScan,
     statistics: Option<TableStats>,
     units: Option<u64>,
+    /// See [`Self::encrypted`].
+    encrypted: bool,
     /// Per column, the mean unit's `max - min` over the table's own `max - min`
     /// ([`TableProvider::unit_spread`]).
     spread: HashMap<String, f64>,
@@ -134,6 +136,7 @@ impl FileTable {
         // The scan reads the same footers: keep them for it, or a table
         // whose footers outgrow the metadata cache reads them twice.
         let mut pins = io.metadata_pins();
+        let mut encrypted = false;
         in_order(&files, width, |f| {
             let read = io.read_metadata(format.as_ref(), f, MetadataNeeds::default(), &options);
             let path = f.display_path();
@@ -151,6 +154,7 @@ impl FileTable {
             kept.push(meta.is_some());
             let Some(meta) = meta else { return };
             pins.pin(&meta);
+            encrypted |= !meta.cacheable();
             if let Some(summary) = &mut summary {
                 summary.file(&table, meta.as_ref());
             }
@@ -201,6 +205,7 @@ impl FileTable {
             scan,
             statistics,
             units,
+            encrypted,
             spread,
             io,
             table,
@@ -334,6 +339,13 @@ impl FileTable {
         self.partition_columns = columns.iter().map(|f| f.name().clone()).collect();
         self.scan = self.scan.with_partition_columns(columns);
         self
+    }
+
+    /// Whether a file of the table is encrypted: opened with the keys of one principal. Nothing
+    /// learned from such a table's rows or footers may be kept where another query finds it.
+    #[must_use]
+    pub fn encrypted(&self) -> bool {
+        self.encrypted
     }
 
     /// Takes the footers [`Self::open`] read. From now on the table does not keep them: its scans,

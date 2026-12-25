@@ -60,7 +60,7 @@ pub const DEFAULT_CATALOG_KEY: &str = "krishiv.catalog.default";
 /// `key` after `prefix`, the prefix matched in any ASCII letter case: the one prefix match of
 /// [`is_catalog_key`] and [`CatalogDeclarations::parse`], so no key one routes to the
 /// declarations is missed by the other (review 58a2 B1).
-fn strip_prefix_ci<'a>(key: &'a str, prefix: &str) -> Option<&'a str> {
+pub(crate) fn strip_prefix_ci<'a>(key: &'a str, prefix: &str) -> Option<&'a str> {
     let head = key.get(..prefix.len())?;
     head.eq_ignore_ascii_case(prefix)
         .then(|| key.get(prefix.len()..))
