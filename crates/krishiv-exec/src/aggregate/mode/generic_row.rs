@@ -134,6 +134,21 @@ mod tests {
     use super::super::{AggregateFunction, ModeAcc};
     use super::*;
 
+    /// Arrays in one another, each made in the call, fit down to the limit.
+    #[test]
+    fn what_is_made_fits_down_to_the_most_levels() {
+        let nested = |levels: usize| {
+            (0..levels).fold((BuiltValue::Read, DataType::Int32), |(made, t), _| {
+                let list = DataType::List(Arc::new(Field::new("item", t, true)));
+                (BuiltValue::Parts(vec![made]), list)
+            })
+        };
+        let (made, t) = nested(BuiltValue::MAX_DEPTH);
+        assert!(made.fits(&t));
+        let (made, t) = nested(BuiltValue::MAX_DEPTH + 1);
+        assert!(!made.fits(&t));
+    }
+
     /// What Spark 4.2.0 made of the series of [`cases`], each made of
     /// literals and `id` in the call: the `hashCode` of the first three
     /// objects, and the pick of `mode(<expression>)` in a `GROUP BY` over the

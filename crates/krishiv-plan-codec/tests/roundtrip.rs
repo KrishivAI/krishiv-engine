@@ -1133,6 +1133,7 @@ fn a_corrupt_built_mode_is_refused() {
         }
         edit(&move |a| a.mode_value = Some(Box::new(value.clone())))
     };
+    // Deeper than the type (the limit itself: `BuiltValue::fits`'s own test).
     corrupt(&nested(40), "its type cannot have");
     corrupt(&nested(200), "malformed protobuf");
 }

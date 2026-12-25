@@ -78,7 +78,8 @@
 //! hashed in) from the start. Several readers can make
 //! parts of one result at the same time; the replays of large groups, or of
 //! large nested values, take turns, so that one allowance is enough
-//! ([`TURNS_FROM`], [`WIDE_FROM`]).
+//! ([`TURNS_FROM`], [`WIDE_FROM`]); a smaller one takes at most about 200 KB,
+//! which is not charged for each reader.
 
 mod generic_row;
 mod table;
