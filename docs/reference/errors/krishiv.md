@@ -1148,12 +1148,52 @@ SQLSTATE `0A000`.
 The streaming query refused to start: checkpoint <file> was written by Krishiv <version> for a plan that uses features [<missing>], which this build does not implement. Start the query with Krishiv <version> or a newer build.
 ~~~
 
+## KRISHIV_STREAM_COMMIT_MARK_LOST
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The table <table> no longer says whether group <group> of the query <queryId> was committed by the sink <sinkId>: the newest mark in the table is <stored>, but group <expected> was committed. Nothing was committed. Restart once with the sink option "onLostCommitMark": "commit" adds the files that the table does not hold (rows can be duplicated if such files were compacted), "skip" drops them (rows are lost if they were not in the table).
+~~~
+
+## KRISHIV_STREAM_DYNAMIC_PAYLOAD_INVALID
+
+SQLSTATE `22023`.
+
+~~~text
+The streaming query cannot read the payload of a row for table <table>: <reason>. Fix the row's payload or its schema at the source, or set the option dynamicDeadLetterTable to send such rows to another table.
+~~~
+
+## KRISHIV_STREAM_DYNAMIC_SCHEMA_CONFLICT
+
+SQLSTATE `42K09`.
+
+~~~text
+The streaming query cannot write its rows to table <table>: for column <column> the table has <tableType> and the rows have <inputType>. Change the query or the table, or set the option dynamicDeadLetterTable to send such rows to another table.
+~~~
+
+## KRISHIV_STREAM_DYNAMIC_TABLE_FAILED
+
+SQLSTATE `58030`.
+
+~~~text
+The dynamic streaming sink stopped at table <tableName>: <reason>
+~~~
+
 ## KRISHIV_STREAM_FAILED_STARTS_LIMIT
 
 SQLSTATE `54000`.
 
 ~~~text
 The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count.
+~~~
+
+## KRISHIV_STREAM_STAGED_FILE_MISSING
+
+SQLSTATE `58030`.
+
+~~~text
+The streaming query cannot commit epoch <epoch> to <table>: <count> files that the query wrote before it stopped are gone, for example <path>. Another program may have deleted them as orphan files. Restore the files, or start the query with a new checkpoint, which reads the source again from its start position. A query must not stay stopped for longer than the age at which such a cleanup deletes files.
 ~~~
 
 ## KRISHIV_STREAM_STATE_ANCESTRY_LIMIT
