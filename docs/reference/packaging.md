@@ -12,7 +12,7 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 | Delta Lake tables (read, write, DML, MERGE) | yes | yes | yes | yes | no | no | yes | yes |
 | Iceberg tables through declared `iceberg-rest` catalogs | yes | yes | yes | yes | no | no | yes | no |
 | Iceberg tables through declared `sql` catalogs (a SQLite file shared with PyIceberg) | yes | yes | yes | yes | no | no | no | no |
-| Unity Catalog | no | no | no | no | no | no | no | no |
+| Unity Catalog | yes | yes | yes | yes | no | no | yes | no |
 | Hive metastore catalogs | no | no | no | no | no | no | no | no |
 | Kafka sources and sinks | no | no | no | no | no | no | no | no |
 | Change data capture sources | no | no | no | no | no | no | no | no |
@@ -49,7 +49,9 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 
 ### Unity Catalog
 
-- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact enables `krishiv-catalogs/unity` yet.
+- `cargo install krishiv-cli`: the CLI's default features have no `catalog-unity`; `cargo install krishiv-cli --features catalog-unity`.
+- `krishiv` crate (default features): opt-in feature `unity`.
+- npm addon (`npm install krishiv`): the addon has no catalog support yet.
 
 ### Hive metastore catalogs
 
@@ -139,9 +141,9 @@ A pull request that grows a gated measure (third-party crates, wheel bytes, the 
 | Artifact | Package | Features | Budget |
 |---|---|---|---|
 | Python wheel (`pip install krishiv`) | `krishiv-python` | `default` | bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`) |
-| Free-threaded wheel (cp314t) | `krishiv-python` | `--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,mcp` | bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`) |
-| CLI release binaries (install.sh, GitHub releases) | `krishiv-cli` | `--features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest` | third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated |
-| Container image | `krishiv-cli` | `--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest` | third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated |
+| Free-threaded wheel (cp314t) | `krishiv-python` | `--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp` | bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`) |
+| CLI release binaries (install.sh, GitHub releases) | `krishiv-cli` | `--features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity` | third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated |
+| Container image | `krishiv-cli` | `--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest,catalog-unity` | third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated |
 | `cargo install krishiv-cli` | `krishiv-cli` | `default` | `dist` binary bytes, third-party crates (`budgets`) |
 | `krishiv` crate (default features) | `krishiv` | `default` | third-party crates (`budgets`) |
 | `krishiv` crate (`full`) | `krishiv` | `--features full` | third-party crates (`budgets`) |
