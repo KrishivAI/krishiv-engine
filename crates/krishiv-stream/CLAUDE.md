@@ -53,7 +53,8 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   `InboxLane::run` (collect, write, then confirm; stops at the first error, and so does the source), `InboxLimits`;
   `source.rs` `Inbox::open` -> `InboxSource` (a `StreamSource`: lane = split, offset = next `seq`, segment = read unit)
   and one `InboxLane` per receiver; `state.rs` what both share (backlog, committed offsets, failure); `testkit.rs` a
-  fake broker, a faulty store and a clock that skips waits. A missing or damaged segment is
+  fake broker, a faulty store and a clock that skips waits. `options.rs` `InboxLimits::from_options` (`inboxMax*`) and
+  `refuse_start_options`; `StreamSource::refuses_bounded_triggers` is `true` here (no `AvailableNow` or `Once`). A missing or damaged segment is
   `KRISHIV_STREAM_INBOX_DATA_LOSS`, never a skip.
 - `sinks.rs` + `sinks/`: `console.rs` (Spark's `show` text), `memory.rs` (named in-process tables, output modes, restart rule), `foreach.rs` (`foreach` row-scoped, `foreachBatch` batch-scoped).
 - `task/` (S3): `run.rs` `StreamTask` (the long-running loop: `FrameInput` -> `FrameStep` -> `FrameOutput`, the S2 §2

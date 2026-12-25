@@ -401,6 +401,10 @@ impl StreamSource for InboxSource {
         self.inbox.may_duplicate
     }
 
+    fn refuses_bounded_triggers(&self) -> bool {
+        true
+    }
+
     fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>>> {
         async move { Ok(self.lanes().await?.into_iter().map(split_of).collect()) }.boxed()
     }
