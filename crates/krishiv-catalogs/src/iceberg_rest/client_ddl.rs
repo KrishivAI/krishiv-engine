@@ -125,7 +125,7 @@ impl RestClient {
             namespace,
             Some(table),
             Some(body.to_string().as_bytes()),
-            self.delegation_headers(),
+            &self.delegation_headers(),
             |c, server| {
                 let ns = namespace_path(namespace, &server.separator);
                 c.url(server, &["namespaces", &ns, "tables"])
@@ -182,7 +182,7 @@ impl RestClient {
         body: Option<&[u8]>,
         url: impl FnOnce(&Self, &Server) -> Result<Url, RestError>,
     ) -> Result<Ddl, KrishivError> {
-        self.send(caller, namespace, table, body, Vec::new(), url, answer)
+        self.send(caller, namespace, table, body, &[], url, answer)
     }
 
     /// [`ddl`](Self::ddl) with more headers, read by `read`.
@@ -196,7 +196,7 @@ impl RestClient {
         namespace: &[String],
         table: Option<&str>,
         body: Option<&[u8]>,
-        more_headers: Vec<(&'static str, String)>,
+        more_headers: &[(&'static str, String)],
         url: impl FnOnce(&Self, &Server) -> Result<Url, RestError>,
         read: impl Fn(u16, &[u8]) -> Result<T, RestError>,
     ) -> Result<T, KrishivError> {
@@ -215,7 +215,7 @@ impl RestClient {
                 request.delete = body.is_none();
                 request.json = body.map(<[u8]>::to_vec);
                 request.headers.extend(headers.clone());
-                request.headers.extend(more_headers.clone());
+                request.headers.extend(more_headers.iter().cloned());
                 request.bearer.clone_from(&bearer);
                 let mut response = self.http.call(request, deadline)?;
                 if response.status == 401
