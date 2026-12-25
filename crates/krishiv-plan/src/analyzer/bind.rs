@@ -778,7 +778,9 @@ fn check_function(
         Some(FunctionLookup::Found(entry))
             if matches!(
                 entry.id,
-                crate::FunctionId::Udf { .. } | crate::FunctionId::PythonUdf { .. }
+                crate::FunctionId::Udf { .. }
+                    | crate::FunctionId::PythonUdf { .. }
+                    | crate::FunctionId::WasmUdf { .. }
             )
     ) || matches!(&registry, Some(FunctionLookup::Sql(_)));
     let unresolved = matches!(&registry, Some(FunctionLookup::NotFound) | None);

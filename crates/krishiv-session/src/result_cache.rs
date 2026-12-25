@@ -434,6 +434,7 @@ fn survey(plan: &Arc<LogicalPlan>) -> Found {
                             f.id,
                             krishiv_plan::FunctionId::Udf { .. }
                                 | krishiv_plan::FunctionId::PythonUdf { .. }
+                                | krishiv_plan::FunctionId::WasmUdf { .. }
                         ) {
                             found.session_udf = true;
                         }

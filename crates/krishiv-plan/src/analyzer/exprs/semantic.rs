@@ -66,7 +66,11 @@ pub(in crate::analyzer) fn semantic_key(e: &Expr, memo: &mut HashMap<usize, u128
                 // A session UDF may share a built-in's name.
                 let id = match (&f.id, order) {
                     (_, Canon::Flipped(to)) => to.name().to_owned(),
-                    (crate::FunctionId::Udf { name, version }, _) => {
+                    (
+                        crate::FunctionId::Udf { name, version }
+                        | crate::FunctionId::WasmUdf { name, version, .. },
+                        _,
+                    ) => {
                         format!("system.session@{version}.{name}")
                     }
                     _ => f.id.name().to_owned(),
@@ -201,7 +205,7 @@ pub(super) const fn frame_shape(b: &crate::FrameBound) -> u8 {
 /// unknown at analysis).
 pub(in crate::analyzer) fn builtin_name(f: &crate::ResolvedFunction) -> &str {
     match f.id {
-        crate::FunctionId::Udf { .. } => "",
+        crate::FunctionId::Udf { .. } | crate::FunctionId::WasmUdf { .. } => "",
         _ => f.id.name(),
     }
 }
@@ -216,8 +220,10 @@ pub(in crate::analyzer) fn synth_call_of(
     origin: Origin,
 ) -> Arc<Expr> {
     let mut call = synth_call(f.id.name(), args, filter, origin);
-    if let (crate::FunctionId::Udf { .. }, ExprNode::Function(c)) =
-        (&f.id, &mut Arc::make_mut(&mut call).node)
+    if let (
+        crate::FunctionId::Udf { .. } | crate::FunctionId::WasmUdf { .. },
+        ExprNode::Function(c),
+    ) = (&f.id, &mut Arc::make_mut(&mut call).node)
     {
         c.qualifier = vec!["system".to_owned(), "session".to_owned()];
     }

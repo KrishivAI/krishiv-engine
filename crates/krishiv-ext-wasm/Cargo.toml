@@ -1,0 +1,34 @@
+[package]
+name = "krishiv-ext-wasm"
+description = "Krishiv's sandboxed WebAssembly host for user-defined functions"
+keywords.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Not on a registry until the owner approves wasmtime and its size (ADR 0022, 0023, 0066).
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+arrow-array.workspace = true
+arrow-buffer.workspace = true
+arrow-cast.workspace = true
+arrow-ipc.workspace = true
+arrow-schema.workspace = true
+futures = { workspace = true, features = ["std"] }
+krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
+krishiv-functions = { path = "../krishiv-functions", version = "=0.3.0" }
+krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
+sha2.workspace = true
+wasmtime = { workspace = true, features = ["cranelift", "runtime", "std"] }
+
+[dev-dependencies]
+futures = { workspace = true, features = ["executor"] }
+krishiv-plan = { path = "../krishiv-plan" }
+krishiv-types = { path = "../krishiv-types" }
+wat.workspace = true

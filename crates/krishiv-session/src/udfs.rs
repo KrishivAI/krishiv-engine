@@ -20,6 +20,7 @@ use krishiv_plan::analyzer::{
 use krishiv_plan::{FunctionId, FunctionKind};
 
 use crate::python_udfs::PythonUdfLibrary;
+use crate::wasm_udfs::WasmUdfLibrary;
 use krishiv_udf_sdk::{
     AggregateUdf, ArgField, NullHandling, ScalarUdf, Signature, UdfInputType, UdfLibrary,
     guard_call,
@@ -33,6 +34,8 @@ pub struct SessionFunctions {
     /// The session's Python UDFs (design P2-T059): a registered name
     /// resolves here before the native Rust UDFs.
     python: Arc<PythonUdfLibrary>,
+    /// The session's WebAssembly functions; a name resolves here after the Python UDFs.
+    wasm: Arc<WasmUdfLibrary>,
 }
 
 impl std::fmt::Debug for SessionFunctions {
@@ -51,6 +54,7 @@ impl SessionFunctions {
             inner: Arc::new(BuiltinFunctions::new()),
             udfs,
             python: Arc::new(PythonUdfLibrary::new()),
+            wasm: Arc::default(),
         }
     }
 
@@ -63,6 +67,7 @@ impl SessionFunctions {
             inner,
             udfs,
             python: Arc::new(PythonUdfLibrary::new()),
+            wasm: Arc::default(),
         }
     }
 
@@ -70,6 +75,13 @@ impl SessionFunctions {
     #[must_use]
     pub fn with_python(mut self, python: Arc<PythonUdfLibrary>) -> Self {
         self.python = python;
+        self
+    }
+
+    /// The same registry resolving the WebAssembly functions of `wasm`.
+    #[must_use]
+    pub(crate) fn with_wasm(mut self, wasm: Arc<WasmUdfLibrary>) -> Self {
+        self.wasm = wasm;
         self
     }
 
@@ -93,7 +105,7 @@ impl SessionFunctions {
     /// `return_field` or `version` becomes `FAILED_EXECUTE_UDF` rather
     /// than unwinding the analyzer.
     fn udf_entry(&self, name: &str) -> FunctionLookup {
-        if let Some(entry) = self.python.entry(name) {
+        if let Some(entry) = self.python.entry(name).or_else(|| self.wasm.entry(name)) {
             return FunctionLookup::Found(entry);
         }
         let Some(udf) = self.udfs.get(name) else {
@@ -339,6 +351,9 @@ impl FunctionRegistry for SessionFunctions {
         if let Some(entry) = self.python.get(name) {
             return Some(entry.def.deterministic);
         }
+        if let Some(def) = self.wasm.get(name) {
+            return Some(def.deterministic);
+        }
         if let Some(udf) = self.udfs.get(name) {
             return guard_call(name, "properties", || udf.properties())
                 .ok()
@@ -365,6 +380,7 @@ impl FunctionRegistry for SessionFunctions {
             .version()
             .wrapping_add(self.udfs.version().wrapping_mul(0x9E37_79B9_7F4A_7C15))
             .wrapping_add(self.python.version().wrapping_mul(0xC2B2_AE3D_27D4_EB4F))
+            .wrapping_add(self.wasm.version().wrapping_mul(0x1656_67B1_9E37_79F9))
     }
 }
 
@@ -411,7 +427,7 @@ fn signature_parts(signature: &Signature) -> Option<(Arity, Inputs)> {
 /// otherwise). Argument counts above [`Arity::PROBED`] are not
 /// representable; such a signature never matches (see
 /// [`Signature::accepts`]).
-fn exact_arity(n: usize, expected: String) -> Arity {
+pub(crate) fn exact_arity(n: usize, expected: String) -> Arity {
     let mut counts = [false; Arity::PROBED + 1];
     if n <= Arity::PROBED {
         counts[n] = true;

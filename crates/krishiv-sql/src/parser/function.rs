@@ -105,8 +105,17 @@ impl Parser<'_> {
                 None
             };
             let characteristics = p.routine_characteristics()?;
-            p.expect_kw("RETURN")?;
-            let body = p.function_body()?;
+            let foreign = characteristics
+                .language
+                .as_ref()
+                .is_some_and(|l| !l.value.eq_ignore_ascii_case("SQL"));
+            let body = if foreign && p.kw_at(0, "AS") {
+                p.pos += 1;
+                p.function_source()?
+            } else {
+                p.expect_kw("RETURN")?;
+                p.function_body()?
+            };
             let span = p.span_from(start);
             p.command_end()?;
             if temporary && if_not_exists {
@@ -269,6 +278,20 @@ impl Parser<'_> {
         };
         Ok(FunctionBody {
             kind,
+            span: self.span_from(start),
+        })
+    }
+
+    /// What follows `AS` when the function's `LANGUAGE` is not SQL: a dollar-quoted or a plain
+    /// string literal. Spark's parser has no such form, so SQL functions never reach it.
+    fn function_source(&mut self) -> PR<FunctionBody> {
+        let start = self.start();
+        let source = match self.string_lit() {
+            Some(source) => source,
+            None => self.code_literal()?.0,
+        };
+        Ok(FunctionBody {
+            kind: FunctionBodyKind::Source(source),
             span: self.span_from(start),
         })
     }

@@ -2852,6 +2852,40 @@ fn a_python_udf_needs_its_feature() {
     );
 }
 
+/// A plan calling a WebAssembly UDF lists `wasm_udf` beside `python_udf` (the
+/// node that evaluates the call); a reader without it refuses the plan naming
+/// the feature, and a digest that is not 32 bytes is corrupt.
+#[test]
+fn a_wasm_udf_needs_its_feature() {
+    assert_eq!(message("wasm_udf").features, ["python_udf", "wasm_udf"]);
+    assert_eq!(Feature::WasmUdf.kind(), FeatureKind::Semantic);
+    let bytes = message("wasm_udf").encode_to_vec();
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::WasmUdf),
+    );
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["wasm_udf".to_owned()]
+        }
+    );
+    let mut m = message("wasm_udf");
+    let mut cut = 0;
+    for e in &mut m.exprs {
+        if let Some(pb::expr::Kind::Function(f)) = &mut e.kind
+            && let Some(pb::function::Id::WasmUdf(u)) = &mut f.id
+        {
+            u.digest.truncate(31);
+            cut += 1;
+        }
+    }
+    assert!(cut > 0, "no WebAssembly UDF in the case");
+    corrupt(&m, "a WebAssembly UDF digest that is not 32 bytes");
+}
+
 /// A plan observing metrics lists `observe`; a reader without it refuses
 /// the plan naming the feature.
 #[test]

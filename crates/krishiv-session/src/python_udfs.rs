@@ -807,6 +807,11 @@ impl crate::Session {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        #[cfg(feature = "extensions-wasm")]
+        let worker = match self.state.wasm_udfs.runtime() {
+            Some(runtime) => worker.with_wasm_udfs(runtime),
+            None => worker,
+        };
         match python {
             Some(runtime) => worker.with_python_udfs(runtime),
             None => worker,

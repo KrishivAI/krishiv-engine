@@ -1188,6 +1188,14 @@ SQLSTATE `42K0E`.
 <message>
 ~~~
 
+## KRISHIV_UDF_LANGUAGE_DISABLED
+
+SQLSTATE `0A000`.
+
+~~~text
+Functions written in <language> are not allowed on this server. The operator can allow them with "krishiv.udf.wasm.enabled".
+~~~
+
 ## KRISHIV_UDF_NOT_AVAILABLE
 
 SQLSTATE `39000`. Only operators see its details: a server sends a client the message with its values replaced.

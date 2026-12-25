@@ -1587,6 +1587,31 @@ fn history_entries_parse_and_default() {
 }
 
 #[test]
+fn wasm_udf_limits_are_the_operators() {
+    let mut c = Config::new();
+    assert_eq!(c.get(&UDF_WASM_ENABLED), None);
+    let limits = |c: &Config| {
+        (
+            c.get(&UDF_WASM_MEMORY_LIMIT).and_then(ConfigValue::as_size),
+            c.get(&UDF_WASM_BATCH_TIMEOUT)
+                .and_then(ConfigValue::as_duration),
+        )
+    };
+    assert_eq!(limits(&c), (Some(64 << 20), Some(Duration::from_secs(30))));
+    c.set("krishiv.udf.wasm.memoryLimit", "128m").unwrap();
+    c.set("krishiv.udf.wasm.batchTimeout", "5s").unwrap();
+    assert_eq!(limits(&c), (Some(128 << 20), Some(Duration::from_secs(5))));
+    for entry in [
+        &UDF_WASM_ENABLED,
+        &UDF_WASM_MEMORY_LIMIT,
+        &UDF_WASM_BATCH_TIMEOUT,
+    ] {
+        assert_eq!(entry.scope, Scope::Cluster);
+        assert_eq!(entry.settable_by, SettableBy::Startup);
+    }
+}
+
+#[test]
 fn python_worker_entries_parse_and_default() {
     let mut c = Config::new();
     let get = |c: &Config| {

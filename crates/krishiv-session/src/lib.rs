@@ -139,6 +139,7 @@ mod variable_substitution;
 mod variables;
 mod view_schema;
 mod view_session_refs;
+mod wasm_udfs;
 mod window;
 
 pub use access::{

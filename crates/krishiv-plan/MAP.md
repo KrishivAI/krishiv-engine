@@ -9,7 +9,7 @@ Paths are relative to this crate.
 - `src/plan/generator.rs` `GeneratorKind` / `generator_arg`: what a `PlanNode::Generate` produces (`explode`, `posexplode`, `inline`, `variant_explode`, a Python UDTF) and the column it reads
 - `src/local.rs` `LocalRelation`, the carrier of `ReadSource::Local` (Spark's `LocalRelation`): the content hash, counts and an optional `RelationLease` over the session's `krishiv_memory::RelationStore` (the batches live there once; built only from a lease, or by hash after a codec decode); `Debug` never prints values; equality ignores the lease. The analyzer resolves a `Read(Local)` to a `Scan` over its Arrow schema's columns (no catalog lookup, no securable; prefix-cache cacheable)
 - `src/origin.rs` origins (excluded from the encoding); `src/literal.rs` literal values; `src/function.rs` function references
-- `src/encode.rs` canonical encoding and `StructuralHash`; `src/dag.rs` DAG-aware equality and transforms
+- `src/encode.rs` canonical encoding and `StructuralHash` (`encode/function.rs`: a function's identity in a key); `src/dag.rs` DAG-aware equality and transforms
 - `src/walk.rs` child mapping and tree rewrites; `src/display.rs` pretty-printer (insta snapshots)
 - `src/analyzer/mod.rs` analyzer entry; `src/analyzer/bind.rs` Bind stage (async, catalog and access policy); `src/analyzer/bind/descriptors.rs` the descriptor file of `from_protobuf`/`to_protobuf` (a string literal path: `Select` on the qualified path asked first, then read once into `Bindings::descriptors`; Resolve passes the bytes to the result rule and binds the call from a binary literal, shown as the path)
 - `src/analyzer/windows.rs` window binding and extraction into `Window` relations

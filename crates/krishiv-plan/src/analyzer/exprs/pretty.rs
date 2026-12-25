@@ -376,7 +376,9 @@ pub(super) fn pretty_node(
             let op = match &f.id {
                 FunctionId::Builtin(b) => Some(*b),
                 FunctionId::Registry { name, .. } => builtin_op(name, f.args.len()),
-                FunctionId::Udf { .. } | FunctionId::PythonUdf { .. } => None,
+                FunctionId::Udf { .. }
+                | FunctionId::PythonUdf { .. }
+                | FunctionId::WasmUdf { .. } => None,
             };
             // As above: the argument children come first, then the
             // filter child, then any ordering keys.
@@ -408,7 +410,7 @@ pub(super) fn pretty_node(
             // print lower case.
             let text = if let FunctionId::PythonUdf { name, .. } = &f.id {
                 format!("{name}({})", kids.join(", "))
-            } else if matches!(f.id, FunctionId::Udf { .. })
+            } else if matches!(f.id, FunctionId::Udf { .. } | FunctionId::WasmUdf { .. })
                 && f.id.name().eq_ignore_ascii_case("spark_partition_id")
             {
                 // Only the built-in is Spark's `SPARK_PARTITION_ID`; a
@@ -419,7 +421,7 @@ pub(super) fn pretty_node(
                 // `random` prints as `rand`. A session UDF keeps its own name in both cases.
                 let name = match f.id.name() {
                     "__window_time" if matches!(f.id, FunctionId::Registry { .. }) => "window_time",
-                    "random" if !matches!(f.id, FunctionId::Udf { .. }) => "rand",
+                    "random" if !f.id.is_session() => "rand",
                     name => name,
                 };
                 call(name, op, f.distinct, kids, None, Some(&f.data_type))
