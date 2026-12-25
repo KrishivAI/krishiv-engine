@@ -192,7 +192,7 @@ impl IcebergMvTable {
             },
         )?;
         let consumer = ConsumerHandle::register(Arc::clone(&w.pool), "iceberg MV MERGE", None);
-        let mut task = write.task(0, consumer);
+        let mut task = write.task(0, 0, consumer);
         let staged = async {
             // Charged per chunk: a refusal comes after at most `SETTLE_EVERY` staged positions,
             // not after the whole set is in the bitmaps.

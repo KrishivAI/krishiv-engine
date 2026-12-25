@@ -23,6 +23,7 @@ use crate::executor::{Executor, WorkloadClass, run_blocking};
 use crate::metrics::{OperatorMetrics, PipelineMetrics, QueryMemory, QueryMetrics};
 use crate::morsel::Lane;
 use crate::operator::GlobalState;
+use crate::physical::TaskSpec;
 use crate::sync::{AtomicBool, AtomicUsize, Event, Mutex, Ordering, lock};
 
 /// Rows per batch (`krishiv.exec.batchSize`; ADR 0034, spec 03, E01;
@@ -239,6 +240,26 @@ pub struct QueryId(pub u64);
 /// query's memory limit at once.
 const SCAN_GATE_SHARE: usize = 4;
 
+/// The part of a [`TaskSpec`] that names what a task writes.
+#[derive(Clone, Copy)]
+struct TaskIdentity {
+    stage_attempt: u32,
+    partition: u32,
+    /// At least 1.
+    partitions: u32,
+    attempt: u32,
+}
+
+impl TaskIdentity {
+    /// [`TaskSpec::whole`]'s.
+    const WHOLE: Self = Self {
+        stage_attempt: 0,
+        partition: 0,
+        partitions: 1,
+        attempt: 0,
+    };
+}
+
 /// State shared by every task of one query.
 pub struct QueryContext {
     id: QueryId,
@@ -271,6 +292,8 @@ pub struct QueryContext {
     /// The query's budget of bytes read from storage (`krishiv.query.maxScanBytes`), when it has
     /// one: its own reads charge it through the I/O context, a coordinator its tasks' reads.
     read_budget: OnceLock<Arc<krishiv_io::ReadBudget>>,
+    /// Which task attempt of a distributed query this context runs ([`Self::set_task`]).
+    task: OnceLock<TaskIdentity>,
     /// The partial states of each observing node (`Dataset.observe`), by name
     /// and the planner's instance number (see [`Self::observe_partial`]).
     observed: Mutex<BTreeMap<(String, u32), Observed>>,
@@ -432,6 +455,86 @@ mod forward_observed_tests {
 }
 
 #[cfg(test)]
+mod task_identity_tests {
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    use krishiv_memory::{MemoryConfig, MemoryPool, SpillOwner, TreePool};
+
+    use super::{ExecConfig, OperatorId, QueryContext, QueryId, TaskContext};
+    use crate::executor::{TokioExecutor, WorkloadClass};
+    use crate::physical::TaskSpec;
+
+    /// A driver of a query told `task`, as a worker does before it runs it.
+    fn driver(task: Option<&TaskSpec>, partition: u32) -> TaskContext {
+        let root = TreePool::new(&MemoryConfig::default());
+        let query = QueryContext::new(
+            QueryId(1),
+            WorkloadClass::Batch,
+            ExecConfig::default(),
+            root.child("q", None),
+        );
+        if let Some(task) = task {
+            assert!(query.set_task(task));
+            assert!(!query.set_task(&TaskSpec::whole()), "told once");
+        }
+        TaskContext::new(
+            Arc::clone(&query),
+            TokioExecutor::deterministic(1).unwrap(),
+            SpillOwner::new(),
+            OperatorId(0),
+            "sink",
+        )
+        .with_partition(partition)
+    }
+
+    fn task(partition: u32, partitions: u32, attempt: u32) -> TaskSpec {
+        TaskSpec {
+            partition,
+            partitions,
+            attempt,
+            ..TaskSpec::whole()
+        }
+    }
+
+    #[test]
+    fn a_plan_run_whole_is_attempt_0_and_keeps_its_driver_ids() {
+        for spec in [None, Some(TaskSpec::whole())] {
+            let ctx = driver(spec.as_ref(), 5);
+            assert_eq!((ctx.attempt(), ctx.stage_attempt()), (0, 0));
+            assert_eq!(ctx.write_partition(), 5);
+        }
+    }
+
+    #[test]
+    fn a_driver_sees_the_attempts_of_its_tasks_descriptor() {
+        let spec = TaskSpec {
+            stage_attempt: 2,
+            ..task(1, 4, 3)
+        };
+        let ctx = driver(Some(&spec), 0);
+        assert_eq!((ctx.attempt(), ctx.stage_attempt()), (3, 2));
+    }
+
+    #[test]
+    fn no_two_drivers_of_a_stage_share_a_write_partition() {
+        let mut seen = HashSet::new();
+        for partition in 0..3 {
+            for id in 0..5 {
+                let ctx = driver(Some(&task(partition, 3, 0)), id);
+                assert!(seen.insert(ctx.write_partition()), "{partition}, {id}");
+                // Another attempt of the task has the same one: the attempt tells them apart.
+                let retry = driver(Some(&task(partition, 3, 1)), id);
+                assert_eq!(retry.write_partition(), ctx.write_partition());
+            }
+        }
+        // The largest ids do not overflow.
+        let last = driver(Some(&task(u32::MAX - 1, u32::MAX, 0)), u32::MAX);
+        assert_eq!(last.write_partition(), u64::MAX - u64::from(u32::MAX) - 1);
+    }
+}
+
+#[cfg(test)]
 mod observe_order_tests {
     use super::insert_in_order;
 
@@ -489,6 +592,7 @@ impl QueryContext {
             spills: Mutex::new(BTreeMap::new()),
             scan_gate: OnceLock::new(),
             read_budget: OnceLock::new(),
+            task: OnceLock::new(),
             observed: Mutex::new(BTreeMap::new()),
             observed_memory: Mutex::new(None),
             finished: AtomicBool::new(false),
@@ -508,6 +612,30 @@ impl QueryContext {
     #[must_use]
     pub fn read_budget(&self) -> Option<&Arc<krishiv_io::ReadBudget>> {
         self.read_budget.get()
+    }
+
+    /// Tells the query's drivers which task attempt they run, from its descriptor; `false` if they
+    /// were told before. Call it before the context is executed. Without it the context runs a
+    /// whole plan: partition 0 of 1, attempt 0.
+    pub fn set_task(&self, task: &TaskSpec) -> bool {
+        self.task
+            .set(TaskIdentity {
+                stage_attempt: task.stage_attempt,
+                partition: task.partition,
+                partitions: task.partitions.max(1),
+                attempt: task.attempt,
+            })
+            .is_ok()
+    }
+
+    /// The attempt every driver of this query sees ([`TaskContext::attempt`]).
+    #[must_use]
+    pub fn attempt(&self) -> u32 {
+        self.task().attempt
+    }
+
+    fn task(&self) -> TaskIdentity {
+        self.task.get().copied().unwrap_or(TaskIdentity::WHOLE)
     }
 
     /// A driver's partial states of an observation: its task metric, sent
@@ -1022,6 +1150,31 @@ impl TaskContext {
     /// spawned; the first driver of a group reads 0).
     pub fn partition(&self) -> u32 {
         self.partition
+    }
+
+    /// The attempt of the task this driver runs in: its descriptor's
+    /// ([`TaskSpec::attempt`]), 0 when the plan runs whole in one process.
+    #[must_use]
+    pub fn attempt(&self) -> u32 {
+        self.query.attempt()
+    }
+
+    /// The attempt of the stage this driver's task belongs to
+    /// ([`TaskSpec::stage_attempt`]), 0 when the plan runs whole.
+    #[must_use]
+    pub fn stage_attempt(&self) -> u32 {
+        self.query.task().stage_attempt
+    }
+
+    /// [`Self::partition`] made unique over every task of the stage, for the
+    /// names of what a driver writes: each task numbers its drivers from 0,
+    /// so the driver's id alone repeats in every task. Equal to
+    /// [`Self::partition`] when the plan runs whole.
+    #[must_use]
+    pub fn write_partition(&self) -> u64 {
+        let task = self.query.task();
+        // At most (2^32 - 1)^2 + 2^32 - 1, below 2^64.
+        u64::from(self.partition) * u64::from(task.partitions) + u64::from(task.partition)
     }
 
     pub(crate) fn with_dependency(mut self, state: GlobalState) -> Self {

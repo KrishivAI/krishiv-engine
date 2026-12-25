@@ -356,6 +356,7 @@ impl StageRunner {
         if let Some(budget) = query.read_budget() {
             task.set_read_budget(Arc::clone(budget));
         }
+        task.set_task(&spec);
         // Registered before anything runs: a cancel from here on reaches it.
         self.running
             .lock()

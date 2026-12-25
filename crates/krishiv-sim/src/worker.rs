@@ -72,6 +72,13 @@ pub trait HostSetup: Send + Sync + 'static {
         let _ = host;
         true
     }
+
+    /// Called before host `host` runs a map task, with the query context its
+    /// drivers will see. A test's view of what a task attempt is told.
+    fn starting(&self, host: usize, query: &Arc<QueryContext>) {
+        let _ = (host, query);
+    }
+
     /// The memory limit of each task this host runs (its query pool's
     /// limit); `None`, the default, leaves tasks unlimited. A scenario that
     /// makes tasks spill sets it and gives [`worker`](Self::worker)'s
@@ -341,6 +348,8 @@ impl Host {
         let reads = krishiv_io::ReadBudget::new(u64::MAX, Box::new(|_| {}));
         // The task's scans charge it: they read through contexts forked for this query.
         query.set_read_budget(Arc::clone(&reads));
+        query.set_task(&task);
+        self.setup.starting(self.index, &query);
         let mut stream = self.runner.execute(node, Arc::clone(&query)).await?;
         let mut outcome = Ok(());
         while let Some(batch) = stream.next().await {

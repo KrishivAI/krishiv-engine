@@ -55,15 +55,11 @@
 //!   positions are named `element`, `key` and `value` (`resolveArrayType`,
 //!   `resolveMapType`).
 //! - **File names** carry `<partition id>-<attempt id>-<write id>-<n>` (Java's
-//!   `OutputFileFactory`). The partition id is the driver's
-//!   ([`TaskContext::partition`]). The attempt id must differ between every
-//!   driver, worker and retry of one write ([`TaskIds::attempt_id`]), and
-//!   `TaskContext` carries no task attempt: each driver draws one from
-//!   [`unique_u64`], a per-process counter put through a bijective 64-bit mix
-//!   keyed by a random per-process value. Two drivers of one process never draw
-//!   the same id (the mix of distinct counters is distinct); drivers of two
-//!   processes (workers, or a query retried after a restart) collide only if
-//!   their random keys line up, about 2^-64 per pair.
+//!   `OutputFileFactory`). The partition id is the driver's,
+//!   unique over the stage's tasks ([`TaskContext::write_partition`]); the
+//!   attempt id is the task's attempt ([`attempt_id`]), 0 in one process, so a
+//!   retried task never writes the failed attempt's names. A write run again
+//!   as a new query has a new write id.
 //!
 //! The other commits are a copy-on-write rewrite's and an `INSERT
 //! OVERWRITE`'s ([`IcebergWriteSink::try_rewrite`], `row_level.rs`,
@@ -105,7 +101,7 @@ use super::statistics_file::{SketchColumn, TaskSketches, sketch_columns, union_t
 use super::storage::Registered;
 use super::types::arrow_schema;
 use super::validate::{PartitionSet, Validation};
-use super::write::{DataFileWriter, TaskIds};
+use super::write::{DataFileWriter, TaskIds, attempt_id};
 
 /// The branch an append commits to.
 const BRANCH: &str = "main";
@@ -706,8 +702,8 @@ impl Sink for IcebergWriteSink {
         _global: &GlobalState,
     ) -> krishiv_exec::Result<LocalState> {
         let ids = TaskIds {
-            partition_id: ctx.partition(),
-            attempt_id: unique_u64(),
+            partition_id: ctx.write_partition(),
+            attempt_id: attempt_id(ctx),
             write_id: &self.write_id,
         };
         let sketches = self
@@ -1009,7 +1005,7 @@ fn ranges(offsets: &[usize], len: usize, live: impl Fn(usize) -> bool) -> Vec<bo
     mask
 }
 
-/// A random key per process (module docs).
+/// A random key per process ([`unique_u64`]).
 static PROCESS_KEY: LazyLock<u64> = LazyLock::new(|| {
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u32(std::process::id());
@@ -1021,7 +1017,7 @@ static PROCESS_KEY: LazyLock<u64> = LazyLock::new(|| {
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// A 64-bit value no other call in this process returns, and unpredictable
-/// across processes (module docs): splitmix64's finalizer, a bijection, over
+/// across processes: splitmix64's finalizer, a bijection, over
 /// the counter's Weyl sequence keyed by [`PROCESS_KEY`].
 pub(crate) fn unique_u64() -> u64 {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);

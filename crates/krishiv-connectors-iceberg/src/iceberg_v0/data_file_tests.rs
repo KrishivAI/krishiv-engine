@@ -4,6 +4,7 @@
 //! tuple, and a `DataFile` written into a manifest by iceberg-rust and read back
 //! by the scan's parser with the metrics it was built from.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use iceberg::spec::{
@@ -17,6 +18,7 @@ use super::data_file::{
 };
 use super::scan::{parse_manifest, schema_fields};
 use super::tests::local;
+use super::write::join_attempts;
 use crate::plan::file_metrics::file_metrics;
 use crate::plan::{EntryStatus, MetricsMode, PartitionValue};
 
@@ -199,6 +201,29 @@ fn file_names_are_unique_per_task_and_count() {
     );
     assert_ne!(file_name(0, 1, "w", 0), file_name(0, 2, "w", 0));
     assert_ne!(file_name(0, 1, "w", 0), file_name(0, 1, "w", 1));
+}
+
+/// Every attempt of every task of a write names its files apart: a retried or
+/// speculative attempt never writes over what another one wrote.
+#[test]
+fn no_two_attempts_of_a_write_name_the_same_file() {
+    // The first attempt of a stage counts its tasks' attempts from 0.
+    assert_eq!(
+        (0..3).map(|a| join_attempts(0, a)).collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+    let mut names = HashSet::new();
+    for partition in 0..3 {
+        for stage_attempt in [0, 1, u32::MAX] {
+            for attempt in [0, 1, u32::MAX] {
+                let id = join_attempts(stage_attempt, attempt);
+                for count in 0..2 {
+                    let name = file_name(partition, id, "w", count);
+                    assert!(names.insert(name.clone()), "{name}");
+                }
+            }
+        }
+    }
 }
 
 /// A tuple that does not fit its spec is an error, never one of iceberg-rust's
