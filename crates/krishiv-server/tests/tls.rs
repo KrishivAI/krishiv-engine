@@ -176,6 +176,14 @@ async fn get(addr: SocketAddr, path: &str, identity: Option<&str>, token: Option
         .connect(name, tcp)
         .await
         .expect("handshake");
+    // The listener and a default client agree on the post-quantum group.
+    assert_eq!(
+        tls.get_ref()
+            .1
+            .negotiated_key_exchange_group()
+            .map(tokio_rustls::rustls::crypto::SupportedKxGroup::name),
+        Some(tokio_rustls::rustls::NamedGroup::X25519MLKEM768)
+    );
     exchange(tls, path, token).await
 }
 
