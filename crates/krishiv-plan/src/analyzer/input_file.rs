@@ -371,7 +371,8 @@ impl Checker<'_> {
         }
         match self.b.tables.get(name) {
             Some(BoundTable::Found { meta, .. }) => {
-                u32::from(meta.file_metadata != FileMetadata::None || meta.version.is_some())
+                let file = !matches!(meta.file_metadata, FileMetadata::None | FileMetadata::Lance);
+                u32::from(file || meta.version.is_some())
             }
             Some(BoundTable::Files(_)) => 1,
             Some(BoundTable::Missing) | None => 0,
@@ -895,7 +896,7 @@ impl Binder<'_> {
     /// A file scan with its `_metadata` column, under a projection computing the three values.
     fn scan(&mut self, p: &Arc<LogicalPlan>, s: &Scan) -> Option<(Arc<LogicalPlan>, Provided)> {
         let kind = (self.metadata)(s);
-        if kind == FileMetadata::None {
+        if matches!(kind, FileMetadata::None | FileMetadata::Lance) {
             return None;
         }
         let mut scan = s.clone();

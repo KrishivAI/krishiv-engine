@@ -1,36 +1,53 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Arrow major bridge (layer L1, a temporary FFI crate; ADR 0029 update
-//! 2026-11-13): moves Arrow values from the Arrow major iceberg-rust is built
-//! on (58) to the workspace's (60) through the Arrow C Data Interface.
+//! Arrow major bridge (layer L1, a temporary FFI crate; ADR 0029 updates
+//! 2026-11-13 and 2026-12-22): moves Arrow values between the workspace's Arrow
+//! major (60) and the majors two libraries are built on, through the Arrow C
+//! Data Interface.
 //!
 //! # Why a crate
-//! iceberg-rust 0.11 depends on `arrow ^58.4`; the workspace is on Arrow 60.
-//! Only the values iceberg-rust *returns as Arrow* cross: its Arrow schema
-//! conversion (byte-identical field metadata such as `PARQUET:field_id`) and
-//! the metadata tables (`inspect`). Data batches never cross; Krishiv reads
-//! data files itself (`design/P3-lakehouse.md` §5.2). The move needs `unsafe`,
-//! so it lives here and `krishiv-connectors-iceberg` stays
+//! - iceberg-rust 0.11 depends on `arrow ^58.4`. Only the values it *returns as
+//!   Arrow* cross, 58 to 60: its schema conversion (byte-identical field metadata
+//!   such as `PARQUET:field_id`) and the metadata tables (`inspect`). Its data
+//!   batches never cross; Krishiv reads those files itself
+//!   (`design/P3-lakehouse.md` §5.2).
+//! - Lance 15 depends on Arrow 59. Its reads (59 to 60) and writes (60 to 59) are
+//!   table data (`design/lance.md` §2). These functions are behind the feature
+//!   `arrow-59`, which only `krishiv-connectors-lance` enables.
+//!
+//! The move needs `unsafe`, so it lives here and the connectors stay
 //! `forbid(unsafe_code)`.
 //!
 //! # How a value crosses
-//! The Arrow 58 side exports an `FFI_ArrowSchema` / `FFI_ArrowArray`; the
-//! Arrow 60 side takes it over with `from_raw`, the C Data Interface's
+//! The source major exports an `FFI_ArrowSchema` / `FFI_ArrowArray`; the target
+//! takes it over with `from_raw`, the C Data Interface's
 //! [move](https://arrow.apache.org/docs/format/CDataInterface.html#moving-an-array),
 //! which leaves the exported struct released (no double free), and imports it
-//! with `from_ffi`. No buffer is copied: the Arrow 60 value owns the export and
-//! calls Arrow 58's release callback when dropped. Both majors' structs are
-//! `#[repr(C)]` copies of the specification's, which a compile-time check and
-//! the `ffi_layout` test hold them to.
+//! with `from_ffi`. No buffer is copied, except one that is not aligned for its
+//! type, which the import copies to an aligned one. The new value owns the export and
+//! calls the source's release callback when its last reference is dropped. A batch crosses
+//! column by column, so a column dropped later frees its own buffers. All majors'
+//! structs are `#[repr(C)]` copies of the specification's, which a compile-time
+//! check and the `ffi_layout` tests hold them to. Imported batches are fully
+//! validated, with one exception: the import reads an array's last offset to size its
+//! buffer before that check. A source array built with an unchecked constructor must
+//! therefore at least have an offset buffer that is long enough and aligned, and a last
+//! offset that is not negative and lies within the data buffer.
 //!
-//! The crate is deleted once iceberg-rust and the workspace share an Arrow
-//! major (apache/iceberg-rust#3257).
+//! # Memory accounting
+//! Measure a batch before it crosses, with the source major's
+//! `get_array_memory_size`. An imported buffer reports only the bytes it can see,
+//! even when it is a slice that keeps a much larger allocation alive.
+//!
+//! The 58 functions are deleted once iceberg-rust is on the workspace's Arrow
+//! major (apache/iceberg-rust#3257), the 59 ones once the pinned Lance release
+//! is; the crate goes with the last of them.
 
 mod sorted;
 mod unsafe_move;
 
 use std::sync::Arc;
 
-use arrow_array::{RecordBatch, RecordBatchOptions, StructArray};
+use arrow_array::{Array, RecordBatch, RecordBatchOptions};
 use arrow_schema::Schema;
 use krishiv_common::error::{InternalError, KrishivError};
 
@@ -41,65 +58,146 @@ pub mod arrow58 {
     pub use arrow_schema_58::{DataType, Field, Fields, Schema, SchemaRef};
 }
 
+/// Arrow 59, the major Lance is built on, for `krishiv-connectors-lance`.
+#[cfg(feature = "arrow-59")]
+pub mod arrow59 {
+    pub use arrow_array_59::{Array, ArrayRef, RecordBatch, StructArray};
+    pub use arrow_schema_59::{DataType, Field, Fields, Schema, SchemaRef};
+}
+
 /// The result of a bridge call.
 pub type Result<T> = std::result::Result<T, KrishivError>;
 
-fn arrow_error(step: &str, e: impl std::fmt::Display) -> KrishivError {
+fn arrow_error(majors: &str, step: &str, e: impl std::fmt::Display) -> KrishivError {
     InternalError {
-        message: format!("Arrow 58 to 60 bridge, {step}: {e}"),
+        message: format!("Arrow {majors} bridge, {step}: {e}"),
     }
     .into()
 }
 
-/// Moves an Arrow 58 schema to Arrow 60: fields, nesting, nullability, field
-/// metadata and the schema's own metadata, unchanged.
+/// Defines the two functions that bring `$array` / `$schema` values (an older
+/// major) to the workspace's Arrow, through the `$pair` modules.
+macro_rules! to_workspace {
+    (
+        $pair:ident, $array:ident, $schema:ident, $label:literal,
+        $(#[$schema_doc:meta])* $schema_fn:ident,
+        $(#[$batch_doc:meta])* $batch_fn:ident
+    ) => {
+        $(#[$schema_doc])*
+        pub fn $schema_fn(schema: &$schema::Schema) -> Result<Schema> {
+            let exported = $schema::ffi::FFI_ArrowSchema::try_from(schema)
+                .map_err(|e| arrow_error($label, "export schema", e))?;
+            let moved = unsafe_move::$pair::schema(exported);
+            let imported =
+                Schema::try_from(&moved).map_err(|e| arrow_error($label, "import schema", e))?;
+            Ok(sorted::$pair::restore_schema(schema, &imported))
+        }
+
+        $(#[$batch_doc])*
+        pub fn $batch_fn(batch: &$array::RecordBatch) -> Result<RecordBatch> {
+            let schema = Arc::new($schema_fn(batch.schema_ref())?);
+            let columns = batch
+                .columns()
+                .iter()
+                .zip(schema.fields())
+                .map(|(column, field)| {
+                    // One export per column, so a column dropped later frees its buffers.
+                    let moved = unsafe_move::$pair::array(column)?;
+                    if moved.data_type() == field.data_type() {
+                        return Ok(moved);
+                    }
+                    // Map keys-sorted flags, which this major's export drops (`sorted`).
+                    sorted::retype(moved.to_data(), field.data_type())
+                        .map(arrow_array::make_array)
+                        .map_err(|e| arrow_error($label, "restore map flags", e))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            RecordBatch::try_new_with_options(
+                schema,
+                columns,
+                &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
+            )
+            .map_err(|e| arrow_error($label, "rebuild batch", e))
+        }
+    };
+}
+
+to_workspace!(
+    from_58, arrow_array_58, arrow_schema_58, "58 to 60",
+    /// Moves an Arrow 58 schema to Arrow 60: fields, nesting, nullability, field
+    /// metadata and the schema's own metadata, unchanged.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` if either side refuses the schema (a type the C Data
+    /// Interface cannot carry).
+    schema_58_to_60,
+    /// Moves an Arrow 58 record batch to Arrow 60 without copying its buffers.
+    /// The schema, including its metadata, and the row count are kept (also for
+    /// a batch with no columns).
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` if the export, the import or the imported data's full
+    /// validation fails.
+    record_batch_58_to_60
+);
+
+#[cfg(feature = "arrow-59")]
+to_workspace!(
+    from_59, arrow_array_59, arrow_schema_59, "59 to 60",
+    /// Moves an Arrow 59 schema to Arrow 60, unchanged (as [`schema_58_to_60`]).
+    /// Only `krishiv-connectors-lance` may call it.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` if either side refuses the schema (a type the C Data
+    /// Interface cannot carry).
+    schema_59_to_60,
+    /// Moves an Arrow 59 record batch to Arrow 60 without copying its buffers.
+    /// The schema, including its metadata, and the row count are kept. Only
+    /// `krishiv-connectors-lance` may call it (Lance reads).
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` if the export, the import or the imported data's full
+    /// validation fails; the source's buffers are released then too.
+    record_batch_59_to_60
+);
+
+/// Moves an Arrow 60 schema to Arrow 59, unchanged. Only
+/// `krishiv-connectors-lance` may call it.
 ///
 /// # Errors
 /// `INTERNAL_ERROR` if either side refuses the schema (a type the C Data
-/// Interface cannot carry).
-pub fn schema_58_to_60(schema: &arrow_schema_58::Schema) -> Result<Schema> {
-    let exported = arrow_schema_58::ffi::FFI_ArrowSchema::try_from(schema)
-        .map_err(|e| arrow_error("export schema", e))?;
-    let moved = unsafe_move::schema(exported);
-    let imported = Schema::try_from(&moved).map_err(|e| arrow_error("import schema", e))?;
-    Ok(sorted::restore_schema(schema, &imported))
+/// Interface, or Arrow 59, cannot carry).
+#[cfg(feature = "arrow-59")]
+pub fn schema_60_to_59(schema: &Schema) -> Result<arrow_schema_59::Schema> {
+    const LABEL: &str = "60 to 59";
+    let exported = arrow_schema::ffi::FFI_ArrowSchema::try_from(schema)
+        .map_err(|e| arrow_error(LABEL, "export schema", e))?;
+    let moved = unsafe_move::to_59::schema(exported);
+    arrow_schema_59::Schema::try_from(&moved).map_err(|e| arrow_error(LABEL, "import schema", e))
 }
 
-/// Moves an Arrow 58 record batch to Arrow 60 without copying its buffers.
-/// The schema, including its metadata, and the row count are kept (also for
-/// a batch with no columns).
+/// Moves an Arrow 60 record batch to Arrow 59 without copying its buffers. The
+/// schema, including its metadata, and the row count are kept. Only
+/// `krishiv-connectors-lance` may call it (Lance writes).
 ///
 /// # Errors
 /// `INTERNAL_ERROR` if the export, the import or the imported data's full
-/// validation fails.
-pub fn record_batch_58_to_60(batch: &arrow_array_58::RecordBatch) -> Result<RecordBatch> {
-    let schema = Arc::new(schema_58_to_60(batch.schema_ref())?);
-    let data = arrow_array_58::Array::into_data(arrow_array_58::StructArray::from(batch.clone()));
-    let (array, c_schema) =
-        arrow_array_58::ffi::to_ffi(&data).map_err(|e| arrow_error("export batch", e))?;
-    let imported = unsafe_move::array(array, c_schema)?;
-    // Full validation: the import trusts offsets and lengths, and these
-    // batches are metadata-sized, so the check is cheap.
-    imported
-        .validate_full()
-        .map_err(|e| arrow_error("validate batch", e))?;
-    let (_, columns, _) = StructArray::from(imported).into_parts();
-    // Map keys-sorted flags, which Arrow 58's export drops (`sorted`).
-    let columns = columns
-        .into_iter()
-        .zip(schema.fields())
-        .map(|(c, f)| {
-            sorted::retype(c.to_data(), f.data_type())
-                .map(arrow_array::make_array)
-                .map_err(|e| arrow_error("restore map flags", e))
-        })
+/// validation fails; the source's buffers are released then too.
+#[cfg(feature = "arrow-59")]
+pub fn record_batch_60_to_59(batch: &RecordBatch) -> Result<arrow_array_59::RecordBatch> {
+    const LABEL: &str = "60 to 59";
+    let schema = Arc::new(schema_60_to_59(batch.schema_ref())?);
+    let columns = batch
+        .columns()
+        .iter()
+        .map(|column| unsafe_move::to_59::array(column))
         .collect::<Result<Vec<_>>>()?;
-    RecordBatch::try_new_with_options(
+    arrow_array_59::RecordBatch::try_new_with_options(
         schema,
         columns,
-        &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
+        &arrow_array_59::RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
     )
-    .map_err(|e| arrow_error("rebuild batch", e))
+    .map_err(|e| arrow_error(LABEL, "rebuild batch", e))
 }
 
 #[cfg(test)]
@@ -108,7 +206,7 @@ mod tests {
 
     #[test]
     fn a_refused_value_is_an_internal_error_naming_the_step() {
-        let e = super::arrow_error("import schema", "unsupported format string");
+        let e = super::arrow_error("58 to 60", "import schema", "unsupported format string");
         assert_eq!(e.error_class(), ErrorClass::InternalError);
         let text = e.to_string();
         assert!(

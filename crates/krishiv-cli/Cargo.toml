@@ -75,6 +75,8 @@ platform = ["dep:krishiv-client"]
 # Strictly additive (ADR 0027); each forwards to the facade crate.
 iceberg = ["krishiv/iceberg"]
 delta = ["krishiv/delta"]
+# Lance tables (experimental, never on by default).
+lance = ["krishiv/lance"]
 # The Connect server hosts the Python UDF worker pool; the binary runs its sandbox trampoline (P3-T014).
 connect = ["krishiv/connect", "dep:krishiv-udf-pool"]
 # Arrow Flight SQL on the Spark Connect port of `krishiv server` (P3-T101); implies `server`.

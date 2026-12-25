@@ -160,6 +160,8 @@ impl Expander<'_> {
             return Ok(());
         };
         let relation_id = match source {
+            // A Lance table reads its older versions.
+            ReadSource::Files { format, .. } if crate::lance::handles(format) => return Ok(()),
             ReadSource::Files {
                 format,
                 paths,

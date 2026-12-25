@@ -15,7 +15,7 @@ use krishiv_common::secret::OptionValue;
 use krishiv_types::DataType;
 
 use super::{AnalysisError, SparkProfile, SqlFunction};
-use crate::{Expr, FunctionId, FunctionKind, Plan, SourceId, SqlArgs, TableVersion};
+use crate::{Expr, FunctionId, FunctionKind, Plan, SourceId, SqlArgs, TableVersion, TimeTravel};
 
 /// How a relation name was written, for the catalog that loads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,8 +106,8 @@ pub enum TableKind {
     View,
 }
 
-/// The `_metadata` column a file-backed table's scan can add (Spark's
-/// hidden metadata column of file sources).
+/// The hidden metadata columns a table's scan can add: the `_metadata` column of Spark's file
+/// sources, or a table format's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum FileMetadata {
@@ -119,6 +119,9 @@ pub enum FileMetadata {
     Basic,
     /// [`Self::Basic`] and `row_index` (Parquet).
     WithRowIndex,
+    /// No `_metadata`, but lance-spark's `_rowid`, `_rowaddr`, `_fragid`,
+    /// `_row_created_at_version` and `_row_last_updated_at_version`.
+    Lance,
 }
 
 /// The metadata of a table at one version.
@@ -758,6 +761,28 @@ pub trait FileSchemaResolver: Send + Sync {
         paths: &'a [OptionValue],
         options: &'a BTreeMap<String, OptionValue>,
     ) -> BoxFuture<'a, Result<Vec<TableColumn>, KrishivError>>;
+    /// [`Self::infer`] at the version `time_travel` names (`VERSION AS OF`, `TIMESTAMP AS OF`),
+    /// with a constant timestamp already evaluated. The default refuses a read with a clause.
+    ///
+    /// # Errors
+    /// As [`Self::infer`], and when the table has no such version.
+    fn infer_at<'a>(
+        &'a self,
+        format: &'a str,
+        paths: &'a [OptionValue],
+        options: &'a BTreeMap<String, OptionValue>,
+        time_travel: Option<&'a TimeTravel>,
+    ) -> BoxFuture<'a, Result<Vec<TableColumn>, KrishivError>> {
+        if time_travel.is_none() {
+            return self.infer(format, paths, options);
+        }
+        Box::pin(async {
+            Err(KrishivUnsupportedFeature {
+                feature: "time travel on a read by path".to_owned(),
+            }
+            .into())
+        })
+    }
     /// The columns of reading `paths` as `format` with `options` and the
     /// user's `schema` (`spark.read.schema(..)`): nothing is inferred from
     /// the files' contents. As Spark, the data columns are the schema's in
