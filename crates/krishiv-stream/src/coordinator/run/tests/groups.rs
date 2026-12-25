@@ -79,9 +79,13 @@ async fn a_restarts_open_group_is_closed_at_its_newest_durable_epoch() {
     let resumed = new_loop_with(&io, &store, cfg).resume(Resume {
         records: stored_records(&store, 10),
         durable: Some(EpochId(1)),
+        manifests: BTreeMap::from([
+            (EpochId(0), Offsets::from([(split(), off(5))])),
+            (EpochId(1), Offsets::from([(split(), off(9))])),
+        ]),
         ended_splits: BTreeSet::new(),
         cuts: Vec::new(),
-        committed: None,
+        ..Resume::default()
     });
     let Ok(mut run) = resumed else {
         panic!("resume");
@@ -95,6 +99,8 @@ async fn a_restarts_open_group_is_closed_at_its_newest_durable_epoch() {
     assert_eq!(io.writer.commits.load(Ordering::SeqCst), 1);
     let marker = store.get(&marker_path(EpochId(1)));
     assert!(marker.is_some());
+    // The source is told the closed group's positions, from the restored manifests (S0 §6.1).
+    assert_eq!(told(&io), [(1, Some(off(9)))]);
 }
 
 /// A `Stop` read during a restart's first wait ends the wait and commits the group the last run
@@ -111,7 +117,7 @@ async fn a_stop_during_a_restarts_wait_commits_the_open_group() {
         durable: Some(EpochId(1)),
         ended_splits: BTreeSet::new(),
         cuts: Vec::new(),
-        committed: None,
+        ..Resume::default()
     });
     let Ok(mut run) = resumed else {
         panic!("resume");
@@ -141,6 +147,7 @@ async fn a_restart_at_its_last_marker_has_no_group_to_close() {
         ended_splits: BTreeSet::new(),
         cuts: Vec::new(),
         committed: Some(EpochId(0)),
+        ..Resume::default()
     });
     let Ok(mut run) = resumed else {
         panic!("resume");

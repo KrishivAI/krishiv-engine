@@ -166,6 +166,24 @@ pub trait CoordinatorIo: Send + Sync {
         units: &[(ReadUnit, SourceOffset)],
     ) -> Result<SourceOffset, KrishivError>;
 
+    /// Tells `source` that the positions `offsets` of its splits, held by the manifest of
+    /// `epoch`, are committed (S0 §6.1): called after a commit marker is durable, never before,
+    /// and again after a restart, so it must be idempotent. It is dropped when the query fails or
+    /// is cancelled meanwhile; the restart's call makes up for that.
+    ///
+    /// # Errors
+    /// The source's error; the query fails with it.
+    fn source_committed<'a>(
+        &'a self,
+        source: SourceId,
+        epoch: EpochId,
+        offsets: &'a Offsets,
+    ) -> BoxFuture<'a, Result<(), KrishivError>>;
+
+    /// Whether `source`'s committed call destroys what a replay would read (S0 §5.4 step 3a
+    /// (iv)): see [`super::run::LoopConfig::destructive_hold_back`].
+    fn committed_is_destructive(&self, source: SourceId) -> bool;
+
     /// The `foreachBatch` hook, if the query has one (R14).
     fn batch_sink(&self) -> Option<&dyn BatchSinkHook>;
 

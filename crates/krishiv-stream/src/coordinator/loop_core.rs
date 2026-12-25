@@ -18,6 +18,7 @@ use super::epoch::{AckOutcome, EpochTracker};
 use super::io::{BatchSinkHook, CoordinatorEvent, CoordinatorIo};
 use super::retention::{Leaving, Retention};
 use super::run::{CloseOutcome, LoopConfig};
+use super::source_commit::SourceCommits;
 use super::store::{CheckpointStore, CreateOutcome};
 use super::write::{WriteDone, WriteKind, WriteLane};
 use crate::ack::BarrierAck;
@@ -122,6 +123,8 @@ pub(crate) struct LoopCore<'a> {
     pub(crate) ended_splits: BTreeSet<SourceSplit>,
     /// Splits this generation's acks reported found (`new_splits`, R2), not yet in a record.
     pub(crate) found: BTreeSet<SourceSplit>,
+    /// What the sources are told once an epoch is committed (S0 §6.1).
+    pub(crate) source_commits: SourceCommits,
     /// A `Cancel` was read by [`LoopCore::race`]: the caller's loop ends as cancelled.
     pub(crate) cancelled: bool,
     /// A `Stop` was read: no later epoch starts.
@@ -162,6 +165,7 @@ impl<'a> LoopCore<'a> {
             released: BTreeSet::new(),
             ended_splits: BTreeSet::new(),
             found: BTreeSet::new(),
+            source_commits: SourceCommits::default(),
             cancelled: false,
             stopping: false,
             close: CloseOutcome {
@@ -610,6 +614,39 @@ impl<'a> LoopCore<'a> {
             let _dropped_outcome = call.await;
         }
         stop.map_or(Ok(None), Err)
+    }
+
+    /// Tells every source that `epoch` is committed (S0 §6.1), after its marker is durable. The
+    /// calls are idempotent and a restart repeats them, so a failure or a `Cancel` (`Ok(None)`)
+    /// may drop one.
+    pub(crate) async fn source_committed(
+        &mut self,
+        epoch: EpochId,
+    ) -> Result<Option<()>, KrishivError> {
+        let io = self.io;
+        for source in self.config.sources.clone() {
+            let held_back =
+                self.config.destructive_hold_back && io.committed_is_destructive(source);
+            let Some((manifest, offsets)) = self.source_commits.due(epoch, source, held_back)
+            else {
+                continue;
+            };
+            raced!(
+                self,
+                io.source_committed(source, manifest, &offsets),
+                Ok(None)
+            );
+        }
+        self.source_commits.told(epoch);
+        Ok(Some(()))
+    }
+
+    /// The restart's repeat of the newest committed epoch's calls, once.
+    pub(crate) async fn repeat_source_committed(&mut self) -> Result<Option<()>, KrishivError> {
+        match self.source_commits.take_repeat() {
+            Some(epoch) => self.source_committed(epoch).await,
+            None => Ok(Some(())),
+        }
     }
 
     /// Checks a finished write: only `Created` goes on (R13).
