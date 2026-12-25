@@ -56,6 +56,10 @@ fn main() -> ExitCode {
         ["docs-mv-reasons", "--check"] => xtask::docs_mv_reasons::run(&workspace_root(), true),
         ["connect-coverage"] => xtask::connect_coverage::run(&workspace_root(), false),
         ["connect-coverage", "--check"] => xtask::connect_coverage::run(&workspace_root(), true),
+        ["docs-compat", "--versions"] => xtask::compat_versions::run(&workspace_root(), false),
+        ["docs-compat", "--versions", "--check"] => {
+            xtask::compat_versions::run(&workspace_root(), true)
+        }
         ["docs-compat", flags @ ..] => compat::run(&workspace_root(), flags),
         ["compat-summary", flags @ ..] => xtask::compat_summary::run(&workspace_root(), flags),
         ["quarantine", flags @ ..] => quarantine::run(&workspace_root(), flags),
