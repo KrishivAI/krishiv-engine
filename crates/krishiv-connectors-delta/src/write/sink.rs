@@ -1163,7 +1163,8 @@ fn global_of(global: &GlobalState) -> Result<&WriteGlobal, KrishivError> {
 pub(crate) enum Failure {
     /// Before its commit, or its commit surely did not land: the files are deleted.
     NotCommitted(KrishivError),
-    /// The commit may have landed: the files stay.
+    /// The files are not the handler's to delete: the commit may have landed, or the committer
+    /// has already settled them.
     Unknown(KrishivError),
 }
 
@@ -1588,15 +1589,11 @@ impl DeltaWriteSink {
             .map_err(Failure::NotCommitted)?;
         // The deletion vector files of a merge-on-read change are this attempt's files too.
         part.files.extend(g.release_writers());
-        let files = part.files.clone();
+        // The committer deletes the files that no commit can hold.
         let outcome = committer
             .commit(key, vec![part], read)
             .await
-            .map_err(Failure::Unknown)?;
-        if outcome.committed.deduplicated {
-            // An earlier attempt of this statement committed: this one's files are orphans.
-            delete_files(&g.engine, &files).await;
-        }
+            .map_err(|f| Failure::Unknown(f.error))?;
         Ok(outcome.committed.deduplicated)
     }
 }

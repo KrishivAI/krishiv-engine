@@ -668,6 +668,14 @@ SQLSTATE `53400`.
 Cannot start a new operation: <limitName> allows at most <limit> live operations per session. Wait for one to finish or release it (ReleaseExecute, or interrupt it in the client), or raise "<limitName>".
 ~~~
 
+## KRISHIV_PREPARED_COMMIT_CORRUPT
+
+SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+A prepared Delta commit cannot be read: <reason>. Its bytes are damaged or were not written by Krishiv; nothing was committed from them.
+~~~
+
 ## KRISHIV_PYTHON_ARTIFACT_REFUSED
 
 SQLSTATE `22023`.

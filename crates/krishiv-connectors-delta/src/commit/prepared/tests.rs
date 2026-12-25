@@ -13,7 +13,10 @@ use krishiv_io::{IoConfig, IoScheduler, StoreId};
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use url::Url;
 
+use krishiv_common::error::ErrorClass;
+
 use super::*;
+use crate::commit::hook_store::HookStore;
 use crate::engine::eval::create_many;
 use crate::engine::pool::LogPool;
 use crate::engine::{DeltaEngine, DeltaLimits, KrishivEngineData};
@@ -22,6 +25,7 @@ pub(crate) struct Env {
     pub(crate) engine: DeltaEngine,
     pub(crate) rt: tokio::runtime::Runtime,
     pub(crate) dir: PathBuf,
+    hooks: Arc<HookStore>,
     _tmp: tempfile::TempDir,
 }
 
@@ -52,7 +56,8 @@ impl Env {
             .unwrap();
         let sched = IoScheduler::new(IoConfig::default());
         let id = StoreId::new("file");
-        sched.register_whole_listing_store(id.clone(), Arc::new(crate::TestLocalStore::new()) as _);
+        let hooks = HookStore::new(Arc::new(crate::TestLocalStore::new()));
+        sched.register_whole_listing_store(id.clone(), Arc::clone(&hooks) as _);
         let process: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
         sched.attach_memory(&process);
         let pool: &'static LogPool = Box::leak(Box::new(LogPool::new(2)));
@@ -70,8 +75,15 @@ impl Env {
             engine,
             rt,
             dir,
+            hooks,
             _tmp: tmp,
         }
+    }
+
+    /// The put of the commit file of `version` fails; the file is written all the same when `lands`.
+    pub(crate) fn fail_commit(&self, version: u64, lands: bool) {
+        let name = format!("_delta_log/{version:020}.json");
+        self.hooks.on_put(&name, lands, || {});
     }
 
     pub(crate) fn snapshot(&self) -> SnapshotRef {
@@ -252,7 +264,15 @@ fn full(env: &Env, snapshot: &SnapshotRef) -> PreparedCommit {
     part(staged, snapshot)
 }
 
-/// `bytes` with the header changed by `edit`.
+/// `bytes` with the checksum its other bytes have.
+fn sealed(mut bytes: Vec<u8>) -> Vec<u8> {
+    let end = bytes.len() - CHECKSUM;
+    let sum = crc32c(&bytes[..end]);
+    bytes[end..].copy_from_slice(&sum.to_le_bytes());
+    bytes
+}
+
+/// `bytes` with the header changed by `edit`, and a checksum that fits.
 fn with_header(bytes: &[u8], edit: impl FnOnce(&mut Value)) -> Vec<u8> {
     let length = u64::from_le_bytes(bytes[8..PREFIX].try_into().unwrap());
     let end = PREFIX + usize::try_from(length).unwrap();
@@ -263,7 +283,7 @@ fn with_header(bytes: &[u8], edit: impl FnOnce(&mut Value)) -> Vec<u8> {
     out.extend_from_slice(&(header.len() as u64).to_le_bytes());
     out.extend_from_slice(&header);
     out.extend_from_slice(&bytes[end..]);
-    out
+    sealed(out)
 }
 
 #[test]
@@ -283,7 +303,9 @@ fn a_part_survives_its_bytes() {
             output: Some(7),
         }
     );
-    let read = PreparedCommit::from_bytes(&part.to_bytes().unwrap()).unwrap();
+    let mut read = PreparedCommit::from_bytes(&part.to_bytes().unwrap()).unwrap();
+    assert!(read.recovered && !part.recovered);
+    read.recovered = false;
     assert_eq!(format!("{read:?}"), format!("{part:?}"));
 }
 
@@ -321,13 +343,58 @@ fn bad_bytes_are_refused() {
     }
     let mut longer = bytes.clone();
     longer.push(0);
-    refused(PreparedCommit::from_bytes(&longer), "bytes follow");
+    refused(PreparedCommit::from_bytes(&longer), "checksum");
+    refused(PreparedCommit::from_bytes(&sealed(longer)), "bytes follow");
     let operation = with_header(&bytes, |h| h["operation"] = json!("OPTIMIZE"));
     refused(PreparedCommit::from_bytes(&operation), "operation");
-    let selection = with_header(&bytes, |h| {
-        h["removes"][0]["selection"] = json!(vec![true; 1000]);
-    });
-    refused(PreparedCommit::from_bytes(&selection), "selection");
+    for (kind, selected) in [("removes", 0), ("removes", 1000), ("dv_updates", 0)] {
+        let selection = with_header(&bytes, |h| {
+            h[kind][0]["selection"] = json!(vec![true; selected]);
+        });
+        refused(PreparedCommit::from_bytes(&selection), "selection");
+    }
+}
+
+#[test]
+fn one_changed_bit_is_refused() {
+    let env = Env::new();
+    let snapshot = env.snapshot();
+    let bytes = full(&env, &snapshot).to_bytes().unwrap();
+    // The header, the batches and the checksum itself. The magic and the version, which come
+    // before the checksum's check, have their own errors.
+    for at in (8..bytes.len()).step_by(97).chain([bytes.len() - 1]) {
+        let mut damaged = bytes.clone();
+        damaged[at] ^= 1;
+        let error = PreparedCommit::from_bytes(&damaged).expect_err("refused");
+        assert_eq!(
+            error.error_class(),
+            ErrorClass::KrishivPreparedCommitCorrupt,
+            "byte {at}: {error}"
+        );
+        assert!(error.to_string().contains("checksum"), "byte {at}: {error}");
+    }
+}
+
+#[test]
+fn an_unknown_header_field_is_ignored() {
+    let env = Env::new();
+    let snapshot = env.snapshot();
+    let bytes = full(&env, &snapshot).to_bytes().unwrap();
+    let later = with_header(&bytes, |h| h["later"] = json!({"x": 1}));
+    let (read, plain) = (
+        PreparedCommit::from_bytes(&later).unwrap(),
+        PreparedCommit::from_bytes(&bytes).unwrap(),
+    );
+    assert_eq!(format!("{read:?}"), format!("{plain:?}"));
+}
+
+#[test]
+fn a_selection_unlike_its_rows_is_not_written() {
+    let env = Env::new();
+    let snapshot = env.snapshot();
+    let mut part = full(&env, &snapshot);
+    part.removes[0].selection.push(false);
+    refused(part.to_bytes(), "selection");
 }
 
 #[test]
@@ -338,7 +405,10 @@ fn hostile_lengths_and_batches_are_refused() {
     // A length is compared with the bytes there are before anything is read or allocated.
     let mut header = bytes.clone();
     header[8..PREFIX].copy_from_slice(&u64::MAX.to_le_bytes());
-    refused(PreparedCommit::from_bytes(&header), "cannot be read");
+    refused(
+        PreparedCommit::from_bytes(&sealed(header)),
+        "cannot be read",
+    );
     let batch = with_header(&bytes, |h| h["adds"][0] = json!(1_u64 << 60));
     refused(PreparedCommit::from_bytes(&batch), "cut short");
     // The same length, but no Arrow stream.
@@ -347,7 +417,10 @@ fn hostile_lengths_and_batches_are_refused() {
     for fill in [0x00, 0x7f, 0xff] {
         let mut garbage = bytes.clone();
         garbage[start..].fill(fill);
-        refused(PreparedCommit::from_bytes(&garbage), "cannot be read");
+        refused(
+            PreparedCommit::from_bytes(&sealed(garbage)),
+            "cannot be read",
+        );
     }
 }
 
@@ -424,11 +497,21 @@ fn two_parts_cannot_change_one_file() {
     let env = Env::new();
     let snapshot = env.snapshot();
     let mut a = part(staged("w", "p=a/x.parquet", 3), &snapshot);
-    let mut b = a.clone();
+    let mut b = part(staged("w", "p=a/y.parquet", 1), &snapshot);
+    // The same part twice.
+    refused(
+        merge(vec![a.clone(), a.clone()], &snapshot),
+        "add the same file",
+    );
     a.removes = vec![env.first_file(&snapshot)];
     b.dv_updates = vec![env.first_file(&snapshot)];
-    refused(merge(vec![a.clone(), b], &snapshot), "the same file");
-    let other = part(staged("w", "p=a/y.parquet", 1), &snapshot);
+    refused(merge(vec![a.clone(), b], &snapshot), "change the same file");
+    let mut other = part(staged("w", "p=a/y.parquet", 1), &snapshot);
+    let dv = full(&env, &snapshot).dv_descriptors;
+    (a.dv_descriptors, other.dv_descriptors) = (dv.clone(), dv);
+    let both = vec![a.clone(), other.clone()];
+    refused(merge(both, &snapshot), "one file a deletion vector");
+    other.dv_descriptors.clear();
     merge(vec![a, other], &snapshot).unwrap();
 }
 

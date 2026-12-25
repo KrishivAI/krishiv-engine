@@ -4,13 +4,18 @@
 //!
 //! A [`PreparedCommit`] holds the staged actions, the metadata they were written against, the
 //! files they need (for a live abort) and the task's counts. The read set, the write id and the
-//! idempotency key belong to the commit, not to a part, and are arguments of the commit.
+//! idempotency key belong to the commit, not to a part, and are arguments of the commit; so
+//! will a stream's identity and epoch. Whoever stores a part stores its commit's key beside it.
 //!
 //! # Encoding
 //! The magic `KDPC`, the format version (`u32`), the header's length (`u64`; both little
-//! endian), a JSON header, then one Arrow IPC stream per batch in the header's order, whose
-//! lengths the header holds. A new version reads the one before it. A count the bytes do not
-//! hold is unknown, never 0.
+//! endian), a JSON header, one Arrow IPC stream per batch in the header's order, whose lengths
+//! the header holds, then the CRC32C of all of it (`u32`, little endian).
+//!
+//! A new version reads the one before it. A reader ignores a header field it does not know, so a
+//! field may be added under the same version only when a commit without it is still the right
+//! commit; one that changes what is committed needs a new version, never a default. A count the
+//! bytes do not hold (`rows: null`) is unknown, never 0.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -19,13 +24,16 @@ use arrow_ipc::reader::StreamReader;
 use arrow_ipc::writer::StreamWriter;
 use delta_kernel::SnapshotRef;
 use delta_kernel::actions::deletion_vector::DeletionVectorDescriptor;
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::checksum::crc32c;
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivPreparedCommitCorrupt, KrishivUnsupportedFeature,
+};
 use object_store::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::actions::{CdcFile, TableActions};
-use super::run::remove_actions;
+use super::run::{remove_actions, strings};
 use super::{CommitOperation, ReadSet, StagedCommit, StagedRemoves};
 
 const MAGIC: &[u8; 4] = b"KDPC";
@@ -33,6 +41,8 @@ const MAGIC: &[u8; 4] = b"KDPC";
 const FORMAT_VERSION: u32 = 1;
 /// The magic, the version and the header's length.
 const PREFIX: usize = 16;
+/// The checksum at the end.
+const CHECKSUM: usize = 4;
 
 type Pairs = Vec<(String, Option<String>)>;
 
@@ -113,8 +123,9 @@ impl TaskCounts {
     }
 }
 
-/// What one task staged for a commit.
-#[derive(Debug, Clone)]
+/// What one task staged for a commit. Not `Clone`: a part is committed or aborted once.
+#[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct PreparedCommit {
     table: String,
     /// The table's `metaData` the files were written against.
@@ -131,6 +142,9 @@ pub(crate) struct PreparedCommit {
     /// The files the task wrote (store paths).
     pub(crate) files: Vec<Path>,
     pub(crate) counts: TaskCounts,
+    /// Read back from bytes: an earlier try may have committed it, so its files may be live.
+    /// Not encoded.
+    pub(crate) recovered: bool,
 }
 
 impl PreparedCommit {
@@ -184,6 +198,7 @@ impl PreparedCommit {
             user_metadata,
             files,
             counts,
+            recovered: false,
         };
         let key = CommitKey::Batch {
             write_id,
@@ -254,13 +269,21 @@ impl PreparedCommit {
         self.adds.extend(part.adds);
         self.removes.extend(part.removes);
         self.dv_updates.extend(part.dv_updates);
-        self.dv_descriptors.extend(part.dv_descriptors);
+        for (path, descriptor) in part.dv_descriptors {
+            if self.dv_descriptors.insert(path, descriptor).is_some() {
+                return Err(internal(
+                    "two prepared parts of one Delta commit give one file a deletion vector",
+                ));
+            }
+        }
         self.cdc.extend(part.cdc);
         self.files.extend(part.files);
+        self.recovered |= part.recovered;
         Ok(())
     }
 
-    /// Two parts that change one file would each lose the other's change.
+    /// Two parts that change one file would each lose the other's change, and a file added twice
+    /// is counted twice (the same part given twice).
     fn check_files_once(&self) -> Result<(), KrishivError> {
         let mut seen = HashSet::new();
         for rows in self.removes.iter().chain(&self.dv_updates) {
@@ -272,10 +295,25 @@ impl PreparedCommit {
                 }
             }
         }
+        let mut added = HashSet::new();
+        for batch in &self.adds {
+            let paths = batch
+                .column_by_name("path")
+                .ok_or_else(|| internal("a prepared Delta commit's add rows have no path"))?;
+            for path in strings(paths)? {
+                if !added.insert(path) {
+                    return Err(internal(
+                        "two prepared parts of one Delta commit add the same file",
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 
-    /// The part as bytes another process can read.
+    /// The part as bytes another process can read. Once they are handed on, the part itself must
+    /// not be committed or aborted here too: this value still counts as fresh, and its files
+    /// would be deleted under the other process's commit.
     #[cfg_attr(not(test), expect(dead_code, reason = "for the Delta streaming sink"))]
     pub(crate) fn to_bytes(&self) -> Result<Vec<u8>, KrishivError> {
         let mut blobs = Vec::new();
@@ -291,6 +329,9 @@ impl PreparedCommit {
         let mut selected = |rows: &[StagedRemoves]| {
             rows.iter()
                 .map(|r| {
+                    if r.selection.len() != r.scan_rows.num_rows() {
+                        return Err(encoding("a selection is not as long as its rows"));
+                    }
                     Ok(Selected {
                         length: write(&r.scan_rows)?,
                         selection: r.selection.clone(),
@@ -318,12 +359,13 @@ impl PreparedCommit {
             counts: self.counts,
         };
         let header = serde_json::to_vec(&header).map_err(encoding)?;
-        let mut out = Vec::with_capacity(PREFIX + header.len() + blobs.len());
+        let mut out = Vec::with_capacity(PREFIX + header.len() + blobs.len() + CHECKSUM);
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
         out.extend_from_slice(&(header.len() as u64).to_le_bytes());
         out.extend_from_slice(&header);
         out.extend_from_slice(&blobs);
+        out.extend_from_slice(&crc32c(&out).to_le_bytes());
         Ok(out)
     }
 
@@ -348,6 +390,17 @@ impl PreparedCommit {
                 .into());
             }
         }
+        // After the version, which says that the last bytes are a checksum.
+        let (body, stored) = rest
+            .split_last_chunk::<CHECKSUM>()
+            .ok_or_else(|| corrupt("it is cut short"))?;
+        rest = body;
+        let (summed, _) = bytes.split_at(bytes.len() - CHECKSUM);
+        if crc32c(summed) != u32::from_le_bytes(*stored) {
+            return Err(corrupt(
+                "it is cut short or damaged (its checksum does not match)",
+            ));
+        }
         let length = u64::from_le_bytes(array(take(&mut rest, 8)?)?);
         let length = usize::try_from(length).map_err(corrupt)?;
         let header: Header = serde_json::from_slice(take(&mut rest, length)?).map_err(corrupt)?;
@@ -360,8 +413,8 @@ impl PreparedCommit {
             rows.into_iter()
                 .map(|r| {
                     let scan_rows = read_batch(take(&mut rest, r.length)?)?;
-                    if r.selection.len() > scan_rows.num_rows() {
-                        return Err(corrupt("a selection is longer than its rows"));
+                    if r.selection.len() != scan_rows.num_rows() {
+                        return Err(corrupt("a selection is not as long as its rows"));
                     }
                     Ok(StagedRemoves {
                         scan_rows,
@@ -397,11 +450,12 @@ impl PreparedCommit {
                 .map(|p| Path::parse(p).map_err(corrupt))
                 .collect::<Result<_, _>>()?,
             counts: header.counts,
+            recovered: true,
         })
     }
 }
 
-/// The JSON header. A field added later needs a default or a new [`FORMAT_VERSION`].
+/// The JSON header. The module's "Encoding" says when a new field needs a new [`FORMAT_VERSION`].
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Header {
@@ -504,7 +558,8 @@ fn number(text: &str) -> Option<u64> {
 }
 
 /// The metrics both parts have: counts summed, times (the parts run side by side) the longest.
-/// One that a part lacks is unknown for the commit and left out.
+/// One that a part lacks, or that is not a whole number, is unknown for the commit and left out:
+/// the commitInfo of several parts may hold fewer metrics than that of one.
 fn sum_metrics(a: &Pairs, b: &Pairs) -> Pairs {
     a.iter()
         .filter_map(|(name, value)| {
@@ -545,7 +600,10 @@ fn read_batch(bytes: &[u8]) -> Result<RecordBatch, KrishivError> {
 }
 
 fn corrupt(why: impl std::fmt::Display) -> KrishivError {
-    internal(&format!("a prepared Delta commit cannot be read: {why}"))
+    KrishivPreparedCommitCorrupt {
+        reason: why.to_string(),
+    }
+    .into()
 }
 
 fn encoding(why: impl std::fmt::Display) -> KrishivError {
