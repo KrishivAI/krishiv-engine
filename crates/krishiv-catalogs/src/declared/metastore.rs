@@ -40,7 +40,7 @@ use krishiv_session::catalog_registry::{
 use krishiv_types::DataType;
 
 use super::file_scan::{open_delta, open_parquet, unsupported};
-use super::iceberg_ddl::{block_on, on_io, refused};
+use super::iceberg_ddl::refused;
 use super::metastore_ddl::MetastoreDdl;
 use super::quoted;
 use super::table::on_io;

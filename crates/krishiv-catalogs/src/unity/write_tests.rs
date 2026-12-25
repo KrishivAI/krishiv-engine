@@ -158,7 +158,7 @@ fn a_server_error_is_sent_once_and_bad_names_send_nothing() {
     let caller = RestCaller::server();
     assert!(matches!(
         client.create_schema_as(&caller, "s1", None),
-        Err(UcWriteError::Failed(_))
+        Err(UcWriteError::Unclear(_))
     ));
     assert_eq!(server.seen().len(), 1, "a 5xx must never be resent");
     for bad in ["", "..", "a/b"] {

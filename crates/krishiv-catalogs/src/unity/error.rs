@@ -36,13 +36,14 @@ pub enum UnityError {
     Limit(UnityLimit),
     /// The server answered with a redirect, which is never followed.
     Redirect(u16),
-    /// The server answered with an error status; `code` and `message` are the body's `error_code` and `message`.
+    /// The server answered with an error status; `code` and `message` are the body's `error_code` and `message`, or the
+    /// `error.type` and `error.message` of the Delta API's form.
     Status {
         /// The HTTP status.
         status: u16,
-        /// The body's `error_code`, when it had one.
+        /// The body's `error_code` or `error.type`, when it had one.
         code: Option<String>,
-        /// The body's `message`, when it had one (log only).
+        /// The body's `message` or `error.message`, when it had one (log only).
         message: Option<String>,
     },
     /// The response is not what the API says (bad JSON, a missing field, a compressed body, a listing that repeats
