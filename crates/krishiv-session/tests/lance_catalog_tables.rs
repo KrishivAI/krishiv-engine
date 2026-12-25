@@ -324,8 +324,6 @@ fn writes_and_ddl_of_a_lance_table_are_refused() {
         format!("CREATE TABLE n USING lance COMMENT 'c' LOCATION '{at}'"),
         format!("CREATE TABLE n USING lance LOCATION '{at}' TBLPROPERTIES ('a' = 'b')"),
         format!("CREATE TABLE n USING lance OPTIONS (version '1') LOCATION '{at}'"),
-        "INSERT INTO t VALUES (3)".to_owned(),
-        "INSERT OVERWRITE t VALUES (3)".to_owned(),
         "TRUNCATE TABLE t".to_owned(),
     ] {
         let e = error(&s, &statement);

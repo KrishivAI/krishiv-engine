@@ -55,12 +55,20 @@ impl Session {
                 {
                     return Err(delta_write_refused(name.quoted(), operation));
                 }
-                // DELETE, UPDATE and MERGE write a Lance table through its row-level table; the
-                // metadata `ALTER`s never reach here (`lance_alterable`).
+                // INSERT writes a Lance table through its writer (`insert_lance`), DELETE, UPDATE and
+                // MERGE through its row-level table; the metadata `ALTER`s never reach here
+                // (`lance_alterable`).
                 #[cfg(feature = "lance")]
                 if access == Access::Write
                     && is_lance_table(&table)
-                    && !matches!(operation, "DELETE" | "UPDATE TABLE" | "MERGE INTO TABLE")
+                    && !matches!(
+                        operation,
+                        "INSERT"
+                            | "INSERT OVERWRITE"
+                            | "DELETE"
+                            | "UPDATE TABLE"
+                            | "MERGE INTO TABLE"
+                    )
                 {
                     return Err(lance_write_refused(name.quoted(), operation));
                 }
@@ -392,6 +400,10 @@ impl Session {
         let delta = is_delta_table(table);
         #[cfg(not(feature = "delta"))]
         let delta = false;
+        #[cfg(feature = "lance")]
+        let lance = is_lance_table(table);
+        #[cfg(not(feature = "lance"))]
+        let lance = false;
         let reads_target = crate::catalog::reads_stored_table(
             analysis.analyzed.plan.root(),
             &name.namespace,
@@ -500,9 +512,11 @@ impl Session {
         // overwrites one too when the overwrite is dynamic (`DataSourceAnalysis` checks
         // `verifyNotReadPath` only without `dynamicPartitionOverwrite`): it replaces only the
         // partitions written, at commit, after the read (`DirectoryWrite::begin` deletes nothing then).
+        // A Lance table is read at one version and its older files stay, so it may be overwritten too.
         let dynamic = overwrite && table.is_partitioned() && replacing.is_none();
         if overwrite
             && !delta
+            && !lance
             && !dynamic
             && target.declared.is_none()
             && crate::catalog::reads_stored_table(
@@ -625,6 +639,31 @@ impl Session {
             let written = self
                 .insert_delta(name, table, &df, target, reads_target)
                 .await;
+            self.state.catalog.store.bump();
+            self.forget_column_stats(name);
+            self.forget_cached(name);
+            return written
+                .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment));
+        }
+        #[cfg(feature = "lance")]
+        if lance {
+            let mut options: BTreeMap<String, OptionValue> = target
+                .sql_options
+                .iter()
+                .map(|(k, v)| (k.clone(), OptionValue::from_user(k, v)))
+                .collect();
+            if let Some(writer) = target.options {
+                options.extend(writer.iter().map(|(k, v)| (k.clone(), v.clone())));
+            }
+            // A key given as a secret is refused, never dropped.
+            crate::session::writes::write_idempotency_key(&self.state.runtime.config, &options)?;
+            if dry {
+                return Ok(());
+            }
+            let written = self
+                .insert_lance(table, &df, overwrite, &options, &name.quoted())
+                .await;
+            // The rows may be committed even when the write failed late.
             self.state.catalog.store.bump();
             self.forget_column_stats(name);
             self.forget_cached(name);
@@ -906,6 +945,10 @@ impl Session {
                     return Err(krishiv_common::error::LegacyErrorTemp1158 {}.into());
                 }
                 let table = self.table_for_write(&name, "INSERT", &env)?;
+                #[cfg(feature = "lance")]
+                if is_lance_table(&table) {
+                    return Err(lance_write_refused(name.quoted(), "saveAsTable"));
+                }
                 // Spark refuses an append whose format, schema, partitioning or bucketing differs from
                 // the table's (`PreprocessTableCreation`), in this order: 1159, 1161, 1162, 1163, 1164.
                 // The writer's source is compared always: a writer that names none uses

@@ -22,7 +22,8 @@ spark.sql("SELECT id FROM lance.`/data/people.lance` VERSION AS OF 1").show()
 | `CREATE TEMPORARY VIEW v USING lance OPTIONS (path 'path')` | yes |
 | Time travel | yes, see [below](#time-travel) |
 | `df.write.format("lance").save(path)` | yes, one table version per write |
-| SQL `INSERT INTO`, `TRUNCATE`, `CREATE TABLE ... AS SELECT`, `saveAsTable` | not supported yet; write with `df.write` |
+| `INSERT INTO`, `INSERT OVERWRITE`, `insertInto`, `writeTo(t).append()` | yes, one table version per statement, on a declared table; by path, write with `df.write` |
+| `TRUNCATE`, `CREATE TABLE ... AS SELECT`, `saveAsTable`, `writeTo(t).create()` and `.replace()` | not supported yet |
 | `UPDATE`, `DELETE` | yes, one commit per statement, on a declared table and by path (`` UPDATE lance.`path` SET ... ``) |
 | `MERGE INTO` | not supported yet |
 | `ALTER TABLE`: add, rename, move and drop columns, change comments, set and unset properties | yes, for a table declared with `CREATE TABLE t USING lance LOCATION 'path'`. A column's type, a default and the location cannot change (`UNSUPPORTED_FEATURE.TABLE_OPERATION`) |

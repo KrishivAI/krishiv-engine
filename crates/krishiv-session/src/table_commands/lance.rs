@@ -2,7 +2,7 @@
 //! Lance tables in DDL (design/lance.md section 9, row 9): `CREATE TABLE t [(columns)] USING lance
 //! LOCATION 'p'` over an existing Lance table, `CREATE TEMPORARY VIEW v USING lance OPTIONS
 //! (path 'p')`, and the refusal by name of the writes and DDL a Lance table does not take (its
-//! `ALTER`s are in `lance_alter.rs`).
+//! `ALTER`s are in `lance_alter.rs`, its `INSERT`s in `lance_writes.rs`).
 //!
 //! The catalog keeps the columns the table had at `CREATE`, but a query reads them from the
 //! table's manifest ([`Session::with_manifest_columns`], `QueryCatalog::load_table`).
