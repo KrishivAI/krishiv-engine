@@ -130,6 +130,10 @@ impl TableProvider for Target {
         }
     }
 
+    fn identity(&self) -> Option<krishiv_exec::planner::TableIdentity> {
+        self.table.identity()
+    }
+
     fn row_level(&self, op: RowLevelOperation) -> Option<Arc<dyn RowLevelTable>> {
         (op == self.op).then(|| Arc::clone(&self.table))
     }

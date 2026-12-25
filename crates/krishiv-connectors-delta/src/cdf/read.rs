@@ -46,6 +46,8 @@ pub struct ChangeFeed {
     start: u64,
     end: u64,
     schema: SchemaRef,
+    /// The table's `metaData.id`.
+    table_id: Arc<str>,
 }
 
 impl ChangeFeed {
@@ -89,6 +91,7 @@ impl ChangeFeed {
             start: opened.start,
             end: opened.end,
             schema: Arc::new(Schema::new(fields)),
+            table_id: opened.table_id,
         })
     }
 
@@ -119,6 +122,11 @@ impl ChangeFeed {
     #[must_use]
     pub fn end(&self) -> u64 {
         self.end
+    }
+
+    /// Which table the feed reads, at [`Self::end`].
+    pub(crate) fn identity(&self) -> krishiv_exec::planner::TableIdentity {
+        crate::table::identity_of(&self.engine, &self.table_id, self.end)
     }
 
     /// The table as errors name it.
@@ -292,6 +300,8 @@ struct Opened {
     schema: Arc<StructType>,
     start: u64,
     end: u64,
+    /// The latest snapshot's `metaData.id`.
+    table_id: Arc<str>,
 }
 
 /// The checks and the kernel's `TableChanges`, on the log pool.
@@ -349,6 +359,7 @@ fn open_on_pool(
             changes: Some(changes),
             start: first,
             end,
+            table_id: latest.table_configuration().metadata().id().into(),
         }),
         Err(err) => match err.without_backtrace() {
             KernelError::ChangeDataFeedUnsupported(_) => {
@@ -376,6 +387,7 @@ fn empty(latest: &Snapshot, start: u64, label: &str) -> Result<Opened, KrishivEr
         schema: Arc::new(schema),
         start,
         end: start.saturating_sub(1),
+        table_id: latest.table_configuration().metadata().id().into(),
     })
 }
 

@@ -37,6 +37,8 @@ pub(crate) enum FillKind {
         fallback: SchemaRef,
         reads_files: bool,
         tables: Vec<String>,
+        /// Which version of which table the query reads.
+        reads: Arc<[crate::events::ReadIdentity]>,
         /// The cache's invalidation generation before the query was analyzed.
         generation: u64,
         /// The query's own `krishiv.cache.maxBytes`.
@@ -71,6 +73,7 @@ impl CacheFill {
                 fallback,
                 reads_files,
                 tables,
+                reads,
                 generation,
                 cap,
                 disk,
@@ -83,6 +86,7 @@ impl CacheFill {
                 fallback,
                 reads_files,
                 tables,
+                reads,
                 batches: Vec::new(),
                 bytes: 0,
                 cap,
@@ -140,6 +144,7 @@ pub(super) struct FillStream {
     pub(super) fallback: SchemaRef,
     pub(super) reads_files: bool,
     pub(super) tables: Vec<String>,
+    pub(super) reads: Arc<[crate::events::ReadIdentity]>,
     pub(super) batches: Vec<RecordBatch>,
     /// Bytes of `batches`.
     pub(super) bytes: usize,
@@ -235,6 +240,7 @@ impl futures::Stream for FillStream {
                     batches: std::mem::take(&mut this.batches),
                     reads_files: this.reads_files,
                     tables: std::mem::take(&mut this.tables),
+                    reads: Arc::clone(&this.reads),
                 };
                 let limits = crate::cache::FillLimits {
                     generation: this.generation,

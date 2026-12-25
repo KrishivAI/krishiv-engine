@@ -1347,6 +1347,8 @@ impl DataFrame {
                     generation: a.env.cache_generation,
                     cap: a.env.cache_cap,
                     claim,
+                    // Planned above: what its scans read.
+                    reads: a.env.used.identities().into(),
                     tables: {
                         let cased = a.env.analysis.conf.case_sensitive;
                         let mut tables = crate::cache::read_tables(a.analyzed.plan.root(), cased);

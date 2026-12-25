@@ -51,6 +51,7 @@ pub(crate) use declared::confined_inputs;
 mod declared_tests;
 mod file_tables;
 mod global_views;
+mod identities;
 pub(crate) use self::global_views::{GlobalViewSets, GlobalViews};
 use self::global_views::{is_global_pin, is_shared_name};
 mod key_facts;
@@ -343,7 +344,12 @@ impl FileScans {
 }
 
 /// A snapshot pinned by hidden name, and how many actions pinned it.
-type Pinned = (Arc<dyn TableProvider>, usize);
+struct Pinned {
+    table: Arc<dyn TableProvider>,
+    /// What the snapshot was filled from.
+    reads: Arc<[crate::events::ReadIdentity]>,
+    actions: usize,
+}
 
 /// The session catalog as one query sees it: the catalog resolver and the
 /// table providers of its scans.
@@ -479,13 +485,22 @@ impl QueryCatalog {
     }
 
     /// Keeps the snapshot `table` for this query's scans of the hidden `name`.
-    pub(crate) fn pin_cached(&self, name: String, table: Arc<dyn TableProvider>) {
+    pub(crate) fn pin_cached(
+        &self,
+        name: String,
+        table: Arc<dyn TableProvider>,
+        reads: Arc<[crate::events::ReadIdentity]>,
+    ) {
         let mut pinned = self.pinned.lock().unwrap_or_else(PoisonError::into_inner);
-        let slot = pinned
-            .entry(name)
-            .or_insert_with(|| (Arc::clone(&table), 0));
-        slot.0 = table;
-        slot.1 += 1;
+        let actions = pinned.get(&name).map_or(0, |p| p.actions) + 1;
+        pinned.insert(
+            name,
+            Pinned {
+                table,
+                reads,
+                actions,
+            },
+        );
     }
 
     /// Lets go of one pin of the hidden `name` ([`Self::pin_cached`]); the
@@ -493,8 +508,8 @@ impl QueryCatalog {
     pub(crate) fn unpin_cached(&self, name: &str) {
         let mut pinned = self.pinned.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(slot) = pinned.get_mut(name) {
-            slot.1 = slot.1.saturating_sub(1);
-            if slot.1 == 0 {
+            slot.actions = slot.actions.saturating_sub(1);
+            if slot.actions == 0 {
                 pinned.remove(name);
             }
         }
@@ -1489,7 +1504,7 @@ impl TableProviderResolver for QueryCatalog {
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .get(last)
-                        .map(|(table, _)| Arc::clone(table));
+                        .map(|p| Arc::clone(&p.table));
                     if let Some(cached) = pinned.or_else(|| self.cache.table(last)) {
                         return Ok(cached);
                     }

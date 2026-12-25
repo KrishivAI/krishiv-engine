@@ -246,6 +246,10 @@ impl TableProvider for ReadOnly {
         self.0.scan()
     }
 
+    fn identity(&self) -> Option<krishiv_exec::planner::TableIdentity> {
+        self.0.identity()
+    }
+
     fn statistics(&self) -> Option<TableStats> {
         self.0.statistics()
     }

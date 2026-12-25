@@ -337,3 +337,107 @@ fn a_count_of_all_rows_names_no_column() {
     assert!(table.name.ends_with("`t`"), "{table:#?}");
     assert!(table.columns.is_empty(), "{table:#?}");
 }
+
+/// The identities of a read (FEB-4 PR 2): which version of which Delta table a query read.
+#[cfg(feature = "delta")]
+mod identities {
+    use super::*;
+
+    fn delta_table(s: &Session, dir: &std::path::Path, name: &str) {
+        run(
+            s,
+            &format!(
+                "CREATE TABLE {name} (a INT) USING delta LOCATION '{}'",
+                dir.join(name).display()
+            ),
+        );
+        run(s, &format!("INSERT INTO {name} SELECT 1"));
+    }
+
+    fn reads(sink: &Collect, n: usize) -> Vec<FinishedEvent> {
+        let mut all = sink.finished("READ", n);
+        all.retain(|f| f.statement_class.as_deref() == Some("READ"));
+        assert_eq!(all.len(), n, "{all:#?}");
+        all
+    }
+
+    fn versions(f: &FinishedEvent) -> Vec<Option<&str>> {
+        f.reads.iter().map(|r| r.snapshot_id.as_deref()).collect()
+    }
+
+    #[test]
+    fn a_read_names_the_table_id_and_version_and_no_location() {
+        let dir = tempfile::tempdir().unwrap();
+        let (rt, sink) = runtime(dir.path());
+        let s = Session::builder().runtime(Arc::clone(&rt)).build().unwrap();
+        delta_table(&s, dir.path(), "d");
+        run(&s, "SELECT l.a FROM d l JOIN d r ON l.a = r.a");
+        run(&s, "INSERT INTO d SELECT 2");
+        run(&s, "SELECT a FROM d");
+        let ends = reads(&sink, 2);
+        for f in &ends {
+            // A self-join at one version is one read.
+            assert_eq!(f.reads.len(), 1, "{f:#?}");
+            let r = &f.reads[0];
+            assert_eq!(r.format.as_deref(), Some("delta"));
+            assert_eq!(r.catalog.as_deref(), Some("spark_catalog"));
+            assert_eq!(r.schema.as_deref(), Some("default"));
+            assert_eq!(r.table.as_deref(), Some("d"));
+            assert!(r.table_uuid.is_some(), "{r:#?}");
+            assert_eq!(r.table_uuid, ends[0].reads[0].table_uuid);
+            let json = r.to_json().to_string();
+            assert!(!json.contains("location"), "{json}");
+            assert!(!json.contains(dir.path().to_str().unwrap()), "{json}");
+        }
+        let mut seen: Vec<_> = ends.iter().flat_map(versions).collect();
+        seen.sort_unstable();
+        assert_eq!(seen, [Some("1"), Some("2")]);
+    }
+
+    #[test]
+    fn a_read_through_a_view_gives_the_table_its_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let (rt, sink) = runtime(dir.path());
+        let s = Session::builder().runtime(Arc::clone(&rt)).build().unwrap();
+        delta_table(&s, dir.path(), "d");
+        run(&s, "CREATE VIEW v AS SELECT a FROM d");
+        run(&s, "SELECT a FROM v");
+        let ends = reads(&sink, 1);
+        let view = ends[0].reads.iter().find(|r| r.kind == "view").unwrap();
+        assert_eq!(view.table_uuid, None);
+        let table = ends[0].reads.iter().find(|r| r.kind == "table").unwrap();
+        assert_eq!(table.snapshot_id.as_deref(), Some("1"), "{table:#?}");
+    }
+
+    #[test]
+    fn a_cached_read_names_the_version_that_filled_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let (rt, sink) = runtime(dir.path());
+        let s = Session::builder().runtime(Arc::clone(&rt)).build().unwrap();
+        delta_table(&s, dir.path(), "d");
+        run(&s, "CACHE LAZY TABLE d");
+        run(&s, "SELECT a FROM d");
+        run(&s, "SELECT a FROM d");
+        for f in reads(&sink, 2) {
+            assert_eq!(versions(&f), [Some("1")], "{f:#?}");
+        }
+        run(&s, "INSERT INTO d SELECT 2");
+        run(&s, "SELECT a FROM d");
+        let ends = reads(&sink, 3);
+        let newest = ends.iter().filter(|f| versions(f) == [Some("2")]).count();
+        assert_eq!(newest, 1, "{ends:#?}");
+    }
+
+    #[test]
+    fn an_insert_names_the_version_it_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let (rt, sink) = runtime(dir.path());
+        let s = Session::builder().runtime(Arc::clone(&rt)).build().unwrap();
+        delta_table(&s, dir.path(), "d");
+        run(&s, "CREATE TABLE p (a INT) USING parquet");
+        run(&s, "INSERT INTO p SELECT a FROM d");
+        let ends = sink.finished("WRITE", 2);
+        let insert = ends.iter().find(|f| !f.reads.is_empty()).unwrap();
+        assert_eq!(versions(insert), [Some("1")], "{insert:#?}");
+    }
+}

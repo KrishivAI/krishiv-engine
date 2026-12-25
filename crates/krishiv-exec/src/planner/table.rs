@@ -20,6 +20,35 @@ use crate::planner::metadata_answer::{MetadataAnswer, MetadataQuestion};
 use crate::planner::row_level::{RowLevelOperation, RowLevelTable};
 use crate::planner::write::{TableCapabilities, WriteRequest};
 
+/// Which table, at which version, a provider reads: what lineage consumers join on, whatever the
+/// table is called today. Every member is `None` when it is not known, never a guess.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct TableIdentity {
+    /// The table format: `iceberg` or `delta`.
+    pub format: Option<String>,
+    /// The table's own id, which a rename keeps: Iceberg's `table-uuid`, Delta's `metaData.id`.
+    pub table_uuid: Option<String>,
+    /// The version read, as text: an Iceberg snapshot id (which may be above 2^53), a Delta table
+    /// version.
+    pub snapshot_id: Option<String>,
+    /// The Iceberg branch or tag the version was found by.
+    pub reference: Option<String>,
+    /// The table's root. It can tell a reader where the data is: keep it out of what a user is shown.
+    pub location: Option<String>,
+}
+
+impl TableIdentity {
+    /// The identity of a table of `format`, nothing else known yet.
+    #[must_use]
+    pub fn of_format(format: &str) -> Self {
+        Self {
+            format: Some(format.to_owned()),
+            ..Self::default()
+        }
+    }
+}
+
 /// A table the executor can read: the scan factory the planner pushes
 /// projections and filters into, and the table's statistics.
 pub trait TableProvider: Send + Sync + fmt::Debug {
@@ -105,6 +134,12 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
     /// again per scan).
     fn pinned(&self) -> bool {
         false
+    }
+
+    /// Which table at which version the scans read ([`TableIdentity`]): from what the provider was
+    /// opened with, no I/O. The default does not know. A provider that wraps another passes its on.
+    fn identity(&self) -> Option<TableIdentity> {
+        None
     }
 
     /// Sets of column names, each unique among the table's rows whose

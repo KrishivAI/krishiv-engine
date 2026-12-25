@@ -15,7 +15,7 @@ with `EngineRuntimeBuilder::event_sink`. With no sink registered no event is bui
 | `submitted` | the statement was recorded (a refused one too) | `statement_class`, `text` (always literal-masked, whatever `krishiv.system.queryText.literals` says; cut to `krishiv.events.textMaxBytes`) |
 | `queued` | admission holds the query in its queue | |
 | `started` | admission let it run | `resource_group`, `queued_ns` |
-| `finished` | it ended: `state` is `finished`, `failed` or `denied` | `state`, `usage`, `error_class`, `statement_class`, `reads`, `writes` (minor 3), `result_cache_hit` |
+| `finished` | it ended: `state` is `finished`, `failed` or `denied` | `state`, `usage`, `error_class`, `statement_class`, `reads`, `writes` (minor 3, their identity members minor 4), `result_cache_hit` |
 | `cancelled` | it was cancelled | `reason`, `usage` |
 
 A write whose commit fails after its result stream ended gets a second `finished` (state `failed`) with a higher
@@ -25,7 +25,8 @@ Every event has `schema` (`krishiv.event.v1`), `minor`, `seq` (bus-wide: one cou
 `attempt`, `worker_id`: always null in 0.3, where every event is about the whole query and comes from one process).
 Consumers ignore unknown members and unknown kinds: minor versions only add (minor 1: `usage.planning_ns`;
 minor 2: `actor` in `query` and `usage`, the agent that runs the query for the principal, null without one;
-minor 3: `reads`, `writes` and the audit kinds).
+minor 3: `reads`, `writes` and the audit kinds;
+minor 4: `catalog`, `schema`, `table`, `format`, `table_uuid`, `snapshot_id` and `ref` in `reads` and `writes`).
 
 `reads` and `writes` list securables as `{kind, name, privilege, columns}`: `kind` is `table`, `view`, `path`,
 `namespace`, `function`, ...; `name` is quoted as a denial names it (a path with its credentials redacted);
@@ -34,6 +35,20 @@ query runs (a frame derived from another, or analyzed again, lists its own reads
 it. A `SQL SECURITY DEFINER` view is listed without its tables: they were checked for its owner and not for the principal
 of the query. A table that the query also reads directly is still listed. `writes` are the write, create and drop checks of its SQL statement or table writer (a DataFrame write by path
 lists none yet; a temporary view of the session is no catalog object and is never listed). Both are empty for a query refused before it was admitted.
+
+A table or view also has `catalog`, `schema` (the namespace; its parts joined by `.`, each quoted when it needs to be) and
+`table`, the bare name. A read of an Iceberg or Delta table also says which version it got (minor 4):
+
+| Member | Value |
+|---|---|
+| `format` | `iceberg` or `delta` |
+| `table_uuid` | the table's own id (Iceberg `table-uuid`, Delta `metaData.id`), the same after a rename |
+| `snapshot_id` | the Iceberg snapshot id or the Delta version, as a string: an Iceberg id does not fit a JSON number |
+| `ref` | the branch or tag the query named |
+
+A member that is not known is absent, never null. A table read at two versions is listed twice, with the same columns; a
+self-join at one version once. A read answered from a cached table names the version that filled the cache. `writes` have
+no version yet. The table's location is never in the event.
 
 ## Audit events (minor 3)
 
