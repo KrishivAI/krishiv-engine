@@ -883,8 +883,9 @@ impl Expander<'_> {
         }
         // A bare `TIMESTAMP` in the text is the type it was when the view was created, never the
         // reader's (Spark parses and resolves a view under its captured `view.sqlConfig.*`).
+        let timestamp_ntz = view.timestamp_ntz.unwrap_or(false);
         let parser = krishiv_sql::ParserOptions {
-            timestamp_ntz: view.timestamp_ntz.unwrap_or(false),
+            timestamp_ntz,
             ..stored.parser
         };
         let statement = krishiv_sql::parse_statement(&view.sql, &parser).map_err(|e| e.error)?;
@@ -989,6 +990,7 @@ impl Expander<'_> {
             mode,
             in_definer: definer.is_some() || !self.in_definer.is_empty(),
             collation: view.collation,
+            timestamp_ntz,
             renamed: projection != crate::view_schema::ReadProjection::Output
                 && view.query_columns.len() == columns.len()
                 && crate::view_schema::repeats_names(&view.query_columns),

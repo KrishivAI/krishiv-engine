@@ -178,6 +178,57 @@ fn a_view_keeps_the_timestamp_type_of_its_create() {
     }
 }
 
+/// What the analysis types, not the parser, keeps the view's timestamp type too: a literal, `to_timestamp`,
+/// `make_timestamp` and a type string, also where a view reads a view of the other setting (Spark 4.2.0 run,
+/// `spark-sql`: `v_ntz` reads `timestamp_ntz` and `v_ltz` `timestamp` in all four columns, under either setting).
+#[test]
+fn a_views_literals_and_functions_keep_the_timestamp_type_of_its_create() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    let run = |sql: &str| {
+        block_on(s.sql(sql)).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    };
+    let text = "select timestamp'2020-01-01 00:00:00' as lit, \
+        to_timestamp('2020-01-01 00:00:00') as fn, \
+        from_json('{\"a\":\"2020-01-01 00:00:00\"}', 'a timestamp') as js, \
+        make_timestamp(2020, 1, 1, 0, 0, 0) as mk";
+    run(&format!("create view v_ltz as {text}"));
+    run("set spark.sql.timestampType = TIMESTAMP_NTZ");
+    run(&format!("create view v_ntz as {text}"));
+    run(
+        "create view v_over_ltz as select lit as inner_lit, timestamp'2020-01-01 00:00:00' as lit from v_ltz",
+    );
+    for reader in ["TIMESTAMP_LTZ", "TIMESTAMP_NTZ"] {
+        run(&format!("set spark.sql.timestampType = {reader}"));
+        for (view, column, want) in [
+            ("v_ltz", "lit", "timestamp"),
+            ("v_ltz", "fn", "timestamp"),
+            ("v_ltz", "js", "struct<a:timestamp>"),
+            ("v_ltz", "mk", "timestamp"),
+            ("v_ntz", "lit", "timestamp_ntz"),
+            ("v_ntz", "fn", "timestamp_ntz"),
+            ("v_ntz", "js", "struct<a:timestamp_ntz>"),
+            ("v_ntz", "mk", "timestamp_ntz"),
+            ("v_over_ltz", "inner_lit", "timestamp"),
+            ("v_over_ltz", "lit", "timestamp_ntz"),
+        ] {
+            let got = type_of(&s, &format!("{column}) from {view} --"));
+            assert_eq!(got, want, "{view}.{column} read under {reader}");
+        }
+        // The reader's own literal keeps the reader's type beside a view of the other setting.
+        let own = type_of(&s, "timestamp'2020-01-01 00:00:00') from v_ltz --");
+        let want = if reader == "TIMESTAMP_NTZ" {
+            "timestamp_ntz"
+        } else {
+            "timestamp"
+        };
+        assert_eq!(own, want, "the reader's literal under {reader}");
+    }
+}
+
 /// The type strings of `from_json` / `from_csv` / `from_xml` and `variant_get` /
 /// `try_variant_get` read a bare `TIMESTAMP` as the session's timestamp type, and the column
 /// names never show it (Spark 4.2.0 run, `spark.sql.timestampType = TIMESTAMP_NTZ`).

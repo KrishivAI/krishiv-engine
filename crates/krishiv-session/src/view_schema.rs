@@ -478,6 +478,9 @@ pub(crate) struct StoredRead {
     pub(crate) in_definer: bool,
     /// The view's `DEFAULT COLLATION` (`UTF8_BINARY` when it has none): its text analyses under it.
     pub(crate) collation: krishiv_types::Collation,
+    /// Whether a bare `TIMESTAMP` in the view's text is `TIMESTAMP_NTZ`, as when it was created
+    /// ([`ViewDef::timestamp_ntz`](crate::store::ViewDef)): its text analyses under it, not under the reader's.
+    pub(crate) timestamp_ntz: bool,
 }
 
 /// What `Session::check_stored_views` returns: the evolved view entries to store (as found, as changed) and the
