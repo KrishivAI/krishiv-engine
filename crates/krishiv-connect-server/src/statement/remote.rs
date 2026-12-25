@@ -255,10 +255,10 @@ impl ResultObjectStore {
         // The file is made with its guard in one blocking task: whenever this future is dropped,
         // the guard is dropped with it (or with the task's unread answer) and the file goes.
         let at = partial.to_owned();
-        let (file, _partial) = tokio::task::spawn_blocking(move || {
+        let (file, mut guard) = tokio::task::spawn_blocking(move || {
             #[expect(clippy::disallowed_methods, reason = "on the blocking pool")]
             let file = std::fs::File::create(&at)?;
-            Ok::<_, std::io::Error>((file, Partial(at)))
+            Ok::<_, std::io::Error>((file, Partial(Some(at))))
         })
         .await
         .map_err(|e| failed(&e))?
@@ -275,6 +275,9 @@ impl ResultObjectStore {
             tokio::fs::rename(partial, to).await.map_err(|e| failed(&e))
         }
         .await;
+        if written.is_ok() {
+            guard.0 = None;
+        }
         written.map(|()| true)
     }
 
@@ -343,7 +346,7 @@ impl ResultObjectStore {
 }
 
 /// A download's partial file, removed on drop (after the rename there is nothing to remove).
-struct Partial(PathBuf);
+struct Partial(Option<PathBuf>);
 
 impl Drop for Partial {
     fn drop(&mut self) {
@@ -351,7 +354,9 @@ impl Drop for Partial {
             clippy::disallowed_methods,
             reason = "one unlink; a drop cannot await the blocking pool"
         )]
-        let _ = std::fs::remove_file(&self.0);
+        if let Some(path) = &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -469,7 +474,14 @@ mod tests {
                 () = started => {}
             }
         }
-        assert!(!tokio::fs::try_exists(&partial).await.unwrap());
+        // The guard may still be on the blocking thread, with the task's unread answer.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while tokio::fs::try_exists(&partial).await.unwrap() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
         assert!(!tokio::fs::try_exists(&to).await.unwrap());
     }
 
