@@ -27,6 +27,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.checkpoint.dir", &CHECKPOINT_DIR),
     ("krishiv.exec.batchSize", &EXEC_BATCH_SIZE),
     ("krishiv.spill.maxBytes", &SPILL_MAX_BYTES),
+    ("krishiv.system.catalog", &SYSTEM_CATALOG),
     ("spark.sql.ansi.enabled", &ANSI_ENABLED),
     ("spark.sql.path.enabled", &SQL_PATH_ENABLED),
     ("krishiv.access.provider", &ACCESS_PROVIDER),

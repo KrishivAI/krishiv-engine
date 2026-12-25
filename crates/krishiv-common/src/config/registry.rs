@@ -215,6 +215,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SESSION_MEMORY_LIMIT,
     &SYSTEM_QUERIES_CAPACITY,
     &HISTORY_PATH,
+    &SYSTEM_CATALOG,
     &COMPUTE_ID,
     &EVENTS_FILE_PATH,
     &EVENTS_FILE_MAX_BYTES,
@@ -796,6 +797,23 @@ pub static SYSTEM_QUERIES_CAPACITY: ConfigEntry = ConfigEntry {
     version_added: "0.2.0",
     spark_alias: None,
     settable_by: SettableBy::Startup,
+};
+
+/// The declared catalog behind the three-part `system.jobs` names (E10).
+pub static SYSTEM_CATALOG: ConfigEntry = ConfigEntry {
+    key: "krishiv.system.catalog",
+    value_type: ValueType::String,
+    default: None,
+    doc: "The name of a declared catalog whose `jobs` schema answers the three-part names \
+          `system.jobs.runs` and `system.jobs.task_runs`; `SHOW SCHEMAS IN system` then lists \
+          `jobs`. The names are read-only, and access to them is decided by the grants on the \
+          named catalog's tables. A session that may not see that catalog does not see them. \
+          Two-part names (`system.queries`) always stay this compute's own. When unset, `system` \
+          has no schemas.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
 };
 
 /// Where finished queries' profiles are kept (P3-T051).
