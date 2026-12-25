@@ -112,6 +112,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [SQL function bodies and the ANSI mode they were created under](../concepts/known-differences.md#sql-function-bodies-and-the-ansi-mode-they-were-created-under) |
 | [`EXPLAIN` of a cached relation](../concepts/known-differences.md#explain-of-a-cached-relation) |
 | [The relation cache is per session](../concepts/known-differences.md#the-relation-cache-is-per-session) |
+| [Writes into temporary views](../concepts/known-differences.md#writes-into-temporary-views) |
 | [Checkpoint files and where a checkpoint lives](../concepts/known-differences.md#checkpoint-files-and-where-a-checkpoint-lives) |
 | [`${env:NAME}` and `${system:NAME}` in a server's SQL stay as written](../concepts/known-differences.md#envname-and-systemname-in-a-servers-sql-stay-as-written) |
 | [`${key}` of an unset typed Spark key under the 3.5 profile](../concepts/known-differences.md#key-of-an-unset-typed-spark-key-under-the-35-profile) |
@@ -137,8 +138,11 @@ Each row links to the full description in [known differences](../concepts/known-
 | [A killed write leaves finished files that a Spark reader counts](../concepts/known-differences.md#a-killed-write-leaves-finished-files-that-a-spark-reader-counts) |
 | [Found in the 0.3.0 acceptance tests](../concepts/known-differences.md#found-in-the-030-acceptance-tests) |
 | [Not in 0.3](../concepts/known-differences.md#not-in-03) |
-| [`UNDROP`, `SHOW .. DROPPED` and `DESCRIBE HISTORY` (Krishiv extensions)](../concepts/known-differences.md#undrop-show--dropped-and-describe-history-krishiv-extensions) |
+| [`UNDROP` and `SHOW .. DROPPED` (Krishiv extensions)](../concepts/known-differences.md#undrop-and-show--dropped-krishiv-extensions) |
+| [Delta Lake's SQL (`VACUUM`, `DESCRIBE HISTORY`, `DESCRIBE DETAIL`)](../concepts/known-differences.md#delta-lakes-sql-vacuum-describe-history-describe-detail) |
 | [`nullif`'s first argument and short circuits](../concepts/known-differences.md#nullifs-first-argument-and-short-circuits) |
+| [Features that the 3.5 and 4.0 profiles accept but Spark 3.5 and 4.0 refuse](../concepts/known-differences.md#features-that-the-35-and-40-profiles-accept-but-spark-35-and-40-refuse) |
+| [Plain Python UDFs with a loose return type](../concepts/known-differences.md#plain-python-udfs-with-a-loose-return-type) |
 
 ## Where it runs
 

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The detached checkpoint after a Delta commit (design section 4.3): at most one per table root,
+//! What follows a Delta commit: the version checksum (`<version>.crc`), written before the
+//! statement ends, and the detached checkpoint (design section 4.3): at most one per table root,
 //! within a time budget, a failure logged and counted, never raised.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use delta_kernel::Snapshot;
+use delta_kernel::checkpoint::{CheckpointSpec, V2CheckpointConfig};
+use delta_kernel::{KernelError, Snapshot, SnapshotRef};
 use krishiv_common::error::KrishivError;
 use krishiv_exec::CancellationToken;
 
@@ -30,6 +32,9 @@ pub fn checkpoint_failures() -> u64 {
 /// kernel calls end at their next handler call, giving back the log-pool slot) and counted as
 /// failed. A `krishiv.delta.checkpointTimeout` key is a follow-up.
 const CHECKPOINT_BUDGET: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The time budget of a commit's checksum: the statement waits for it.
+const CHECKSUM_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The table roots with a post-commit checkpoint running in this process.
 static CHECKPOINTING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
@@ -103,6 +108,76 @@ pub(super) fn spawn_checkpoint(engine: &DeltaEngine, version: u64, name: String)
     }));
 }
 
+/// Writes the checksum of the commit at `version` and waits for it, within
+/// [`CHECKSUM_BUDGET`]; `read` is the snapshot the commit was made on. The statement's
+/// cancellation does not reach it: the commit has landed.
+pub(crate) async fn write_checksum(
+    engine: &DeltaEngine,
+    read: &SnapshotRef,
+    version: u64,
+    name: &str,
+) {
+    let token = Arc::new(CancellationToken::new());
+    let detached = engine.detached(Arc::clone(&token));
+    let _cancel = CancelOnDrop(token);
+    let (read, table) = (Arc::clone(read), name.to_owned());
+    let run = detached.delta_blocking(move |e| checksum_now(e, Some(&read), version, &table));
+    match tokio::time::timeout(CHECKSUM_BUDGET, run).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, table = name, version, "a Delta checksum was not written");
+        }
+        Err(_) => tracing::warn!(
+            table = name,
+            version,
+            "a Delta checksum ran past its time budget and was cancelled"
+        ),
+    }
+}
+
+/// [`write_checksum`] on the log pool. The snapshot is read again from the log (from `read`, when
+/// given): the kernel's post-commit snapshot does not see the actions Krishiv injects. A failure
+/// is logged, never raised. The kernel writes none where it cannot keep the file counts: after
+/// an `ALTER TABLE`, a `VACUUM` or another operation it does not know, until a checkpoint covers
+/// that commit.
+pub(super) fn checksum_now(e: &DeltaEngine, read: Option<&SnapshotRef>, version: u64, name: &str) {
+    let cancel = e.kernel_cancellation();
+    let snapshot = match read {
+        Some(s) => Snapshot::builder_from(Arc::clone(s))
+            .with_cancellation_token(cancel)
+            .at_version(version)
+            .build(e),
+        None => Snapshot::builder_for(e.table_root().as_str())
+            .with_cancellation_token(cancel)
+            .at_version(version)
+            .build(e),
+    };
+    let written = snapshot.and_then(|s| s.write_checksum(e).map(drop));
+    let Err(err) = written else { return };
+    if matches!(
+        err.without_backtrace(),
+        KernelError::ChecksumWriteUnsupported(_) | KernelError::Unsupported(_)
+    ) {
+        tracing::debug!(error = %err, table = name, version, "no Delta checksum for this commit");
+    } else {
+        tracing::warn!(error = %err, table = name, version, "a Delta checksum was not written");
+    }
+}
+
+/// The checkpoint format of `snapshot`: V2 with sidecars under `delta.checkpointPolicy=v2`, as
+/// delta-spark writes them; otherwise the kernel's choice from the table features.
+fn checkpoint_spec(snapshot: &Snapshot) -> Option<CheckpointSpec> {
+    let protocol = ReadProtocol::of(snapshot);
+    let v2 = protocol.has("v2Checkpoint")
+        && protocol
+            .configuration
+            .get("delta.checkpointPolicy")
+            .is_some_and(|p| p.eq_ignore_ascii_case("v2"));
+    v2.then_some(CheckpointSpec::V2(V2CheckpointConfig::WithSidecar {
+        file_actions_per_sidecar_hint: None,
+    }))
+}
+
 /// Writes a checkpoint of `version` (section 4.3) on `engine` (detached from the statement);
 /// a failure is logged and counted, never raised: the commit has landed.
 pub(super) async fn checkpoint(engine: &DeltaEngine, version: u64, name: &str) {
@@ -123,7 +198,9 @@ pub(super) async fn checkpoint(engine: &DeltaEngine, version: u64, name: &str) {
             let done = if kernel_refuses(&ReadProtocol::of(&snapshot), writer) {
                 own_checkpoint::write(e, &snapshot).map(|_| ())
             } else {
-                snapshot.checkpoint(e, None).map(|_| ())
+                snapshot
+                    .checkpoint(e, checkpoint_spec(&snapshot).as_ref())
+                    .map(|_| ())
             };
             done.map_err(|err| from_kernel(&err, &table))
         })

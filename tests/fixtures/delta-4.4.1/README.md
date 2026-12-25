@@ -142,3 +142,13 @@ a `startingTimestamp` before the first commit reads from version 0 (no error); `
 `INTERNAL_ERROR` (delta-spark 4.4.1 names `INCORRECT_NUMBER_OF_ARGUMENTS`, which Spark 4.2.0 lacks); a quoted
 version (`'5'`) is read as a timestamp; `startingVersion` wins over `startingTimestamp`. The 3.5 profile (Spark 3.5.9,
 delta-spark 3.2.0) is `tests/fixtures/delta-3.2.0/cdf/`.
+
+`VACUUM .. USING INVENTORY` oracle (`tests/scripts/gen_delta_vacuum_inventory_goldens.py`, Spark 4.2.0 with
+delta-spark 4.4.1): `VACUUM-INVENTORY.json`, one fresh table per case with a live file, a deleted one, 13 stray files
+and a file beside the table. A record is what is gone from the disk, whether the outside file is left, the rows, the
+`VACUUM START`/`END` commits and `_last_vacuum_info`, or the error. As it ran: paths match as text (`file:/t/…` only;
+`file:///t/…`, `/t/…` and relative paths name nothing) and are never decoded; the schema must match in order, case, type
+and nullability, extra columns allowed; a NULL field is an error only in a row that counts; the newest row of a path
+wins; a non-empty directory stays; **a path through `..` deletes the file outside the table**; `//` after the table path
+and the table path itself abort the job; the keyword `LITE` with an
+inventory is a parse error, while the `LITE` setting is ignored.

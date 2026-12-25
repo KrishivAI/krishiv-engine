@@ -153,6 +153,46 @@ SQLSTATE `40001`. Only operators see its details: a server sends a client the me
 The write to <root> conflicts with a commit made after it started (log version <version>). Another writer changed the directory; retry the write.
 ~~~
 
+## KRISHIV_CONNECTOR_CANCELLED
+
+SQLSTATE `57014`.
+
+~~~text
+The connector <connector> stopped because the query was cancelled.
+~~~
+
+## KRISHIV_CONNECTOR_INVALID_OPTION
+
+SQLSTATE `42000`.
+
+~~~text
+The connector <connector> rejected its options: <message>
+~~~
+
+## KRISHIV_CONNECTOR_IO
+
+SQLSTATE `58030`.
+
+~~~text
+The connector <connector> failed while reading or writing: <message>
+~~~
+
+## KRISHIV_CONNECTOR_NOT_FOUND
+
+SQLSTATE `42704`.
+
+~~~text
+The connector <connector> did not find what was asked for: <message>
+~~~
+
+## KRISHIV_CONNECTOR_UNAVAILABLE
+
+SQLSTATE `0A000`.
+
+~~~text
+The connector <connector> cannot be used here: <reason> Connectors run only in embedded and single-process server mode.
+~~~
+
 ## KRISHIV_DECIMAL_REMAINDER_IMPOSSIBLE
 
 SQLSTATE `22003`.
@@ -167,6 +207,14 @@ SQLSTATE `40003`.
 
 ~~~text
 The commit of write <writeId> to the Delta table <table> may or may not have been applied at version <version>: <reason>. No data file was deleted. Before you write the data again, look for <writeId> in the "commitInfo" of version <version> in "_delta_log". If the version is another writer's, this write was not applied; if there is no such version yet, it may still appear.
+~~~
+
+## KRISHIV_EXPERIMENTAL_FEATURE_DISABLED
+
+SQLSTATE `0A000`.
+
+~~~text
+The feature <feature> is experimental and off. Set "<key>" to "true" to use it.
 ~~~
 
 ## KRISHIV_FILE_CHANGED_DURING_READ

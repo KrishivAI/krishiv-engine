@@ -50,7 +50,9 @@ use object_store::path::Path;
 use tokio::sync::mpsc;
 
 use super::valid::FEED_ROWS;
-use super::{DeleteSet, Doomed, HiddenNames, ListedEntry, order_entries, parents, rank};
+use super::{
+    DeleteSet, Doomed, HiddenNames, ListedEntry, order_entries, parents, rank, total_size,
+};
 
 /// How often the statement's cancellation is looked at while the sorts run.
 const CANCEL_POLL: std::time::Duration = std::time::Duration::from_millis(20);
@@ -280,7 +282,7 @@ where
     let mut entries = merged?;
     order_entries(&mut entries);
     Ok(DeleteSet {
-        size: entries.iter().map(|e| e.size).sum(),
+        size: total_size(&entries),
         entries,
         directories,
         listed,
@@ -637,7 +639,7 @@ pub(super) async fn merge(
             match group.as_mut() {
                 Some((p, count, _, size)) if *p == path => {
                     *count += 1;
-                    *size += sizes.value(i);
+                    *size = size.saturating_add(sizes.value(i));
                 }
                 _ => {
                     if let Some(done) = group.take() {

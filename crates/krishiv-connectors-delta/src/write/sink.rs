@@ -36,6 +36,7 @@ use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 pub(crate) use super::checkpoint::CancelOnDrop;
 #[cfg(test)]
 pub(super) use super::checkpoint::CheckpointSlot;
+use super::checkpoint::checksum_now;
 pub use super::checkpoint::{checkpoint_failures, checkpoints_skipped};
 use super::committer::DeltaCommitter;
 use super::dml::RowLevelPlan;
@@ -1391,7 +1392,10 @@ pub(super) fn commit_create(
         txn.add_files(Box::new(KrishivEngineData::new(add)));
     }
     let failed = match (*txn).commit(e) {
-        Ok(CommitResult::Committed(_)) => return Ok(()),
+        Ok(CommitResult::Committed(_)) => {
+            checksum_now(e, None, 0, name);
+            return Ok(());
+        }
         Ok(CommitResult::Conflicted(_)) => None,
         Ok(CommitResult::Retryable(r)) => Some(kernel(&r.error)),
         Err(err) => Some(kernel(&err)),
@@ -1402,7 +1406,11 @@ pub(super) fn commit_create(
         None => Failure::Unknown(err),
     })?;
     match (owner, failed) {
-        (Some(Some(id)), _) if id == write_id => Ok(()),
+        // The create landed although its answer was lost: it gets its checksum too.
+        (Some(Some(id)), _) if id == write_id => {
+            checksum_now(e, None, 0, name);
+            Ok(())
+        }
         (Some(_), None) => Err(Failure::NotCommitted(
             TableOrViewAlreadyExists {
                 relation_name: name.to_owned(),

@@ -22,9 +22,11 @@ use object_store::path::Path;
 mod commits;
 mod compare;
 mod delete;
+mod inventory;
 pub(crate) mod last_info;
 mod listing;
 mod lite;
+mod own_spelling;
 pub mod retention;
 mod run;
 mod valid;
@@ -34,11 +36,13 @@ pub use compare::Sorter;
 #[cfg(unix)]
 pub use delete::remove_local;
 pub use delete::{remove_object, run_deletes, under};
+pub use inventory::{Inventory, InventoryRows};
 pub use last_info::{LAST_VACUUM_INFO, read as read_last_info, write as write_last_info};
 #[cfg(unix)]
 pub use listing::{LocalListing, anchor_local, from_tree, list_local};
 pub use listing::{below, from_objects, list_objects};
-pub use lite::{LiteScan, lite_range, lite_scan};
+pub(crate) use lite::commit_version;
+pub use lite::{LiteScan, lite_range, lite_scan, newest_before};
 pub use run::{VacuumOutcome, VacuumRequest, vacuum};
 pub use valid::{ValidSet, relative_path, valid_set};
 
@@ -49,11 +53,20 @@ mod compare_tests;
 #[cfg(test)]
 mod delete_tests;
 #[cfg(test)]
+#[cfg(unix)]
+mod inventory_oracle_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod inventory_tests;
+#[cfg(test)]
 mod last_info_tests;
 #[cfg(test)]
 mod listing_tests;
 #[cfg(test)]
 mod lite_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod own_spelling_tests;
 #[cfg(test)]
 mod retention_tests;
 #[cfg(test)]
@@ -210,11 +223,16 @@ pub fn delete_set(
         .collect();
     order_entries(&mut entries);
     DeleteSet {
-        size: entries.iter().map(|e| e.size).sum(),
+        size: total_size(&entries),
         entries,
         directories,
         listed: newest.len() as u64,
     }
+}
+
+/// The bytes a set removes. An inventory's lengths are the user's, so the sum saturates.
+pub(crate) fn total_size(entries: &[Doomed]) -> u64 {
+    entries.iter().fold(0, |sum, e| sum.saturating_add(e.size))
 }
 
 /// The delete order: files first, then directories deepest first; paths in order within each.
@@ -247,7 +265,8 @@ fn bump(rows: &mut HashMap<Path, Row>, path: Path, size: u64, is_dir: bool) {
         is_dir,
     });
     row.count += 1;
-    row.size += size;
+    // An inventory's lengths are the user's.
+    row.size = row.size.saturating_add(size);
 }
 
 /// The order that picks one of two listings of the same path: the newest, then (for a tie, so

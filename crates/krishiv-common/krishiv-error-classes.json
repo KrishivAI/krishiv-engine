@@ -115,6 +115,36 @@
     "sqlState" : "40001",
     "audience" : "operator"
   },
+  "KRISHIV_CONNECTOR_CANCELLED" : {
+    "message" : [
+      "The connector <connector> stopped because the query was cancelled."
+    ],
+    "sqlState" : "57014"
+  },
+  "KRISHIV_CONNECTOR_INVALID_OPTION" : {
+    "message" : [
+      "The connector <connector> rejected its options: <message>"
+    ],
+    "sqlState" : "42000"
+  },
+  "KRISHIV_CONNECTOR_IO" : {
+    "message" : [
+      "The connector <connector> failed while reading or writing: <message>"
+    ],
+    "sqlState" : "58030"
+  },
+  "KRISHIV_CONNECTOR_NOT_FOUND" : {
+    "message" : [
+      "The connector <connector> did not find what was asked for: <message>"
+    ],
+    "sqlState" : "42704"
+  },
+  "KRISHIV_CONNECTOR_UNAVAILABLE" : {
+    "message" : [
+      "The connector <connector> cannot be used here: <reason> Connectors run only in embedded and single-process server mode."
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_DECIMAL_REMAINDER_IMPOSSIBLE" : {
     "message" : [
       "The remainder of <dividend> divided by <divisor> needs an integral quotient of more than 39 significant digits, so it cannot be computed (Spark raises `ArithmeticException: Division impossible` here in every mode)."
@@ -126,6 +156,12 @@
       "The commit of write <writeId> to the Delta table <table> may or may not have been applied at version <version>: <reason>. No data file was deleted. Before you write the data again, look for <writeId> in the \"commitInfo\" of version <version> in \"_delta_log\". If the version is another writer's, this write was not applied; if there is no such version yet, it may still appear."
     ],
     "sqlState" : "40003"
+  },
+  "KRISHIV_EXPERIMENTAL_FEATURE_DISABLED" : {
+    "message" : [
+      "The feature <feature> is experimental and off. Set \"<key>\" to \"true\" to use it."
+    ],
+    "sqlState" : "0A000"
   },
   "KRISHIV_FILE_CHANGED_DURING_READ" : {
     "message" : [

@@ -37,8 +37,8 @@ const CUT: i64 = 1_000_000;
 type ValidTx = mpsc::Sender<Result<RecordBatch, KrishivError>>;
 
 /// A query on a pool limited to `limit` bytes and a spill scope under `tmp`.
-struct Env {
-    sorter: Sorter,
+pub(super) struct Env {
+    pub(super) sorter: Sorter,
     /// Spill files written.
     spills: Arc<std::sync::atomic::AtomicUsize>,
     pool: Arc<dyn MemoryPool>,
@@ -46,7 +46,7 @@ struct Env {
 }
 
 impl Env {
-    fn new(limit: Option<usize>, tmp: &std::path::Path) -> Self {
+    pub(super) fn new(limit: Option<usize>, tmp: &std::path::Path) -> Self {
         Self::with_spill(limit, tmp, None)
     }
 
@@ -266,6 +266,21 @@ fn spill_mode_matches_hash_mode_in_any_listing_order() {
         let env = Env::new(None, tmp.path());
         assert_eq!(spilled(&env, order, valid.clone()), expected);
     }
+}
+
+/// An inventory's lengths are the user's: three of `i64::MAX` pass `u64::MAX`.
+#[test]
+fn a_total_past_the_largest_size_saturates_in_both_modes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let huge = i64::MAX.unsigned_abs();
+    let listing: Vec<ListedEntry> = ["a.parquet", "b.parquet", "c.parquet"]
+        .map(|name| file(name, 0, huge))
+        .into();
+    let hidden = HiddenNames::new(&["p".to_owned()], false);
+    let hashed = delete_set(listing.clone(), &hidden, CUT, &ValidSet::default());
+    assert_eq!((hashed.entries.len(), hashed.size), (3, u64::MAX));
+    let env = Env::new(None, tmp.path());
+    assert_eq!(spilled(&env, listing, Vec::new()), hashed);
 }
 
 #[test]

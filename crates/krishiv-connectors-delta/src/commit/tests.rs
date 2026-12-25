@@ -783,6 +783,8 @@ fn delta_commit_response_lost() {
     assert_eq!(env.latest(), 3);
     let ours = env.log(2);
     assert!(ours.iter().any(|a| a["add"]["path"] == "w.parquet"));
+    // The recovered commit gets its version checksum, as an answered one does.
+    assert!(env.dir.join("_delta_log/00000000000000000002.crc").exists());
 }
 
 /// A put that fails before writing: the landed check finds nothing and the failure is raised.

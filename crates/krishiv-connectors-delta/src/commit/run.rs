@@ -27,6 +27,7 @@ use crate::engine::eval::create_many;
 use crate::engine::{DeltaEngine, KrishivEngineData};
 use crate::error::from_kernel;
 use crate::features::{WriteProtocol, check_write};
+use crate::write::write_checksum;
 
 /// Winners read per log-pool call; more are read on the next round (small under test, so the
 /// tests cross a chunk boundary). Each full chunk costs one more attempt (a put sure to lose and
@@ -203,6 +204,7 @@ async fn run(
                 version,
                 since_checkpoint,
             } => {
+                write_checksum(engine, &snapshot, version, &prepared.staged.table).await;
                 return Ok(Committed {
                     version,
                     attempts,
@@ -219,7 +221,10 @@ async fn run(
                     .delta_blocking(move |e| check_winners(e, version, &c, &p, out_of_attempts))
                     .await??;
                 let last = match round {
-                    Round::Landed(v) => return Ok(landed(v, attempts)),
+                    Round::Landed(v) => {
+                        write_checksum(engine, &snapshot, v, &prepared.staged.table).await;
+                        return Ok(landed(v, attempts));
+                    }
                     Round::Keyed(v) => return Ok(deduplicated(v)),
                     Round::Conflict(error) => {
                         *unsure = false;
@@ -249,10 +254,11 @@ async fn run(
             }
             Outcome::Failed(error) => {
                 // Delta raises a store failure too; only a commit that landed is a success.
-                return match landed_check(engine, &prepared).await? {
-                    Some(v) => Ok(landed(v, attempts)),
-                    None => Err(error),
+                let Some(v) = landed_check(engine, &prepared).await? else {
+                    return Err(error);
                 };
+                write_checksum(engine, &snapshot, v, &prepared.staged.table).await;
+                return Ok(landed(v, attempts));
             }
         }
     }
