@@ -156,6 +156,8 @@ fn main() -> std::process::ExitCode {
         return code;
     }
     krishiv::register_build_features(&bundle::feature_states());
+    #[cfg(any(feature = "catalog-sql", feature = "python-function-catalog"))]
+    register_catalog_format();
     #[cfg(feature = "telemetry-logs")]
     install_logs_from_env();
     #[cfg(feature = "mimalloc")]
@@ -163,6 +165,18 @@ fn main() -> std::process::ExitCode {
     warn_invalid_kernel_target_cap();
     run();
     std::process::ExitCode::SUCCESS
+}
+
+/// The SQLite catalog file as a `format` row of `system.capabilities`: the session does not link the
+/// catalog crate, so the binary that does reports it. Older files are upgraded when opened.
+#[cfg(any(feature = "catalog-sql", feature = "python-function-catalog"))]
+fn register_catalog_format() {
+    let version = krishiv_catalogs::sqlite::FORMAT_VERSION;
+    krishiv_session::register_format(
+        "catalog_sqlite",
+        &version.to_string(),
+        &format!("reads=1-{version}"),
+    );
 }
 
 /// `KRISHIV_KERNEL_TARGET` naming no kernel target is ignored by the kernels: say so, so a typo

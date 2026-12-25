@@ -31,3 +31,7 @@ fields); a breaking change ships as `krishiv.admin.v2` next to it.
 The machine-readable definitions are `descriptor.json` (the gRPC service), `openapi.json` and `routes.json` in
 `crates/krishiv-server/admin-v1/` of the repository. The API revision that a server speaks is in its
 `system.capabilities` rows.
+
+Before an upgrade or a rollback, read `GetCapabilities` from both builds. The `build` row `version` is the exact version
+to match on, and the `format` rows say which versions of each stored file a build writes and reads
+([Stored formats](system-tables.md#stored-formats)).

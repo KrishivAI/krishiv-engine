@@ -29,6 +29,7 @@ mod store;
 mod write;
 
 pub use functions::{FunctionChange, StoredPythonFunction};
+pub use store::FORMAT_VERSION;
 
 use std::collections::BTreeMap;
 use std::path::Path;

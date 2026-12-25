@@ -40,6 +40,13 @@ fn capabilities_lists_the_build() {
          WHERE kind = 'build' ORDER BY name",
     );
     assert_eq!(r[0], "build|engine|krishiv");
+    let version = format!("build|version|{}", env!("CARGO_PKG_VERSION"));
+    assert!(r.contains(&version), "{r:?}");
+    let r = strings(
+        "SELECT concat_ws('|', value, detail) FROM system.capabilities \
+         WHERE kind = 'format' AND name = 'grants'",
+    );
+    assert_eq!(r, ["1|reads=1-1"]);
     let r = strings("SELECT value FROM system.capabilities WHERE name = 'system_tables'");
     assert_eq!(r, ["1"]);
 }

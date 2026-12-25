@@ -1,11 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The rows of `system.capabilities`: what this build is, the API surfaces a host serves and the
-//! cargo features of the running binary.
+//! The rows of `system.capabilities`: what this build is, the stored formats it writes and reads,
+//! the API surfaces a host serves and the cargo features of the running binary.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+use krishiv_exec::profile::{PROFILE_MINOR, PROFILE_VERSION};
+use krishiv_plan_codec as plan;
+
 use super::SCHEMA_VERSION;
+use crate::profile::VERBOSE_VERSION;
+use crate::{events, grants, profile_history};
+
+/// The version of this build, exactly as released.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The earliest version this build replaces with no change of a default or of a documented
+/// behaviour. It is this build's own version until the rule for patch releases is decided: a wider
+/// claim here would let an operator skip checks that are still needed.
+const REPLACES_SINCE: &str = VERSION;
 
 /// The cargo features this build was made with and whether each is on, set
 /// once by the binary (the library cannot see its dependents' features).
@@ -35,6 +48,72 @@ pub fn register_surface(name: &str, value: &str, detail: &str) {
         .insert(name.to_owned(), (value.to_owned(), detail.to_owned()));
 }
 
+/// The stored formats registered by a host, `name -> (written version, detail)`.
+static FORMATS: Mutex<BTreeMap<String, (String, String)>> = Mutex::new(BTreeMap::new());
+
+/// Records a stored format of a crate the session does not link (a catalog file, a checkpoint) as a
+/// `("format", name, written, detail)` row of `system.capabilities`. `written` is the version this
+/// build writes; `detail` is `reads=<oldest>-<newest>`, the versions it reads. A later call for the
+/// same name replaces the row.
+pub fn register_format(name: &str, written: &str, detail: &str) {
+    FORMATS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(name.to_owned(), (written.to_owned(), detail.to_owned()));
+}
+
+/// The stored formats of the crates the session links, and those a host registered: `(name, written
+/// version, detail)` ordered by name. Every version comes from the constant its writer uses, so a
+/// format change cannot leave the report behind.
+fn formats() -> BTreeMap<String, (String, String)> {
+    let mut all = FORMATS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let reads = |oldest: u64, newest: u64| format!("reads={oldest}-{newest}");
+    let features: Vec<&str> = plan::Feature::ALL.iter().map(|f| f.id()).collect();
+    let history = u64::from(profile_history::SCHEMA_VERSION);
+    let event = events::SCHEMA_VERSION;
+    let linked = [
+        // Written for consumers outside the engine, which reads neither back.
+        (
+            "event",
+            format!("{}.{}", event.major, event.minor),
+            String::new(),
+        ),
+        (
+            "explain_verbose",
+            VERBOSE_VERSION.to_string(),
+            reads(VERBOSE_VERSION, VERBOSE_VERSION),
+        ),
+        (
+            "grants",
+            grants::FORMAT_VERSION.to_string(),
+            reads(1, grants::FORMAT_VERSION),
+        ),
+        // Epoch 0 is the numbering before named features; a plan is readable when this build
+        // knows every feature it names.
+        (
+            "plan",
+            plan::FORMAT_VERSION.to_string(),
+            format!("epoch={};reads_epochs=0-{}", plan::EPOCH, plan::EPOCH),
+        ),
+        (
+            "plan_features",
+            features.len().to_string(),
+            features.join(","),
+        ),
+        ("query_history", history.to_string(), reads(1, history)),
+        (
+            "query_profile",
+            format!("{PROFILE_VERSION}.{PROFILE_MINOR}"),
+            reads(PROFILE_VERSION, PROFILE_VERSION),
+        ),
+    ];
+    all.extend(linked.map(|(name, written, detail)| (name.to_owned(), (written, detail))));
+    all
+}
+
 /// The rows of `system.capabilities` as `[kind, name, value, detail]`, the same rows a query of the
 /// table returns (`GetCapabilities` of the admin API answers with them).
 #[must_use]
@@ -54,8 +133,10 @@ pub(super) fn capability_rows() -> Vec<[String; 4]> {
     };
     let state = |on: bool| if on { "enabled" } else { "disabled" };
     let mut rows = vec![
-        row("build", "engine", "krishiv", env!("CARGO_PKG_VERSION")),
+        row("build", "engine", "krishiv", VERSION),
+        row("build", "replaces_since", REPLACES_SINCE, ""),
         row("build", "spark_versions", "3.5,4.0,4.1,4.2,4.3", ""),
+        row("build", "version", VERSION, ""),
         row("surface", "system_tables", SCHEMA_VERSION, ""),
         row("surface", "agent_result", "1", ""),
         row("feature", "cloud", state(cfg!(feature = "cloud")), ""),
@@ -66,6 +147,9 @@ pub(super) fn capability_rows() -> Vec<[String; 4]> {
         .iter()
     {
         rows.push(row("surface", name, value, detail));
+    }
+    for (name, (written, detail)) in formats() {
+        rows.push(row("format", &name, &written, &detail));
     }
     if let Some(features) = BUILD_FEATURES.get() {
         let mut sorted: Vec<&(String, bool)> = features.iter().collect();
@@ -97,6 +181,74 @@ mod tests {
         let ours: Vec<_> = rows.iter().filter(|r| r[1] == "test.surface").collect();
         assert_eq!(ours.len(), 1, "a later call replaces the row");
         assert_eq!(ours[0][2], "8");
+    }
+
+    fn find(kind: &str, name: &str) -> [String; 4] {
+        let mut rows = capabilities();
+        rows.retain(|r| r[0] == kind && r[1] == name);
+        assert_eq!(rows.len(), 1, "{kind} {name}: {rows:?}");
+        rows.remove(0)
+    }
+
+    #[test]
+    fn the_build_reports_an_exact_version() {
+        assert_eq!(find("build", "version")[2], env!("CARGO_PKG_VERSION"));
+        assert_eq!(find("build", "engine")[3], find("build", "version")[2]);
+    }
+
+    #[test]
+    fn a_build_replaces_only_versions_of_its_own_minor_line() {
+        let parts = |v: &str| -> Vec<u64> {
+            let release = v.split(['-', '+']).next().unwrap_or(v);
+            release.split('.').map(|p| p.parse().unwrap()).collect()
+        };
+        let (own, since) = (
+            parts(&find("build", "version")[2]),
+            parts(&find("build", "replaces_since")[2]),
+        );
+        assert_eq!((own.len(), since.len()), (3, 3));
+        assert_eq!(own[..2], since[..2], "a minor release may change defaults");
+        assert!(since[2] <= own[2]);
+    }
+
+    #[test]
+    fn stored_formats_are_reported_with_what_this_build_reads() {
+        // Literals on purpose: a format change must be seen here and in the documentation.
+        for (name, written, detail) in [
+            ("event", "1.2", ""),
+            ("explain_verbose", "1", "reads=1-1"),
+            ("grants", "1", "reads=1-1"),
+            ("plan", "5", "epoch=1;reads_epochs=0-1"),
+            ("query_history", "1", "reads=1-1"),
+            ("query_profile", "1.9", "reads=1-1"),
+        ] {
+            let row = find("format", name);
+            assert_eq!(
+                (row[2].as_str(), row[3].as_str()),
+                (written, detail),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_plan_feature_is_listed_once() {
+        let row = find("format", "plan_features");
+        let ids: Vec<&str> = row[3].split(',').collect();
+        let known: Vec<&str> = plan::Feature::ALL.iter().map(|f| f.id()).collect();
+        assert_eq!(ids, known, "an id holding a comma would split");
+        assert_eq!(row[2], known.len().to_string());
+    }
+
+    #[test]
+    fn a_registered_format_is_a_capability_row() {
+        register_format("test_format", "1", "reads=1-1");
+        register_format("test_format", "2", "reads=1-2");
+        let row = find("format", "test_format");
+        assert_eq!((row[2].as_str(), row[3].as_str()), ("2", "reads=1-2"));
+        // A host cannot misreport a format the session itself writes.
+        register_format("grants", "99", "");
+        assert_eq!(find("format", "grants")[2], "1");
     }
 
     #[test]
