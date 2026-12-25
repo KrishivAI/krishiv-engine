@@ -4532,6 +4532,7 @@ dependencies = [
  "paste",
  "static_assertions",
  "thiserror 2.0.21",
+ "zstd 0.14.3",
 ]
 
 [[package]]

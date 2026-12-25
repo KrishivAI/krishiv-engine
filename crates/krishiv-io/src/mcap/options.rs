@@ -95,6 +95,22 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
             "With decode=typed on JSON channels: the message struct as a DDL string (e.g. `x DOUBLE, label STRING`), instead of one derived from the channel's JSON Schema.",
         ),
         OptionSpec {
+            name: "includeSchema",
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(false),
+            conf_fallback: None,
+            metadata_key: true,
+            doc: "Whether the messages table also has `schema_encoding` and `schema_data`, the channel's schema as stored. A write needs them for a channel with a schema.",
+        },
+        OptionSpec {
+            name: "compression",
+            kind: OptionKind::Enum(&["zstd", "none"]),
+            default: OptionDefault::Str("zstd"),
+            conf_fallback: None,
+            metadata_key: false,
+            doc: "The chunk compression of a write. A read takes each chunk's own.",
+        },
+        OptionSpec {
             name: "krishiv.mcap.maxChunkBytes",
             kind: OptionKind::Int {
                 min: 1,
@@ -141,6 +157,8 @@ pub(crate) struct McapOptions {
     pub end: Option<u64>,
     pub decode: Decode,
     pub table: Table,
+    /// Whether messages have `schema_encoding` and `schema_data`.
+    pub include_schema: bool,
     /// The most bytes a chunk or record may hold.
     pub max_chunk: usize,
     /// `messageSchema`: the struct of typed JSON messages, as DDL.
@@ -262,6 +280,7 @@ impl McapOptions {
             end,
             decode,
             table,
+            include_schema: o.bool("includeSchema").unwrap_or(false),
             max_chunk: usize::try_from(max_chunk).unwrap_or(usize::MAX),
             message_schema: o.str("messageSchema").map(str::to_owned),
         })

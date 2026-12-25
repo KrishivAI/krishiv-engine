@@ -379,19 +379,35 @@ pub(crate) fn envelope_fields() -> Vec<Field> {
     ]
 }
 
-/// The schema of a typed messages read: the envelope, then `message`.
-pub(crate) fn typed_schema(typed: &Typed) -> SchemaRef {
+/// The channel's schema columns (`includeSchema`).
+fn schema_fields() -> [Field; 2] {
+    [
+        Field::new("schema_encoding", DataType::Utf8, true),
+        Field::new("schema_data", DataType::Binary, true),
+    ]
+}
+
+/// The schema of a typed messages read: the envelope (with the channel's
+/// schema columns when `include_schema`), then `message`.
+pub(crate) fn typed_schema(typed: &Typed, include_schema: bool) -> SchemaRef {
     let mut f = envelope_fields();
+    if include_schema {
+        f.extend(schema_fields());
+    }
     f.push(Field::new("message", typed.arrow_type(), true));
     Arc::new(Schema::new(f))
 }
 
-/// The schema of `table` (for messages, the envelope schema).
-pub(crate) fn table_schema(table: Table) -> SchemaRef {
+/// The schema of `table` (for messages, the envelope schema, with the
+/// channel's schema columns when `include_schema`).
+pub(crate) fn table_schema(table: Table, include_schema: bool) -> SchemaRef {
     let fields = match table {
         Table::Messages => {
             let mut f = envelope_fields();
             f.push(Field::new("payload", DataType::Binary, true));
+            if include_schema {
+                f.extend(schema_fields());
+            }
             f
         }
         Table::Channels => vec![
@@ -1224,8 +1240,8 @@ pub(crate) async fn read_meta(
     };
     drop(units_mem);
     let arrow = match &typed {
-        None => table_schema(opts.table),
-        Some(t) => typed_schema(t),
+        None => table_schema(opts.table, opts.include_schema),
+        Some(t) => typed_schema(t, opts.include_schema),
     };
     Ok(McapMetadata {
         size: file.size,
@@ -1269,7 +1285,7 @@ async fn scan_catalog(
     let meta = Arc::new(McapMetadata {
         size: file.size,
         opts: scan_opts,
-        arrow: table_schema(Table::Schemas),
+        arrow: table_schema(Table::Schemas, false),
         summary: None,
         catalog: Catalog::default(),
         catalog_complete: false,

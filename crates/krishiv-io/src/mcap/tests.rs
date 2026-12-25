@@ -40,6 +40,7 @@ mod grants;
 mod memory;
 mod pushdown;
 mod typed;
+mod write;
 
 use std::sync::Arc;
 

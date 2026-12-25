@@ -928,3 +928,41 @@ fn two_reads_over_one_metadata_take_their_own_dates() {
     assert_eq!(t_at(first), [Some(20_000 * DAY + ten)]);
     assert_eq!(t_at(second), [Some(20_001 * DAY + ten)]);
 }
+
+#[test]
+fn a_typed_read_with_include_schema_puts_message_after_the_schema_columns() {
+    let env = Env::new();
+    let file = sample(&env, "sample-protobuf.mcap");
+    let o = env.options(&[
+        ("decode", "typed"),
+        ("topics", "/pose"),
+        ("includeSchema", "true"),
+    ]);
+    let b = env.read(&file, &o).unwrap();
+    let names: Vec<String> = b
+        .schema()
+        .fields()
+        .iter()
+        .map(|f| f.name().clone())
+        .collect();
+    assert_eq!(
+        names[names.len() - 4..],
+        ["schema_name", "schema_encoding", "schema_data", "message"]
+    );
+    assert!(b.column_by_name("payload").is_none());
+    let m = messages(&b);
+    let want: Vec<Option<String>> = (0..50).map(|i| Some(pose(i))).collect();
+    assert_eq!(m, want);
+    let encoding = b
+        .column_by_name("schema_encoding")
+        .unwrap()
+        .as_string::<i32>();
+    assert_eq!(encoding.value(0), "protobuf");
+    assert!(
+        !b.column_by_name("schema_data")
+            .unwrap()
+            .as_binary::<i32>()
+            .value(0)
+            .is_empty()
+    );
+}
