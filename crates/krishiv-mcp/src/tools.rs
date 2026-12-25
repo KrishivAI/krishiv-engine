@@ -1161,7 +1161,8 @@ impl Tools {
 
 /// The bytes of the rows in `batch`. A string-view or binary-view column counts its views and each
 /// value they refer to, not the buffers it shares with its source; a nested column counts all of the
-/// buffers its values are in.
+/// buffers its values are in, and all it retains when a view is nested in it, since [`compact`] does
+/// not copy those values out.
 fn batch_bytes(batch: &arrow_array::RecordBatch) -> usize {
     (batch.columns().iter())
         .map(|column| {
@@ -1170,11 +1171,22 @@ fn batch_bytes(batch: &arrow_array::RecordBatch) -> usize {
             } else if let Some(views) = column.as_binary_view_opt() {
                 view_bytes(views)
             } else {
-                (column.to_data().get_slice_memory_size())
-                    .unwrap_or_else(|_| column.get_array_memory_size())
+                let data = column.to_data();
+                let sliced = (!has_nested_view(&data)).then(|| data.get_slice_memory_size().ok());
+                (sliced.flatten()).unwrap_or_else(|| column.get_array_memory_size())
             }
         })
         .fold(0, usize::saturating_add)
+}
+
+/// Whether a child of `data`, at any depth, is a string-view or binary-view array.
+fn has_nested_view(data: &arrow_data::ArrayData) -> bool {
+    data.child_data().iter().any(|child| {
+        matches!(
+            child.data_type(),
+            arrow_schema::DataType::Utf8View | arrow_schema::DataType::BinaryView
+        ) || has_nested_view(child)
+    })
 }
 
 /// The longest value Arrow stores inside its view instead of in a buffer.
@@ -1189,9 +1201,14 @@ fn view_bytes<T: ByteViewType>(array: &GenericByteViewArray<T>) -> usize {
         })
 }
 
-/// `batch` with its view columns copied out of the buffers they share with their source, so that
-/// holding a few rows does not hold all of those: what is held is then what [`batch_bytes`] counts.
+/// `batch` with its rows copied out of the buffers they share with their source, so that holding a
+/// few rows of a large batch does not hold all of it: what is held is then what [`batch_bytes`]
+/// counts.
 fn compact(batch: arrow_array::RecordBatch) -> arrow_array::RecordBatch {
+    let Ok(rows) = u32::try_from(batch.num_rows()) else {
+        return batch;
+    };
+    let every = arrow_array::UInt32Array::from_iter_values(0..rows);
     let columns = (batch.columns().iter())
         .map(|column| -> ArrayRef {
             if let Some(views) = column.as_string_view_opt() {
@@ -1199,7 +1216,8 @@ fn compact(batch: arrow_array::RecordBatch) -> arrow_array::RecordBatch {
             } else if let Some(views) = column.as_binary_view_opt() {
                 Arc::new(views.gc())
             } else {
-                Arc::clone(column)
+                arrow_select::take::take(column.as_ref(), &every, None)
+                    .unwrap_or_else(|_| Arc::clone(column))
             }
         })
         .collect();
@@ -1682,6 +1700,48 @@ mod tests {
         let copied = compact(short.clone());
         assert_eq!((held(&copied), &copied), (0, &short));
         assert_eq!(compact(slice.clone()), slice);
+    }
+
+    #[test]
+    fn a_compacted_slice_of_a_large_batch_holds_only_its_rows() {
+        let text = "x".repeat(1000);
+        let strings = arrow_array::StringArray::from(vec![text.as_str(); 1000]);
+        let binaries = arrow_array::BinaryArray::from(vec![text.as_bytes(); 1000]);
+        let numbers = arrow_array::Int64Array::from_iter_values(0..1000);
+        let batch = arrow_array::RecordBatch::try_from_iter([
+            ("s", Arc::new(strings) as ArrayRef),
+            ("b", Arc::new(binaries) as ArrayRef),
+            ("n", Arc::new(numbers) as ArrayRef),
+        ])
+        .unwrap();
+        let held = |batch: &arrow_array::RecordBatch| -> usize {
+            (batch.columns().iter())
+                .map(|column| column.get_array_memory_size())
+                .sum()
+        };
+        // What the result keeps.
+        let slice = batch.slice(500, 1);
+        let kept = compact(slice.clone());
+        assert_eq!(kept, slice);
+        assert!(held(&kept) < 8 * 1024, "{}", held(&kept));
+        // What `count_total` keeps.
+        let mut tail = Tail::new(1);
+        tail.push(&batch);
+        tail.compact_last();
+        let kept: usize = tail.batches.iter().map(held).sum();
+        assert!(kept < 8 * 1024, "{kept}");
+    }
+
+    #[test]
+    fn a_view_nested_in_a_column_counts_what_it_retains() {
+        let text = "x".repeat(1000);
+        let views = arrow_array::StringViewArray::from(vec![text.as_str(); 100]);
+        let field = arrow_schema::Field::new("v", arrow_schema::DataType::Utf8View, false);
+        let nested =
+            arrow_array::StructArray::from(vec![(Arc::new(field), Arc::new(views) as ArrayRef)]);
+        let batch =
+            arrow_array::RecordBatch::try_from_iter([("s", Arc::new(nested) as ArrayRef)]).unwrap();
+        assert!(batch_bytes(&compact(batch.slice(0, 1))) >= 100 * 1000);
     }
 
     #[test]

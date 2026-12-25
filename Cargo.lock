@@ -3727,7 +3727,9 @@ name = "krishiv-mcp"
 version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
+ "arrow-data 60.2.0",
  "arrow-schema 60.2.0",
+ "arrow-select 60.2.0",
  "futures",
  "getrandom 0.4.3",
  "http",
