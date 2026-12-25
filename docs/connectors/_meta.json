@@ -11,6 +11,8 @@
   "sdk": "Connector SDK (Rust)",
   "kafka": "Kafka",
   "kinesis": "Amazon Kinesis",
+  "mqtt": "MQTT",
+  "pubsub": "Google Cloud Pub/Sub",
   "rabbitmq": "RabbitMQ",
   "cdc": "Change data capture"
 }
