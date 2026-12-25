@@ -181,6 +181,8 @@ pub(crate) struct SessionState {
     pub(crate) number: u64,
     /// Set by [`Session::close`]: the session takes no new statement.
     pub(crate) closed: AtomicBool,
+    /// The platform's grant (SES-E1b); ends with the session.
+    pub(crate) grant: crate::session_grant::GrantHolder,
     /// What `system.sessions` shows that changes per call.
     pub(crate) activity: crate::sessions::Activity,
     /// The session's memory pool: the runtime's root, or a pool of its own
@@ -424,10 +426,12 @@ impl SessionBuilder {
             }
             .into());
         }
+        let principal = self.principal.unwrap_or_else(Principal::local_user);
+        let policy = self.policy.unwrap_or_else(|| Arc::new(AllowAll));
         let parts = SessionParts {
             profile: self.profile,
-            principal: Arc::new(self.principal.unwrap_or_else(Principal::local_user)),
-            policy: self.policy.unwrap_or_else(|| Arc::new(AllowAll)),
+            policy: crate::access::app_policy(&principal, policy),
+            principal: Arc::new(principal),
             grants: self.grants,
             functions: self.functions,
             admission: self.admission,

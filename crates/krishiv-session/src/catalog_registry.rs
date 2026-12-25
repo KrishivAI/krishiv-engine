@@ -60,6 +60,8 @@ use crate::catalog_decl::{
 /// the principal id ([`Principal::id`]: kind, tenant, name, groups), its tenant and the service
 /// acting for it; for every other mode the catalog alone (every caller is the server). No token,
 /// token hash or scope is part of it: a refreshed token of the same identity keeps its caches.
+/// Nor is `Principal::acting_app`: what a query may read is the person's right, with or without an
+/// app.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub struct IdentityKey {

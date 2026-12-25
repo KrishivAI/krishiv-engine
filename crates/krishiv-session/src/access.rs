@@ -30,6 +30,7 @@ use krishiv_sql::{
 };
 
 mod analysis_stage;
+mod app;
 mod intersection;
 mod no_paths;
 mod own_refusals;
@@ -38,6 +39,7 @@ mod read_only;
 mod statement_context;
 
 pub use analysis_stage::{AnalysisStage, StageWatch};
+pub(crate) use app::{app_policy, refuse_app_in};
 pub use intersection::{IntersectionPolicy, SystemOnlyPolicy};
 pub use path_prefix::PathPrefixPolicy;
 pub(crate) use path_prefix::{allowed_roots, resolve_links, same_place};
@@ -424,6 +426,7 @@ fn log_denial_by(
         acting_as = acting_as.as_deref(),
         delegated_by = session.principal.delegated_by.as_deref(),
         actor = session.principal.actor.as_deref(),
+        acting_app = session.principal.acting_app.as_deref(),
         definer_for = session.principal.definer_for.as_deref(),
         client_user_id_unverified = client_user_id.as_deref(),
         statement_class = class.name(),
@@ -468,6 +471,7 @@ impl Session {
         class: StatementClass,
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
+        self.app_statement(statement, class)?;
         match self.state.mode {
             SessionMode::ReadOnly if matches!(statement, Statement::Use(_)) => {}
             SessionMode::ReadOnly => read_only_statement(

@@ -178,7 +178,8 @@ impl AccessPolicy for CheckPolicy {
 impl Session {
     /// Checks one statement for `principal`, the calling service, in a private session made from this one.
     /// Only the admin API calls it, after it has checked the caller: the answer names objects whatever the
-    /// caller may see.
+    /// caller may see. `held` (a place among the checks that may run at once) is dropped when the analysis
+    /// has ended, which can be after the returned future is dropped.
     ///
     /// # Errors
     /// [`CheckRefused`] for a request a check does not take, and for a statement a run would refuse before it
@@ -188,6 +189,7 @@ impl Session {
         &self,
         principal: Principal,
         request: StatementCheck,
+        held: impl Send + 'static,
     ) -> Result<StatementCheckAnswer, CheckRefused> {
         if request.sql.len() > MAX_SQL_BYTES {
             return Err(CheckRefused::Request("`sql` is over 1 MiB".to_owned()));
@@ -211,7 +213,10 @@ impl Session {
         };
         // On the executor, as a run's analysis: dropping this future ends it.
         session
-            .on_executor(async move { Ok(check.answer(request, profile).await) })
+            .on_executor(async move {
+                let _held = held;
+                Ok(check.answer(request, profile).await)
+            })
             .await
             .map_err(CheckRefused::Statement)?
     }
@@ -551,6 +556,43 @@ fn read_objects(
                 incomplete.insert(IncompleteReason::Other);
             }
             objects.insert(read);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use krishiv_common::secret::OptionValue;
+
+    use super::*;
+
+    /// What an analysis may ask of anything but a table, a view or a function is refused with its code, so a
+    /// check runs no user code and opens no path or connection.
+    #[test]
+    fn the_policy_refuses_what_a_check_must_not_do() {
+        for (securable, privilege, reason) in [
+            (
+                Securable::System("udf".to_owned()),
+                Privilege::Usage,
+                IncompleteReason::UserCodeAtAnalysis,
+            ),
+            (
+                Securable::System("cluster".to_owned()),
+                Privilege::Manage,
+                IncompleteReason::Other,
+            ),
+            (
+                Securable::Path(OptionValue::from_user("path", "file:/tmp/x")),
+                Privilege::Select,
+                IncompleteReason::PathRead,
+            ),
+        ] {
+            let policy = CheckPolicy::default();
+            assert!(matches!(
+                policy.decide(&securable, privilege),
+                AccessDecision::Deny { .. }
+            ));
+            assert_eq!(policy.notes().refused, BTreeSet::from([reason]));
         }
     }
 }

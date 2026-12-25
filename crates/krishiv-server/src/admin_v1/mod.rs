@@ -21,6 +21,8 @@ mod rest;
 #[cfg(feature = "session")]
 mod session_admin;
 #[cfg(feature = "session")]
+mod session_admin_check;
+#[cfg(feature = "session")]
 mod session_admin_config;
 #[cfg(feature = "session")]
 pub use session_admin::{DrainOps, SessionAdmin};
@@ -50,18 +52,18 @@ mod pb {
 pub use pb::admin_service_server::{AdminService, AdminServiceServer};
 pub use pb::{
     CancelQueriesByTagRequest, CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse,
-    Capability, ConfigEntry, ConfigProblem, DrainRequest, DrainResponse, DrainStatus,
-    GetCapabilitiesRequest, GetCapabilitiesResponse, GetConfigRequest, GetConfigResponse,
-    GetDrainStatusRequest, GetDrainStatusResponse, GetReadinessRequest, GetReadinessResponse,
-    GetResourceGroupConfigRequest, GetResourceGroupConfigResponse, GetVersionRequest,
-    GetVersionResponse, KillSessionRequest, KillSessionResponse, ListQueriesRequest,
-    ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
-    ListSessionsRequest, ListSessionsResponse, Query, ReadinessCheck,
-    ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
+    Capability, CheckStatementRequest, CheckStatementResponse, ConfigEntry, ConfigProblem,
+    DrainRequest, DrainResponse, DrainStatus, GetCapabilitiesRequest, GetCapabilitiesResponse,
+    GetConfigRequest, GetConfigResponse, GetDrainStatusRequest, GetDrainStatusResponse,
+    GetReadinessRequest, GetReadinessResponse, GetResourceGroupConfigRequest,
+    GetResourceGroupConfigResponse, GetVersionRequest, GetVersionResponse, KillSessionRequest,
+    KillSessionResponse, ListQueriesRequest, ListQueriesResponse, ListResourceGroupsRequest,
+    ListResourceGroupsResponse, ListSessionsRequest, ListSessionsResponse, ObjectName, Query,
+    ReadinessCheck, ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
     ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResourceGroup,
     ResumeServingRequest, ResumeServingResponse, Session, SetConfigDefaultsRequest,
-    SetConfigDefaultsResponse, ValidateResourceGroupConfigRequest,
-    ValidateResourceGroupConfigResponse,
+    SetConfigDefaultsResponse, StatementContext, StatementObject,
+    ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
 };
 
 #[cfg(test)]
@@ -70,7 +72,7 @@ mod tests;
 /// The revision of this surface: an integer that grows whenever the descriptor snapshot changes
 /// (design §6.3; `cargo xtask admin-api` requires the increase). `GetVersion` returns it and
 /// `system.capabilities` carries it in the `("surface", "admin.v1", <revision>, ..)` row.
-pub const ADMIN_V1_REVISION: i64 = 4;
+pub const ADMIN_V1_REVISION: i64 = 5;
 
 /// Whether the surface is still `preview` (design D8): until the first release that ships it a
 /// non-additive change is possible.
@@ -164,6 +166,8 @@ pub enum ErrorKind {
     AlreadyExists,
     /// A request over the size cap: `RESOURCE_EXHAUSTED` / 413.
     ResourceExhausted,
+    /// Too many calls of this kind at once: `RESOURCE_EXHAUSTED` / 429.
+    TooManyCalls,
     /// The service cannot answer now: `UNAVAILABLE` / 503.
     Unavailable,
     /// A bug: `INTERNAL` / 500.
@@ -409,6 +413,15 @@ pub trait AdminApi: Send + Sync + 'static {
         _request: SetConfigDefaultsRequest,
     ) -> BoxFuture<'_, AdminResult<SetConfigDefaultsResponse>> {
         unsupported("SetConfigDefaults")
+    }
+
+    /// `CheckStatement` (ADR 0077).
+    fn check_statement(
+        &self,
+        _call: &Call,
+        _request: CheckStatementRequest,
+    ) -> BoxFuture<'_, AdminResult<CheckStatementResponse>> {
+        unsupported("CheckStatement")
     }
 }
 

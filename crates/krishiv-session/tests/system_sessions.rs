@@ -397,6 +397,42 @@ fn a_session_with_an_actor_shows_it() {
 }
 
 #[test]
+fn a_session_with_an_app_shows_it() {
+    let rt = EngineRuntime::builder().build().unwrap();
+    let via = Session::builder()
+        .runtime(Arc::clone(&rt))
+        .principal(Principal::new("ana", PrincipalKind::User).with_acting_app("app:orders"))
+        .access_policy(Arc::new(MonitorForAdmin))
+        .build()
+        .unwrap();
+    let own = session_of(&rt, "ana");
+    let admin = session_of(&rt, "admin");
+    block_on(block_on(via.sql("SELECT 1")).unwrap().collect()).unwrap();
+    block_on(block_on(own.sql("SELECT 2")).unwrap().collect()).unwrap();
+    let sessions = column(
+        &admin,
+        "SELECT coalesce(acting_app, '-') FROM system.sessions WHERE principal = 'ana' \
+         ORDER BY acting_app NULLS LAST",
+    );
+    assert_eq!(
+        sessions,
+        [Some("app:orders".to_owned()), Some("-".to_owned())]
+    );
+    let queries = column(
+        &admin,
+        "SELECT concat(query_text, '|', coalesce(acting_app, '-')) FROM system.queries \
+         WHERE query_text IN ('SELECT 1', 'SELECT 2') ORDER BY query_text",
+    );
+    assert_eq!(
+        queries,
+        [
+            Some("SELECT 1|app:orders".to_owned()),
+            Some("SELECT 2|-".to_owned())
+        ]
+    );
+}
+
+#[test]
 fn a_draining_runtime_refuses_new_queries_but_runs_system_tables_and_cancels_the_rest() {
     let rt = EngineRuntime::builder().build().unwrap();
     let s = session_of(&rt, "alice");

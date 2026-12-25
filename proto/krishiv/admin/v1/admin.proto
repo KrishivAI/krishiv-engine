@@ -78,6 +78,13 @@ service AdminService {
 
   // Changes the session defaults of new sessions, all or none. Needs `Manage` on the cluster.
   rpc SetConfigDefaults(SetConfigDefaultsRequest) returns (SetConfigDefaultsResponse);
+
+  // The objects one SQL statement needs, without running it (ADR 0077). Needs the principal
+  // privilege `check-statement`: a service principal acting for no one, on a server with
+  // authentication. A role, administrator included, is not enough. The answer grants nothing: a run
+  // is analyzed and authorized again. At most 8 checks run at once on a server
+  // (`RESOURCE_EXHAUSTED`), each for at most 10 seconds.
+  rpc CheckStatement(CheckStatementRequest) returns (CheckStatementResponse);
 }
 
 message GetVersionRequest {}
@@ -394,4 +401,72 @@ message SetConfigDefaultsResponse {
   // The keys set and unset.
   int32 set_count = 1;
   int32 unset_count = 2;
+}
+
+message CheckStatementRequest {
+  // One statement. The whole request is at most 1 MiB.
+  string sql = 1;
+  // The current catalog the statement runs with. Required: a blank one is refused, not defaulted.
+  string catalog = 2;
+  // The current namespace the statement runs with. Required, as `catalog`.
+  string namespace = 3;
+  // The Spark profile (`4.2`); empty for the server's own.
+  string spark_profile = 4;
+  // Session settings; only keys a user session may set.
+  map<string, string> settings = 5;
+}
+
+message CheckStatementResponse {
+  // SHA-256 of the exact bytes of `sql`, in lower-case hexadecimal.
+  string statement_sha256 = 1;
+  // What the statement was checked with. Compare it as well as the hash before a run, and run in a
+  // new session: the same text can be another statement under other settings, and a temporary view,
+  // variable or function of an existing session can shadow a name.
+  StatementContext context = 2;
+  // The statement class, as in `krishiv.analyze.v1`.
+  string statement_class = 3;
+  repeated StatementObject objects = 4;
+  // Whether `objects` is the full list. The caller must refuse the statement when it is false.
+  //
+  // Every table, view, namespace, function and path that the statement names, or reaches through a
+  // view, and that a run would ask the policy about, with the privilege its target asks. It does
+  // not cover the questions a run adds about directories: the storage directory of a table or
+  // namespace that is itself in `objects`, and a second privilege on a `Path` that is listed. A
+  // `CREATE TABLE ... LOCATION` lists its path with `MODIFY`, for example, and a run also asks
+  // `CREATE` on it.
+  //
+  // When it is false, `objects` may miss entries or be empty, and is for display only.
+  bool complete = 5;
+  // Why `complete` is false: codes such as `PATH_READ` or `DYNAMIC_SQL`. New codes may be added.
+  repeated string incomplete_reasons = 6;
+  // The warnings of the analysis.
+  repeated string warnings = 7;
+}
+
+// The context a statement was checked with.
+message StatementContext {
+  string catalog = 1;
+  string namespace = 2;
+  string spark_profile = 3;
+  map<string, string> settings = 4;
+}
+
+// An object a statement needs, and the privilege it needs on it.
+message StatementObject {
+  // `table`, `view`, `namespace`, `function`, `path` and so on.
+  string kind = 1;
+  // The parts of its name, outermost first.
+  repeated string name = 2;
+  string privilege = 3;
+  // `read` or `write`.
+  string access = 4;
+  // The views it is reached through, outermost first; empty when the statement names it.
+  repeated ObjectName via = 5;
+  // Whether a run asks for the owner of a view (`SECURITY DEFINER`), not for the caller.
+  bool definer = 6;
+}
+
+// The parts of an object's name, outermost first.
+message ObjectName {
+  repeated string parts = 1;
 }

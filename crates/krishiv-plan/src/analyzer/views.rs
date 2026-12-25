@@ -320,3 +320,148 @@ fn nested(
     }
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::origin::{SourceId, Span};
+    use crate::plan::{ReadSource, Scan};
+
+    fn at(n: u32) -> Origin {
+        Origin::sql(SourceId(0), Span::new(n, n + 1))
+    }
+
+    fn scan(table: &str) -> LogicalPlan {
+        LogicalPlan::new(PlanNode::Scan(Scan {
+            source: ReadSource::table(vec![table.to_owned()], std::collections::BTreeMap::new()),
+            output: Vec::new(),
+            version: None,
+            variant_requests: Vec::new(),
+        }))
+    }
+
+    /// `input` read as the view `name`, at the origin `n`.
+    fn read(name: &str, n: u32, input: LogicalPlan) -> LogicalPlan {
+        input.alias(name).with_origin(at(n))
+    }
+
+    fn view(name: &str, alias: &str, n: u32, security: ViewSecurity) -> ViewExpansion {
+        ViewExpansion::new(
+            vec![name.to_owned()],
+            alias.to_owned(),
+            at(n),
+            security,
+            true,
+        )
+    }
+
+    fn both(left: Arc<LogicalPlan>, right: Arc<LogicalPlan>) -> LogicalPlan {
+        LogicalPlan::new(PlanNode::Join {
+            left,
+            right,
+            kind: crate::JoinKind::Cross,
+            condition: crate::JoinCondition::None,
+        })
+    }
+
+    /// Each read as `name <- outer/inner`, views marked `*`, an unknown chain `?`.
+    fn text(root: &LogicalPlan, views: &[ViewExpansion]) -> Vec<String> {
+        reads_through(root, views)
+            .into_iter()
+            .map(|r| {
+                let via = r.via.map_or_else(
+                    || "?".to_owned(),
+                    |v| v.iter().map(|n| n.join(".")).collect::<Vec<_>>().join("/"),
+                );
+                let mark = if r.view { "*" } else { "" };
+                format!("{}{mark} <- {via}", r.name.join("."))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_table_read_directly_and_through_a_view_is_two_reads() {
+        let root = both(Arc::new(scan("t")), Arc::new(read("v", 1, scan("t"))));
+        let views = [view("v", "v", 1, ViewSecurity::Invoker)];
+        assert_eq!(text(&root, &views), ["t <- ", "t <- v", "v* <- "]);
+    }
+
+    #[test]
+    fn nested_views_are_named_outermost_first() {
+        let root = read("outer", 1, read("inner", 2, scan("t")));
+        let views = [
+            view("outer", "outer", 1, ViewSecurity::Invoker),
+            view("inner", "inner", 2, ViewSecurity::Temporary),
+        ];
+        assert_eq!(
+            text(&root, &views),
+            ["inner* <- outer", "outer* <- ", "t <- outer/inner"]
+        );
+    }
+
+    #[test]
+    fn a_node_shared_by_two_views_is_read_through_each() {
+        let shared = Arc::new(scan("t"));
+        let over = |name: &str, n| {
+            Arc::new(
+                LogicalPlan::new(PlanNode::SubqueryAlias {
+                    input: Arc::clone(&shared),
+                    alias: name.to_owned(),
+                    columns: Vec::new(),
+                })
+                .with_origin(at(n)),
+            )
+        };
+        let root = both(over("v", 1), over("w", 2));
+        let views = [
+            view("v", "v", 1, ViewSecurity::Invoker),
+            view("w", "w", 2, ViewSecurity::Invoker),
+        ];
+        assert_eq!(
+            text(&root, &views),
+            ["t <- v", "t <- w", "v* <- ", "w* <- "]
+        );
+    }
+
+    /// The caller may not see what a definer view reads, also when a view it may see is around it.
+    #[test]
+    fn a_definer_view_hides_what_it_reads() {
+        let root = read("outer", 1, read("d", 2, read("inner", 3, scan("secret"))));
+        let views = [
+            view("outer", "outer", 1, ViewSecurity::Invoker),
+            view("d", "d", 2, ViewSecurity::Definer),
+            view("inner", "inner", 3, ViewSecurity::Invoker),
+        ];
+        assert_eq!(text(&root, &views), ["d* <- outer", "outer* <- "]);
+    }
+
+    /// Two views at one alias and origin cannot be told apart, so neither is named as the way to a table.
+    #[test]
+    fn a_view_that_cannot_be_told_from_another_gives_no_chain() {
+        let root = read("v", 1, scan("t"));
+        let views = [
+            view("a.v", "v", 1, ViewSecurity::Invoker),
+            view("b.v", "v", 1, ViewSecurity::Invoker),
+        ];
+        let reads = text(&root, &views);
+        assert!(reads.contains(&"t <- ?".to_owned()), "{reads:?}");
+        assert!(!reads.contains(&"t <- ".to_owned()), "{reads:?}");
+        // One of the two is a definer view: nothing under it is shown.
+        let views = [
+            view("a.v", "v", 1, ViewSecurity::Invoker),
+            view("b.v", "v", 1, ViewSecurity::Definer),
+        ];
+        let reads = text(&root, &views);
+        assert!(!reads.iter().any(|r| r.starts_with("t ")), "{reads:?}");
+    }
+
+    /// The rename inside a view whose query repeats a column name has the view's alias and origin.
+    #[test]
+    fn the_rename_inside_a_view_is_not_another_read() {
+        let root = read("v", 1, read("v", 1, scan("t")));
+        let views = [view("v", "v", 1, ViewSecurity::Invoker)];
+        assert_eq!(text(&root, &views), ["t <- v", "v* <- "]);
+    }
+}

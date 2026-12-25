@@ -19,6 +19,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/session.rs` `Session` and the query pipeline entry
 - `src/pipelines.rs` declarative pipelines: `Session::pipelines`, the `deploy` / `run` requests and plans
 - `tests/it.rs` the one integration-test binary
+- `src/session_grant.rs`, `src/session_grant/schedule.rs` the platform's grant of a session: secret, slot, guard, renewal times
 - `src/runtime.rs` `EngineRuntime`: what one process shares — executor, memory root, spill directory
 - `src/cancel.rs` `CancelReason` and its error, applied through `QueryContext::cancel_with`, and `Deadlines`, the runtime's one timer task
 - Per-query limits a session cannot raise: `admission.rs` `QueryLimits` on the `Permit`
@@ -54,11 +55,13 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/catalog_registry.rs` `CatalogFactory`, `CatalogDeps`, `CatalogSetup`, `CatalogRegistry`, `DeclaredView`
 - `src/system_catalogs.rs` `system.catalogs`: visible catalogs only, never a URI or credential
 - `src/analyze.rs` `Session::analyze` / `analyze_plan` and `Analysis::to_json`, the `krishiv.analyze.v1` document
+- `src/check_statement.rs` `Session::check_statement`: what a run would ask the policy, without a run (ADR 0077)
 - `src/auth/` server authentication: `Role`, `Credentials` / `Authenticated` / `AuthFailure`, `basic.rs` `basic_header`
 - `src/grants/` the `grants` provider: `Grants` and `GrantsPolicy`
 - Read-only sessions: `Session::new_read_only_session_as_with_profile` / `new_read_only_session_with_profile` wrap the policy (`access.rs`, `tests/read_only_use.rs`, `tests/access_audit.rs`)
 - `src/access/canonical_path_tests.rs`, `src/access/read_only_refusal_tests.rs` unit tests of `access.rs`
 - `src/access/statement_context.rs` `StatementContext`
+- `src/access/app.rs` app sessions (DP-E2): `AppPolicy`, `Session::refuse_app`; `src/auth/scope.rs` `ScopeGuard` (`krishiv.auth.oidc.scopeCheck`); `tests/app_sessions.rs`
 - `src/access/analysis_stage.rs` `AnalysisStage`
 - `src/access/intersection.rs` `IntersectionPolicy`
 - `src/metric_view.rs` `parse_metric_view_yaml`

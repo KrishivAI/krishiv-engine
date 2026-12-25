@@ -40,6 +40,7 @@ const SESSION_COLUMNS: &[&str] = &[
     "queries_started",
     "delegated_by",
     "actor",
+    "acting_app",
     // `false` on a session the console cannot end (the source adds it); absent otherwise.
     "endable",
 ];

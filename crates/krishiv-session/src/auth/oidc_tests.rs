@@ -827,3 +827,97 @@ fn a_compute_audience_is_never_configured() {
     assert!(!config.oidc.is_on());
     assert_eq!(config.oidc.compute_audience(), Some("krishiv:cmp:ws1/c1"));
 }
+
+/// A token made for an app logs its person in, marked with the app; the gateway's never does.
+#[test]
+fn the_app_of_a_token_is_on_the_principal() {
+    let source = Source::new(vec![Ok(jwks(&[rsa_jwk(rsa(), "k1")]))]);
+    let server = server(&source, &[]);
+    let with_azp = |azp: &str| {
+        let mut c = claims();
+        c["azp"] = json!(azp);
+        auth(&server, &token(&rs_header("k1"), &c, rs256(rsa())))
+    };
+    let app = with_azp("app:orders").expect("logs in").principal;
+    assert_eq!(
+        (app.name.as_str(), app.acting_app.as_deref()),
+        ("alice", Some("orders"))
+    );
+    assert_eq!(
+        with_azp("portal").expect("logs in").principal.acting_app,
+        None
+    );
+    assert_eq!(with_azp("gateway"), Err(AuthFailure::Invalid));
+}
+
+/// `scopeCheck`: `enforce` refuses a token for another surface without throttling its peer,
+/// `log` (the default) and `off` accept it.
+#[test]
+fn a_token_scoped_to_another_surface() {
+    let source = Source::new(vec![Ok(jwks(&[rsa_jwk(rsa(), "k1")]))]);
+    let scoped = |scope: &str| {
+        let mut c = claims();
+        c["scope"] = json!(scope);
+        token(&rs_header("k1"), &c, rs256(rsa()))
+    };
+    let on = |server: &ServerAuth, surface: Surface, bearer: &str| {
+        block_on(server.authenticate(&Credentials::new(peer(), surface).with_bearer(bearer)))
+    };
+    for lenient in [&[][..], &[("krishiv.auth.oidc.scopeCheck", "off")][..]] {
+        let server = server(&source, lenient);
+        assert!(on(&server, Surface::Connect, &scoped("gateway")).is_ok());
+    }
+    let server = server(
+        &source,
+        &[
+            ("krishiv.auth.oidc.scopeCheck", "enforce"),
+            ("krishiv.auth.failureThrottle.maxFailures", "2"),
+        ],
+    );
+    for _ in 0..5 {
+        assert_eq!(
+            on(&server, Surface::Connect, &scoped("flight_sql")),
+            Err(AuthFailure::Invalid)
+        );
+    }
+    assert!(on(&server, Surface::FlightSql, &scoped("flight_sql")).is_ok());
+    assert!(on(&server, Surface::Connect, &scoped("openid connect")).is_ok());
+    assert!(on(&server, Surface::Admin, &scoped("openid")).is_ok());
+    let bad = AuthConfig::from_settings([("krishiv.auth.oidc.scopeCheck", "on")]);
+    assert!(bad.is_err());
+}
+
+/// The bearer beside a client certificate carries the app and the scope too.
+#[test]
+fn an_app_token_beside_a_certificate() {
+    const ETL: &str = "spiffe://krishiv.test/etl";
+    const CLIENT: &[u8] = include_bytes!("../../tests/fixtures/tls/client.der");
+    let ca = format!(
+        "file:{}/tests/fixtures/tls/ca.pem",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let source = Source::new(vec![Ok(jwks(&[rsa_jwk(rsa(), "k1")]))]);
+    let server = server(
+        &source,
+        &[
+            ("krishiv.auth.clientCertificates", "optional"),
+            ("krishiv.auth.clientCa", ca.as_str()),
+            ("krishiv.auth.roles.operator", ETL),
+            ("krishiv.auth.oidc.scopeCheck", "enforce"),
+        ],
+    );
+    let run = |scope: &str| {
+        let mut c = claims();
+        c["sub"] = json!(ETL);
+        c["azp"] = json!("app:orders");
+        c["scope"] = json!(scope);
+        let bearer = token(&rs_header("k1"), &c, rs256(rsa()));
+        let mut creds = Credentials::new(peer(), Surface::Connect).with_bearer(&bearer);
+        creds.peer_leaf = Some(CLIENT);
+        server.authenticate_at(&creds, Instant::now())
+    };
+    let ok = run("connect").expect("same principal");
+    assert_eq!(ok.method, Method::Mtls);
+    assert_eq!(ok.principal.acting_app.as_deref(), Some("orders"));
+    assert_eq!(run("gateway"), Err(AuthFailure::Invalid));
+}

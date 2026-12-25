@@ -17,7 +17,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/guard.rs` `Guard`, the one check every guarded admin-listener route asks
 - `src/session_guard.rs` `SessionGuard`: the server's `ServerAuth`, then the ADR 0046 matrix through `RolePolicy`
 - `src/access_external/` the `external` access-policy provider
-- `src/access_check.rs` `AccessCheckConfig` and `HttpAccessCheck`, `krishiv-connect-server`'s `SessionOpenCheck` over reqwest/rustls
+- `src/access_check.rs` `AccessCheckConfig` and `HttpAccessCheck`, `krishiv-connect-server`'s `SessionOpenCheck` and `GrantKeeper` over reqwest/rustls
 - `src/internal.rs` the UI backend: `router_with_ui(source, token)` and `router_with_ui_guard(source, guard)`, the `UiSource` trait
 - `src/pages.rs` the page endpoints: `/api/internal/catalog/{catalogs,{c}/schemas,{c}/{s}/tables,{c}/{s}/{t}/columns}`, `environment`, the SQL editor
 - `src/workload.rs` the server console's Sessions and Workload pages

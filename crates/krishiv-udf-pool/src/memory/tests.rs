@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The accounts without an interpreter: the memory read is this test process's own, and the process a refusal
+//! kills is a `sleep`.
+
+use std::process::{Child, Command};
+
+use krishiv_common::error::ErrorClass;
+use krishiv_memory::{MemoryConfig, TreePool};
+
+use super::*;
+
+const MIB: usize = 1 << 20;
+
+/// What the test harness itself may allocate or free between two readings.
+const SLACK: usize = 16 * MIB;
+
+fn root(limit: usize) -> Arc<TreePool> {
+    TreePool::new(&MemoryConfig {
+        limit: Some(limit),
+        quantum: 1,
+        spill_wait_timeout: Duration::from_millis(200),
+        abort_release_timeout: Duration::from_millis(200),
+        spill_scratch_reserve: 0,
+        resident_guard: false,
+    })
+}
+
+/// A process to kill, and its pidfd.
+fn victim() -> (Child, Arc<OwnedFd>) {
+    let child = Command::new("sleep").arg("600").spawn().expect("sleep");
+    let pid = rustix::process::Pid::from_child(&child);
+    let fd = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()).expect("pidfd");
+    (child, Arc::new(fd))
+}
+
+fn own_pid() -> i32 {
+    i32::try_from(std::process::id()).expect("pid")
+}
+
+/// `bytes` of written, so resident, memory.
+fn touched(bytes: usize) -> Vec<u8> {
+    vec![1; bytes]
+}
+
+fn waker() -> Waker {
+    Waker::from(Arc::new(Unpark(std::thread::current())))
+}
+
+#[test]
+fn a_status_text_gives_anonymous_and_swapped_bytes() {
+    let status = "Name:\tpython\nVmRSS:\t  900 kB\nRssAnon:\t     512 kB\nRssFile:\t 388 kB\nVmSwap:\t  8 kB\n";
+    assert_eq!(anonymous_bytes(status), Some(520 * 1024));
+    // A kernel without swap has no such line; a zombie has no memory lines at all.
+    assert_eq!(anonymous_bytes("RssAnon:\t4 kB\n"), Some(4096));
+    assert_eq!(anonymous_bytes("Name:\tpython\nState:\tZ (zombie)\n"), None);
+}
+
+#[test]
+fn a_process_that_is_gone_has_no_reading() {
+    let (mut child, _) = victim();
+    let pid = i32::try_from(child.id()).expect("pid");
+    assert!(resident_bytes(pid, true).is_some());
+    child.kill().expect("kill");
+    child.wait().expect("wait");
+    assert_eq!(resident_bytes(pid, true), None);
+}
+
+#[test]
+fn descendants_are_counted_only_when_asked_for() {
+    let (mut child, _) = victim();
+    let pid = i32::try_from(child.id()).expect("pid");
+    assert!(children(own_pid()).contains(&pid));
+    let own = resident_bytes(own_pid(), false).expect("own");
+    let below = resident_bytes(pid, false).expect("child");
+    let all = resident_bytes(own_pid(), true).expect("all");
+    assert!(below > 0);
+    assert!(all + SLACK >= own + below, "{all} {own} {below}");
+    child.kill().expect("kill");
+    child.wait().expect("wait");
+}
+
+#[test]
+fn a_lease_follows_the_worker_and_gives_its_bytes_back() {
+    let (mut child, fd) = victim();
+    let root = root(8 << 30);
+    let query = root.child("q", None);
+    let memory = Memory::new(false);
+    let meter = memory.lease(own_pid(), fd, Some(&query)).expect("lease");
+    let start = query.reserved();
+    assert!(start > 0, "the bytes held before the call are charged");
+
+    let block = touched(128 * MIB);
+    memory.read(&waker());
+    let grown = query.reserved();
+    assert!(grown + SLACK >= start + 128 * MIB, "{start} {grown}");
+    assert_eq!(memory.resident(), grown);
+
+    drop(block);
+    meter.settle().expect("settles");
+    assert!(query.reserved() + 100 * MIB <= grown, "{grown}");
+
+    memory.end(&meter);
+    drop(meter);
+    assert_eq!(query.reserved(), 0);
+    assert_eq!(memory.resident(), 0);
+    child.kill().expect("the worker is still alive");
+    child.wait().expect("wait");
+}
+
+#[test]
+fn an_unbilled_lease_is_read_but_charged_to_nobody() {
+    let (mut child, fd) = victim();
+    let memory = Memory::new(false);
+    let meter = memory.lease(own_pid(), fd, None).expect("lease");
+    memory.read(&waker());
+    meter.settle().expect("settles");
+    assert!(meter.charge().is_none());
+    assert!(memory.resident() > 0);
+    child.kill().expect("alive");
+    child.wait().expect("wait");
+}
+
+/// Leases this process in a query with room for 64 MiB more than it holds, then outgrows that.
+fn outgrown() -> (Child, Memory, Arc<Meter>, Vec<u8>) {
+    let (child, fd) = victim();
+    let now = resident_bytes(own_pid(), false).expect("own");
+    let query = root(8 << 30).child("q", Some(now + 64 * MIB));
+    let memory = Memory::new(false);
+    let meter = memory.lease(own_pid(), fd, Some(&query)).expect("lease");
+    (child, memory, meter, touched(160 * MIB))
+}
+
+fn assert_refused(e: &KrishivError) {
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivPythonWorkerMemory,
+        "{e}"
+    );
+}
+
+#[test]
+fn growth_the_query_has_no_room_for_kills_the_worker_when_the_call_ends() {
+    let (mut child, memory, meter, block) = outgrown();
+    assert_refused(&meter.settle().expect_err("no room"));
+    assert!(!child.wait().expect("wait").success(), "killed");
+    // The reason stays for a call that only sees its worker die.
+    assert_refused(&meter.refused().expect("kept"));
+    assert_refused(&meter.settle().expect_err("kept"));
+    memory.end(&meter);
+    drop(block);
+}
+
+#[test]
+fn growth_the_query_has_no_room_for_kills_the_worker_during_the_call() {
+    let (mut child, memory, meter, block) = outgrown();
+    let waker = waker();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while meter.refused().is_none() && std::time::Instant::now() < deadline {
+        std::thread::park_timeout(memory.read(&waker));
+    }
+    assert_refused(&meter.refused().expect("refused"));
+    assert!(!child.wait().expect("wait").success(), "killed");
+    drop(block);
+}
+
+#[test]
+fn a_reading_after_the_lease_ended_leaves_the_worker_alone() {
+    let (mut child, memory, meter, block) = outgrown();
+    memory.end(&meter);
+    // The thread took its list of meters before the lease ended.
+    meter.tick(&waker());
+    assert!(meter.refused().is_none());
+    assert!(child.try_wait().expect("wait").is_none(), "still alive");
+    child.kill().expect("kill");
+    child.wait().expect("wait");
+    drop(block);
+}
+
+#[test]
+fn a_copy_the_query_has_no_room_for_fails_without_a_worker() {
+    let query = root(8 << 30).child("q", Some(MIB));
+    let charge = ConsumerHandle::register(Arc::clone(&query), "python-worker", None);
+    assert!(
+        reserve(None, usize::MAX)
+            .expect("nobody to charge")
+            .is_none()
+    );
+    let held = reserve(Some(&charge), MIB / 2).expect("fits");
+    assert_eq!(query.reserved(), MIB / 2);
+    reserve(Some(&charge), MIB).expect_err("does not fit");
+    drop(held);
+    assert_eq!(query.reserved(), 0);
+}
+
+#[test]
+fn idle_bytes_are_the_process_pools_until_dropped() {
+    let (mut child, fd) = victim();
+    let now = resident_bytes(own_pid(), false).expect("own");
+    // Room for one idle worker of this size, not for two.
+    let root = root(now + now / 2 + SLACK);
+    let memory = Memory::new(false);
+    memory
+        .thread
+        .set(std::thread::current())
+        .expect("not started");
+    memory.attach(Arc::clone(&root) as Arc<dyn MemoryPool>);
+    let meter = memory.lease(own_pid(), fd, None).expect("lease");
+    // Large enough that two do not fit, whatever the harness holds.
+    let bytes = now + SLACK;
+    meter.resident.store(bytes, Ordering::Relaxed);
+    memory.end(&meter);
+
+    let idle = memory.idle(&meter).expect("one fits");
+    assert_eq!(idle.bytes(), bytes);
+    assert_eq!(root.reserved(), bytes);
+    assert_eq!(memory.resident(), bytes);
+    assert!(memory.idle(&meter).is_none(), "a second does not");
+    assert_eq!(memory.resident(), bytes, "and is not counted");
+
+    drop(idle);
+    assert_eq!(root.reserved(), 0);
+    assert_eq!(memory.resident(), 0);
+    child.kill().expect("kill");
+    child.wait().expect("wait");
+}

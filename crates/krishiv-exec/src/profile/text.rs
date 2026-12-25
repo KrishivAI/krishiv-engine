@@ -69,7 +69,7 @@ impl QueryProfile {
         );
         let mem = &m.memory;
         let scan = mem.scan_unreserved_peak > 0 || mem.scan_revoked > 0;
-        if mem.peak_reserved > 0 || mem.limit.is_some() || scan {
+        if mem.peak_reserved > 0 || mem.limit.is_some() || scan || mem.python_worker_peak > 0 {
             let _ = write!(
                 out,
                 "memory: peak reserved {}, limit {}",
@@ -82,6 +82,13 @@ impl QueryProfile {
                     ", scan decode unreserved peak {}, revoked {}",
                     p.bytes(mem.scan_unreserved_peak),
                     p.bytes(mem.scan_revoked)
+                );
+            }
+            if mem.python_worker_peak > 0 {
+                let _ = write!(
+                    out,
+                    ", Python workers peak {}",
+                    p.bytes(mem.python_worker_peak)
                 );
             }
             out.push('\n');

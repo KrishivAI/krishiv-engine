@@ -268,6 +268,8 @@ pub struct QueryContext {
     /// The scans' decode working sets (`krishiv_io::ScanGate`), made on
     /// first use with a budget of a quarter of the query's memory limit.
     scan_gate: OnceLock<Arc<krishiv_io::ScanGate>>,
+    /// Where the UDF runtime reserves its worker processes, a pool of the query's.
+    python_pool: OnceLock<Arc<dyn MemoryPool>>,
     /// The query's budget of bytes read from storage (`krishiv.query.maxScanBytes`), when it has
     /// one: its own reads charge it through the I/O context, a coordinator its tasks' reads.
     read_budget: OnceLock<Arc<krishiv_io::ReadBudget>>,
@@ -488,6 +490,7 @@ impl QueryContext {
             threads: Mutex::new(BTreeMap::new()),
             spills: Mutex::new(BTreeMap::new()),
             scan_gate: OnceLock::new(),
+            python_pool: OnceLock::new(),
             read_budget: OnceLock::new(),
             observed: Mutex::new(BTreeMap::new()),
             observed_memory: Mutex::new(None),
@@ -657,6 +660,14 @@ impl QueryContext {
         &self.pool
     }
 
+    /// The pool below the query's that holds what its Python workers use
+    /// (`python-workers` in `system.memory`): no limit of its own, so its
+    /// peak is the query's `python_worker_peak_bytes`.
+    pub fn python_pool(&self) -> &Arc<dyn MemoryPool> {
+        self.python_pool
+            .get_or_init(|| self.pool.child("python-workers", None))
+    }
+
     /// Cancels the query (`OPERATION_CANCELED`, unless it already failed or
     /// finished). Drivers stop at their next batch boundary or await.
     pub fn cancel(&self) {
@@ -800,6 +811,10 @@ impl QueryContext {
             peak_reserved: self.pool.peak_reserved() as u64,
             scan_unreserved_peak: gate.map_or(0, |g| g.peak_unreserved() as u64),
             scan_revoked: gate.map_or(0, |g| g.revoked()),
+            python_worker_peak: self
+                .python_pool
+                .get()
+                .map_or(0, |p| p.peak_reserved() as u64),
         };
         m
     }

@@ -438,6 +438,11 @@ impl SessionPython {
         name: &str,
         drop: bool,
     ) -> Result<(), KrishivError> {
+        // Here, for the command and the SQL statements alike.
+        session.refuse_app(
+            krishiv_session::StatementClass::Ddl,
+            "a change of a stored function",
+        )?;
         let Some(store) = self.store.clone() else {
             return Err(KrishivUnsupportedFeature {
                 feature: "persisting Python UDFs on a server without a function catalog".to_owned(),

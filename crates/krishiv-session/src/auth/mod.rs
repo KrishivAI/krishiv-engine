@@ -47,6 +47,7 @@ mod oidc_config;
 mod principals;
 mod program;
 mod roles;
+mod scope;
 mod secret_ref;
 mod server;
 mod throttle;
@@ -92,6 +93,7 @@ pub use principals::{ImpersonationTarget, PrincipalPrivilege, PrincipalRights, P
 pub use program::{ConfirmedProgram, ProgramRoles};
 pub use roles::RolePolicy;
 pub(crate) use roles::SYSTEM_UDF;
+pub use scope::ScopeCheck;
 pub use secret_ref::SecretRef;
 pub use server::{FailureCount, ImpersonationCount, ServerAuth};
 pub use throttle::FailureThrottle;

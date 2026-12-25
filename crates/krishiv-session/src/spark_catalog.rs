@@ -1305,6 +1305,9 @@ impl Catalog<'_> {
         description: Option<&str>,
         options: &[(&str, &str)],
     ) -> Result<(), KrishivError> {
+        // Before the files are read for their schema; the statement below is refused too.
+        self.session
+            .refuse_app(krishiv_sql::StatementClass::Ddl, "CREATE TABLE")?;
         let escaped = self.session.query_env().parser.escaped_string_literals;
         let mut sql = format!("CREATE TABLE {}", quoted(name));
         let given = schema.filter(|s| !s.trim().is_empty());

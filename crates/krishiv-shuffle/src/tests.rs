@@ -180,6 +180,82 @@ fn commit_before_read_on_disk() {
     assert_eq!(files, 2);
 }
 
+/// A manager with a cap of `max` bytes, in its own directory.
+fn capped(max: u64) -> (tempfile::TempDir, SpillManager) {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = SpillManager::open(&SpillConfig {
+        dir: dir.path().join("spill"),
+        max_bytes: max,
+        ..SpillConfig::default()
+    })
+    .unwrap();
+    (dir, manager)
+}
+
+#[test]
+fn files_count_against_the_spill_cap_until_they_are_deleted() {
+    let (_dir, manager) = capped(1 << 20);
+    let scope = manager.scope().unwrap();
+    let shuffle = LocalShuffle::on_disk(scope.clone());
+    let on_disk = || -> u64 {
+        std::fs::read_dir(scope.dir())
+            .unwrap()
+            .map(|f| f.unwrap().metadata().unwrap().len())
+            .sum()
+    };
+    write_and_commit(&shuffle, 0, 0, 0);
+    let one = manager.used_bytes();
+    assert!(one > 0);
+    assert_eq!(one, on_disk());
+    // A losing attempt and a writer dropped without its commit give theirs
+    // back.
+    write_and_commit(&shuffle, 0, 1, 0);
+    assert_eq!(manager.used_bytes(), one);
+    let mut w = shuffle.writer(output(1, 0), 2, schema()).unwrap();
+    w.write(0, &batch(0, 5)).unwrap();
+    assert!(manager.used_bytes() > one);
+    assert_eq!(manager.used_bytes(), on_disk());
+    drop(w);
+    assert_eq!(manager.used_bytes(), one);
+    // A reader keeps the output it reads, and its bytes, past the shuffle.
+    let reader = shuffle.reader(ExchangeId(7), 0, 0, 0).unwrap();
+    drop(shuffle);
+    assert_eq!(manager.used_bytes(), one);
+    drop(reader);
+    assert_eq!(manager.used_bytes(), 0);
+    assert_eq!(on_disk(), 0);
+}
+
+#[test]
+fn a_shuffle_over_the_spill_cap_fails_and_gives_its_bytes_back() {
+    let (_dir, manager) = capped(4096);
+    let scope = manager.scope().unwrap();
+    let shuffle = LocalShuffle::on_disk(scope);
+    let mut w = shuffle.writer(output(0, 0), 2, schema()).unwrap();
+    let mut written = 0;
+    let e = loop {
+        match w.write(0, &batch(0, 5)) {
+            Ok(()) => written += 1,
+            Err(e) => break e,
+        }
+        assert!(written < 1000, "the cap was never hit");
+    };
+    assert!(written > 0);
+    assert_eq!(e.error_class(), ErrorClass::KrishivSpillCapExceeded, "{e}");
+    let used = manager.used_bytes();
+    assert!(used > 0 && used <= 4096, "{used}");
+    assert!(
+        e.to_string().contains(&format!(
+            "{used} bytes are in use: 0 by spill files, {used} by shuffle files, 0 by Python workers"
+        )),
+        "{e}"
+    );
+    drop(w);
+    assert_eq!(manager.used_bytes(), 0);
+    // The space is free again for the next attempt.
+    write_and_commit(&shuffle, 0, 1, 0);
+}
+
 #[test]
 fn a_damaged_file_is_corrupt_not_wrong_rows() {
     let dir = tempfile::tempdir().unwrap();

@@ -618,3 +618,33 @@ fn act_claim_is_read_for_assertions() {
         JoseError::Invalid("act")
     );
 }
+
+/// `azp` names the app a token was made for; the gateway's tokens are refused, and any other
+/// client id says nothing.
+#[test]
+fn azp_names_the_app_or_refuses_the_gateway() {
+    let with_azp = |azp: Value| {
+        let mut c = good();
+        c["azp"] = azp;
+        check(&c).map(|id| id.acting_app)
+    };
+    assert_eq!(check(&good()).expect("valid").acting_app, None);
+    assert_eq!(with_azp(json!("app:orders")), Ok(Some("orders".to_owned())));
+    for other in ["portal", "", "App:orders", "gateway2", "my app:orders"] {
+        assert_eq!(with_azp(json!(other)), Ok(None), "{other}");
+    }
+    for bad in [
+        json!("gateway"),
+        json!("app:"),
+        json!("app:a\nb"),
+        json!(7),
+        json!(["app:orders"]),
+        Value::Null,
+    ] {
+        assert_eq!(
+            with_azp(bad.clone()),
+            Err(JoseError::Invalid("azp")),
+            "{bad}"
+        );
+    }
+}

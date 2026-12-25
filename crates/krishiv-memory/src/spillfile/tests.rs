@@ -1891,3 +1891,67 @@ fn a_compressed_write_reserves_its_padded_body() {
         assert_eq!(read_all(&w.finish().unwrap(), &pool).unwrap().len(), 1);
     }
 }
+
+#[test]
+fn a_disk_charge_shares_the_cap_with_spill_files() {
+    let dir = TestDir::new();
+    let mut config = dir.config(SpillCodec::None);
+    config.max_bytes = 4096;
+    let manager = SpillManager::open(&config).unwrap();
+    let scope = manager.scope().unwrap();
+    let pool = Pool::new(None);
+    let mut shuffle = scope.charge(DiskUse::Shuffle, 1000).unwrap();
+    let python = scope.charge(DiskUse::PythonWorker, 500).unwrap();
+    shuffle.grow(1500).unwrap();
+    assert_eq!((shuffle.bytes(), python.bytes()), (2500, 500));
+    assert_eq!(manager.used_bytes(), 3000);
+
+    // Refused: nothing more is charged, and the error names each use.
+    let e = shuffle.grow(1097).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            SpillError::CapExceeded {
+                requested: 1097,
+                used: 3000,
+                shuffle: 2500,
+                python_workers: 500,
+                cap: 4096,
+            }
+        ),
+        "{e:?}"
+    );
+    assert!(
+        e.to_string().contains(
+            "3000 bytes are in use: 0 by spill files, 2500 by shuffle files, 500 by Python workers"
+        ),
+        "{e}"
+    );
+    assert_eq!((shuffle.bytes(), manager.used_bytes()), (2500, 3000));
+    assert!(scope.charge(DiskUse::PythonWorker, u64::MAX).is_err());
+
+    // A spill file is refused for the space the charges hold.
+    let mut w = scope.writer(schema_i64(), pool.reservation()).unwrap();
+    let batch = int_batch(0, 200, Weights::Const(1)); // over 1,600 bytes
+    let e = w.write(&batch).unwrap_err();
+    assert!(matches!(e, SpillError::CapExceeded { .. }), "{e:?}");
+    drop(w);
+    assert_eq!(manager.used_bytes(), 3000);
+
+    drop(shuffle);
+    assert_eq!(manager.used_bytes(), 500);
+    write_file(&scope, &pool, &[batch]);
+    drop(python);
+    assert_eq!(manager.used_bytes(), 0);
+
+    // A cancelled query is given no more disk.
+    let mut held = scope.charge(DiskUse::Shuffle, 10).unwrap();
+    scope.cancel().unwrap();
+    assert!(matches!(held.grow(1), Err(SpillError::Cancelled)));
+    assert!(matches!(
+        scope.charge(DiskUse::Shuffle, 1),
+        Err(SpillError::Cancelled)
+    ));
+    drop(held);
+    assert_eq!(manager.used_bytes(), 0);
+}

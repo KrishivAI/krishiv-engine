@@ -1550,6 +1550,7 @@ impl Sink for RelationSink {
             store: self.store.local_state(ctx, &g.store)?,
             driver: Driver {
                 lanes: Lane::group(
+                    ctx.query().python_pool(),
                     self.lanes.iter().map(|_| consumer.reservation()),
                     self.shape.paired(),
                 ),

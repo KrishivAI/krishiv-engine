@@ -93,6 +93,11 @@ impl DataFrame {
                 .session
                 .refuse_read_only(krishiv_sql::StatementClass::Session));
         }
+        if global {
+            // Every session of the server sees it.
+            self.session
+                .refuse_app(krishiv_sql::StatementClass::Ddl, "a global temporary view")?;
+        }
         let (df, name) = (self.clone(), name.to_owned());
         self.session
             .on_executor(async move { df.temp_view_here(&name, global, replace).await })

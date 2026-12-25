@@ -1,0 +1,564 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `Session::check_statement` (ADR 0077): a complete answer lists what a run asks the policy about, every
+//! other answer says why it is not complete, and a check changes nothing.
+#![cfg(test)]
+use crate::analyze::DIRECTORY_CASES;
+use crate::analyze::analyze_support::{corpus, corpus_session};
+use crate::literal_path::sql_path;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::sync::{Arc, Mutex};
+
+use futures::executor::block_on;
+use krishiv_common::error::KrishivError;
+use krishiv_session::{
+    AccessDecision, AccessPolicy, BoxFuture, CheckRefused, DenyAll, PolicyVersion, Principal,
+    PrincipalKind, Privilege, Securable, Session, StatementCheck, StatementCheckAnswer,
+};
+
+/// Allows everything and keeps every question, those asked while a statement executes too.
+#[derive(Default)]
+struct Asked(Mutex<Vec<(String, Securable)>>);
+
+impl Asked {
+    fn take(&self) -> Vec<(String, Securable)> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+impl AccessPolicy for Asked {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((privilege.to_string(), securable.clone()));
+        Box::pin(std::future::ready(Ok(AccessDecision::Allow)))
+    }
+}
+
+fn service() -> Principal {
+    Principal::new("statements", PrincipalKind::Service)
+}
+
+fn request(sql: &str) -> StatementCheck {
+    StatementCheck {
+        sql: sql.to_owned(),
+        catalog: "spark_catalog".to_owned(),
+        namespace: "default".to_owned(),
+        profile: None,
+        settings: BTreeMap::new(),
+    }
+}
+
+fn check(s: &Session, sql: &str) -> Result<StatementCheckAnswer, CheckRefused> {
+    block_on(s.check_statement(service(), request(sql), ()))
+}
+
+fn codes(a: &StatementCheckAnswer) -> Vec<&'static str> {
+    a.incomplete.iter().map(|r| r.code()).collect()
+}
+
+/// One line per object: `SELECT table spark_catalog.default.t via spark_catalog.default.v`.
+fn lines(a: &StatementCheckAnswer) -> Vec<String> {
+    a.objects
+        .iter()
+        .map(|o| {
+            let via: Vec<String> = o.via.iter().map(|v| v.join(".")).collect();
+            let mut line = format!("{} {} {}", o.privilege, o.kind, o.name.join("."));
+            if !via.is_empty() {
+                write!(line, " via {}", via.join(" > ")).unwrap();
+            }
+            if o.definer {
+                line.push_str(" (definer)");
+            }
+            line
+        })
+        .collect()
+}
+
+fn session(policy: Arc<dyn AccessPolicy>) -> Session {
+    Session::builder()
+        .principal(Principal::new("ann", PrincipalKind::User))
+        .access_policy(policy)
+        .build()
+        .unwrap()
+}
+
+/// A question or object with folded case, as `(privilege, text)`.
+fn folded(privilege: &str, kind_and_name: &str) -> (String, String) {
+    (privilege.to_owned(), kind_and_name.to_lowercase())
+}
+
+fn listed(a: &StatementCheckAnswer) -> BTreeSet<(String, String)> {
+    a.objects
+        .iter()
+        .map(|o| folded(&o.privilege, &format!("{} {}", o.kind, o.name.join("."))))
+        .collect()
+}
+
+/// Test 1 of the design: over the parser corpus (at least one statement of every kind; its own test keeps that
+/// true) and the DDL cases, a run asks nothing that a complete answer does not list, except the directories the
+/// contract of `complete` leaves out. The incomplete answers are pinned with their codes.
+#[test]
+#[cfg_attr(
+    windows,
+    ignore = "the corpus uses Unix absolute paths (`/tmp/o`), which have no drive on Windows"
+)]
+fn a_run_asks_nothing_a_complete_answer_does_not_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = sql_path(dir.path());
+    let extra = DIRECTORY_CASES
+        .iter()
+        .map(|(label, setup, sql)| ((*label).to_owned(), *setup, sql.replace("{dir}", &dir)));
+    let cases = corpus()
+        .into_iter()
+        .map(|(label, sql)| (label, &[][..], sql))
+        .chain(extra);
+    let (mut compared, mut missing, mut incomplete) = (0, String::new(), String::new());
+    for (label, setup, sql) in cases {
+        let policy = Arc::new(Asked::default());
+        let s = session(Arc::<Asked>::clone(&policy));
+        corpus_session(&s);
+        for sql in setup {
+            block_on(s.sql(sql)).unwrap();
+        }
+        policy.take();
+        let answer = check(&s, &sql);
+        assert!(
+            policy.take().is_empty(),
+            "{label}: {sql}: the check asked the policy of the session it starts from"
+        );
+        let a = match answer {
+            Ok(a) => a,
+            // The check does not see the session's temporary views, so some statements name nothing.
+            Err(CheckRefused::Statement(_)) => continue,
+            Err(CheckRefused::Request(e)) => panic!("{label}: {sql}: {e}"),
+        };
+        if !a.complete() {
+            writeln!(
+                incomplete,
+                "{label}: {}: {}",
+                sql.replace(&dir, "{dir}"),
+                codes(&a).join(", ")
+            )
+            .unwrap();
+            continue;
+        }
+        if block_on(s.sql(&sql)).is_err() {
+            continue;
+        }
+        compared += 1;
+        let listed = listed(&a);
+        for (privilege, securable) in policy.take() {
+            // `system.*` tables filter their rows by `MONITOR`; that is not a requirement of the statement.
+            if privilege == "MONITOR" {
+                continue;
+            }
+            let text = match &securable {
+                Securable::Path(p) => {
+                    let p = p.to_string().to_lowercase();
+                    // The storage directory of a listed object, or a second privilege on a listed path.
+                    if p.contains("krishiv-warehouse-")
+                        || listed.iter().any(|(_, o)| *o == format!("path {p}"))
+                    {
+                        continue;
+                    }
+                    format!("path {p}")
+                }
+                other => other.to_string(),
+            };
+            let asked = folded(&privilege, &text);
+            if !listed.contains(&asked) {
+                writeln!(missing, "{label}: {sql}: {asked:?} is not in {listed:?}").unwrap();
+            }
+        }
+    }
+    assert!(missing.is_empty(), "\n{missing}");
+    assert!(compared >= 50, "{compared} compared");
+    insta::assert_snapshot!(incomplete);
+}
+
+/// The cases whose run asks more than their targets say (design section 5): each says so.
+#[test]
+#[cfg_attr(windows, ignore = "the paths have no drive")]
+fn what_a_check_cannot_list_has_its_code() {
+    let s = session(Arc::new(Asked::default()));
+    for sql in [
+        "CREATE TABLE t (a INT, k INT) USING parquet PARTITIONED BY (k)",
+        "CREATE VIEW v AS SELECT a FROM t",
+    ] {
+        block_on(s.sql(sql)).unwrap();
+    }
+    for (sql, code) in [
+        (
+            "CREATE TEMPORARY VIEW x USING parquet OPTIONS (path '/tmp/x')",
+            "PATH_READ",
+        ),
+        ("SELECT * FROM parquet.`/tmp/x`", "PATH_READ"),
+        ("REFRESH '/tmp/x'", "PATH_READ"),
+        (
+            "CREATE TABLE x (a INT) USING parquet OPTIONS (path '/tmp/x')",
+            "OTHER",
+        ),
+        (
+            "CREATE TABLE x (a INT) USING parquet OPTIONS ('fs.s3a.endpoint' 'h')",
+            "OTHER",
+        ),
+        (
+            "INSERT OVERWRITE DIRECTORY '/tmp/x' USING parquet OPTIONS ('fs.s3a.endpoint' 'h') SELECT 1",
+            "OTHER",
+        ),
+        (
+            "INSERT OVERWRITE DIRECTORY '/tmp/x' USING parquet OPTIONS ('k' secret('s', 'k')) SELECT 1",
+            "OTHER",
+        ),
+        ("SET fs.s3a.endpoint = h", "OTHER"),
+        ("RESET fs.s3a.endpoint", "OTHER"),
+        ("ALTER TABLE t SET SERDEPROPERTIES ('k' = 'v')", "OTHER"),
+        ("ALTER TABLE t ADD PARTITION (k = 1)", "FILES_NOT_LISTED"),
+        ("ALTER TABLE t DROP PARTITION (k = 1)", "FILES_NOT_LISTED"),
+        (
+            "ALTER TABLE t PARTITION (k = 1) RENAME TO PARTITION (k = 2)",
+            "FILES_NOT_LISTED",
+        ),
+        (
+            "ALTER TABLE t PARTITION (k = 1) SET LOCATION '/tmp/x'",
+            "FILES_NOT_LISTED",
+        ),
+        ("ALTER TABLE t RECOVER PARTITIONS", "FILES_NOT_LISTED"),
+        ("MSCK REPAIR TABLE t", "FILES_NOT_LISTED"),
+        ("SHOW CREATE TABLE t", "OTHER"),
+        ("SHOW CREATE TABLE v", "OTHER"),
+        ("DROP NAMESPACE default CASCADE", "OTHER"),
+        ("EXECUTE IMMEDIATE 'SELECT ?' USING 1", "DYNAMIC_SQL"),
+        ("BEGIN SELECT 1; END", "SCRIPT"),
+        ("DECLARE x INT", "SCRIPT"),
+        ("GRANT SELECT ON TABLE t TO `bob`", "OTHER"),
+        (
+            "MERGE INTO t USING v ON t.a = v.a WHEN MATCHED AND EXISTS (SELECT 1 FROM v) THEN DELETE",
+            "SUBQUERY_IN_WRITE",
+        ),
+        (
+            "INSERT INTO t REPLACE WHERE a IN (SELECT a FROM v) SELECT 1, 2",
+            "SUBQUERY_IN_WRITE",
+        ),
+    ] {
+        let a = check(&s, sql).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+        assert!(!a.complete(), "{sql}");
+        assert_eq!(codes(&a), [code], "{sql}");
+    }
+}
+
+/// Under a store setting of its own, a run asks for `MANAGE` on the cluster before any write.
+#[test]
+fn a_changed_store_setting_is_refused() {
+    let s = session(Arc::new(Asked::default()));
+    block_on(s.sql("CREATE TABLE t (a INT)")).unwrap();
+    let mut r = request("INSERT INTO t VALUES (1)");
+    r.settings
+        .insert("fs.s3a.endpoint".to_owned(), "h".to_owned());
+    let e = block_on(s.check_statement(service(), r, ())).unwrap_err();
+    assert!(matches!(e, CheckRefused::Request(_)), "{e:?}");
+}
+
+/// Tables behind views name the views they are read through; a definer view hides what it reads.
+#[test]
+fn views_name_what_they_are_read_through() {
+    let s = session(Arc::new(Asked::default()));
+    for sql in [
+        "CREATE TABLE t (a INT)",
+        "CREATE VIEW v AS SELECT a FROM t",
+        "CREATE VIEW w AS SELECT a FROM v",
+        "CREATE VIEW d SQL SECURITY DEFINER AS SELECT a FROM t",
+        "CREATE VIEW over_d AS SELECT a FROM d",
+    ] {
+        block_on(s.sql(sql)).unwrap();
+    }
+    let a = check(&s, "SELECT * FROM w").unwrap();
+    assert!(a.complete());
+    assert_eq!(
+        lines(&a),
+        [
+            "SELECT table spark_catalog.default.t via spark_catalog.default.w > spark_catalog.default.v",
+            "SELECT view spark_catalog.default.v via spark_catalog.default.w",
+            "SELECT view spark_catalog.default.w",
+        ]
+    );
+    // Read both ways: each way is an entry.
+    let a = check(&s, "SELECT * FROM t UNION ALL SELECT * FROM v").unwrap();
+    assert!(a.complete());
+    assert_eq!(
+        lines(&a),
+        [
+            "SELECT table spark_catalog.default.t",
+            "SELECT table spark_catalog.default.t via spark_catalog.default.v",
+            "SELECT view spark_catalog.default.v",
+        ]
+    );
+    for sql in ["SELECT * FROM d", "SELECT * FROM over_d"] {
+        let a = check(&s, sql).unwrap();
+        assert_eq!(codes(&a), ["VIEW_NOT_EXPANDED"], "{sql}");
+        assert!(
+            a.objects.iter().any(|o| o.definer && o.name[2] == "d"),
+            "{sql}: {:?}",
+            lines(&a)
+        );
+    }
+}
+
+/// Definer and caller's-rights views in one chain: what is under the definer view is not listed, the answer
+/// says so, and a table that is also read directly is listed as the direct read it is.
+#[test]
+fn a_chain_of_mixed_views_hides_only_what_its_definer_view_reads() {
+    let s = session(Arc::new(Asked::default()));
+    for sql in [
+        "CREATE TABLE t (a INT)",
+        "CREATE TABLE u (a INT)",
+        "CREATE VIEW inner_v AS SELECT a FROM t",
+        "CREATE VIEW d SQL SECURITY DEFINER AS SELECT a FROM inner_v",
+        "CREATE VIEW outer_v AS SELECT a FROM d UNION ALL SELECT a FROM u",
+    ] {
+        block_on(s.sql(sql)).unwrap();
+    }
+    let a = check(&s, "SELECT * FROM outer_v").unwrap();
+    assert_eq!(codes(&a), ["VIEW_NOT_EXPANDED"]);
+    assert_eq!(
+        lines(&a),
+        [
+            "SELECT table spark_catalog.default.u via spark_catalog.default.outer_v",
+            "SELECT view spark_catalog.default.d via spark_catalog.default.outer_v (definer)",
+            "SELECT view spark_catalog.default.outer_v",
+        ]
+    );
+    let a = check(&s, "SELECT * FROM t UNION ALL SELECT * FROM outer_v").unwrap();
+    assert_eq!(codes(&a), ["VIEW_NOT_EXPANDED"]);
+    let t: Vec<String> = lines(&a).into_iter().filter(|l| l.contains(".t")).collect();
+    assert_eq!(t, ["SELECT table spark_catalog.default.t"]);
+}
+
+/// Tests 4 and 6 of the design: a check leaves no result and no query behind, neither its text nor its row,
+/// and a run after it is asked about as if there had been none.
+#[test]
+fn a_check_leaves_no_query_and_no_result() {
+    let asked = Arc::new(Asked::default());
+    let s = session(Arc::<Asked>::clone(&asked));
+    s.conf().set("krishiv.resultCache.enabled", "true").unwrap();
+    block_on(s.sql("CREATE TABLE t (a STRING)")).unwrap();
+    let sql = "SELECT * FROM t WHERE a = 'hunter2'";
+    assert!(check(&s, sql).unwrap().complete());
+    asked.take();
+    let rows = |sql: &str| -> usize {
+        block_on(block_on(s.sql(sql)).unwrap().collect())
+            .unwrap()
+            .iter()
+            .map(arrow_array::RecordBatch::num_rows)
+            .sum()
+    };
+    // In two pieces, so that this query does not find itself.
+    let known = "SELECT * FROM system.queries \
+                 WHERE lower(CAST(struct(*) AS STRING)) LIKE '%whe' || 're a = %'";
+    assert_eq!(rows(known), 0, "the check is no query");
+    asked.take();
+    assert_eq!(rows(sql), 0);
+    let after_run = asked.take();
+    assert_eq!(rows(known), 1, "the run is one");
+    assert!(
+        after_run
+            .iter()
+            .any(|(privilege, on)| privilege == "SELECT" && on.to_string().contains("default.t")),
+        "the run asks the policy itself"
+    );
+}
+
+/// Test 3 of the design: the check has a policy of its own at every step, so a caller without any grant
+/// gets the list, and a run by that caller is refused all the same.
+#[test]
+fn the_answer_does_not_depend_on_grants_and_gives_none() {
+    let open = session(Arc::new(Asked::default()));
+    let closed = Session::builder()
+        .runtime(Arc::clone(open.runtime()))
+        .principal(service())
+        .access_policy(Arc::new(DenyAll))
+        .build()
+        .unwrap();
+    for sql in [
+        "CREATE TABLE t (a INT)",
+        "CREATE TABLE u (a INT)",
+        "CREATE VIEW v AS SELECT a FROM t",
+    ] {
+        block_on(open.sql(sql)).unwrap();
+    }
+    for sql in [
+        "SELECT * FROM v",
+        "FROM t INSERT INTO t SELECT a INSERT INTO u SELECT a",
+        "EXECUTE IMMEDIATE 'SELECT * FROM v'",
+        "INSERT INTO u SELECT a FROM v",
+    ] {
+        let a = check(&closed, sql).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+        assert!(a.complete(), "{sql}: {:?}", codes(&a));
+        assert_eq!(lines(&a), lines(&check(&open, sql).unwrap()), "{sql}");
+        let e = block_on(closed.sql(sql)).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_INSUFFICIENT_PERMISSIONS",
+            "{sql}"
+        );
+    }
+}
+
+/// Test 2 of the design, on the session catalog: nothing a check looks at is changed, in the catalog or in the
+/// session it starts from.
+#[test]
+fn a_check_changes_nothing() {
+    let s = session(Arc::new(Asked::default()));
+    block_on(s.sql("CREATE TABLE t (a INT)")).unwrap();
+    block_on(s.sql("INSERT INTO t VALUES (1)")).unwrap();
+    let rows = |sql: &str| -> usize {
+        block_on(block_on(s.sql(sql)).unwrap().collect())
+            .unwrap()
+            .iter()
+            .map(arrow_array::RecordBatch::num_rows)
+            .sum()
+    };
+    let live = "SELECT * FROM system.sessions WHERE state = 'active'";
+    let sessions = rows(live);
+    for sql in [
+        "INSERT INTO t VALUES (2)",
+        "TRUNCATE TABLE t",
+        "DROP TABLE t",
+        "CREATE TABLE made (a INT)",
+        "CREATE TABLE made AS SELECT * FROM t",
+        "CREATE DATABASE made",
+        "CREATE TEMPORARY VIEW made AS SELECT 1",
+        "SET spark.sql.shuffle.partitions = 7",
+        "USE SCHEMA default",
+        "CACHE TABLE t",
+    ] {
+        check(&s, sql).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+    }
+    assert_eq!(rows("SELECT * FROM t"), 1);
+    assert_eq!(rows("SHOW TABLES"), 1);
+    assert_eq!(rows("SHOW DATABASES LIKE 'made'"), 0);
+    assert_ne!(s.conf().get("spark.sql.shuffle.partitions").unwrap(), "7");
+    assert_eq!(rows(live), sessions, "no session is left");
+}
+
+/// The answer names what the caller must compare before the run.
+#[test]
+fn the_answer_repeats_its_context() {
+    let s = session(Arc::new(Asked::default()));
+    let mut r = request("SELECT ${x}");
+    r.settings.insert("x".to_owned(), "1 AS one".to_owned());
+    let a = block_on(s.check_statement(service(), r, ())).unwrap();
+    assert_eq!(a.sha256.len(), 64);
+    assert_eq!(a.settings["x"], "1 AS one");
+    assert_eq!(
+        (a.catalog.as_str(), a.namespace.as_str()),
+        ("spark_catalog", "default")
+    );
+    assert!(a.complete());
+    assert!(a.objects.is_empty());
+}
+
+#[test]
+fn a_request_without_its_context_is_refused() {
+    let s = session(Arc::new(Asked::default()));
+    for edit in [
+        (|r: &mut StatementCheck| r.sql = " ".to_owned()) as fn(&mut StatementCheck),
+        |r| r.catalog = String::new(),
+        |r| r.namespace = " ".to_owned(),
+        |r| r.sql = "x".repeat((1 << 20) + 1),
+    ] {
+        let mut r = request("SELECT 1");
+        edit(&mut r);
+        let e = block_on(s.check_statement(service(), r, ())).unwrap_err();
+        assert!(matches!(e, CheckRefused::Request(_)), "{e:?}");
+    }
+    // What a run refuses, the check refuses with the run's error.
+    for sql in ["SELEC 1", "SELECT * FROM not_there"] {
+        let Err(CheckRefused::Statement(e)) = check(&s, sql) else {
+            panic!("{sql}");
+        };
+        let run = block_on(s.sql(sql)).unwrap_err();
+        assert_eq!(e.error_class(), run.error_class(), "{sql}");
+    }
+}
+
+/// Design section 1: the check sees no object of the session it starts from, so a temporary view is not found, and
+/// one that shadows a table does not hide the table.
+#[test]
+fn a_check_sees_no_temporary_view() {
+    let s = session(Arc::new(Asked::default()));
+    for sql in [
+        "CREATE TABLE t (a INT)",
+        "CREATE TABLE u (a INT)",
+        "CREATE TEMPORARY VIEW only_here AS SELECT a FROM t",
+        "CREATE TEMPORARY VIEW u AS SELECT a FROM t",
+    ] {
+        block_on(s.sql(sql)).unwrap();
+    }
+    match check(&s, "SELECT * FROM only_here") {
+        Err(CheckRefused::Statement(e)) => {
+            assert_eq!(e.error_class().name(), "TABLE_OR_VIEW_NOT_FOUND");
+        }
+        other => panic!("{other:?}"),
+    }
+    let names = |sql: &str| -> Vec<String> {
+        let a = check(&s, sql).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+        assert!(a.complete(), "{sql}: {:?}", codes(&a));
+        a.objects
+            .iter()
+            .filter(|o| o.kind == "table")
+            .map(|o| o.name.last().unwrap().clone())
+            .collect()
+    };
+    assert_eq!(names("SELECT * FROM u"), ["u"]);
+    assert_eq!(names("CREATE TEMPORARY VIEW x AS SELECT a FROM t"), ["t"]);
+}
+
+/// Test 1's Delta case: a table made over an existing one reads its log, and a complete answer still lists what the
+/// run asks.
+#[cfg(feature = "delta")]
+#[test]
+#[cfg_attr(windows, ignore = "the paths have no drive")]
+fn a_delta_table_over_an_existing_one_lists_what_its_run_asks() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = sql_path(&dir.path().join("d"));
+    let policy = Arc::new(Asked::default());
+    let s = session(Arc::<Asked>::clone(&policy));
+    for sql in [
+        format!("CREATE TABLE d (a INT) USING delta LOCATION '{at}'"),
+        "INSERT INTO d VALUES (1)".to_owned(),
+    ] {
+        block_on(s.sql(&sql)).unwrap();
+    }
+    policy.take();
+    let sql = format!("CREATE TABLE again USING delta LOCATION '{at}'");
+    let a = check(&s, &sql).unwrap();
+    assert!(policy.take().is_empty());
+    block_on(s.sql(&sql)).unwrap();
+    let listed = listed(&a);
+    for (privilege, securable) in policy.take() {
+        let asked = match &securable {
+            Securable::Path(p) => folded(&privilege, &format!("path {p}")),
+            other => folded(&privilege, &other.to_string()),
+        };
+        // The `CREATE` of a listed path goes with its `MODIFY` (design section 3).
+        let path =
+            matches!(&securable, Securable::Path(_)) && listed.iter().any(|(_, o)| *o == asked.1);
+        assert!(
+            !a.complete() || path || listed.contains(&asked),
+            "{asked:?} is not in {listed:?}"
+        );
+    }
+}

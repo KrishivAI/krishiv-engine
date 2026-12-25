@@ -16,7 +16,7 @@ Paths are relative to this crate.
 - `src/arbitrate.rs` memory arbitrator (a breaker's finalize in progress, `ConsumerHandle::finishing` (the hash join build making its tables), counts as about to become spillable: another driver's round that cannot spill enough waits for it, then asks for spills again, before it fails or aborts; abort victim: lowest `MemoryPool::child_with_priority` priority first, default 50, then the query furthest above its share; idle finished outputs, `Spillable::idle`, rank first in a round, and `MemoryPool::spill_idle` asks the requester's query's idle outputs before `SpillOwner::reserve` self-spills: study 30 M2); `src/limit.rs` memory-limit detection (cgroup and meminfo fixtures)
 - `src/spill.rs` spill scopes and spill accounting
 - `src/spillfile/format.rs` on-disk spill format; `src/spillfile/writer.rs` and `reader.rs` frame I/O
-- `src/spillfile/dir.rs` spill directory, advisory lock and crash reclaim
+- `src/spillfile/dir.rs` spill directory, advisory lock and crash reclaim; the byte cap, and `SpillScope::charge` / `DiskCharge` / `DiskUse` for files that count against it but are not spill files (shuffle, Python workers)
 - `src/loom_model.rs` loom models; `src/sync.rs` loom/std primitive switch
 
 ## Extension points

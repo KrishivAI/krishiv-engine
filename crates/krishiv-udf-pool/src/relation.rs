@@ -42,6 +42,7 @@ use krishiv_exec::python_relation::{
     Frame, PreparedRelationUdf, RelationCallSpec, RelationSlot, RelationSlots, RelationTicket,
     UdfTask,
 };
+use krishiv_memory::{MemoryPool, Reservation};
 use krishiv_types::{StructField, StructType};
 
 use crate::artifacts::ArtifactSet;
@@ -273,7 +274,8 @@ struct PreparedRelation {
 }
 
 /// What the task's thread passes the operator: its result batches (a failure goes through `Task::failure`).
-type Results = RecordBatch;
+/// Each batch keeps the reservation of its bytes until the operator takes it.
+type Results = (RecordBatch, Option<Reservation>);
 
 /// A task's failure, set by its thread before its results end.
 type Failure = Arc<Mutex<Option<KrishivError>>>;
@@ -329,6 +331,29 @@ fn task_channels(cancel: CancelOnDrop) -> (Task, Ending) {
 
 impl PreparedRelationUdf for PreparedRelation {
     fn open(&self, slot: Option<RelationSlot>) -> Result<Box<dyn UdfTask>, KrishivError> {
+        self.start(None, slot)
+    }
+
+    fn open_in(
+        &self,
+        pool: &Arc<dyn MemoryPool>,
+        slot: Option<RelationSlot>,
+    ) -> Result<Box<dyn UdfTask>, KrishivError> {
+        self.start(Some(Arc::clone(pool)), slot)
+    }
+
+    fn capacity(&self) -> Option<Arc<dyn RelationSlots>> {
+        Some(Arc::clone(&self.slots) as Arc<dyn RelationSlots>)
+    }
+}
+
+impl PreparedRelation {
+    /// Starts one task; its worker's memory and its copies are charged to `memory`, its query's pool.
+    fn start(
+        &self,
+        memory: Option<Arc<dyn MemoryPool>>,
+        slot: Option<RelationSlot>,
+    ) -> Result<Box<dyn UdfTask>, KrishivError> {
         let slot = self.slot(slot)?;
         let call = Arc::new(Mutex::new(CallState::default()));
         let (task, mut ending) = task_channels(CancelOnDrop(Arc::clone(&call)));
@@ -340,10 +365,15 @@ impl PreparedRelationUdf for PreparedRelation {
         self.pool.submit_task(
             &self.owner,
             Box::new(move || {
-                let outcome =
-                    with_worker(&pool, &owner, &registered, &artifacts, &call, |worker| {
-                        drive(worker, &pool, &registered, &site, &mut ending)
-                    });
+                let outcome = with_worker(
+                    &pool,
+                    &owner,
+                    &registered,
+                    &artifacts,
+                    &call,
+                    memory.as_ref(),
+                    |worker| drive(worker, &pool, &registered, &site, &mut ending),
+                );
                 // The worker is given back: the slot frees before the operator can see the results end, so a
                 // scalar call the plan makes next never finds it still held (review R2-5).
                 drop(slot);
@@ -365,12 +395,6 @@ impl PreparedRelationUdf for PreparedRelation {
         Ok(Box::new(task))
     }
 
-    fn capacity(&self) -> Option<Arc<dyn RelationSlots>> {
-        Some(Arc::clone(&self.slots) as Arc<dyn RelationSlots>)
-    }
-}
-
-impl PreparedRelation {
     /// The task's slot: the operator's, else one taken now if one is free (a caller that did not take one
     /// first, as a test may do).
     fn slot(&self, slot: Option<RelationSlot>) -> Result<TaskSlot, KrishivError> {
@@ -424,8 +448,8 @@ fn drive(
                 ended = matches!(frame, Frame::End);
                 worker.send_frame(&frame)?;
             }
-            TaskEvent::Result(batch) => {
-                if block_on(ending.results.send(batch)).is_err() {
+            TaskEvent::Result(batch, held) => {
+                if block_on(ending.results.send((batch, held))).is_err() {
                     worker.abandon();
                     return Err(OperationCanceled {}.into());
                 }
@@ -493,7 +517,7 @@ impl UdfTask for Task {
                 .unwrap_or_else(PoisonError::into_inner)
                 .poll_next_unpin(cx);
             next.map(|item| match item {
-                Some(batch) => Ok(Some(batch)),
+                Some((batch, _held)) => Ok(Some(batch)),
                 None => self.failed().map_or(Ok(None), Err),
             })
         }))

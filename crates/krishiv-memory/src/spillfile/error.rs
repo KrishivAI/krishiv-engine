@@ -19,14 +19,19 @@ use crate::MemoryError;
 /// spill cap and the memory pool.
 #[derive(Debug, thiserror::Error)]
 pub enum SpillError {
-    /// The write would take the spill files over `krishiv.spill.maxBytes`
+    /// The write would take the files counted against the cap (spill files,
+    /// shuffle files, Python workers' files) over `krishiv.spill.maxBytes`
     /// (`KRISHIV_SPILL_CAP_EXCEEDED`, SQLSTATE 53100).
     #[error("{}", KrishivError::from(self))]
     CapExceeded {
         /// Bytes the write needed.
         requested: u64,
-        /// Bytes spill files occupied when it was refused.
+        /// Bytes in use when it was refused, over every use.
         used: u64,
+        /// The part of `used` that is shuffle files.
+        shuffle: u64,
+        /// The part of `used` that is Python workers' files.
+        python_workers: u64,
         /// The configured cap.
         cap: u64,
     },
@@ -113,11 +118,21 @@ impl From<&SpillError> for KrishivError {
             SpillError::CapExceeded {
                 requested,
                 used,
+                shuffle,
+                python_workers,
                 cap,
             } => KrishivSpillCapExceeded {
                 requested_bytes: requested.to_string(),
                 cap_bytes: cap.to_string(),
                 used_bytes: used.to_string(),
+                // The three are read one after another while other queries
+                // write, so the rest can be short of the parts.
+                spill_bytes: used
+                    .saturating_sub(*shuffle)
+                    .saturating_sub(*python_workers)
+                    .to_string(),
+                shuffle_bytes: shuffle.to_string(),
+                python_bytes: python_workers.to_string(),
             }
             .into(),
             SpillError::Io {

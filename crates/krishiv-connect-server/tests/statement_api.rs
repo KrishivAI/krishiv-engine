@@ -2361,6 +2361,7 @@ impl SessionOpenCheck for DenyOlga {
             AccessCheckAnswer::Allowed {
                 principal: None,
                 actor: None,
+                delegated_by: None,
                 grant: None,
             }
         };

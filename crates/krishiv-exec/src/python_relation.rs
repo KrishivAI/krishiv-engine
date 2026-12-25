@@ -51,6 +51,7 @@ use std::task::{Context, Poll};
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
+use krishiv_memory::MemoryPool;
 use krishiv_plan::PythonEvalType;
 use krishiv_types::DataType;
 
@@ -157,6 +158,21 @@ pub trait PreparedRelationUdf: Send + Sync {
     /// # Errors
     /// What the runtime raises starting it.
     fn open(&self, slot: Option<RelationSlot>) -> Result<Box<dyn UdfTask>>;
+
+    /// [`Self::open`], with the memory the runtime needs outside the engine
+    /// (a worker process) reserved in `pool`, the query's. A runtime that
+    /// keeps no such memory ignores `pool`.
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    fn open_in(
+        &self,
+        pool: &Arc<dyn MemoryPool>,
+        slot: Option<RelationSlot>,
+    ) -> Result<Box<dyn UdfTask>> {
+        let _ = pool;
+        self.open(slot)
+    }
 
     /// The capacity hint (design P3-T085 §3.3a): the slots every task of
     /// this call site needs one of, shared with the runtime's other call
