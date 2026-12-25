@@ -209,6 +209,39 @@ fn the_copy_reads_no_path_but_the_files_of_a_registered_view() {
 }
 
 #[test]
+fn the_copy_inserts_into_no_file_view() {
+    let (dir, s) = user();
+    let at = dir.path().join("files");
+    run(
+        &s,
+        &format!(
+            "INSERT OVERWRITE DIRECTORY '{}' USING parquet SELECT 1 AS a",
+            at.display()
+        ),
+    );
+    run(
+        &s,
+        &format!(
+            "CREATE TEMPORARY VIEW files USING parquet OPTIONS (path '{}')",
+            at.display()
+        ),
+    );
+    let c = s.clone_read_only().unwrap();
+    for sql in [
+        "INSERT INTO files VALUES (2)",
+        "INSERT OVERWRITE files VALUES (2)",
+    ] {
+        assert_eq!(class(&c, sql), REFUSED, "{sql}");
+    }
+    let e = block_on(async {
+        let df = c.sql("SELECT 2 AS a").await.unwrap();
+        df.write().insert_into("files").await.unwrap_err()
+    });
+    assert_eq!(e.error_class().name(), REFUSED, "{e}");
+    assert_eq!(rows(&s, "SELECT * FROM files").unwrap(), "1|\n");
+}
+
+#[test]
 fn the_copy_substitutes_nothing_from_the_environment_or_the_settings() {
     let (_dir, s) = user();
     // Cargo sets `CARGO_PKG_NAME` for every test.
