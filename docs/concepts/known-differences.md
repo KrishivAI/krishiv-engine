@@ -1108,6 +1108,10 @@ Krishiv writes Delta tables through `delta_kernel` and its own writer (`krishiv-
 - **commitInfo fields.** `isBlindAppend` is omitted when false (the kernel owns the field);
   `isDynamicPartitionOverwrite` is the string `"true"`, not a boolean; a `replaceWhere` writes no
   `numDeletedRows`; `partitionBy` is always `"[]"`.
+- **Checkpoints.** For writer versions 3 to 6 Krishiv writes one classic Parquet checkpoint, as delta-spark does, but
+  `_last_checkpoint` has no `checksum` (delta-spark reads it at once all the same). A writer that is stopped on an
+  object store can leave an unfinished multipart upload. Krishiv does not remove it: set a lifecycle rule on the bucket
+  that aborts incomplete uploads.
 - **Constraint text.** The nested `DELTA_VIOLATE_CONSTRAINT_WITH_VALUES` message of a
   `replaceWhere` mismatch names the constraint by the filter's text, where delta-spark prints its
   expression tree.
