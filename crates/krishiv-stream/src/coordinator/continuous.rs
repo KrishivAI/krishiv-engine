@@ -67,11 +67,13 @@ use super::source_commit::SourceCommits;
 use super::store::CheckpointStore;
 use super::watermark::{TaskAck, WatermarkTracker};
 use super::write::{Write, WriteDone, WriteKind};
+use crate::data_loss::LossTally;
 use crate::late_rows::LateRowsTally;
 use crate::manifest::Manifest;
 use crate::marker::{encode_marker, marker_path};
 use crate::record::{EpochCut, cut_path, encode_record, record_path};
 use crate::source::ReadUnit;
+use crate::tally::RowTally;
 use crate::task::{AckKind, SourceControl};
 use krishiv_types::stream::SourceOffset;
 
@@ -269,6 +271,8 @@ impl<'a> ContinuousLoop<'a> {
         self.replay_through = newest_cut;
         self.stored_cuts = self.cuts.keys().copied().collect();
         self.core.late_rows = LateRowsTally::restored(resume.late_rows);
+        self.core.future_rows = RowTally::restored(resume.future_rows);
+        self.core.source_loss = LossTally::restored(resume.source_loss);
         self.core.data_time = DataTime::new(
             self.core.config.sources.iter().copied(),
             resume.data_time_us,

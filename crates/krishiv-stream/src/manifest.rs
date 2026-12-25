@@ -16,6 +16,7 @@ use krishiv_types::stream::{
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_file::{self, CheckpointFileError, WriterId, WrittenBy};
+use crate::data_loss::SourceLoss;
 use crate::plan_check::{OperatorDescriptor, OperatorKind, StateSchemas, StoredOperator};
 use crate::propagate::StatefulOpId;
 use crate::sink::{PreparedTxn, TxnPayload};
@@ -73,6 +74,13 @@ pub struct Manifest {
     /// Late input rows per operator from the query's start through this epoch. Empty when none
     /// were dropped, and in a manifest written before the field.
     pub late_rows: BTreeMap<StatefulOpId, u64>,
+    /// Input rows whose event time was too far ahead of the clock, per watermark, from the
+    /// query's start through this epoch. Empty when none were seen, and in a manifest written
+    /// before the field.
+    pub future_rows: BTreeMap<WatermarkId, u64>,
+    /// What each split lost before the query read it, from the query's start through this epoch
+    /// (`failOnDataLoss` off). Empty when nothing was, and in a manifest written before the field.
+    pub source_loss: BTreeMap<SourceSplit, SourceLoss>,
     /// The query's data time once this epoch is committed, in microseconds since the epoch;
     /// `None` when unknown, and in a manifest written before the field.
     pub data_time_us: Option<i64>,
@@ -238,6 +246,10 @@ mod wire {
         plan_features: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         late_rows: Vec<LateRowsJson>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        future_rows: Vec<FutureRowsJson>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        source_loss: Vec<SourceLossJson>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         data_time_us: Option<i64>,
     }
@@ -247,6 +259,24 @@ mod wire {
     struct LateRowsJson {
         operator: u32,
         rows: u64,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct FutureRowsJson {
+        watermark: u32,
+        rows: u64,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SourceLossJson {
+        source: u32,
+        split: String,
+        gaps: u64,
+        missing: u64,
+        unknown_gaps: u64,
+        last_from: OffsetJson,
     }
 
     #[derive(Serialize, Deserialize)]
@@ -711,6 +741,29 @@ mod wire {
                     .iter()
                     .map(|(&operator, &rows)| LateRowsJson { operator, rows })
                     .collect(),
+                future_rows: m
+                    .future_rows
+                    .iter()
+                    .map(|(&watermark, &rows)| FutureRowsJson {
+                        watermark: watermark.0,
+                        rows,
+                    })
+                    .collect(),
+                source_loss: m
+                    .source_loss
+                    .iter()
+                    .map(|(s, loss)| SourceLossJson {
+                        source: s.source.0,
+                        split: s.split.as_str().to_owned(),
+                        gaps: loss.gaps,
+                        missing: loss.missing,
+                        unknown_gaps: loss.unknown_gaps,
+                        last_from: OffsetJson {
+                            version: loss.last_from.version,
+                            bytes: hex(&loss.last_from.bytes),
+                        },
+                    })
+                    .collect(),
                 data_time_us: m.data_time_us,
             })
         }
@@ -865,6 +918,27 @@ mod wire {
                 late_rows: unique(
                     "late_rows",
                     self.late_rows.into_iter().map(|l| Ok((l.operator, l.rows))),
+                )?,
+                future_rows: unique(
+                    "future_rows",
+                    self.future_rows
+                        .into_iter()
+                        .map(|f| Ok((WatermarkId(f.watermark), f.rows))),
+                )?,
+                source_loss: unique(
+                    "source_loss",
+                    self.source_loss.into_iter().map(|l| {
+                        let loss = SourceLoss {
+                            gaps: l.gaps,
+                            missing: l.missing,
+                            unknown_gaps: l.unknown_gaps,
+                            last_from: SourceOffset {
+                                version: l.last_from.version,
+                                bytes: unhex(&l.last_from.bytes)?,
+                            },
+                        };
+                        Ok((source_split(l.source, &l.split), loss))
+                    }),
                 )?,
                 data_time_us: self.data_time_us,
             })

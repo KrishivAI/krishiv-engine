@@ -12,6 +12,29 @@ fn late(io: &FakeIo, n: u64) {
     }
 }
 
+/// Every ack reports `n` future rows for watermark 2; two tasks ack an epoch.
+fn future(io: &FakeIo, n: u64) {
+    if let Ok(mut future) = io.future.lock() {
+        *future = if n == 0 {
+            Vec::new()
+        } else {
+            vec![(WatermarkId(2), n)]
+        };
+    }
+}
+
+/// Every manifest's future rows for watermark 2.
+fn future_facts(io: &FakeIo) -> Vec<Option<u64>> {
+    io.facts
+        .lock()
+        .map(|f| {
+            f.iter()
+                .map(|(_, facts)| facts.future_rows.get(&WatermarkId(2)).copied())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn newest(io: &FakeIo, end: u8, head: Option<u8>) {
     io.end.store(end, Ordering::SeqCst);
     if let Ok(mut newest) = io.newest.lock() {
@@ -91,7 +114,10 @@ async fn a_restart_keeps_the_late_rows_and_counts_a_replayed_epoch_once() {
     let store = MemoryCheckpointStore::new();
     let mut run = new_loop(&io, &store);
     late(&io, 3);
+    future(&io, 2);
+    gaps(&io.read_gaps, &[(0, None)]);
     ran(&mut run, 10, 0).await;
+    gaps(&io.read_gaps, &[(5, Some(2))]);
     io.lose.store(true, Ordering::SeqCst);
     io.end.store(8, Ordering::SeqCst);
     assert!(run.run_epoch(20, &[]).await.is_err());
@@ -120,6 +146,8 @@ async fn a_restart_keeps_the_late_rows_and_counts_a_replayed_epoch_once() {
         durable: Some(EpochId(0)),
         committed: Some(EpochId(0)),
         late_rows: restored.late_rows,
+        future_rows: restored.future_rows,
+        source_loss: restored.source_loss,
         data_time_us: restored.data_time_us,
         ..Resume::default()
     });
@@ -129,6 +157,80 @@ async fn a_restart_keeps_the_late_rows_and_counts_a_replayed_epoch_once() {
     };
     ran(&mut run, 30, 1).await;
     assert_eq!(late_facts(&io), [(0, Some(6)), (1, Some(12))]);
+    assert_eq!(future_facts(&io), [Some(4), Some(8)]);
+    assert_eq!(loss_facts(&io), [Some((1, 0, 1)), Some((2, 2, 1))]);
+}
+
+/// Sets the gaps of split `s`, each by its start and size.
+fn gaps(at: &Mutex<Vec<SourceGap>>, found: &[(u8, Option<u64>)]) {
+    *at.lock().unwrap() = found
+        .iter()
+        .map(|&(from, missing)| SourceGap {
+            split: SourceSplit {
+                source: SourceId(0),
+                split: SplitId::new("s"),
+            },
+            from: SourceOffset::new(1, &[from]),
+            missing,
+        })
+        .collect();
+}
+
+/// Per epoch, what its manifest says was lost: gaps, known records and gaps of unknown size.
+fn loss_facts(io: &FakeIo) -> Vec<Option<(u64, u64, u64)>> {
+    let facts = io.facts.lock().unwrap();
+    facts
+        .iter()
+        .map(|(_, f)| {
+            let loss = f.source_loss.values().next()?;
+            Some((loss.gaps, loss.missing, loss.unknown_gaps))
+        })
+        .collect()
+}
+
+/// The cut and a reader both find a gap, and the source finds it again at the next cut: it counts
+/// once and is reported once.
+#[tokio::test]
+async fn a_gap_found_by_the_cut_and_the_reader_counts_once() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+    gaps(&io.cut_gaps, &[(0, None)]);
+    gaps(&io.read_gaps, &[(0, Some(3))]);
+    ran(&mut run, 10, 0).await;
+    io.end.store(6, Ordering::SeqCst);
+    gaps(&io.read_gaps, &[]);
+    ran(&mut run, 20, 1).await;
+    io.end.store(7, Ordering::SeqCst);
+    gaps(&io.cut_gaps, &[(6, None)]);
+    ran(&mut run, 30, 2).await;
+    assert_eq!(
+        loss_facts(&io),
+        [Some((1, 3, 0)), Some((1, 3, 0)), Some((2, 3, 1))]
+    );
+    let calls = io.gap_calls.lock().unwrap().clone();
+    let brief: Vec<_> = calls
+        .iter()
+        .map(|(epoch, g)| (*epoch, g.len(), g.first().and_then(|g| g.missing)))
+        .collect();
+    assert_eq!(brief, [(0, 1, Some(3)), (2, 1, None)]);
+}
+
+/// Future rows add up like late ones, and only an epoch that has some says so.
+#[tokio::test]
+async fn future_rows_add_up_over_epochs() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+    for (epoch, end, n) in [(0u64, 5u8, 3u64), (1, 6, 0), (2, 7, 1)] {
+        future(&io, n);
+        io.end.store(end, Ordering::SeqCst);
+        ran(&mut run, 10 * (1 + i64::try_from(epoch).unwrap()), epoch).await;
+    }
+    assert_eq!(future_facts(&io), [Some(6), Some(6), Some(8)]);
+    let of = |n| BTreeMap::from([(WatermarkId(2), n)]);
+    let calls = io.future_calls.lock().map(|c| c.clone()).unwrap();
+    assert_eq!(calls, [(0, of(6), of(6)), (2, of(2), of(8))]);
 }
 
 /// FEB-2 test 7: a stream limited per epoch stays at the time of the older head until its

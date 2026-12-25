@@ -99,7 +99,14 @@ pub fn resolve_side_output(
     if policy == LateRowsPolicy::Drop {
         return Ok(policy);
     }
-    let Some(reason) = refusal(target, main, side, inputs) else {
+    let Some(reason) = refusal(
+        target,
+        &side_output_table(target),
+        main,
+        side,
+        inputs,
+        "stateful operators",
+    ) else {
         return Ok(policy);
     };
     let explicit = match conf.get(STREAM_LATE_ROWS.key) {
@@ -119,14 +126,16 @@ pub fn resolve_side_output(
     .into())
 }
 
-/// Why the late rows of a query cannot be kept in `target`'s side table, if they cannot.
-fn refusal(
+/// Why rows of a query cannot be kept in `table`, a side table of `target`, if they cannot.
+/// `readers` names what reads `inputs`, for the reason.
+pub(crate) fn refusal(
     target: &str,
+    table: &str,
     main: Delivery,
     side: Option<Delivery>,
     inputs: &[SchemaRef],
+    readers: &str,
 ) -> Option<String> {
-    let table = side_output_table(target);
     if main != Delivery::ExactlyOnce {
         return Some(format!(
             "the sink of {target} is not exactly-once, so {table} cannot be committed with it"
@@ -141,7 +150,7 @@ fn refusal(
     let first = schemas.next()?;
     if schemas.any(|s| s.fields() != first.fields()) {
         return Some(format!(
-            "the query's stateful operators read different columns, which do not fit one table \
+            "the query's {readers} read different columns, which do not fit one table \
              {table}"
         ));
     }

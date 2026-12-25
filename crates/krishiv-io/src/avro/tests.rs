@@ -130,6 +130,17 @@ impl Env {
         o: &FormatOptions,
         split: ByteRange,
     ) -> Result<Vec<RecordBatch>, KrishivError> {
+        self.scan_counted(file, req, o, split).map(|(out, _)| out)
+    }
+
+    /// The batches and how many bad records the scan dropped.
+    fn scan_counted(
+        &self,
+        file: &FileRef,
+        req: &ScanRequest,
+        o: &FormatOptions,
+        split: ByteRange,
+    ) -> Result<(Vec<RecordBatch>, u64), KrishivError> {
         self.rt.block_on(async {
             let pool: Arc<dyn krishiv_memory::MemoryPool> =
                 krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default());
@@ -149,7 +160,7 @@ impl Env {
             while let Some(b) = s.next_batch().await? {
                 out.push(b);
             }
-            Ok(out)
+            Ok((out, s.metrics().bad_records))
         })
     }
 

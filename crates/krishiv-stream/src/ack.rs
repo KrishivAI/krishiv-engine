@@ -6,6 +6,7 @@ use krishiv_exec::exchange::stream::InputState;
 use krishiv_state::StateSnapshot;
 use krishiv_types::stream::{EpochId, SourceOffset, SourceSplit, TaskId, WatermarkId};
 
+use crate::data_loss::SourceGap;
 use crate::propagate::StatefulOpId;
 use crate::sink::PreparedTxn;
 use crate::source::ReadUnit;
@@ -43,6 +44,12 @@ pub struct BarrierAck {
     /// Stateful tasks: per operator, the late rows dropped in the epoch (Spark's
     /// `numRowsDroppedByWatermark`; folded by [`LateRowsTally`](crate::LateRowsTally)).
     pub late_rows: Vec<(StatefulOpId, u64)>,
+    /// Assigner tasks: per watermark, the rows of the epoch dated too far ahead
+    /// ([`EventTimeGuard`](crate::EventTimeGuard)).
+    pub future_rows: Vec<(WatermarkId, u64)>,
+    /// Source tasks: gaps the readers found in the epoch, with `failOnDataLoss` off
+    /// ([`DataLossGuard`](crate::DataLossGuard)).
+    pub source_gaps: Vec<SourceGap>,
 }
 
 /// Max, min, average and count of the event times an assigner saw (Spark's `EventTimeStats`,

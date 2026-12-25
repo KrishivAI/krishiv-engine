@@ -11,7 +11,7 @@ use std::task::Poll;
 
 use futures::future::{BoxFuture, Either, select};
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, TaskId};
+use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, TaskId, WatermarkId};
 
 use super::cut::Assignment;
 use super::data_time::DataTime;
@@ -24,9 +24,11 @@ use super::source_commit::SourceCommits;
 use super::store::{CheckpointStore, CreateOutcome};
 use super::write::{WriteDone, WriteKind, WriteLane};
 use crate::ack::BarrierAck;
+use crate::data_loss::LossTally;
 use crate::late_rows::LateRowsTally;
 use crate::manifest::Manifest;
 use crate::source::ReadUnit;
+use crate::tally::RowTally;
 use crate::task::{AckKind, SourceControl};
 
 /// `$core.race($call, false)` (see [`LoopCore::race`]): its value, or `return $stop` on `Cancel`.
@@ -130,6 +132,10 @@ pub(crate) struct LoopCore<'a> {
     pub(crate) source_commits: SourceCommits,
     /// Late rows per operator, each ack counted once, when its epoch aligns.
     pub(crate) late_rows: LateRowsTally,
+    /// The rows dated too far ahead, per watermark.
+    pub(crate) future_rows: RowTally<WatermarkId>,
+    /// The gaps of sources that go on after lost records.
+    pub(crate) source_loss: LossTally,
     /// Through which time the sources are in the output.
     pub(crate) data_time: DataTime,
     /// A `Cancel` was read by [`LoopCore::race`]: the caller's loop ends as cancelled.
@@ -175,6 +181,8 @@ impl<'a> LoopCore<'a> {
             found: BTreeSet::new(),
             source_commits: SourceCommits::default(),
             late_rows: LateRowsTally::new(),
+            future_rows: RowTally::default(),
+            source_loss: LossTally::default(),
             data_time,
             cancelled: false,
             stopping: false,
@@ -467,6 +475,8 @@ impl<'a> LoopCore<'a> {
         let io = self.io;
         let facts = EpochFacts {
             late_rows: self.late_rows.per_operator().clone(),
+            future_rows: self.future_rows.totals().clone(),
+            source_loss: self.source_loss.totals().clone(),
             data_time_us: self
                 .data_time
                 .once_committed(epoch, &|s, at, head| io.reached(s, at, head)),
@@ -513,9 +523,18 @@ impl<'a> LoopCore<'a> {
         self.ended_splits.extend(ended);
         for ack in self.tracker.acks(epoch) {
             self.late_rows.record(epoch, &ack.late_rows);
+            self.future_rows.record(epoch, &ack.future_rows);
+            self.source_loss.record(epoch, &ack.source_gaps);
         }
         if let Some(alert) = self.late_rows.end_epoch(epoch) {
             self.io.late_rows(&alert, self.late_rows.per_operator());
+        }
+        if let Some((rows, _)) = self.future_rows.end_epoch(epoch) {
+            self.io.future_rows(epoch, &rows, self.future_rows.totals());
+        }
+        let gaps = self.source_loss.end_epoch(epoch);
+        if !gaps.is_empty() {
+            self.io.source_gaps(epoch, &gaps, self.source_loss.totals());
         }
     }
 

@@ -10,10 +10,11 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
-use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, TaskId};
+use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, TaskId, WatermarkId};
 
 use super::facts::EpochFacts;
 use crate::ack::BarrierAck;
+use crate::data_loss::{SourceGap, SourceLoss};
 use crate::late_rows::LateRowsAlert;
 use crate::propagate::StatefulOpId;
 use crate::source::{ReadLimit, ReadUnit};
@@ -213,6 +214,31 @@ pub trait CoordinatorIo: Send + Sync {
 
     /// An epoch dropped late rows: that epoch's counts, and the totals per operator so far.
     fn late_rows(&self, _alert: &LateRowsAlert, _totals: &BTreeMap<StatefulOpId, u64>) {}
+
+    /// An epoch read rows dated too far ahead: how many per watermark, and the totals so far.
+    fn future_rows(
+        &self,
+        _epoch: EpochId,
+        _rows: &BTreeMap<WatermarkId, u64>,
+        _totals: &BTreeMap<WatermarkId, u64>,
+    ) {
+    }
+
+    /// The gaps `source` found since the last call; asked after each cut of it
+    /// ([`StreamSource::take_gaps`](crate::source::StreamSource::take_gaps)).
+    fn take_gaps(&self, _source: SourceId) -> Vec<SourceGap> {
+        Vec::new()
+    }
+
+    /// An epoch passed over lost records: the gaps not reported before, and what each split lost
+    /// so far.
+    fn source_gaps(
+        &self,
+        _epoch: EpochId,
+        _gaps: &[SourceGap],
+        _totals: &BTreeMap<SourceSplit, SourceLoss>,
+    ) {
+    }
 
     /// The query's data time moved: every source change visible at this time is in its output,
     /// late rows and rows of open windows excepted.
