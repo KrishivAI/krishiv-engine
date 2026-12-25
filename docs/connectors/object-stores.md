@@ -108,6 +108,10 @@ spark.sql("select 1 as id, 'a' as kind").write.parquet("s3://my-bucket/events/")
 spark.read.parquet("s3://my-bucket/events/").show()
 ```
 
+## Private addresses
+
+A store on a private network address (for example a MinIO server on `10.x` or `192.168.x`) is refused unless the server allows it: set `krishiv.io.egress.privateAddresses=allow`, or list the networks in `krishiv.io.egress.allowedCidrs`. The refusal names `krishiv.io.egress.allowedCidrs`. See the [configuration reference](../reference/config/index.md).
+
 ## On a shared server
 
 In server mode with authentication on, reads and writes by path are confined to the prefixes in
