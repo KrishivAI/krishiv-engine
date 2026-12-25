@@ -22,8 +22,8 @@
 //! barrier orders those writes before the reads) the rows are emitted by
 //! their bits.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::UInt64Type;
@@ -211,6 +211,31 @@ impl Cols {
             None => Ok(None),
         }
     }
+
+    /// The bytes of row `i` (0 past the end).
+    fn row_len(&self, i: usize) -> usize {
+        let of = |b: &LargeBinaryArray| {
+            if i < b.len() {
+                usize::try_from(b.value_length(i)).unwrap_or(0)
+            } else {
+                0
+            }
+        };
+        match self {
+            Self::Arrow(b) => of(b),
+            Self::Rows(r) => r.stride.saturating_add(r.heap.as_ref().map_or(0, of)),
+        }
+    }
+
+    /// The most bytes one of the first `rows` rows has.
+    fn widest(&self, rows: usize) -> usize {
+        match self {
+            Self::Rows(RowCols {
+                stride, heap: None, ..
+            }) => *stride,
+            _ => (0..rows).map(|i| self.row_len(i)).max().unwrap_or(0),
+        }
+    }
 }
 
 /// An arena's bytes by part ([`RowArena::memory_split`]): each block's rows' share of its buffers.
@@ -278,6 +303,8 @@ pub(crate) struct RowArena {
     parts: Vec<ArenaPart>,
     shift: u32,
     len: usize,
+    /// [`widest_payload`](Self::widest_payload), once asked for.
+    widest: OnceLock<usize>,
 }
 
 /// How [`RowArena::over_chunks`] cuts chunks into blocks: each entry is a
@@ -391,7 +418,12 @@ impl RowArena {
             parts.push(ArenaPart::of(empty)?);
         }
         Self::row_id(len)?;
-        Ok(Self { parts, shift, len })
+        Ok(Self {
+            parts,
+            shift,
+            len,
+            widest: OnceLock::new(),
+        })
     }
 
     /// What [`over_chunks`](Self::over_chunks) copies to build the blocks
@@ -600,6 +632,24 @@ impl RowArena {
             )) => p.row(i),
             _ => (&[], &[]),
         }
+    }
+
+    /// The bytes of the row's payload, in either form (0 without one).
+    pub(crate) fn payload_len(&self, row: u32) -> usize {
+        self.at(row).map_or(0, |(part, i)| {
+            part.payload.as_ref().map_or(0, |p| p.row_len(i as usize))
+        })
+    }
+
+    /// The bytes of the arena's widest payload, found once.
+    pub(crate) fn widest_payload(&self) -> usize {
+        *self.widest.get_or_init(|| {
+            let of = |part: &ArenaPart| {
+                let rows = part.rows as usize;
+                part.payload.as_ref().map_or(0, |p| p.widest(rows))
+            };
+            self.parts.iter().map(of).max().unwrap_or(0)
+        })
     }
 
     /// The row's weight.

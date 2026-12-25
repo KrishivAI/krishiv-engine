@@ -47,7 +47,13 @@ idle after `krishiv.exec.join.idleSpillAfter`, so the arbitrator asks them befor
 reservations moved at the seal; the last probe driver done after the flush barrier releases them, so a downstream
 sink's final phase gets that memory; a `Prebuilt` broadcast build is never released) · `probe/held.rs` (K1, design `P3-0.3.1-probe-empty-batches.md` §3): the survivors of a fused row stage that keeps under a quarter of a batch, copied into one held buffer (uncharged, bounded like `InputCoalesce`: a batch of rows, `held_max_bytes`) and probed once a full batch: predicate, lookups and output once per batch of survivors; only while no build partition spilled, unweighted input, not null-aware anti or a build-preserving join, and under `krishiv.exec.coalesceInput`; the last held rows are probed in `finish`; metric `probe_held_rows`; a probe whose pairs are every row of its batch in order, with no selection or filter, outputs the batch itself (`Cursor::gather`, metric `probe_passthrough_rows`) · `grace.rs` spill partitions,
 flush-phase grace join · `block.rs` a
-partition's chunks kept few: the probe side's tiered merge, the build side's cut into the arena's 2^14-row blocks · `broadcast.rs`
+partition's chunks kept few: the probe side's tiered merge, the build side's cut into the arena's 2^14-row blocks · `output_cap.rs`
+`OutputCap`: an output batch of the hash join ends at `batch_size` rows or at a byte target (32 MiB, under a memory limit
+a 64th of it, 1 to 32 MiB), whichever comes first, and at least one row; `Cursor::fitting` (`probe.rs`) cuts the pairs
+and rewinds the cursor, `emit_build` and the grace join's flush use the same cap. Rows are measured (`row_widths`,
+`RowArena::payload_len`) only when pairs times the widest row does not fit. The batch itself has no reservation, so one
+row wider than the target per driver still goes past it; the sort-merge and nested-loop joins cap by rows only
+· `broadcast.rs`
 (P2-T177 unit 3) `BroadcastTables`, a worker resource (`WorkerContext::with_broadcasts`): a broadcast join over a cut
 broadcast exchange builds its table once per job and worker (its own query over the resource's pool, no spill, its
 reservations never abort a query) and every task probes it through a `PrebuiltSink` that republishes its runtime

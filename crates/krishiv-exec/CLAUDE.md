@@ -49,6 +49,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `probe/held.rs`: the survivors of a fused row stage that keeps under a quarter of a batch, copied into one held buffer and probed once a full batch
 - `grace.rs` spill partitions, flush-phase grace join
 - `block.rs` a partition's chunks kept few: the probe side's tiered merge, the build side's cut into the arena's 2^14-row blocks
+- `output_cap.rs` `OutputCap`: a hash join output batch ends at `batch_size` rows or a byte target
 - `broadcast.rs` `BroadcastTables`, a worker resource
 
 ## Key files

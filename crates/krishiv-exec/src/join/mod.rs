@@ -175,6 +175,7 @@ mod grace;
 mod keys;
 mod merge;
 mod nested;
+mod output_cap;
 mod probe;
 mod table;
 
