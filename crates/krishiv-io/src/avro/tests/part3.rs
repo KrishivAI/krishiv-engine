@@ -1207,3 +1207,25 @@ fn dump_written_files_for_spark() {
         std::fs::write(format!("{dir}/{codec}.avro"), bytes).unwrap();
     }
 }
+
+/// `with_unknown_fields_error`: a file column outside the table schema fails
+/// the read, also one the scan does not read, and only when asked.
+#[test]
+fn a_new_file_column_fails_the_read_when_asked() {
+    let env = Env::new();
+    let int = |n: &str| Field::new(n, DataType::Int32, true);
+    let schema: SchemaRef = Arc::new(Schema::new(vec![int("a"), int("b")]));
+    let col = || Arc::new(Int32Array::from(vec![1, 2])) as ArrayRef;
+    let batch = RecordBatch::try_new(Arc::clone(&schema), vec![col(), col()]).unwrap();
+    let o = env.options(&[]);
+    let file = env.put("new_column.avro", env.encode(&schema, &[batch], &o));
+    let narrow = ScanRequest::all(Arc::new(Schema::new(vec![int("a")])));
+    let strict = o.clone().with_unknown_fields_error(true);
+
+    let rows = |b: Vec<RecordBatch>| b.iter().map(RecordBatch::num_rows).sum::<usize>();
+    assert_eq!(rows(env.scan(&file, &narrow, &o).unwrap()), 2);
+    let all = ScanRequest::all(schema);
+    assert_eq!(rows(env.scan(&file, &all, &strict).unwrap()), 2);
+    let e = scan_err(&env, &file, &narrow, &strict);
+    assert_eq!(e.error_class(), ErrorClass::KrishivUnknownFieldInRecord);
+}

@@ -65,6 +65,7 @@ mod stats;
 mod take;
 pub mod text;
 pub mod text_format;
+mod unknown_columns;
 mod write;
 pub mod xml;
 pub mod xml_format;

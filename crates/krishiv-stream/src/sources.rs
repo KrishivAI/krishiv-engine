@@ -9,4 +9,7 @@ pub mod file;
 pub mod memory;
 pub mod path_glob;
 pub mod rate;
+pub mod schema_evolution;
+pub mod schema_inference;
+pub mod schema_log;
 pub mod source_log;

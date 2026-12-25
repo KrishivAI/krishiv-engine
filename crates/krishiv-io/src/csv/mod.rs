@@ -13,6 +13,7 @@
 pub(crate) mod convert;
 mod decode;
 mod encode;
+mod header;
 mod infer;
 mod options;
 pub(crate) mod sampling;
@@ -154,6 +155,8 @@ impl FileFormat for CsvFormat {
 pub(crate) mod charset_tests;
 #[cfg(test)]
 mod corrupt_tests;
+#[cfg(test)]
+mod header_tests;
 #[cfg(test)]
 mod memory_tests;
 #[cfg(test)]

@@ -14,6 +14,7 @@ use krishiv_common::error::{
 use krishiv_kernels::datetime_pattern::Purpose;
 
 use super::convert::{Column, Conv, Converter, Kind, Val};
+use super::header::FirstRecord;
 use super::options::{CsvOptions, Mode};
 use super::tokenizer::{Token, TokenizeError, Tokenizer};
 use crate::error::{FormatError, FormatResult};
@@ -27,7 +28,8 @@ use crate::text::{BATCH_ROWS, Charset, Datetimes, TextMetadata, cast_invalid_inp
 enum Out {
     /// The column of malformed records.
     Corrupt,
-    /// A value from the record's token `index`.
+    /// A value of data column `index`: the record's token at that place, or
+    /// where [`CsvDecoder::places`] says.
     Data { index: usize, kind: Kind },
     /// `_metadata.row_index`: the record's position among the file's rows.
     RowIndex,
@@ -74,8 +76,20 @@ pub(crate) struct CsvDecoder {
     /// tokenized, so no record is malformed.
     bare: bool,
     header_pending: bool,
-    /// Reads the lines before a split that starts after byte 0, to count
-    /// the rows `_metadata.row_index` continues from (only then).
+    /// What the file's first record decides, beyond Spark's header check.
+    first: FirstRecord,
+    /// The first record is still to be checked against the schema (a read
+    /// without a header; with one, the header is).
+    first_pending: bool,
+    /// Each data column's token, when columns are found by header name.
+    places: Option<Vec<Option<usize>>>,
+    /// How many values a record of the file has.
+    width: usize,
+    /// The rows before the split are counted, not only its header read.
+    count_prefix: bool,
+    /// Reads the lines before a split that starts after byte 0: to count the
+    /// rows `_metadata.row_index` continues from, or up to the header when
+    /// columns are found by name (only then).
     prefix: Option<LineReader>,
     /// A line of the active line reader (the prefix reader while it lasts)
     /// with its text and tokens, reserved before they are built.
@@ -188,30 +202,38 @@ impl CsvDecoder {
             units: units.units.len() as u64,
             ..ScanUnitMetrics::default()
         };
-        let prefix =
-            (req.metadata_cols.row_index && split.start > 0 && !opts.multi_line).then(|| {
-                LineReader::new(
-                    m.size,
-                    ByteRange::new(0, split.start),
-                    true,
-                    opts.line_sep.clone(),
-                )
-            });
+        let case_sensitive = matches!(
+            req.mapping,
+            FieldMapping::ByName {
+                case_sensitive: true
+            }
+        );
+        let first = FirstRecord::new(o, &opts, req, case_sensitive);
+        let count_prefix = req.metadata_cols.row_index;
+        let read_prefix = count_prefix || (opts.header && first.by_name);
+        let prefix = (read_prefix && split.start > 0 && !opts.multi_line).then(|| {
+            LineReader::new(
+                m.size,
+                ByteRange::new(0, split.start),
+                true,
+                opts.line_sep.clone(),
+            )
+        });
         Ok(Self {
             tok: Tokenizer::new(opts.syntax.clone()),
             header_pending: opts.header && (split.start == 0 || prefix.is_some()),
+            first_pending: !opts.header && split.start == 0 && first.needed(),
+            first,
+            places: None,
+            width: data.len(),
+            count_prefix,
             prefix,
             row_no: 0,
             done: units.units.is_empty(),
             failed: None,
             source,
             data_names: data.iter().map(|s| (*s).to_owned()).collect(),
-            case_sensitive: matches!(
-                req.mapping,
-                FieldMapping::ByName {
-                    case_sensitive: true
-                }
-            ),
+            case_sensitive,
             o: opts,
             dt,
             outs,
@@ -235,12 +257,12 @@ impl CsvDecoder {
             let prefix = &mut self.prefix;
             match &mut self.source {
                 Source::Lines(main) => {
-                    let bare = self.bare && !self.header_pending;
+                    let bare = self.bare && !self.header_pending && !self.first_pending;
                     match self.line_room.next(prefix.as_mut().unwrap_or(main), |b| {
                         if bare {
                             bare_built(&self.o, b)
                         } else {
-                            line_built(&self.o, b, self.data_names.len())
+                            line_built(&self.o, b, self.width)
                         }
                     })? {
                         None => return Ok(Next::Reserve),
@@ -248,12 +270,13 @@ impl CsvDecoder {
                         Some(ReadChunk::End) if prefix.is_some() => {
                             // The rows before the split are counted.
                             *prefix = None;
-                            self.header_pending = false;
+                            // By name, the header may still be in the split.
+                            self.header_pending &= self.first.by_name;
                             continue;
                         }
                         Some(ReadChunk::End) => return Ok(Next::End),
                         Some(ReadChunk::Line(bytes, offset)) => {
-                            if self.bare && !self.header_pending {
+                            if bare {
                                 if skip_bare(&self.o, &bytes, offset == 0) {
                                     continue;
                                 }
@@ -263,7 +286,7 @@ impl CsvDecoder {
                             if self.skip_line(&line) {
                                 continue;
                             }
-                            let mut tokens = Vec::with_capacity(self.data_names.len());
+                            let mut tokens = Vec::with_capacity(self.width);
                             let res = self.tok.record(&line, 0, &mut tokens).map(|_| tokens);
                             return Ok(Next::Record(line, res));
                         }
@@ -370,9 +393,21 @@ impl CsvDecoder {
         };
         if self.header_pending {
             self.header_pending = false;
-            return self.check_header(tokens);
+            self.first.check(&self.o, tokens, &self.data_names)?;
+            if !self.first.by_name {
+                return self.check_header(tokens);
+            }
+            self.places = Some(self.first.positions(&self.o, tokens, &self.data_names));
+            self.width = tokens.len();
+            if !self.count_prefix {
+                self.prefix = None;
+            }
+            return Ok(());
         }
-        let mut bad = !self.pruned && tokens.len() != self.data_names.len();
+        if std::mem::take(&mut self.first_pending) {
+            self.first.check(&self.o, tokens, &self.data_names)?;
+        }
+        let mut bad = !self.pruned && tokens.len() != self.width;
         let count_bad = bad;
         let conv = Converter {
             o: &self.o,
@@ -388,7 +423,11 @@ impl CsvDecoder {
                 Out::Corrupt => Val::Null,
                 Out::RowIndex => Val::I64(self.row_no),
                 Out::Data { index, kind } => {
-                    let tok = tokens.get(*index).and_then(|t| t.as_deref());
+                    let place = match &self.places {
+                        Some(p) => p.get(*index).copied().flatten(),
+                        None => Some(*index),
+                    };
+                    let tok = place.and_then(|i| tokens.get(i)).and_then(|t| t.as_deref());
                     match conv.convert(kind, tok) {
                         Ok(v) => v,
                         Err(Conv::Malformed) => {
