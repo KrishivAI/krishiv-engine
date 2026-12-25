@@ -9,8 +9,8 @@ use serde_json::Value;
 
 use crate::error::FlussError;
 
-/// The most levels of ARRAY, MAP and ROW in one column.
-const MAX_DEPTH: usize = 64;
+/// The most levels of ARRAY, MAP and ROW in one column: as many as a Krishiv type has.
+const MAX_DEPTH: usize = DataType::MAX_NESTING_DEPTH;
 
 /// One column of one version of a table's schema.
 #[derive(Clone, Debug, PartialEq)]
@@ -364,10 +364,13 @@ pub(crate) mod tests {
         let error = one(&json!({"type": "VARIANT"})).unwrap_err().to_string();
         assert!(error.contains("`c` is a VARIANT"), "{error}");
         let mut deep = json!({"type": "INTEGER"});
-        for _ in 0..40 {
+        for _ in 0..MAX_DEPTH {
             deep = json!({"type": "ARRAY", "element_type": deep});
         }
         assert!(one(&deep).is_ok());
+        deep = json!({"type": "ARRAY", "element_type": deep});
+        let error = one(&deep).unwrap_err().to_string();
+        assert!(error.contains("too many levels"), "{error}");
     }
 
     #[test]
@@ -382,7 +385,7 @@ pub(crate) mod tests {
             (
                 json!({"type": "BINARY", "length": 4}),
                 ArrowType::FixedSizeBinary(4),
-                Some(ArrowType::Binary),
+                Some(ArrowType::BinaryView),
             ),
             (
                 json!({"type": "DECIMAL", "precision": 9, "scale": 2}),

@@ -2,6 +2,7 @@
 //! The source and its readers against the in-memory server of `crate::fake`.
 
 use krishiv_common::error::ErrorClass;
+use krishiv_stream::source::SplitEvent;
 use serde_json::json;
 
 use super::*;
@@ -12,10 +13,10 @@ use crate::schema::tests::table;
 
 const EARLIEST: (&str, &str) = ("startingOffsets", "earliest");
 const MAY_LOSE: (&str, &str) = ("failOnDataLoss", "false");
-const DATA_LOSS: &str = "KRISHIV_STREAM_SOURCE_DATA_LOSS";
+const DATA_LOSS: ErrorClass = ErrorClass::KrishivStreamSourceDataLoss;
 
 async fn open(fake: &Fake, options: &[(&str, &str)]) -> Result<FlussSource> {
-    let id = SourceId::parse("s").unwrap();
+    let id = SourceId(0);
     FlussSource::open(id, &fake.options(options), scope()).await
 }
 
@@ -284,7 +285,7 @@ async fn rows_only_in_the_remote_storage_are_refused() {
     let start = begin(&source, true).await.unwrap();
     let end = end(&source, &start).await;
     let error = read(&source, &start, &end).await.unwrap_err();
-    assert_eq!(error.error_class(), "KRISHIV_FLUSS_CLIENT_ERROR");
+    assert_eq!(error.error_class(), ErrorClass::KrishivFlussClientError);
     let error = error.to_string();
     assert!(
         error.contains("only in the table's remote storage"),
@@ -346,6 +347,10 @@ async fn the_login_goes_to_the_server() {
 async fn a_table_that_does_not_exist_is_an_error() {
     let fake = Fake::start().await;
     let error = open(&fake, &[]).await.unwrap_err();
-    assert_eq!(error.error_class(), "KRISHIV_FLUSS_CLIENT_ERROR", "{error}");
+    assert_eq!(
+        error.error_class(),
+        ErrorClass::KrishivFlussClientError,
+        "{error}"
+    );
     assert_eq!(fake.state().count(Api::TableInfo), 1);
 }

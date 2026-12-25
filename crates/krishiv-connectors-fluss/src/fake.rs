@@ -24,7 +24,7 @@ use crate::error::{
     INVALID_TIMESTAMP, OFFSET_OUT_OF_RANGE, PARTITION_NOT_EXISTS, TABLE_NOT_EXIST,
     UNKNOWN_TABLE_OR_BUCKET,
 };
-use crate::log::{Compression, encode};
+use crate::log::encode;
 use crate::proto::{
     Api, ApiVersion, ApiVersionsResponse, AuthenticateRequest, AuthenticateResponse,
     BucketMetadata, BucketOffset, ErrorResponse, FetchLogRequest, FetchLogResponse, FetchedBucket,
@@ -34,7 +34,7 @@ use crate::proto::{
     ServerNode, TableInfoRequest, TableInfoResponse, TableMetadata, TablePath, TableSchemaRequest,
     TableSchemaResponse,
 };
-use crate::schema::Columns;
+use crate::schema::{Columns, Compression};
 
 /// The version of a table's schema until a test adds another.
 pub(crate) const SCHEMA: i32 = 1;
@@ -285,7 +285,7 @@ pub(crate) async fn read(
                     SplitEvent::Data(batch) => {
                         let batch = batch.into_parts().0;
                         let ids = batch.column(0).as_primitive::<Int64Type>();
-                        let names = batch.column(1).as_string::<i32>();
+                        let names = batch.column(1).as_string_view();
                         rows.extend(ids.values().iter().zip(names).map(|(id, name)| {
                             (split.as_str().to_owned(), *id, name.map(str::to_owned))
                         }));
@@ -302,7 +302,7 @@ pub(crate) async fn read(
 /// Every row of the table `db.t`, in the order of the splits and offsets.
 pub(crate) async fn contents(fake: &Fake) -> Vec<Row> {
     let options = fake.options(&[("startingOffsets", "earliest")]);
-    let id = SourceId::parse("s").unwrap();
+    let id = SourceId(0);
     let source = FlussSource::open(id, &options, scope()).await.unwrap();
     let mut start = Offsets::new();
     for split in source.splits().await.unwrap() {

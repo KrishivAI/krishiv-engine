@@ -35,7 +35,7 @@ fn texts(values: &[Option<&str>]) -> ArrayRef {
 }
 
 async fn write(writer: &mut FlussWriter, batch: Batch) -> Result<PreparedTxn> {
-    writer.write(batch).await?;
+    writer.write(&batch).await?;
     writer.prepare(EpochId(1)).await
 }
 
@@ -55,7 +55,7 @@ async fn rows_are_in_the_table_after_prepare() {
         ("NAME", texts(&[Some("a"), None])),
         ("Id", longs(&[1, 2])),
     ]);
-    writer.write(rows).await.unwrap();
+    writer.write(&rows).await.unwrap();
     assert!(
         contents(&fake).await.is_empty(),
         "the rows wait for the end of the epoch"

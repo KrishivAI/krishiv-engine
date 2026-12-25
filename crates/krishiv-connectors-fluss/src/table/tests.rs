@@ -72,15 +72,17 @@ async fn bounds_choose_the_rows() {
         (vec![("startingTimestamp", "15")], vec![1, 11]),
         (vec![("endingTimestamp", "15")], vec![0, 10]),
         (
-            vec![("startingOffsets", r#"{"0":"1","1":"latest"}"#)],
-            vec![1],
+            vec![("startingOffsets", r#"{"0":"1","1":"earliest"}"#)],
+            vec![1, 10, 11],
         ),
         (vec![("endingOffsets", r#"{"0":"1","1":"0"}"#)], vec![0]),
-        (vec![("startingOffsets", "latest")], vec![]),
+        (vec![("startingOffsets", r#"{"0":"2","1":"2"}"#)], vec![]),
     ] {
         let table = open(&fake, &options).await.unwrap();
         assert_eq!(ids(&table).await.unwrap(), expected, "{options:?}");
     }
+    // A batch read that starts at the end would never have a row.
+    assert!(open(&fake, &[("startingOffsets", "latest")]).await.is_err());
 }
 
 #[tokio::test]
@@ -99,7 +101,7 @@ async fn rows_deleted_before_the_scan_are_data_loss() {
     let error = ids(&strict).await.unwrap_err();
     assert_eq!(
         error.error_class(),
-        "KRISHIV_STREAM_SOURCE_DATA_LOSS",
+        ErrorClass::KrishivStreamSourceDataLoss,
         "{error}"
     );
     assert_eq!(ids(&lenient).await.unwrap(), [1, 10, 11]);
