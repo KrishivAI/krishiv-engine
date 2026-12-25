@@ -177,6 +177,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &STREAM_MAX_EPOCH_INTERVAL,
     ),
     ("krishiv.system.queries.capacity", &SYSTEM_QUERIES_CAPACITY),
+    ("krishiv.telemetry.otlp.endpoint", &TELEMETRY_OTLP_ENDPOINT),
     ("spark.connect.grpc.binding.port", &CONNECT_PORT),
     ("spark.sql.files.maxPartitionNum", &FILES_MAX_PARTITION_NUM),
     ("spark.sql.files.minPartitionNum", &FILES_MIN_PARTITION_NUM),
@@ -249,6 +250,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &STREAM_MIN_EPOCHS_TO_RETAIN,
     ),
     (
+        "krishiv.telemetry.otlp.queryText",
+        &TELEMETRY_OTLP_QUERY_TEXT,
+    ),
+    (
         "krishiv.ui.embed.hideAttribution",
         &UI_EMBED_HIDE_ATTRIBUTION,
     ),
@@ -295,6 +300,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &EXEC_JOIN_SMJ_BUFFER_BYTES,
     ),
     ("krishiv.exec.targetPartitionBytes", &TARGET_PARTITION_BYTES),
+    (
+        "krishiv.experimental.connectorSdk",
+        &EXPERIMENTAL_CONNECTOR_SDK,
+    ),
     (
         "krishiv.flightSql.maxSchemaTables",
         &FLIGHT_SQL_MAX_SCHEMA_TABLES,
@@ -439,6 +448,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.sql.shuffle.partitionsHint",
         &SHUFFLE_PARTITIONS_HINT,
+    ),
+    (
+        "krishiv.telemetry.otlp.headersFile",
+        &TELEMETRY_OTLP_HEADERS_FILE,
     ),
     ("spark.connect.grpc.binding.address", &CONNECT_ADDRESS),
     (
