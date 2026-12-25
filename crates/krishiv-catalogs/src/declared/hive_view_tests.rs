@@ -21,11 +21,10 @@ use crate::hive::value::TValue;
 const CHANGED_TABLE: [&str; 2] = ["column_added", "table_widened"];
 
 /// Cases with another answer than Spark's, and the class it has.
-const DIFFERENT: [(&str, ErrorClass); 10] = [
+const DIFFERENT: [(&str, ErrorClass); 9] = [
     // Made under a setting that this session has another value of.
     ("ansi_off", ErrorClass::KrishivUnsupportedFeature),
     ("zone", ErrorClass::KrishivUnsupportedFeature),
-    ("quoted_identifiers", ErrorClass::KrishivUnsupportedFeature),
     // Damaged entries: a catalog failure, the detail in the log.
     ("too_few_names", ErrorClass::KrishivCatalogFailure),
     ("bad_name_count", ErrorClass::KrishivCatalogFailure),
@@ -223,6 +222,69 @@ fn a_view_made_under_another_setting_reads_once_the_setting_is_the_same() {
         assert!(e.contains(key), "{e}");
         s.conf().set(key, value).unwrap();
         assert_eq!(read(&s, &here(query)).unwrap(), spark(query), "{name}");
+    }
+}
+
+/// A text is parsed and its `WITH`s resolve under the settings stored with the view, Spark's defaults for those it does
+/// not store, never under the reader's.
+#[test]
+fn a_text_is_parsed_under_the_settings_of_its_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = tables(dir.path());
+    let nested = "WITH a AS (SELECT 1 AS x), b AS (WITH a AS (SELECT 2 AS x) SELECT x FROM a) SELECT x FROM b";
+    let bare = "SELECT typeof(TIMESTAMP'2024-01-02 00:00:00') AS x";
+    let quoted = "SELECT \"id\" AS x FROM d1.t LIMIT 1";
+    for (name, ty, text, setting) in [
+        ("ctes", "int", nested, None),
+        (
+            "legacy_ctes",
+            "int",
+            nested,
+            Some(("legacy.ctePrecedencePolicy", "LEGACY")),
+        ),
+        ("ltz", "string", bare, None),
+        (
+            "ntz",
+            "string",
+            bare,
+            Some(("timestampType", "TIMESTAMP_NTZ")),
+        ),
+        ("quoted", "string", quoted, None),
+    ] {
+        let mut parameters = serde_json::Map::new();
+        if let Some((key, value)) = setting {
+            parameters.insert(format!("view.sqlConfig.spark.sql.{key}"), value.into());
+        }
+        let entry = serde_json::json!({
+            "columns": [["x", ty]], "parameters": parameters, "table_type": "VIRTUAL_VIEW",
+            "expanded_text": text,
+        });
+        state
+            .tables
+            .insert(("d1".to_owned(), name.to_owned()), view("d1", name, &entry));
+    }
+    let server = FakeMetastore::start(state);
+    let answers = [
+        ("ctes", "2"),
+        ("legacy_ctes", "1"),
+        ("ltz", "timestamp"),
+        ("ntz", "timestamp_ntz"),
+        ("quoted", "id"),
+    ];
+    let other = [
+        ("spark.sql.legacy.ctePrecedencePolicy", "LEGACY"),
+        ("spark.sql.timestampType", "TIMESTAMP_NTZ"),
+        ("spark.sql.ansi.doubleQuotedIdentifiers", "true"),
+    ];
+    for reader in [&[][..], &other[..]] {
+        let s = session(&server.address, &[]);
+        for (key, value) in reader {
+            s.conf().set(key, value).unwrap();
+        }
+        for (name, want) in answers {
+            let (_, rows) = read(&s, &format!("SELECT x FROM hms.d1.{name}")).unwrap();
+            assert_eq!(rows, [[Some(want.to_owned())]], "{name} {reader:?}");
+        }
     }
 }
 

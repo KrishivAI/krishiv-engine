@@ -41,11 +41,12 @@ access to the view and to the tables under it. A name without a database is look
 none, where the reader is; `db.t` is always a table of the same metastore. Columns are found by name, and follow the view's own schema mode
 (`BINDING`, `COMPENSATION`, `TYPE EVOLUTION`, `EVOLUTION`).
 
-Spark stores with a view the settings it was made under and applies them to the view's text. Krishiv reads the text under the session's settings, so a
-view made under another value of a setting that can change its rows is refused, naming the setting: `spark.sql.ansi.enabled`,
-`spark.sql.session.timeZone`, `spark.sql.timestampType`, `spark.sql.mapKeyDedupPolicy`, `spark.sql.legacy.timeParserPolicy`,
-`spark.sql.legacy.ctePrecedencePolicy` and `spark.sql.ansi.doubleQuotedIdentifiers`. Set it to the view's value to read the view. Other stored
-settings are ignored.
+Spark stores with a view the settings it was made under and applies them to the view's text. Krishiv applies those that say how the text is parsed:
+`spark.sql.timestampType`, `spark.sql.legacy.ctePrecedencePolicy`, `spark.sql.ansi.doubleQuotedIdentifiers` and
+`spark.sql.ansi.enforceReservedKeywords`; one the view does not store has Spark's default, whatever the session's is. The text runs under the session's
+settings, so a view made under another value of `spark.sql.ansi.enabled`, `spark.sql.session.timeZone`, `spark.sql.mapKeyDedupPolicy` or
+`spark.sql.legacy.timeParserPolicy` is refused, naming the setting: set it to the view's value to read the view. A view that stores no ANSI mode, as
+those of Spark 3 made with the default do not, runs in the session's; Spark 4 runs it with ANSI mode off. Other stored settings are ignored.
 
 Views are read only: creating, changing and dropping one is refused, and so is `SHOW VIEWS`. An evolved schema is not written back to the
 metastore. Views made by Presto, Trino or Athena are refused, naming the view.

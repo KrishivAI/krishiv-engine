@@ -28,10 +28,13 @@ use krishiv_common::error::{
     KrishivUnsupportedFeature,
 };
 use krishiv_common::names::check_column_name_duplication;
-use krishiv_plan::analyzer::{AnalyzedPlan, MetastoreViewRules, StoredView, can_up_cast};
+use krishiv_plan::analyzer::{
+    AnalyzedPlan, CtePrecedencePolicy, MetastoreViewRules, StoredView, can_up_cast,
+};
 use krishiv_plan::{
     AttrId, BoundColumn, ColumnRef, Expr, ExprNode, LogicalPlan, Origin, PlanNode, ReadSource,
 };
+use krishiv_sql::ParserOptions;
 use krishiv_sql::ast::SchemaBinding;
 use krishiv_types::DataType;
 
@@ -131,17 +134,18 @@ pub(crate) fn catalog_view_mode(view: &StoredView, enabled: bool) -> Option<View
     effective_mode(stored, enabled)
 }
 
-/// The settings Spark captures with a view that change what its text means, with Spark's default. Spark applies them
-/// to the text alone; here a text is analyzed under the reader's, so they must be the same.
-const VIEW_SETTINGS: [(&str, &str); 7] = [
-    ("spark.sql.ansi.enabled", "true"),
-    ("spark.sql.session.timeZone", ""),
-    ("spark.sql.timestampType", "TIMESTAMP_LTZ"),
-    ("spark.sql.mapKeyDedupPolicy", "EXCEPTION"),
-    ("spark.sql.legacy.timeParserPolicy", "CORRECTED"),
-    ("spark.sql.legacy.ctePrecedencePolicy", "CORRECTED"),
-    ("spark.sql.ansi.doubleQuotedIdentifiers", "false"),
+/// The settings Spark captures with a view that change what its text gives when it runs, with Spark's default, which
+/// a view that stores none has. Spark applies them to the text alone; here a text runs under the reader's, so they
+/// must be the same. The settings of the parser and of `WITH` are applied instead ([`view_parser`], [`view_ctes`]).
+const VIEW_SETTINGS: [(&str, Option<&str>); 4] = [
+    // What Spark assumes for a view that stores no mode depends on its version: not applied yet.
+    (ANSI, None),
+    ("spark.sql.session.timeZone", None),
+    ("spark.sql.mapKeyDedupPolicy", Some("EXCEPTION")),
+    ("spark.sql.legacy.timeParserPolicy", Some("CORRECTED")),
 ];
+
+const ANSI: &str = "spark.sql.ansi.enabled";
 
 /// Refuses `view`, of a Hive metastore, when it was made under a setting that changes its rows and the reader's differs.
 /// The other settings it stores are ignored: a metastore is outside data and sets nothing here.
@@ -153,23 +157,23 @@ pub(crate) fn check_view_settings(view: &StoredView, config: &Config) -> Result<
         return Ok(());
     };
     for (key, default) in VIEW_SETTINGS {
-        let Some(captured) = rules.settings.get(key) else {
+        let Some(captured) = rules.settings.get(key).map(String::as_str).or(default) else {
             continue;
         };
         let reader = match lookup(key) {
             Some(entry) => config.text(entry),
             None => config.get_unregistered(key).map(str::to_owned),
-        }
-        .unwrap_or_else(|| default.to_owned());
-        let same = captured.eq_ignore_ascii_case(&reader)
-            || (key == "spark.sql.session.timeZone" && is_utc(captured) && is_utc(&reader));
+        };
+        let reader = reader.as_deref().or(default).unwrap_or_default();
+        let same = captured.eq_ignore_ascii_case(reader)
+            || (key == "spark.sql.session.timeZone" && is_utc(captured) && is_utc(reader));
         if !same {
             // The stored text goes to the log only: it is outside data.
             tracing::debug!(target: "krishiv::catalog", view = %view.ident, key, captured, "a view was made under another setting");
             return Err(KrishivUnsupportedFeature {
                 feature: format!(
                     "reading view {}, which was made with another value of `{key}` than this session's (set `{key}` \
-                     to the value in the view's properties to read it)",
+                     to the value in the view's properties, or to Spark's default when they have none, to read it)",
                     view.ident
                 ),
             }
@@ -177,6 +181,32 @@ pub(crate) fn check_view_settings(view: &StoredView, config: &Config) -> Result<
         }
     }
     Ok(())
+}
+
+/// How the text of a Hive metastore's view parses: the type of a bare `TIMESTAMP`, double-quoted identifiers and the
+/// reserved keywords as when the view was made, Spark's default for what it does not store, and the rest as the
+/// reader's. The last two hold in ANSI mode only, which is the reader's by [`check_view_settings`].
+pub(crate) fn view_parser(rules: &MetastoreViewRules, reader: ParserOptions) -> ParserOptions {
+    let setting = |key: &str| rules.settings.get(key).map(|v| v.trim());
+    let on = |key: &str| setting(key).is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    let ansi = setting(ANSI).is_none_or(|v| v.eq_ignore_ascii_case("true"));
+    ParserOptions {
+        timestamp_ntz: setting("spark.sql.timestampType")
+            .is_some_and(|v| v.eq_ignore_ascii_case("TIMESTAMP_NTZ")),
+        double_quoted_identifiers: ansi && on("spark.sql.ansi.doubleQuotedIdentifiers"),
+        enforce_reserved_keywords: ansi && on("spark.sql.ansi.enforceReservedKeywords"),
+        ..reader
+    }
+}
+
+/// How the `WITH`s of a Hive metastore's view resolve: by the policy it was made under, `CORRECTED` when it stores none
+/// or one Spark does not have.
+pub(crate) fn view_ctes(rules: &MetastoreViewRules) -> CtePrecedencePolicy {
+    rules
+        .settings
+        .get("spark.sql.legacy.ctePrecedencePolicy")
+        .and_then(|v| CtePrecedencePolicy::from_value(v))
+        .unwrap_or_default()
 }
 
 /// Whether `zone` is a name of UTC.

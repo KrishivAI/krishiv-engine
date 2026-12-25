@@ -404,9 +404,10 @@ impl Expander<'_> {
             }
             .into());
         };
-        let query = if view.metastore.is_some() {
+        let query = if let Some(rules) = &view.metastore {
+            let parser = crate::view_schema::view_parser(rules, stored.parser);
             // Spark 4 parses the text as a query and shows the parser's error; 3.5 has a class of its own for it.
-            Box::new(krishiv_sql::parse_query(&text.sql, &stored.parser).map_err(|e| e.error)?)
+            Box::new(krishiv_sql::parse_query(&text.sql, &parser).map_err(|e| e.error)?)
         } else if let krishiv_sql::ast::Statement::Query(query) =
             krishiv_sql::parse_statement(&text.sql, &stored.parser)
                 .map_err(|_| invalid_view(ident))?
@@ -427,7 +428,9 @@ impl Expander<'_> {
                 .map_err(|e| e.error)?;
         krishiv_plan::analyzer::inline_view_ctes(
             lowered.root(),
-            CtePrecedencePolicy::default(),
+            view.metastore
+                .as_ref()
+                .map_or_else(CtePrecedencePolicy::default, crate::view_schema::view_ctes),
             stored.cte_precedence,
             self.case_sensitive,
         )
