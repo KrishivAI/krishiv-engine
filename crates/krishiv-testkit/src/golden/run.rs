@@ -601,17 +601,26 @@ fn result_mismatch(
         .iter()
         .map(|r| masker.mask(&r.join("\t")))
         .collect();
-    if !got.sorted.unwrap_or_else(|| s.text_sorted()) {
+    let unordered = !got.sorted.unwrap_or_else(|| s.text_sorted());
+    if unordered {
         // Scala `String` order is UTF-16 code-unit order.
         rows.sort_unstable_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
     }
     // `normalizeTestResults` on both sides.
-    let (got, want) = (
-        unpad_masked_statistics(&normalize_test_results(&rows.join("\n"))),
-        unpad_masked_statistics(&normalize_test_results(expected_output)),
-    );
+    let normalized = |text: &str| unpad_masked_statistics(&normalize_test_results(text));
+    let (got, want) = (normalized(&rows.join("\n")), normalized(expected_output));
     if got == want {
         return None;
+    }
+    // Some files were recorded with the lines sorted, not the rows: a value holding a line break
+    // is then spread over the output.
+    if unordered && rows.iter().any(|r| r.contains('\n')) {
+        let text = rows.join("\n");
+        let mut lines: Vec<&str> = text.split('\n').collect();
+        lines.sort_unstable_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+        if normalized(&lines.join("\n")) == want {
+            return None;
+        }
     }
     let clip = |s: Option<&&str>| -> String {
         s.map_or_else(|| "<none>".to_owned(), |s| s.chars().take(80).collect())
@@ -714,6 +723,20 @@ mod tests {
                 total: 2
             }
         );
+        Ok(())
+    }
+
+    /// A generator that sorted lines, not rows, spread `x\nb` over the output.
+    #[test]
+    fn rows_with_line_breaks_match_line_sorted_output() -> R {
+        let golden = OUT.replacen("1\n2\n", "a\nb\nx\n", 1);
+        assert_ne!(golden, OUT);
+        let statements = parse_results(&golden)?;
+        for (rows, passed) in [(["x\nb", "a"], 1), (["x\nc", "a"], 0)] {
+            let mut engine = Canned(vec![("select a from t", out(&rows))]);
+            let f = run_file(&mut engine, "t", &statements, &plain());
+            assert_eq!(f.result.passed, passed, "{rows:?}");
+        }
         Ok(())
     }
 

@@ -1,9 +1,0 @@
-{
-  "cases": {
-    "dfs-encode-invalid-charset-bytes": [
-      37
-    ]
-  },
-  "file": "nonansi/string/encode",
-  "format_version": 1
-}
