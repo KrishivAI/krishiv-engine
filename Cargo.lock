@@ -4098,6 +4098,7 @@ dependencies = [
  "futures",
  "krishiv-common",
  "krishiv-exec",
+ "krishiv-io",
  "krishiv-memory",
  "krishiv-plan-codec",
  "krishiv-state",
