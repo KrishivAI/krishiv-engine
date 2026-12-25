@@ -87,8 +87,53 @@ impl StoredView {
     }
 }
 
+/// A view to create, or the next version of one to replace.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct ViewDraft {
+    /// The columns the view declares, in order, under the view's own names.
+    pub columns: Vec<TableColumn>,
+    /// The comments of the columns that have one, by column name.
+    pub column_comments: BTreeMap<String, String>,
+    /// The query, as written.
+    pub text: ViewText,
+    /// The catalog an unqualified name in the text is looked up in; `None` is the view's own.
+    pub default_catalog: Option<String>,
+    /// The namespace an unqualified name in the text is looked up in.
+    pub default_namespace: Vec<String>,
+    /// The properties the statement sets, the reserved ones of the writer among them. Replacing
+    /// a view keeps its other properties.
+    pub properties: BTreeMap<String, String>,
+    /// Properties a new view gets and a replaced one does not (`create_engine_version`).
+    pub create_properties: BTreeMap<String, String>,
+    /// Where the view's metadata goes; `None` is the catalog's choice, or the replaced view's.
+    pub location: Option<String>,
+    /// What wrote the version (`engine-name`, `engine-version`).
+    pub summary: BTreeMap<String, String>,
+}
+
+impl ViewDraft {
+    /// A view of `text` with no comments, properties, location, summary or default names.
+    #[must_use]
+    pub fn new(columns: Vec<TableColumn>, text: ViewText) -> Self {
+        Self {
+            columns,
+            column_comments: BTreeMap::new(),
+            text,
+            default_catalog: None,
+            default_namespace: Vec::new(),
+            properties: BTreeMap::new(),
+            create_properties: BTreeMap::new(),
+            location: None,
+            summary: BTreeMap::new(),
+        }
+    }
+}
+
 /// The calls of a catalog that stores views. Views and tables share one set of names. A
-/// successful [`Self::drop_view`] bumps [`Catalog::epoch`], as every change does.
+/// successful change ([`Self::create_view`], [`Self::replace_view`],
+/// [`Self::alter_view_properties`], [`Self::rename_view`], [`Self::drop_view`]) bumps
+/// [`Catalog::epoch`].
 pub trait ViewCatalog: Catalog {
     /// Whether statements may change the catalog's views. A caller checks it before every write; no
     /// default, so that a catalog cannot forget to say.
@@ -119,6 +164,52 @@ pub trait ViewCatalog: Catalog {
     /// # Errors
     /// The catalog's.
     fn drop_view<'a>(&'a self, id: &'a TableIdent) -> BoxFuture<'a, Result<bool, KrishivError>>;
+
+    /// Creates the view `id`. The namespace need not exist.
+    ///
+    /// # Errors
+    /// `VIEW_ALREADY_EXISTS` when a view or table has the name, also when another writer took it
+    /// meanwhile; the catalog's.
+    fn create_view<'a>(
+        &'a self,
+        id: &'a TableIdent,
+        draft: &'a ViewDraft,
+    ) -> BoxFuture<'a, Result<(), KrishivError>>;
+
+    /// Makes `draft` the current version of the view `id`, or creates it when there is none. A
+    /// commit that loses a race is applied again to the view as it is then.
+    ///
+    /// # Errors
+    /// Those of [`Self::create_view`] when a table has the name; those of a change the view's
+    /// format or properties refuse; the catalog's.
+    fn replace_view<'a>(
+        &'a self,
+        id: &'a TableIdent,
+        draft: &'a ViewDraft,
+    ) -> BoxFuture<'a, Result<(), KrishivError>>;
+
+    /// Sets the properties `set` and removes the keys `unset` of the view `id`; `false` when
+    /// there is no such view. A key to remove that is not set is skipped.
+    ///
+    /// # Errors
+    /// As [`Self::replace_view`].
+    fn alter_view_properties<'a>(
+        &'a self,
+        id: &'a TableIdent,
+        set: &'a BTreeMap<String, String>,
+        unset: &'a [String],
+    ) -> BoxFuture<'a, Result<bool, KrishivError>>;
+
+    /// Renames the view `from` to `to`, in this catalog; `false` when there is no such view. The
+    /// view's metadata does not change and stays where it is.
+    ///
+    /// # Errors
+    /// `VIEW_ALREADY_EXISTS` when a view or table has the name `to`; the catalog's.
+    fn rename_view<'a>(
+        &'a self,
+        from: &'a TableIdent,
+        to: &'a TableIdent,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>>;
 }
 
 #[cfg(test)]

@@ -52,6 +52,33 @@ fn keep_sql_only(doc: &mut serde_json::Value) {
     }
 }
 
+/// The JSON of the view `ident`'s metadata file, as [`IcebergViewMetadata::load`] reads it.
+pub(super) async fn load_json(
+    storage: &StorageRegistration,
+    ident: &TableIdent,
+    location: &str,
+    config: &Config,
+) -> Result<serde_json::Value, KrishivError> {
+    let max = max_metadata_bytes(config);
+    let refused = |detail: String| -> KrishivError {
+        tracing::warn!(view = %ident.name, location, detail, "a view's metadata file was refused");
+        let mut relation = ident.namespace.clone();
+        relation.push(ident.name.clone());
+        KrishivCatalogTableUnsupported {
+            catalog: ident.catalog.clone(),
+            relation_name: relation.join("."),
+            feature: format!("a view metadata file `{location}` that {detail}"),
+        }
+        .into()
+    };
+    let bytes = read_capped(&storage.file_io(), "metadata file", location, None, max)
+        .await
+        .map_err(|e| refused(format!("cannot be read: {e}")))?;
+    let json = gunzipped(&bytes, max).map_err(refused)?;
+    serde_json::from_slice(json.as_deref().unwrap_or(&bytes))
+        .map_err(|e| refused(format!("does not parse: {e}")))
+}
+
 impl IcebergViewMetadata {
     /// The view metadata document `value`.
     ///
@@ -93,25 +120,7 @@ impl IcebergViewMetadata {
         location: &str,
         config: &Config,
     ) -> Result<Self, KrishivError> {
-        let max = max_metadata_bytes(config);
-        let refused = |detail: String| -> KrishivError {
-            tracing::warn!(view = %ident.name, location, detail, "a view's metadata file was refused");
-            let mut relation = ident.namespace.clone();
-            relation.push(ident.name.clone());
-            KrishivCatalogTableUnsupported {
-                catalog: ident.catalog.clone(),
-                relation_name: relation.join("."),
-                feature: format!("a view metadata file `{location}` that {detail}"),
-            }
-            .into()
-        };
-        let bytes = read_capped(&storage.file_io(), "metadata file", location, None, max)
-            .await
-            .map_err(|e| refused(format!("cannot be read: {e}")))?;
-        let json = gunzipped(&bytes, max).map_err(refused)?;
-        let value = serde_json::from_slice(json.as_deref().unwrap_or(&bytes))
-            .map_err(|e| refused(format!("does not parse: {e}")))?;
-        Self::from_json(value)
+        Self::from_json(load_json(storage, ident, location, config).await?)
     }
 
     /// The current version of the view, as the session reads it under the name `ident`.

@@ -17,13 +17,14 @@
 //!   catalog; `VERSION AS OF` reads an older snapshot.
 //! - **Reads** go through the Iceberg connector with the query's I/O and path placement.
 //! - **Views** are the file's `VIEW` rows (version 1 layout). A view's metadata file is read through the query's I/O,
-//!   plain or gzip (what Iceberg's Java writes), after the same location check, and listed, loaded and dropped here
-//!   (a drop needs `option.write = true`);
-//!   making and changing them comes with the write half.
+//!   plain or gzip (what Iceberg's Java writes), after the same location check, and listed, loaded and dropped here;
+//!   `sql_views.rs` makes and changes them.
+//!   Creating, changing and dropping one needs `option.write = true` ([`CallerCatalog::writes_views`]).
 //! - **Table writes** are refused for now: applying a commit needs the connector to turn a commit request into the next
 //!   metadata document in a product build (question 2 of the PR). [`IcebergSqlCatalog::commit`] is the swap they
 //!   will use.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -38,6 +39,7 @@ use krishiv_exec::planner::TableProvider;
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, FileMetadata, NameForm, StoredView, TableColumn, TableIdent, TableKind, TableMeta,
+    ViewDraft,
 };
 use krishiv_session::catalog_decl::{
     CatalogAuth, CatalogDecl, CatalogStorage, CatalogType, DeclMode,
@@ -147,6 +149,7 @@ impl CatalogFactory for IcebergSqlFactory {
                 file: Mutex::new(None),
                 policy,
                 max_metadata_bytes: deps.max_response_bytes,
+                warehouse: decl.warehouse.clone(),
             }),
             epoch: AtomicU64::new(0),
             writes: writes(decl)?,
@@ -157,21 +160,23 @@ impl CatalogFactory for IcebergSqlFactory {
 /// A declared SQL catalog (module docs).
 #[derive(Debug)]
 pub(crate) struct SqlCatalog {
-    inner: Arc<Inner>,
+    pub(super) inner: Arc<Inner>,
     /// Moved by `REFRESH TABLE`, so plans that read a table are analyzed again.
-    epoch: AtomicU64,
+    pub(super) epoch: AtomicU64,
     /// `option.write = true`: statements may change the catalog's views.
     writes: bool,
 }
 
 /// What the blocking calls share.
-struct Inner {
-    name: String,
+pub(super) struct Inner {
+    pub(super) name: String,
     target: Target,
     /// The file, once opened.
     file: Mutex<Option<Arc<IcebergSqlCatalog>>>,
-    policy: Arc<dyn LocationPolicy + Send + Sync>,
+    pub(super) policy: Arc<dyn LocationPolicy + Send + Sync>,
     max_metadata_bytes: u64,
+    /// Where a new view goes when neither it nor its namespace says.
+    pub(super) warehouse: Option<String>,
 }
 
 impl std::fmt::Debug for Inner {
@@ -189,19 +194,25 @@ struct Found {
     metadata_location: String,
 }
 
+/// Where a view's metadata file is: the text the row holds, which a swap compares, and its URI.
+pub(super) struct ViewPointer {
+    pub(super) stored: String,
+    pub(super) uri: String,
+}
+
 /// Whether `e` is the refusal `class`, which a lookup answers as "not there".
-fn is(e: &KrishivError, class: &str) -> bool {
+pub(super) fn is(e: &KrishivError, class: &str) -> bool {
     e.error_class().name() == class
 }
 
 /// Whether `namespace` can be stored at all; one that cannot is not there.
-fn storable(namespace: &[String]) -> bool {
+pub(super) fn storable(namespace: &[String]) -> bool {
     !namespace.is_empty() && namespace.iter().all(|l| !l.is_empty() && !l.contains('.'))
 }
 
 /// `location` as a URI: PyIceberg writes a bare absolute path for a warehouse given as one; the location policy reads
 /// `file:` URIs.
-fn file_uri(location: &str) -> String {
+pub(super) fn file_uri(location: &str) -> String {
     if location.starts_with('/') {
         format!("file://{location}")
     } else {
@@ -210,7 +221,7 @@ fn file_uri(location: &str) -> String {
 }
 
 impl Inner {
-    fn relation(&self, namespace: &[String], name: &str) -> String {
+    pub(super) fn relation(&self, namespace: &[String], name: &str) -> String {
         std::iter::once(self.name.as_str())
             .chain(namespace.iter().map(String::as_str))
             .chain(std::iter::once(name))
@@ -220,7 +231,7 @@ impl Inner {
     }
 
     /// The catalog over the file, opened on the first call that succeeds.
-    fn file(&self) -> Result<Arc<IcebergSqlCatalog>, KrishivError> {
+    pub(super) fn file(&self) -> Result<Arc<IcebergSqlCatalog>, KrishivError> {
         let mut file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(open) = &*file {
             return Ok(Arc::clone(open));
@@ -266,6 +277,15 @@ impl Inner {
         if !storable(namespace) {
             return Ok(None);
         }
+        Ok(self.view_pointer(namespace, name)?.map(|at| at.uri))
+    }
+
+    /// Where the catalog says the view's metadata file is, checked by the location policy.
+    pub(super) fn view_pointer(
+        &self,
+        namespace: &[String],
+        name: &str,
+    ) -> Result<Option<ViewPointer>, KrishivError> {
         let Some(entry) = self.file()?.load_view(namespace, name)? else {
             return Ok(None);
         };
@@ -278,9 +298,12 @@ impl Inner {
             }
             .into());
         };
-        let as_uri = file_uri(&location);
-        check_location(&self.name, &relation, &as_uri, &*self.policy)?;
-        Ok(Some(as_uri))
+        let uri = file_uri(&location);
+        check_location(&self.name, &relation, &uri, &*self.policy)?;
+        Ok(Some(ViewPointer {
+            stored: location,
+            uri,
+        }))
     }
 
     /// The metadata document at `location`, a local file (module docs).
@@ -344,7 +367,7 @@ impl Inner {
 
 impl SqlCatalog {
     /// Runs `call` on the blocking pool (SQLite and the metadata read block); outside a runtime, here.
-    async fn blocking<T: Send + 'static>(
+    pub(super) async fn blocking<T: Send + 'static>(
         &self,
         call: impl FnOnce(&Inner) -> Result<T, KrishivError> + Send + 'static,
     ) -> Result<T, KrishivError> {
@@ -436,6 +459,74 @@ impl CallerViews for SqlCatalog {
                 self.epoch.fetch_add(1, Ordering::SeqCst);
             }
             Ok(dropped)
+        })
+    }
+
+    fn create_view<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        draft: &'a ViewDraft,
+        inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let done = self.create_sql_view(id, draft, inputs).await;
+            self.epoch.fetch_add(1, Ordering::SeqCst);
+            done
+        })
+    }
+
+    fn replace_view<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        draft: &'a ViewDraft,
+        inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            // Also after an error: a commit of unknown outcome may have landed.
+            let done = self.replace_sql_view(id, draft, inputs).await;
+            self.epoch.fetch_add(1, Ordering::SeqCst);
+            done
+        })
+    }
+
+    fn alter_view_properties<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        set: &'a BTreeMap<String, String>,
+        unset: &'a [String],
+        inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        Box::pin(async move {
+            let done = self.alter_sql_view(id, set, unset, inputs).await;
+            self.epoch.fetch_add(1, Ordering::SeqCst);
+            done
+        })
+    }
+
+    fn rename_view<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        from: &'a TableIdent,
+        to: &'a TableIdent,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        let (from, to) = (from.clone(), to.clone());
+        Box::pin(async move {
+            let renamed = self
+                .blocking(move |c| {
+                    if !storable(&from.namespace) {
+                        return Ok(false);
+                    }
+                    c.file()?
+                        .rename_view((&from.namespace, &from.name), (&to.namespace, &to.name))
+                })
+                .await?;
+            if renamed {
+                self.epoch.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(renamed)
         })
     }
 }

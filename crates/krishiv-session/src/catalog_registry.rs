@@ -25,6 +25,8 @@
 //!   `SET`/`RESET` of one, or a session builder's, is `CANNOT_MODIFY_STATIC_CONFIG` for every
 //!   role (`conf.rs`, `runtime.rs`). Embedded sessions are unchanged.
 
+mod views;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -44,8 +46,8 @@ use krishiv_io::egress::EgressPolicy;
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, CatalogCapabilities, CatalogSoftDelete, CatalogWrite, CreateMode,
-    DroppedKind, DroppedObject, NameForm, NamespaceChange, NamespaceInfo, Securable, StoredView,
-    TableChange, TableIdent, TableInfo, TableMeta, ViewCatalog,
+    DroppedKind, DroppedObject, NameForm, NamespaceChange, NamespaceInfo, Securable, TableChange,
+    TableIdent, TableInfo, TableMeta, ViewCatalog,
 };
 
 use crate::auth::{InboundCredential, Method};
@@ -53,6 +55,8 @@ use crate::catalog_decl::{
     CATALOG_PREFIX, CatalogAuth, CatalogDecl, CatalogDeclarations, CatalogStorage, CatalogType,
     DeclMode, Delegation,
 };
+
+pub use views::CallerViews;
 
 /// Who a declared catalog answers: for a `delegated` catalog, and for an `auth = token` catalog with
 /// `option.actAsUser` (which gets the principal's key and name, never a user token), the catalog,
@@ -347,34 +351,6 @@ pub trait CallerSoftDelete: Send + Sync {
     ) -> BoxFuture<'a, Result<(), KrishivError>>;
 }
 
-/// The views half of a declared catalog, with the caller of each call: [`ViewCatalog`] for a
-/// catalog whose answers depend on who asks.
-pub trait CallerViews: Send + Sync {
-    /// As [`ViewCatalog::load_view`], for `caller`, with what the query reads with (`None` outside
-    /// a query): a catalog that only names a view's metadata file reads the file with `inputs`.
-    fn load_view<'a>(
-        &'a self,
-        caller: &'a CatalogCaller,
-        id: &'a TableIdent,
-        form: NameForm,
-        inputs: Option<ScanInputs>,
-    ) -> BoxFuture<'a, Result<Option<StoredView>, KrishivError>>;
-
-    /// As [`ViewCatalog::list_views`], for `caller`.
-    fn list_views<'a>(
-        &'a self,
-        caller: &'a CatalogCaller,
-        namespace: &'a [String],
-    ) -> BoxFuture<'a, Result<Option<Vec<String>>, KrishivError>>;
-
-    /// As [`ViewCatalog::drop_view`], for `caller`.
-    fn drop_view<'a>(
-        &'a self,
-        caller: &'a CatalogCaller,
-        id: &'a TableIdent,
-    ) -> BoxFuture<'a, Result<bool, KrishivError>>;
-}
-
 /// The write half of a declared catalog (UC-8), with the caller of each call: the part of
 /// [`CatalogWrite`] a caller-aware catalog offers. `alter_*` is not here: the declared catalog
 /// refuses it by name.
@@ -651,43 +627,6 @@ impl CallerSoftDelete for ServerIdentity {
         match self.0.as_soft_delete() {
             Some(sd) => sd.undrop(kind, name, id),
             None => Box::pin(std::future::ready(Err(self.unsupported("UNDROP")))),
-        }
-    }
-}
-
-impl CallerViews for ServerIdentity {
-    fn load_view<'a>(
-        &'a self,
-        _caller: &'a CatalogCaller,
-        id: &'a TableIdent,
-        form: NameForm,
-        _inputs: Option<ScanInputs>,
-    ) -> BoxFuture<'a, Result<Option<StoredView>, KrishivError>> {
-        match self.0.as_views() {
-            Some(views) => views.load_view(id, form),
-            None => Box::pin(std::future::ready(Ok(None))),
-        }
-    }
-
-    fn list_views<'a>(
-        &'a self,
-        _caller: &'a CatalogCaller,
-        namespace: &'a [String],
-    ) -> BoxFuture<'a, Result<Option<Vec<String>>, KrishivError>> {
-        match self.0.as_views() {
-            Some(views) => views.list_views(namespace),
-            None => Box::pin(std::future::ready(Err(no_views(self.0.name())))),
-        }
-    }
-
-    fn drop_view<'a>(
-        &'a self,
-        _caller: &'a CatalogCaller,
-        id: &'a TableIdent,
-    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
-        match self.0.as_views() {
-            Some(views) => views.drop_view(id),
-            None => Box::pin(std::future::ready(Err(no_views(self.0.name())))),
         }
     }
 }
@@ -1345,59 +1284,6 @@ impl CatalogSoftDelete for DeclaredCatalog {
                     &self.0.decl.name,
                     format!("UNDROP {}", kind_word(kind)),
                 )),
-            }
-        })
-    }
-}
-
-/// Spark's refusal of a view statement on a catalog that stores no views.
-fn no_views(catalog: &str) -> KrishivError {
-    krishiv_common::error::MissingCatalogAbilityViews {
-        plugin: catalog.to_owned(),
-    }
-    .into()
-}
-
-impl ViewCatalog for DeclaredCatalog {
-    fn writes_views(&self) -> bool {
-        self.0.catalog().is_ok_and(|c| c.writes_views())
-    }
-
-    fn load_view<'a>(
-        &'a self,
-        id: &'a TableIdent,
-        form: NameForm,
-    ) -> BoxFuture<'a, Result<Option<StoredView>, KrishivError>> {
-        Box::pin(async move {
-            let catalog = self.0.catalog()?;
-            let Some(views) = catalog.as_views() else {
-                return Ok(None);
-            };
-            views
-                .load_view(&self.1, id, form, self.inputs_of(id)?)
-                .await
-        })
-    }
-
-    fn list_views<'a>(
-        &'a self,
-        namespace: &'a [String],
-    ) -> BoxFuture<'a, Result<Option<Vec<String>>, KrishivError>> {
-        Box::pin(async move {
-            let catalog = self.0.catalog()?;
-            match catalog.as_views() {
-                Some(views) => views.list_views(&self.1, namespace).await,
-                None => Err(no_views(&self.0.decl.name)),
-            }
-        })
-    }
-
-    fn drop_view<'a>(&'a self, id: &'a TableIdent) -> BoxFuture<'a, Result<bool, KrishivError>> {
-        Box::pin(async move {
-            let catalog = self.0.catalog()?;
-            match catalog.as_views() {
-                Some(views) => views.drop_view(&self.1, id).await,
-                None => Err(no_views(&self.0.decl.name)),
             }
         })
     }

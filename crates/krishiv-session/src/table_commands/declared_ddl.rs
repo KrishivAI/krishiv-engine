@@ -321,7 +321,7 @@ impl Session {
 }
 
 /// The table `parts` (catalog first); `None` for a name with no namespace.
-fn ident(parts: &[String]) -> Option<TableIdent> {
+pub(super) fn ident(parts: &[String]) -> Option<TableIdent> {
     match parts {
         [catalog, namespace @ .., name] if !namespace.is_empty() => Some(TableIdent {
             catalog: catalog.clone(),
@@ -333,7 +333,7 @@ fn ident(parts: &[String]) -> Option<TableIdent> {
 }
 
 /// A catalog without a write half refuses the statement by name.
-fn refused(catalog: &str, operation: &str) -> KrishivError {
+pub(super) fn refused(catalog: &str, operation: &str) -> KrishivError {
     unsupported(&format!(
         "{operation} in the catalog `{catalog}` (it has no `option.write`)"
     ))

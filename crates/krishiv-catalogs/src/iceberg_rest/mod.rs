@@ -36,7 +36,7 @@ pub(crate) mod vended;
 #[doc(hidden)]
 pub mod fuzz_entry;
 
-pub use client::{ACT_AS_USER, CommitFailure, CommitReply, RestClient, Snapshots};
+pub use client::{ACT_AS_USER, CommitFailure, CommitReply, RestClient, Snapshots, ViewWrite};
 pub use config::{ONELAKE_URI, RestAuth, RestConfig, RestLimits, TokenSource};
 pub use delegated::{DelegationLimits, RestCaller, SubjectToken};
 pub use error::{RestError, RestLimit};

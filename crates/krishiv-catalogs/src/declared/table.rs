@@ -34,7 +34,7 @@
 //! - **Views (P4 ice-views).** Loaded, listed and dropped for the caller that asks ([`CallerViews`]), never cached;
 //!   the `config` of a `loadView` answer is dropped.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -55,6 +55,7 @@ use krishiv_exec::planner::TableProvider;
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, FileMetadata, NameForm, StoredView, TableColumn, TableIdent, TableKind, TableMeta,
+    ViewDraft,
 };
 use krishiv_plan::procedure::Procedure;
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogStorage};
@@ -63,6 +64,7 @@ use krishiv_session::catalog_registry::{
     ScanInputs,
 };
 
+use super::rest_views::{self, RestViewWrite};
 use super::vended::{
     Instance, Refetch, VendedAnswer, VendedCache, VendedOp, VendedRead, cache_identity,
 };
@@ -469,6 +471,102 @@ impl CallerViews for RestCatalog {
             }
             Ok(dropped)
         })
+    }
+
+    fn create_view<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        draft: &'a ViewDraft,
+        inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let storage = self.view_storage(id, inputs)?;
+            let draft = draft.clone();
+            self.write_view(caller, id, move |w| w.create(&draft, &storage))
+                .await
+        })
+    }
+
+    fn replace_view<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        draft: &'a ViewDraft,
+        inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let storage = self.view_storage(id, inputs)?;
+            let draft = draft.clone();
+            self.write_view(caller, id, move |w| w.replace(&draft, &storage))
+                .await
+        })
+    }
+
+    fn alter_view_properties<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        set: &'a BTreeMap<String, String>,
+        unset: &'a [String],
+        _inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        let (set, unset) = (set.clone(), unset.to_vec());
+        Box::pin(self.write_view(caller, id, move |w| w.alter(&set, &unset)))
+    }
+
+    fn rename_view<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        from: &'a TableIdent,
+        to: &'a TableIdent,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        let to = self.own_ident(to);
+        Box::pin(self.write_view(caller, from, move |w| w.rename(&to)))
+    }
+}
+
+impl RestCatalog {
+    fn own_ident(&self, id: &TableIdent) -> TableIdent {
+        TableIdent {
+            catalog: self.name.clone(),
+            namespace: id.namespace.clone(),
+            name: id.name.clone(),
+        }
+    }
+
+    /// The session's storage, whose clock times a view's versions.
+    fn view_storage(
+        &self,
+        id: &TableIdent,
+        inputs: Option<ScanInputs>,
+    ) -> Result<StorageRegistration, KrishivError> {
+        let Some(inputs) = inputs else {
+            return Err(super::unsupported(format!(
+                "writing the view {} without the storage settings of a session",
+                rest_views::relation(&self.own_ident(id))
+            )));
+        };
+        Ok(StorageRegistration::new(
+            inputs.io.clone(),
+            Arc::clone(&inputs.paths),
+        ))
+    }
+
+    /// Runs one view write off the compute workers. Plans that read the view are analyzed again, also after an
+    /// error: the change can have landed.
+    async fn write_view<T: Send + 'static>(
+        &self,
+        caller: &CatalogCaller,
+        id: &TableIdent,
+        write: impl FnOnce(RestViewWrite<'_>) -> Result<T, KrishivError> + Send + 'static,
+    ) -> Result<T, KrishivError> {
+        let (who, ident) = (rest_caller(caller), self.own_ident(id));
+        let done = self
+            .blocking(move |c| write(RestViewWrite::new(c, who, ident)))
+            .await;
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        done
     }
 }
 

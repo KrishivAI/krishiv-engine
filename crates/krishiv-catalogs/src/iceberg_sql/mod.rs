@@ -27,6 +27,9 @@ mod views;
 
 pub use schema::SchemaVersion;
 pub use uri::sqlite_path;
+pub use views::ViewSwap;
+#[cfg(feature = "session")]
+pub(crate) use views::already_exists as view_already_exists;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;

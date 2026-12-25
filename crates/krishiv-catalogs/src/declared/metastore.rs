@@ -35,7 +35,9 @@ use krishiv_connectors_iceberg::{
 };
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::TableVersion;
-use krishiv_plan::analyzer::{BoxFuture, NameForm, StoredView, TableColumn, TableIdent, TableMeta};
+use krishiv_plan::analyzer::{
+    BoxFuture, NameForm, StoredView, TableColumn, TableIdent, TableMeta, ViewDraft,
+};
 use krishiv_session::catalog_registry::{
     CallerCatalog, CallerViews, CallerWrite, CatalogCaller, DeclaredTable, LoadedDeclared,
     ScanInputs,
@@ -439,13 +441,62 @@ impl<M: Metastore> CallerViews for MetastoreDeclared<M> {
         _caller: &'a CatalogCaller,
         _id: &'a TableIdent,
     ) -> BoxFuture<'a, Result<bool, KrishivError>> {
-        Box::pin(async {
-            Err(unsupported(&format!(
-                "dropping a view of the {} catalog `{}`",
-                M::SOURCE,
-                self.name
-            )))
-        })
+        self.no_view_write("dropping")
+    }
+
+    fn create_view<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        _id: &'a TableIdent,
+        _draft: &'a ViewDraft,
+        _inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        self.no_view_write("creating")
+    }
+
+    fn replace_view<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        _id: &'a TableIdent,
+        _draft: &'a ViewDraft,
+        _inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        self.no_view_write("replacing")
+    }
+
+    fn alter_view_properties<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        _id: &'a TableIdent,
+        _set: &'a BTreeMap<String, String>,
+        _unset: &'a [String],
+        _inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        self.no_view_write("changing")
+    }
+
+    fn rename_view<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        _from: &'a TableIdent,
+        _to: &'a TableIdent,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        self.no_view_write("renaming")
+    }
+}
+
+impl<M: Metastore> MetastoreDeclared<M> {
+    /// The refusal of a statement that writes a view.
+    fn no_view_write<'a, T: Send + 'a>(
+        &self,
+        change: &str,
+    ) -> BoxFuture<'a, Result<T, KrishivError>> {
+        let refusal = unsupported(&format!(
+            "{change} a view of the {} catalog `{}`",
+            M::SOURCE,
+            self.name
+        ));
+        Box::pin(std::future::ready(Err(refusal)))
     }
 }
 
