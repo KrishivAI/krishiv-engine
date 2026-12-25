@@ -31,12 +31,11 @@ impl Dial for Scripts {
             if self.refuse {
                 return Err(ConnectError::NoTls);
             }
-            let (client, connection, log) = session(self.script).await;
+            let (session, log) = session(self.script).await;
             self.logs.lock().unwrap().push(log);
             let cancels = Arc::clone(&self.cancels);
             Ok(Dialled {
-                client,
-                link: Box::pin(connection),
+                session,
                 cancel: Arc::new(move || {
                     cancels.fetch_add(1, Ordering::AcqRel);
                     Box::pin(async {})

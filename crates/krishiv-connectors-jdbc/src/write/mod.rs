@@ -10,10 +10,12 @@ pub mod encode;
 pub mod modes;
 pub mod options;
 #[cfg(feature = "postgres")]
-pub mod partition;
+pub mod postgres;
 #[cfg(test)]
 #[cfg(feature = "postgres")]
 pub(crate) mod scripted;
+#[cfg(feature = "postgres")]
+pub mod session;
 #[cfg(feature = "postgres")]
 pub mod sink;
 #[cfg(feature = "postgres")]

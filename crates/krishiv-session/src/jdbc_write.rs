@@ -16,7 +16,6 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use futures::StreamExt;
-use futures::future::{Either, select};
 use krishiv_common::config::{ConfigValue, SESSION_TIME_ZONE};
 use krishiv_common::error::{
     FailedJdbcConnection, FailedJdbcUnclassified, KrishivError, KrishivInvalidFormatOptionValue,
@@ -457,33 +456,17 @@ impl Session {
         crate::action::commit_point();
         let table = work.options.table.clone();
         let mut preparing = Task(io.spawn(async move {
-            let client = dialled.client;
-            let ready = {
-                let shape = Shape {
-                    fields: &work.fields,
-                    given_types: &work.given_types,
-                    names: work.names,
-                    rules: work.rules,
-                };
-                let statements = Box::pin(prepare(
-                    &client,
-                    work.dialect,
-                    &work.options,
-                    work.mode,
-                    shape,
-                ));
-                match select(statements, dialled.link).await {
-                    Either::Left((ready, link)) => (ready, Some(link)),
-                    // The connection is gone, so the statement in flight ends with its error.
-                    Either::Right((_, statements)) => (statements.await, None),
-                }
+            let mut session = dialled.session;
+            let shape = Shape {
+                fields: &work.fields,
+                given_types: &work.given_types,
+                names: work.names,
+                rules: work.rules,
             };
-            drop(client);
-            if let Some(link) = ready.1 {
-                // Its result says nothing about the statements, which have ended.
-                let _ = tokio::time::timeout(PATIENCE, link).await;
-            }
-            ready.0
+            let ready = prepare(&mut *session, work.dialect, &work.options, work.mode, shape).await;
+            // How it ends says nothing about the statements, which are over.
+            session.close().await;
+            ready
         }));
         (&mut preparing.0)
             .await

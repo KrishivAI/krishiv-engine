@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The engine's sink over [`Partition`]: the only module of the write side that names engine types.
+//! The engine's sink over [`Transaction`]: the only module of the write side that names engine types.
 //!
 //! Each driver is one Spark task: one connection and one transaction, opened at its first row (Spark's
 //! `savePartition` opens none for an empty partition). `combine` cannot wait, so it hands the open
@@ -10,9 +10,7 @@
 //! does not notice that while it runs a statement, so a [`Cancel`] request goes out as well.
 
 use std::fmt;
-use std::future::Future;
 use std::net::IpAddr;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -28,20 +26,16 @@ use krishiv_memory::Reservation;
 use krishiv_types::batch::Batch;
 use tokio::runtime::Handle;
 use tokio::sync::Mutex as AsyncMutex;
-use tokio_postgres::Client;
 
 use super::options::Isolation;
-use super::partition::Partition;
-use super::transaction::{Insert, Settings, TransactionError};
+use super::postgres::PgSession;
+use super::session::Session;
+use super::transaction::{Insert, Settings, Transaction, TransactionError};
 use crate::clock::{Clock, SparkLine};
 use crate::connect::{ConnectError, Target, cancel, connect};
 use crate::limits::Memory;
 
 type Result<T> = std::result::Result<T, KrishivError>;
-
-/// A connection to drive, whatever it runs over.
-pub type Link =
-    Pin<Box<dyn Future<Output = std::result::Result<(), tokio_postgres::Error>> + Send>>;
 
 /// The driver's buffers come out of the query's memory.
 impl Memory for Reservation {
@@ -55,11 +49,9 @@ pub type Cancel = Arc<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>;
 
 /// A signed-in session.
 pub struct Dialled {
-    /// Sends the statements.
-    pub client: Client,
-    /// Drives the client.
-    pub link: Link,
-    /// Stops what the client is running.
+    /// Runs the statements.
+    pub session: Box<dyn Session>,
+    /// Stops what the session is running.
     pub cancel: Cancel,
 }
 
@@ -103,8 +95,7 @@ impl Dial for Server {
             let (target, address) = (Arc::clone(&self.target), session.address);
             let token = session.client.cancel_token();
             Ok(Dialled {
-                client: session.client,
-                link: Box::pin(session.connection),
+                session: Box::new(PgSession::new(session.client, session.connection)),
                 cancel: Arc::new(move || {
                     let (target, token) = (Arc::clone(&target), token.clone());
                     Box::pin(async move {
@@ -190,7 +181,7 @@ impl Job {
             .with_cause(self.failed(error.to_string()))
         })?;
         let insert = Arc::clone(&self.insert);
-        let partition = Partition::open(dialled.client, dialled.link, insert, self.settings())
+        let partition = Transaction::begin(dialled.session, insert, self.settings())
             .await
             .map_err(|error| self.error(&error))?;
         Ok(Open {
@@ -201,8 +192,8 @@ impl Job {
 
     /// Rolls back. The write has failed already, so a failure here adds nothing: the server rolls back
     /// by itself once the connection is gone.
-    async fn abandon(&self, partition: Partition<Link>) {
-        let _ = tokio::time::timeout(self.patience, partition.abandon()).await;
+    async fn abandon(&self, partition: Transaction) {
+        let _ = tokio::time::timeout(self.patience, partition.rollback()).await;
     }
 }
 
@@ -232,7 +223,7 @@ impl JdbcSink {
 
 /// A transaction and how to stop its statement.
 struct Open {
-    partition: Partition<Link>,
+    partition: Transaction,
     cancel: Cancel,
 }
 
@@ -277,7 +268,7 @@ struct Global {
     query: Arc<QueryContext>,
     io: Handle,
     /// Transactions with every row sent, in the order they ended. Dropping one rolls it back.
-    ready: Mutex<Vec<Partition<Link>>>,
+    ready: Mutex<Vec<Transaction>>,
 }
 
 fn internal(message: &str) -> KrishivError {
@@ -450,7 +441,7 @@ impl Sink for JdbcSink {
 /// Commits one transaction. After a cancellation the answer is waited for only `patience` longer.
 async fn commit(
     job: Arc<Job>,
-    partition: Partition<Link>,
+    partition: Transaction,
     query: Arc<QueryContext>,
     committed: Arc<AtomicU64>,
 ) -> Result<()> {
