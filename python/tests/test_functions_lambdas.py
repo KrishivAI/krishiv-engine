@@ -164,9 +164,9 @@ def test_aggregates_added(df: DataFrame) -> None:
 
 
 def test_product_is_a_dataframe_aggregate_only() -> None:
-    """Spark 4.2.0: ``F.product`` and ``agg({"x": "product"})`` give a double column ``product(x)``; SQL has none."""
+    """Spark 4.2.0: ``F.product`` and ``groupBy().agg({"x": "product"})`` give a double column ``product(x)``; SQL has none."""
     df = SparkSession.builder.create().sql("select * from values (2), (3), (null), (-1) as t(x)")
-    for result in (df.agg(F.product("x")), df.agg({"x": "product"})):
+    for result in (df.agg(F.product("x")), df.groupBy().agg({"x": "product"})):
         assert result.columns == ["product(x)"]
         assert result.collect()[0][0] == -6.0
     with pytest.raises(errors.AnalysisException) as error:
