@@ -256,6 +256,10 @@ jobs:
           KRISHIV_BIN="$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/debug/krishiv"
           export KRISHIV_BIN
           (cd python && maturin develop && pytest tests -q)
+          # The SQLAlchemy dialect, embedded and against the server binary above.
+          uv pip install "sqlalchemy>=2.0.57,<2.2"
+          uv pip install --no-deps ./integrations/krishiv-sqlalchemy
+          (cd integrations/krishiv-sqlalchemy && pytest tests -q -p no:cacheprovider)
           mkdir -p target/coverage
           cargo llvm-cov report --lcov --output-path target/coverage/python-lcov.info
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
