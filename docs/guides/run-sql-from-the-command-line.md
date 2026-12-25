@@ -49,4 +49,4 @@ The other formats are `tsv`, `markdown` and `line`. `jsonl` is an alias of `json
 
 ## Use it from a script or an agent
 
-When standard output is not a terminal and you give no `--format`, the command prints the compact `krishiv.agent-result` table, and errors as one JSON object each. Pass `--agent` to ask for this on a terminal.
+When standard output is not a terminal and you give no `--format`, the command prints the compact `krishiv.agent-result` table, and errors as one JSON object each. When an error has a cause, for example the reason a file could not be decoded, the object lists it in `caused_by`; without `--agent`, the text error shows it on a `Caused by:` line. Pass `--agent` to ask for this on a terminal.

@@ -90,6 +90,13 @@
     "sqlState" : "58030",
     "audience" : "operator"
   },
+  "KRISHIV_COMMITTED_FILE_MISSING" : {
+    "message" : [
+      "<root> was not read, because <count> data file(s) that its commit log lists are not there; the first is <path>. Another tool may have deleted or moved them. Put the files back from a copy, or write the directory again with mode overwrite; if Krishiv was overwriting it at that moment, run the read again."
+    ],
+    "sqlState" : "58030",
+    "audience" : "operator"
+  },
   "KRISHIV_COMPRESSED_CHUNK_TOO_LARGE" : {
     "message" : [
       "One chunk of the <codec> compressed file <path> inflates to more than <limit> bytes, which Krishiv does not hold at once. The file is a decompression bomb, or very repetitive data (for example one very long record, or a repetitive file read whole). Store the file uncompressed, or split it into smaller files."
@@ -163,6 +170,12 @@
     ],
     "sqlState" : "KD001",
     "audience" : "operator"
+  },
+  "KRISHIV_FILE_NOT_DECODED" : {
+    "message" : [
+      "The file could not be decoded: <reason>. It may be cut short or damaged: write or copy it again, or set \"spark.sql.files.ignoreCorruptFiles\" to true to skip such files."
+    ],
+    "sqlState" : "58030"
   },
   "KRISHIV_FLIGHT_SQL_FETCH_IDLE" : {
     "message" : [
@@ -703,6 +716,12 @@
       "requirement failed: Sampling fraction (<fraction>) must be on interval [0, 1] without replacement"
     ],
     "sqlState" : "22023"
+  },
+  "KRISHIV_SCHEMA_ONLY_CORRUPT_RECORD" : {
+    "message" : [
+      "The table has no data column other than the corrupt record column. If the schema was inferred, no line of the files is a JSON record: check that the files are JSON and not another format, such as CSV."
+    ],
+    "sqlState" : "0A000"
   },
   "KRISHIV_SERVER_DRAINING" : {
     "message" : [

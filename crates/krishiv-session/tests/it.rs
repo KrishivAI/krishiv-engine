@@ -320,6 +320,8 @@ mod input_file_goldens;
 mod insert_overwrite_directory;
 #[path = "insert_replace_where.rs"]
 mod insert_replace_where;
+#[path = "insert_temp_view.rs"]
+mod insert_temp_view;
 #[path = "interval_storage.rs"]
 mod interval_storage;
 #[path = "intervals.rs"]
@@ -516,6 +518,8 @@ mod reader_table_options;
 mod recursion;
 #[path = "regexp_extract_all.rs"]
 mod regexp_extract_all;
+#[path = "relist.rs"]
+mod relist;
 #[path = "request_tags.rs"]
 mod request_tags;
 #[path = "resource_groups_file.rs"]

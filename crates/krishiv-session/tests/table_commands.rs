@@ -607,19 +607,17 @@ fn insert_overwrite_never_loses_the_old_rows_before_the_new_ones_are_complete() 
         run(&s, "INSERT OVERWRITE t VALUES (1), (2), (3)");
     }
     let (seen, errors) = reader.join().unwrap();
-    // A reader sees the old rows, the new rows, or (between the two steps of the writer's commit, until the
-    // manifest commit of P2-T082b) both: never fewer rows than the smaller side, and never none. The directory
-    // listing re-reads a directory in which an entry vanished, so a file replaced mid-listing is replaced in
-    // it. Until that commit a reader that listed the old files can also lose one to the overwrite's cleanup:
-    // that is the only error allowed (with the commit log, which is the default, the read says
-    // `KRISHIV_CONCURRENT_COMMIT` instead: retry it).
+    // A reader sees the old rows or the new rows, never both and never fewer. When the overwrite removes a
+    // file the reader has listed, the query lists again and answers from the new files. Two errors are allowed,
+    // both after losing against several commits in a row: `KRISHIV_CONCURRENT_COMMIT` of a listing (retry it),
+    // and `FAILED_READ_FILE.FILE_NOT_EXIST` of a query that lost a file in its first run and in every rerun.
     assert!(
         errors
             .iter()
             .all(|e| e.contains("FILE_NOT_EXIST") || e.contains("KRISHIV_CONCURRENT_COMMIT")),
         "{errors:?}"
     );
-    let allowed: std::collections::BTreeSet<&str> = ["3", "5", "8"].into();
+    let allowed: std::collections::BTreeSet<&str> = ["3", "5"].into();
     assert!(
         seen.keys().all(|k| allowed.contains(k.as_str())),
         "unexpected counts: {seen:?}"

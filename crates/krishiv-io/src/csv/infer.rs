@@ -21,9 +21,9 @@ use crate::error::{FormatError, FormatResult, internal};
 use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::FormatOptions;
 use crate::split::{SplitConfig, SplitFile, plan};
-use crate::text::Datetimes;
 use crate::text::drive::{InferPartition, Run, infer_partition};
 use crate::text::reader::{LineReader, LineRoom, ReadChunk, WholeReader};
+use crate::text::{Charset, Datetimes};
 
 /// The types inference moves through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -386,6 +386,14 @@ async fn for_each_line(
     }
 }
 
+/// Whether `bytes`, a file's first, start with a UTF-16 byte order mark that `charset` does not
+/// read. UTF-32LE's mark starts with UTF-16LE's and is not one.
+pub(super) fn unread_utf16(charset: Charset, bytes: &[u8]) -> bool {
+    matches!(charset, Charset::Utf8 | Charset::Latin1 | Charset::Ascii)
+        && (bytes.starts_with(b"\xFE\xFF")
+            || (bytes.starts_with(b"\xFF\xFE") && !bytes.starts_with(b"\xFF\xFE\0\0")))
+}
+
 /// The lines of `range` of `file`; a compressed file is read whole.
 fn line_reader(file: &FileRef, range: ByteRange, o: &CsvOptions) -> LineReader {
     let codec = crate::text::codec::Codec::of_path(file.path.as_ref(), o.suffixes);
@@ -708,6 +716,13 @@ pub(crate) fn infer<'a>(
                     let file = &files[s.file];
                     let mut found = None;
                     for_each_line(io, file, s.range, &opts, |bytes, at| {
+                        if at == 0 && unread_utf16(opts.charset, bytes) {
+                            tracing::warn!(
+                                path = %file.display_path(),
+                                "the file starts with a UTF-16 byte order mark but is not read as UTF-16; \
+                                 set the options encoding=\"UTF-16\" and multiLine=true"
+                            );
+                        }
                         let bytes = if at == 0 {
                             bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
                         } else {

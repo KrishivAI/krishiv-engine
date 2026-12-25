@@ -60,7 +60,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/operator.rs` Source, Operator and Sink traits
 - `src/driver.rs` the pipeline driver: yields, memory waits, spill servicing, cancellation
 - `src/runner.rs` `QueryRunner` and the scheduler
-- `src/files.rs` `FileReads`: reads by path listed and their schema inferred, or taken from a user schema
+- `src/files.rs` `FileReads`: reads by path listed and their schema inferred, or taken from a user schema; `src/files/left_out.rs` the unlisted and missing files of a commit log
 - `src/profile/hints.rs` `hints(plan, metrics, settings)`, the advisor
 - `src/physical/mod.rs` `PhysNode` and `PhysicalPlan` as serializable data
 - `src/physical/stream.rs` the incremental-view stream nodes as plan data

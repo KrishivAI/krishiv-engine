@@ -75,6 +75,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/result_cache.rs` the result cache of an engine runtime
 - `src/dataframe.rs` `DataFrameWriter` and `DataFrameWriterV2`
 - `src/observation.rs` + `src/dataframe/observe.rs` `Observation` and `DataFrame::observe`
+- `src/dataframe/relist.rs` runs an action again when a listed file is gone before the first row
 - `src/explain.rs` EXPLAIN and `DataFrame::estimate`
 - `src/cache.rs` the session relation cache; `cache/tier.rs` where an entry lives and `CacheSpill`, the `relation_cache` consumer's `Spillable`
 - `src/system.rs` the reserved `system` catalog

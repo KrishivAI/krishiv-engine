@@ -113,6 +113,14 @@ SQLSTATE `0A000`.
 The catalog <catalog> serves <relationName> with <feature>, which Krishiv does not support yet, so the table was not read.
 ~~~
 
+## KRISHIV_COMMITTED_FILE_MISSING
+
+SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+<root> was not read, because <count> data file(s) that its commit log lists are not there; the first is <path>. Another tool may have deleted or moved them. Put the files back from a copy, or write the directory again with mode overwrite; if Krishiv was overwriting it at that moment, run the read again.
+~~~
+
 ## KRISHIV_COMMIT_LOG_CORRUPT
 
 SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -215,6 +223,14 @@ SQLSTATE `KD001`. Only operators see its details: a server sends a client the me
 
 ~~~text
 The file <path> changed while it was being read: it no longer matches the version <version> seen when the scan was planned. Run REFRESH TABLE, or re-run the query to read the new version.
+~~~
+
+## KRISHIV_FILE_NOT_DECODED
+
+SQLSTATE `58030`.
+
+~~~text
+The file could not be decoded: <reason>. It may be cut short or damaged: write or copy it again, or set "spark.sql.files.ignoreCorruptFiles" to true to skip such files.
 ~~~
 
 ## KRISHIV_FLIGHT_SQL_FETCH_IDLE
@@ -914,6 +930,14 @@ SQLSTATE `22023`.
 
 ~~~text
 requirement failed: Sampling fraction (<fraction>) must be on interval [0, 1] without replacement
+~~~
+
+## KRISHIV_SCHEMA_ONLY_CORRUPT_RECORD
+
+SQLSTATE `0A000`.
+
+~~~text
+The table has no data column other than the corrupt record column. If the schema was inferred, no line of the files is a JSON record: check that the files are JSON and not another format, such as CSV.
 ~~~
 
 ## KRISHIV_SERVER_DRAINING

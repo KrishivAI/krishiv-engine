@@ -6,7 +6,9 @@
 //! With `krishiv.resultCache.enabled` a query's rows are kept for later runs of the same query by
 //! any session of the runtime: the key is [`CacheKey`] (normalized plan hash, pinned versions,
 //! principal, policy version, resolution configuration) plus the identity of every permanent
-//! table the plan reads. Only a plan that reads permanent catalog tables alone and calls no
+//! table the plan reads and a digest of its files' names, sizes and versions, listed when the
+//! query starts. A file changed, added or removed outside the engine is therefore another key;
+//! the run reads the very files the key was built from. Only a plan that reads permanent catalog tables alone and calls no
 //! non-deterministic function is cached; a temporary view, an in-memory registration or a read by
 //! path is session-local or unversioned and is never stored here.
 //!
@@ -54,6 +56,9 @@ pub(crate) struct TableId {
 pub(crate) struct ResultKey {
     plan: CacheKey,
     tables: Vec<TableId>,
+    /// The digest of the tables' files as listed for this query
+    /// (`QueryCatalog::list_known_files`): a change made outside the engine is another key.
+    files: u128,
     /// Every setting the session has set, but the cache's own: a setting can change a read or an
     /// execution in ways the analysis configuration of `plan` does not carry (a legacy flag, a
     /// read policy, `krishiv.deterministicOrder`), and listing the ones that do would miss one.
@@ -450,7 +455,7 @@ fn survey(plan: &Arc<LogicalPlan>) -> Found {
 impl Session {
     /// The result-cache key of an analyzed query, or why it must not be cached: it reads
     /// anything but permanent catalog tables, or calls a non-deterministic function.
-    pub(crate) fn result_verdict(&self, a: &Analysis) -> Result<ResultKey, &'static str> {
+    pub(crate) async fn result_verdict(&self, a: &Analysis) -> Result<ResultKey, &'static str> {
         let found = survey(a.analyzed.plan.root());
         if found.observed {
             return Err("it observes metrics");
@@ -502,22 +507,26 @@ impl Session {
         tables.sort();
         tables.dedup();
         let settings = key_settings(&a.env.config);
+        let files = Box::pin(a.env.catalog.list_known_files(a.analyzed.plan.root()))
+            .await
+            .ok_or("its files could not be listed")?;
         Ok(ResultKey {
             plan: CacheKey::of(&a.analyzed),
             tables,
+            files,
             settings,
         })
     }
 
     /// [`Self::result_verdict`] as an option, for the action boundary.
-    pub(crate) fn result_key(&self, a: &Analysis) -> Option<ResultKey> {
-        self.result_verdict(a).ok()
+    pub(crate) async fn result_key(&self, a: &Analysis) -> Option<ResultKey> {
+        self.result_verdict(a).await.ok()
     }
 
     /// The line `EXPLAIN` prints about the result cache, when it is enabled for the query.
-    pub(crate) fn result_cache_note(&self, a: &Analysis) -> Option<String> {
+    pub(crate) async fn result_cache_note(&self, a: &Analysis) -> Option<String> {
         let settings = settings(&a.env)?;
-        let verdict = match self.result_verdict(a) {
+        let verdict = match self.result_verdict(a).await {
             Err(why) => format!("not cached: {why}"),
             Ok(key) => match self.state.runtime.results.age(&key, settings.ttl) {
                 Some(age) => format!("hit (metadata_age_ms={})", age.as_millis()),
@@ -658,7 +667,7 @@ mod tests {
         block_on(s.on_executor(async move {
             let df = session.sql(&sql).await.unwrap();
             let a = df.analysis().await.unwrap();
-            Ok::<_, KrishivError>(session.result_key(&a))
+            Ok::<_, KrishivError>(session.result_key(&a).await)
         }))
         .unwrap()
     }
@@ -700,12 +709,13 @@ mod tests {
         let s = session_as("ana");
         table(&s, "rc_inv", "(1), (2)");
         let sql = "SELECT a FROM rc_inv";
-        let key = key_of(&s, sql).unwrap();
         for step in [
             "INSERT INTO rc_inv VALUES (3)",
             "REFRESH TABLE rc_inv",
             "CLEAR CACHE",
         ] {
+            // The insert adds a file, so the next step's key is another one.
+            let key = key_of(&s, sql).unwrap();
             run(&s, sql);
             assert!(cached(&key), "stored before `{step}`");
             run(&s, step);
@@ -713,6 +723,95 @@ mod tests {
         }
         // After the insert the next run sees the new row, not the old result.
         assert_eq!(rows(&run(&s, sql)), 3);
+    }
+
+    /// Writes `rows` ids, counted from 0, to the Parquet file at `path`.
+    fn write_ids(path: &std::path::Path, rows: i32) {
+        let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int32, true)]));
+        let ids = Int32Array::from_iter_values(0..rows);
+        let batch = RecordBatch::try_new(Arc::clone(&schema), vec![Arc::new(ids)]).unwrap();
+        let file = std::fs::File::create(path).unwrap();
+        let mut writer = parquet::arrow::ArrowWriter::try_new(file, schema, None).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+    }
+
+    /// Audit finding F-22: a file replaced, added or removed by another program is seen by the
+    /// next run, without `REFRESH TABLE`; unchanged files are still a hit.
+    #[test]
+    fn a_file_changed_outside_the_engine_is_another_key() {
+        let s = session_as("ana");
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| dir.path().join(name);
+        write_ids(&file("a.parquet"), 10);
+        run(
+            &s,
+            &format!(
+                "CREATE TABLE rc_ext (id INT) USING parquet LOCATION '{}'",
+                dir.path().display()
+            ),
+        );
+        let sql = "SELECT sum(id) AS s FROM rc_ext";
+        let sum = || {
+            let batches = run(&s, sql);
+            batches[0]
+                .column(0)
+                .as_primitive::<arrow_array::types::Int64Type>()
+                .value(0)
+        };
+        assert_eq!(sum(), 45);
+        let first = key_of(&s, sql).unwrap();
+        assert!(cached(&first), "the run stored its rows");
+        assert_eq!(sum(), 45);
+        assert_eq!(key_of(&s, sql).unwrap(), first, "unchanged files, same key");
+
+        // Of the same size, at another time.
+        let size = std::fs::metadata(file("a.parquet")).unwrap().len();
+        write_ids(&file("a.parquet"), 10);
+        let written = std::fs::File::options()
+            .write(true)
+            .open(file("a.parquet"))
+            .unwrap();
+        assert_eq!(written.metadata().unwrap().len(), size);
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        written.set_modified(later).unwrap();
+        drop(written);
+        let rewritten = key_of(&s, sql).unwrap();
+        assert_ne!(rewritten, first, "a rewritten file of the same size");
+
+        write_ids(&file("a.parquet"), 100);
+        assert_ne!(key_of(&s, sql).unwrap(), rewritten);
+        assert_eq!(sum(), 4950, "a replaced file");
+        write_ids(&file("b.parquet"), 10);
+        assert_eq!(sum(), 4995, "an added file");
+        std::fs::remove_file(file("a.parquet")).unwrap();
+        assert_eq!(sum(), 45, "a removed file");
+    }
+
+    /// A frame whose last run was a hit lists the files again in its next one.
+    #[test]
+    fn a_frame_answered_from_the_cache_sees_a_later_change() {
+        let s = session_as("ana");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.parquet");
+        write_ids(&file, 10);
+        run(
+            &s,
+            &format!(
+                "CREATE TABLE rc_frame (id INT) USING parquet LOCATION '{}'",
+                dir.path().display()
+            ),
+        );
+        let df = block_on(s.sql("SELECT sum(id) AS s FROM rc_frame")).unwrap();
+        let sum = || {
+            block_on(df.collect()).unwrap()[0]
+                .column(0)
+                .as_primitive::<arrow_array::types::Int64Type>()
+                .value(0)
+        };
+        assert_eq!((sum(), sum()), (45, 45), "a miss, then a hit");
+        write_ids(&file, 100);
+        assert_eq!(sum(), 4950, "a replaced file");
     }
 
     #[test]
@@ -967,7 +1066,7 @@ mod tests {
             async move {
                 let df = s.sql("SELECT add_one(a) FROM rc_clock").await.unwrap();
                 let a = df.analysis().await.unwrap();
-                Ok::<_, KrishivError>(s.result_verdict(&a).err())
+                Ok::<_, KrishivError>(s.result_verdict(&a).await.err())
             }
         }))
         .unwrap();

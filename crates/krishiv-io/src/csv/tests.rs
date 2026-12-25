@@ -302,10 +302,15 @@ pub(super) fn rows_of(batches: &[RecordBatch]) -> Vec<Vec<Option<String>>> {
     rows
 }
 
-/// The error classes of `e` and its causes, outermost first, as Spark names them.
+/// The error classes of `e` and its causes, outermost first, as Spark names them. A last
+/// `KRISHIV_FILE_NOT_DECODED` is left out: it stands for a Java cause that has no class in
+/// Spark, which the goldens do not list (`crate::error` tests that it is there).
 fn classes(e: &KrishivError) -> Vec<String> {
+    let unclassified = |e: &KrishivError| {
+        e.cause().is_none() && e.error_class().name() == "KRISHIV_FILE_NOT_DECODED"
+    };
     std::iter::once(e)
-        .chain(e.causes())
+        .chain(e.causes().filter(|e| !unclassified(e)))
         .map(|e| format!("{:?}", e.error_class()))
         .collect()
 }

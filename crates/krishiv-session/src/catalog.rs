@@ -69,6 +69,7 @@ pub(crate) use self::view_checks::{check_view_cycle, session_view_name};
 use self::file_tables::{FileScanOf, reference_key};
 pub(crate) use self::scans::reads_source;
 pub(crate) use self::scans::reads_stored_table;
+pub(crate) use self::scans::scan_sources;
 pub(crate) use self::scans::scans_more_than_once;
 #[cfg(feature = "delta")]
 pub(crate) use self::scans::{reads_delta_root, reads_files_at};
@@ -374,6 +375,8 @@ pub(crate) struct QueryCatalog {
     bound_scans: Mutex<Vec<Arc<dyn krishiv_exec::BoundScan>>>,
     /// The file tables of the query's scans, opened before planning.
     opened: Mutex<Vec<(FilesKey, Arc<FileTable>)>>,
+    /// The permanent tables' listings the result cache's key was built from, used by the run.
+    listed: Mutex<Vec<(FilesKey, Arc<krishiv_exec::files::FileListing>)>>,
     /// The connector tables of the query's scans, opened before planning (IE-11d).
     connector_tables: Mutex<Vec<(ReadSource, Arc<krishiv_exec::connector::ConnectorTable>)>>,
     epoch: u64,
@@ -445,6 +448,7 @@ impl QueryCatalog {
             spellings: Mutex::new(HashMap::new()),
             bound_scans: Mutex::new(Vec::new()),
             opened: Mutex::new(Vec::new()),
+            listed: Mutex::new(Vec::new()),
             connector_tables: Mutex::new(Vec::new()),
             epoch,
             namespace,
@@ -583,6 +587,19 @@ impl QueryCatalog {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .is_empty()
+    }
+
+    /// Whether this query listed the files of a scan, for the result cache's key or to open them. An
+    /// analysis that did is not reused, whether it ran, was answered from the result cache or
+    /// failed: the next run lists the files as they are then.
+    pub(crate) fn has_listed_files(&self) -> bool {
+        let listed = self.listed.lock().unwrap_or_else(PoisonError::into_inner);
+        if !listed.is_empty() {
+            return true;
+        }
+        drop(listed);
+        let opened = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
+        !opened.is_empty()
     }
 
     /// Every file table opened for the query, in opening order.
