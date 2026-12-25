@@ -6,6 +6,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+mod gang;
+
+use gang::{Assigned, Gang};
+pub use gang::{PIPE_GRACE, Pipes};
+
 /// A worker is lost when nothing was heard from it for this long.
 pub const WORKER_TIMEOUT: Duration = Duration::from_secs(5);
 /// A query fails when no worker could take its tasks for this long.
@@ -56,6 +61,8 @@ pub struct StageSpec {
     pub tasks: u32,
     /// The stages whose outputs it reads, all of them earlier ones.
     pub inputs: Vec<u32>,
+    /// Those of them whose rows may come over streams.
+    pub piped: Vec<u32>,
 }
 
 /// Map outputs that a reader could not get.
@@ -95,6 +102,9 @@ pub enum Failure {
     Final(String),
     /// An input is gone; the stage that made it answers for that.
     Lost(Lost),
+    /// A stream broke because of the task at its other end, whose own report
+    /// tells more. Only tasks of a group have streams.
+    Pipe(String),
 }
 
 /// What happened.
@@ -191,6 +201,8 @@ pub enum Action {
         stage: u32,
         /// The attempt of the stage.
         stage_attempt: u32,
+        /// Its streams, if it runs in a group.
+        pipes: Option<Pipes>,
     },
     /// Send tasks to a worker.
     RunTasks {
@@ -276,6 +288,29 @@ pub enum Record {
         stage_attempt: u32,
         /// The lost map partitions.
         maps: Vec<u32>,
+    },
+    /// Stages joined by pipelined exchanges start together, or they turn out
+    /// to need more slots than there are and run one after the other.
+    Group {
+        /// The query.
+        query: u64,
+        /// The stages; the last one keeps its output.
+        stages: Vec<u32>,
+        /// How often the group started before.
+        generation: u32,
+        /// Whether the exchanges between them are pipelined.
+        pipelined: bool,
+    },
+    /// A group stopped and starts again as a whole.
+    Regroup {
+        /// The query.
+        query: u64,
+        /// The stages.
+        stages: Vec<u32>,
+        /// The number of the next start.
+        generation: u32,
+        /// Why it stopped.
+        error: String,
     },
     /// A task's output is committed: `key.attempt` is the committed attempt.
     TaskDone {
@@ -397,6 +432,8 @@ impl Stage {
 struct Query {
     stages: Vec<Stage>,
     root_inputs: Vec<u32>,
+    /// The groups of stages that run at once, by their last stage.
+    gangs: BTreeMap<usize, Gang>,
     /// The stage that gets tasks now; `None` while the root runs.
     current: Option<usize>,
     root_runs: bool,
@@ -418,9 +455,13 @@ impl Query {
         let mut read: BTreeSet<u32> = self.root_inputs.iter().copied().collect();
         let mut first = None;
         for (i, stage) in self.stages.iter().enumerate().rev() {
+            // A group runs, and runs again, as its last stage says.
+            if self.sink_of(i).is_some_and(|sink| sink != i) {
+                continue;
+            }
             let is_read = u32::try_from(i).is_ok_and(|i| read.contains(&i));
             if !stage.completed || (is_read && !stage.whole()) {
-                read.extend(&stage.inputs);
+                read.extend(self.needs(i));
                 first = Some(i);
             }
         }
@@ -446,8 +487,10 @@ impl Query {
     /// Whether the stage to run has to wait for a worker of an earlier
     /// leader: outputs it reads, or some of its own, are there.
     fn held_up(&self, absent: &BTreeMap<u64, Duration>) -> bool {
-        let stage = self.current.and_then(|i| self.stages.get(i));
-        stage.is_some_and(|s| s.is_at(absent) || self.any_at(&s.inputs, absent))
+        let Some(i) = self.current else {
+            return false;
+        };
+        self.stages.get(i).is_some_and(|s| s.is_at(absent)) || self.any_at(&self.needs(i), absent)
     }
 
     /// Gives up what a reader could not get.
@@ -492,6 +535,7 @@ impl Sched {
                         root_runs: false,
                         used: BTreeSet::new(),
                         starved: None,
+                        gangs: gang::groups(&stages, &root_inputs),
                     },
                 );
                 out.push(Action::Record(Record::Submitted {
@@ -586,6 +630,7 @@ impl Sched {
         let mut q = Query {
             stages,
             root_inputs,
+            gangs: BTreeMap::new(),
             current: None,
             root_runs: false,
             used: BTreeSet::new(),
@@ -633,14 +678,27 @@ impl Sched {
             .map(|k| (k.query, k.stage, k.stage_attempt, k.partition))
             .collect();
         for (&id, q) in &mut self.queries {
+            let kept = q.kept();
             for (i, stage) in (0u32..).zip(&mut q.stages) {
+                if !kept.contains(&i) {
+                    continue;
+                }
                 stage.give_up(|partition, place| {
                     place.worker == worker
                         && !has.contains(&(id, i, place.stage_attempt, partition))
                 });
             }
         }
-        for key in held.iter().chain(running) {
+        // A group that lost a worker starts again as a whole: what the worker
+        // still has of it is of no use.
+        let single = |key: &&TaskKey| {
+            let q = self.queries.get(&key.query);
+            let stage = usize::try_from(key.stage).ok();
+            !q.is_some_and(|q| stage.is_some_and(|i| q.sink_of(i).is_some()))
+        };
+        let held: Vec<TaskKey> = held.iter().filter(single).copied().collect();
+        let running: Vec<TaskKey> = running.iter().filter(single).copied().collect();
+        for key in held.iter().chain(&running) {
             let Some(q) = self.queries.get_mut(&key.query) else {
                 continue;
             };
@@ -654,7 +712,7 @@ impl Sched {
                 stage.told.clear();
             }
         }
-        for &key in held {
+        for key in held {
             let stage = self
                 .queries
                 .get_mut(&key.query)
@@ -664,7 +722,7 @@ impl Sched {
                 self.done(worker, key, out);
             }
         }
-        for &key in running {
+        for key in running {
             let stage = self
                 .queries
                 .get_mut(&key.query)
@@ -708,24 +766,36 @@ impl Sched {
         };
         loop {
             q.current = q.next_stage();
-            let Some((i, s)) = q.current.and_then(|i| Some((i, q.stages.get_mut(i)?))) else {
+            let Some(i) = q.current else {
                 if !q.root_runs && !q.any_at(&q.root_inputs, &self.absent) {
                     q.root_runs = true;
                     out.push(Action::RootReady { query });
                 }
                 return;
             };
-            let stage = u32::try_from(i).unwrap_or(u32::MAX);
-            if !s.started {
-                s.started = true;
-                out.push(Action::Record(Record::StageStarted { query, stage }));
-                if s.tasks.is_empty() {
-                    s.completed = true;
-                    out.push(Action::StageDone { query, stage });
-                    continue;
+            for m in q.unit(i) {
+                if let Some(s) = q.stages.get_mut(m).filter(|s| !s.started) {
+                    s.started = true;
+                    let stage = u32::try_from(m).unwrap_or(u32::MAX);
+                    out.push(Action::Record(Record::StageStarted { query, stage }));
                 }
             }
+            let piped = q.gangs.contains_key(&i);
+            let stage = u32::try_from(i).unwrap_or(u32::MAX);
+            let Some(s) = q.stages.get_mut(i) else {
+                return;
+            };
+            if s.tasks.is_empty() && !s.completed {
+                s.completed = true;
+                out.push(Action::StageDone { query, stage });
+                continue;
+            }
             if s.lost.is_empty() {
+                return;
+            }
+            if piped {
+                let error = format!("outputs of stage {stage} are lost");
+                self.regroup(query, i, Duration::ZERO, &error, out);
                 return;
             }
             s.reruns += 1;
@@ -809,6 +879,10 @@ impl Sched {
         let Some(q) = self.queries.get_mut(&key.query) else {
             return;
         };
+        let sink = usize::try_from(key.stage).ok().and_then(|i| q.sink_of(i));
+        if let Some(sink) = sink {
+            return self.gang_report(now, (worker, sink), key, outcome, out);
+        }
         let Some(stage) = q.stage(key.stage) else {
             return;
         };
@@ -843,7 +917,7 @@ impl Sched {
                 return;
             }
             Err(Failure::Lost(lost)) => format!("cannot read {lost:?}, which is no input"),
-            Err(Failure::Task(error)) => error,
+            Err(Failure::Task(error) | Failure::Pipe(error)) => error,
         };
         task.failures += 1;
         if task.failures < MAX_ATTEMPTS {
@@ -870,6 +944,7 @@ impl Sched {
         }
         out.push(Action::Record(Record::WorkerLost { worker }));
         let mut failed = BTreeMap::new();
+        let mut ran: BTreeMap<u64, BTreeSet<u32>> = BTreeMap::new();
         for key in gone.map(|w| w.running).unwrap_or_default() {
             let stage = self
                 .queries
@@ -880,6 +955,7 @@ impl Sched {
                 if task.done.is_some() {
                     continue;
                 }
+                ran.entry(key.query).or_default().insert(key.stage);
                 task.losses += 1;
                 if task.losses >= MAX_WORKER_LOSSES {
                     let error = format!(
@@ -894,9 +970,12 @@ impl Sched {
         let mut hit = Vec::new();
         for (&id, q) in &mut self.queries {
             if q.used.remove(&worker) {
-                for stage in &mut q.stages {
+                let kept = q.kept();
+                for (i, stage) in (0u32..).zip(&mut q.stages) {
                     stage.told.remove(&worker);
-                    stage.give_up(|_, place| place.worker == worker);
+                    if kept.contains(&i) {
+                        stage.give_up(|_, place| place.worker == worker);
+                    }
                 }
                 hit.push(id);
             }
@@ -904,7 +983,15 @@ impl Sched {
         for query in hit {
             match failed.remove(&query) {
                 Some(error) => self.fail(query, error, out),
-                None => self.advance(query, out),
+                None => {
+                    let ran = ran.remove(&query).unwrap_or_default();
+                    let hit = self.queries.get(&query).map(|q| q.gangs_hit(&ran));
+                    for sink in hit.unwrap_or_default() {
+                        let error = format!("worker {worker} is lost");
+                        self.regroup(query, sink, Duration::ZERO, &error, out);
+                    }
+                    self.advance(query, out);
+                }
             }
         }
     }
@@ -949,6 +1036,7 @@ impl Sched {
         for worker in silent {
             self.lose(worker, out);
         }
+        self.expire_gangs(now, out);
         let none = !self.workers.keys().any(|&w| self.eligible(w));
         let mut starved = Vec::new();
         for (&id, q) in &mut self.queries {
@@ -980,6 +1068,11 @@ impl Sched {
             let mut given: BTreeMap<u64, Vec<TaskKey>> = BTreeMap::new();
             if (self.queries.get(&query)).is_none_or(|q| q.held_up(&self.absent)) {
                 continue;
+            }
+            match self.assign_gang(now, query, out) {
+                Assigned::Single => {}
+                Assigned::Over => continue,
+                Assigned::Waits => return,
             }
             loop {
                 let next = self.queries.get(&query).and_then(|q| q.next_task(now));
@@ -1035,6 +1128,7 @@ impl Sched {
                         query,
                         stage,
                         stage_attempt,
+                        pipes: None,
                     });
                 }
                 out.extend(tasks.chunks(MAX_BATCH).map(|c| Action::RunTasks {
@@ -1066,7 +1160,11 @@ mod tests {
         let mut inputs = Vec::new();
         let mut specs = Vec::new();
         for (i, &tasks) in (0u32..).zip(stages) {
-            specs.push(StageSpec { tasks, inputs });
+            specs.push(StageSpec {
+                tasks,
+                inputs,
+                ..StageSpec::default()
+            });
             inputs = vec![i];
         }
         s.handle(
@@ -1186,7 +1284,11 @@ mod tests {
         let mut inputs = Vec::new();
         let mut specs = Vec::new();
         for (i, &tasks) in (0u32..).zip(stages) {
-            specs.push(StageSpec { tasks, inputs });
+            specs.push(StageSpec {
+                tasks,
+                inputs,
+                ..StageSpec::default()
+            });
             inputs = vec![i];
         }
         s.handle(

@@ -647,6 +647,7 @@ fn stage_specs(prepared: &Prepared) -> (Vec<StageSpec>, Vec<u32>) {
         .map(|s| StageSpec {
             tasks: u32::try_from(s.tasks.len()).unwrap_or(u32::MAX),
             inputs: writers(&s.inputs),
+            piped: Vec::new(),
         })
         .collect();
     (stages, writers(&prepared.root.inputs))
@@ -1215,6 +1216,7 @@ impl Leader {
                 query,
                 stage,
                 stage_attempt,
+                pipes: _,
             } => self.run_stage(worker, query, stage, stage_attempt)?,
             Action::RunTasks { worker, tasks } => self.run_tasks(worker, &tasks),
             Action::StageDone { query, stage } => {
@@ -1465,6 +1467,28 @@ impl Leader {
                 "stage_rerun",
                 json!({
                     "query": query, "stage": stage, "stage_attempt": stage_attempt, "maps": maps, "term": term,
+                }),
+            ),
+            Record::Group {
+                query,
+                stages,
+                generation,
+                pipelined,
+            } => emit(
+                "stage_group",
+                json!({
+                    "query": query, "stages": stages, "generation": generation, "pipelined": pipelined, "term": term,
+                }),
+            ),
+            Record::Regroup {
+                query,
+                stages,
+                generation,
+                error,
+            } => emit(
+                "stage_regroup",
+                json!({
+                    "query": query, "stages": stages, "generation": generation, "error": error, "term": term,
                 }),
             ),
             Record::TaskDone { key, worker } => self.task_done(key, worker),
