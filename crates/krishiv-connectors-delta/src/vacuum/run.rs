@@ -22,6 +22,7 @@ use krishiv_exec::CancellationToken;
 use object_store::path::Path;
 
 use super::compare::{Sorter, delete_set_sorted};
+use super::own_spelling::keep_own_spelling;
 use super::retention::{self, RETENTION_PROPERTY, RetentionConf};
 use super::valid::{valid_rows_to, valid_set_within};
 use super::{
@@ -206,6 +207,12 @@ pub async fn vacuum(
         )
         .await?;
         (set, None)
+    };
+    // The log and an inventory may write a path in another way than the directory does.
+    let set = if request.lite || request.inventory.is_some() {
+        keep_own_spelling(engine, set).await?
+    } else {
+        set
     };
     let base = hadoop_path(&root_url);
 

@@ -26,6 +26,7 @@ mod inventory;
 pub(crate) mod last_info;
 mod listing;
 mod lite;
+mod own_spelling;
 pub mod retention;
 mod run;
 mod valid;
@@ -62,6 +63,9 @@ mod last_info_tests;
 mod listing_tests;
 #[cfg(test)]
 mod lite_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod own_spelling_tests;
 #[cfg(test)]
 mod retention_tests;
 #[cfg(test)]

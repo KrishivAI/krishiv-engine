@@ -245,6 +245,24 @@ fn a_run_deletes_what_the_inventory_names_and_nothing_else() {
 }
 
 #[test]
+fn a_path_through_a_link_is_not_in_the_delete_set() {
+    let f = table();
+    std::os::unix::fs::symlink("p=a", f.dir.join("link")).unwrap();
+    let base = hadoop_path(&f.root);
+    let old = format!("{base}/p=a/old.parquet");
+    let linked = format!("{base}/link/live.parquet");
+    let dry = VacuumRequest {
+        inventory: Some(inventory(&[file(&old), file(&linked)])),
+        ..request(true)
+    };
+    let VacuumOutcome::DryRun(listed) = run(&f, &dry).unwrap() else {
+        panic!("a dry run returns its rows");
+    };
+    assert!(listed.contains(&old), "{listed:?}");
+    assert!(!listed.contains(&linked), "{listed:?}");
+}
+
+#[test]
 fn files_inside_the_retention_window_stay() {
     let f = table();
     let old = format!("{}/p=a/old.parquet", hadoop_path(&f.root));
