@@ -1879,6 +1879,10 @@ Krishiv raises.
 | [`KRISHIV_SPILL_CAP_EXCEEDED`](krishiv.md#krishiv_spill_cap_exceeded) | `53100` |
 | [`KRISHIV_SPILL_FILE_CORRUPT`](krishiv.md#krishiv_spill_file_corrupt) | `XX001` |
 | [`KRISHIV_SPILL_IO_ERROR`](krishiv.md#krishiv_spill_io_error) | `58030` |
+| [`KRISHIV_SQLSERVER_CDC_FAILED`](krishiv.md#krishiv_sqlserver_cdc_failed) | `58000` |
+| [`KRISHIV_SQLSERVER_CDC_GAP`](krishiv.md#krishiv_sqlserver_cdc_gap) | `55000` |
+| [`KRISHIV_SQLSERVER_CDC_SCHEMA_CHANGED`](krishiv.md#krishiv_sqlserver_cdc_schema_changed) | `55000` |
+| [`KRISHIV_SQLSERVER_CDC_TABLE_STOPPED`](krishiv.md#krishiv_sqlserver_cdc_table_stopped) | `55000` |
 | [`KRISHIV_STATEMENT_ACCESS_DENIED`](krishiv.md#krishiv_statement_access_denied) | `42501` |
 | [`KRISHIV_STATEMENT_EXPIRED`](krishiv.md#krishiv_statement_expired) | `24000` |
 | [`KRISHIV_STATEMENT_INVALID_REQUEST`](krishiv.md#krishiv_statement_invalid_request) | `22023` |

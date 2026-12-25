@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of what a statement in the log does to the watched tables.
 
 use super::*;
 

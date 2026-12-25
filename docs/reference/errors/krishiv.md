@@ -1044,6 +1044,38 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 Spill I/O failed while trying to <operation> <path>: <reason>.
 ~~~
 
+## KRISHIV_SQLSERVER_CDC_FAILED
+
+SQLSTATE `58000`.
+
+~~~text
+Reading changes from SQL Server failed: <reason>. The query can be started again: it goes on from its last commit.
+~~~
+
+## KRISHIV_SQLSERVER_CDC_GAP
+
+SQLSTATE `55000`.
+
+~~~text
+The table <table> was read up to <position>, but the changes from SQL Server start at <start>: those in between are lost to this query. Copy the table again.
+~~~
+
+## KRISHIV_SQLSERVER_CDC_SCHEMA_CHANGED
+
+SQLSTATE `55000`.
+
+~~~text
+The columns of the SQL Server table <table> changed after <position>: <columns>. Everything before was read. Start the query again with the new columns. For a column that was dropped or renamed, say in the option columnMapping which column has its values now, or null. A column whose type changed needs a new copy of the table.
+~~~
+
+## KRISHIV_SQLSERVER_CDC_TABLE_STOPPED
+
+SQLSTATE `55000`.
+
+~~~text
+The SQL Server table <table> cannot be read after <position>: <reason>. Everything before was read, and other tables go on. Copy the table again.
+~~~
+
 ## KRISHIV_STATEMENT_ACCESS_DENIED
 
 SQLSTATE `42501`.

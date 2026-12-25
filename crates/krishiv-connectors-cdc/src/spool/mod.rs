@@ -4,6 +4,7 @@
 //! One reader writes each table's changes to segment files and every table reads its own files from there, at
 //! its own pace. What a row of the log looks like is the source's: see [`rows::SpoolRows`].
 
+#[cfg(any(feature = "mysql-cdc", feature = "postgres-cdc"))]
 pub mod log;
 mod lsn;
 pub mod rows;

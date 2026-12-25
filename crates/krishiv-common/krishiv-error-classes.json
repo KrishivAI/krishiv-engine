@@ -803,6 +803,30 @@
     "sqlState" : "58030",
     "audience" : "operator"
   },
+  "KRISHIV_SQLSERVER_CDC_FAILED" : {
+    "message" : [
+      "Reading changes from SQL Server failed: <reason>. The query can be started again: it goes on from its last commit."
+    ],
+    "sqlState" : "58000"
+  },
+  "KRISHIV_SQLSERVER_CDC_GAP" : {
+    "message" : [
+      "The table <table> was read up to <position>, but the changes from SQL Server start at <start>: those in between are lost to this query. Copy the table again."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_SQLSERVER_CDC_SCHEMA_CHANGED" : {
+    "message" : [
+      "The columns of the SQL Server table <table> changed after <position>: <columns>. Everything before was read. Start the query again with the new columns. For a column that was dropped or renamed, say in the option columnMapping which column has its values now, or null. A column whose type changed needs a new copy of the table."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_SQLSERVER_CDC_TABLE_STOPPED" : {
+    "message" : [
+      "The SQL Server table <table> cannot be read after <position>: <reason>. Everything before was read, and other tables go on. Copy the table again."
+    ],
+    "sqlState" : "55000"
+  },
   "KRISHIV_STATEMENT_ACCESS_DENIED" : {
     "message" : [
       "The statement <statementId> does not exist or belongs to another caller."

@@ -1,11 +1,12 @@
 # krishiv-connectors-cdc
 
 **Layer:** L5 (may depend only on crates in L5 or lower; `cargo xtask layering`).  
-**Plan:** P4-T021; designs `../krishiv-internal/design/0.4-postgres-cdc.md` and `0.4-mysql-cdc.md`.
+**Plan:** P4-T021; designs `../krishiv-internal/design/0.4-postgres-cdc.md`, `0.4-mysql-cdc.md` and
+`0.4-sqlserver-cdc.md`.
 
 ## Purpose
-Change data capture source connectors: PostgreSQL (feature `postgres-cdc`) and MySQL (feature `mysql-cdc`; no first copy
-yet). `readStream` does not reach them yet, so no artifact links the crate.
+Change data capture source connectors: PostgreSQL (feature `postgres-cdc`), MySQL (feature `mysql-cdc`; no first copy
+yet) and SQL Server (feature `sqlserver-cdc`). `readStream` does not reach them yet, so no artifact links the crate.
 
 ## Layout
 - `src/position.rs` (tests in `position_tests.rs`): the position a stream leaves in its target's commits, for every kind
@@ -63,6 +64,18 @@ yet). `readStream` does not reach them yet, so no artifact links the crate.
 - `src/mysql/source.rs` (tests in `source_tests.rs`): one `StreamSource` per table over the server's one reader.
 - `src/progress.rs` (tests in `progress_tests.rs`): the progress event of a stream of any source, at most one in 10 s.
   A view only: a start never reads it. Nothing sends it yet.
+- `src/sqlserver/mod.rs`: SQL Server's change tables, which its capture job fills and this polls; no spool.
+- `src/sqlserver/query.rs`: `Connect` and `Session`: queries over a stream the caller opened, each with a time limit.
+- `src/sqlserver/position.rs`: a commit's LSN with the database's recovery fork, as the stream's offset.
+- `src/sqlserver/columns.rs`: the supported types, the expression that asks for a column, and its values.
+- `src/sqlserver/checks.rs` (tests in `checks_tests.rs`): the start checks, a table's capture instances, and the
+  warnings. It only reads.
+- `src/sqlserver/ddl.rs`: the columns that `ALTER TABLE` dropped, from the server's DDL history.
+- `src/sqlserver/rows.rs` (tests in `rows_tests.rs`): rows of a change table to Arrow rows.
+- `src/sqlserver/copy.rs` (tests in `copy_tests.rs`): the first copy of a table, under snapshot isolation.
+- `src/sqlserver/feed.rs`: the task that owns the connection of a read and is one batch ahead.
+- `src/sqlserver/source.rs` (tests in `source_tests.rs`): one `StreamSource` per table.
+- `src/sqlserver/fake.rs`: the tests' server, which answers what a script says. No test has met a real server.
 - `tests/golden.rs` over `tests/data/pgoutput-<major>.txt`, written by `tests/data/generate.sh` (needs Docker).
 - `tests/live.rs`: the client against a real Postgres (ignored by default, needs Docker).
 - `tests/live/faults.rs`: the tables of one slot while a real server is written to: the process is killed, the server
@@ -114,6 +127,14 @@ yet). `readStream` does not reach them yet, so no artifact links the crate.
   Neither is ever passed over. The log's statements are customer data: no error, log line or metric has their text.
 - MySQL deletes its log by its own clock, whatever Krishiv has read. A purged file is a gap error of its table alone;
   another server, another file of the same name or missing GTID sets stop the reader.
+- SQL Server: a unit is the commits in `(from, to]`, read again from the server after a failure. Changes the server has
+  deleted are a gap error, never an empty answer.
+- SQL Server: `commit_lsn` and `change_lsn` are binary and give the order. `commit_ts` is the server's local time and
+  never orders.
+- SQL Server: an update's two rows (operations 3 and 4) belong together; one alone is an error.
+- SQL Server: an error has the server's error number, never its text, which may hold a row's values. DDL text from the
+  history is never shown either.
+- SQL Server: nothing on the server is changed. What it lacks is an error or warning with the statement to run.
 - `#![forbid(unsafe_code)]`; no `unwrap`/`expect`/`panic` in library code. `ProtocolError` is internal to the
   connector; the source maps it to a Spark error class + SQLSTATE.
 

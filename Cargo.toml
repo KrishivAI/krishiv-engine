@@ -153,6 +153,9 @@ postgres-protocol = { version = "0.6.13", default-features = false }
 mysql_common = { version = "0.37.3", default-features = false, features = ["binlog"] }
 # The checksum of a binary log event; already in the tree through flate2.
 crc32fast = { version = "1.5", default-features = false, features = ["std"] }
+# The SQL Server protocol (design 0.4-sqlserver-cdc), over a connection the caller opened. TLS is rustls, never the
+# default native-tls (OpenSSL). Only under krishiv-connectors-cdc/sqlserver-cdc.
+tiberius = { version = "0.13.0", default-features = false, features = ["rustls", "tds80"] }
 tokio = { version = "1.53", default-features = false }
 tonic = { version = "0.14.6", default-features = false }
 # Test clients of the Connect server only (dev-dependency).
