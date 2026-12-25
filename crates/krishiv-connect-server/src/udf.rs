@@ -761,6 +761,8 @@ fn digest(udf: &PythonUdf) -> [u8; 32] {
 /// The translator's host for one plan of a session ([`TranslateHost`]).
 pub(crate) struct InlineUdfs<'a> {
     udfs: &'a SessionPython,
+    /// The session a streaming read is built in.
+    session: Option<krishiv_session::Session>,
     /// Analysis: names only, nothing registered.
     analysis: bool,
     /// Whether the plan holds a Python UDF (an inline call or a relation's).
@@ -777,6 +779,7 @@ impl<'a> InlineUdfs<'a> {
     pub(crate) fn execution(udfs: &'a SessionPython) -> Self {
         Self {
             udfs,
+            session: None,
             analysis: false,
             seen: false,
             pending: Vec::new(),
@@ -790,6 +793,12 @@ impl<'a> InlineUdfs<'a> {
             analysis: true,
             ..Self::execution(udfs)
         }
+    }
+
+    /// Lets the plan hold streaming reads of `session`.
+    pub(crate) fn with_session(mut self, session: &Session) -> Self {
+        self.session = Some(session.clone());
+        self
     }
 
     /// Whether the translated plan calls a Python UDF, inline or in a relation (it needs `Usage` on
@@ -913,6 +922,20 @@ impl InlineUdfs<'_> {
 }
 
 impl TranslateHost for InlineUdfs<'_> {
+    #[cfg(feature = "streaming")]
+    fn stream_read(
+        &mut self,
+        read: krishiv_connect::translate::StreamRead,
+    ) -> Result<krishiv_plan::PlanNode, KrishivError> {
+        match &self.session {
+            Some(session) => crate::execute::streaming::read(session, read),
+            None => Err(krishiv_common::error::KrishivUnsupportedFeature {
+                feature: "streaming reads here".to_owned(),
+            }
+            .into()),
+        }
+    }
+
     fn inline_python_udf(&mut self, udf: &PythonUdf) -> Result<UdfCallName, KrishivError> {
         let version = self.version_of(udf)?;
         Ok(UdfCallName {

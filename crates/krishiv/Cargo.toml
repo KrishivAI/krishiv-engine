@@ -45,7 +45,7 @@ iceberg = ["dep:krishiv-catalogs", "krishiv-catalogs/session", "krishiv-catalogs
 unity = ["dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 delta = ["krishiv-session/delta"]
 # Structured Streaming's builders (`Session::read_stream`, `DataFrame::write_stream`; DS-2, ADR 0070).
-streaming = ["krishiv-session/streaming"]
+streaming = ["krishiv-session/streaming", "krishiv-connect-server?/streaming"]
 # Serve a session over Spark Connect: `krishiv::connect`.
 connect = ["dep:krishiv-connect-server"]
 # Arrow Flight SQL on the Connect port: `krishiv::flight_sql`.

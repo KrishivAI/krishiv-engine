@@ -724,10 +724,19 @@ pub fn check_command(command: &pb::Command) -> Check {
         }
         CommandType::ExecuteExternalCommand(_) => Check::Unsupported("execute_external_command"),
         CommandType::PipelineCommand(_) => Check::Unsupported("pipeline_command"),
+        // A query writes to its sink; the session checks what it reads and where it writes.
+        #[cfg(feature = "streaming")]
+        CommandType::WriteStreamOperationStart(_) => Check::Write,
+        // The session's own queries.
+        #[cfg(feature = "streaming")]
+        CommandType::StreamingQueryCommand(_) | CommandType::StreamingQueryManagerCommand(_) => {
+            Check::OwnSession
+        }
+        #[cfg(not(feature = "streaming"))]
         CommandType::WriteStreamOperationStart(_)
         | CommandType::StreamingQueryCommand(_)
-        | CommandType::StreamingQueryManagerCommand(_)
-        | CommandType::StreamingQueryListenerBusCommand(_) => {
+        | CommandType::StreamingQueryManagerCommand(_) => Check::Unsupported("streaming commands"),
+        CommandType::StreamingQueryListenerBusCommand(_) => {
             Check::Unsupported("streaming commands")
         }
         // `PersistPythonFunction` keeps client code another session will run: the class of `register_function`.

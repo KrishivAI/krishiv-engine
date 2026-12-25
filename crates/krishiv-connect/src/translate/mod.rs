@@ -84,11 +84,15 @@ mod names;
 mod relation;
 mod relation_udf;
 mod schema;
+mod stream;
 mod types;
 mod udf;
 mod udtf;
 mod write;
 
+pub use stream::{
+    StreamDestination, StreamRead, StreamStartSpec, StreamTriggerSpec, stream_start_spec,
+};
 pub use udf::{
     CheckpointSpec, Command, PythonUdf, SQL_BATCHED_UDF, UdfCallName, UdfHost, ViewSpec,
     python_udf, translate_command,

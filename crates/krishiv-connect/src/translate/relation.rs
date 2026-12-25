@@ -842,7 +842,7 @@ impl Translator<'_> {
     /// never enters the IR as plain text.
     fn read(&mut self, r: &pb::Read) -> Result<PlanNode> {
         if r.is_streaming {
-            return Err(unsupported_field("Read", "is_streaming", "streaming reads"));
+            return self.stream_read(r);
         }
         let typed = |options: &BTreeMap<String, String>| -> BTreeMap<String, OptionValue> {
             options
@@ -890,6 +890,36 @@ impl Translator<'_> {
                 }
             }
         }))
+    }
+
+    /// `Read` with `is_streaming` (`readStream.load`); a streaming table read is not yet carried.
+    fn stream_read(&mut self, r: &pb::Read) -> Result<PlanNode> {
+        let Some(ReadType::DataSource(d)) = &r.read_type else {
+            return Err(unsupported_field(
+                "Read",
+                "is_streaming",
+                "readStream.table",
+            ));
+        };
+        let schema = match d.schema.as_deref() {
+            Some(s) if !s.is_empty() => {
+                Some(super::schema::parse_table_schema(s, &self.conf.parser)?)
+            }
+            _ => None,
+        };
+        let read = super::stream::StreamRead {
+            format: d
+                .format
+                .clone()
+                .unwrap_or_else(|| self.conf.default_data_source.clone()),
+            schema,
+            paths: d.paths.clone(),
+            options: d.options.clone(),
+        };
+        match self.udfs.as_deref_mut() {
+            Some(host) => host.stream_read(read),
+            None => Err(unsupported_field("Read", "is_streaming", "streaming reads")),
+        }
     }
 
     /// `SQL`. The parameters are, in Spark's order of precedence, the named

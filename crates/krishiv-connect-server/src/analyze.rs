@@ -8,7 +8,7 @@
 //! - `explain`: `DataFrame::explain` in the requested mode;
 //! - `tree_string`: Spark's `StructType.treeString` (`analyze::types`);
 //! - `is_local`: whether the translated root is a local relation (Spark's
-//!   `LocalRelation`); `is_streaming`: always false (no streaming sources);
+//!   `LocalRelation`); `is_streaming`: whether a source is a stream;
 //! - `input_files`: the paths of the file scans, as written;
 //! - `spark_version`: the session profile's release (`4.3.0` for 4.3, the default);
 //! - `ddl_parse`, `json_to_ddl`: Spark's type parsers and `toDDL`;
@@ -192,13 +192,13 @@ async fn analyze(
         }
         Some(Analyze::IsStreaming(s)) => {
             // Analyzed so that an invalid plan fails as in Spark.
-            frame(entry, options, s.plan.as_ref(), limits)
-                .await?
-                .schema_for_metadata()
-                .await?;
-            res::Result::IsStreaming(res::IsStreaming {
-                is_streaming: false,
-            })
+            let df = frame(entry, options, s.plan.as_ref(), limits).await?;
+            df.schema_for_metadata().await?;
+            #[cfg(feature = "streaming")]
+            let is_streaming = df.is_streaming().await?;
+            #[cfg(not(feature = "streaming"))]
+            let is_streaming = false;
+            res::Result::IsStreaming(res::IsStreaming { is_streaming })
         }
         Some(Analyze::InputFiles(f)) => {
             // The paths themselves are shown: `Select` on them (ADR 0046 §3b).
