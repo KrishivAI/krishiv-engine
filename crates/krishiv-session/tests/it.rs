@@ -728,6 +728,8 @@ mod timestamp_ntz_cast_zone;
 mod timestamp_ntz_default;
 #[path = "to_char_datetime.rs"]
 mod to_char_datetime;
+#[path = "to_json_options.rs"]
+mod to_json_options;
 #[path = "to_json_pretty.rs"]
 mod to_json_pretty;
 #[path = "top_k_by_window.rs"]

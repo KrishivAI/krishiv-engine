@@ -783,24 +783,21 @@ fn legacy_accepts(pattern: &str) -> bool {
 fn compile(pattern: &str, purpose: Purpose) -> Result<Vec<Item>, Reject> {
     let chars: Vec<char> = pattern.chars().collect();
     let era = has_unquoted(&chars, 'G');
-    // Spark's checks run on the unquoted text before java.time sees it.
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '\'' {
-            i = skip_quoted(&chars, i).ok_or(Reject::Invalid)?;
-            continue;
+    // Spark's checks run on the unquoted text before java.time sees it: for each run between quotes, a
+    // week-based letter anywhere in it is reported before an unsupported one (`America/New_York` is
+    // week-based for its `e`, not illegal for its `A`).
+    for part in pattern.split('\'').step_by(2) {
+        if let Some(c) = part.chars().find(|c| "YWwuec".contains(*c)) {
+            return Err(Reject::WeekBased(c));
         }
-        match c {
-            'Y' | 'W' | 'w' | 'u' | 'e' | 'c' => return Err(Reject::WeekBased(c)),
-            'A' | 'n' | 'N' | 'p' | 'B' => return Err(Reject::IllegalChar(c)),
-            // `E` and `F` print but cannot parse; so do `Q` and `q`.
-            'Q' | 'q' | 'E' | 'F' if matches!(purpose, Purpose::Parse | Purpose::ParseNtz) => {
-                return Err(Reject::IllegalChar(c));
-            }
-            _ => {}
+        // `E` and `F` print but cannot parse; so do `Q` and `q`.
+        let parsing = matches!(purpose, Purpose::Parse | Purpose::ParseNtz);
+        if let Some(c) = part
+            .chars()
+            .find(|c| "AnNpB".contains(*c) || (parsing && "QqEF".contains(*c)))
+        {
+            return Err(Reject::IllegalChar(c));
         }
-        i += 1;
     }
     let mut stack: Vec<Vec<Item>> = vec![Vec::new()];
     let mut i = 0;
