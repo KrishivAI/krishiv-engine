@@ -513,6 +513,12 @@ analysis time. They match PySpark 4.2.0's answers (`python/tests/pyspark_udf/udt
   cond` runs as Spark runs it, and `LEFT JOIN LATERAL f(..)` without a condition gives Spark's rows (those of the
   inner join).
 
+## `VARIANT` inputs to Python functions
+
+Spark passes a `VARIANT` to a Python function as a `VariantVal`. Krishiv refuses it, also inside arrays, structs and
+maps, with `KRISHIV_UNSUPPORTED_FEATURE`: this covers Python UDFs, UDTFs, the pandas and Arrow functions and Python
+data source writes. Pass `to_json(v)` to the function and parse the text there.
+
 ## Parquet `VARIANT` annotation settings
 
 Krishiv follows Spark 4.1 and later for the Parquet `VARIANT(1)` annotation: writes annotate every variant group

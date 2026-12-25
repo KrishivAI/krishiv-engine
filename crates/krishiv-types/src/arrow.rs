@@ -119,6 +119,21 @@ fn spatial_struct() -> ArrowType {
     ]))
 }
 
+/// Whether `arrow` is a variant, or holds one at any depth.
+#[must_use]
+pub fn holds_variant(arrow: &ArrowType) -> bool {
+    if is_variant_struct(arrow) {
+        return true;
+    }
+    match arrow {
+        ArrowType::Struct(c) => c.iter().any(|f| holds_variant(f.data_type())),
+        ArrowType::List(e) | ArrowType::LargeList(e) | ArrowType::Map(e, _) => {
+            holds_variant(e.data_type())
+        }
+        _ => false,
+    }
+}
+
 /// The in-memory struct of a variant value: `metadata`, then `value`.
 fn variant_struct() -> ArrowType {
     let child = |name: &str| {
