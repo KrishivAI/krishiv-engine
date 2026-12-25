@@ -1228,6 +1228,22 @@ SQLSTATE `0A000`.
 The feature <feature> is not supported by Krishiv yet.
 ~~~
 
+## KRISHIV_WEBHOOK_ADDRESS_REFUSED
+
+SQLSTATE `42501`.
+
+~~~text
+A webhook cannot be sent to <host>: <reason>
+~~~
+
+## KRISHIV_WEBHOOK_SIGNATURE_INVALID
+
+SQLSTATE `28000`.
+
+~~~text
+The webhook signature is not valid: <reason>
+~~~
+
 ## KRISHIV_XPATH_FAILED
 
 SQLSTATE `22018`.
