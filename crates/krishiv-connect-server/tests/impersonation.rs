@@ -594,7 +594,7 @@ async fn a_statement_is_booked_under_the_platform_tag_of_its_request() {
         SESSION,
         sql(
             "SELECT coalesce(platform_tags['space_id'], '-') AS s, CAST(size(tags) AS STRING) AS n \
-             FROM system.queries WHERE text LIKE concat('%booked', '_probe') ORDER BY submitted_at",
+             FROM system.queries WHERE query_text LIKE concat('%booked', '_probe') ORDER BY submitted_at",
         ),
         PORTAL,
         &[act],

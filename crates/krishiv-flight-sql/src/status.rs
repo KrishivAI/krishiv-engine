@@ -78,7 +78,9 @@ fn capped(message: String, error_id: &str) -> String {
 #[must_use]
 pub fn code_of(class: &str, sql_state: Option<&str>) -> Code {
     match class {
-        "KRISHIV_INSUFFICIENT_PERMISSIONS" | "KRISHIV_COMPUTE_RUN_REQUIRED" => {
+        "KRISHIV_INSUFFICIENT_PERMISSIONS"
+        | "KRISHIV_COMPUTE_RUN_REQUIRED"
+        | "KRISHIV_AUTH_IMPERSONATION_DENIED" => {
             return Code::PermissionDenied;
         }
         "KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE" => return Code::Unavailable,
@@ -129,6 +131,11 @@ mod tests {
         for (class, state, code) in [
             (
                 "KRISHIV_INSUFFICIENT_PERMISSIONS",
+                Some("42501"),
+                Code::PermissionDenied,
+            ),
+            (
+                "KRISHIV_AUTH_IMPERSONATION_DENIED",
                 Some("42501"),
                 Code::PermissionDenied,
             ),

@@ -71,7 +71,7 @@ fn spaces(s: &Session, marker: &str) -> Vec<String> {
     let (a, b) = marker.split_at(3);
     let sql = format!(
         "SELECT coalesce(platform_tags['space_id'], '-') AS space FROM system.queries \
-         WHERE text LIKE concat('%{a}', '{b}%') ORDER BY submitted_at"
+         WHERE query_text LIKE concat('%{a}', '{b}%') ORDER BY submitted_at"
     );
     let batches = block_on(block_on(s.sql(&sql)).unwrap().collect()).unwrap();
     batches

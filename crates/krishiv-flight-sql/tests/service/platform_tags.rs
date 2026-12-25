@@ -54,6 +54,18 @@ async fn read(
         .map_err(|e| Status::internal(e.to_string()))
 }
 
+/// Refused when the caller is authenticated, before Flight SQL has the call: as for the act-as
+/// headers, the class is in the message (and `ErrorInfo`), not in Flight SQL's own metadata.
+fn assert_denied_at_sign_in(e: &Status) {
+    assert_eq!(e.code(), Code::PermissionDenied, "{e:?}");
+    assert!(
+        e.message()
+            .starts_with("[KRISHIV_AUTH_IMPERSONATION_DENIED]"),
+        "{e:?}"
+    );
+}
+
+/// Refused by Flight SQL.
 fn assert_denied(e: &Status) {
     assert_eq!(e.code(), Code::PermissionDenied, "{e:?}");
     assert_eq!(
@@ -108,8 +120,8 @@ async fn a_fetch_is_booked_under_the_tag_of_its_flight_info() {
     let (t, _) = planned(
         &mut h,
         cookie,
-        "SELECT DISTINCT substr(text, 9, 1) AS q, coalesce(platform_tags['space_id'], '-') AS s \
-         FROM system.queries WHERE text LIKE concat('%booked', '_probe') ORDER BY q",
+        "SELECT DISTINCT substr(query_text, 9, 1) AS q, coalesce(platform_tags['space_id'], '-') AS s \
+         FROM system.queries WHERE query_text LIKE concat('%booked', '_probe') ORDER BY q",
         None,
     )
     .await
@@ -139,7 +151,7 @@ async fn a_tag_needs_a_user_to_act_for() {
     let refused = planned(&mut h, None, "SELECT 1", TAG_A)
         .await
         .expect_err("no impersonation");
-    assert_denied(&refused);
+    assert_denied_at_sign_in(&refused);
 
     let mut h = start_tagging(true).await;
     let cmd = CommandStatementQuery {
@@ -158,10 +170,10 @@ async fn a_tag_needs_a_user_to_act_for() {
             .get_flight_info(request)
             .await
             .expect_err("no user to act for");
-        assert_denied(&refused);
+        assert_denied_at_sign_in(&refused);
     }
     let refused = planned(&mut h, None, "SELECT 1", Some("team=red"))
         .await
         .expect_err("not a platform key");
-    assert_denied(&refused);
+    assert_denied_at_sign_in(&refused);
 }
