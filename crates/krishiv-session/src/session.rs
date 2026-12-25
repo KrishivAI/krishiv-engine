@@ -1295,6 +1295,7 @@ impl Session {
                 scans.slots,
                 self.declared_stores(&config),
             ),
+            Arc::clone(&lance),
             self.write_open,
         );
         let catalog = Arc::new(QueryCatalog::new(

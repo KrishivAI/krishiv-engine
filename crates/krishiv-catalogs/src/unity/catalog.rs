@@ -9,17 +9,17 @@
 //! What a table exposes by `data_source_format`: `DELTA`, `PARQUET` and `CSV` give a [`UnityFormat`] and a storage
 //! location (checked by [`check_location`], a refusal is a catalog fault naming no location); every other format,
 //! Iceberg included, is `UNSUPPORTED_FEATURE.TABLE_OPERATION` (UC serves its Iceberg tables through its own Iceberg
-//! REST endpoint, which is not built here). A table marked `table_type=lance` is `KRISHIV_CATALOG_TABLE_UNSUPPORTED`
-//! whatever its format. Columns come from `type_text` (Spark catalog type strings), ordered by `position`, partition
+//! REST endpoint, which is not built here). A table marked `table_type=lance` is a [`UnityFormat::Lance`] table
+//! whatever its format says. Columns come from `type_text` (Spark catalog type strings), ordered by `position`, partition
 //! columns from `partition_index`. Each call runs on the blocking pool.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use krishiv_common::error::{
-    KrishivCatalogFailure, KrishivCatalogLimitExceeded, KrishivCatalogTableUnsupported,
-    KrishivError, KrishivUnsupportedFeature, SchemaAlreadyExists, SchemaNotEmpty, SchemaNotFound,
-    TableOrViewAlreadyExists, UnsupportedFeatureCatalogOperation, UnsupportedFeatureTableOperation,
+    KrishivCatalogFailure, KrishivCatalogLimitExceeded, KrishivError, KrishivUnsupportedFeature,
+    SchemaAlreadyExists, SchemaNotEmpty, SchemaNotFound, TableOrViewAlreadyExists,
+    UnsupportedFeatureCatalogOperation, UnsupportedFeatureTableOperation,
 };
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
@@ -46,6 +46,8 @@ pub enum UnityFormat {
     Parquet,
     /// CSV files at the storage location.
     Csv,
+    /// A Lance dataset at the storage location, marked by the property `table_type=lance`.
+    Lance,
 }
 
 /// What a UC table is, read and checked: the planner's [`TableMeta`] plus what a reader of its files needs.
@@ -186,10 +188,8 @@ impl UnityCatalog {
             .data_source_format
             .as_deref()
             .is_some_and(|f| f.eq_ignore_ascii_case("ICEBERG"));
-        if iceberg {
-            let relation = self.relation(schema, table);
-            check_table_type(&relation, raw.table_type.as_deref())?;
-            check_not_lance(&self.inner.name, &relation, &raw.properties)?;
+        if iceberg && !is_lance(&raw.properties) {
+            check_table_type(&self.relation(schema, table), raw.table_type.as_deref())?;
             return Ok(Some(UnityRouted::Iceberg));
         }
         self.checked(schema, table, raw)
@@ -544,28 +544,6 @@ fn check_table_type(relation: &str, table_type: Option<&str>) -> Result<(), Kris
     .into())
 }
 
-/// A Lance table is registered as an `EXTERNAL` table of a placeholder format with the property `table_type=lance`, so
-/// it is refused by name before the format is looked at. The class is `KRISHIV_CATALOG_TABLE_UNSUPPORTED`, which the
-/// analyzer shows to the user (it hides `UNSUPPORTED_FEATURE`); the text holds nothing the server sent.
-fn check_not_lance(
-    catalog: &str,
-    relation: &str,
-    properties: &BTreeMap<String, String>,
-) -> Result<(), KrishivError> {
-    let lance = properties
-        .iter()
-        .any(|(k, v)| k.eq_ignore_ascii_case("table_type") && v.eq_ignore_ascii_case("lance"));
-    if !lance {
-        return Ok(());
-    }
-    Err(KrishivCatalogTableUnsupported {
-        catalog: quoted(catalog),
-        relation_name: relation.to_owned(),
-        feature: "the table property `table_type=lance` (a Lance table)".to_owned(),
-    }
-    .into())
-}
-
 /// The format of a table, or `UNSUPPORTED_FEATURE.TABLE_OPERATION`. The server's format text reaches the error only
 /// when it is a short identifier.
 fn format_of(relation: &str, declared: Option<&str>) -> Result<UnityFormat, KrishivError> {
@@ -684,6 +662,13 @@ fn column(c: &UcColumn, catalog: &str, relation: &str) -> Result<TableColumn, Kr
     Ok(TableColumn::new(&c.name, data_type, c.nullable))
 }
 
+/// Whether a table's properties mark it as Lance (`table_type=lance`, any case).
+fn is_lance(properties: &BTreeMap<String, String>) -> bool {
+    properties
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case("table_type") && v.eq_ignore_ascii_case("lance"))
+}
+
 fn convert(
     catalog: &str,
     relation: &str,
@@ -694,8 +679,12 @@ fn convert(
     max_columns: usize,
 ) -> Result<UnityTable, KrishivError> {
     check_table_type(relation, raw.table_type.as_deref())?;
-    check_not_lance(catalog, relation, &raw.properties)?;
-    let format = format_of(relation, raw.data_source_format.as_deref())?;
+    // Lance has no format of its own in UC: its tables are registered with another one (`TEXT`).
+    let format = if is_lance(&raw.properties) {
+        UnityFormat::Lance
+    } else {
+        format_of(relation, raw.data_source_format.as_deref())?
+    };
     let location = raw.storage_location.clone().unwrap_or_default();
     check_location(catalog, relation, &location, policy)?;
 
@@ -704,7 +693,11 @@ fn convert(
     let mut columns = Vec::with_capacity(ordered.len());
     let mut comments = BTreeMap::new();
     for c in &ordered {
-        columns.push(column(c, catalog, relation)?);
+        columns.push(match column(c, catalog, relation) {
+            // A reader takes a Lance table's columns from the dataset, not from here.
+            Err(_) if format == UnityFormat::Lance => continue,
+            c => c?,
+        });
         if let Some(comment) = c.comment.as_ref().filter(|c| !c.is_empty()) {
             comments.insert(c.name.clone(), comment.clone());
         }

@@ -38,6 +38,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/catalog.rs` session catalog
 - `src/delta.rs` Delta tables in the session: `spark.read.format("delta").load(p)`, `` delta.`p` ``
 - `src/lance.rs` (feature `lance`, off by default) Lance tables read by path: `spark.read.format("lance").load(p)`; `lance/reads.rs` opens them before planning
+- `src/lance/declared.rs` a declared catalog's table marked `table_type=lance` (`LoadedDeclared::lance(meta, location)`): columns and rows from the dataset at the location, no writes; refused by name without the feature
+- `src/table_commands/lance.rs` `CREATE TABLE .. USING lance LOCATION`, Lance temporary views and the refused Lance DDL; `located.rs` what it shares with `delta.rs`. A Lance table's columns come from its manifest (`QueryCatalog::manifest_meta`, `Session::with_manifest_columns`), never from the catalog's copy
 - `src/table_root.rs` what the Delta and Lance reads share: the folder a read names, its query key and refusals
 - `src/carrier.rs` decimals and calendar intervals at the session's edges
 - `src/local_relation.rs` `Session::local_relation(ipc, user_schema)`

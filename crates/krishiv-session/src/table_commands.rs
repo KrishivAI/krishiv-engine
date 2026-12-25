@@ -842,7 +842,7 @@ impl Session {
             }
             .into());
         }
-        #[cfg(feature = "delta")]
+        #[cfg(any(feature = "delta", feature = "lance"))]
         {
             let written = v.using.as_ref().map(|u| {
                 u.parts
@@ -851,8 +851,15 @@ impl Session {
                     .collect::<Vec<_>>()
                     .join(".")
             });
-            if written.is_some_and(|w| crate::delta::handles(&short_provider(&w))) {
+            let provider = written.map(|w| short_provider(&w)).unwrap_or_default();
+            #[cfg(feature = "delta")]
+            if crate::delta::handles(&provider) {
                 self.create_delta_temp_view(v, name, env, original).await?;
+                return self.empty_frame().await;
+            }
+            #[cfg(feature = "lance")]
+            if crate::lance::handles(&provider) {
+                self.create_lance_temp_view(v, name, env, original).await?;
                 return self.empty_frame().await;
             }
         }
@@ -1349,9 +1356,7 @@ impl Session {
                 .await;
         }
         #[cfg(feature = "lance")]
-        if lance_alter::is_lance_table(&table)
-            && !matches!(a.action, AlterTableAction::RenameTo { .. })
-        {
+        if is_lance_table(&table) && !matches!(a.action, AlterTableAction::RenameTo { .. }) {
             return self
                 .alter_lance_table(a, &name, &table, original, &env)
                 .await;
@@ -1954,9 +1959,15 @@ mod create;
 pub(crate) use create::with_default_collation;
 #[cfg(feature = "delta")]
 mod delta;
+#[cfg(feature = "lance")]
+mod lance;
+#[cfg(any(feature = "delta", feature = "lance"))]
+mod located;
 mod metric_view;
 #[cfg(feature = "delta")]
 pub(crate) use delta::{delta_write_refused, is_delta_table};
+#[cfg(feature = "lance")]
+pub(crate) use lance::{is_lance_table, lance_write_refused};
 #[cfg(feature = "delta")]
 mod delta_alter;
 #[cfg(feature = "delta")]

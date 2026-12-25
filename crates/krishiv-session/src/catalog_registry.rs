@@ -316,13 +316,31 @@ pub struct LoadedDeclared {
     pub meta: TableMeta,
     /// What a scan opens; `None` for a catalog that resolves names only.
     pub table: Option<Arc<dyn DeclaredTable>>,
+    /// The location of a Lance table: the session reads its columns and rows from there, since the
+    /// catalog has no Lance reader. `table` is `None` then.
+    pub lance: Option<String>,
 }
 
 impl LoadedDeclared {
     /// `meta`, read through `table`.
     #[must_use]
     pub fn new(meta: TableMeta, table: Option<Arc<dyn DeclaredTable>>) -> Self {
-        Self { meta, table }
+        Self {
+            meta,
+            table,
+            lance: None,
+        }
+    }
+
+    /// The Lance table at `location`, which the session reads. The location already passed the
+    /// catalog's own location rules; `meta`'s columns are replaced by the dataset's.
+    #[must_use]
+    pub fn lance(meta: TableMeta, location: String) -> Self {
+        Self {
+            meta,
+            table: None,
+            lance: Some(location),
+        }
     }
 }
 
@@ -908,6 +926,8 @@ pub(crate) struct DeclaredLoads {
 #[derive(Clone)]
 pub(crate) struct QueryInputs {
     pub(crate) inputs: ScanInputs,
+    /// The query's Lance tables, for a table a catalog marks as Lance ([`LoadedDeclared::lance`]).
+    pub(crate) lance: Arc<crate::lance::LanceReads>,
     /// Server mode: catalog-supplied locations are confined (ADR 0046 §3a).
     pub(crate) confine: bool,
     /// The query's tables are opened as write targets ([`DeclaredTable::open_for_write`]).
@@ -1021,12 +1041,20 @@ impl Catalog for DeclaredCatalog {
                 }
                 None => None,
             };
-            let Some(loaded) = catalog
+            let paths = inputs.as_ref().map(|i| Arc::clone(&i.paths));
+            let Some(mut loaded) = catalog
                 .load_declared_with(&self.1, id, version, form, inputs)
                 .await?
             else {
                 return Ok(None);
             };
+            // Without a query (a listing) nothing is read, so the catalog's own columns stay.
+            if let (Some(location), Some(query), Some(paths)) =
+                (loaded.lance.take(), self.2.inputs(), paths)
+            {
+                loaded = crate::lance::load_declared(&query.lance, &*paths, loaded.meta, &location)
+                    .await?;
+            }
             if let Some(table) = loaded.table {
                 self.2
                     .record((loaded.meta.ident.parts(), loaded.meta.version), table);
@@ -1520,10 +1548,16 @@ impl DeclaredView {
     }
 
     /// This view for one query reading with `inputs`.
-    pub(crate) fn for_query(mut self, inputs: ScanInputs, write: bool) -> Self {
+    pub(crate) fn for_query(
+        mut self,
+        inputs: ScanInputs,
+        lance: Arc<crate::lance::LanceReads>,
+        write: bool,
+    ) -> Self {
         let confine = self.registry.mode() == DeclMode::Server;
         self.loads = Arc::new(DeclaredLoads::new(QueryInputs {
             inputs,
+            lance,
             confine,
             write,
         }));

@@ -219,28 +219,6 @@ fn an_iceberg_table_without_a_metadata_location_is_refused() {
     );
 }
 
-/// The marker wins over the serde: the files here are readable Parquet, registered with a Parquet serde.
-#[test]
-fn a_table_marked_as_lance_is_refused_by_name() {
-    for marker in ["lance", "LANCE"] {
-        let dir = tempfile::tempdir().unwrap();
-        write_rows(dir.path());
-        let mut t = hive_table(
-            dir.path(),
-            "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
-        );
-        t.params.push(("table_type", marker.to_owned()));
-        let (address, _server) = metastore(1, t);
-        let e = run(&session(&address), "SELECT * FROM hms.db.t").unwrap_err();
-        assert_eq!(
-            e.error_class(),
-            ErrorClass::KrishivCatalogTableUnsupported,
-            "{e}"
-        );
-        assert!(e.to_string().contains("Hive metastore Lance table"), "{e}");
-    }
-}
-
 /// Two rows of Parquet under `dir`.
 fn write_rows(dir: &Path) {
     let s = Session::builder().build().unwrap();
@@ -281,6 +259,44 @@ fn a_hive_parquet_table_reads_its_files() {
         rows(&session(&address), "SELECT id, name FROM hms.db.t"),
         pairs(&[(1, "a"), (2, "b")])
     );
+}
+
+/// lance-spark registers its tables with a text input format and the marker `table_type=lance`.
+/// Whether this build of the session has a Lance reader depends on the features of the whole
+/// build, so an empty directory is either refused for that or found to hold no Lance table; both
+/// come only after the marker was recognised. The marker wins over a Parquet serde with readable
+/// Parquet files.
+#[test]
+fn a_table_marked_as_lance_goes_to_the_lance_reader() {
+    for (key, value, parquet) in [
+        ("table_type", "lance", false),
+        ("TABLE_TYPE", "LANCE", false),
+        ("table_type", "lance", true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = hive_table(
+            dir.path(),
+            if parquet {
+                "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe"
+            } else {
+                "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe"
+            },
+        );
+        if parquet {
+            write_rows(dir.path());
+        } else {
+            t.input_format = "org.apache.hadoop.mapred.TextInputFormat";
+        }
+        t.params.push((key, value.to_owned()));
+        let (address, _server) = metastore(1, t);
+        let e = run(&session(&address), "SELECT * FROM hms.db.t").unwrap_err();
+        let want = match e.error_class() {
+            ErrorClass::KrishivCatalogTableUnsupported => "this build has no Lance reader",
+            ErrorClass::KrishivCatalogFailure => "no Lance table at the table's location",
+            class => panic!("{class:?}: {e}"),
+        };
+        assert!(e.to_string().contains(want), "{e}");
+    }
 }
 
 #[test]

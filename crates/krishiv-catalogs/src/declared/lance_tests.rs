@@ -293,7 +293,7 @@ fn session(root: &Path) -> Session {
 
 fn rows(s: &Session, sql: &str) -> Result<usize, KrishivError> {
     let batches = block_on(async { s.sql(sql).await?.collect().await })?;
-    Ok(batches.iter().map(|b| b.num_rows()).sum())
+    Ok(batches.iter().map(arrow_array::RecordBatch::num_rows).sum())
 }
 
 fn written(root: &Path, name: &str) {

@@ -195,15 +195,14 @@ impl Session {
         // mode, as a Delta save does: the retry of a keyed `errorifexists` save must not fail.
         let mut keyed = plain.clone();
         super::row_level::apply_idempotency_key(&env.config, &mut keyed)?;
-        if let Some(key) = krishiv_exec::planner::idempotency_key_option(&keyed) {
-            if env
+        if let Some(key) = krishiv_exec::planner::idempotency_key_option(&keyed)
+            && env
                 .catalog
                 .lance()
                 .has_idempotency_key(&source, key)
                 .await?
-            {
-                return Ok(());
-            }
+        {
+            return Ok(());
         }
         let mode = match mode {
             SaveMode::Ignore => return Ok(()),

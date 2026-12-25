@@ -5,10 +5,10 @@
 //! declared host.
 //!
 //! `option.requestTimeout` overrides `krishiv.catalog.requestTimeout` for this catalog. A table
-//! is mapped by [`table_of`]: `table_type=ICEBERG` by its `metadata_location`; a Spark data source
+//! is mapped by [`table_of`]: `table_type=ICEBERG` by its `metadata_location`; `table_type=lance`
+//! by the Lance dataset at its location; a Spark data source
 //! table by its provider (`delta`, `parquet`, `csv`) at the serde's `path` when it records one; a
-//! Hive table by its input format or serde (Parquet, OpenCSV); anything else, and a table marked
-//! `table_type=lance`, is refused by name.
+//! Hive table by its input format or serde (Parquet, OpenCSV); anything else is refused by name.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -255,10 +255,6 @@ fn table_of(
     policy: &dyn LocationPolicy,
 ) -> Result<MetastoreTable, KrishivError> {
     let marker = property(&t, "table_type");
-    // Before the provider and the serde: those describe the placeholder a Lance table is registered with.
-    if marker.as_deref() == Some("lance") {
-        return Err(refused(relation, "reading a Hive metastore Lance table"));
-    }
     let (format, location) = if marker.as_deref() == Some("iceberg") {
         let Some(location) = t.properties.iter().find_map(|(k, v)| {
             k.eq_ignore_ascii_case("metadata_location")
@@ -271,6 +267,10 @@ fn table_of(
         };
         check_location(catalog, relation, &location, policy)?;
         (MetastoreFormat::Iceberg, location)
+    } else if marker.as_deref() == Some("lance") {
+        // Before the provider and the serde: those describe the placeholder a Lance table is registered with.
+        check_location(catalog, relation, &t.location, policy)?;
+        (MetastoreFormat::Lance, t.location.clone())
     } else {
         let hive = |needle: &str| {
             [t.input_format.as_deref(), t.serde.as_deref()]

@@ -19,7 +19,7 @@ fn client(server: &Server) -> NamespaceClient {
     NamespaceClient::new("lake", config(server)).unwrap()
 }
 
-fn ok(body: Value) -> Reply {
+fn ok(body: &Value) -> Reply {
     Reply::Json(200, body.to_string())
 }
 
@@ -44,9 +44,9 @@ fn the_root_namespace_is_the_delimiter_and_pages_are_followed() {
     let server = serve(move |_| {
         page += 1;
         if page == 1 {
-            ok(json!({"namespaces": ["a", "b c"], "page_token": "n&x"}))
+            ok(&json!({"namespaces": ["a", "b c"], "page_token": "n&x"}))
         } else {
-            ok(json!({"namespaces": ["d"], "page_token": ""}))
+            ok(&json!({"namespaces": ["d"], "page_token": ""}))
         }
     });
     let names = client(&server).list_namespaces(&me(), &[]).unwrap();
@@ -62,7 +62,7 @@ fn the_root_namespace_is_the_delimiter_and_pages_are_followed() {
 
 #[test]
 fn a_declared_namespace_prefixes_every_path_and_full_identifiers_are_shortened() {
-    let server = serve(|_| ok(json!({"tables": ["prod$sales$t1", "t2"]})));
+    let server = serve(|_| ok(&json!({"tables": ["prod$sales$t1", "t2"]})));
     let mut config = config(&server);
     config.root = vec!["prod".to_owned()];
     let client = NamespaceClient::new("lake", config).unwrap();
@@ -85,7 +85,7 @@ fn a_listing_is_refused_for_a_bad_entry_a_repeated_token_and_its_limits() {
         json!({"tables": ["a"], "page_token": 3}),
     ] {
         let shown = reply.to_string();
-        let server = serve(move |_| ok(reply.clone()));
+        let server = serve(move |_| ok(&reply));
         let error = client(&server).list_tables(&me(), &["n"]).unwrap_err();
         assert_eq!(
             error.error_class().name(),
@@ -93,7 +93,7 @@ fn a_listing_is_refused_for_a_bad_entry_a_repeated_token_and_its_limits() {
             "{shown}"
         );
     }
-    let server = serve(|_| ok(json!({"tables": ["a", "b"]})));
+    let server = serve(|_| ok(&json!({"tables": ["a", "b"]})));
     let mut config = config(&server);
     config.limits.max_list_entries = 1;
     let error = NamespaceClient::new("lake", config)
@@ -106,7 +106,7 @@ fn a_listing_is_refused_for_a_bad_entry_a_repeated_token_and_its_limits() {
 #[test]
 fn describe_asks_for_no_credentials_and_reads_the_location() {
     let server = serve(|_| {
-        ok(json!({
+        ok(&json!({
             "location": "s3://b/t.lance", "is_only_declared": true, "managed_versioning": null,
             "properties": {"k": "v"}, "schema": {"fields": []}
         }))
@@ -151,7 +151,7 @@ fn only_the_protocols_own_not_found_is_absence() {
 
 #[test]
 fn a_name_that_addresses_another_object_is_never_sent() {
-    let server = serve(|_| ok(json!({"location": "s3://b/t"})));
+    let server = serve(|_| ok(&json!({"location": "s3://b/t"})));
     let client = client(&server);
     for name in ["", ".", "..", "a$b", "a/b", "a\\b", "a\nb"] {
         assert_eq!(client.describe_table(&me(), &["n", name]).unwrap(), None);
@@ -167,7 +167,7 @@ fn a_name_that_addresses_another_object_is_never_sent() {
 
 #[test]
 fn an_api_key_goes_in_its_own_header() {
-    let server = serve(|_| ok(json!({"tables": []})));
+    let server = serve(|_| ok(&json!({"tables": []})));
     let mut config = config(&server);
     config.auth = NamespaceAuth::ApiKey(SecretString::new("k-1".to_owned()));
     assert!(!format!("{config:?}").contains("k-1"));
@@ -182,9 +182,9 @@ fn an_api_key_goes_in_its_own_header() {
 fn client_credentials_use_the_servers_token_endpoint_and_send_no_scope() {
     let server = serve(|seen| {
         if seen.target == "/oauth/token" {
-            ok(json!({"access_token": "t-1", "token_type": "Bearer", "expires_in": 3600}))
+            ok(&json!({"access_token": "t-1", "token_type": "Bearer", "expires_in": 3600}))
         } else {
-            ok(json!({"tables": []}))
+            ok(&json!({"tables": []}))
         }
     });
     let mut config = config(&server);

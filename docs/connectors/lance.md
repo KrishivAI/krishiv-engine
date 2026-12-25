@@ -18,9 +18,11 @@ spark.sql("SELECT id FROM lance.`/data/people.lance` VERSION AS OF 1").show()
 | Operation | Support |
 |---|---|
 | Read by path: `spark.read.format("lance").load(path)`, `` SELECT ... FROM lance.`path` `` | yes |
+| `CREATE TABLE t USING lance LOCATION 'path'` | yes, over an existing Lance table; a new table by `CREATE TABLE`: no |
+| `CREATE TEMPORARY VIEW v USING lance OPTIONS (path 'path')` | yes |
 | Time travel | yes, see [below](#time-travel) |
 | `df.write.format("lance").save(path)` | yes, one table version per write |
-| SQL `INSERT INTO`, `CREATE TABLE ... AS SELECT` | not supported yet; write with `df.write` |
+| SQL `INSERT INTO`, `TRUNCATE`, `CREATE TABLE ... AS SELECT`, `saveAsTable` | not supported yet; write with `df.write` |
 | `UPDATE`, `DELETE`, `MERGE INTO` | yes, one commit per statement. `MERGE WITH SCHEMA EVOLUTION`: no |
 | `ALTER TABLE`: add, rename, move and drop columns, change comments, set and unset properties | yes, for a table declared with `CREATE TABLE t USING lance LOCATION 'path'`. A column's type, a default and the location cannot change (`UNSUPPORTED_FEATURE.TABLE_OPERATION`) |
 | `partitionBy` | refused: Lance has no partitions |

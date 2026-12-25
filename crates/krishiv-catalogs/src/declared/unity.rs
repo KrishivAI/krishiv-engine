@@ -13,7 +13,9 @@
 
 use std::sync::Arc;
 
-use krishiv_common::error::{KrishivCatalogFailure, KrishivError, KrishivInvalidConfigValue};
+use krishiv_common::error::{
+    KrishivCatalogFailure, KrishivCatalogTableUnsupported, KrishivError, KrishivInvalidConfigValue,
+};
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{BoxFuture, NameForm, TableIdent, TableMeta};
 use krishiv_plan::analyzer::{CreateMode, NamespaceInfo, TableInfo};
@@ -34,7 +36,7 @@ use super::{
     key_of, quoted, rest_auth, rest_caller, table::EmbeddedLocations, unsupported, writes,
 };
 use crate::location::{LocationPolicy, RemoteLocationPolicy};
-use crate::unity::catalog::UnityRouted;
+use crate::unity::catalog::{UnityFormat, UnityRouted};
 use crate::unity::{UnityCatalog, UnityConfig, UnityTable};
 
 /// Builds `unity` catalogs over Krishiv's Unity Catalog client.
@@ -390,6 +392,21 @@ impl CallerCatalog for UnityDeclared {
                     "time travel on the Unity catalog `{}`",
                     self.name
                 )));
+            }
+            if table.format == UnityFormat::Lance {
+                // The session reads the dataset with its own credentials, never with UC's.
+                if self
+                    .vended_access(caller, &schema, &relation, &table, VendedOp::Read)
+                    .is_some()
+                {
+                    return Err(KrishivCatalogTableUnsupported {
+                        catalog: quoted(&self.name),
+                        relation_name: relation,
+                        feature: "a Lance table read with vended credentials".to_owned(),
+                    }
+                    .into());
+                }
+                return Ok(Some(LoadedDeclared::lance(table.meta, table.location)));
             }
             Ok(Some({
                 let meta = table.meta.clone();

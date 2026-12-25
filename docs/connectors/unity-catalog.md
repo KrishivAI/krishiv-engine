@@ -14,8 +14,12 @@ a declaration of this type and names the type.
 
 **What to do instead, without it.** Read the table's storage location directly with the [object store](object-stores.md) settings, or export it to Delta or Parquet.
 
-**Lance tables.** A table registered with the property `table_type=lance` is refused, naming the table and the format. Its registered
-`data_source_format` (`TEXT`, by the Lance convention) does not describe its files.
+## Lance tables
+
+Unity Catalog has no Lance format, so lance-spark registers a Lance table as a `TEXT` table with the property `table_type=lance`. Krishiv
+goes by the property (in any case) and reads the Lance dataset at the table's `storage_location`, with the dataset's columns. It is read only,
+needs a build with the Lance reader, and uses the session's own object-store settings: a table that would need credentials from Unity
+Catalog is refused by name.
 
 ## Known limits of DDL
 

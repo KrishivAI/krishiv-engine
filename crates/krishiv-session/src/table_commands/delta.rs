@@ -15,6 +15,7 @@
 //! on a `CREATE` over an existing table: delta-spark compares them with the log's
 //! configuration, a rule no probe has pinned yet.
 
+use super::located::{keep_not_null, schema_differences};
 use super::*;
 use crate::delta::DELTA;
 
@@ -35,32 +36,6 @@ pub(crate) fn delta_write_refused(table: String, operation: &str) -> KrishivErro
 /// Whether `table` is a Delta table.
 pub(crate) fn is_delta_table(table: &CatalogTable) -> bool {
     table.provider.eq_ignore_ascii_case(DELTA)
-}
-
-/// Spark's `typeName` of a column type, as delta-spark's schema differences print it.
-fn type_name(t: &DataType) -> String {
-    t.type_name()
-}
-
-/// `NOT NULL` on the declared columns of `t` (its column list, then its typed `PARTITIONED BY`
-/// columns, as [`Session::declared_columns`] lists them): a Delta table keeps it, where a file
-/// source's columns are all nullable.
-pub(super) fn keep_not_null(
-    declared: &mut [StoreColumn],
-    t: &CreateTable,
-    typed_partitions: &[&krishiv_sql::ast::PartitionColumn],
-) {
-    let not_null = t
-        .elements
-        .iter()
-        .filter_map(|e| match e {
-            krishiv_sql::ast::TableElement::Column(def) => Some(def.not_null),
-            _ => None,
-        })
-        .chain(typed_partitions.iter().map(|c| c.not_null));
-    for (c, not_null) in declared.iter_mut().zip(not_null) {
-        c.nullable = !not_null;
-    }
 }
 
 /// Whether `path` is absolute as Hadoop's `Path.isAbsolute` reads it: a leading `/`, or a URI
@@ -100,75 +75,7 @@ pub(super) fn log_field(c: &StoreColumn) -> arrow_schema::Field {
     field.with_data_type(data_type).with_metadata(metadata)
 }
 
-/// `SchemaUtils.reportDifferences(existing, specified)` for top-level columns: missing and
-/// additional fields by exact name, then for each common field its nullability and type
-/// differences. delta-spark lists the missing and additional fields in its set's order; here they
-/// are in the schema's order (a known difference).
-fn schema_differences(existing: &[TableColumn], specified: &[StoreColumn]) -> Vec<String> {
-    let find_specified = |n: &str| specified.iter().find(|c| c.name == n);
-    let find_existing = |n: &str| existing.iter().find(|c| c.name == n);
-    let missing: Vec<&str> = existing
-        .iter()
-        .filter(|c| find_specified(&c.name).is_none())
-        .map(|c| c.name.as_str())
-        .collect();
-    let additional: Vec<&str> = specified
-        .iter()
-        .filter(|c| find_existing(&c.name).is_none())
-        .map(|c| c.name.as_str())
-        .collect();
-    let mut out = Vec::new();
-    if !missing.is_empty() {
-        out.push(format!(
-            "- Specified schema is missing field(s): {}",
-            missing.join(", ")
-        ));
-    }
-    if !additional.is_empty() {
-        out.push(format!(
-            "- Specified schema has additional field(s): {}",
-            additional.join(", ")
-        ));
-    }
-    let non = |nullable: bool| if nullable { "" } else { "non-" };
-    for s in specified {
-        let Some(e) = find_existing(&s.name) else {
-            continue;
-        };
-        if e.nullable != s.nullable {
-            out.push(format!(
-                "- Field {} is {}nullable in specified schema but {}nullable in existing schema.",
-                s.name,
-                non(s.nullable),
-                non(e.nullable)
-            ));
-        }
-        if e.data_type != s.data_type {
-            out.push(format!(
-                "- Specified type for {} is different from existing schema:\n  Specified: {}\n  \
-                 Existing:  {}",
-                s.name,
-                type_name(&s.data_type),
-                type_name(&e.data_type)
-            ));
-        }
-    }
-    out
-}
-
 impl Session {
-    /// Asks `SELECT` on the Delta table root `path` before its log is read: qualified against the
-    /// working directory, then a local root through [`Self::authorize_path`] (the canonical path,
-    /// links resolved: stricter than a plain read by path, whose text is asked as written) and an
-    /// object-store root as its qualified path, as [`Self::authorize_location`] asks `CREATE`.
-    /// Returns the qualified text the table is opened with.
-    async fn authorize_delta_root(&self, path: &str) -> Result<String, KrishivError> {
-        let qualified = self.qualify_path(path)?;
-        self.authorize_qualified_root(&qualified, &[Privilege::Select], StatementClass::Ddl)
-            .await?;
-        Ok(qualified)
-    }
-
     /// `CREATE TABLE t [(columns)] USING delta [PARTITIONED BY (..)] LOCATION 'p'`: registers the
     /// Delta table at `p`, whose columns and partitioning come from its log. A column list or a
     /// partitioning that differs from the log's is delta-spark's error.
@@ -204,7 +111,7 @@ impl Session {
         // The location is read before it is registered.
         match table.location.to_str() {
             Some(text) => {
-                self.authorize_delta_root(text).await?;
+                self.authorize_read_root(text).await?;
             }
             // Refused there, audited, before the policy is asked.
             None => {
@@ -687,7 +594,7 @@ impl Session {
         let Some(path) = path_key.and_then(|k| options.remove(&k)) else {
             return Err(unsupported("a Delta temporary view without a path"));
         };
-        let qualified = self.authorize_delta_root(&path).await?;
+        let qualified = self.authorize_read_root(&path).await?;
         let source = krishiv_plan::ReadSource::files(
             DELTA,
             vec![OptionValue::from_user("path", qualified)],
