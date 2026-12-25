@@ -163,14 +163,12 @@ impl IcebergMetadata {
     pub fn resolve_read(&self, version: &VersionSpec) -> Result<IcebergRead, KrishivError> {
         let snapshot = self.snapshot(version)?;
         let pin = snapshot.snapshot_id.map(|id| {
-            let own = self
-                .0
-                .snapshot_by_id(id)
-                .and_then(|s| s.schema_id())
-                .unwrap_or_else(|| self.0.current_schema_id());
+            // A snapshot that records no schema id is pinned with the schema resolved now:
+            // the current schema may have moved when the pin is opened again.
+            let recorded = self.0.snapshot_by_id(id).and_then(|s| s.schema_id());
             Pin {
                 version: TableVersion(id),
-                schema_id: (snapshot.schema_id != own).then_some(snapshot.schema_id),
+                schema_id: (recorded != Some(snapshot.schema_id)).then_some(snapshot.schema_id),
             }
         });
         let canonical = match (version, snapshot.snapshot_id) {

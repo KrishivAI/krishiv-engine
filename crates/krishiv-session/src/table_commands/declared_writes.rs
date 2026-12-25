@@ -63,10 +63,12 @@ pub(crate) enum DeclaredMode<'a> {
 
 /// The condition `INSERT OVERWRITE .. PARTITION (k = v, ..)` replaces the rows of, as SQL text.
 /// Each value is a literal of its column's type: a cast in the filter would not translate to the
-/// table's own.
+/// table's own. With `escaped_strings` (`spark.sql.parser.escapedStringLiterals`) a literal is
+/// read as written, so a value is not escaped, and one that cannot be quoted so is refused.
 fn static_condition(
     columns: &[TableColumn],
     statics: &[(String, String)],
+    escaped_strings: bool,
 ) -> Result<String, KrishivError> {
     let mut parts = Vec::with_capacity(statics.len());
     for (key, value) in statics {
@@ -75,21 +77,33 @@ fn static_condition(
             parts.push(format!("{name} IS NULL"));
             continue;
         }
-        let text = || format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"));
+        let text = || {
+            if !escaped_strings {
+                let value = value.replace('\\', "\\\\").replace('\'', "\\'");
+                return Ok(format!("'{value}'"));
+            }
+            if value.contains('\'') || value.ends_with('\\') {
+                return Err(unsupported(
+                    "a value holding a quote or backslash under \
+                     spark.sql.parser.escapedStringLiterals",
+                ));
+            }
+            Ok(format!("'{value}'"))
+        };
         let data_type = columns
             .iter()
             .find(|c| c.name == *key)
             .map(|c| &c.data_type);
         let literal = match data_type {
-            Some(DataType::String) => text(),
+            Some(DataType::String) => text()?,
             Some(DataType::Boolean | DataType::Integer) => value.clone(),
             Some(DataType::Byte) => format!("{value}Y"),
             Some(DataType::Short) => format!("{value}S"),
             Some(DataType::Long) => format!("{value}L"),
             Some(DataType::Decimal(_)) => format!("{value}BD"),
-            Some(DataType::Date) => format!("DATE {}", text()),
-            Some(DataType::Timestamp) => format!("TIMESTAMP {}", text()),
-            Some(DataType::TimestampNtz) => format!("TIMESTAMP_NTZ {}", text()),
+            Some(DataType::Date) => format!("DATE {}", text()?),
+            Some(DataType::Timestamp) => format!("TIMESTAMP {}", text()?),
+            Some(DataType::TimestampNtz) => format!("TIMESTAMP_NTZ {}", text()?),
             _ => {
                 return Err(unsupported(
                     "INSERT OVERWRITE ... PARTITION with a static value of this column type",
@@ -677,6 +691,8 @@ impl Session {
             analysis.env.analysis.conf.case_sensitive,
         )?;
         let key = DeclaredKey::of(&loaded.meta);
+        // As written, so that a condition may qualify a column by the branch's name.
+        let written = krishiv_common::names::quote_parts(&target.written);
         let catalog = &analysis.env.catalog;
         catalog.open_write_target(&key).await?;
         let provider = catalog.declared_provider(&key).ok_or_else(|| {
@@ -688,12 +704,13 @@ impl Session {
         let mode = match insert {
             DeclaredMode::Append => WriteMode::Append,
             DeclaredMode::Replace(condition) => {
-                WriteMode::OverwriteByFilter(self.overwrite_filter(&quoted, condition).await?)
+                WriteMode::OverwriteByFilter(self.overwrite_filter(&written, condition).await?)
             }
             _ if !dynamic && statics.is_empty() => WriteMode::Truncate,
             _ if !dynamic => {
-                let condition = static_condition(&loaded.meta.columns, statics)?;
-                WriteMode::OverwriteByFilter(self.overwrite_filter(&quoted, &condition).await?)
+                let escaped = self.query_env().parser.escaped_string_literals;
+                let condition = static_condition(&loaded.meta.columns, statics, escaped)?;
+                WriteMode::OverwriteByFilter(self.overwrite_filter(&written, &condition).await?)
             }
             _ => match provider.partitioning() {
                 // A truncate would drop the partitions the rows do not reach.

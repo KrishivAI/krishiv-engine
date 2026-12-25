@@ -1486,7 +1486,8 @@ pub(crate) fn batch_bytes(batch: &RecordBatch) -> usize {
 
 /// The table names (last parts, as [`name_key`] gives them) the resolved `plan` reads, for
 /// [`RelationCache::invalidate_table`] and [`RelationCache::forget_view`]: every scan's
-/// table, subquery plans included.
+/// table, subquery plans included. A branch read (`t.branch_b`) is a read of `t` too, so
+/// that its pin stays in the cache key and writes to `t` clear it.
 pub(crate) fn read_tables(plan: &Arc<LogicalPlan>, case_sensitive: bool) -> Vec<String> {
     enum Step<'a> {
         Plan(&'a Arc<LogicalPlan>),
@@ -1504,6 +1505,11 @@ pub(crate) fn read_tables(plan: &Arc<LogicalPlan>, case_sensitive: bool) -> Vec<
                     && let Some(last) = name.last()
                 {
                     out.push(name_key(last, case_sensitive).into_owned());
+                    if last.to_ascii_lowercase().starts_with("branch_")
+                        && let Some(table) = name.iter().rev().nth(1)
+                    {
+                        out.push(name_key(table, case_sensitive).into_owned());
+                    }
                 }
                 p.for_each_child(&mut |c| stack.push(Step::Plan(c)));
                 p.for_each_expr(&mut |e| stack.push(Step::Expr(e)));
