@@ -19,7 +19,7 @@ use krishiv_session::agent::{
     DEFAULT_MAX_CELL_CHARS, DEFAULT_MAX_ROWS, ErrorSource, cell, escape_text, render_batches,
     render_counted, render_error, render_estimate, render_stopped_counted, session_zone,
 };
-use krishiv_session::{PathPrefixPolicy, Principal, Session, StreamRegistry};
+use krishiv_session::{PathPrefixPolicy, Principal, QueryOptions, Session, StreamRegistry};
 use krishiv_sql::ParserOptions;
 use serde_json::{Map, Value};
 use tokio::sync::Semaphore;
@@ -780,7 +780,10 @@ impl Tools {
         // exists: the deadline covers that too, and dropping the future
         // cancels the query.
         let prepared = async {
-            let df = session.sql(sql).await?;
+            let (traceparent, baggage) = INBOUND_TRACE.try_with(Clone::clone).unwrap_or_default();
+            let options =
+                QueryOptions::new().inbound_trace(traceparent.as_deref(), baggage.as_deref());
+            let df = session.sql_with(sql, options).await?;
             let schema = df.schema().await?;
             let stream = df.execute_stream().await?;
             Ok::<_, KrishivError>((df, schema, stream))
@@ -1224,6 +1227,12 @@ struct Skipped {
 struct DataDir {
     tables: Vec<(String, String)>,
     skipped: Vec<Skipped>,
+}
+
+tokio::task_local! {
+    /// The `traceparent` and `baggage` of the request `_meta` this call answers. Client input: the
+    /// session validates them, and they only label the query event and history (ML-E1).
+    pub(crate) static INBOUND_TRACE: (Option<String>, Option<String>);
 }
 
 /// A fresh session: its policy confines file reads to `data` and, once the

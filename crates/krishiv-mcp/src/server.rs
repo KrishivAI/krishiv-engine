@@ -26,7 +26,7 @@ use rmcp::service::{RequestContext, RoleServer, RunningService, ServerInitialize
 use rmcp::{ErrorData as McpError, ServerHandler, ServiceExt};
 
 use crate::protocol::{PINNED_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS};
-use crate::tools::{McpConfig, Tools, definitions};
+use crate::tools::{INBOUND_TRACE, McpConfig, Tools, definitions};
 
 /// Name this server reports in `initialize` results.
 pub const SERVER_NAME: &str = "krishiv-mcp";
@@ -168,23 +168,32 @@ impl ServerHandler for KrishivMcpServer {
             return dispatch_tool(name);
         };
         let args = request.arguments.unwrap_or_default();
+        let text = |key: &str| context.meta.get(key)?.as_str().map(str::to_owned);
+        let trace = (text("traceparent"), text("baggage"));
         let token = context
             .meta
             .get_progress_token()
             .filter(|_| crate::progress::TOOLS.contains(&name));
         let answer = match token {
-            None => Box::pin(tools.call(name, &args)).await,
+            None => {
+                INBOUND_TRACE
+                    .scope(trace, Box::pin(tools.call(name, &args)))
+                    .await
+            }
             Some(token) => {
                 let peer = context.peer;
-                crate::progress::report(Box::pin(tools.call(name, &args)), |progress, message| {
-                    let param = ProgressNotificationParam::new(token.clone(), progress)
-                        .with_message(message);
-                    let peer = peer.clone();
-                    // A client that has gone away is not the query's error.
-                    async move {
-                        let _ = peer.notify_progress(param).await;
-                    }
-                })
+                crate::progress::report(
+                    Box::pin(INBOUND_TRACE.scope(trace, tools.call(name, &args))),
+                    |progress, message| {
+                        let param = ProgressNotificationParam::new(token.clone(), progress)
+                            .with_message(message);
+                        let peer = peer.clone();
+                        // A client that has gone away is not the query's error.
+                        async move {
+                            let _ = peer.notify_progress(param).await;
+                        }
+                    },
+                )
                 .await
             }
         };
@@ -352,6 +361,48 @@ mod tests {
                 return read;
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_callers_traceparent_reaches_the_query_history() {
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let server = KrishivMcpServer::with_tools(McpConfig::new(dir.path()));
+        let (near, far) = tokio::io::duplex(1 << 16);
+        let serving = tokio::spawn(async move {
+            server
+                .serve(tokio::io::split(far))
+                .await
+                .unwrap()
+                .waiting()
+                .await
+        });
+        let mut client = tokio::io::BufReader::new(near);
+        let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "t", "version": "0"}}});
+        exchange(&mut client, init, 1).await;
+        client
+            .get_mut()
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+            .await
+            .unwrap();
+
+        let trace = "4bf92f3577b34da6a3ce929d0e0e4736";
+        let call = |id: u64, sql: &str, meta: serde_json::Value| {
+            json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {
+                "name": "run_query", "arguments": {"sql": sql}, "_meta": meta}})
+        };
+        let meta = json!({"traceparent": format!("00-{trace}-00f067aa0ba902b7-01")});
+        exchange(&mut client, call(2, "SELECT 1", meta), 2).await;
+        let history = "SELECT client_trace_id FROM system.query.history \
+                       WHERE client_trace_id IS NOT NULL";
+        let read = exchange(&mut client, call(3, history, json!({})), 3).await;
+        let result = read.last().unwrap();
+        assert_eq!(result["result"]["isError"], false, "{result}");
+        assert!(result.to_string().contains(trace), "{result}");
+        serving.abort();
     }
 
     #[tokio::test]
