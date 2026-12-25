@@ -152,7 +152,7 @@ impl PaimonFiles {
                 ctx: sched.context(),
                 stores_of: StoresOf::Opened { origin, id },
                 root,
-                elsewhere: Arc::new(|_: &str| false),
+                elsewhere: Arc::new(|_: &str, _| false),
                 stores: Mutex::default(),
             }),
         })

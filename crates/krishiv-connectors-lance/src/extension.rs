@@ -276,6 +276,38 @@ pub(crate) fn encode(column: &ArrayRef, field: &Field) -> Result<ArrayRef, Krish
     })
 }
 
+/// Checks that the rows of `column` marked in `rewritten` can be stored again as `field` unchanged.
+///
+/// Another program may have stored a JSON number as a decimal, and [`encode`] makes it a float.
+///
+/// # Errors
+/// `KRISHIV_INVALID_ARROW_DATA` for a JSON number that would lose digits.
+pub(crate) fn check_rewritten(
+    column: &ArrayRef,
+    field: &Field,
+    rewritten: &[bool],
+) -> Result<(), KrishivError> {
+    walk(column, field, Some(rewritten), &|array, kind, live| {
+        if kind == Kind::Jsonb {
+            let text = arrow_cast::cast(array, &ArrowType::Utf8View)
+                .map_err(|e| internal(&format!("checking a JSON column: {e}")))?;
+            let rows = text.as_string_view();
+            if (0..rows.len()).any(|row| live(row) && !jsonb::keeps_numbers(rows.value(row))) {
+                return Err(KrishivInvalidArrowData {
+                    reason: format!(
+                        "the JSON column `{}` has a number with more digits than a 64-bit float \
+                         keeps in a row to be changed, and writing the row again would lose them",
+                        field.name()
+                    ),
+                }
+                .into());
+            }
+        }
+        Ok(Arc::clone(array))
+    })
+    .map(|_| ())
+}
+
 /// Turns the values of one extension column: the array, its kind, and which rows hold a value
 /// that counts (not null, and not below a null).
 type Leaf<'a> =

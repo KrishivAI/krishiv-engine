@@ -53,7 +53,7 @@ async fn open_folder(folder: &Path, options: &[(&str, &str)]) -> Result<PaimonTa
         registry(),
         BTreeMap::new(),
         &url::Url::from_directory_path(folder).unwrap(),
-        Arc::new(|_| false),
+        Arc::new(|_, _| false),
         &PaimonReadOptions::parse(&options)?,
     )
     .await

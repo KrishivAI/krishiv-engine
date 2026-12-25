@@ -5,6 +5,7 @@
 
 use arrow_array::RecordBatch;
 use arrow_array::cast::AsArray;
+use arrow_schema::DataType;
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_session::Session;
@@ -43,16 +44,19 @@ fn names(rows: &[RecordBatch]) -> Vec<String> {
     schema.fields().iter().map(|f| f.name().clone()).collect()
 }
 
+/// The strings of column `at` of `batch`, whichever Arrow string type holds them.
+fn strings(batch: &RecordBatch, at: usize) -> Vec<Option<String>> {
+    let column = arrow_cast::cast(batch.column(at), &DataType::Utf8).unwrap();
+    let values = column.as_string::<i32>().iter();
+    values.map(|v| v.map(str::to_owned)).collect()
+}
+
 /// The comment `DESCRIBE` prints for `column` of `t`.
 fn comment(s: &Session, column: &str) -> Option<String> {
     sql(s, "DESCRIBE TABLE t").unwrap().iter().find_map(|b| {
-        let (names, comments) = (b.column(0).as_string::<i32>(), b.column(2));
-        let at = names.iter().position(|n| n == Some(column))?;
-        comments
-            .as_string::<i32>()
-            .iter()
-            .nth(at)?
-            .map(str::to_owned)
+        let names = strings(b, 0);
+        let at = names.iter().position(|n| n.as_deref() == Some(column))?;
+        strings(b, 2).swap_remove(at)
     })
 }
 
@@ -110,10 +114,9 @@ fn comments_and_properties_change() {
         .unwrap()
         .iter()
         .flat_map(|b| {
-            let (keys, values) = (b.column(0).as_string::<i32>(), b.column(1));
-            keys.iter()
-                .zip(values.as_string::<i32>())
-                .filter_map(|(k, v)| Some((k?.to_owned(), v?.to_owned())))
+            let pairs = strings(b, 0).into_iter().zip(strings(b, 1));
+            pairs
+                .filter_map(|(k, v)| Some((k?, v?)))
                 .collect::<Vec<_>>()
         })
         .collect();

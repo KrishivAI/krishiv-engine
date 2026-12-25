@@ -97,7 +97,7 @@ fn only_known_storage_is_mapped() {
 
 #[test]
 fn json_goes_both_ways() {
-    let rows = [Some(r#"{"a":[1,null]}"#), None, Some("1.50")];
+    let rows = [Some(r#"{"a":[1,null]}"#), None, Some("1.5")];
     let read = decode(&jsonb_of(&rows), &json("j")).unwrap();
     assert_eq!(read.data_type(), &ArrowType::Utf8View);
     let owned: Vec<_> = rows.iter().map(|t| t.map(str::to_owned)).collect();
@@ -186,4 +186,19 @@ fn broken_wkb_is_spark_s_error() {
     let stored: ArrayRef = Arc::new(LargeBinaryArray::from(vec![&b"\x01\x01"[..]]));
     let error = decode(&stored, &wkb_field("")).unwrap_err();
     assert_eq!(error.error_class(), ErrorClass::WkbParseError);
+}
+
+#[test]
+fn a_rewritten_row_may_not_lose_digits_of_a_json_number() {
+    let long = r#"{"a":0.1234567890123456789}"#;
+    let column: ArrayRef = Arc::new(StringArray::from(vec![Some(long), Some("0.5"), None]));
+    let check = |rewritten: &[bool]| check_rewritten(&column, &json("j"), rewritten);
+    let error = check(&[true, true, true]).unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::KrishivInvalidArrowData);
+    assert!(error.to_string().contains("`j`"), "{error}");
+    // A row that is only inserted, or not written, is not a stored one.
+    check(&[false, true, true]).unwrap();
+    // Text is stored as it is.
+    let text = extension("j", ArrowType::Utf8, "arrow.json", "");
+    check_rewritten(&column, &text, &[true, true, true]).unwrap();
 }

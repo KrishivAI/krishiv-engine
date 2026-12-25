@@ -3,8 +3,9 @@
 //!
 //! The decoder is this crate's own: `lance-jsonb` trusts its input (it slices without checking
 //! lengths and takes strings as UTF-8 unchecked) and prints decimals through a 64-bit float. This
-//! one checks every length, and a decimal keeps its digits. Text is encoded by `lance-jsonb`, once
-//! a strict JSON parser has accepted it.
+//! one checks every length, and a stored decimal keeps its digits. Text is encoded by `lance-jsonb`,
+//! once a strict JSON parser has accepted it. As in every Lance writer, a number that is not a whole
+//! one of 64 bits is then stored as a 64-bit float.
 //!
 //! A value is a header (its kind and item count) and one entry (kind and length) per item, both
 //! big-endian 32-bit words, and then the items' bytes. An object has the entries of all its keys,
@@ -65,6 +66,68 @@ pub(crate) fn validate(text: &str) -> Result<(), Reason> {
     serde_json::from_str::<serde_json::Value>(text)
         .map(|_| ())
         .map_err(|_| "is not valid JSON")
+}
+
+/// Whether [`encode`] keeps the value of every number in the valid JSON `text`.
+pub(crate) fn keeps_numbers(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        let rest = bytes.get(at..).unwrap_or_default();
+        at += match byte {
+            b'"' => string_length(rest),
+            b'-' | b'0'..=b'9' => {
+                let length = rest
+                    .iter()
+                    .take_while(|b| matches!(b, b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E'))
+                    .count();
+                if !text.get(at..at + length).is_some_and(keeps_number) {
+                    return false;
+                }
+                length
+            }
+            _ => 1,
+        };
+    }
+    true
+}
+
+/// The length of the JSON string that `bytes` start with, quotes included.
+fn string_length(bytes: &[u8]) -> usize {
+    let mut escaped = false;
+    let inner = bytes.iter().skip(1).take_while(|&&b| {
+        let ends = b == b'"' && !escaped;
+        escaped = b == b'\\' && !escaped;
+        !ends
+    });
+    inner.count() + 2
+}
+
+fn keeps_number(number: &str) -> bool {
+    if number.parse::<i64>().is_ok() || number.parse::<u64>().is_ok() {
+        return true;
+    }
+    // A float prints with the fewest digits that name it, so other digits are another value.
+    number.parse::<f64>().is_ok_and(|float| {
+        float.is_finite() && significant(number) == significant(&format!("{float:e}"))
+    })
+}
+
+/// The digits of `number` without outer zeros, and the power of ten of the last one.
+fn significant(number: &str) -> Option<(String, i64)> {
+    let number = number.trim_start_matches('-');
+    let (mantissa, exponent) = number.split_once(['e', 'E']).unwrap_or((number, "0"));
+    let (whole, part) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = format!("{whole}{part}");
+    let kept = digits.trim_end_matches('0');
+    let value = kept.trim_start_matches('0');
+    if value.is_empty() {
+        return Some((String::new(), 0));
+    }
+    let zeros = i64::try_from(digits.len() - kept.len()).ok()?;
+    let scale = i64::try_from(part.len()).ok()?;
+    let power = exponent.parse::<i64>().ok()?.checked_add(zeros - scale)?;
+    Some((value.to_owned(), power))
 }
 
 fn value(bytes: &[u8], out: &mut Vec<u8>, depth: usize) -> Result<(), Reason> {
@@ -284,9 +347,49 @@ mod tests {
     }
 
     #[test]
-    fn a_decimal_keeps_its_digits() {
-        let text = "0.1234567890123456789012345";
-        assert_eq!(decode(&encode(text).unwrap()).as_deref(), Ok(text));
+    fn numbers_past_64_bits_are_stored_as_floats() {
+        for (text, read) in [
+            ("1.50", "1.5"),
+            ("0.1234567890123456789012345", "0.12345678901234568"),
+            ("1e3", "1000.0"),
+        ] {
+            assert_eq!(decode(&encode(text).unwrap()).as_deref(), Ok(read));
+        }
+    }
+
+    #[test]
+    fn numbers_a_float_does_not_hold_are_found() {
+        for kept in [
+            "0",
+            "-0.0",
+            "1.50",
+            "0.1",
+            "-0.005",
+            "1e3",
+            "1.0E+2",
+            "100000000000000000000",
+            "0.12345678901234568",
+            "18446744073709551615",
+            "-9223372036854775808",
+            r#"{"0.1234567890123456789":"a\\\"0.1234567890123456789","b":[1,2.5,null]}"#,
+            r#"["\\",1]"#,
+        ] {
+            assert!(keeps_numbers(kept), "{kept}");
+        }
+        for lost in [
+            "0.1234567890123456789",
+            "18446744073709551617",
+            "1e400",
+            "1e-400",
+            r#"["\\",0.1234567890123456789]"#,
+            r#"{"a":{"b":[1,12345678901234567.89]}}"#,
+        ] {
+            assert!(!keeps_numbers(lost), "{lost}");
+        }
+    }
+
+    #[test]
+    fn a_stored_decimal_keeps_its_digits() {
         let i64_scale = |v: i64, scale: u8| [&v.to_be_bytes()[..], &[scale]].concat();
         for (value, scale, expected) in [
             (-5, 3, "-0.005"),

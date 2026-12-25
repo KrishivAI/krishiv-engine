@@ -99,7 +99,12 @@ impl PaimonReads {
         let io = self.inputs.io.clone();
         let stores = Arc::clone(&self.inputs.stores);
         let options = options.clone();
-        let elsewhere = elsewhere(&self.inputs.config, self.inputs.confine)?;
+        let elsewhere = elsewhere(
+            &self.inputs.config,
+            self.inputs.confine,
+            &self.inputs.policy,
+            &self.inputs.principal,
+        )?;
         // On the I/O runtime, as the scan is. Boxed: its type is nested too deeply for the compiler
         // to prove `Send` from the query's own future.
         let open =

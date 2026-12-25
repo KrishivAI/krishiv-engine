@@ -7,38 +7,70 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 #[cfg(any(feature = "lance", feature = "paimon"))]
+use futures::FutureExt as _;
+#[cfg(any(feature = "lance", feature = "paimon"))]
 use krishiv_common::config::Config;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::PathLocator;
 use krishiv_io::StoreId;
-#[cfg(any(feature = "lance", feature = "paimon"))]
-use krishiv_plan::analyzer::AllowAll;
 use krishiv_plan::analyzer::TableColumn;
+#[cfg(any(feature = "lance", feature = "paimon"))]
+use krishiv_plan::analyzer::{AccessPolicy, AllowAll, Principal, Privilege, Securable, allowed};
 use krishiv_types::DataType;
 use url::Url;
 
 #[cfg(any(feature = "lance", feature = "paimon"))]
 use crate::access::PathPrefixPolicy;
 
-/// Whether a file outside a table's folder may be read.
+/// Whether a file outside a table's folder may be read, or changed when the second argument is set.
 #[cfg(any(feature = "lance", feature = "paimon"))]
-pub(crate) type Elsewhere = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+pub(crate) type Elsewhere = Arc<dyn Fn(&str, bool) -> bool + Send + Sync>;
 
-/// Which files outside a table's folder its metadata may lead to: every one, or when `confine`
-/// (a server) those `config`'s path settings allow a user to read.
+/// Which files outside a table's folder its metadata may lead to: in a server (`confine`) those
+/// `config`'s path settings allow a user's own path, else those `policy` allows `principal`, as if
+/// the query had named the file.
+///
+/// The check cannot wait, so a policy that does not answer at once refuses.
 ///
 /// # Errors
 /// A path setting that is not valid.
 #[cfg(any(feature = "lance", feature = "paimon"))]
-pub(crate) fn elsewhere(config: &Config, confine: bool) -> Result<Elsewhere, KrishivError> {
-    if !confine {
-        return Ok(Arc::new(|_: &str| true));
+pub(crate) fn elsewhere(
+    config: &Config,
+    confine: bool,
+    policy: &Arc<dyn AccessPolicy>,
+    principal: &Arc<Principal>,
+) -> Result<Elsewhere, KrishivError> {
+    if confine {
+        return by_settings(config);
     }
+    Ok(by_policy(Arc::clone(policy), Arc::clone(principal)))
+}
+
+/// The files `config`'s path settings allow.
+#[cfg(any(feature = "lance", feature = "paimon"))]
+fn by_settings(config: &Config) -> Result<Elsewhere, KrishivError> {
     let policy = PathPrefixPolicy::from_config(config, Arc::new(AllowAll))?;
-    Ok(Arc::new(move |place: &str| {
+    Ok(Arc::new(move |place: &str, _| {
         policy.allows(&OptionValue::Plain(place.to_owned()))
     }))
+}
+
+/// The files `policy` allows `principal` to read, or to change.
+#[cfg(any(feature = "lance", feature = "paimon"))]
+fn by_policy(policy: Arc<dyn AccessPolicy>, principal: Arc<Principal>) -> Elsewhere {
+    Arc::new(move |place: &str, write| {
+        let path = Securable::Path(OptionValue::Plain(place.to_owned()));
+        let privilege = if write {
+            Privilege::Modify
+        } else {
+            Privilege::Select
+        };
+        allowed(&*policy, &principal, &path, privilege)
+            .now_or_never()
+            .unwrap_or(false)
+    })
 }
 
 /// The store and root URL of the table of `format` (its name in messages) read from `paths`.
@@ -172,9 +204,17 @@ mod local_dir_path_tests {
 
 #[cfg(all(test, unix, any(feature = "lance", feature = "paimon")))]
 mod tests {
-    use krishiv_common::config::Config;
+    use std::sync::Arc;
 
-    use super::elsewhere;
+    use krishiv_common::config::Config;
+    use krishiv_common::error::KrishivError;
+    use krishiv_plan::analyzer::{
+        AccessDecision, AccessPolicy, AllowAll, BoxFuture, PolicyVersion, Principal, Privilege,
+        Securable,
+    };
+
+    use super::{by_policy, by_settings};
+    use crate::access::PathPrefixPolicy;
 
     #[test]
     fn a_server_reads_other_folders_only_where_the_path_settings_allow() {
@@ -192,9 +232,9 @@ mod tests {
         .unwrap()
         .0;
         let file = |p: &std::path::Path| format!("file:{}", p.join("a.lance").display());
-        let server = elsewhere(&config, true).unwrap();
-        assert!(server(&file(&allowed)));
-        assert!(server("s3://lake/data/a.lance"));
+        let server = by_settings(&config).unwrap();
+        assert!(server(&file(&allowed), false));
+        assert!(server("s3://lake/data/a.lance", false));
         for refused in [
             file(&secret),
             file(&link),
@@ -202,12 +242,65 @@ mod tests {
             "s3://lake/data2/a.lance".to_owned(),
             "s3://other/data/a.lance".to_owned(),
         ] {
-            assert!(!server(&refused), "{refused}");
+            assert!(!server(&refused, false), "{refused}");
         }
-        // No setting: nothing is allowed. Outside a server the user's own rights decide.
-        assert!(!elsewhere(&Config::default(), true).unwrap()(&file(
-            &allowed
-        )));
-        assert!(elsewhere(&config, false).unwrap()(&file(&secret)));
+        // No setting: nothing is allowed.
+        let server = by_settings(&Config::default()).unwrap();
+        assert!(!server(&file(&allowed), false));
+    }
+
+    /// Answers a question about reading, and about anything else never.
+    struct ReadsOnly;
+
+    impl AccessPolicy for ReadsOnly {
+        fn version(&self) -> PolicyVersion {
+            AllowAll.version()
+        }
+
+        fn check<'a>(
+            &'a self,
+            principal: &'a Principal,
+            securable: &'a Securable,
+            privilege: Privilege,
+        ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+            if privilege == Privilege::Select {
+                AllowAll.check(principal, securable, privilege)
+            } else {
+                Box::pin(std::future::pending())
+            }
+        }
+    }
+
+    #[test]
+    fn outside_a_server_the_sessions_policy_decides_about_other_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let allowed = dir.path().join("allowed");
+        std::fs::create_dir(&allowed).unwrap();
+        let link = allowed.join("link");
+        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+        let file = |p: &std::path::Path| format!("file:{}", p.join("a.lance").display());
+        let asked =
+            |policy: Arc<dyn AccessPolicy>| by_policy(policy, Arc::new(Principal::local_user()));
+
+        let all = asked(Arc::new(AllowAll));
+        let paths = PathPrefixPolicy::new([&allowed], Arc::new(AllowAll)).unwrap();
+        let paths = asked(Arc::new(paths));
+        for write in [false, true] {
+            assert!(all(&file(dir.path()), write));
+            assert!(all("s3://lake/a.lance", write));
+            assert!(paths(&file(&allowed), write));
+            for refused in [
+                file(dir.path()),
+                file(&link),
+                "s3://lake/a.lance".to_owned(),
+            ] {
+                assert!(!paths(&refused, write), "{refused}");
+            }
+        }
+
+        // A write is asked about as one, and a policy that has to wait refuses.
+        let reads = asked(Arc::new(ReadsOnly));
+        assert!(reads(&file(&allowed), false));
+        assert!(!reads(&file(&allowed), true));
     }
 }

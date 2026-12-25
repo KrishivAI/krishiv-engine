@@ -241,7 +241,7 @@ impl Resolver<'_> {
                     nullable,
                 },
                 qual: Arc::clone(qual),
-                source: None,
+                source: Some((GENERATED, Arc::from(name))),
                 duplicate: false,
             });
         }
@@ -285,6 +285,34 @@ impl Resolver<'_> {
         let mut rel = self.make(p.origin, node, out, &[]);
         self.with_metadata_column(&mut rel, metadata, &no_qual());
         rel
+    }
+
+    /// The columns of [`super::bind::Bindings::connectors`] entry `i`, read by `p`: a scan
+    /// without a qualifier, with fresh attributes. A connector has no file metadata column.
+    pub(super) fn connector(&mut self, p: &LogicalPlan, i: usize) -> Rel {
+        let bound = &self.b.connectors[i];
+        let out: Vec<Attr> = bound
+            .columns
+            .iter()
+            .map(|c| Attr {
+                col: BoundColumn {
+                    id: self.fresh(),
+                    name: c.name.clone(),
+                    data_type: c.data_type.clone(),
+                    nullable: c.nullable,
+                },
+                qual: no_qual(),
+                source: None,
+                duplicate: false,
+            })
+            .collect();
+        let node = PlanNode::Scan(Scan {
+            source: bound.source.clone(),
+            output: out.iter().map(|a| a.col.clone()).collect(),
+            version: None,
+            variant_requests: Vec::new(),
+        });
+        self.make(p.origin, node, out, &[])
     }
 
     /// A read of a local relation: a scan without a qualifier over the
@@ -1680,16 +1708,25 @@ const LANCE_COLUMNS: [(&str, DataType, bool); 5] = [
     ("_row_last_updated_at_version", DataType::Long, true),
 ];
 
-/// Whether `a` is the `_metadata` struct the analyzer generates for a file
-/// table, not a table column of that name (told by the provenance marker on
-/// its fields).
+/// The securable index in [`Attr::source`] of a hidden column that [`Resolver::with_metadata_column`]
+/// adds: no table has it, so reading the column records no table column.
+const GENERATED: usize = usize::MAX;
+
+/// Whether `a` is a hidden column the analyzer generates for a scan (`_metadata` of a file source,
+/// or one of [`LANCE_COLUMNS`]), not a table column of that name nor a key a `USING` join merged
+/// away.
 pub(super) fn is_generated_metadata(a: &Attr) -> bool {
-    a.col.name == METADATA_COLUMN
-        && matches!(&a.col.data_type, DataType::Struct(s)
-        if !s.fields().is_empty()
-            && s.fields().iter().all(|f| {
-                f.metadata().as_map().contains_key(crate::plan::GENERATED_METADATA_KEY)
-            }))
+    matches!(a.source, Some((GENERATED, _)))
+}
+
+/// The columns of `hidden` that `name` can read. A key a `USING` join merged away answers to a
+/// qualified name only, a generated column also to its bare name.
+pub(super) fn readable_hidden(hidden: &[Attr], name: &[String]) -> Vec<Attr> {
+    hidden
+        .iter()
+        .filter(|a| name.len() > 1 || is_generated_metadata(a))
+        .cloned()
+        .collect()
 }
 
 /// The `_metadata` struct: Spark's field names, types and order; `row_index`

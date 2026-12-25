@@ -62,6 +62,7 @@ use crate::runtime::EngineRuntime;
 use crate::sql_functions::{QueryFunctions, SqlFunctions};
 use crate::variables::SessionVariables;
 
+mod connectors;
 mod context;
 mod lifecycle;
 mod mode;
@@ -167,6 +168,8 @@ pub(crate) struct SessionState {
     pub(crate) python_runtime: Mutex<Option<Arc<dyn krishiv_exec::python_eval::UdfRuntime>>>,
     /// Where persisted Python UDFs are kept (a Connect server's catalog); none for a session alone.
     pub(crate) persisted_functions: Mutex<Option<Arc<dyn crate::python_udfs::PersistedFunctions>>>,
+    /// The connectors written against `krishiv-connector-sdk` this session knows (IE-11d, experimental).
+    pub(crate) connectors: Arc<krishiv_exec::connector::ConnectorRegistry>,
     /// The SQL-bodied functions the session defines.
     pub(crate) sql_functions: SqlFunctions,
     /// The process-wide part of the engine this session runs on.
@@ -675,6 +678,7 @@ impl Session {
             Statement::AccessControl(a) => Box::pin(self.exec_access_control(&a, &env)).await,
             Statement::Undrop(u) => Box::pin(self.exec_undrop(&u, &env)).await,
             Statement::ShowDropped(s) => Box::pin(self.exec_show_dropped(&s, &env)).await,
+            Statement::ShowIndexes(s) => Box::pin(self.exec_show_indexes(&s, &env)).await,
             Statement::AddResource(_) => Err(unsupported_statement("ADD JAR | FILE | ARCHIVE")),
             Statement::ListResource(_) => Err(unsupported_statement("LIST JAR | FILE | ARCHIVE")),
             Statement::Delete(d) => {
@@ -1249,34 +1253,9 @@ impl Session {
             )
             .with_nanos_types_known(self.state.profile >= SparkProfile::V4_3),
         );
-        let declared_paths = Arc::clone(&paths);
-        let paimon = Arc::new(crate::paimon::PaimonReads::new(
-            crate::paimon::PaimonInputs {
-                io: io.clone(),
-                paths: Arc::clone(&paths),
-                stores: Arc::clone(&stores),
-                runtime: self.state.runtime.executor.io_handle().clone(),
-                config: Arc::clone(&config),
-                confine: self.declared_catalogs().confines(),
-            },
-        ));
-        let lance = Arc::new(crate::lance::LanceReads::new(crate::lance::LanceInputs {
-            io: io.clone(),
-            paths: Arc::clone(&paths),
-            stores,
-            runtime: self.state.runtime.executor.io_handle().clone(),
-            config: Arc::clone(&config),
-            cache: Arc::clone(&self.state.runtime.lance),
-            confine: self.declared_catalogs().confines(),
-        }));
-        let delta = Arc::new(crate::delta::DeltaReads::new(crate::delta::DeltaInputs {
-            io: io.clone(),
-            paths,
-            runtime: self.state.runtime.executor.io_handle().clone(),
-            config: Arc::clone(&config),
-            cache: Arc::clone(&self.state.runtime.delta),
-            credential: self.state.principal.id(),
-        }));
+        let paimon = self.paimon_reads(&io, &paths, Arc::clone(&stores), &config);
+        let lance = self.lance_reads(&io, &paths, stores, &config);
+        let delta = self.delta_reads(&io, &paths, &config);
         let scans = FileScans {
             io: io.clone(),
             config: Arc::clone(&config),
@@ -1301,7 +1280,7 @@ impl Session {
         let declared = self.declared_catalogs().for_query(
             crate::catalog_registry::ScanInputs::new(
                 io.clone(),
-                declared_paths,
+                paths,
                 Arc::clone(&config),
                 scans.slots,
                 self.declared_stores(&config),
@@ -1402,6 +1381,10 @@ impl Session {
                 lance,
                 paimon,
             })),
+            connectors: Some(Arc::new(krishiv_exec::connector::ConnectorSchemas::new(
+                Arc::clone(&self.state.connectors),
+                krishiv_common::experimental::is_enabled(&config, "connectorSdk"),
+            ))),
             variables: Arc::clone(&variables),
             // `DataFrame::analyzed_for_metadata` / `schema_for_metadata` switch one analysis to
             // `Metadata`; every other analysis may run the plan.

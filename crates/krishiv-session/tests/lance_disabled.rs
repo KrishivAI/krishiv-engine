@@ -22,3 +22,29 @@ fn lance_is_not_a_data_source_without_the_feature() {
     assert_eq!(e.error_class(), ErrorClass::DataSourceNotFound, "{e}");
     assert_eq!(e.sql_state(), Some("42K02"));
 }
+
+#[test]
+fn index_statements_are_refused_by_name_without_the_feature() {
+    let s = Session::new().unwrap();
+    block_on(async {
+        s.sql("CREATE TABLE p (id INT) USING parquet")
+            .await?
+            .collect()
+            .await
+    })
+    .unwrap();
+    for (text, operation) in [
+        ("SHOW INDEXES FROM p", "SHOW INDEXES"),
+        (
+            "ALTER TABLE p CREATE INDEX i USING btree (id)",
+            "CREATE INDEX",
+        ),
+        ("ALTER TABLE p DROP INDEX i", "DROP INDEX"),
+        ("ALTER TABLE p OPTIMIZE INDEX i", "OPTIMIZE INDEX"),
+    ] {
+        let e = block_on(async { s.sql(text).await?.collect().await }).unwrap_err();
+        let class = ErrorClass::UnsupportedFeatureTableOperation;
+        assert_eq!(e.error_class(), class, "{text}: {e}");
+        assert!(e.to_string().contains(operation), "{text}: {e}");
+    }
+}

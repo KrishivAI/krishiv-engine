@@ -30,7 +30,7 @@ fn files(store: Arc<dyn ObjectStore>, root: &str) -> (Arc<IoScheduler>, FileIO) 
     let sched = IoScheduler::new(IoConfig::default());
     sched.register_store(StoreId::new("file"), store);
     let registry = registry();
-    let elsewhere = Arc::new(|place: &str| place.starts_with("file:/shared/"));
+    let elsewhere = Arc::new(|place: &str, _| place.starts_with("file:/shared/"));
     let files = PaimonFiles::new(sched.context(), registry, BTreeMap::new(), root, elsewhere);
     let io = files.file_io().unwrap();
     (sched, io)

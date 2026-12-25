@@ -614,6 +614,111 @@ AlterTable(
         span: 0..34,
     },
 )
+-- ALTER TABLE t ALTER COLUMN a TYPE BIGINT
+AlterTable(
+    AlterTable {
+        table: Parts(
+            ObjectName {
+                parts: [
+                    Ident {
+                        value: "t",
+                        quoted: false,
+                        span: 12..13,
+                    },
+                ],
+                span: 12..13,
+            },
+        ),
+        action: ChangeColumn {
+            name: Ident(
+                Ident {
+                    value: "a",
+                    quoted: false,
+                    span: 27..28,
+                },
+            ),
+            action: Type(
+                DataTypeSpec {
+                    kind: Primitive {
+                        name: "bigint",
+                        args: [],
+                    },
+                    collation: None,
+                    span: 34..40,
+                    nanos_types: false,
+                },
+            ),
+            span: 14..40,
+        },
+        span: 0..40,
+    },
+)
+-- ALTER TABLE t ALTER a FIRST
+AlterTable(
+    AlterTable {
+        table: Parts(
+            ObjectName {
+                parts: [
+                    Ident {
+                        value: "t",
+                        quoted: false,
+                        span: 12..13,
+                    },
+                ],
+                span: 12..13,
+            },
+        ),
+        action: ChangeColumn {
+            name: Ident(
+                Ident {
+                    value: "a",
+                    quoted: false,
+                    span: 20..21,
+                },
+            ),
+            action: First,
+            span: 14..27,
+        },
+        span: 0..27,
+    },
+)
+-- ALTER TABLE t ALTER COLUMN a AFTER b
+AlterTable(
+    AlterTable {
+        table: Parts(
+            ObjectName {
+                parts: [
+                    Ident {
+                        value: "t",
+                        quoted: false,
+                        span: 12..13,
+                    },
+                ],
+                span: 12..13,
+            },
+        ),
+        action: ChangeColumn {
+            name: Ident(
+                Ident {
+                    value: "a",
+                    quoted: false,
+                    span: 27..28,
+                },
+            ),
+            action: After(
+                Ident(
+                    Ident {
+                        value: "b",
+                        quoted: false,
+                        span: 35..36,
+                    },
+                ),
+            ),
+            span: 14..36,
+        },
+        span: 0..36,
+    },
+)
 -- ALTER TABLE t SET TBLPROPERTIES ('yes' = 'no')
 AlterTable(
     AlterTable {

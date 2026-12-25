@@ -84,6 +84,9 @@ AlterTable::SetPartitionLocation	DDL	ALTER TABLE t PARTITION (p = 1) SET LOCATIO
 AlterTable::RecoverPartitions	DDL	ALTER TABLE t RECOVER PARTITIONS
 AlterTable::CreateRef	DDL	ALTER TABLE t CREATE BRANCH b
 AlterTable::DropRef	DDL	ALTER TABLE t DROP TAG x
+AlterTable::CreateIndex	DDL	ALTER TABLE t CREATE INDEX i USING btree (id)
+AlterTable::DropIndex	DDL	ALTER TABLE t DROP INDEX i
+AlterTable::OptimizeIndex	DDL	ALTER TABLE t OPTIMIZE INDEX i
 AlterView::SetQuery	DDL	ALTER VIEW v AS SELECT 1
 AlterView::SetSchemaBinding	DDL	ALTER VIEW v WITH SCHEMA BINDING
 AlterView::SetTblProperties	DDL	ALTER VIEW v SET TBLPROPERTIES ('k' = 'v')
@@ -162,3 +165,4 @@ AccessControl	READ	SHOW GRANTS
 AccessControl	READ	SHOW GRANTS ON SCHEMA s TO user:ana
 Undrop	DDL	UNDROP TABLE c.s.t WITH ID 'abc'
 ShowDropped	READ	SHOW TABLES DROPPED IN c.s
+ShowIndexes	READ	SHOW INDEXES FROM c.s.t

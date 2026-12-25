@@ -8,6 +8,10 @@
 //! `ignore` make a missing table; `append` and `overwrite` fail there. Both match columns by name
 //! with Spark's store assignment, so an `overwrite` keeps the table's columns, and its older
 //! versions.
+//!
+//! `INSERT INTO` and `INSERT OVERWRITE` of a declared table, `insertInto` and
+//! `writeTo(..).append()` end here too ([`Session::insert_lance`]), with their rows already
+//! matched to the table's columns.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -29,7 +33,7 @@ use super::assign::{
 use crate::dataframe::{Analysis, DataFrame};
 use crate::functions::{col, lit_null};
 use crate::lance::LANCE;
-use crate::session::Session;
+use crate::session::{QueryEnv, Session};
 use crate::store::{CatalogTable, StoreColumn, TableLayout};
 
 /// The read of the Lance table at the qualified `path`, with the write's options: its store may
@@ -57,6 +61,15 @@ fn refuse_read_only(options: &BTreeMap<String, OptionValue>) -> Result<(), Krish
         }
     }
     Ok(())
+}
+
+/// The options a write request carries: a secret one reaches the store through the table's
+/// location, never the request.
+fn plain(options: &BTreeMap<String, OptionValue>) -> BTreeMap<String, String> {
+    options
+        .iter()
+        .filter_map(|(k, v)| Some((k.clone(), v.as_plain()?.to_owned())))
+        .collect()
 }
 
 /// The folder and the last part of the qualified `path`, as Spark names a table by path: the
@@ -174,11 +187,7 @@ impl Session {
         );
         let relation = crate::call::quote_all(&[folder, name]);
         let shown = format!("`{LANCE}`.{relation}");
-        // A secret option reaches the store through the table's location, never the request.
-        let plain: BTreeMap<String, String> = options
-            .iter()
-            .filter_map(|(k, v)| Some((k.clone(), v.as_plain()?.to_owned())))
-            .collect();
+        let plain = plain(options);
         let Some(columns) = env.catalog.lance().existing_columns(&source).await? else {
             return match mode {
                 SaveMode::ErrorIfExists | SaveMode::Ignore => {
@@ -193,15 +202,7 @@ impl Session {
         };
         // A write whose key the table already records writes nothing and succeeds, under any save
         // mode, as a Delta save does: the retry of a keyed `errorifexists` save must not fail.
-        let mut keyed = plain.clone();
-        super::row_level::apply_idempotency_key(&env.config, &mut keyed)?;
-        if let Some(key) = krishiv_exec::planner::idempotency_key_option(&keyed)
-            && env
-                .catalog
-                .lance()
-                .has_idempotency_key(&source, key)
-                .await?
-        {
+        if self.already_written(&env, &source, &plain).await? {
             return Ok(());
         }
         let mode = match mode {
@@ -265,6 +266,53 @@ impl Session {
         let a = rows.action_analysis().await?;
         self.run_lance_write(&a, scan, WriteMode::Append, options, shown)
             .await
+    }
+
+    /// Writes the rows of `df`, whose columns are those of the declared Lance `table`, after its
+    /// rows or in their place, as one version. A write whose idempotency key the table already
+    /// records writes nothing.
+    ///
+    /// # Errors
+    /// A refused option, and whatever the query or the commit fails with.
+    pub(super) async fn insert_lance(
+        &self,
+        table: &CatalogTable,
+        df: &DataFrame,
+        overwrite: bool,
+        options: &BTreeMap<String, OptionValue>,
+        shown: &str,
+    ) -> Result<(), KrishivError> {
+        refuse_read_only(options)?;
+        let source = crate::catalog::table_source(table);
+        let options = plain(options);
+        let a = df.action_analysis().await?;
+        if self.already_written(&a.env, &source, &options).await? {
+            return Ok(());
+        }
+        let columns = a.env.catalog.lance().columns(&source).await?;
+        let mode = if overwrite {
+            WriteMode::Truncate
+        } else {
+            WriteMode::Append
+        };
+        self.run_lance_write(&a, target_scan(source, &columns), mode, options, shown)
+            .await
+    }
+
+    /// Whether the table `source` reads already records the idempotency key of a write with
+    /// `options` (its own, or the session's).
+    async fn already_written(
+        &self,
+        env: &QueryEnv,
+        source: &ReadSource,
+        options: &BTreeMap<String, String>,
+    ) -> Result<bool, KrishivError> {
+        let mut keyed = options.clone();
+        super::row_level::apply_idempotency_key(&env.config, &mut keyed)?;
+        match krishiv_exec::planner::idempotency_key_option(&keyed) {
+            Some(key) => env.catalog.lance().has_idempotency_key(source, key).await,
+            None => Ok(false),
+        }
     }
 
     /// Writes the rows of `df` into the existing Lance table `table`, after its rows or in their

@@ -25,7 +25,7 @@ use krishiv_types::stream::{EpochId, QueryId, SinkId};
 use lance_core::Error;
 use lance_table::format::Fragment;
 use lance_table::io::commit::ConditionalPutCommitHandler;
-use lance_table::transaction::{Operation, Transaction};
+use lance_table::transaction::{Operation, TransactionBuilder};
 use lance_table_runtime::commit::CommitDestination;
 use lance_table_runtime::{CommitBuilder, Table};
 use tokio::runtime::Handle;
@@ -192,17 +192,17 @@ impl Inner {
         };
         let fragments = staged.into_iter().flat_map(|(_, s)| s.fragments).collect();
         let value = mark(key.query_id, &key.sink_id, key.c);
+        // On the transaction: the commit's own properties are not those `execute` compares.
+        let properties = HashMap::from([(EPOCH_PROPERTY.to_owned(), value)]);
+        let transaction = TransactionBuilder::new(read_version, Operation::Append { fragments })
+            .transaction_properties(Some(Arc::new(properties)))
+            .build();
         let session = table.session();
         let result = CommitBuilder::new(CommitDestination::Table(Arc::new(table)))
             .with_session(session)
             .with_commit_handler(Arc::new(ConditionalPutCommitHandler))
-            .with_transaction_properties(HashMap::from([(EPOCH_PROPERTY.to_owned(), value)]))
             .with_append_idempotency_property(EPOCH_PROPERTY)
-            .execute(Transaction::new(
-                read_version,
-                Operation::Append { fragments },
-                None,
-            ))
+            .execute(transaction)
             .await;
         match result {
             Ok(_) => Ok(StreamCommitOutcome::Committed),

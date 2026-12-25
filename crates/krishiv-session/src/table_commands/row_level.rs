@@ -262,6 +262,15 @@ impl Session {
             }
         }
         let mut with_row_id = columns.clone();
+        // Read only when the statement names them; what is written lists the table's own columns.
+        for field in table.hidden_columns() {
+            with_row_id.push(TableColumn {
+                name: field.name().clone(),
+                data_type: DataType::from_arrow_field(&field)?,
+                nullable: field.is_nullable(),
+                char_varchar: None,
+            });
+        }
         with_row_id.push(TableColumn {
             name: ROW_FILE_COLUMN.to_owned(),
             data_type: DataType::Binary,

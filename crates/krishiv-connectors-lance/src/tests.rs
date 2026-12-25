@@ -41,7 +41,7 @@ fn context(local: impl ObjectStore) -> IoContext {
 
 /// A session for the table in `root` that may use nothing else.
 fn lance_session(ctx: &IoContext, root: &Path) -> Arc<TableSession> {
-    session_allowing(ctx, root, Arc::new(|_| false))
+    session_allowing(ctx, root, Arc::new(|_, _| false))
 }
 
 fn session_allowing(ctx: &IoContext, root: &Path, elsewhere: ElsewhereCheck) -> Arc<TableSession> {
@@ -192,7 +192,8 @@ async fn a_folder_outside_the_table_needs_permission() {
     assert!(!new.exists());
 
     let prefix = format!("file:{}/", other.path().display());
-    let allowed: ElsewhereCheck = Arc::new(move |place| format!("{place}/").starts_with(&prefix));
+    let allowed: ElsewhereCheck =
+        Arc::new(move |place, _| format!("{place}/").starts_with(&prefix));
     let session = session_allowing(&ctx, own.path(), allowed);
     let table = open(session, &url(other.path())).await.unwrap();
     assert_eq!(values(&table).await, [0, 1, 2]);
@@ -207,7 +208,7 @@ async fn only_the_tables_own_folder_is_listed_or_read() {
     }
     let at = |folder: &str| ObjectPath::from_absolute_path(base.path().join(folder)).unwrap();
     let root = url(&base.path().join("t")).parse().unwrap();
-    let places = Places::new(&root, Some(at("t")), Arc::new(|_| false));
+    let places = Places::new(&root, Some(at("t")), Arc::new(|_, _| false));
     let ctx = context(SettledLocalFileSystem::new());
     let store = IoStore::new(ctx, StoreId::new("file"), places);
 
@@ -230,6 +231,40 @@ async fn only_the_tables_own_folder_is_listed_or_read() {
     }
 }
 
+/// Files of the table that are links: to a folder the session does not allow, then to one it does.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn files_behind_a_link_need_permission() {
+    for linked in ["data", "_versions"] {
+        let base = tempfile::tempdir().unwrap();
+        let base = base.path().canonicalize().unwrap();
+        let (table, other) = (base.join("t"), base.join("other"));
+        std::fs::create_dir(&table).unwrap();
+        let ctx = context(SettledLocalFileSystem::new());
+        append(&lance_session(&ctx, &table), &url(&table), batch(0..3))
+            .await
+            .unwrap();
+        std::fs::rename(table.join(linked), &other).unwrap();
+        std::os::unix::fs::symlink(&other, table.join(linked)).unwrap();
+
+        // A context of its own, so nothing is remembered from the write.
+        let ctx = context(SettledLocalFileSystem::new());
+        let session = lance_session(&ctx, &table);
+        let before = std::fs::read_dir(&other).unwrap().count();
+        let written = append(&session, &url(&table), batch(3..5)).await;
+        assert!(is_refusal(&written.unwrap_err()), "{linked}");
+        assert_eq!(std::fs::read_dir(&other).unwrap().count(), before);
+
+        let allowed: ElsewhereCheck = Arc::new(move |place, _| {
+            let file = Path::new(place.strip_prefix("file:").unwrap());
+            file.canonicalize().is_ok_and(|f| f.starts_with(&other))
+        });
+        let session = session_allowing(&ctx, &table, allowed);
+        let read = open(session, &url(&table)).await.unwrap();
+        assert_eq!(values(&read).await, [0, 1, 2], "{linked}");
+    }
+}
+
 /// A cached entry is served without asking the store, so it must not reach another principal.
 #[tokio::test(flavor = "multi_thread")]
 async fn principals_do_not_share_cache_entries() {
@@ -246,7 +281,7 @@ async fn principals_do_not_share_cache_entries() {
         let principal = Principal::new(name, PrincipalKind::User);
         // A context of its own, so its counters start at 0.
         let ctx = context(SettledLocalFileSystem::new()).with_principal(Arc::new(principal));
-        let session = session_with(&ctx, folder.path(), Arc::new(|_| false), &caches);
+        let session = session_with(&ctx, folder.path(), Arc::new(|_, _| false), &caches);
         let table = open(session, &root).await.unwrap();
         assert_eq!(values(&table).await, [0, 1, 2]);
         bytes_read.push(IoCounters::get(&ctx.counters().bytes_read));

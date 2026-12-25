@@ -13,7 +13,7 @@ fn warehouse(store: Arc<dyn ObjectStore>, root: &str) -> (Arc<IoScheduler>, Paim
     let sched = IoScheduler::new(IoConfig::default());
     sched.register_store(StoreId::new("file"), store);
     let registry = registry();
-    let elsewhere = Arc::new(|_: &str| false);
+    let elsewhere = Arc::new(|_: &str, _| false);
     let files = PaimonFiles::new(sched.context(), registry, BTreeMap::new(), root, elsewhere);
     (sched, PaimonWarehouse::new(files).unwrap())
 }

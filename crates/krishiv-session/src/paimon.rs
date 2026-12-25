@@ -59,6 +59,10 @@ pub(crate) struct PaimonInputs {
     pub(crate) config: Arc<krishiv_common::config::Config>,
     /// Whether files outside a table's folder need the path settings' permission (a server).
     pub(crate) confine: bool,
+    /// The session's access policy, asked about those files outside a server.
+    pub(crate) policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
+    /// Who the query runs as.
+    pub(crate) principal: Arc<krishiv_plan::analyzer::Principal>,
 }
 
 #[cfg(not(feature = "paimon"))]

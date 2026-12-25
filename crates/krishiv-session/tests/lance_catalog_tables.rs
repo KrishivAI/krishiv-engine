@@ -254,6 +254,7 @@ fn a_temporary_view_reads_the_table_and_takes_a_version() {
     for statement in [
         "CREATE TEMPORARY VIEW w USING lance".to_owned(),
         format!("CREATE TEMPORARY VIEW w (id INT) USING lance OPTIONS (path '{at}')"),
+        format!("CREATE GLOBAL TEMPORARY VIEW w USING lance OPTIONS (path '{at}')"),
     ] {
         let e = error(&s, &statement);
         assert_eq!(
@@ -274,10 +275,27 @@ fn a_registered_table_is_changed_by_name() {
     create(&s, "t", &text(&table));
     ok(&s, "UPDATE t SET id = 3 WHERE id = 2");
     assert_eq!(ok(&s, "SELECT * FROM t"), [["3"]]);
-    ok(
+    // MERGE is refused by name, and changes nothing.
+    let e = error(
         &s,
         "MERGE INTO t USING (SELECT 4 AS id) s ON t.id = s.id WHEN NOT MATCHED THEN INSERT *",
     );
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
+    assert_eq!(ok(&s, "SELECT * FROM t"), [["3"]]);
+    block_on(async {
+        s.sql("SELECT id + 1 AS id FROM t")
+            .await?
+            .write()
+            .format("lance")
+            .mode("append")
+            .save(&text(&table))
+            .await
+    })
+    .unwrap();
     assert_eq!(ok(&s, "SELECT id FROM t ORDER BY id"), [["3"], ["4"]]);
     ok(&s, "DELETE FROM t WHERE id = 3");
     ok(&s, "ALTER TABLE t ADD COLUMNS (x INT)");
@@ -307,8 +325,6 @@ fn writes_and_ddl_of_a_lance_table_are_refused() {
         format!("CREATE TABLE n USING lance COMMENT 'c' LOCATION '{at}'"),
         format!("CREATE TABLE n USING lance LOCATION '{at}' TBLPROPERTIES ('a' = 'b')"),
         format!("CREATE TABLE n USING lance OPTIONS (version '1') LOCATION '{at}'"),
-        "INSERT INTO t VALUES (3)".to_owned(),
-        "INSERT OVERWRITE t VALUES (3)".to_owned(),
         "TRUNCATE TABLE t".to_owned(),
     ] {
         let e = error(&s, &statement);

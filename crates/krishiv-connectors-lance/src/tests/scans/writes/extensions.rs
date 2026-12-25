@@ -125,3 +125,29 @@ async fn text_that_is_not_json_fails_the_write_and_leaves_the_table() {
     assert!(!error.to_string().contains("secret"), "{error}");
     assert_eq!(latest(dir.path()).await.version(), table.version());
 }
+
+#[tokio::test]
+async fn an_overwrite_keeps_a_json_column_json() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), stored(&[Some("{}")], &[None])).await;
+    let table = latest(dir.path()).await;
+    let schema = Arc::clone(table.schema());
+    let rows = run(&table, None, &query()).await.unwrap();
+    let text = |text: &str| {
+        let texts: ArrayRef = Arc::new(StringViewArray::from(vec![Some(text)]));
+        let wkb = Arc::clone(rows[0].data().column(1));
+        arrow_array::RecordBatch::try_new(Arc::clone(&schema), vec![texts, wkb]).unwrap()
+    };
+    let target = table.writable(Handle::current());
+    store(&target, WriteMode::Truncate, &schema, vec![text("[1]")])
+        .await
+        .unwrap();
+    let after = latest(dir.path()).await;
+    let read = values(&run(&after, None, &query()).await.unwrap());
+    assert_eq!(read, [(Some("[1]".to_owned()), None)]);
+
+    // Only a JSON column refuses text that is not JSON.
+    let target = after.writable(Handle::current());
+    let refused = store(&target, WriteMode::Append, &schema, vec![text("not json")]).await;
+    refused.unwrap_err();
+}

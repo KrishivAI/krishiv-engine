@@ -33,6 +33,7 @@ use super::*;
 use crate::{LanceLocation, LanceReadOptions, LanceRef, LanceTable};
 
 mod alters;
+mod indexes;
 mod metadata;
 mod streams;
 mod writes;
@@ -46,7 +47,7 @@ impl ExecNode for Leaf {
 }
 
 fn nowhere() -> ElsewhereCheck {
-    Arc::new(|_| false)
+    Arc::new(|_, _| false)
 }
 
 fn local() -> IoContext {
@@ -482,7 +483,8 @@ impl ObjectStore for Recorder {
 async fn data_in_another_folder_needs_permission() {
     let (own, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let prefix = format!("file:{}/", other.path().display());
-    let allowed: ElsewhereCheck = Arc::new(move |place| format!("{place}/").starts_with(&prefix));
+    let allowed: ElsewhereCheck =
+        Arc::new(move |place, _| format!("{place}/").starts_with(&prefix));
     let base = BasePath::new(1, url(other.path()), None, false);
     let params = WriteParams {
         data_storage_version: Some(LanceFileVersion::V2_3),
