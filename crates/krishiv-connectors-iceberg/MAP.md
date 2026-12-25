@@ -95,7 +95,9 @@ partition key from the default spec (`partition_value`; an all-`void` spec does 
 one open Parquet file per key (at most `max_open_files`, default 100, oldest-opened closed first), rollover at a
 multiple of 1,000 rows once `write.target-file-size-bytes` is reached (Java's `RollingFileWriter`), Parquet settings
 from `write.parquet.{compression-codec,row-group-size-bytes,page-size-bytes}` (gzip when unset, Java's fallback; the level is not applied;
-`write.format.default` other than parquet, `uuid`/`fixed`/`variant` columns refused), Java's file names and partition
+`write.format.default` other than parquet, `uuid`/`fixed` columns refused; a `variant` column is written unshredded, as Java does without `shred-variants`,
+or under `write.parquet.shred-variants` shredded by Iceberg's inference (`krishiv-kernels` `shred_iceberg.rs`),
+with value and null counts from its `metadata` leaf), Java's file names and partition
 directories, a `WrittenDataFile` per file (`file_metrics`, no `split_offsets`); open uploads and the encoders' memory
 charged to one `Reservation`; `finish` failing, `abort` (cancellation-safe: a dropped abort leaves the rest to drop)
 and drop delete the finished files; `TaskIds::attempt_id` must be unique per attempt (Java's `taskAttemptId`), so a

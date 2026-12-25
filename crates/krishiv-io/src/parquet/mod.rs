@@ -326,6 +326,17 @@ static OPTIONS: OptionSchema = OptionSchema {
             doc: "Write: infer VARIANT shredding schemas as Spark 4.3 does (off: as Spark 4.1 and 4.2). The default follows the Spark profile.",
         },
         OptionSpec {
+            name: write::shred::ICEBERG_ROWS,
+            kind: OptionKind::Int {
+                min: 0,
+                max: i32::MAX as i64,
+            },
+            default: OptionDefault::Int(0),
+            conf_fallback: None,
+            metadata_key: false,
+            doc: "Write: set by the Iceberg writer. Above 0, VARIANT columns are shredded as Iceberg infers from this many first rows (top-level columns only).",
+        },
+        OptionSpec {
             name: "datetimeRebaseModeInWrite",
             kind: OptionKind::Enum(REBASE_MODES),
             default: OptionDefault::Str("CORRECTED"),

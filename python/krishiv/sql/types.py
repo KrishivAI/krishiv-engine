@@ -220,6 +220,11 @@ class TimestampNTZType(AtomicType):
 class VariantType(AtomicType):
     """Semi-structured values (``parse_json``); ``pyspark.sql.types.VariantType``."""
 
+    def toInternal(self, variant: VariantVal) -> dict[str, bytes]:
+        """``variant`` as the two binaries the engine stores."""
+        assert isinstance(variant, VariantVal)
+        return {"value": variant.value, "metadata": variant.metadata}
+
 
 class SpatialType(AtomicType):
     """The base of :class:`GeometryType` and :class:`GeographyType`."""
