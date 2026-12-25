@@ -62,6 +62,7 @@ use crate::runtime::EngineRuntime;
 use crate::sql_functions::{QueryFunctions, SqlFunctions};
 use crate::variables::SessionVariables;
 
+mod connectors;
 mod context;
 mod lifecycle;
 mod mode;
@@ -167,6 +168,8 @@ pub(crate) struct SessionState {
     pub(crate) python_runtime: Mutex<Option<Arc<dyn krishiv_exec::python_eval::UdfRuntime>>>,
     /// Where persisted Python UDFs are kept (a Connect server's catalog); none for a session alone.
     pub(crate) persisted_functions: Mutex<Option<Arc<dyn crate::python_udfs::PersistedFunctions>>>,
+    /// The connectors written against `krishiv-connector-sdk` this session knows (IE-11d, experimental).
+    pub(crate) connectors: Arc<krishiv_exec::connector::ConnectorRegistry>,
     /// The SQL-bodied functions the session defines.
     pub(crate) sql_functions: SqlFunctions,
     /// The process-wide part of the engine this session runs on.
@@ -782,6 +785,23 @@ impl Session {
     /// ```
     #[must_use]
     pub fn table(&self, name: &str) -> DataFrame {
+        self.table_with(name, BTreeMap::new())
+    }
+
+    /// [`Self::table`] read with the reader's `options`, which the plan carries to the table as a
+    /// Connect `Read.NamedTable` does (time travel, the change feed, Iceberg's snapshot options).
+    pub(crate) fn table_with(
+        &self,
+        name: &str,
+        options: BTreeMap<String, OptionValue>,
+    ) -> DataFrame {
+        let read = |name: Vec<String>| {
+            Arc::new(LogicalPlan::new(PlanNode::Read(ReadSource::Table {
+                time_travel: None,
+                name,
+                options,
+            })))
+        };
         // Spark parses the name as SQL (`parseMultipartIdentifier`): dots
         // separate parts outside backquotes, and a syntax error is the
         // first action's error.
@@ -791,11 +811,9 @@ impl Session {
         ) {
             Ok(id) => {
                 let parts = id.parts.into_iter().map(|p| p.value);
-                DataFrame::new(self.clone(), Arc::new(LogicalPlan::table(parts)))
+                DataFrame::new(self.clone(), read(parts.collect()))
             }
-            Err(e) => {
-                DataFrame::invalid(self.clone(), Arc::new(LogicalPlan::table([name])), e.error)
-            }
+            Err(e) => DataFrame::invalid(self.clone(), read(vec![name.to_owned()]), e.error),
         }
     }
 
@@ -1373,6 +1391,10 @@ impl Session {
                 delta,
                 lance,
             })),
+            connectors: Some(Arc::new(krishiv_exec::connector::ConnectorSchemas::new(
+                Arc::clone(&self.state.connectors),
+                krishiv_common::experimental::is_enabled(&config, "connectorSdk"),
+            ))),
             variables: Arc::clone(&variables),
             // `DataFrame::analyzed_for_metadata` / `schema_for_metadata` switch one analysis to
             // `Metadata`; every other analysis may run the plan.

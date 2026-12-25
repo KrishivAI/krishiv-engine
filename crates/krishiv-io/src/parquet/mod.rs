@@ -640,6 +640,8 @@ impl FileFormat for ParquetFormat {
 #[cfg(test)]
 mod late_tests;
 #[cfg(test)]
+mod name_mapping_tests;
+#[cfg(test)]
 mod nanos_tests;
 #[cfg(test)]
 mod page_size_tests;
