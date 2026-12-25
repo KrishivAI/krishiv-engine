@@ -848,7 +848,7 @@ fn task_specs_rejects_no_tasks() {
 /// A scan plan over `source`: what `task_specs` deals splits for.
 fn split_scan_plan(source: ReadSource) -> PhysicalPlan {
     use krishiv_exec::RowStageSettings;
-    use krishiv_exec::physical::{ExprEnv, ScanNode};
+    use krishiv_exec::physical::{ExprEnv, ScanId, ScanNode};
     use krishiv_exec::planner::ExplainNode;
     use krishiv_io::ColumnPath;
     use krishiv_plan::{AttrId, BoundColumn};
