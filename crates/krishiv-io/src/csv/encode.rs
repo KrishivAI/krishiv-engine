@@ -19,7 +19,7 @@ use crate::error::{FormatError, FormatResult};
 use crate::format::{Encoder, WrittenFile};
 use crate::options::FormatOptions;
 use crate::stats::{FileStatistics, Precision};
-use crate::text::{Datetimes, LineSep};
+use crate::text::{Charset, Datetimes};
 
 pub(crate) struct CsvEncoder {
     o: CsvOptions,
@@ -74,13 +74,6 @@ impl CsvEncoder {
         Ok(enc)
     }
 
-    fn eol(&self) -> Vec<u8> {
-        match &self.o.line_sep {
-            LineSep::Default => b"\n".to_vec(),
-            LineSep::Custom(s) => s.clone(),
-        }
-    }
-
     /// One value as the file shows it, appended to `self.text`.
     fn push_value(&mut self, value: Option<&str>) {
         let s: &Syntax = &self.o.syntax;
@@ -113,8 +106,7 @@ impl CsvEncoder {
             || v.contains(s.sep.as_str())
             || v.contains(['\n', '\r'])
             || (self.o.escape_quotes && v.contains(quote))
-            || matches!(&self.o.line_sep, LineSep::Custom(_))
-                && self.eol_text().is_some_and(|e| v.contains(e.as_str()));
+            || self.eol_text().is_some_and(|e| v.contains(e.as_str()));
         if !needs {
             self.text.push_str(v);
             return;
@@ -144,10 +136,7 @@ impl CsvEncoder {
     }
 
     fn eol_text(&self) -> Option<String> {
-        match &self.o.line_sep {
-            LineSep::Custom(b) => String::from_utf8(b.clone()).ok(),
-            LineSep::Default => None,
-        }
+        self.o.line_sep_text.clone()
     }
 
     fn row<'a>(&mut self, values: impl Iterator<Item = Option<&'a str>>) -> FormatResult<()> {
@@ -158,10 +147,19 @@ impl CsvEncoder {
             }
             self.push_value(v);
         }
+        let eol = self.eol_text();
+        self.text.push_str(eol.as_deref().unwrap_or("\n"));
         self.line.clear();
         self.o.charset.encode(&self.text, &mut self.line);
-        self.line.extend_from_slice(&self.eol());
-        self.out.extend_from_slice(&self.line);
+        // Java's `UTF-16` encoder writes its byte order mark once, at the start
+        // of a file; `encode` writes one per call.
+        let mark = if self.o.charset == Charset::Utf16 && self.written_bytes() > 0 {
+            2
+        } else {
+            0
+        };
+        self.out
+            .extend_from_slice(self.line.get(mark..).unwrap_or_default());
         Ok(())
     }
 
