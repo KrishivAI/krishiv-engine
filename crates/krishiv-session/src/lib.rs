@@ -130,6 +130,7 @@ mod store;
 mod store_catalog;
 mod streams;
 mod system;
+mod system_ai_calls;
 mod system_catalogs;
 mod system_groups;
 mod table_commands;

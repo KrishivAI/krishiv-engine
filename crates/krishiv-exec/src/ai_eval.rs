@@ -12,6 +12,7 @@ mod log;
 mod requests;
 mod runtime;
 mod typed;
+mod usage;
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -42,6 +43,7 @@ pub use self::log::MemoryCallLog;
 use self::requests::{Answers, CallSpec, Queue, RequestEnv, answer_all};
 pub use self::runtime::{AiLimits, AiRuntime, Answer, CallKey, CallLog, ResolvedModel};
 pub(crate) use self::typed::TypedAnswer;
+pub use self::usage::{CallRecord, CallSink, LIMITED_MAX_TOKENS, QueryUsage, UsageTotals};
 use crate::context::TaskContext;
 use crate::error::{Result, internal};
 use crate::operator::{GlobalState, LocalState, Sink, SinkStatus};
@@ -65,6 +67,7 @@ pub(crate) struct AiEvalCall {
     pub(crate) is_try: bool,
     /// The template version, response format and options, as one text.
     pub(crate) identity: Arc<str>,
+    pub(crate) template_version: u32,
     pub(crate) resolved: ResolvedModel,
     pub(crate) params: CompleteParams,
     /// The type a completion's answers must have, when it has a `response_format`.
@@ -113,21 +116,29 @@ impl AiEvalSink {
             .map(|c| (c.name.to_owned(), c.output.clone()))
             .collect();
         let schema = crate::python_eval::output_schema(schema, &columns);
+        let limited = runtime.usage().is_some_and(|usage| usage.is_limited());
         let calls = calls
             .into_iter()
-            .map(|c| Call {
-                spec: Arc::new(CallSpec {
+            .map(|c| {
+                let mut spec = CallSpec {
                     function: c.function,
                     name: c.name,
                     is_try: c.is_try,
                     identity: c.identity,
+                    template_version: c.template_version,
                     resolved: c.resolved,
                     params: c.params,
                     typed: c.typed,
-                }),
-                guard: c.guard,
-                input: c.input,
-                output: c.output,
+                };
+                if limited {
+                    spec.limit_output();
+                }
+                Call {
+                    spec: Arc::new(spec),
+                    guard: c.guard,
+                    input: c.input,
+                    output: c.output,
+                }
             })
             .collect();
         Arc::new(Self {
@@ -550,6 +561,7 @@ impl Sink for AiEvalSink {
                 session: self.runtime.session_permits(),
                 deadline: self.runtime.deadline().map(Into::into),
                 log: self.runtime.call_log(),
+                usage: self.runtime.usage(),
                 memory: Arc::clone(ctx.consumer().consumer()),
             }),
             io: ctx.executor().io_handle().clone(),

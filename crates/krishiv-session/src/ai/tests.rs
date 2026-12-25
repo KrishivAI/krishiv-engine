@@ -74,7 +74,11 @@ fn session() -> SessionAi {
 #[test]
 fn a_declared_model_resolves_by_name_and_as_the_default() {
     let session = session();
-    let query = session.query(config(&[MODEL, &[("krishiv.ai.model.default", "m")]]), None);
+    let query = session.query(
+        config(&[MODEL, &[("krishiv.ai.model.default", "m")]]),
+        None,
+        None,
+    );
     assert!(query.resolve("m").is_ok());
     assert!(query.resolve("").is_ok());
 }
@@ -82,7 +86,7 @@ fn a_declared_model_resolves_by_name_and_as_the_default() {
 #[test]
 fn an_unknown_model_names_the_model_in_its_error() {
     let session = session();
-    let query = session.query(config(&[MODEL]), None);
+    let query = session.query(config(&[MODEL]), None, None);
     for (model, shown) in [("other", "other"), ("", "(default)")] {
         let error = query.resolve(model).unwrap_err();
         assert_eq!(error.error_class(), ErrorClass::KrishivAiFunctionCallFailed);
@@ -94,10 +98,10 @@ fn an_unknown_model_names_the_model_in_its_error() {
 fn a_provider_added_later_is_seen_by_the_next_query_only() {
     let session = SessionAi::default();
     let settings = config(&[MODEL]);
-    let before = session.query(Arc::clone(&settings), None);
+    let before = session.query(Arc::clone(&settings), None, None);
     session.insert_provider(Arc::new(Idle("local")));
     assert!(before.resolve("m").is_err());
-    assert!(session.query(settings, None).resolve("m").is_ok());
+    assert!(session.query(settings, None, None).resolve("m").is_ok());
 }
 
 #[test]
@@ -105,6 +109,7 @@ fn a_bad_declaration_fails_only_the_ai_call() {
     let session = session();
     let query = session.query(
         config(&[&[("krishiv.ai.models.m.provider", "local")]]),
+        None,
         None,
     );
     assert!(query.resolve("m").is_err());
@@ -120,13 +125,14 @@ fn limits_come_from_the_settings_of_the_query() {
             ("krishiv.ai.maxRetries", "0"),
         ]]),
         None,
+        None,
     );
     let limits = query.limits();
     assert_eq!(
         (limits.max_inputs, limits.per_task, limits.max_retries),
         (3, 2, 0)
     );
-    let limits = session.query(config(&[]), None).limits();
+    let limits = session.query(config(&[]), None, None).limits();
     assert_eq!(
         (limits.max_inputs, limits.per_task, limits.max_retries),
         (64, 8, 4)
@@ -136,8 +142,8 @@ fn limits_come_from_the_settings_of_the_query() {
 #[test]
 fn queries_of_a_session_share_the_permits() {
     let session = session();
-    let first = session.query(config(&[]), None).session_permits();
-    let second = session.query(config(&[]), None).session_permits();
+    let first = session.query(config(&[]), None, None).session_permits();
+    let second = session.query(config(&[]), None, None).session_permits();
     assert!(Arc::ptr_eq(&first, &second));
     assert_eq!(first.available_permits(), 64);
 }
@@ -145,14 +151,16 @@ fn queries_of_a_session_share_the_permits() {
 #[test]
 fn the_deadline_follows_the_time_limit() {
     let session = session();
-    assert_eq!(session.query(config(&[]), None).deadline(), None);
+    assert_eq!(session.query(config(&[]), None, None).deadline(), None);
     assert_eq!(
-        session.query(config(&[]), Some(Duration::MAX)).deadline(),
+        session
+            .query(config(&[]), Some(Duration::MAX), None)
+            .deadline(),
         None
     );
     let start = Instant::now();
     let deadline = session
-        .query(config(&[]), Some(Duration::from_secs(60)))
+        .query(config(&[]), Some(Duration::from_secs(60)), None)
         .deadline()
         .unwrap();
     assert!(deadline >= start + Duration::from_secs(60));
@@ -163,7 +171,7 @@ fn the_cache_setting_chooses_the_log() {
     let session = session();
     let log = |cache: &str| {
         session
-            .query(config(&[&[("krishiv.ai.cache", cache)]]), None)
+            .query(config(&[&[("krishiv.ai.cache", cache)]]), None, None)
             .log
     };
     assert!(Arc::ptr_eq(&log("session"), &log("session")));
@@ -176,14 +184,14 @@ fn another_provider_address_starts_a_new_log_and_another_model_does_not() {
     let session = session();
     let here: &[(&str, &str)] = &[("krishiv.ai.provider.local.url", "http://localhost:1/v1")];
     let there: &[(&str, &str)] = &[("krishiv.ai.provider.local.url", "http://localhost:2/v1")];
-    let first = session.query(config(&[here]), None).log;
+    let first = session.query(config(&[here]), None, None).log;
     assert!(Arc::ptr_eq(
         &first,
-        &session.query(config(&[here, MODEL]), None).log
+        &session.query(config(&[here, MODEL]), None, None).log
     ));
     assert!(!Arc::ptr_eq(
         &first,
-        &session.query(config(&[there]), None).log
+        &session.query(config(&[there]), None, None).log
     ));
 }
 
@@ -192,6 +200,7 @@ fn debug_shows_no_setting() {
     let session = session();
     let query = session.query(
         config(&[&[("krishiv.ai.provider.local.credential", "env:MY_KEY")]]),
+        None,
         None,
     );
     let shown = format!("{session:?} {query:?}");

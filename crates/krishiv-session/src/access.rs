@@ -1105,7 +1105,14 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<Vec<(String, krishiv_types::DataType)>, KrishivError> {
         self.fresh_access_stage().await;
-        let parts = ["system".to_owned(), table.to_owned()];
+        // `system.ai.calls` is known by its key, `ai.calls`; the policy is asked about its three-part name.
+        let ai_calls = table == crate::system::AI_CALLS;
+        let mut parts = vec!["system".to_owned()];
+        if ai_calls {
+            parts.extend(table.split('.').map(str::to_owned));
+        } else {
+            parts.push(table.to_owned());
+        }
         let ident = table_ident(&*env.analysis.catalogs, &parts)
             .ok_or_else(|| unplaceable("an empty name"))?;
         let r = authorize(
@@ -1116,7 +1123,12 @@ impl Session {
         )
         .await;
         audit(self, StatementClass::Read, r)?;
-        crate::system::columns(table)
+        let columns = if ai_calls {
+            Some(crate::system::ai_calls_columns())
+        } else {
+            crate::system::columns(table)
+        };
+        columns
             .map(|cols| cols.into_iter().map(|c| (c.name, c.data_type)).collect())
             .ok_or_else(|| {
                 krishiv_common::error::InternalError {

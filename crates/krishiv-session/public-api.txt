@@ -1279,6 +1279,11 @@ impl core::marker::Copy for krishiv_session::events::SchemaVersion
 impl core::marker::StructuralPartialEq for krishiv_session::events::SchemaVersion
 #[non_exhaustive] pub struct krishiv_session::events::UsageRecord
 pub krishiv_session::events::UsageRecord::actor: core::option::Option<alloc::string::String>
+pub krishiv_session::events::UsageRecord::ai_cache_hits: core::option::Option<i64>
+pub krishiv_session::events::UsageRecord::ai_calls: core::option::Option<i64>
+pub krishiv_session::events::UsageRecord::ai_cost: core::option::Option<f64>
+pub krishiv_session::events::UsageRecord::ai_tokens_in: core::option::Option<i64>
+pub krishiv_session::events::UsageRecord::ai_tokens_out: core::option::Option<i64>
 pub krishiv_session::events::UsageRecord::bytes_scanned: core::option::Option<i64>
 pub krishiv_session::events::UsageRecord::bytes_written: core::option::Option<i64>
 pub krishiv_session::events::UsageRecord::compute_id: alloc::string::String

@@ -169,3 +169,35 @@ fn a_subquery_in_the_arguments_is_refused() {
         "a subquery in the arguments of an AI function",
     );
 }
+
+#[test]
+fn explain_shows_how_many_rows_a_call_may_be_made_for() {
+    for (sql, rows) in [
+        ("SELECT a, upper(s) FROM t", 10),
+        ("SELECT upper(s) FROM (SELECT s FROM t LIMIT 3)", 3),
+    ] {
+        let lines = explained(sql);
+        let ai = ai_lines(&lines);
+        assert!(
+            ai[0].contains(&format!("up to about {rows} rows")),
+            "{sql}: {lines:#?}"
+        );
+    }
+}
+
+#[test]
+fn explain_shows_no_row_count_it_does_not_know() {
+    let mut env = env();
+    let (schema, batches) = table(10);
+    env.tables = Arc::new(MemoryTables::new().with_table(
+        &["spark_catalog", "default", "t"],
+        Arc::new(Bare(MemoryTable::new(schema, batches))),
+    ));
+    let plan = with_calls(&env.analyze("SELECT upper(s) FROM t"));
+    let plan = krishiv_optimizer::optimize(&plan).unwrap();
+    let text = env
+        .runnable(DefaultPlanner.plan(&plan, &env.cx()).unwrap())
+        .to_string();
+    assert!(text.contains("AiEval"), "{text}");
+    assert!(!text.contains("up to about"), "{text}");
+}

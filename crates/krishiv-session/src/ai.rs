@@ -12,10 +12,13 @@ use krishiv_ai::{AiDeclarations, Providers};
 use krishiv_ai_sdk::{ModelProvider, ProviderError};
 use krishiv_common::config::{
     AI_BATCH_MAX_INPUTS, AI_CACHE, AI_MAX_IN_FLIGHT_PER_SESSION, AI_MAX_IN_FLIGHT_PER_TASK,
-    AI_MAX_RETRIES, Config, ConfigEntry, ConfigValue,
+    AI_MAX_RETRIES, AI_QUERY_MAX_COST, AI_QUERY_MAX_TOKENS, Config, ConfigEntry, ConfigValue,
 };
 use krishiv_common::error::{KrishivAiFunctionCallFailed, KrishivError};
-use krishiv_exec::ai_eval::{AiLimits, AiRuntime, CallLog, MemoryCallLog, ResolvedModel};
+use krishiv_common::token_price::Cost;
+use krishiv_exec::ai_eval::{
+    AiLimits, AiRuntime, CallLog, CallSink, MemoryCallLog, QueryUsage, ResolvedModel,
+};
 use tokio::sync::Semaphore;
 
 /// The settings that say where a provider is and how to reach it.
@@ -56,7 +59,13 @@ impl SessionAi {
 
     /// The runtime of one query. Call it once per query, so that all parts of the query share one deadline and,
     /// with `krishiv.ai.cache=query`, one call log. `time_limit` is what the query may take from now.
-    pub(crate) fn query(&self, config: Arc<Config>, time_limit: Option<Duration>) -> QueryAi {
+    /// `calls` receives a record of every request.
+    pub(crate) fn query(
+        &self,
+        config: Arc<Config>,
+        time_limit: Option<Duration>,
+        calls: Option<Arc<dyn CallSink>>,
+    ) -> QueryAi {
         let permits = self.permits.get_or_init(|| {
             let permits = count(&config, &AI_MAX_IN_FLIGHT_PER_SESSION, 64);
             Arc::new(Semaphore::new(permits.min(Semaphore::MAX_PERMITS)))
@@ -73,6 +82,7 @@ impl SessionAi {
             // A limit too long for the clock is no limit.
             deadline: time_limit.and_then(|limit| Instant::now().checked_add(limit)),
             log,
+            usage: Arc::new(usage(&config, calls)),
             config,
             declarations: OnceLock::new(),
         }
@@ -109,6 +119,7 @@ pub(crate) struct QueryAi {
     limits: AiLimits,
     deadline: Option<Instant>,
     log: Arc<MemoryCallLog>,
+    usage: Arc<QueryUsage>,
 }
 
 impl fmt::Debug for QueryAi {
@@ -140,7 +151,7 @@ impl AiRuntime for QueryAi {
             .providers
             .resolve(self.declarations()?, name)
             .map_err(|error| resolve_error(model, &error))?;
-        Ok(ResolvedModel::new(found.model, found.provider))
+        Ok(ResolvedModel::new(found.model, found.provider).with_price(found.price))
     }
 
     fn limits(&self) -> AiLimits {
@@ -158,6 +169,10 @@ impl AiRuntime for QueryAi {
     fn call_log(&self) -> Option<Arc<dyn CallLog>> {
         let log: Arc<dyn CallLog> = Arc::<MemoryCallLog>::clone(&self.log);
         Some(log)
+    }
+
+    fn usage(&self) -> Option<Arc<QueryUsage>> {
+        Some(Arc::clone(&self.usage))
     }
 }
 
@@ -185,6 +200,19 @@ fn limits(config: &Config) -> AiLimits {
         .and_then(|value| u32::try_from(value).ok())
         .unwrap_or(limits.max_retries);
     limits
+}
+
+/// The counters of one query under `krishiv.ai.query.maxTokens` and `krishiv.ai.query.maxCost`. The configuration
+/// refuses a value that is no number; one that got past it allows nothing rather than everything.
+fn usage(config: &Config, calls: Option<Arc<dyn CallSink>>) -> QueryUsage {
+    let tokens = config.get(&AI_QUERY_MAX_TOKENS).map(|value| {
+        let value = value.as_int().and_then(|n| u64::try_from(n).ok());
+        value.unwrap_or(0)
+    });
+    let cost = config
+        .get(&AI_QUERY_MAX_COST)
+        .map(|value| value.as_str().and_then(Cost::parse).unwrap_or(Cost::ZERO));
+    QueryUsage::new(tokens, cost, calls)
 }
 
 /// A setting that counts something and is at least 1.

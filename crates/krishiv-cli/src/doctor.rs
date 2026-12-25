@@ -570,6 +570,7 @@ mod tests {
                 ValueType::PositiveInt => "0",
                 ValueType::Size => "12 parsecs",
                 ValueType::Duration | ValueType::Millis => "soon",
+                ValueType::Amount => "free",
                 ValueType::TimeZone => "+99:99:99:99",
                 ValueType::Enum(_) | ValueType::ExactEnum(_) => "__no_such_value__",
                 ValueType::String => continue,

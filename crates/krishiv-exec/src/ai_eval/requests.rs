@@ -3,6 +3,7 @@
 //! The requests of one AI call over one input batch: grouping inputs into
 //! requests, limits, retries and the memory answers take. Knows no Arrow.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::hash::BuildHasher;
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use futures::stream::{self, StreamExt};
 use futures::task::AtomicWaker;
 use krishiv_ai_sdk::{
     CallContext, CompleteBatch, CompleteParams, EmbedBatch, Outcome, ProviderError,
-    ProviderErrorKind, TokenBatch, check_embeddings, check_rows,
+    ProviderErrorKind, TokenBatch, TokenUsage, check_embeddings, check_rows,
 };
 use krishiv_common::error::{
     KrishivAiFunctionCallFailed, KrishivAiProviderUnavailable, KrishivError,
@@ -26,6 +27,7 @@ use tokio::time::Instant;
 
 use super::runtime::{AiLimits, Answer, CallKey, CallLog, ResolvedModel};
 use super::typed::TypedAnswer;
+use super::usage::{Caller, InFlight, LIMITED_MAX_TOKENS, QueryUsage, Refused};
 use crate::error::{Result, internal};
 
 /// The first retry waits up to this long, each further one up to twice as
@@ -33,6 +35,9 @@ use crate::error::{Result, internal};
 const BACKOFF_BASE: Duration = Duration::from_millis(500);
 /// No retry waits longer than this, unless the provider asks for it.
 const BACKOFF_CAP: Duration = Duration::from_secs(30);
+/// Input tokens a request may have for each row besides its texts: the marks
+/// of the roles and of the turns.
+const ROW_OVERHEAD: u64 = 16;
 
 /// One AI call of the operator, ready to send.
 pub(super) struct CallSpec {
@@ -42,6 +47,7 @@ pub(super) struct CallSpec {
     /// Whether a failed row is a value instead of the end of the query.
     pub(super) is_try: bool,
     pub(super) identity: Arc<str>,
+    pub(super) template_version: u32,
     pub(super) resolved: ResolvedModel,
     pub(super) params: CompleteParams,
     /// The type the answers must have.
@@ -56,6 +62,7 @@ pub(super) struct RequestEnv {
     pub(super) session: Arc<Semaphore>,
     pub(super) deadline: Option<Instant>,
     pub(super) log: Option<Arc<dyn CallLog>>,
+    pub(super) usage: Option<Arc<QueryUsage>>,
     pub(super) memory: Arc<ConsumerHandle>,
 }
 
@@ -122,11 +129,13 @@ pub(super) async fn answer_all(
 
     let mut rows: Vec<Option<Result<Answer>>> = Vec::with_capacity(inputs.len());
     let mut open: Vec<Row> = Vec::new();
+    let mut hits = 0;
     for (i, input) in inputs.into_iter().enumerate() {
         let logged = env.log.as_ref().and_then(|l| l.get(&call.key(&input)));
         match logged {
             Some(answer) => {
                 grow(&mut held, answer.bytes()).await?;
+                hits += 1;
                 rows.push(Some(Ok(answer)));
             }
             None => {
@@ -134,6 +143,10 @@ pub(super) async fn answer_all(
                 open.push((i, input));
             }
         }
+    }
+
+    if let Some(usage) = &env.usage {
+        usage.cached(&call.caller(), hits);
     }
 
     let chunks: Vec<Vec<Row>> = open
@@ -188,13 +201,14 @@ async fn request(
     let mut kept = env.memory.reservation();
     let mut answered = Vec::with_capacity(open.len());
     let mut attempt = 0;
+    let mut estimates = HashMap::new();
     loop {
         attempt += 1;
         // Reserved before the session permit is taken, so that a task short of
         // memory does not hold up the other tasks.
         let mut headroom = env.memory.reservation();
         grow(&mut headroom, env.limits.max_response_bytes).await?;
-        let sent = send(&call, &env, &open).await?;
+        let sent = send(&call, &env, &open, &mut estimates).await?;
 
         let mut bytes = 0;
         let mut fatal = None;
@@ -265,14 +279,22 @@ async fn send(
     call: &CallSpec,
     env: &RequestEnv,
     rows: &[Row],
+    estimates: &mut HashMap<usize, u64>,
 ) -> Result<std::result::Result<Vec<Outcome<Answer>>, ProviderError>> {
     let sent = async {
         let _session = permit(&env.session).await?;
+        let in_flight = reserve(call, env, rows, estimates).await?;
         let sent = call.send(env, rows).await;
-        Ok(sent.map(|answers| {
+        // An answer of another type is refused, and its tokens still count.
+        let (tokens, _) = used(&sent);
+        let sent = sent.map(|answers| {
             let checked = answers.into_iter().map(|a| a.and_then(|a| call.checked(a)));
             checked.collect::<Vec<_>>()
-        }))
+        });
+        if let Some(in_flight) = in_flight {
+            in_flight.end(tokens, used(&sent).1);
+        }
+        Ok(sent)
     };
     before(env.deadline, sent).await.unwrap_or_else(|| {
         Ok(Err(ProviderError::new(
@@ -281,6 +303,78 @@ async fn send(
             &[],
         )))
     })
+}
+
+/// Counts the request that is about to be sent and sets its largest use aside,
+/// or ends the query when a limit does not allow it. `estimates` keeps the
+/// input tokens of each row for the times the request is sent again.
+async fn reserve(
+    call: &CallSpec,
+    env: &RequestEnv,
+    rows: &[Row],
+    estimates: &mut HashMap<usize, u64>,
+) -> Result<Option<InFlight>> {
+    let Some(usage) = &env.usage else {
+        return Ok(None);
+    };
+    let (mut tokens_in, mut tokens_out) = (0_u64, 0);
+    if usage.is_limited() && call.function != AiFunction::CountTokens {
+        if estimates.is_empty() {
+            let counted = call.estimate(env, rows).await;
+            estimates.extend(rows.iter().map(|(i, _)| *i).zip(counted));
+        }
+        for (i, _) in rows {
+            tokens_in = tokens_in.saturating_add(estimates.get(i).copied().unwrap_or(0));
+        }
+        if call.function == AiFunction::Complete {
+            let most = call.params.max_tokens.unwrap_or(LIMITED_MAX_TOKENS);
+            tokens_out = u64::from(most).saturating_mul(length(rows.len()));
+        }
+    }
+    match usage.reserve(&call.caller(), rows.len(), tokens_in, tokens_out) {
+        Ok(in_flight) => Ok(Some(in_flight)),
+        Err(Refused::Budget(error)) => Err(error),
+        Err(Refused::NoPrice) => Err(call.failed(&ProviderError::new(
+            ProviderErrorKind::InvalidRequest,
+            "krishiv.ai.query.maxCost is set, and the model has no declared price",
+            &[],
+        ))),
+    }
+}
+
+/// The tokens a request reported and the first failure in it. The tokens are
+/// unknown when an answer came without them.
+fn used(
+    sent: &std::result::Result<Vec<Outcome<Answer>>, ProviderError>,
+) -> (TokenUsage, Option<String>) {
+    let outcomes = match sent {
+        Ok(outcomes) => outcomes,
+        Err(e) => return (TokenUsage::default(), Some(e.message().to_owned())),
+    };
+    let answers = || {
+        outcomes.iter().flatten().map(|answer| match answer {
+            Answer::Text(text) => text.usage,
+            Answer::Embedding(embedding) => embedding.usage,
+            Answer::Tokens(_) => TokenUsage::default(),
+        })
+    };
+    let mut tokens = TokenUsage::default();
+    if answers().next().is_some() {
+        tokens.input = total(answers().map(|usage| usage.input));
+        tokens.output = total(answers().map(|usage| usage.output));
+    }
+    let error = outcomes.iter().find_map(|o| o.as_ref().err());
+    (tokens, error.map(|e| e.message().to_owned()))
+}
+
+/// The sum of what is known, `None` when nothing is: a provider that reports one total for several rows
+/// puts it on the first of them.
+fn total(of: impl Iterator<Item = Option<u64>>) -> Option<u64> {
+    of.flatten().reduce(u64::saturating_add)
+}
+
+fn length(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
 }
 
 /// The output of `work`, or `None` when `deadline` comes first.
@@ -316,7 +410,63 @@ pub(super) fn backoff(attempt: u32, retry_after: Option<Duration>) -> Duration {
     Duration::from_millis(random % most.saturating_add(1)).max(retry_after.unwrap_or_default())
 }
 
+impl RequestEnv {
+    fn context(&self) -> CallContext {
+        let context = CallContext::new(self.query.as_str(), self.limits.max_response_bytes);
+        match self.deadline {
+            Some(deadline) => context.with_deadline(deadline.into_std()),
+            None => context,
+        }
+    }
+}
+
 impl CallSpec {
+    /// Gives a completion without a limit on its answer one, so that the most
+    /// it can use is known before it is sent.
+    pub(super) fn limit_output(&mut self) {
+        if self.function == AiFunction::Complete && self.params.max_tokens.is_none() {
+            self.params.max_tokens = Some(LIMITED_MAX_TOKENS);
+            // An answer cut at this length is not the answer without a limit.
+            self.identity = format!("{}|max_tokens={LIMITED_MAX_TOKENS}", self.identity).into();
+        }
+    }
+
+    fn caller(&self) -> Caller {
+        Caller {
+            function: self.function,
+            name: self.name,
+            model: self.resolved.model.name.as_str().into(),
+            provider: self.resolved.provider.id().into(),
+            price: self.resolved.price,
+            template_version: self.template_version,
+        }
+    }
+
+    /// The input tokens of each row: the provider's count when it has one,
+    /// else a token for each byte, which no tokenizer passes.
+    async fn estimate(&self, env: &RequestEnv, rows: &[Row]) -> Vec<u64> {
+        let model = &self.resolved.model;
+        let provider = &self.resolved.provider;
+        let mut counted = None;
+        if provider.capabilities(model).count_tokens {
+            let texts = rows.iter().map(|(_, input)| input.to_string()).collect();
+            let batch = TokenBatch::new(model.clone(), texts);
+            let counts = provider.count_tokens(batch, &env.context()).await;
+            counted = counts.and_then(|c| check_rows(rows.len(), c)).ok();
+        }
+        let texts: Vec<u64> = match counted {
+            Some(counts) => counts.into_iter().map(u64::from).collect(),
+            None => rows.iter().map(|(_, input)| length(input.len())).collect(),
+        };
+        let fixed = [&self.params.system, &self.params.json_schema]
+            .into_iter()
+            .flatten()
+            .fold(ROW_OVERHEAD, |sum, text| {
+                sum.saturating_add(length(text.len()))
+            });
+        texts.into_iter().map(|n| n.saturating_add(fixed)).collect()
+    }
+
     fn rows_per_request(&self, limits: &AiLimits) -> usize {
         if self.function == AiFunction::Complete {
             return 1;
@@ -359,10 +509,7 @@ impl CallSpec {
         env: &RequestEnv,
         rows: &[Row],
     ) -> std::result::Result<Vec<Outcome<Answer>>, ProviderError> {
-        let mut context = CallContext::new(env.query.as_str(), env.limits.max_response_bytes);
-        if let Some(deadline) = env.deadline {
-            context = context.with_deadline(deadline.into_std());
-        }
+        let context = env.context();
         let texts = rows.iter().map(|(_, input)| input.to_string()).collect();
         let model = self.resolved.model.clone();
         let provider = &self.resolved.provider;

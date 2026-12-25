@@ -116,6 +116,10 @@ pub(super) fn spark_error(key: &str, raw: &str, value_type: ValueType) -> Option
             }
             .into(),
         ),
-        ValueType::Duration | ValueType::Millis | ValueType::String | ValueType::TimeZone => None,
+        ValueType::Duration
+        | ValueType::Millis
+        | ValueType::Amount
+        | ValueType::String
+        | ValueType::TimeZone => None,
     }
 }
