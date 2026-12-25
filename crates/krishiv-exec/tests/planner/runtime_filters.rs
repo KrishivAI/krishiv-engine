@@ -19,7 +19,7 @@ use arrow_array::{
 use arrow_schema::{DataType, Field, Schema, TimeUnit};
 use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::{FileFormat as _, FormatOptions};
-use krishiv_memory::{MemoryConfig, TreePool};
+use krishiv_memory::{MemoryConfig, MemoryPool as _, TreePool};
 use proptest::prelude::*;
 
 use super::tpch::{Tpch, answers, expected_rows, parquet_files, parquet_tables, rows, sql};
