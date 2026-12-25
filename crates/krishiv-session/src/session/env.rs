@@ -351,6 +351,20 @@ impl Session {
         }))
     }
 
+    /// The slots file partitions are cut for. Under `krishiv.deterministicOrder` it is a constant,
+    /// never the machine's thread count: a morsel never spans a partition, so the partitions
+    /// decide which rows a lane reads (T094 G1).
+    pub(super) fn file_slots(&self, config: &Config) -> u64 {
+        if config
+            .get(&krishiv_common::config::DETERMINISTIC_ORDER)
+            .and_then(krishiv_common::config::ConfigValue::as_bool)
+            .unwrap_or(false)
+        {
+            return 16;
+        }
+        u64::try_from(self.state.runtime.executor.parallelism().max(1)).unwrap_or(1)
+    }
+
     /// The Paimon tables of one query: opened with its I/O, stores and configuration.
     pub(super) fn paimon_reads(
         &self,

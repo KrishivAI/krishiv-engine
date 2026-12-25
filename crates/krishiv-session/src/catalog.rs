@@ -54,6 +54,9 @@ mod global_views;
 pub(crate) use self::global_views::{GlobalViewSets, GlobalViews};
 use self::global_views::{is_global_pin, is_shared_name};
 mod key_facts;
+mod lake_formats;
+#[cfg(feature = "lance")]
+mod lance_meta;
 mod ndv_sampling;
 mod scans;
 mod script_results;
@@ -432,12 +435,6 @@ impl fmt::Debug for QueryCatalog {
 }
 
 impl QueryCatalog {
-    /// The Paimon tables of this query.
-    #[cfg(feature = "paimon")]
-    pub(crate) fn paimon(&self) -> &crate::paimon::PaimonReads {
-        &self.scans.paimon
-    }
-
     pub(crate) fn new(
         session: Arc<SessionCatalog>,
         cache: Arc<RelationCache>,
@@ -730,20 +727,7 @@ impl QueryCatalog {
         }
         scans.sort_by_key(|s| s.id);
         let mut assigned: Vec<(ScanId, ScanSplitsKind)> = Vec::new();
-        // A worker cannot open the session's Delta snapshots, so no stage
-        // that reads Delta anywhere (a build side, a subquery or a shared
-        // plan included, not only the streaming pipeline) leaves the driver.
-        #[cfg(feature = "delta")]
-        if self.reads(plan, crate::delta::is_delta) {
-            return Err(unsupported("a Delta scan in a distributed stage"));
-        }
-        // Nor the session's Lance and Paimon tables.
-        if self.reads(plan, crate::lance::is_lance) {
-            return Err(unsupported("a Lance scan in a distributed stage"));
-        }
-        if self.reads(plan, crate::paimon::is_paimon) {
-            return Err(unsupported("a Paimon scan in a distributed stage"));
-        }
+        self.refuse_lake_stage(plan)?;
         for scan in scans {
             match &scan.scan.source {
                 ReadSource::Table {
@@ -1159,44 +1143,6 @@ impl QueryCatalog {
         .into())
     }
 
-    /// `meta`, just loaded by [`Self::load_stored`], with the columns of the table's manifest when
-    /// it is a Lance table: another engine may have changed them since `CREATE`, and the scan
-    /// reads the version opened here.
-    #[cfg(feature = "lance")]
-    async fn manifest_meta(&self, mut meta: TableMeta) -> Result<TableMeta, KrishivError> {
-        let bare = meta.ident.name.to_lowercase();
-        let namespace = meta.ident.namespace.first().map_or("", String::as_str);
-        let key = format!("{}.{bare}", namespace.to_lowercase());
-        let Some(entry) = self.loaded(&key) else {
-            return Ok(meta);
-        };
-        let TempTable::Files {
-            source, partitions, ..
-        } = &*entry
-        else {
-            return Ok(meta);
-        };
-        if !crate::lance::is_lance(source) {
-            return Ok(meta);
-        }
-        let columns = self.scans.lance.columns(source).await;
-        meta.columns = columns.map_err(|e| crate::lance::missing_table(e, &meta.ident))?;
-        let fresh = Arc::new(TempTable::Files {
-            source: source.clone(),
-            columns: meta.columns.clone(),
-            known: true,
-            permanent: true,
-            partitions: partitions.clone(),
-        });
-        let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
-        // The bare name holds the same entry only when the query wrote it bare.
-        if loaded.get(&bare).is_some_and(|e| Arc::ptr_eq(e, &entry)) {
-            loaded.insert(bare, Arc::clone(&fresh));
-        }
-        loaded.insert(key, fresh);
-        Ok(meta)
-    }
-
     /// The permanent table `id` as a read of its files with the columns it
     /// was created with (analysis infers nothing and reads no files), or
     /// `None` when the store has no such table. The table is kept for the
@@ -1594,17 +1540,8 @@ impl TableProviderResolver for QueryCatalog {
                             options,
                             time_travel.as_ref(),
                         );
-                        #[cfg(feature = "delta")]
-                        if crate::delta::is_delta(&effective) {
-                            return self.delta.provider(&effective);
-                        }
-                        if crate::lance::is_lance(&effective) {
-                            return self.scans.lance.provider(&effective);
-                        }
-                        if crate::paimon::is_paimon(&effective) {
-                            return self.scans.paimon.provider(&effective);
-                        }
-                        self.files_provider(&key)
+                        self.lake_provider(&effective)
+                            .unwrap_or_else(|| self.files_provider(&key))
                     }
                     // Views are inlined as subqueries before analysis, so
                     // no scan ever reads one.
@@ -1614,19 +1551,9 @@ impl TableProviderResolver for QueryCatalog {
                     .into()),
                 }
             }
-            #[cfg(feature = "delta")]
-            source @ ReadSource::Files { .. } if crate::delta::is_delta(source) => {
-                self.delta.provider(source)
-            }
-            source @ ReadSource::Files { .. } if crate::lance::is_lance(source) => {
-                self.scans.lance.provider(source)
-            }
-            source @ ReadSource::Files { .. } if crate::paimon::is_paimon(source) => {
-                self.scans.paimon.provider(source)
-            }
-            source @ ReadSource::Files { .. } => {
-                self.files_provider(&FilesKey::Read(source.clone()))
-            }
+            source @ ReadSource::Files { .. } => self
+                .lake_provider(source)
+                .unwrap_or_else(|| self.files_provider(&FilesKey::Read(source.clone()))),
             ReadSource::Local(l) => {
                 let lease = self.scans.local_lease(l)?;
                 Ok(Arc::new(krishiv_exec::planner::MemoryTable::from_lease(
