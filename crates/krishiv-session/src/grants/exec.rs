@@ -23,7 +23,7 @@ use krishiv_plan::analyzer::access_control::{
     AccessCommand, GRANTABLE, GrantObject, GrantPrivileges, Grantee,
 };
 use krishiv_plan::analyzer::{
-    Privilege, Securable, SparkProfile, TableIdent, authorize, insufficient_permissions,
+    BoxFuture, Privilege, Securable, SparkProfile, TableIdent, authorize, insufficient_permissions,
     namespace_parts, table_ident,
 };
 use krishiv_sql::ast::Statement;
@@ -69,30 +69,34 @@ fn expand(privileges: &GrantPrivileges) -> Vec<(Privilege, Vec<String>)> {
 impl Session {
     /// Runs the parsed, authorized `statement`; with grants on, a created object gets its
     /// creator as owner and a dropped one loses its grants (P3-T062).
-    pub(crate) async fn run_statement(
-        &self,
+    ///
+    /// The future's type is erased here, once for every caller: without that, proving a
+    /// `tokio::spawn` of `sql` is `Send` walks from here through CTAS and the commit log, and
+    /// overflows the compiler's recursion limit. It is not an `async fn`, because `EXECUTE IMMEDIATE`
+    /// calls back into it, and an opaque return type would then be defined in terms of itself.
+    pub(crate) fn run_statement<'a>(
+        &'a self,
         statement: Statement,
         env: QueryEnv,
-        query: &str,
-        redacted: &RedactedSql,
-    ) -> Result<DataFrame, KrishivError> {
-        // One future for both cases and the wording: another `async` layer here makes a caller's
-        // `tokio::spawn` of `sql` overflow the compiler's recursion limit.
-        let ran = if let Some(change) = self.owner_change(&statement, &env) {
-            let check = env.clone();
-            self.with_owner_change(change, &check, async move {
-                Box::pin(self.run_statement_here(statement, env, query, redacted)).await
-            })
-            .await
-        } else {
-            Box::pin(self.run_statement_here(statement, env, query, redacted)).await
-        };
-        ran.map_err(|e| {
-            if self.state.profile < SparkProfile::V4_2 {
-                e.without_search_path()
+        query: &'a str,
+        redacted: &'a RedactedSql,
+    ) -> BoxFuture<'a, Result<DataFrame, KrishivError>> {
+        Box::pin(async move {
+            let ran = if let Some(change) = self.owner_change(&statement, &env) {
+                let check = env.clone();
+                let run = Box::pin(self.run_statement_here(statement, env, query, redacted));
+                self.with_owner_change(change, &check, run).await
             } else {
-                e
-            }
+                self.run_statement_here(statement, env, query, redacted)
+                    .await
+            };
+            ran.map_err(|e| {
+                if self.state.profile < SparkProfile::V4_2 {
+                    e.without_search_path()
+                } else {
+                    e
+                }
+            })
         })
     }
 
