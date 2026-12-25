@@ -8,6 +8,7 @@ use std::sync::{Arc, Barrier};
 use krishiv_common::error::KrishivError;
 use rusqlite::Connection;
 
+use super::views::ViewSwap;
 use super::{IcebergSqlCatalog, SchemaVersion, TableEntry, sqlite_path};
 
 fn class(e: &KrishivError) -> String {
@@ -746,4 +747,66 @@ fn views_are_listed_loaded_and_dropped_apart_from_tables() {
         class(&c.list_views(&ns(&["nope"])).unwrap_err()),
         "SCHEMA_NOT_FOUND"
     );
+}
+
+#[test]
+fn a_view_pointer_is_registered_swapped_and_renamed() {
+    let (_dir, path) = file();
+    let c = IcebergSqlCatalog::open("lake", "lake", &path).unwrap();
+    let db = ns(&["db"]);
+    c.create_namespace(&db, &BTreeMap::new()).unwrap();
+    c.register_table(&db, "t", "/w/t/metadata/1.json").unwrap();
+    // Version 0 cannot tell a view from a table: nothing is written.
+    assert!(c.register_view(&db, "v", "/w/v/1.json").is_err());
+    assert_eq!(c.list_tables(&db).unwrap(), ["t"]);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("ALTER TABLE iceberg_tables ADD COLUMN iceberg_type VARCHAR(5);")
+        .unwrap();
+
+    let at = |name: &str| {
+        c.load_view(&db, name)
+            .unwrap()
+            .and_then(|row| row.metadata_location)
+    };
+    c.register_view(&db, "v", "/w/v/1.json").unwrap();
+    assert_eq!(at("v").as_deref(), Some("/w/v/1.json"));
+    // The name is taken by a view, and by a table.
+    for taken in ["v", "t"] {
+        let e = c.register_view(&db, taken, "/w/x/1.json").unwrap_err();
+        assert_eq!(class(&e), "VIEW_ALREADY_EXISTS", "{taken}");
+    }
+
+    let swap = |name: &str, from: &str, to: &str| c.commit_view(&db, name, from, to).unwrap();
+    assert!(matches!(
+        swap("v", "/w/v/1.json", "/w/v/2.json"),
+        ViewSwap::Moved
+    ));
+    // Another writer's pointer is not overwritten.
+    assert!(matches!(
+        swap("v", "/w/v/1.json", "/w/v/3.json"),
+        ViewSwap::Conflict
+    ));
+    assert_eq!(at("v").as_deref(), Some("/w/v/2.json"));
+    assert!(matches!(
+        swap("w", "/w/w/1.json", "/w/w/2.json"),
+        ViewSwap::Gone
+    ));
+    // A table's pointer is not a view's.
+    assert!(matches!(
+        swap("t", "/w/t/metadata/1.json", "/w/v/9.json"),
+        ViewSwap::Gone
+    ));
+
+    let rename = |from: &str, to: &str| c.rename_view((&db, from), (&db, to));
+    assert_eq!(class(&rename("v", "t").unwrap_err()), "VIEW_ALREADY_EXISTS");
+    assert!(!rename("missing", "w").unwrap());
+    assert!(
+        !rename("t", "w").unwrap(),
+        "a table is not renamed as a view"
+    );
+    assert!(rename("v", "w").unwrap());
+    assert_eq!(at("v"), None);
+    assert_eq!(at("w").as_deref(), Some("/w/v/2.json"));
+    assert_eq!(c.list_tables(&db).unwrap(), ["t"]);
 }

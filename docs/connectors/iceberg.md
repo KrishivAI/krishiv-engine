@@ -27,7 +27,8 @@ spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").s
 | `USE lake.ns` | yes: bare names then resolve in that namespace |
 | Views the catalog stores: read, `SHOW VIEWS`, `DESCRIBE`, `SHOW CREATE TABLE`, `SHOW TBLPROPERTIES` | yes, see "Views" below |
 | `DROP VIEW [IF EXISTS]` of a catalog view | yes on a REST or SQL catalog declared with `option.write = true`; refused with `KRISHIV_UNSUPPORTED_FEATURE` otherwise |
-| `CREATE VIEW`, `ALTER VIEW` in an Iceberg catalog | no |
+| `CREATE [OR REPLACE] VIEW`, `ALTER VIEW ... RENAME TO`, `ALTER VIEW ... SET` / `UNSET TBLPROPERTIES` in an Iceberg catalog | yes on a REST or SQL catalog declared with `option.write = true`; refused with `KRISHIV_UNSUPPORTED_FEATURE` otherwise |
+| `ALTER VIEW ... AS`, `ALTER VIEW ... WITH SCHEMA` | no |
 | Time travel on a view | no |
 | Time travel (a read option that chooses a snapshot) | refused, never ignored: Spark's `versionAsOf` and `timestampAsOf` with `UNSUPPORTED_FEATURE.TIME_TRAVEL`; Iceberg's `snapshot-id`, `as-of-timestamp`, `branch` and `tag` with `KRISHIV_UNSUPPORTED_FEATURE`, naming the option |
 | Streaming | no |
@@ -46,5 +47,14 @@ The query's columns are matched to the view's schema by position and cast to its
 `spark.sql.iceberg.view.schema-binding-mode` (or `krishiv.iceberg.view.schemaBindingMode`) says which casts are allowed:
 `BINDING` (the default) allows only a cast that cannot lose data and fails with `CANNOT_UP_CAST_DATATYPE` otherwise;
 `COMPENSATION` allows any ANSI cast, so a value that does not fit fails when it is read.
+
+With `option.write = true` a REST or SQL catalog also takes `CREATE VIEW`, `CREATE OR REPLACE VIEW`, `ALTER VIEW` (rename,
+set and unset properties) and `DROP VIEW`. The view is stored with its SQL text for the `spark` dialect, and a replace
+adds a version and keeps the older ones. Not supported: `ALTER VIEW ... AS` (use `CREATE OR REPLACE VIEW`),
+`WITH SCHEMA`, `SQL SECURITY DEFINER`, `DEFAULT COLLATION`, setting the reserved properties `provider` and `location`,
+renaming a view into another catalog, and a view that reads itself. A view Krishiv cannot store fails with
+`KRISHIV_ICEBERG_VIEW_UNSUPPORTED`. When another writer changed the view first, the statement fails with
+`KRISHIV_ICEBERG_VIEW_COMMIT_FAILED` and changed nothing. With `KRISHIV_ICEBERG_VIEW_COMMIT_STATE_UNKNOWN` the catalog
+did not say whether the change was made: look at the view before running the statement again.
 
 **Limits.** To write an Iceberg table use Spark, or write Delta or Parquet from Krishiv.
