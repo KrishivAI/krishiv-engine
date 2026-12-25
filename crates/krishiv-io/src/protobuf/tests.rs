@@ -880,5 +880,8 @@ fn the_memory_bound_counts_a_string_default_an_absent_field_takes() {
     let d = super::Decoder::new(&set, "M", std::iter::empty()).unwrap();
     assert!(d.decode_bytes(&[]) >= 5_000, "{}", d.decode_bytes(&[]));
     let out = d.decode(&[Some(&[])]).unwrap();
-    assert_eq!(out.as_struct().column(0).as_string_view().value(0), default);
+    let root = out.as_struct();
+    assert_eq!((root.len(), root.null_count()), (1, 0));
+    let s = root.column(0).as_string_view();
+    assert_eq!(s.iter().collect::<Vec<_>>(), [Some(default.as_str())]);
 }

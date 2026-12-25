@@ -6,6 +6,7 @@
 
 use arrow_array::cast::AsArray;
 use arrow_array::{Array, RecordBatch};
+use arrow_schema::DataType;
 use krishiv_common::error::{ErrorClass, KrishivError};
 
 use super::build::{self, Chan, Layout, Msg};
@@ -69,6 +70,28 @@ fn wide_list(fields: usize) -> (String, Vec<u8>) {
     )
 }
 
+/// Every row of `batches` holds a valid `message` whose `items` is a list of
+/// `len` valid structs of the BIGINT fields `f0`, `f1`, ... (`fields` of
+/// them), every value NULL.
+fn assert_null_items(batches: &[RecordBatch], len: usize, fields: usize) {
+    let names: Vec<String> = (0..fields).map(|i| format!("f{i}")).collect();
+    for b in batches {
+        let m = b.column_by_name("message").unwrap().as_struct();
+        assert_eq!(m.null_count(), 0);
+        let items = m.column_by_name("items").unwrap().as_list::<i32>();
+        assert_eq!(items.null_count(), 0);
+        for row in 0..items.len() {
+            let list = items.value(row);
+            let list = list.as_struct();
+            assert_eq!((list.len(), list.null_count()), (len, 0));
+            assert_eq!(list.column_names(), names);
+            for c in list.columns() {
+                assert_eq!((c.data_type(), c.null_count()), (&DataType::Int64, len));
+            }
+        }
+    }
+}
+
 #[test]
 fn a_json_list_of_wide_elements_is_reserved_before_it_is_decoded() {
     let env = Env::new();
@@ -88,8 +111,7 @@ fn a_json_list_of_wide_elements_is_reserved_before_it_is_decoded() {
         // payload bytes: two messages reach 32 MiB.
         let sizes: Vec<usize> = batches.iter().map(RecordBatch::num_rows).collect();
         assert_eq!(sizes, [2, 2], "{layout:?}");
-        let list = batches[0].column_by_name("message").unwrap().as_struct();
-        assert_eq!(list.column(0).as_list::<i32>().value(0).len(), 20_000);
+        assert_null_items(&batches, 20_000, 100);
     }
 }
 
@@ -174,9 +196,16 @@ fn string_fields_are_reserved_at_their_views() {
         assert!(out_of_memory(&e), "{layout:?}: {e}");
         let batches = scan(&env, &file, &kv, LARGE).unwrap();
         assert_eq!(rows(&batches), 700, "{layout:?}");
-        let m = batches[0].column_by_name("message").unwrap().as_struct();
-        assert_eq!(m.num_columns(), 3_000);
-        assert!(m.column(2_999).is_null(0));
+        let names: Vec<String> = (0..3_000).map(|i| format!("s{i}")).collect();
+        for b in &batches {
+            let m = b.column_by_name("message").unwrap().as_struct();
+            assert_eq!(m.null_count(), 0, "{layout:?}");
+            assert_eq!(m.column_names(), names, "{layout:?}");
+            for c in m.columns() {
+                let want = (&DataType::Utf8View, b.num_rows());
+                assert_eq!((c.data_type(), c.null_count()), want, "{layout:?}");
+            }
+        }
     }
 }
 
@@ -197,11 +226,9 @@ fn a_json_list_of_narrow_elements_reads_in_a_small_pool() {
         let channels: &[Chan] = &[(1, 1, "/a", "json", &[])];
         let w = build::write(layout, schemas, channels, &messages(4, &payload));
         let file = env.put(&format!("narrow-list-{}.mcap", layout.summary), w.bytes);
-        assert_eq!(
-            rows(&scan(&env, &file, &kv, SMALL).unwrap()),
-            4,
-            "{layout:?}"
-        );
+        let batches = scan(&env, &file, &kv, SMALL).unwrap();
+        assert_eq!(rows(&batches), 4, "{layout:?}");
+        assert_null_items(&batches, 20_000, 1);
     }
 }
 
@@ -267,22 +294,23 @@ fn a_protobuf_list_of_wide_elements_is_reserved_before_it_is_decoded() {
     let payload = [0x0A, 0x00].repeat(10_000);
     let kv = [("decode", "typed")];
     for layout in layouts() {
-        for (name, set, small) in [("wide", wide, false), ("narrow", narrow, true)] {
+        for (name, set, width, small) in [("wide", wide, 50, false), ("narrow", narrow, 1, true)] {
             let schemas: &[build::Sch<'_>] = &[(1, "t.Outer", "protobuf", set)];
             let channels: &[Chan] = &[(1, 1, "/a", "protobuf", &[])];
             let w = build::write(layout, schemas, channels, &messages(3, &payload));
             let file = env.put(&format!("{name}-pb-{}.mcap", layout.summary), w.bytes);
             let read = scan(&env, &file, &kv, SMALL);
             if small {
-                assert_eq!(rows(&read.unwrap()), 3, "{name} {layout:?}");
+                let batches = read.unwrap();
+                assert_eq!(rows(&batches), 3, "{name} {layout:?}");
+                assert_null_items(&batches, 10_000, width);
             } else {
                 let e = read.expect_err("the typed column is reserved");
                 assert!(out_of_memory(&e), "{name} {layout:?}: {e}");
             }
             let batches = scan(&env, &file, &kv, LARGE).unwrap();
             assert_eq!(rows(&batches), 3, "{name} {layout:?}");
-            let list = batches[0].column_by_name("message").unwrap().as_struct();
-            assert_eq!(list.column(0).as_list::<i32>().value(0).len(), 10_000);
+            assert_null_items(&batches, 10_000, width);
         }
     }
 }
@@ -331,7 +359,16 @@ fn a_message_schema_is_reserved_before_it_is_parsed() {
         let meta = |limit: usize| env.metadata(&file, &o, limit);
         let e = meta(SMALL).expect_err("the DDL is reserved");
         assert!(out_of_memory(&e), "{layout:?}: {e}");
-        assert!(meta(LARGE).is_ok(), "{layout:?}");
+        let schema = meta(LARGE).unwrap().schema();
+        let message = schema.field_with_name("message").unwrap();
+        let DataType::Struct(fields) = message.data_type() else {
+            panic!("{layout:?}: message is {}", message.data_type());
+        };
+        assert_eq!(fields.len(), 120_000, "{layout:?}");
+        for (i, f) in fields.iter().enumerate() {
+            assert_eq!(f.name(), &format!("c{i}"), "{layout:?}");
+            assert_eq!(f.data_type(), &DataType::Int32, "{layout:?}: c{i}");
+        }
     }
 }
 
@@ -442,6 +479,22 @@ fn keys(n: usize) -> &'static [(&'static str, &'static str)] {
     Box::leak(kv.into_boxed_slice())
 }
 
+/// The `metadata` map of the first row of `batch` holds the entries of `kv`
+/// (sorted by key) and no others, in any order, none of them NULL.
+fn assert_map(batch: &RecordBatch, kv: &[(&str, &str)], context: &str) {
+    let map = batch.column_by_name("metadata").unwrap().as_map();
+    assert!(map.is_valid(0), "{context}");
+    let entries = map.value(0);
+    let (k, v) = (entries.column(0).as_string::<i32>(), entries.column(1));
+    let v = v.as_string::<i32>();
+    let mut got: Vec<(&str, Option<&str>)> = (0..entries.len())
+        .map(|i| (k.value(i), v.is_valid(i).then(|| v.value(i))))
+        .collect();
+    got.sort_unstable();
+    let want: Vec<(&str, Option<&str>)> = kv.iter().map(|(k, v)| (*k, Some(*v))).collect();
+    assert!(got == want, "{context}: the entries differ");
+}
+
 #[test]
 fn a_metadata_records_map_is_reserved_before_it_is_parsed() {
     let env = Env::new();
@@ -484,18 +537,7 @@ fn a_metadata_records_map_is_reserved_before_it_is_parsed() {
             }
             let batches = scan(&env, &file, &opts, LARGE).unwrap();
             assert_eq!(rows(&batches), 1, "{name} {layout:?}");
-            let map = batches[0].column_by_name("metadata").unwrap().as_map();
-            assert!(map.is_valid(0), "{name} {layout:?}");
-            let entries = map.value(0);
-            let (k, v) = (entries.column(0).as_string::<i32>(), entries.column(1));
-            let v = v.as_string::<i32>();
-            // Every entry, in any order, each value the empty string (not NULL).
-            let mut got: Vec<(&str, Option<&str>)> = (0..entries.len())
-                .map(|i| (k.value(i), v.is_valid(i).then(|| v.value(i))))
-                .collect();
-            got.sort_unstable();
-            let want: Vec<(&str, Option<&str>)> = kv.iter().map(|(k, v)| (*k, Some(*v))).collect();
-            assert!(got == want, "{name} {layout:?}: the entries differ");
+            assert_map(&batches[0], kv, &format!("{name} {layout:?}"));
         }
     }
 }
@@ -600,6 +642,12 @@ fn a_channels_map_is_reserved_before_it_is_parsed() {
     assert!(out_of_memory(&e), "{e}");
     assert!(metadata(&env, &file, LARGE).unwrap() > 0);
     assert_eq!(rows(&scan(&env, &file, &[], LARGE).unwrap()), 2);
+    let channel_map = |file: &FileRef, name: &str| {
+        let batches = scan(&env, file, &[("table", "channels")], LARGE).unwrap();
+        assert_eq!(rows(&batches), 1, "{name}");
+        assert_map(&batches[0], kv, name);
+    };
+    channel_map(&file, "summary");
     // Read linearly: in the data section, and inside a chunk.
     let cases = [
         ("data", Layout::bare("zstd", 10), channels),
@@ -620,6 +668,7 @@ fn a_channels_map_is_reserved_before_it_is_parsed() {
         };
         assert!(out_of_memory(&e), "{name}: {e}");
         assert_eq!(rows(&scan(&env, &file, &[], LARGE).unwrap()), 2, "{name}");
+        channel_map(&file, name);
     }
 }
 

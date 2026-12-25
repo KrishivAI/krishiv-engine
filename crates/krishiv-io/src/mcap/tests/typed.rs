@@ -267,7 +267,9 @@ fn a_malformed_payload_fails_the_read() {
 
     // The same file read as envelopes is fine: payloads are not parsed.
     let b = env.read(&file, &env.options(&[])).unwrap();
-    assert_eq!(b.num_rows(), 3);
+    let payloads = b.column_by_name("payload").unwrap().as_binary::<i32>();
+    let want: Vec<Option<&[u8]>> = rows.iter().map(|r| Some(r.data.as_slice())).collect();
+    assert_eq!(payloads.iter().collect::<Vec<_>>(), want);
 }
 
 #[test]
@@ -437,25 +439,27 @@ fn json_decimals_read_on_their_own_carriers() {
     let m = batch.column_by_name("message").unwrap().as_struct();
     let amount = m.column_by_name("amount").unwrap();
     assert_eq!(amount.data_type(), &DataType::Decimal64(10, 2));
+    assert_eq!((m.len(), m.null_count()), (2, 0));
     let amount = amount.as_primitive::<Decimal64Type>();
-    assert_eq!(amount.value(0), 1234);
-    assert!(amount.is_null(1));
+    assert_eq!(amount.iter().collect::<Vec<_>>(), [Some(1234), None]);
     let inner = m.column_by_name("inner").unwrap().as_struct();
-    assert!(inner.is_null(1));
+    assert!(inner.is_valid(0) && inner.is_null(1));
     let d = inner.column(0);
     assert_eq!(d.data_type(), &DataType::Decimal64(5, 1));
-    assert_eq!(d.as_primitive::<Decimal64Type>().value(0), -15);
+    let d = d.as_primitive::<Decimal64Type>();
+    assert_eq!(d.iter().next(), Some(Some(-15)));
     let xs = m.column_by_name("xs").unwrap().as_list::<i32>();
-    assert!(xs.is_null(1));
+    assert!(xs.is_valid(0) && xs.is_null(1));
     let x = xs.value(0);
     assert_eq!(x.data_type(), &DataType::Decimal64(4, 2));
     let x = x.as_primitive::<Decimal64Type>();
-    assert_eq!((x.value(0), x.is_null(1), x.value(2)), (125, true, -50));
+    assert_eq!(x.iter().collect::<Vec<_>>(), [Some(125), None, Some(-50)]);
     let big = m.column_by_name("big").unwrap();
     assert_eq!(big.data_type(), &DataType::Decimal128(20, 3));
+    let big = big.as_primitive::<Decimal128Type>();
     assert_eq!(
-        big.as_primitive::<Decimal128Type>().value(0),
-        12_345_678_901_234_567_891
+        big.iter().collect::<Vec<_>>(),
+        [Some(12_345_678_901_234_567_891), None]
     );
 }
 
@@ -911,7 +915,8 @@ fn two_reads_over_one_metadata_take_their_own_dates() {
                         .column_by_name("t")
                         .unwrap()
                         .as_primitive::<arrow_array::types::TimestampMicrosecondType>()
-                        .value(0);
+                        .iter()
+                        .collect::<Vec<_>>();
                 }
                 Step::Done => panic!("no rows"),
             }
@@ -920,6 +925,6 @@ fn two_reads_over_one_metadata_take_their_own_dates() {
     let ten = 10 * 3_600_000_000;
     let first = 20_000 * DAY + 3_600_000_000;
     let second = 20_001 * DAY + 23 * 3_600_000_000;
-    assert_eq!(t_at(first), 20_000 * DAY + ten);
-    assert_eq!(t_at(second), 20_001 * DAY + ten);
+    assert_eq!(t_at(first), [Some(20_000 * DAY + ten)]);
+    assert_eq!(t_at(second), [Some(20_001 * DAY + ten)]);
 }
