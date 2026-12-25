@@ -37,9 +37,7 @@ impl Session {
                 ExecConfig::from_config(&config),
                 pool,
             );
-            let mut stream = state
-                .runtime
-                .runner
+            let mut stream = krishiv_exec::QueryRunner::new(Arc::clone(&state.runtime.executor))
                 .execute(node, Arc::clone(&query))
                 .await?;
             let mut out = Vec::new();

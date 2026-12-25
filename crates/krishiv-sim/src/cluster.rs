@@ -14,7 +14,7 @@
 //! root stage runs on the caller's context with it, and map tasks derive
 //! theirs from it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -30,8 +30,12 @@ use krishiv_exec::physical::{
     planned_exchange_schemas,
 };
 use krishiv_exec::{ExecConfig, Executor, QueryContext, QueryId, QueryRunner, Scheduler};
-use krishiv_scheduler::{Partials, StageSplits, fragment, merge_partials, stage_tasks};
+use krishiv_plan_codec::{CodecError, Feature, MIN_READER_VERSION, ReaderFeatures, plan_features};
+use krishiv_scheduler::{
+    FragmentOptions, Partials, StageSplits, fragment_with, merge_partials, stage_tasks,
+};
 use krishiv_types::batch::Batch;
+use tokio::io::AsyncReadExt as _;
 use turmoil::net::TcpStream;
 
 use crate::exchange::{HostExchange, Workers};
@@ -66,6 +70,9 @@ struct Inner {
     /// The highest task attempt any submission started: a write's commit
     /// sweeps the files of failed attempts only when one above 0 ran.
     max_attempt: AtomicU32,
+    /// The plan features every worker reads, from the last
+    /// [`Coordinator::probe_features`]; `None` before one (every feature).
+    features: Mutex<Option<ReaderFeatures>>,
 }
 
 impl std::fmt::Debug for Coordinator {
@@ -95,6 +102,7 @@ impl Coordinator {
                 running: Mutex::default(),
                 splits: Mutex::default(),
                 max_attempt: AtomicU32::new(0),
+                features: Mutex::default(),
             }),
         }
     }
@@ -118,6 +126,89 @@ impl Coordinator {
     #[must_use]
     pub fn max_attempt(&self) -> u32 {
         self.inner.max_attempt.load(Ordering::Relaxed)
+    }
+
+    /// Asks every worker which plan features it reads (ADR 0040) and keeps
+    /// their intersection: from the next submission on, the coordinator cuts
+    /// plans without the cross-stage filters (`exchange_filters`) when a
+    /// worker lacks them, refuses before any task runs a fragment that
+    /// uses a feature some worker lacks, and publishes the set
+    /// ([`Scheduler::reader_features`]) for planners to mask the
+    /// optimization features in. A worker that closes the connection without
+    /// a reply, or answers `Failed`, predates the probe and is treated as
+    /// reading only the baseline (the features of
+    /// `legacy_level <= MIN_READER_VERSION`): queries using later semantic
+    /// features (`window`, `expand`, `limit_offset`) are refused until it is
+    /// upgraded, though it may read them.
+    ///
+    /// The set is a snapshot: whoever owns membership probes again when a
+    /// worker joins (the sim's worker set is fixed). A probe between a
+    /// query's planning and its submission is fail-safe: the map-stage
+    /// check refuses a fragment that uses a feature the new set lacks
+    /// before any task runs, and a worker's own decode refuses one that
+    /// reaches it anyway; neither gives wrong rows. Workers are asked one
+    /// after another (a product port would ask them concurrently).
+    ///
+    /// # Errors
+    /// A worker that cannot be reached or answers with a stream.
+    pub async fn probe_features(&self) -> Result<ReaderFeatures> {
+        let mut common: Option<BTreeSet<Feature>> = None;
+        for host in self.inner.workers.names.iter() {
+            let reply = async {
+                let mut stream = TcpStream::connect((host.as_str(), self.inner.workers.port))
+                    .await
+                    .map_err(|e| internal(format!("connect to {host}: {e}")))?;
+                Request::Features.write(&mut stream).await?;
+                // A worker built before the probe drops a request it cannot
+                // read and closes the connection.
+                let mut first = [0; 1];
+                match stream.read(&mut first).await {
+                    Ok(0) => Ok(None),
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => Ok(None),
+                    Ok(_) => Reply::read(&mut (&first[..]).chain(stream)).await.map(Some),
+                    Err(e) => Err(internal(format!("{host}: feature probe: {e}"))),
+                }
+            }
+            .await?;
+            let reads: BTreeSet<Feature> = match reply {
+                Some(Reply::Done { partials: ids, .. }) => {
+                    let ids = String::from_utf8_lossy(&ids).into_owned();
+                    // An id this build does not know is one no plan of it uses.
+                    ids.lines().filter_map(Feature::from_id).collect()
+                }
+                // Built before the probe: every such build reads at least
+                // the baseline.
+                None | Some(Reply::Failed(_)) => Feature::ALL
+                    .iter()
+                    .copied()
+                    .filter(|f| f.legacy_level() <= MIN_READER_VERSION)
+                    .collect(),
+                Some(other) => {
+                    return Err(internal(format!(
+                        "{host} answered {other:?} to a feature probe"
+                    )));
+                }
+            };
+            common = Some(match common {
+                Some(c) => c.intersection(&reads).copied().collect(),
+                None => reads,
+            });
+        }
+        let features =
+            ReaderFeatures::only(common.unwrap_or_else(|| Feature::ALL.iter().copied().collect()));
+        let missing: Vec<&str> = Feature::ALL
+            .iter()
+            .filter(|f| !features.contains(**f))
+            .map(|f| f.id())
+            .collect();
+        self.inner
+            .record(format!("features: workers lack [{}]", missing.join(", ")));
+        *self
+            .inner
+            .features
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(features.clone());
+        Ok(features)
     }
 
     /// The events so far: each task shipped and its outcome, in order.
@@ -227,7 +318,30 @@ impl Inner {
             Some(s) => s,
             None => exchange_schemas(&plan, &worker)?,
         };
-        let stages = fragment(&plan, &schemas)?;
+        let features = self
+            .features
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let options = FragmentOptions::default().with_exchange_filters(
+            features
+                .as_ref()
+                .is_none_or(|f| f.contains(Feature::ExchangeFilters)),
+        );
+        let stages = fragment_with(&plan, &schemas, options)?;
+        // A map fragment some worker would refuse fails here, before any
+        // task of the job runs (and is not retried as a task failure would
+        // be). The root stage runs here, on this build.
+        if let (Some(features), Some((_, maps))) = (&features, stages.split_last()) {
+            for stage in maps {
+                let ids: Vec<&str> = plan_features(&stage.plan).iter().map(|f| f.id()).collect();
+                let missing = features.missing(ids);
+                if !missing.is_empty() {
+                    let e = CodecError::UnsupportedFeatures { missing };
+                    return Err(internal(format!("stage {}: {e}", stage.id)));
+                }
+            }
+        }
         let splits = self
             .splits
             .lock()
@@ -330,6 +444,22 @@ impl Scheduler for Coordinator {
             q.cancel();
         }
         self.inner.roots.cancel(query);
+    }
+
+    fn reader_features(&self) -> Option<Vec<String>> {
+        let features = self
+            .inner
+            .features
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        Some(
+            Feature::ALL
+                .iter()
+                .filter(|f| features.contains(**f))
+                .map(|f| f.id().to_owned())
+                .collect(),
+        )
     }
 }
 

@@ -26,6 +26,10 @@
 //! 3. A golden directory `tests/golden/<id>/` with the cases that use it.
 //! 4. A `// feature: <id>` annotation on each new proto element
 //!    (`tools/plan-protogen --check` enforces it).
+//! 5. An [`Optimization`](FeatureKind::Optimization) feature names the
+//!    planner setting that avoids it in [`mask_of`](crate::mask_of) (a test
+//!    fails until it does), so a cluster with an older worker plans
+//!    without it (`masked_config`).
 //!
 //! A new feature's legacy level is [`POST_MIGRATION_READER_VERSION`].
 //!
@@ -1558,7 +1562,8 @@ pub fn plan_features(plan: &PhysicalPlan) -> BTreeSet<Feature> {
     out
 }
 
-/// Whether a partial aggregate runs below a join under `root`.
+/// Whether a partial aggregate's states cross a join under `root` before a
+/// final aggregate merges them (eager aggregation).
 fn partial_below_join(root: &PhysNode) -> bool {
     let mut stack = vec![(root, false)];
     while let Some((node, below)) = stack.pop() {
@@ -1571,11 +1576,19 @@ fn partial_below_join(root: &PhysNode) -> bool {
         {
             return true;
         }
-        let below = below
-            || matches!(
-                node,
-                PhysNode::HashJoin(_) | PhysNode::SortMergeJoin(_) | PhysNode::NestedLoopJoin(_)
-            );
+        // A final aggregate merges the partial states below it: a two-phase
+        // aggregate under a join (partial, exchange, final) merges its states
+        // before the join, which every reader reads. Only a partial whose
+        // states cross a join on their way to the merge is eager.
+        let below = match node {
+            PhysNode::Aggregate { aggregate, .. } if aggregate.output == AggregateOutput::Final => {
+                false
+            }
+            PhysNode::HashJoin(_) | PhysNode::SortMergeJoin(_) | PhysNode::NestedLoopJoin(_) => {
+                true
+            }
+            _ => below,
+        };
         stack.extend(node.children().into_iter().map(|c| (c, below)));
     }
     false

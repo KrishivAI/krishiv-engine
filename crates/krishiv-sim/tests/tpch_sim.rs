@@ -272,6 +272,53 @@ impl Tpch {
     }
 }
 
+impl Tpch {
+    /// As `plan_sql_with`, for a cluster whose workers read only `reader`'s
+    /// plan features: on `masked_config` of `config`, optimized on that
+    /// configuration as a session's optimizer is.
+    async fn plan_sql_for(
+        &self,
+        text: &str,
+        config: &Config,
+        reader: &krishiv_plan_codec::ReaderFeatures,
+    ) -> Result<PhysicalPlan, KrishivError> {
+        let config = Arc::new(krishiv_plan_codec::masked_config(config, reader)?);
+        let plan =
+            krishiv_sql::parse_and_lower(text, &krishiv_sql::ParserOptions::default(), SourceId(0))
+                .map_err(KrishivError::from)?;
+        let plan: Plan = DefaultAnalyzer.analyze(&plan, &self.ctx).await?.plan;
+        let stats = ProviderStatistics(Arc::clone(&self.tables) as _);
+        // As a session optimizes: the switches (eager aggregation among them) read from `config`.
+        let udfs = krishiv_udf_sdk::UdfLibrary::new();
+        let plan = krishiv_optimizer::optimize_with_udfs(&plan, &stats, &udfs, &config)?;
+        let cx = PlanningContext::new(Arc::clone(&self.tables) as _, config);
+        DefaultPlanner.plan(&plan, &cx)
+    }
+}
+
+/// A rolling upgrade: worker 1 reads only the semantic plan features.
+struct Older(Arc<dyn ObjectStore>);
+
+impl HostSetup for Older {
+    fn worker(&self) -> BoxFuture<'static, Result<WorkerContext, KrishivError>> {
+        Setup(Arc::clone(&self.0)).worker()
+    }
+
+    fn reader_features(&self, host: usize) -> krishiv_plan_codec::ReaderFeatures {
+        use krishiv_plan_codec::{Feature, FeatureKind, ReaderFeatures};
+        if host == 1 {
+            ReaderFeatures::only(
+                Feature::ALL
+                    .iter()
+                    .copied()
+                    .filter(|f| f.kind() == FeatureKind::Semantic),
+            )
+        } else {
+            ReaderFeatures::all()
+        }
+    }
+}
+
 /// Each host opens its own tables over the shared store.
 struct Setup(Arc<dyn ObjectStore>);
 
@@ -1478,4 +1525,120 @@ fn the_scan_limit_sums_the_reads_of_every_workers_tasks() {
     let e = limited.expect_err("a quarter of the reads is past the limit");
     assert_eq!(e.error_class().name(), "KRISHIV_QUERY_SCAN_LIMIT", "{e}");
     assert!(charged > total / 4, "{charged} of {total}");
+}
+
+/// A rolling upgrade (ADR 0040): worker 1 lacks every optimization feature.
+/// The coordinator learns it from the workers (`probe_features`) and
+/// publishes it (`Scheduler::reader_features`); a plan that uses one is
+/// refused before any task runs, and the same queries planned on the masked
+/// configuration run on both workers with one worker's rows. The cross-stage
+/// filters (`exchange_filters`), which the fragmenter writes, are dropped by
+/// the coordinator itself.
+#[test]
+fn a_cluster_with_an_older_worker_runs_the_masked_plans() {
+    use krishiv_plan_codec::{Feature, FeatureKind, plan_features};
+
+    let store = store();
+    let config = ClusterConfig {
+        sim: SimConfig::with_seed(7),
+        workers: 2,
+        partitions: 4,
+        slots: 1,
+        fault: None,
+    };
+    let client_store = Arc::clone(&store);
+    let results = Arc::new(Mutex::new(None));
+    let out = Arc::clone(&results);
+    let trace = simulate(
+        config,
+        Arc::new(Older(Arc::clone(&store))),
+        move |coordinator: Coordinator, worker: WorkerContext| async move {
+            let tpch = open(Arc::clone(&client_store)).await?;
+            coordinator.deal_scans(dealer(&tpch, 64 << 10));
+            assert_eq!(coordinator.reader_features(), None, "nothing probed yet");
+            let reader = coordinator.probe_features().await?;
+            let published = coordinator.reader_features().unwrap();
+            // Partitioned joins: no broadcast at this scale otherwise.
+            let mut partitioned = Config::clone(&tpch.config);
+            partitioned
+                .set("spark.sql.autoBroadcastJoinThreshold", "-1")
+                .unwrap();
+            let join = "SELECT l_orderkey, l_linenumber, o_orderdate FROM lineitem JOIN orders \
+                        ON l_orderkey = o_orderkey WHERE o_orderdate < DATE '1992-03-01' \
+                        AND o_orderpriority = '1-URGENT'";
+            let mut texts = vec![join.to_owned()];
+            for q in [2, 3, 18] {
+                texts.push(
+                    std::fs::read_to_string(repo().join(format!("bench/queries/tpch/q{q:02}.sql")))
+                        .unwrap(),
+                );
+            }
+            let executor: Arc<dyn Executor> = TokioExecutor::deterministic(config.slots)?;
+            let plain = QueryRunner::new(executor);
+            let pool: Arc<dyn MemoryPool> =
+                TreePool::with_clock(&MemoryConfig::default(), Arc::new(TokioClock));
+            let mut used = std::collections::BTreeSet::new();
+            let mut refused = Vec::new();
+            let mut ran = Vec::new();
+            for (i, text) in texts.iter().enumerate() {
+                let id = 10 * i as u64;
+                let full = tpch
+                    .plan_sql_with(text, Arc::new(partitioned.clone()))
+                    .await?;
+                let schemas = krishiv_exec::physical::exchange_schemas(&full, &worker)?;
+                let stages = krishiv_scheduler::fragment(&full, &schemas)?;
+                let map_features: std::collections::BTreeSet<Feature> = stages[..stages.len() - 1]
+                    .iter()
+                    .flat_map(|s| plan_features(&s.plan))
+                    .filter(|f| f.kind() == FeatureKind::Optimization)
+                    .collect();
+                // The coordinator drops the cross-stage filters itself; any
+                // other optimization feature needs the planner's mask.
+                if map_features.iter().any(|f| *f != Feature::ExchangeFilters) {
+                    let e = rows(7, &coordinator, &full, &worker, &pool, id)
+                        .await
+                        .unwrap_err();
+                    refused.push(e.message().to_owned());
+                }
+                used.extend(map_features);
+                let want = rows(7, &plain, &full, &worker, &pool, id + 1).await?;
+                let masked = tpch.plan_sql_for(text, &partitioned, &reader).await?;
+                let got = rows(7, &coordinator, &masked, &worker, &pool, id + 2).await?;
+                ran.push((got, want));
+            }
+            *out.lock().unwrap() = Some((published, used, refused, ran));
+            Ok(())
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let (published, used, refused, ran) = results.lock().unwrap().take().unwrap();
+    for f in Feature::ALL {
+        assert_eq!(
+            published.iter().any(|id| id == f.id()),
+            f.kind() == FeatureKind::Semantic,
+            "{f:?}"
+        );
+    }
+    // The unmasked plans needed optimization features (the cross-stage
+    // filters among them), so the masking is what made them run.
+    assert!(used.contains(&Feature::ExchangeFilters), "{used:?}");
+    assert!(used.len() > 1, "{used:?}");
+    assert!(!refused.is_empty());
+    for e in &refused {
+        assert!(e.contains("that this reader does not implement"), "{e}");
+    }
+    for (got, want) in &ran {
+        assert!(!want.is_empty());
+        assert_eq!(got, want);
+    }
+    assert!(
+        trace
+            .iter()
+            .any(|e| e.starts_with("features: workers lack [exchange_filters")),
+        "{trace:?}"
+    );
+    assert!(
+        !trace.iter().any(|e| e.contains("failed")),
+        "no task was refused: {trace:?}"
+    );
 }

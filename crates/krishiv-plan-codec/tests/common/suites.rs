@@ -25,6 +25,7 @@ use krishiv_plan::analyzer::{
     AnalysisContext, Analyzer as _, DefaultAnalyzer, MemoryCatalog, ResolutionConf, TableColumn,
 };
 use krishiv_plan::{Plan, SourceId};
+use krishiv_plan_codec::{ReaderFeatures, masked_config};
 use krishiv_types::{DataType, parse_data_type};
 use object_store::ObjectStore;
 use object_store::local::LocalFileSystem;
@@ -191,6 +192,37 @@ impl Suite {
             krishiv_optimizer::optimize(&plan)?
         };
         let cx = PlanningContext::new(Arc::clone(&self.tables) as _, Arc::clone(&self.config));
+        DefaultPlanner.plan(&plan, &cx)
+    }
+
+    /// Plans `sql` as a planner does while some live worker reads only
+    /// `reader`'s features: on [`masked_config`] of the suite's
+    /// configuration, optimized on that configuration as a session's
+    /// optimizer is (`krishiv_session`'s `planning_config`).
+    pub(crate) fn plan_for(
+        &self,
+        sql: &str,
+        reader: &ReaderFeatures,
+    ) -> Result<PhysicalPlan, KrishivError> {
+        let config = Arc::new(masked_config(&self.config, reader)?);
+        let parsed =
+            krishiv_sql::parse_and_lower(sql, &krishiv_sql::ParserOptions::default(), SourceId(0))
+                .map_err(KrishivError::from)?;
+        let plan: Plan = block_on(DefaultAnalyzer.analyze(&parsed, &self.ctx))?.plan;
+        // As a session optimizes: the switches (eager aggregation among them) read from `config`.
+        let udfs = krishiv_udf_sdk::UdfLibrary::new();
+        let plan = if self.statistics {
+            let stats = ProviderStatistics(Arc::clone(&self.tables) as _);
+            krishiv_optimizer::optimize_with_udfs(&plan, &stats, &udfs, &config)?
+        } else {
+            krishiv_optimizer::optimize_with_udfs(
+                &plan,
+                &krishiv_optimizer::NoStatistics,
+                &udfs,
+                &config,
+            )?
+        };
+        let cx = PlanningContext::new(Arc::clone(&self.tables) as _, config);
         DefaultPlanner.plan(&plan, &cx)
     }
 
