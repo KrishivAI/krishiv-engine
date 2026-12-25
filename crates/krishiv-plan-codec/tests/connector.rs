@@ -60,7 +60,9 @@ fn read(m: &pb::PhysicalPlan, secrets: &TaskSecrets) -> Result<PhysicalPlan, Cod
 fn corrupt(m: &pb::PhysicalPlan, secrets: &TaskSecrets, text: &str) {
     match read(m, secrets) {
         Err(CodecError::Corrupt(msg)) => assert_eq!(msg, text),
-        other => panic!("expected corrupt `{text}`, got {other:?}"),
+        Err(other) => panic!("expected corrupt `{text}`, got {other}"),
+        // Not the plan: it holds the secret values.
+        Ok(_) => panic!("expected corrupt `{text}`, but the plan decoded"),
     }
 }
 
@@ -197,22 +199,23 @@ fn a_connector_keeps_everything_over_the_wire() {
 
 #[test]
 fn secrets_travel_beside_the_plan_only() {
-    for (name, plan) in secret_cases() {
+    // The messages name a case by its number: no value of a secret plan is printed.
+    for (case, (_, plan)) in secret_cases().into_iter().enumerate() {
         let (bytes, secrets) = encode_with_secrets(&plan).unwrap();
         // `password`, then `url`: options in byte order.
         let expected = secret_options("golden");
         let expected = ["password", "url"].map(|k| expected[k].clone());
-        assert_eq!(values(&secrets), expected, "{name}");
+        assert!(values(&secrets) == expected, "case {case}: wrong secrets");
         assert_eq!(secrets.len(), 2);
         assert_eq!(format!("{secrets:?}"), "TaskSecrets(2 slots)");
         for part in ["golden-inline", "golden-user", "golden-pass"] {
             let found = bytes.windows(part.len()).any(|w| w == part.as_bytes());
-            assert!(!found, "{name}: {part} is in the bytes");
+            assert!(!found, "case {case}: a secret is in the bytes");
         }
         let mut m = parsed(&bytes);
         let options = &connector_of(&mut m).options;
-        assert_eq!(options["password"], slot(0), "{name}");
-        assert_eq!(options["url"], slot(1), "{name}");
+        assert!(options["password"] == slot(0), "case {case}: password");
+        assert!(options["url"] == slot(1), "case {case}: url");
     }
 }
 

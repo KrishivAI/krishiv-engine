@@ -15,7 +15,10 @@ use krishiv_common::secret::OptionValue;
 use krishiv_types::DataType;
 
 use super::{AnalysisError, SparkProfile, SqlFunction};
-use crate::{Expr, FunctionId, FunctionKind, Plan, SourceId, SqlArgs, TableVersion};
+use crate::{
+    Expr, FunctionId, FunctionKind, Plan, SourceId, SqlArgs, TableIdentity, TableVersion,
+    TimeTravel,
+};
 
 /// How a relation name was written, for the catalog that loads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +36,9 @@ pub struct NameForm {
 
 /// A boxed `Send` future, as trait methods that may do I/O return.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// The version and identity of a table read by path ([`FileSchemaResolver::table_state`]).
+pub type TableState = (TableVersion, Arc<TableIdentity>);
 
 /// A table's identity in its catalog.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -785,6 +791,22 @@ pub trait FileSchemaResolver: Send + Sync {
             }
             .into())
         })
+    }
+    /// The version and identity of the table a read by path scans, for a table format whose log
+    /// has both (Delta); `None` for files, a change feed and a read this resolver cannot pin. The
+    /// scan must then read exactly that version.
+    ///
+    /// # Errors
+    /// The failure to open the table, as [`Self::infer`] gives it.
+    fn table_state<'a>(
+        &'a self,
+        format: &'a str,
+        paths: &'a [OptionValue],
+        options: &'a BTreeMap<String, OptionValue>,
+        time_travel: Option<&'a TimeTravel>,
+    ) -> BoxFuture<'a, Result<Option<TableState>, KrishivError>> {
+        let _ = (format, paths, options, time_travel);
+        Box::pin(async { Ok(None) })
     }
     /// Whether a read of `format` keeps the nullability [`Self::infer`] gives. A file source's
     /// columns are made nullable at every depth (`HadoopFsRelation` over `dataSchema.asNullable`);

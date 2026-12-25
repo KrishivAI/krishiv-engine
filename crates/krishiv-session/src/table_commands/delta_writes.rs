@@ -32,7 +32,7 @@ use krishiv_plan::analyzer::TableColumn;
 use krishiv_plan::{BoundColumn, ReadSource, Scan};
 
 use crate::dataframe::DataFrame;
-use crate::delta::DELTA;
+use crate::delta::{DELTA, state_of};
 use crate::functions::col;
 use crate::session::{Session, internal};
 
@@ -139,12 +139,13 @@ impl Session {
                 let a = df.action_analysis().await?;
                 let table = a.env.catalog.delta.open(&source, name).await?;
                 let columns = delta_columns(&table)?;
+                let (version, identity) = state_of(&table)?;
                 let scan = Scan {
                     variant_requests: Vec::new(),
                     source,
                     output: bound(&columns),
-                    version: None,
-                    identity: None,
+                    version: Some(version),
+                    identity: Some(identity),
                 };
                 (scan, df.clone(), Some(a))
             }

@@ -116,6 +116,13 @@ impl IcebergMetadata {
     pub fn location(&self) -> &str {
         self.0.location()
     }
+
+    /// The table's UUID; `None` when the metadata has the nil one, which names no table.
+    #[must_use]
+    pub fn table_uuid(&self) -> Option<String> {
+        let uuid = self.0.uuid();
+        (!uuid.is_nil()).then(|| uuid.to_string())
+    }
 }
 
 /// An Iceberg table's metadata, read through a [`StorageRegistration`].
@@ -153,6 +160,19 @@ pub(crate) type MaintenanceParts = (
 );
 
 impl IcebergTable {
+    /// The table's UUID; `None` when the metadata has the nil one, which names no table.
+    #[must_use]
+    pub fn table_uuid(&self) -> Option<String> {
+        let uuid = self.table.metadata().uuid();
+        (!uuid.is_nil()).then(|| uuid.to_string())
+    }
+
+    /// The id of the current snapshot; `None` before the first one.
+    #[must_use]
+    pub fn current_snapshot_id(&self) -> Option<i64> {
+        self.table.metadata().current_snapshot_id()
+    }
+
     /// The table whose metadata file is `metadata_location`, named `namespace.name`.
     /// The file and every manifest read later go through `storage`. The
     /// default configuration's limits apply ([`Self::load_with_config`]).

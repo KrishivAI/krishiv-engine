@@ -184,7 +184,7 @@ pub use catalog::{
     InputBuilder, InputType, Inputs, MemoryCatalog, NameForm, Operator, PolicyVersion, Principal,
     PrincipalKind, Privilege, ResultType, RowColumnPolicy, Securable, SourceKind, SqlFrontend,
     TableColumn, TableFunctionKind, TableFunctionLookup, TableFunctionRegistry, TableIdent,
-    TableKind, TableMeta,
+    TableKind, TableMeta, TableState,
 };
 pub use catalog_soft_delete::{CatalogSoftDelete, DroppedKind, DroppedObject};
 pub use catalog_write::{CatalogWrite, CreateMode, NamespaceInfo, TableInfo};
