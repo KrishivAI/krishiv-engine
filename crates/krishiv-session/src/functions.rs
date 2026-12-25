@@ -382,6 +382,17 @@ pub fn count_distinct(cols: impl IntoIterator<Item = Column>) -> Column {
     Column::function("count", cols.into_iter().collect(), true)
 }
 
+/// A `DISTINCT` call of the aggregate `name`, `name(DISTINCT args)` (PySpark's `sum_distinct` and the like).
+///
+/// ```
+/// use krishiv_session::functions::{call_distinct_function, col};
+/// let c = call_distinct_function("sum", [col("n")]);
+/// ```
+#[must_use]
+pub fn call_distinct_function(name: &str, args: impl IntoIterator<Item = Column>) -> Column {
+    Column::function(name, args.into_iter().collect(), true)
+}
+
 /// `coalesce(cols)`: the first non-null value.
 ///
 /// ```
