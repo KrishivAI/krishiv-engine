@@ -9,6 +9,7 @@ mod column;
 pub(crate) mod compression;
 mod encoding;
 pub(crate) mod error;
+mod footer_columns;
 mod format;
 #[cfg(test)]
 mod format_tests;

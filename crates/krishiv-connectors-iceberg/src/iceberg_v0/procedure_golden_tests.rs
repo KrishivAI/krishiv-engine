@@ -33,7 +33,7 @@ fn fixtures() -> PathBuf {
 }
 
 /// The file under `root` that `location` (`file:/wh/...`) names.
-fn real(root: &Path, location: &str) -> PathBuf {
+pub(super) fn real(root: &Path, location: &str) -> PathBuf {
     let p = local_path(location);
     root.join(p.strip_prefix("/").unwrap_or(&p))
 }
@@ -65,7 +65,12 @@ impl Hadoop {
         self.state.lock().unwrap().0.clone()
     }
 
-    fn location(&self) -> String {
+    /// The directory the `file:/` locations are under.
+    pub(super) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(super) fn location(&self) -> String {
         self.state.lock().unwrap().1.clone()
     }
 }
@@ -553,7 +558,7 @@ pub(super) fn split_top(s: &str) -> Vec<String> {
     out
 }
 
-fn unquote(s: &str) -> String {
+pub(super) fn unquote(s: &str) -> String {
     s.trim().trim_matches('\'').to_owned()
 }
 

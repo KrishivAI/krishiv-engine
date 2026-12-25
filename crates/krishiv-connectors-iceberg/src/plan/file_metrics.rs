@@ -30,6 +30,9 @@ use super::types::{IcebergType, SchemaField};
 /// A data file's column metrics, by field id (Iceberg's `Metrics`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct FileMetrics {
+    /// Compressed bytes per column, of an imported file (`add_files`); a
+    /// file Krishiv wrote records none.
+    pub(crate) column_sizes: BTreeMap<i32, u64>,
     /// Values per column, nulls and NaNs included.
     pub(crate) value_counts: BTreeMap<i32, u64>,
     /// Nulls per column.

@@ -23,8 +23,9 @@
 //!
 //! Every partition tuple is checked against its spec before iceberg-rust sees
 //! it ([`check_partition`]): its path and summary code panics on a mismatch.
-//! Column sizes are not recorded (`FileStatistics` has no chunk sizes yet;
-//! Java writes them for every column with metrics).
+//! A file Krishiv wrote records no column sizes (the writer's statistics have
+//! no chunk sizes yet; Java writes them for every column with metrics); a file
+//! `add_files` imports does, from its footer ([`data_file_as`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -249,6 +250,18 @@ pub(crate) fn data_file(
     file: &WrittenDataFile,
     schema: &SchemaRef,
 ) -> Result<DataFile, KrishivError> {
+    data_file_as(file, schema, DataFileFormat::Parquet)
+}
+
+/// [`data_file`] of a file in `format`: `add_files` also imports ORC and Avro.
+///
+/// # Errors
+/// As [`data_file`].
+pub(crate) fn data_file_as(
+    file: &WrittenDataFile,
+    schema: &SchemaRef,
+    format: DataFileFormat,
+) -> Result<DataFile, KrishivError> {
     let bounds = |bounds: &BTreeMap<i32, Vec<u8>>| {
         bounds
             .iter()
@@ -271,11 +284,12 @@ pub(crate) fn data_file(
     let mut b = DataFileBuilder::default();
     b.content(DataContentType::Data)
         .file_path(file.location.clone())
-        .file_format(DataFileFormat::Parquet)
+        .file_format(format)
         .partition(file.partition.clone())
         .partition_spec_id(file.spec_id)
         .record_count(file.rows)
         .file_size_in_bytes(file.size)
+        .column_sizes(counts(&file.metrics.column_sizes))
         .value_counts(counts(&file.metrics.value_counts))
         .null_value_counts(counts(&file.metrics.null_counts))
         .nan_value_counts(counts(&file.metrics.nan_counts))

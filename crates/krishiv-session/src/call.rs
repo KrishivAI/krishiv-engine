@@ -17,12 +17,13 @@ use krishiv_common::error::{
     WrongNumArgsWithoutSuggestion,
 };
 use krishiv_plan::procedure::{
-    ProcedureContext, ProcedureParameter, ProcedureType, ProcedureValue,
+    ProcedureContext, ProcedureParameter, ProcedureSource, ProcedureType, ProcedureValue,
 };
 use krishiv_sql::ast::{BinaryOp, Call, DdlName, Expr, ExprKind};
 
 use crate::dataframe::DataFrame;
 use crate::session::Session;
+use crate::store::CatalogStore as _;
 
 /// Spark's documentation root, as the other arity errors name it.
 const DOC_ROOT: &str = "https://spark.apache.org/docs/latest";
@@ -124,7 +125,7 @@ impl Session {
                 }
             });
         }
-        let ctx = ProcedureContext::new(
+        let mut ctx = ProcedureContext::new(
             catalog.clone(),
             Some(std::sync::Arc::clone(&self.state.memory)),
         );
@@ -152,6 +153,10 @@ impl Session {
                 krishiv_sql::StatementClass::Admin,
             )
             .await?;
+        }
+        if let Some(source) = loaded.source_table(&args).filter(|s| !s.is_empty()) {
+            let source = self.procedure_source(&view, &catalog, &source).await?;
+            ctx = ctx.with_source(source);
         }
         // The table whose cached state the call makes stale.
         let target = named.filter(|_| loaded.modifies_table());
@@ -218,6 +223,76 @@ impl Session {
         let batch = self.internal_row(&format!("SELECT {expr}")).await?;
         value_of(&batch, ty)
     }
+
+    /// The session catalog's table that a procedure's source argument names, once the caller may read it; `None` for a
+    /// name of another catalog, for a path (`` parquet.`path` ``) and for a table that does not exist. The right is
+    /// asked for before the lookup, so a refusal does not tell whether the table exists; a table with a row filter or
+    /// a column mask is refused, as its files hold what the caller may not see.
+    async fn procedure_source(
+        &self,
+        view: &crate::catalog_registry::DeclaredView,
+        catalog: &str,
+        source: &str,
+    ) -> Result<Option<ProcedureSource>, KrishivError> {
+        let mut parts: Vec<String> =
+            krishiv_sql::parse_multipart_identifier(source, &krishiv_sql::ParserOptions::default())
+                .map_err(|_| unparsable_table(source))?
+                .parts
+                .into_iter()
+                .map(|p| p.value)
+                .collect();
+        let session = &self.state.catalog;
+        match parts.as_slice() {
+            [format, _]
+                if ["orc", "parquet", "avro"]
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case(format)) =>
+            {
+                return Ok(None);
+            }
+            [first, _, ..] if first.eq_ignore_ascii_case(crate::catalog::CATALOG) => {
+                parts.remove(0);
+            }
+            [first, _, ..]
+                if first.eq_ignore_ascii_case(catalog) || view.canonical(first).is_some() =>
+            {
+                return Ok(None);
+            }
+            _ => {}
+        }
+        let (namespace, name) = match parts.as_slice() {
+            [name] if session.current_catalog() == crate::catalog::CATALOG => {
+                (session.current_namespace(), name.to_lowercase())
+            }
+            [name] => ("default".to_owned(), name.to_lowercase()),
+            [namespace, name] => (namespace.to_lowercase(), name.to_lowercase()),
+            _ => return Ok(None),
+        };
+        self.authorize_privilege(
+            &krishiv_plan::analyzer::Securable::Table(krishiv_plan::analyzer::TableIdent {
+                catalog: crate::catalog::CATALOG.to_owned(),
+                namespace: vec![namespace.clone()],
+                name: name.clone(),
+            }),
+            krishiv_plan::analyzer::Privilege::Select,
+            krishiv_sql::StatementClass::Admin,
+        )
+        .await?;
+        let Some(table) = session.store.table(&namespace, &name) else {
+            return Ok(None);
+        };
+        let provider = table.view.is_none().then(|| table.provider.clone());
+        let partitions = table
+            .layout
+            .partitions
+            .iter()
+            .map(|p| (p.spec.clone(), location_text(&p.location)))
+            .collect();
+        Ok(Some(
+            ProcedureSource::new(location_text(&table.location), provider)
+                .with_partitions(table.layout.partition_columns.clone(), partitions),
+        ))
+    }
 }
 
 /// A procedure's `table` argument (`ns.t`, or `cat.ns.t` naming the catalog the call runs in,
@@ -246,6 +321,16 @@ pub(crate) fn table_ident(
         namespace: parts,
         name,
     })
+}
+
+/// A stored location as a connector reads it: a local path with its scheme, a URI as it is.
+fn location_text(location: &std::path::Path) -> String {
+    let text = location.to_string_lossy();
+    if text.starts_with('/') {
+        format!("file:{text}")
+    } else {
+        text.into_owned()
+    }
 }
 
 /// The arguments of `rewrite_data_files`, in its signature's order (`table`, `strategy`,

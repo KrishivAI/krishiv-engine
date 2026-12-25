@@ -95,9 +95,10 @@ file](#share-a-sqlite-catalog-with-pyiceberg)), in every wheel, release binary a
 with the `catalog-iceberg-rest` feature has both). The other values (`hive`, `unity`, `glue`, `memory`) are recognised
 in a declaration but a server refuses to start with one. Catalog storage is `vended` by default for `iceberg-rest`: the catalog hands out a short-lived credential for each table
 and Krishiv uses only that credential's keys. Set `storage = allowed-prefixes` to use the session's own credentials
-for the prefixes you list instead. A maintenance procedure (`CALL lake.system.rewrite_data_files(...)`)
-asks the catalog for credentials that write, so it fails before it reads a file when the caller may not write the
-table. A catalog that answers with remote signing instead of credentials is refused
+for the prefixes you list instead. A write (`INSERT`, `DELETE`, `UPDATE`, a writer's append) and a
+maintenance procedure (`CALL lake.system.rewrite_data_files(...)`) ask the catalog for credentials that write for
+the table they change, and only for that table: a statement the caller may not write fails before it reads or writes a file,
+and the other tables it reads keep read credentials. A catalog that answers with remote signing instead of credentials is refused
 with `KRISHIV_UNSUPPORTED_FEATURE`, and so is `storage = remote-signing`. The `sql` catalog has no vended credentials
 (its file is local), so `storage = vended` on it is refused.
 
@@ -186,13 +187,21 @@ CALL lake.system.remove_orphan_files(table => 'sales.orders', dry_run => true);
 | `remove_orphan_files` | `older_than`, `location`, `dry_run`, `max_concurrent_deletes`, `file_list_view`, `equal_schemes`, `equal_authorities`, `prefix_mismatch_mode`, `prefix_listing`, `stream_results` | `file_list_view`, `prefix_listing => true` |
 | `cherrypick_snapshot` | `snapshot_id` (required) | none |
 | `publish_changes` | `wap_id` (required) | none |
+| `add_files` | `source_table`, `partition_filter`, `check_duplicate_files`, `parallelism` | none |
 
 `cherrypick_snapshot` applies one snapshot's changes to the `main` branch, and `publish_changes` does the same for the
 snapshot that was staged with that `wap.id`. If the snapshot follows the current one, `main` moves to it. Otherwise its
 changes are copied into a new snapshot, which works for an append and for a dynamic partition overwrite; any other
 snapshot is refused. A snapshot that was already applied is refused too, so running the call again adds no rows twice.
 
-Spark's other procedures (`rollback_to_snapshot`, `add_files`, `register_table` and the rest) are not offered: a `CALL`
+`add_files` registers the Parquet, ORC or Avro files of a folder (``source_table => '`parquet`.`s3://lake/raw/orders`'``) or
+of a table where they are; it copies and deletes nothing. The target and the source then share the files, so do not run
+`expire_snapshots` or `remove_orphan_files` on the target while the source is still in use.
+
+`migrate` replaces a table of the session catalog in place, so in a declared Iceberg catalog it is refused with Spark's
+error, `Cannot migrate a table from a non-Iceberg Spark Session Catalog`.
+
+Spark's other procedures (`snapshot`, `register_table` and the rest) are not offered: a `CALL`
 to one fails with Spark's `FAILED_TO_LOAD_ROUTINE`, and a catalog that is not declared with `MISSING_CATALOG_ABILITY.PROCEDURES`. A bad argument fails with `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT`, a table that does
 not exist with `KRISHIV_ICEBERG_PROCEDURE_TABLE_NOT_FOUND`, and `expire_snapshots` and `remove_orphan_files` on a table whose `gc.enabled` property is false with
 `KRISHIV_ICEBERG_PROCEDURE_GC_DISABLED`; see the [error classes](../reference/errors/krishiv.md).

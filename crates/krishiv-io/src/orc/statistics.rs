@@ -30,6 +30,8 @@ pub(crate) struct ColumnStatistics {
     number_of_values: Option<u64>,
     /// Use aid in 'IS NULL' predicates; `None` when the writer left it out.
     has_null: Option<bool>,
+    /// The column's compressed bytes; `None` when the writer left it out.
+    bytes_on_disk: Option<u64>,
     type_statistics: Option<TypeStatistics>,
 }
 
@@ -40,6 +42,10 @@ impl ColumnStatistics {
 
     pub(crate) fn has_null(&self) -> Option<bool> {
         self.has_null
+    }
+
+    pub(crate) fn bytes_on_disk(&self) -> Option<u64> {
+        self.bytes_on_disk
     }
 
     pub(crate) fn type_statistics(&self) -> Option<&TypeStatistics> {
@@ -103,6 +109,9 @@ pub(crate) enum TypeStatistics {
         /// `None` from writers before ORC-135, which do not record them.
         min_utc: Option<i64>,
         max_utc: Option<i64>,
+        /// Nanoseconds within the millisecond of `min_utc` and `max_utc`.
+        min_nanos: i32,
+        max_nanos: i32,
     },
     Collection {
         min_children: u64,
@@ -170,6 +179,8 @@ impl TryFrom<&proto::ColumnStatistics> for ColumnStatistics {
                 max: stats.maximum(),
                 min_utc: stats.minimum_utc,
                 max_utc: stats.maximum_utc,
+                min_nanos: stats.minimum_nanos.map_or(0, |n| n.saturating_sub(1)),
+                max_nanos: stats.maximum_nanos.map_or(999_999, |n| n.saturating_sub(1)),
             })
         } else {
             value
@@ -184,6 +195,7 @@ impl TryFrom<&proto::ColumnStatistics> for ColumnStatistics {
         Ok(Self {
             number_of_values: value.number_of_values,
             has_null: value.has_null,
+            bytes_on_disk: value.bytes_on_disk,
             type_statistics,
         })
     }
