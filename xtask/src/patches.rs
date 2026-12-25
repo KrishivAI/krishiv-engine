@@ -105,9 +105,14 @@ fn manifest(root: &Path) -> Result<String, String> {
 
 /// The `[patch]` sources and list rows that do not match each other.
 ///
+/// A tree with no root `Cargo.toml` (a source fixture) has no patches.
+///
 /// # Errors
 /// Returns an error when `Cargo.toml` cannot be read or parsed.
 pub fn unlisted(root: &Path) -> Result<Vec<String>, String> {
+    if !root.join("Cargo.toml").exists() {
+        return Ok(Vec::new());
+    }
     problems(&manifest(root)?)
 }
 

@@ -290,7 +290,7 @@ pub fn read_corrupt(fx: &dyn ReadOnlyFixture) -> SuiteResult {
             if let Err(e) = &res {
                 ensure!(
                     typed.contains(&e.error_class()),
-                    "{} {name}: untyped error {}",
+                    "{} {name}: untyped error {}: {e}",
                     s.name,
                     class(e)
                 );
