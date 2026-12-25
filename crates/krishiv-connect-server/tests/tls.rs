@@ -305,9 +305,15 @@ async fn an_unfinished_http1_request_is_closed() {
     tls.write_all(b"GET /api/sql/v1/ping HTTP/1.1\r\nHost: localhost\r\n")
         .await
         .expect("write");
+    let started = tokio::time::Instant::now();
     let mut out = Vec::new();
     tokio::time::timeout(Duration::from_secs(45), tls.read_to_end(&mut out))
         .await
         .expect("the server closed the connection")
         .ok();
+    assert!(
+        started.elapsed() >= Duration::from_secs(29),
+        "closed by the header read timeout, not before it: {:?}",
+        started.elapsed()
+    );
 }
