@@ -4,6 +4,7 @@
 //! output mode and with which error, and what a batch call over a stream says.
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -345,21 +346,69 @@ fn calls_answer_as_spark_does() {
     assert!(left.is_empty(), "a refused call wrote {left:?}");
 }
 
-/// The legacy conditions the golden holds for these calls, by name, so that a regenerated golden
-/// without them is noticed.
+/// The conditions the golden holds, by name, so that a regenerated golden without one is noticed.
 #[test]
-fn legacy_conditions_are_raised_by_name() {
+fn conditions_are_raised_by_name() {
     let dir = tempfile::tempdir().unwrap();
     let session = block_on(session()).unwrap();
     let s = session.table("s");
+    let mut wrong = Vec::new();
+    let mut check = |id: &str, want: &str, got: Result<(), KrishivError>| {
+        let got = got.map_err(|e| e.error_class().name().to_owned());
+        if got != Err(want.to_owned()) {
+            wrong.push(format!("{id}: wanted {want}, got {got:?}"));
+        }
+    };
     for (id, want) in [
-        ("read-stream-no-schema", "_LEGACY_ERROR_TEMP_2048"),
-        ("read-stream-rate-schema", "_LEGACY_ERROR_TEMP_2242"),
+        ("batch-write-stream", "WRITE_STREAM_NOT_ALLOWED"),
         ("collect", "_LEGACY_ERROR_TEMP_3102"),
+        ("read-stream-no-path", "_LEGACY_ERROR_TEMP_2047"),
+        ("read-stream-no-schema", "_LEGACY_ERROR_TEMP_2048"),
+        ("read-stream-path-twice", "_LEGACY_ERROR_TEMP_1188"),
+        ("read-stream-rate-schema", "_LEGACY_ERROR_TEMP_2242"),
+        (
+            "write-stream-file-complete",
+            "STREAMING_OUTPUT_MODE.UNSUPPORTED_DATASOURCE",
+        ),
+        (
+            "write-stream-foreach-batch-continuous",
+            "_LEGACY_ERROR_TEMP_1195",
+        ),
+        ("write-stream-memory-partitioned", "_LEGACY_ERROR_TEMP_1197"),
+        ("write-stream-memory-no-name", "_LEGACY_ERROR_TEMP_1194"),
+        ("write-stream-no-checkpoint", "_LEGACY_ERROR_TEMP_1298"),
     ] {
         let got = block_on(call(id, &session, &s, dir.path().to_str().unwrap()));
-        assert_eq!(got.unwrap_err().error_class().name(), want, "{id}");
+        check(id, want, got);
     }
+    let queries: BTreeMap<_, _> = cases("query-").into_iter().collect();
+    for (id, want) in [
+        (
+            "project-complete",
+            "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+        ),
+        (
+            "subquery-exists-stream",
+            "INVALID_SUBQUERY_EXPRESSION.STREAMING_QUERY",
+        ),
+        (
+            "window-row-number",
+            "NON_TIME_WINDOW_NOT_SUPPORTED_IN_STREAMING",
+        ),
+    ] {
+        let case = &queries[id];
+        let got = block_on(async {
+            let df = session.sql(case["sql"].as_str().unwrap()).await?;
+            let writer = df.write_stream().format("noop");
+            let writer = writer.output_mode(case["mode"].as_str().unwrap());
+            writer.start().await.map(drop)
+        });
+        check(id, want, got);
+    }
+    // Not in the golden: a view over no stream.
+    let got = block_on(session.read_stream().table("b")).map(drop);
+    check("read-stream-batch-view", "_LEGACY_ERROR_TEMP_1008", got);
+    report(&wrong);
 }
 
 /// Not in the golden (its README says so): every other way to run a batch query over a stream.
