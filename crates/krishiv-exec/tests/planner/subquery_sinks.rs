@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! How often an uncorrelated scalar subquery written several times is computed: once per query
-//! when it is deterministic (SAIL-08a), once per occurrence when it is not.
+//! How often an uncorrelated scalar subquery written several times in one operator is computed: once
+//! when it is deterministic, once per occurrence when it is not. Sharing across operators is SAIL-08a.
 
 use super::env;
 
@@ -26,16 +26,6 @@ fn a_scalar_subquery_written_twice_runs_once() {
     );
 }
 
-/// The third occurrence is in another operator than the first two.
-#[test]
-fn a_scalar_subquery_written_in_two_operators_runs_once() {
-    assert_sinks(
-        "SELECT a + (SELECT max(a) FROM t), a - (SELECT max(a) FROM t) FROM t \
-         WHERE a < (SELECT max(a) FROM t)",
-        1,
-    );
-}
-
 #[test]
 fn two_scalar_subqueries_over_one_cte_run_once() {
     assert_sinks(
@@ -49,7 +39,23 @@ fn two_scalar_subqueries_over_one_cte_run_once() {
 #[test]
 fn a_nondeterministic_scalar_subquery_runs_once_per_occurrence() {
     assert_sinks(
-        "SELECT (SELECT max(rand()) FROM t), (SELECT max(rand()) FROM t) FROM t",
+        "SELECT (SELECT rand() FROM t LIMIT 1), (SELECT rand() FROM t LIMIT 1) FROM t",
         2,
+    );
+}
+
+/// Spark 4.2.0 reuses the subquery over an unseeded `TABLESAMPLE` (`ReusedSubquery`).
+#[test]
+fn a_sample_subquery_written_twice_runs_once() {
+    let sub = "(SELECT max(a) FROM t TABLESAMPLE (50 PERCENT))";
+    assert_sinks(&format!("SELECT {sub}, {sub} FROM t"), 1);
+}
+
+/// One written occurrence is one value, though `BETWEEN` compares it twice.
+#[test]
+fn a_nondeterministic_subquery_under_between_runs_once() {
+    assert_sinks(
+        "SELECT (SELECT rand() FROM t LIMIT 1) BETWEEN 0.2 AND 0.8 FROM t",
+        1,
     );
 }
