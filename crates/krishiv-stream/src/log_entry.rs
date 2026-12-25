@@ -141,6 +141,16 @@ impl EntryHeader {
         }
     }
 
+    /// This header with the bound an operator's fence at `slot` rebuilt after an unreadable entry.
+    #[must_use]
+    pub fn with_rebuilt(self, slot: u64, epoch: Option<u64>) -> Self {
+        Self {
+            rebuilt_slot: Some(slot),
+            rebuilt_epoch: epoch,
+            ..self
+        }
+    }
+
     /// Copies what every entry carries forward and raises the three maxima.
     fn after(
         prev: Option<&Self>,

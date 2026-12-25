@@ -457,6 +457,23 @@ impl CheckpointLog {
         Ok(!self.root.list("epochs").await?.is_empty())
     }
 
+    /// The epochs that have a file in `epochs/`, a record or a continuous cut, ascending.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn record_epochs(&self) -> Result<Vec<u64>, KrishivError> {
+        let mut epochs: Vec<u64> = self
+            .root
+            .list("epochs")
+            .await?
+            .iter()
+            .filter_map(|name| name.split('.').next()?.parse().ok())
+            .collect();
+        epochs.sort_unstable();
+        epochs.dedup();
+        Ok(epochs)
+    }
+
     /// The epochs that have a commit marker `commits/<c>` (S0 §5.4 step 3), ascending.
     ///
     /// # Errors

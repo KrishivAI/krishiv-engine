@@ -7,6 +7,7 @@ use krishiv_common::error::{KrishivError, KrishivStreamFailedStartsLimit};
 use crate::generation::{EndReason, GenerationEnd, GenerationFiles};
 
 mod background;
+mod operator;
 mod replay;
 mod sinks;
 #[cfg(feature = "slatedb")]
@@ -17,6 +18,9 @@ pub(crate) mod token;
 
 pub use background::{
     BackgroundCheck, BackgroundOutcome, FullCheckFiles, StateFile, VerifiedFiles,
+};
+pub use operator::{
+    DamagedHead, Fenced, LoggedHeader, NamedStart, RootSink, fence, fence_damaged, headers, seal,
 };
 pub use replay::{ConfSource, Replay, ReplayError, ReplayFiles, StoredRecord, plan_replay};
 pub use sinks::{PlanSinks, SinkLedger, manifest_offsets};

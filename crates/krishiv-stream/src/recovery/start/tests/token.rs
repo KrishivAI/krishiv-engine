@@ -5,19 +5,19 @@ use super::*;
 use crate::log_entry::OperatorBody;
 use crate::recovery::{NamedOutcome, StateFormatUpgrade};
 
-fn with_token(token: u64) -> StartConfig {
+pub(super) fn with_token(token: u64) -> StartConfig {
     let mut c = config();
     c.claim.token = Some(token);
     c
 }
 
-fn naming(token: u64, expected: u64) -> StartConfig {
+pub(super) fn naming(token: u64, expected: u64) -> StartConfig {
     let mut c = with_token(token);
     c.claim.expected_checkpoint = Some(expected);
     c
 }
 
-async fn head_of(log: &CheckpointLog) -> (u64, EntryHeader) {
+pub(super) async fn head_of(log: &CheckpointLog) -> (u64, EntryHeader) {
     let view = log.view().await.unwrap();
     let (slot, entry) = view.head_entry().unwrap().unwrap();
     (slot, entry.header.clone())
@@ -42,7 +42,7 @@ async fn operator(log: &CheckpointLog, token: u64, sealed: bool) {
 }
 
 /// Asserts the condition of a refused start.
-fn refused_as<T>(r: Result<T, KrishivError>, condition: &str) {
+pub(super) fn refused_as<T>(r: Result<T, KrishivError>, condition: &str) {
     match r {
         Ok(_) => panic!("the start was accepted, expected {condition}"),
         Err(e) => assert!(e.to_string().contains(condition), "{e}"),
@@ -50,7 +50,7 @@ fn refused_as<T>(r: Result<T, KrishivError>, condition: &str) {
 }
 
 /// Checkpoint `epoch` of the run whose entry is the head.
-async fn checkpoint_after(log: &CheckpointLog, epoch: u64) {
+pub(super) async fn checkpoint_after(log: &CheckpointLog, epoch: u64) {
     let (slot, head) = head_of(log).await;
     let generation = head.generation.unwrap();
     let header = EntryHeader::checkpoint(&head, head.token, generation, EpochId(epoch));

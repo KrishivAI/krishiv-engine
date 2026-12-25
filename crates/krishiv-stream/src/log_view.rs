@@ -184,6 +184,15 @@ impl LogView {
             .any(|e| e.kind == EntryKind::Fence && e.header.token == Some(token))
     }
 
+    /// The entries read so far, newest first.
+    pub fn entries(&self) -> impl Iterator<Item = (u64, Result<&LogEntry, &CheckpointFileError>)> {
+        self.slots
+            .iter()
+            .rev()
+            .zip(&self.read)
+            .map(|(&slot, entry)| (slot, entry.as_ref()))
+    }
+
     /// The checkpoints among the entries read so far, newest first, with the entries whose header
     /// cannot be used, since each may be one.
     pub fn candidates(&self) -> impl Iterator<Item = Candidate<'_>> {
