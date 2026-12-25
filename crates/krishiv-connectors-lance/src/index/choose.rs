@@ -7,9 +7,7 @@
 use std::collections::BTreeMap;
 
 use lance_table::format::IndexMetadata;
-use lance_table::io::manifest::read_manifest_indexes;
 use lance_table::system_index::frag_reuse::FRAG_REUSE_INDEX_NAME;
-use lance_table_runtime::Table;
 use roaring::RoaringBitmap;
 
 /// The index chosen for a column.
@@ -21,15 +19,6 @@ pub(crate) struct ChosenIndex<'a> {
     pub(crate) covered: RoaringBitmap,
     /// The live fragments they do not.
     pub(crate) uncovered: RoaringBitmap,
-}
-
-/// The indexes `table` lists; one read of the manifest file when it has any, else none.
-pub(crate) async fn list(table: &Table) -> lance_core::Result<Vec<IndexMetadata>> {
-    if table.manifest().index_section.is_none() {
-        return Ok(Vec::new());
-    }
-    let store = table.object_store(None).await?;
-    read_manifest_indexes(&store, table.manifest_location(), table.manifest()).await
 }
 
 /// The index of `indexes` on the column `field` alone that covers the most fragments of `live`,

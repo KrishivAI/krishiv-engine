@@ -15,11 +15,17 @@ Lance tables on Lance's storage crates (`lance-table-runtime` and below), withou
 - `src/provider.rs` `LanceSession` (one per query) over `StoreProvider`: every scheme Lance may open maps to our stores.
   `LanceCaches` is shared by queries of all principals: the cache prefix names the principal.
 - `src/table.rs` `LanceTable`: a table at one pinned version, its options (`version`, `tag`, `branch`) and scan units.
-- `src/scan.rs` `LanceScan`, `LanceSource`: the pushed columns and the drivers' reads. Filters are not pushed yet.
+- `src/scan.rs` `LanceScan`, `LanceSource`: the pushed columns and the drivers' reads.
+- `src/matching.rs` `FilterFirst`: reads a filter's columns first, then only the rows that may match, when that reads
+  less (estimated from column widths and the share of rows kept so far). A superset: the `Filter` above stays.
 - `src/blobs.rs` `rows_within`: cuts a batch of blob descriptions so that at most 64 MiB of blobs load at once.
-- `src/indexes.rs` `list`, `choose`: which index answers a search on a column, and which fragments it leaves uncovered.
+- `src/types.rs`: Lance's Arrow types as the engine's.
+- `src/index.rs`: `SHOW INDEXES`, `DROP INDEX` and `OPTIMIZE INDEX` from the manifest's index entries; `src/index/spec.rs`
+  `IndexSpec`: the checks of `CREATE INDEX` (method, column, options). No index files are built: Lance's builder
+  (`lance-index`) needs DataFusion, so `CREATE INDEX`, and `OPTIMIZE INDEX` with fragments to add, are refused.
+- `src/index/choose.rs` `choose`: which index answers a search on a column, and which fragments it leaves uncovered.
   Nothing calls it yet.
-- `src/types.rs`: Lance's Arrow types as the engine's. `src/error.rs`: Lance's errors as ours.
+- `src/error.rs`: Lance's errors as ours.
 - `src/tests/scans.rs`: the engine reads what Lance wrote.
 - `src/tests.rs` (in the crate, because it needs the Lance session inside `LanceSession`) Lance writes and reads a table through the provider; schemes and folders we refuse stay refused.
 

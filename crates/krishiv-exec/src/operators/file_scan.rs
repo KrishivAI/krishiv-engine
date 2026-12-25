@@ -987,12 +987,12 @@ fn table_request(scan: &FileScan, p: &ScanPushdowns) -> Result<TableRequest> {
     })
 }
 
-/// [`row_level`] over the first `usable` of `filters`, the rest being left
+/// [`PushedFilter::row_level`] over the first `usable` of `filters`, the rest being left
 /// to the filter above the scan. A filter left out that may raise must
 /// still see every row it could raise on, so then no runtime filter and no
 /// later conjunct may drop rows: the prefix is all the scan has.
 fn scan_row_level(filters: &[PushedFilter], usable: usize) -> RowLevel {
-    let level = row_level(&filters[..usable]);
+    let level = PushedFilter::row_level(&filters[..usable]);
     let left_out_may_raise = filters[usable..]
         .iter()
         .any(|f| matches!(f.rows, RowLevel::Prefix(_)));
@@ -1007,27 +1007,6 @@ fn scan_row_level(filters: &[PushedFilter], usable: usize) -> RowLevel {
         0 | 1 => parts.pop(),
         _ => Some(PushdownExpr::And(parts)),
     })
-}
-
-/// What the scan may drop rows by, over the pushed `filters` (a
-/// conjunction, in written order): every filter's typed form while none
-/// has a conjunct that may raise; at the first that has one, its prefix,
-/// and no later filter.
-fn row_level(filters: &[PushedFilter]) -> RowLevel {
-    let mut parts = Vec::new();
-    for f in filters {
-        match &f.rows {
-            RowLevel::Prefix(p) => {
-                parts.extend(p.iter().cloned());
-                return RowLevel::Prefix(match parts.len() {
-                    0 | 1 => parts.pop(),
-                    _ => Some(PushdownExpr::And(parts)),
-                });
-            }
-            _ => parts.extend(f.expr.iter().cloned()),
-        }
-    }
-    RowLevel::Full
 }
 
 impl FileScanSource {

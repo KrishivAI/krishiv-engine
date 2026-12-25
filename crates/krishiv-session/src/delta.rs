@@ -22,8 +22,8 @@ use std::sync::Arc;
 use krishiv_common::error::KrishivError;
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::FileReads;
-use krishiv_plan::ReadSource;
 use krishiv_plan::analyzer::{BoxFuture, FileSchemaResolver, SourceKind, TableColumn};
+use krishiv_plan::{ReadSource, TimeTravel};
 
 #[cfg(feature = "delta")]
 mod reads;
@@ -151,6 +151,28 @@ impl FileSchemaResolver for SessionFiles {
             });
         }
         self.files.infer(format, paths, options)
+    }
+
+    fn infer_at<'a>(
+        &'a self,
+        format: &'a str,
+        paths: &'a [OptionValue],
+        options: &'a BTreeMap<String, OptionValue>,
+        time_travel: Option<&'a TimeTravel>,
+    ) -> BoxFuture<'a, Result<Vec<TableColumn>, KrishivError>> {
+        let Some(time_travel) = time_travel else {
+            return self.infer(format, paths, options);
+        };
+        if crate::lance::handles(format) {
+            return Box::pin(async move {
+                let source =
+                    ReadSource::files(crate::lance::LANCE, paths.to_vec(), options.clone())
+                        .with_time_travel(time_travel.clone());
+                self.lance.columns(&source).await
+            });
+        }
+        self.files
+            .infer_at(format, paths, options, Some(time_travel))
     }
 
     fn with_schema<'a>(
