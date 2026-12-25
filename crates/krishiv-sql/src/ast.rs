@@ -214,6 +214,10 @@ pub enum Statement {
     Undrop(Undrop),
     /// `SHOW TABLES|SCHEMAS|CATALOGS DROPPED [IN name]` (a Krishiv extension).
     ShowDropped(ShowDropped),
+    /// `[FORCE] INSTALL name [FROM source] [VERSION 'v']` (a Krishiv extension).
+    InstallExtension(InstallExtension),
+    /// `SHOW EXTENSIONS` (a Krishiv extension).
+    ShowExtensions(ShowExtensions),
 }
 
 impl Statement {
@@ -269,6 +273,8 @@ impl Statement {
             Self::AccessControl(a) => a.span,
             Self::Undrop(u) => u.span,
             Self::ShowDropped(s) => s.span,
+            Self::InstallExtension(i) => i.span,
+            Self::ShowExtensions(s) => s.span,
         }
     }
 }
