@@ -38,6 +38,23 @@ pub static STATEMENT_RESULT_DIR: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// The object-store prefix finished results are also kept under.
+pub static STATEMENT_RESULT_URL: ConfigEntry = ConfigEntry {
+    key: "krishiv.statement.resultUrl",
+    value_type: ValueType::String,
+    default: None,
+    doc: "An object-store prefix (`s3://bucket/results`, `gs://`, `abfss://`) the statement API \
+          also uploads finished kept results to, with the server's own `fs.*` settings. Such a \
+          result can be read after a restart, until `krishiv.statement.resultTtl`, by the same \
+          caller with the same role while the access policy's version is unchanged. A failed \
+          upload fails the statement. Set a lifecycle rule on the bucket as a backstop. Unset: \
+          results do not survive a restart.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
 /// The size at which a kept result is cut into the next chunk.
 pub static STATEMENT_CHUNK_BYTES: ConfigEntry = ConfigEntry {
     key: "krishiv.statement.chunkBytes",

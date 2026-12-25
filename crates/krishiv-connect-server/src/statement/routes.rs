@@ -27,7 +27,7 @@ use krishiv_common::error::{
     KrishivStatementUnauthenticated, KrishivStatementUnavailable,
     KrishivStatementUnsupportedFormat,
 };
-use krishiv_session::auth::{AuthFailure, Authenticated, Surface};
+use krishiv_session::auth::{AuthFailure, Authenticated, Role, Surface};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -39,6 +39,7 @@ use super::model::{
 use super::reads::ReadPermit;
 use super::registry::{Admitted, Record, Snapshot};
 use super::run::{self, StreamBody, StreamStart};
+use super::store::is_statement_dir;
 use crate::auth::read_only::{APPLIED, READ_ONLY};
 use crate::auth::{Refusal, SessionOwner};
 use crate::server::PeerInfo;
@@ -901,11 +902,79 @@ fn decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// The statement `id` an earlier process uploaded, when `caller` may still read it: the same
+/// owner, role and policy version, inside its time (ADR 0067 §8). `None` otherwise, which the
+/// caller answers as it does an unknown id.
+async fn restored(
+    inner: &Arc<StatementInner>,
+    id: &str,
+    caller: &Authenticated,
+) -> Result<Option<Arc<Record>>, KrishivError> {
+    let Some(remote) = &inner.config.result_object_store else {
+        return Ok(None);
+    };
+    if !is_statement_dir(id) || inner.registry.knows(id) {
+        return Ok(None);
+    }
+    let Some(stored) = remote.record(id).await? else {
+        return Ok(None);
+    };
+    let owner = SessionOwner::of(caller);
+    let age = stored.finished_at.elapsed().unwrap_or_default();
+    if stored.owner != owner.fingerprint()
+        || stored.role.as_deref() != caller.role.map(Role::as_str)
+        || age >= inner.config.result_ttl
+    {
+        return Ok(None);
+    }
+    let session = run::open_session(inner, caller).await?;
+    if session.durable_identity().map(|(_, v)| v) != Some(stored.policy_version) {
+        return Ok(None);
+    }
+    drop(session);
+    let bytes = stored.manifest.total_bytes();
+    let store = Arc::clone(&inner.store);
+    let rid = id.to_owned();
+    tokio::task::spawn_blocking(move || store.adopt(&rid, bytes))
+        .await
+        .map_err(|e| internal("a restored result", &e))??;
+    let restored = inner.registry.restore(id, owner, stored, age);
+    // Lost to another request (or to the shutdown): give the bytes back, keep the files.
+    if !matches!(restored, Some((_, true))) {
+        inner.store.release(bytes);
+    }
+    Ok(restored.map(|(r, _)| r))
+}
+
+/// Fetches from the object store the chunks of a restored result that are not on local disk.
+/// `false` when one is gone.
+async fn fetch_missing(
+    inner: &StatementInner,
+    id: &str,
+    chunks: impl IntoIterator<Item = usize>,
+) -> Result<bool, KrishivError> {
+    let Some(remote) = &inner.config.result_object_store else {
+        return Ok(true);
+    };
+    for index in chunks {
+        let path = inner.store.chunk_path(id, index);
+        if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+            continue;
+        }
+        // A name of its own: two reads may fetch one chunk at once.
+        let partial = path.with_extension(format!("part-{}", super::registry::new_id()?));
+        if !remote.fetch(id, index, &path, &partial).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The caller's statement `id`: the request's parts, its caller and the record, or the answer.
 /// The caller is authenticated first, so an id that is not even text (a `%FF` in the path) is
 /// answered, in the envelope, only to an authenticated caller.
 async fn found(
-    inner: &StatementInner,
+    inner: &Arc<StatementInner>,
     request: Request,
     id: Result<Path<String>, PathRejection>,
 ) -> Result<(Parts, Authenticated, Arc<Record>), Box<Response>> {
@@ -917,7 +986,20 @@ async fn found(
             invalid("the statement id is not UTF-8 text"),
         )));
     };
-    match inner.registry.get(&id, &SessionOwner::of(&caller)) {
+    let owner = SessionOwner::of(&caller);
+    let found = match inner.registry.get(&id, &owner) {
+        Some(r) => Some(r),
+        None => match restored(inner, &id, &caller).await {
+            Ok(r) => r,
+            Err(e) => {
+                return Err(Box::new(confirmed(
+                    &caller,
+                    error_response(StatusCode::SERVICE_UNAVAILABLE, &e),
+                )));
+            }
+        },
+    };
+    match found {
         Some(r) => Ok((parts, caller, r)),
         None => Err(Box::new(confirmed(&caller, access_denied(&id)))),
     }
@@ -1045,6 +1127,11 @@ async fn result_of(inner: &Arc<StatementInner>, parts: &Parts, record: &Record) 
                 Ok(p) => p,
                 Err(e) => return too_many(&e),
             };
+            match fetch_missing(inner, id, [chunk]).await {
+                Ok(true) => {}
+                Ok(false) => return gone(id),
+                Err(e) => return error_response(StatusCode::SERVICE_UNAVAILABLE, &e),
+            }
             let store = Arc::clone(&inner.store);
             let rid = record.id.clone();
             let opened = tokio::task::spawn_blocking(move || {
