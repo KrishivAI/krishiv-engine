@@ -124,6 +124,9 @@ impl CallerWrite for Writer {
                     c.name, c.nullable, c.data_type
                 ));
         }
+        if !info.partition_columns.is_empty() {
+            self.log(format!("partitioned by {:?}", info.partition_columns));
+        }
         self.log(format!(
             "create table {} {provider:?} {mode:?}",
             info.ident.name
@@ -349,6 +352,19 @@ fn clauses_a_catalog_table_cannot_hold_are_refused_before_the_call() {
         assert!(run(&s, sql).is_err(), "{sql}");
         assert!(w.take().is_empty(), "{sql} reached the catalog");
     }
+}
+
+/// The catalog matches a partition column's name exactly, so it gets the column's own spelling.
+#[test]
+fn a_partition_column_is_named_as_the_column_is() {
+    let w = Arc::new(Writer::default());
+    let s = with(Some(&w));
+    run(
+        &s,
+        "CREATE TABLE lake.db.p (x INT, Day INT) USING parquet PARTITIONED BY (day)",
+    )
+    .unwrap();
+    assert!(w.take().contains(&"partitioned by [\"Day\"]".to_owned()));
 }
 
 #[test]
