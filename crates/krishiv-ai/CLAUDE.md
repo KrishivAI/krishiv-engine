@@ -8,7 +8,8 @@ the registry that finds the provider of a model. The provider trait is in `krish
 
 ## Layout
 `config.rs` (declarations: one pure parser for the server's startup and the embedded session), `registry.rs`
-(`Providers`, `Resolved`), `testing.rs` (feature `testing`: `FakeModelServer`, an OpenAI-compatible server on a
+(`Providers`, `Resolved`), `http.rs` (`HttpProvider`: servers with the OpenAI HTTP API, over `sarathi-provider`; tests in
+`http_tests.rs`), `testing.rs` (feature `testing`: `FakeModelServer`, an OpenAI-compatible server on a
 loopback port that counts requests and can answer late, wrong, too much or not at all).
 
 ## Invariants
@@ -21,7 +22,7 @@ loopback port that counts requests and can answer late, wrong, too much or not a
 - `#![forbid(unsafe_code)]`; no `unwrap`/`expect`/`panic`.
 
 ## ADRs (in `../krishiv-internal/adr/`)
-0026, 0029, 0038
+0026, 0029, 0038, 0072
 
 ## Test
 `cargo nextest run -p krishiv-ai` · `cargo clippy -p krishiv-ai --all-targets -- -D warnings`

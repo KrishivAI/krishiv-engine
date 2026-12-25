@@ -4,11 +4,12 @@
 //! [`SessionAi`] lives as long as the session. [`QueryAi`] is the [`AiRuntime`] of one query: it reads the
 //! query's own settings snapshot, so a `SET` during a query does not change it.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use krishiv_ai::{AiDeclarations, Providers};
+use krishiv_ai::{AiDeclarations, HttpProvider, LOCAL, OPENAI_COMPATIBLE, ProviderDecl, Providers};
 use krishiv_ai_sdk::{ModelProvider, ProviderError};
 use krishiv_common::config::{
     AI_BATCH_MAX_INPUTS, AI_CACHE, AI_MAX_IN_FLIGHT_PER_SESSION, AI_MAX_IN_FLIGHT_PER_TASK,
@@ -27,7 +28,9 @@ const PROVIDER_PREFIX: &str = "krishiv.ai.provider.";
 /// The AI state that all queries of one session share.
 #[derive(Default)]
 pub(crate) struct SessionAi {
+    /// The providers added by [`insert_provider`](Self::insert_provider).
     providers: Mutex<Providers>,
+    http: Arc<HttpProviders>,
     /// Requests in flight, for every query of the session together.
     permits: OnceLock<Arc<Semaphore>>,
     log: Mutex<SessionLog>,
@@ -40,6 +43,25 @@ struct SessionLog {
     log: Arc<MemoryCallLog>,
 }
 
+/// The session's providers for servers with the OpenAI HTTP API, by id. One is kept from query to query while its
+/// declaration stays the same, and with it the connections it has open.
+#[derive(Default)]
+struct HttpProviders(Mutex<BTreeMap<String, Arc<HttpProvider>>>);
+
+impl HttpProviders {
+    fn get(&self, id: &str, declaration: &ProviderDecl) -> Arc<HttpProvider> {
+        let mut providers = lock(&self.0);
+        if let Some(provider) = providers.get(id)
+            && provider.declaration() == declaration
+        {
+            return Arc::clone(provider);
+        }
+        let provider = Arc::new(HttpProvider::new(id, declaration.clone()));
+        providers.insert(id.to_owned(), Arc::clone(&provider));
+        provider
+    }
+}
+
 impl fmt::Debug for SessionAi {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // The provider settings stay out: they may name a credential.
@@ -48,10 +70,11 @@ impl fmt::Debug for SessionAi {
 }
 
 impl SessionAi {
-    /// Makes a provider available to the queries that start after this call.
+    /// Makes a provider available to the queries that start after this call. It takes the place of the HTTP
+    /// provider that a declaration of the same id would give.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "the first provider the engine ships calls it")
+        expect(dead_code, reason = "the providers written in Python will call it")
     )]
     pub(crate) fn insert_provider(&self, provider: Arc<dyn ModelProvider>) {
         lock(&self.providers).insert(provider);
@@ -76,7 +99,8 @@ impl SessionAi {
             self.session_log(&config)
         };
         QueryAi {
-            providers: lock(&self.providers).clone(),
+            inserted: lock(&self.providers).clone(),
+            http: Arc::clone(&self.http),
             permits: Arc::clone(permits),
             limits: limits(&config),
             // A limit too long for the clock is no limit.
@@ -84,7 +108,7 @@ impl SessionAi {
             log,
             usage: Arc::new(usage(&config, calls)),
             config,
-            declarations: OnceLock::new(),
+            models: OnceLock::new(),
         }
     }
 
@@ -113,13 +137,20 @@ impl SessionAi {
 pub(crate) struct QueryAi {
     config: Arc<Config>,
     /// Parsed at the first AI call, so a query without one never pays for it or fails on it.
-    declarations: OnceLock<AiDeclarations>,
-    providers: Providers,
+    models: OnceLock<Models>,
+    inserted: Providers,
+    http: Arc<HttpProviders>,
     permits: Arc<Semaphore>,
     limits: AiLimits,
     deadline: Option<Instant>,
     log: Arc<MemoryCallLog>,
     usage: Arc<QueryUsage>,
+}
+
+/// The models a query's settings declare, and every provider it can reach.
+struct Models {
+    declarations: AiDeclarations,
+    providers: Providers,
 }
 
 impl fmt::Debug for QueryAi {
@@ -134,12 +165,25 @@ impl fmt::Debug for QueryAi {
 }
 
 impl QueryAi {
-    fn declarations(&self) -> Result<&AiDeclarations, KrishivError> {
-        if let Some(parsed) = self.declarations.get() {
-            return Ok(parsed);
+    fn models(&self) -> Result<&Models, KrishivError> {
+        if let Some(models) = self.models.get() {
+            return Ok(models);
         }
-        let parsed = AiDeclarations::parse(self.config.explicit_unregistered())?;
-        Ok(self.declarations.get_or_init(|| parsed))
+        let declarations = AiDeclarations::parse(self.config.explicit_unregistered())?;
+        Ok(self.models.get_or_init(|| {
+            let mut providers = self.inserted.clone();
+            for id in [LOCAL, OPENAI_COMPATIBLE] {
+                if providers.get(id).is_none()
+                    && let Some(declaration) = declarations.provider(id)
+                {
+                    providers.insert(self.http.get(id, declaration));
+                }
+            }
+            Models {
+                declarations,
+                providers,
+            }
+        }))
     }
 }
 
@@ -147,9 +191,10 @@ impl AiRuntime for QueryAi {
     fn resolve(&self, model: &str) -> Result<ResolvedModel, KrishivError> {
         // An empty name is a call without a model argument: it takes the default model.
         let name = (!model.is_empty()).then_some(model);
-        let found = self
+        let models = self.models()?;
+        let found = models
             .providers
-            .resolve(self.declarations()?, name)
+            .resolve(&models.declarations, name)
             .map_err(|error| resolve_error(model, &error))?;
         Ok(ResolvedModel::new(found.model, found.provider).with_price(found.price))
     }

@@ -99,9 +99,47 @@ fn a_provider_added_later_is_seen_by_the_next_query_only() {
     let session = SessionAi::default();
     let settings = config(&[MODEL]);
     let before = session.query(Arc::clone(&settings), None, None);
-    session.insert_provider(Arc::new(Idle("local")));
-    assert!(before.resolve("m").is_err());
-    assert!(session.query(settings, None, None).resolve("m").is_ok());
+    let added: Arc<dyn ModelProvider> = Arc::new(Idle("local"));
+    session.insert_provider(Arc::clone(&added));
+    assert!(!Arc::ptr_eq(&provider(&before), &added));
+    let after = session.query(settings, None, None);
+    assert!(Arc::ptr_eq(&provider(&after), &added));
+}
+
+/// The provider that answers for the model `m`.
+fn provider(query: &QueryAi) -> Arc<dyn ModelProvider> {
+    query.resolve("m").unwrap().provider
+}
+
+#[test]
+fn a_declared_provider_needs_no_other_step() {
+    for id in [LOCAL, OPENAI_COMPATIBLE] {
+        let url = format!("krishiv.ai.provider.{id}.url");
+        let settings = config(&[&[
+            (url.as_str(), "http://localhost:1/v1"),
+            ("krishiv.ai.models.m.provider", id),
+            ("krishiv.ai.models.m.model", "small"),
+        ]]);
+        let query = SessionAi::default().query(settings, None, None);
+        assert_eq!(provider(&query).id(), id);
+    }
+}
+
+#[test]
+fn a_provider_is_kept_until_its_declaration_changes() {
+    let session = SessionAi::default();
+    let first = session.query(config(&[MODEL]), None, None);
+    let kept = provider(&first);
+    let same = session.query(config(&[MODEL]), None, None);
+    assert!(Arc::ptr_eq(&provider(&same), &kept));
+    let moved = config(&[
+        MODEL,
+        &[("krishiv.ai.provider.local.url", "http://localhost:2/v1")],
+    ]);
+    let next = session.query(moved, None, None);
+    assert!(!Arc::ptr_eq(&provider(&next), &kept));
+    // A query that already runs stays with the server its settings name.
+    assert!(Arc::ptr_eq(&provider(&first), &kept));
 }
 
 #[test]
