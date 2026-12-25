@@ -201,3 +201,18 @@ pub static STREAM_RECOVERY_CLOSE_TIMEOUT: ConfigEntry = per_query(
      of a retry.",
     None,
 );
+
+/// `krishiv.subscribe.retention` (design 0.4-S19): the oldest position a subscription resumes.
+pub static SUBSCRIBE_RETENTION: ConfigEntry = ConfigEntry {
+    key: "krishiv.subscribe.retention",
+    value_type: ValueType::Duration,
+    default: Some(ConfigValue::Duration(Duration::from_secs(24 * 60 * 60))),
+    doc: "How old the first change after a resumed position may be for a changelog \
+          subscription to resume there. An older position is refused with \
+          `KRISHIV_SUBSCRIPTION_EXPIRED`. A subscription may ask for its own value. Read when \
+          the subscription opens.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
