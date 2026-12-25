@@ -234,12 +234,12 @@ impl Broker {
         }))
     }
 
-    /// The client is gone: what it did not confirm is sent again, first, and the connection stays
-    /// open until the client has written it.
+    /// The client is gone: what it did not confirm is sent again, first.
     pub(super) fn reconnect(&mut self) {
         self.hang = None;
         let open = std::mem::take(&mut self.open);
         if !open.is_empty() {
+            // It keeps the connection until the client had time to write them.
             self.steps.push_front(Step::Quiet);
             self.steps.push_front(Step::Send(open));
         }

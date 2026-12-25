@@ -53,6 +53,13 @@ pub struct Segment {
     pub batches: Vec<RecordBatch>,
 }
 
+/// The batch without the inbox's metadata. `RecordBatch::with_schema` only adds metadata.
+fn with_clean_schema(batch: &RecordBatch, schema: &SchemaRef) -> Result<RecordBatch, ArrowError> {
+    // The row count is given for batches without columns.
+    let options = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
+    RecordBatch::try_new_with_options(Arc::clone(schema), batch.columns().to_vec(), &options)
+}
+
 fn body_error(e: impl std::fmt::Display) -> CheckpointFileError {
     CheckpointFileError::Body {
         kind: SEGMENT_KIND,
@@ -106,7 +113,7 @@ fn write_stream(schema: &SchemaRef, batches: &[RecordBatch]) -> Result<Vec<u8>, 
 pub fn decode_segment(bytes: &[u8]) -> Result<Segment, CheckpointFileError> {
     let (reader, head, schema) = open(bytes)?;
     let batches = reader
-        .map(|b| b.and_then(|b| with_receiver_schema(&b, &schema)))
+        .map(|b| b.and_then(|b| with_clean_schema(&b, &schema)))
         .collect::<Result<Vec<_>, _>>()
         .map_err(body_error)?;
     let rows: u64 = batches.iter().map(|b| b.num_rows() as u64).sum();
@@ -121,17 +128,6 @@ pub fn decode_segment(bytes: &[u8]) -> Result<Segment, CheckpointFileError> {
         schema,
         batches,
     })
-}
-
-/// Gives a batch the receiver's schema: the same fields, without the segment's own metadata.
-///
-/// `RecordBatch::with_schema` refuses this, because it only ever adds metadata.
-fn with_receiver_schema(
-    batch: &RecordBatch,
-    schema: &SchemaRef,
-) -> Result<RecordBatch, ArrowError> {
-    let rows = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
-    RecordBatch::try_new_with_options(Arc::clone(schema), batch.columns().to_vec(), &rows)
 }
 
 /// Checks a segment file and reads only what it says about itself.

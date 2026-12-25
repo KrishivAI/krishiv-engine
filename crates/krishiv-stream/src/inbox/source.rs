@@ -75,7 +75,8 @@ impl Inbox {
         let mut starts = BTreeMap::new();
         for (split, offset) in offsets {
             let (lane, offset) = (lane_of(split)?, decode(offset)?);
-            state.commit(lane, offset);
+            // Not a commit: an older manifest may still need what this one is past.
+            state.read(lane, offset);
             starts.insert(lane, offset);
         }
         let source = InboxSource {
@@ -83,15 +84,14 @@ impl Inbox {
             inbox: self,
             state,
         };
+        let found = source.lanes().await?;
         // The backlog of an earlier run counts against the limit from the start.
-        try_join_all(
-            source
-                .lanes()
-                .await?
-                .into_iter()
-                .map(|l| source.segments(l)),
-        )
-        .await?;
+        try_join_all(found.iter().map(|l| source.segments(*l))).await?;
+        // Nobody writes to a lane without a receiver, so it gets its empty last segment now.
+        for lane in found.range(source.inbox.receivers..) {
+            let offset = starts.get(lane).copied();
+            source.writer(*lane, offset).await?.roll().await?;
+        }
         let lanes = (0..source.inbox.receivers).map(|lane| {
             let offset = starts.get(&lane).copied();
             source.receiver(lane, offset)
@@ -200,6 +200,9 @@ impl InboxSource {
             // must be here.
             return Err(self.paths.data_loss(lane, read, "is missing"));
         }
+        let before = from
+            .checked_sub(1)
+            .filter(|read| segments.iter().any(|s| s.seq == *read));
         segments.retain(|s| s.seq >= from);
         let whole = segments
             .iter()
@@ -216,11 +219,22 @@ impl InboxSource {
             }
             segments.truncate(whole);
         }
+        let first = segments.first().copied();
         while let Some(last) = segments.last() {
             if self.rows(lane, last.seq).await? > 0 {
                 break;
             }
             segments.pop();
+        }
+        // One empty segment behind rows that were read and still exist does count: its epoch moves
+        // the oldest retained manifest past the rows, and then they are deleted. Behind an empty
+        // segment nothing is left to delete, so this happens once per idle time.
+        if segments.is_empty()
+            && let (Some(read), Some(empty)) = (before, first)
+            && read >= self.state.committed(lane)
+            && self.rows(lane, read).await? > 0
+        {
+            segments.push(empty);
         }
         Ok(segments)
     }
@@ -234,6 +248,7 @@ impl InboxSource {
         let mut lanes = Vec::with_capacity(start.len());
         for (split, offset) in start {
             let (lane, from) = (lane_of(split)?, decode(offset)?);
+            self.state.read(lane, from);
             lanes.push((split, lane, from, self.available(lane, from).await?));
         }
         let mut used = Used::default();
@@ -296,9 +311,11 @@ impl InboxSource {
 
     /// Deletes what the manifest is past, except the lane's highest segment: the fence needs it.
     async fn clean(&self, lane: u32, offset: u64) -> Result<()> {
-        let segments = self.segments(lane).await?;
+        // Before the listing: a receiver that rolls meanwhile then sees the offset, or this listing
+        // has its new segment.
         self.state.commit(lane, offset);
-        let Some((highest, rest)) = segments.split_last() else {
+        let segments = self.segments(lane).await?;
+        let Some((_, rest)) = segments.split_last() else {
             return Ok(());
         };
         let read = rest.iter().filter(|s| s.seq < offset);
@@ -307,11 +324,6 @@ impl InboxSource {
             self.inbox.root.delete(&path).await
         }))
         .await?;
-        // Nobody writes to a lane without a receiver, so its last rows go now, not after an idle
-        // time.
-        if lane >= self.inbox.receivers && highest.seq < offset {
-            self.writer(lane, Some(offset)).await?.roll(offset).await?;
-        }
         Ok(())
     }
 }
@@ -399,6 +411,10 @@ impl StreamSource for InboxSource {
 
     fn may_duplicate(&self) -> bool {
         self.inbox.may_duplicate
+    }
+
+    fn refuses_bounded_triggers(&self) -> bool {
+        true
     }
 
     fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>>> {

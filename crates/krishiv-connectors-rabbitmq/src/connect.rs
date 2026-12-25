@@ -178,6 +178,12 @@ impl Tls {
     }
 }
 
+/// If a PEM text has at least one certificate and no damaged one.
+pub(crate) fn holds_certificates(pem: &str) -> bool {
+    let mut found = CertificateDer::pem_slice_iter(pem.as_bytes()).peekable();
+    found.peek().is_some() && found.all(|certificate| certificate.is_ok())
+}
+
 /// The host and the port of `host:port`, where an IPv6 address stands in brackets.
 pub(crate) fn split_address(address: &str) -> Option<(&str, u16)> {
     let (host, port) = address.rsplit_once(':')?;

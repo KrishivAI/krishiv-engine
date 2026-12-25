@@ -309,7 +309,7 @@ async fn a_refusal_ends_the_lane_without_the_servers_text() {
     for (kind, code) in [(Kind::Login, 403), (Kind::Consume, 404)] {
         rig.fake.fault(kind, Fault::Code(code));
         let error = lane_error(&rig, &[]).await;
-        assert_eq!(error.class(), ErrorClass::KrishivRabbitmqClientError);
+        assert_eq!(error.error_class(), ErrorClass::KrishivRabbitmqClientError);
         let text = format!("{error} {error:?}");
         assert!(text.contains(&code.to_string()), "{text}");
         assert!(!text.contains("server text"), "{text}");
@@ -327,6 +327,6 @@ async fn a_server_that_stays_away_ends_the_lane() {
     let Rig { fake, .. } = rig;
     drop(fake);
     let error = lanes.remove(0).run(reservation()).await;
-    assert_eq!(error.class(), ErrorClass::KrishivRabbitmqClientError);
+    assert_eq!(error.error_class(), ErrorClass::KrishivRabbitmqClientError);
     drop(source);
 }

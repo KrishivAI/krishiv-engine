@@ -982,6 +982,18 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_WEBHOOK_ADDRESS_REFUSED" : {
+    "message" : [
+      "A webhook cannot be sent to <host>: <reason>"
+    ],
+    "sqlState" : "42501"
+  },
+  "KRISHIV_WEBHOOK_SIGNATURE_INVALID" : {
+    "message" : [
+      "The webhook signature is not valid: <reason>"
+    ],
+    "sqlState" : "28000"
+  },
   "KRISHIV_XPATH_FAILED" : {
     "message" : [
       "The XPath function <function> failed: <reason>"

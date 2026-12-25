@@ -21,8 +21,8 @@ Option names ignore case. An unknown option is an error that names it.
 | `username`, `password` | required without a client certificate | The login. `password` may be `secret('scope','key')` |
 | `virtualHost` | `/` | The virtual host |
 | `tls` | `true` | Must agree with the scheme of `url`: a plain connection needs `false` |
-| `tlsCaCertificate` | the system's | PEM file of the authorities to trust |
-| `tlsClientCertificate`, `tlsClientKey` | none | PEM files of the client's certificate and key; each needs the other |
+| `tlsCaCertificate` | the system's | The authorities to trust, as PEM text (not the name of a file) |
+| `tlsClientCertificate`, `tlsClientKey` | none | The client's certificate and key, as PEM text; each needs the other |
 | `requestTimeoutMs` | `30000` | How long one request may take |
 | `reconnectTimeoutMs` | `300000` | How long a broken connection is retried before the query fails |
 

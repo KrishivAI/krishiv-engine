@@ -52,22 +52,69 @@ async fn an_epoch_reads_the_same_rows_again() {
 }
 
 #[tokio::test]
-async fn empty_segments_at_the_end_cause_no_epoch() {
+async fn empty_segments_at_the_end_cause_one_epoch_after_rows() {
     let mut rig = Rig::new();
     let (source, _alive) = open(&mut rig, &[&[]]).await;
     assert_eq!(
         cut_at(&source, &[], &ReadLimit::All).await,
         offsets(&[(0, 0)])
     );
-    write(&source, 0, &[&[], &[1], &[]]).await;
+    write(&source, 0, &[&[], &[1], &[], &[]]).await;
     assert_eq!(
         cut_at(&source, &[], &ReadLimit::All).await,
         offsets(&[(0, 3)])
     );
-    assert_eq!(
-        cut_at(&source, &[(0, 3)], &ReadLimit::All).await,
-        offsets(&[(0, 3)])
-    );
+    // The rows in segment 2 still exist, so one more epoch lets them go.
+    for from in [3, 4] {
+        assert_eq!(
+            cut_at(&source, &[(0, from)], &ReadLimit::All).await,
+            offsets(&[(0, 4)])
+        );
+    }
+}
+
+/// With `previous` the hook gets the offsets one manifest behind, with `fail` the newest ones.
+#[tokio::test]
+async fn an_idle_query_gives_up_the_last_rows() {
+    for behind in [0, 1] {
+        let mut rig = Rig::new();
+        let (source, _alive) = open(&mut rig, &[&[&[1]]]).await;
+        let mut manifests = vec![offsets(&[(0, 0)])];
+        let mut epochs = 0;
+        for round in 0..6 {
+            if round == 2 {
+                // The lane is idle and rolls.
+                let mut writer = source.writer(0, None).await.unwrap();
+                assert!(writer.roll().await.unwrap());
+                let committed = source.state.committed(0);
+                writer.delete_below(committed).await.unwrap();
+            }
+            let start = manifests.last().unwrap().clone();
+            let (_, end) = cut(&source, &start, &ReadLimit::All).await.unwrap();
+            if end != start {
+                epochs += 1;
+                manifests.push(end);
+                let held = &manifests[manifests.len() - 1 - behind];
+                source.committed(held).await.unwrap();
+            }
+        }
+        assert_eq!(rig.files(0).await, [2], "{behind}");
+        assert_eq!(epochs, 1 + behind, "{behind}");
+    }
+}
+
+#[tokio::test]
+async fn a_restart_keeps_what_an_older_manifest_needs() {
+    let mut rig = Rig::new();
+    let (source, alive) = open(&mut rig, &[&[&[1]]]).await;
+    drop((source, alive));
+    let newest = offsets(&[(0, 2)]);
+    let (source, _alive) = rig.open(&newest).await.unwrap();
+    // What was read does not hold the receivers back, and no commit allows to delete it.
+    assert_eq!(source.state.backlog(), 0);
+    assert_eq!(source.state.committed(0), 0);
+    let older = offsets(&[(0, 0)]);
+    assert_eq!(read(&source, &older, &newest).await.unwrap(), [1]);
 }
 
 #[tokio::test]
@@ -132,11 +179,9 @@ async fn a_commit_deletes_what_was_read_except_the_last_segment() {
     let mut rig = Rig::new();
     let (source, _alive) = open(&mut rig, &[&[&[1], &[2], &[3]]]).await;
     assert!(source.committed_is_destructive() && source.replayable());
-    // The segments were written behind the receiver's back: a cut finds them.
-    assert_eq!(
-        cut_at(&source, &[], &ReadLimit::All).await,
-        offsets(&[(0, 4)])
-    );
+    assert!(source.refuses_bounded_triggers());
+    // The source lists the segments.
+    cut_at(&source, &[], &ReadLimit::All).await;
     let full = source.state.backlog();
     source.committed(&offsets(&[(0, 2)])).await.unwrap();
     assert_eq!(rig.files(0).await, [2, 3]);
@@ -162,7 +207,7 @@ async fn a_lane_without_a_receiver_is_read_to_its_end() {
     let (start, end) = cut(&source, &from, &ReadLimit::All).await.unwrap();
     assert_eq!(end, offsets(&[(0, 2), (1, 3)]));
     assert_eq!(read(&source, &start, &end).await.unwrap(), [3]);
-    // Its rows go at once, and an empty segment keeps the lane.
+    // Its rows go at once: the start wrote an empty segment that keeps the lane.
     source.committed(&end).await.unwrap();
     assert_eq!(rig.files(1).await, [3]);
     source.committed(&end).await.unwrap();

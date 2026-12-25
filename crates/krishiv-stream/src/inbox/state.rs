@@ -17,8 +17,11 @@ struct Known {
 
 #[derive(Debug, Default)]
 struct Lane {
-    /// The lane's offset in the last durable manifest: segments below it are not needed again.
+    /// Segments below it are not needed again: the offset of the last commit of this run. With
+    /// `onCorruptCheckpoint = previous` it is one manifest behind `read`.
     committed: u64,
+    /// Where the next epoch starts: segments below it do not wait to be read.
+    read: u64,
     /// The segments from `committed` on. Segments never change, so an entry stays true.
     segments: BTreeMap<u64, Known>,
 }
@@ -55,7 +58,14 @@ impl InboxState {
         self.state().lanes.get(&lane)?.segments.get(&seq)?.rows
     }
 
-    /// Records the lane's offset in a durable manifest.
+    /// Records where the lane's next epoch starts.
+    pub(super) fn read(&self, lane: u32, offset: u64) {
+        let mut state = self.state();
+        let lane = state.lanes.entry(lane).or_default();
+        lane.read = lane.read.max(offset);
+    }
+
+    /// Records the offset below which no retained manifest needs the lane's segments.
     pub(super) fn commit(&self, lane: u32, offset: u64) {
         let mut state = self.state();
         let lane = state.lanes.entry(lane).or_default();
@@ -65,16 +75,19 @@ impl InboxState {
         }
     }
 
-    /// The lane's offset in the last durable manifest.
+    /// The offset of the lane's last commit in this run; 0 before the first one.
     pub(super) fn committed(&self, lane: u32) -> u64 {
         self.state().lanes.get(&lane).map_or(0, |l| l.committed)
     }
 
-    /// The bytes of all segments that no durable manifest is past.
+    /// The bytes of all segments that wait to be read. Those that were read and are only kept for
+    /// an older manifest do not count: they go with the next epoch, and a full backlog that held
+    /// the receivers back would keep that epoch from coming.
     pub(super) fn backlog(&self) -> u64 {
         let state = self.state();
-        let segments = state.lanes.values().flat_map(|l| l.segments.values());
-        segments.map(|s| s.bytes).sum()
+        let lanes = state.lanes.values();
+        let segments = lanes.flat_map(|l| l.segments.range(l.read.max(l.committed)..));
+        segments.map(|(_, s)| s.bytes).sum()
     }
 
     /// Records why a receiver stopped; the first reason stays.

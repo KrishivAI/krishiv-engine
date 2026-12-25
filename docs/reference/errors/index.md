@@ -1908,6 +1908,8 @@ Krishiv raises.
 | [`KRISHIV_UNKNOWN_CONFIG`](krishiv.md#krishiv_unknown_config) | `42K0I` |
 | [`KRISHIV_UNKNOWN_FORMAT_OPTION`](krishiv.md#krishiv_unknown_format_option) | `42K06` |
 | [`KRISHIV_UNSUPPORTED_FEATURE`](krishiv.md#krishiv_unsupported_feature) | `0A000` |
+| [`KRISHIV_WEBHOOK_ADDRESS_REFUSED`](krishiv.md#krishiv_webhook_address_refused) | `42501` |
+| [`KRISHIV_WEBHOOK_SIGNATURE_INVALID`](krishiv.md#krishiv_webhook_signature_invalid) | `28000` |
 | [`KRISHIV_XPATH_FAILED`](krishiv.md#krishiv_xpath_failed) | `22018` |
 
 ## Legacy classes

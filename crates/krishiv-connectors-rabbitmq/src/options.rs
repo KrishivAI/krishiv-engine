@@ -13,7 +13,7 @@ use krishiv_stream::inbox::receive::InboxLimits;
 use serde_json::Value;
 
 use crate::broker::Settings;
-use crate::connect::{Login, Tls, Wire, service_url};
+use crate::connect::{Login, Tls, Wire, holds_certificates, service_url};
 use crate::error::RabbitError;
 
 /// The name of the format.
@@ -158,22 +158,12 @@ impl QueueOptions {
         let own = [QUEUE_ONLY, &[HEADERS]].concat();
         check_names(options, &own, "reading a queue has no such option")?;
         let get = getter(options);
-        let defaults = InboxLimits::default();
         Ok(Self {
             connection: connection(&get, Wire::Amqp)?,
             queue: name(&get, QUEUE)?.unwrap_or_default(),
             receivers: receivers(&get)?,
             include_headers: flag(&get, HEADERS, false)?,
-            limits: InboxLimits {
-                max_bytes: match number(&get, "inboxMaxBytes")? {
-                    Some(n) => usize::try_from(n).unwrap_or(usize::MAX),
-                    None => defaults.max_bytes,
-                },
-                max_delay: timeout(&get, "inboxMaxDelay")?.unwrap_or(defaults.max_delay),
-                max_backlog_bytes: number(&get, "inboxMaxBacklogBytes")?
-                    .unwrap_or(defaults.max_backlog_bytes),
-                ..defaults
-            },
+            limits: InboxLimits::from_options("rabbitmq", options)?,
         })
     }
 }
@@ -442,6 +432,13 @@ fn connection<'a>(get: &impl Fn(&str) -> Option<&'a str>, wire: Wire) -> Result<
         }
         (None, None) => None,
     };
+    // Said here, not at the first connection.
+    for name in ["tlsCaCertificate", "tlsClientCertificate"] {
+        if get(name).is_some_and(|pem| !holds_certificates(pem)) {
+            let reason = "it must be the text of PEM certificates, not the name of a file";
+            return Err(invalid(name, REDACTED, reason));
+        }
+    }
     let (user, password) = (get("username"), get("password"));
     match (user, password) {
         (Some(_), None) => return Err(invalid("password", "", "`username` needs it")),

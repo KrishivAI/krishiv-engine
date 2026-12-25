@@ -155,24 +155,40 @@ impl LaneWriter {
         Ok(head.seq)
     }
 
-    /// Replaces a highest segment that holds rows by an empty one, so that an idle lane does not
-    /// keep the rows of its last messages: the fence needs the segment's name only. Does nothing
-    /// (`false`) while the rows are not below `offset`, the lane's offset in a durable manifest.
+    /// Writes an empty segment behind a highest segment that holds rows, so that an idle lane does
+    /// not keep the rows of its last messages: the fence needs the segment's name only. Returns
+    /// whether it wrote one; it does not when the highest segment is empty already.
     ///
     /// # Errors
-    /// As [`append`](Self::append), or the store's error for the delete.
-    pub async fn roll(&mut self, offset: u64) -> Result<bool, KrishivError> {
-        let old = self.last;
-        if old.rows == 0 || old.seq >= offset {
+    /// As [`append`](Self::append).
+    pub async fn roll(&mut self) -> Result<bool, KrishivError> {
+        if self.last.rows == 0 {
             return Ok(false);
         }
         self.append(&[]).await?;
-        let LaneOwner { paths, lane, .. } = self.owner;
-        self.owner
-            .root
-            .delete(&paths.segment(lane, old.seq))
-            .await?;
         Ok(true)
+    }
+
+    /// Deletes the segments below `offset`, which no retained manifest needs. The highest one
+    /// stays, whatever `offset` is.
+    ///
+    /// It lists the lane, so it also finds a segment that a paused old receiver created again under
+    /// a deleted name. Nobody reads that one, and its messages were not confirmed.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn delete_below(&self, offset: u64) -> Result<(), KrishivError> {
+        let LaneOwner { paths, lane, .. } = self.owner;
+        let below = offset.min(self.last.seq);
+        if below == 0 {
+            return Ok(());
+        }
+        for name in self.owner.root.list(&paths.lane(lane)).await? {
+            if let Some(seq) = parse_segment_name(&name).filter(|seq| *seq < below) {
+                self.owner.root.delete(&paths.segment(lane, seq)).await?;
+            }
+        }
+        Ok(())
     }
 
     async fn write(&self, batches: &[RecordBatch]) -> Result<(SegmentHead, u64), KrishivError> {

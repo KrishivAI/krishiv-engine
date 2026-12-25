@@ -43,9 +43,9 @@ The payload is not decoded: use `from_json`, `from_avro` or `from_protobuf`.
 | `subscription` | required | The subscription, as `projects/<project>/subscriptions/<name>` or by its short name. It must exist. |
 | `receivers` | `1` | How many streams share the messages; 256 at most. |
 | `includeHeaders` | `false` | Adds the column `headers`. |
-| `inboxMaxBytes` | `8388608` | A segment is written once it has this many bytes. |
-| `inboxMaxDelay` | `500` | A segment is written at the latest this many milliseconds after its first message. |
-| `inboxMaxBacklogBytes` | `1073741824` | Receiving pauses while the inbox holds more than this. |
+| `inboxMaxBytes` | `8m` | A segment is written once it has this size: from 1 byte to `1g`. A plain number is bytes. |
+| `inboxMaxDelay` | `500ms` | A segment is written at the latest this long after its first message: from `1ms` to `1h`. A plain number is milliseconds. |
+| `inboxMaxBacklogBytes` | `1g` | Receiving pauses while the inbox holds more than this. A plain number is bytes. |
 
 - **Stream only.** The service tracks what was acknowledged and gives no positions, so there is no batch read, and
   `startingOffsets`, `startingTimestamp` and the triggers `Once` and `AvailableNow` are refused. A query gets the messages the

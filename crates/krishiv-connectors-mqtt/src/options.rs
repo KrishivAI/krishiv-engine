@@ -163,7 +163,6 @@ impl SourceOptions {
                           `3.1.1` does not have";
             return Err(invalid("receivers", &receivers.to_string(), reason));
         }
-        let defaults = InboxLimits::default();
         Ok(Self {
             topics: topics(&get)?,
             qos: qos(&get)?,
@@ -171,15 +170,7 @@ impl SourceOptions {
             expiry: bounded(&get, "sessionExpirySeconds", u32::MAX as usize)?.unwrap_or(u32::MAX),
             fail_on_data_loss: flag(&get, "failOnDataLoss", true)?,
             include_headers: flag(&get, "includeHeaders", false)?,
-            limits: InboxLimits {
-                max_bytes: number(&get, "inboxMaxBytes")?.map_or(defaults.max_bytes, |n| {
-                    usize::try_from(n).unwrap_or(usize::MAX)
-                }),
-                max_delay: timeout(&get, "inboxMaxDelay")?.unwrap_or(defaults.max_delay),
-                max_backlog_bytes: number(&get, "inboxMaxBacklogBytes")?
-                    .unwrap_or(defaults.max_backlog_bytes),
-                ..defaults
-            },
+            limits: InboxLimits::from_options(FORMAT, options)?,
             connection,
         })
     }

@@ -14,7 +14,8 @@
 //! the confirmation makes the broker send the messages again, so a row can appear twice; a
 //! confirmed message is never lost. [`segment`] is the file format, [`lane`] the writer and its
 //! fencing against an older receiver that still runs, [`receive`] the loop that collects, writes and
-//! confirms, and [`source`] the [`StreamSource`](crate::source::StreamSource) that reads the lanes.
+//! confirms, [`source`] the [`StreamSource`](crate::source::StreamSource) that reads the lanes, and
+//! [`options`] what the user can set.
 
 use krishiv_common::error::{KrishivError, KrishivStreamInboxDataLoss};
 use krishiv_types::stream::SourceId;
@@ -23,6 +24,7 @@ use crate::checkpoint_file::CheckpointFileError;
 use segment::SegmentHead;
 
 pub mod lane;
+pub mod options;
 pub mod receive;
 pub mod segment;
 pub mod source;

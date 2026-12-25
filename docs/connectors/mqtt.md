@@ -47,9 +47,9 @@ The payload is not decoded: use `from_json`, `from_avro` or `from_protobuf`.
 | `sessionExpirySeconds` | never | How long the broker is asked to keep the session of a stopped query. Only with MQTT 5. |
 | `failOnDataLoss` | `true` | Whether to fail when the broker no longer has the query's session. |
 | `includeHeaders` | `false` | Adds the column `headers`. |
-| `inboxMaxBytes` | `8388608` | A segment is written once it has this many bytes. |
-| `inboxMaxDelay` | `500` | A segment is written at the latest this many milliseconds after its first message. |
-| `inboxMaxBacklogBytes` | `1073741824` | Receiving pauses while the inbox holds more than this. |
+| `inboxMaxBytes` | `8m` | A segment is written once it has this size: from 1 byte to `1g`. A plain number is bytes. |
+| `inboxMaxDelay` | `500ms` | A segment is written at the latest this long after its first message: from `1ms` to `1h`. A plain number is milliseconds. |
+| `inboxMaxBacklogBytes` | `1g` | Receiving pauses while the inbox holds more than this. A plain number is bytes. |
 
 - **Stream only.** A broker keeps no history, so there is no batch read, and `startingOffsets`, `startingTimestamp` and the
   triggers `Once` and `AvailableNow` are refused. A query gets the messages published after its first start, and the retained ones.
