@@ -15,7 +15,7 @@ use super::{
 };
 use crate::Session;
 use crate::pipelines::{
-    self, AnalysisInputs, Definition, DeployRequest, FlowSpec, MemberKind, MemberSpec,
+    self, AnalysisInputs, Definition, DeployPlan, DeployRequest, FlowSpec, MemberKind, MemberSpec,
     PipelineGraph, PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, RunTrigger, Surface,
 };
 
@@ -70,8 +70,53 @@ impl PipelineStart {
         Ok(Self { deploy, run })
     }
 
-    /// Deploys the graph and runs it, reporting the run's events to `events`. A dry run reports only
-    /// that it completed, as Spark does.
+    /// The start of a client in this process: a deploy of the surface [`Surface::Api`] and a run
+    /// started by hand, where [`new`](Self::new) records Spark's pipelines client for both.
+    #[must_use]
+    pub fn by_hand(mut self) -> Self {
+        self.deploy.surface = Surface::Api;
+        if let Some(run) = &mut self.run {
+            run.trigger = RunTrigger::Manual;
+        }
+        self
+    }
+
+    /// The name the pipeline is listed under.
+    #[must_use]
+    pub fn named(mut self, name: Option<String>) -> Self {
+        self.deploy.display_name = name;
+        self
+    }
+
+    /// Whether the deploy goes on where it would refuse without `force`.
+    #[must_use]
+    pub fn forced(mut self, force: bool) -> Self {
+        self.deploy.force = force;
+        self
+    }
+
+    /// Deploys the graph and runs it, reporting the run's events to `events`. A dry run has no run
+    /// and reports nothing.
+    ///
+    /// # Errors
+    /// What the deploy or the run fails with. A run that ended without success is no error here: its
+    /// status says so.
+    pub async fn run(
+        self,
+        session: &Session,
+        events: &mut (dyn FnMut(RunEvent) + Send),
+    ) -> Result<(DeployPlan, Option<PipelineRun>), KrishivError> {
+        let pipelines = session.pipelines();
+        let plan = pipelines.deploy(self.deploy).await?;
+        let run = match self.run {
+            Some(run) => Some(pipelines.run(run, events).await?),
+            None => None,
+        };
+        Ok((plan, run))
+    }
+
+    /// [`run`](Self::run) as Spark reports it: a dry run says that it completed, and a run that ended
+    /// without success is an error.
     ///
     /// # Errors
     /// What the deploy or the run fails with; `PIPELINE_RUN_FAILED` for a run that ended without
@@ -81,16 +126,15 @@ impl PipelineStart {
         session: &Session,
         events: &mut (dyn FnMut(RunEvent) + Send),
     ) -> Result<(), KrishivError> {
-        let pipelines = session.pipelines();
-        pipelines.deploy(self.deploy).await?;
-        let Some(run) = self.run else {
+        let (_, run) = self.run(session, events).await?;
+        let Some(run) = run else {
             events(RunEvent {
                 member: None,
                 message: "Run is COMPLETED.".to_owned(),
             });
             return Ok(());
         };
-        outcome(&pipelines.run(run, events).await?)
+        outcome(&run)
     }
 }
 

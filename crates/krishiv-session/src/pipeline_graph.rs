@@ -23,12 +23,14 @@ use krishiv_types::StructType;
 mod deploy;
 mod nodes;
 mod selection;
+mod spec;
 mod sql;
 #[cfg(test)]
 mod tests;
 
 pub use deploy::PipelineStart;
 pub use selection::RunSelection;
+pub use spec::{DefinitionFile, DefinitionLanguage, PipelineSpec, SPEC_FILE_NAMES, SpecError};
 pub use sql::register_sql;
 
 /// The parts of a dataset or flow name as a client writes it (`` `a b`.c ``).
