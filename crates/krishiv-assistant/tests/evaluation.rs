@@ -16,7 +16,7 @@ use krishiv_assistant::{BusinessAgent, BusinessAnswer, BusinessOutcome};
 use krishiv_session::{EngineRuntime, Session};
 use sarathi::agent::ToolDef;
 use sarathi::agent::anthropic;
-use sarathi::agent::driver::{BoxFuture, CallFailure, ModelCaller, Received};
+use sarathi::agent::driver::{BoxFuture, CallFailure, ModelCaller, Received, SendContext};
 use sarathi::protocol::{CallId, ErrorKind, RawJson};
 use sarathi::provider::Endpoint;
 use sarathi::session_log::RequestParts;
@@ -74,7 +74,11 @@ impl ModelCaller for Echo {
         Ok((body.clone(), body))
     }
 
-    fn send(&self, request: Vec<u8>) -> BoxFuture<'_, Result<Received, CallFailure>> {
+    fn send(
+        &self,
+        request: Vec<u8>,
+        _: SendContext,
+    ) -> BoxFuture<'_, Result<Received, CallFailure>> {
         let (content, stop) = match self.calls.lock().unwrap().next() {
             Some((name, input)) => (
                 json!([{"type": "tool_use", "id": "toolu_1", "name": name, "input": input}]),

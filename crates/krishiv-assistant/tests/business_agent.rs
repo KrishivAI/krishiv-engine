@@ -20,7 +20,7 @@ use krishiv_assistant::{
 use krishiv_session::{EngineRuntime, Session};
 use sarathi::agent::ToolDef;
 use sarathi::agent::anthropic::{self, AnthropicCaller};
-use sarathi::agent::driver::{BoxFuture, CallFailure, ModelCaller, Received};
+use sarathi::agent::driver::{BoxFuture, CallFailure, ModelCaller, Received, SendContext};
 use sarathi::protocol::{CallId, ErrorKind, Event, RawJson};
 use sarathi::provider::{Chain, Client, Endpoint, Slot, Target};
 use sarathi::session_log::RequestParts;
@@ -103,7 +103,7 @@ impl ModelCaller for Scripted {
         Ok((body.clone(), body))
     }
 
-    fn send(&self, body: Vec<u8>) -> BoxFuture<'_, Result<Received, CallFailure>> {
+    fn send(&self, body: Vec<u8>, _: SendContext) -> BoxFuture<'_, Result<Received, CallFailure>> {
         let sent = String::from_utf8(body).unwrap();
         self.sent.lock().unwrap().push(sent);
         let step = self.steps.lock().unwrap().pop_front();

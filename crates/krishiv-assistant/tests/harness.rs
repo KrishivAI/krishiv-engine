@@ -11,7 +11,7 @@ use krishiv_session::{EngineRuntime, Session};
 use sarathi::agent::driver::{StopSignal, Tools as _};
 use sarathi::agent::{Effect, Verdict};
 use sarathi::protocol::{CallId, Decision, RawJson};
-use sarathi::tools::{AskRequest, PermissionHost};
+use sarathi::tools::{AskRequest, GateHost};
 use serde_json::{Value, json};
 
 const COUNT: &str = "SELECT count(id) AS n FROM nums";
@@ -47,7 +47,7 @@ impl Host {
     }
 }
 
-impl PermissionHost for Host {
+impl GateHost for Host {
     fn ask<'a>(&'a self, request: &'a AskRequest) -> BoxFuture<'a, Decision> {
         self.asked.lock().unwrap().push(request.clone());
         Box::pin(async { self.answer.clone() })
@@ -55,7 +55,7 @@ impl PermissionHost for Host {
 }
 
 fn tools(s: &Session, host: &Arc<Host>) -> HarnessTools {
-    let host: Arc<dyn PermissionHost> = Arc::<Host>::clone(host);
+    let host: Arc<dyn GateHost> = Arc::<Host>::clone(host);
     HarnessTools::new(ReadTools::new(s).unwrap()).with_host(host)
 }
 

@@ -13,7 +13,7 @@ use krishiv_session::agent::escape_text;
 use sarathi::agent::driver::{StopSignal, Tools};
 use sarathi::agent::{Effect, ToolDef, Verdict};
 use sarathi::protocol::{CallId, Decision, RawJson, ToolOutput};
-use sarathi::tools::{AskRequest, PermissionHost};
+use sarathi::tools::{AskRequest, GateHost};
 use serde_json::{Map, Value, json};
 
 use crate::approval::{CostApproval, CostQuestion};
@@ -21,7 +21,7 @@ use crate::read_tools::ReadTools;
 
 /// [`ReadTools`] behind the harness's [`Tools`].
 ///
-/// A query at or above the cost gate is put to the [`PermissionHost`]: the [`AskRequest`] has the
+/// A query at or above the cost gate is put to the [`GateHost`]: the [`AskRequest`] has the
 /// SQL as its `subject`, and the call's arguments plus an `estimate` object (`scan_bytes`,
 /// `gate_bytes`, `rows`, `plan`) as its `input`. A yes, "always" included, covers that one call.
 /// The harness does not log this question or its answer; a host that needs a record keeps one.
@@ -29,7 +29,7 @@ use crate::read_tools::ReadTools;
 /// The host is the only one to ask: a [`CostApproval`] given to the [`ReadTools`] is not used.
 pub struct HarnessTools {
     tools: ReadTools,
-    host: Option<Arc<dyn PermissionHost>>,
+    host: Option<Arc<dyn GateHost>>,
 }
 
 impl fmt::Debug for HarnessTools {
@@ -50,7 +50,7 @@ impl HarnessTools {
 
     /// The same tools with a host that answers the cost question.
     #[must_use]
-    pub fn with_host(mut self, host: Arc<dyn PermissionHost>) -> Self {
+    pub fn with_host(mut self, host: Arc<dyn GateHost>) -> Self {
         self.host = Some(host);
         self
     }
@@ -140,7 +140,7 @@ fn arguments(input: &RawJson) -> Result<Map<String, Value>, String> {
 
 /// The cost question of one call, put to the harness's host.
 struct HostApproval {
-    host: Arc<dyn PermissionHost>,
+    host: Arc<dyn GateHost>,
     call: CallId,
     tool: String,
     args: Map<String, Value>,
@@ -171,12 +171,9 @@ impl CostApproval for HostApproval {
                     "plan": question.plan,
                 }),
             );
-            let request = AskRequest {
-                call: self.call.clone(),
-                tool: self.tool.clone(),
-                input: Value::Object(input),
-                subject: Some(question.sql.clone()),
-            };
+            let request =
+                AskRequest::new(self.call.clone(), self.tool.clone(), Value::Object(input))
+                    .with_subject(question.sql.clone());
             match self.host.ask(&request).await {
                 Decision::AllowOnce | Decision::AllowAlways => true,
                 Decision::Deny { reason } => {

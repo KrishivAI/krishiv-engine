@@ -12,7 +12,7 @@ Paths are relative to this crate.
 - `src/lib.rs` the rules the crate keeps (module doc)
 - `src/read_tools.rs` `ReadTools`: the tool list, the calls, the time limit, the cost gate
 - `src/approval.rs` `CostApproval`, `CostQuestion`: the question about a query at or above the gate
-- `src/harness.rs` `HarnessTools`: `ReadTools` as the harness calls them; the cost question goes to its `PermissionHost`
+- `src/harness.rs` `HarnessTools`: `ReadTools` as the harness calls them; the cost question goes to its `GateHost`
 - `src/session_store.rs` `SessionStore`: sessions in memory or in a private directory; notes, listing, removal
 - `src/read_check.rs` one statement of a kind on the fixed list, a read by its parsed form and by its analysis
 - `src/agent.rs` `BusinessAgent`: a question to its answer, the limits per question, closing a question that was cut short

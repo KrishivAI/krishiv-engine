@@ -103,12 +103,7 @@ impl SessionStore {
         facts.insert("krishiv".to_owned(), NOTE_VERSION.into());
         let data = RawJson::render(&facts).map_err(|e| LogError::Io(std::io::Error::other(e)))?;
         let log = self.load(session).await?.log;
-        let note = Entry {
-            seq: log.next_seq(),
-            seg: log.segment(),
-            ts: now_ms(),
-            body: Body::Note { data },
-        };
+        let note = Entry::new(log.next_seq(), log.segment(), now_ms(), Body::Note { data });
         self.append(session, note.seq, vec![note], Durability::Durable)
             .await?;
         Ok(())

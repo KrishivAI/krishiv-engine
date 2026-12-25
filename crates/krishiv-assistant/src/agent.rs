@@ -13,12 +13,12 @@ use krishiv_common::error::{KrishivAssistantFailed, KrishivError};
 use krishiv_session::Session;
 use sarathi::agent::driver::{
     CallFailure, DenyAsks, Driver, DriverConfig, DriverError, Handle, ModelCaller, Received,
-    StopSignal, Tools,
+    SendContext, StopSignal, Tools,
 };
 use sarathi::agent::{Completion, Effect, Limits, ModelProfile, ToolDef, TurnEnd, Verdict};
 use sarathi::protocol::{CallId, ErrorKind, Event, Op, Outcome, RawJson, SessionId, ToolOutput};
 use sarathi::session_log::{Body, RequestParts};
-use sarathi::tools::PermissionHost;
+use sarathi::tools::GateHost;
 use serde_json::{Map, Value, json};
 
 use crate::harness::HarnessTools;
@@ -101,7 +101,7 @@ pub struct BusinessAgentBuilder<C> {
     limits: BusinessLimits,
     read_limits: ReadLimits,
     store: SessionStore,
-    host: Option<Arc<dyn PermissionHost>>,
+    host: Option<Arc<dyn GateHost>>,
 }
 
 impl<C> fmt::Debug for BusinessAgentBuilder<C> {
@@ -147,7 +147,7 @@ impl<C: ModelCaller> BusinessAgentBuilder<C> {
 
     /// Asks `host` before a query at or above the cost gate. Without a host such a query is refused.
     #[must_use]
-    pub fn permission_host(mut self, host: Arc<dyn PermissionHost>) -> Self {
+    pub fn permission_host(mut self, host: Arc<dyn GateHost>) -> Self {
         self.host = Some(host);
         self
     }
@@ -234,12 +234,16 @@ impl<C: ModelCaller> ModelCaller for Gate<C> {
         self.caller.prepare(parts)
     }
 
-    fn send(&self, request: Self::Prepared) -> BoxFuture<'_, Result<Received, CallFailure>> {
+    fn send(
+        &self,
+        request: Self::Prepared,
+        cx: SendContext,
+    ) -> BoxFuture<'_, Result<Received, CallFailure>> {
         if self.closed.load(Ordering::Relaxed) {
             let failure = CallFailure::new(ErrorKind::Cancelled, "the question was dropped");
             return Box::pin(async { Err(failure) });
         }
-        self.caller.send(request)
+        self.caller.send(request, cx)
     }
 
     fn read(&self, body: &RawJson, content: Range<u32>) -> Result<Received, CallFailure> {
@@ -538,7 +542,7 @@ struct Desk {
     session: Session,
     scope: Arc<TableScope>,
     read_limits: ReadLimits,
-    host: Option<Arc<dyn PermissionHost>>,
+    host: Option<Arc<dyn GateHost>>,
     current: RwLock<Option<Current>>,
 }
 
