@@ -35,6 +35,8 @@ pub(crate) struct CatalogViewSource<'a> {
     /// The reader's settings, which a metastore's view must have been made under.
     config: &'a krishiv_common::config::Config,
     case_sensitive: bool,
+    /// The Spark version whose rules a view that stores no ANSI mode reads by.
+    profile: krishiv_plan::analyzer::SparkProfile,
     /// The answer for each name asked. A failure is kept, to be raised only after the reads are authorized.
     loaded: BTreeMap<TableIdent, Result<Option<Arc<StoredView>>, KrishivError>>,
 }
@@ -45,11 +47,13 @@ impl<'a> CatalogViewSource<'a> {
         catalogs: &'a dyn CatalogResolver,
         config: &'a krishiv_common::config::Config,
         case_sensitive: bool,
+        profile: krishiv_plan::analyzer::SparkProfile,
     ) -> Self {
         Self {
             catalogs,
             config,
             case_sensitive,
+            profile,
             loaded: BTreeMap::new(),
         }
     }
@@ -194,6 +198,8 @@ pub(crate) struct CatalogViewRead {
     pub(crate) query: Arc<LogicalPlan>,
     /// The mode a view of a metastore reads by; unused for others.
     pub(crate) mode: Option<crate::store::ViewSchemaMode>,
+    /// The ANSI mode the text of a metastore's view runs in; `None` for others, which run in the session's.
+    pub(crate) ansi: Option<bool>,
     /// Whether the read is in the text of a definer view, whose failures the reader is not told.
     pub(crate) in_definer: bool,
     /// How many stored views were inlined before this one: a view's text is checked after the views it reads.
@@ -288,10 +294,12 @@ impl Expander<'_> {
         if self.path.contains(&key) {
             return Err(invalid_view(ident));
         }
+        let mut ansi = None;
         if let Some(source) = self.stored.and_then(|s| s.catalog_views) {
             crate::view_schema::check_view_settings(view, source.config)?;
+            ansi = crate::view_schema::view_ansi(view, source.profile);
         }
-        let text = self.catalog_view_text(ident, view)?;
+        let text = self.catalog_view_text(ident, view, ansi)?;
         self.path.push(key);
         let scope = self.catalog_scope.replace(CatalogScope::of(view));
         let namespace = self.view_namespace.take();
@@ -373,6 +381,7 @@ impl Expander<'_> {
             view: Arc::clone(view),
             query,
             mode,
+            ansi,
             in_definer: !self.in_definer.is_empty(),
             after: self.stored_reads.len(),
         });
@@ -391,6 +400,7 @@ impl Expander<'_> {
         &self,
         ident: &TableIdent,
         view: &StoredView,
+        ansi: Option<bool>,
     ) -> Result<Arc<LogicalPlan>, KrishivError> {
         let Some(stored) = self.stored else {
             return Err(InternalError {
@@ -405,7 +415,8 @@ impl Expander<'_> {
             .into());
         };
         let query = if let Some(rules) = &view.metastore {
-            let parser = crate::view_schema::view_parser(rules, stored.parser);
+            let parser =
+                crate::view_schema::view_parser(rules, stored.parser, ansi.unwrap_or(true));
             // Spark 4 parses the text as a query and shows the parser's error; 3.5 has a class of its own for it.
             Box::new(krishiv_sql::parse_query(&text.sql, &parser).map_err(|e| e.error)?)
         } else if let krishiv_sql::ast::Statement::Query(query) =

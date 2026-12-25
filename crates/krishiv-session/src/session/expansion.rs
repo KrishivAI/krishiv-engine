@@ -17,6 +17,7 @@ impl Session {
             &*env.analysis.catalogs,
             &env.config,
             env.analysis.conf.case_sensitive,
+            self.state.profile,
         );
         loop {
             let mut expansion = self.expand_loaded(plan, env, &source)?;

@@ -43,10 +43,13 @@ none, where the reader is; `db.t` is always a table of the same metastore. Colum
 
 Spark stores with a view the settings it was made under and applies them to the view's text. Krishiv applies those that say how the text is parsed:
 `spark.sql.timestampType`, `spark.sql.legacy.ctePrecedencePolicy`, `spark.sql.ansi.doubleQuotedIdentifiers` and
-`spark.sql.ansi.enforceReservedKeywords`; one the view does not store has Spark's default, whatever the session's is. The text runs under the session's
-settings, so a view made under another value of `spark.sql.ansi.enabled`, `spark.sql.session.timeZone`, `spark.sql.mapKeyDedupPolicy` or
-`spark.sql.legacy.timeParserPolicy` is refused, naming the setting: set it to the view's value to read the view. A view that stores no ANSI mode, as
-those of Spark 3 made with the default do not, runs in the session's; Spark 4 runs it with ANSI mode off. Other stored settings are ignored.
+`spark.sql.ansi.enforceReservedKeywords`; one the view does not store has Spark's default, whatever the session's is. The text also runs in the view's
+ANSI mode, whatever the session's is. For a view that stores none, as those of Spark 3 made with the default, ANSI mode is off, unless Spark 4 made the
+view and the session's Spark version is 4.0 or later. A view of another mode than the session's is refused when its text holds `sum`, `avg` or another
+aggregate whose result depends on the mode, a `RANGE` window frame with a value, or an `AS OF` join: set `spark.sql.ansi.enabled` to the view's mode to read it.
+
+The time zone, `spark.sql.mapKeyDedupPolicy` and `spark.sql.legacy.timeParserPolicy` are the session's, so a view made under another value of
+`spark.sql.session.timeZone` or of these two is refused, naming the setting: set it to the view's value to read the view. Other stored settings are ignored.
 
 Views are read only: creating, changing and dropping one is refused, and so is `SHOW VIEWS`. An evolved schema is not written back to the
 metastore. Views made by Presto, Trino or Athena are refused, naming the view.

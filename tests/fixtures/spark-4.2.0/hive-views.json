@@ -885,7 +885,7 @@
     {
      "sql": "SELECT * FROM d1.ansi_on",
      "error": "CAST_INVALID_INPUT",
-     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+     "message": "[CAST_INVALID_INPUT] The value 'a' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
     }
    ]
   },
@@ -2746,5 +2746,2461 @@
     }
    ]
   }
- }
+ },
+ "ansi": [
+  {
+   "name": "ansi_cast_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT CAST(`t`.`name` AS INT) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT CAST(`t`.`name` AS INT) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "true_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_cast_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT CAST(`t`.`name` AS INT) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT CAST(`t`.`name` AS INT) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "true_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    }
+   }
+  },
+  {
+   "name": "ansi_cast_none_v4",
+   "stored": "none_v4",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT CAST(`t`.`name` AS INT) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT CAST(`t`.`name` AS INT) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.0.0"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "true_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    }
+   }
+  },
+  {
+   "name": "ansi_cast_none_v3",
+   "stored": "none_v3",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT CAST(`t`.`name` AS INT) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT CAST(`t`.`name` AS INT) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "true_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_cast_none",
+   "stored": "none",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT CAST(`t`.`name` AS INT) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT CAST(`t`.`name` AS INT) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {}
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "true_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_overflow_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`id` + 2147483647 AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT `t`.`id` + 2147483647 AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "-2147483646"
+      ],
+      [
+       "-2147483647"
+      ],
+      [
+       "-2147483648"
+      ]
+     ]
+    },
+    "true_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'q-2147483647' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "-2147483646"
+      ],
+      [
+       "-2147483647"
+      ],
+      [
+       "-2147483648"
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_overflow_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`id` + 2147483647 AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT `t`.`id` + 2147483647 AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "ARITHMETIC_OVERFLOW",
+     "message": "[ARITHMETIC_OVERFLOW] overflow. Use 'try_add' to tolerate overflow and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003"
+    },
+    "true_cast": {
+     "error": "ARITHMETIC_OVERFLOW",
+     "message": "[ARITHMETIC_OVERFLOW] overflow. Use 'try_add' to tolerate overflow and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003"
+    },
+    "false": {
+     "error": "ARITHMETIC_OVERFLOW",
+     "message": "[ARITHMETIC_OVERFLOW] overflow. Use 'try_add' to tolerate overflow and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003"
+    },
+    "false_cast": {
+     "error": "ARITHMETIC_OVERFLOW",
+     "message": "[ARITHMETIC_OVERFLOW] overflow. Use 'try_add' to tolerate overflow and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003"
+    }
+   }
+  },
+  {
+   "name": "ansi_divide_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`id` / 0 AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT `t`.`id` / 0 AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "double",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "double",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "true_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "double",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_divide_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`id` / 0 AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT `t`.`id` / 0 AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "double",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "DIVIDE_BY_ZERO",
+     "message": "[DIVIDE_BY_ZERO] Division by zero. Use `try_divide` to tolerate divisor being 0 and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22012"
+    },
+    "true_cast": {
+     "error": "DIVIDE_BY_ZERO",
+     "message": "[DIVIDE_BY_ZERO] Division by zero. Use `try_divide` to tolerate divisor being 0 and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22012"
+    },
+    "false": {
+     "error": "DIVIDE_BY_ZERO",
+     "message": "[DIVIDE_BY_ZERO] Division by zero. Use `try_divide` to tolerate divisor being 0 and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22012"
+    },
+    "false_cast": {
+     "error": "DIVIDE_BY_ZERO",
+     "message": "[DIVIDE_BY_ZERO] Division by zero. Use `try_divide` to tolerate divisor being 0 and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22012"
+    }
+   }
+  },
+  {
+   "name": "ansi_filter_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` WHERE CAST(`t`.`name` AS INT) IS NULL",
+    "expanded_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` WHERE CAST(`t`.`name` AS INT) IS NULL",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ],
+      [
+       "2"
+      ],
+      [
+       "3"
+      ]
+     ]
+    },
+    "true_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'q2' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ],
+      [
+       "2"
+      ],
+      [
+       "3"
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_filter_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` WHERE CAST(`t`.`name` AS INT) IS NULL",
+    "expanded_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` WHERE CAST(`t`.`name` AS INT) IS NULL",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'a' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "true_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'a' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    }
+   }
+  },
+  {
+   "name": "ansi_join_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` JOIN `d1`.`wide` ON CAST(`t`.`name` AS INT) IS NULL",
+    "expanded_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` JOIN `d1`.`wide` ON CAST(`t`.`name` AS INT) IS NULL",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ],
+      [
+       "2"
+      ],
+      [
+       "3"
+      ]
+     ]
+    },
+    "true_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'q2' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ],
+      [
+       "2"
+      ],
+      [
+       "3"
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_join_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` JOIN `d1`.`wide` ON CAST(`t`.`name` AS INT) IS NULL",
+    "expanded_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` JOIN `d1`.`wide` ON CAST(`t`.`name` AS INT) IS NULL",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "true_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'a' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    }
+   }
+  },
+  {
+   "name": "ansi_sort_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` ORDER BY CAST(`t`.`name` AS INT), `t`.`id` LIMIT 1",
+    "expanded_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` ORDER BY CAST(`t`.`name` AS INT), `t`.`id` LIMIT 1",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ]
+    },
+    "true_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'q1' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_sort_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` ORDER BY CAST(`t`.`name` AS INT), `t`.`id` LIMIT 1",
+    "expanded_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` ORDER BY CAST(`t`.`name` AS INT), `t`.`id` LIMIT 1",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "true_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    }
+   }
+  },
+  {
+   "name": "ansi_group_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT count(1) AS `x` FROM `d1`.`t` GROUP BY CAST(`t`.`name` AS INT)",
+    "expanded_text": "SELECT count(1) AS `x` FROM `d1`.`t` GROUP BY CAST(`t`.`name` AS INT)",
+    "columns": [
+     [
+      "x",
+      "bigint",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       false
+      ]
+     ],
+     "rows": [
+      [
+       "3"
+      ]
+     ]
+    },
+    "true_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'q3' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       false
+      ]
+     ],
+     "rows": [
+      [
+       "3"
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_group_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT count(1) AS `x` FROM `d1`.`t` GROUP BY CAST(`t`.`name` AS INT)",
+    "expanded_text": "SELECT count(1) AS `x` FROM `d1`.`t` GROUP BY CAST(`t`.`name` AS INT)",
+    "columns": [
+     [
+      "x",
+      "bigint",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'a' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "true_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'a' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'a' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    }
+   }
+  },
+  {
+   "name": "ansi_sum_argument_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT sum(CAST(`t`.`name` AS INT)) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT sum(CAST(`t`.`name` AS INT)) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "bigint",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "true_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_sum_argument_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT sum(CAST(`t`.`name` AS INT)) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT sum(CAST(`t`.`name` AS INT)) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "bigint",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'a' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "true_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'a' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'a' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    }
+   }
+  },
+  {
+   "name": "ansi_sum_overflow_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT sum(9223372036854775807) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT sum(9223372036854775807) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "bigint",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "9223372036854775805"
+      ]
+     ]
+    },
+    "true_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'q9223372036854775805' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "9223372036854775805"
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_sum_overflow_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT sum(9223372036854775807) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT sum(9223372036854775807) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "bigint",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "ARITHMETIC_OVERFLOW",
+     "message": "[ARITHMETIC_OVERFLOW] overflow. Use 'try_add' to tolerate overflow and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003"
+    },
+    "true_cast": {
+     "error": "ARITHMETIC_OVERFLOW",
+     "message": "[ARITHMETIC_OVERFLOW] overflow. Use 'try_add' to tolerate overflow and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003"
+    },
+    "false": {
+     "error": "ARITHMETIC_OVERFLOW",
+     "message": "[ARITHMETIC_OVERFLOW] overflow. Use 'try_add' to tolerate overflow and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003"
+    },
+    "false_cast": {
+     "error": "ARITHMETIC_OVERFLOW",
+     "message": "[ARITHMETIC_OVERFLOW] overflow. Use 'try_add' to tolerate overflow and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003"
+    }
+   }
+  },
+  {
+   "name": "ansi_sum_overflow_none_v4",
+   "stored": "none_v4",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT sum(9223372036854775807) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT sum(9223372036854775807) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "bigint",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.0.0"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "ARITHMETIC_OVERFLOW",
+     "message": "[ARITHMETIC_OVERFLOW] overflow. Use 'try_add' to tolerate overflow and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003"
+    },
+    "true_cast": {
+     "error": "ARITHMETIC_OVERFLOW",
+     "message": "[ARITHMETIC_OVERFLOW] overflow. Use 'try_add' to tolerate overflow and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003"
+    },
+    "false": {
+     "error": "ARITHMETIC_OVERFLOW",
+     "message": "[ARITHMETIC_OVERFLOW] overflow. Use 'try_add' to tolerate overflow and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003"
+    },
+    "false_cast": {
+     "error": "ARITHMETIC_OVERFLOW",
+     "message": "[ARITHMETIC_OVERFLOW] overflow. Use 'try_add' to tolerate overflow and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003"
+    }
+   }
+  },
+  {
+   "name": "ansi_sum_overflow_none_v3",
+   "stored": "none_v3",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT sum(9223372036854775807) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT sum(9223372036854775807) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "bigint",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "9223372036854775805"
+      ]
+     ]
+    },
+    "true_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'q9223372036854775805' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "9223372036854775805"
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_sum_overflow_none",
+   "stored": "none",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT sum(9223372036854775807) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT sum(9223372036854775807) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "bigint",
+      null
+     ]
+    ],
+    "parameters": {}
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "9223372036854775805"
+      ]
+     ]
+    },
+    "true_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'q9223372036854775805' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "9223372036854775805"
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_sum_decimal_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT sum(CAST(9e37 AS DECIMAL(38,0))) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT sum(CAST(9e37 AS DECIMAL(38,0))) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "decimal(38,0)",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "decimal(38,0)",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "true_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "decimal(38,0)",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_sum_decimal_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT sum(CAST(9e37 AS DECIMAL(38,0))) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT sum(CAST(9e37 AS DECIMAL(38,0))) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "decimal(38,0)",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "ARITHMETIC_OVERFLOW",
+     "message": "[ARITHMETIC_OVERFLOW] Overflow in sum of decimals. Use 'try_sum' to tolerate overflow and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003"
+    },
+    "true_cast": {
+     "error": "ARITHMETIC_OVERFLOW",
+     "message": "[ARITHMETIC_OVERFLOW] Overflow in sum of decimals. Use 'try_sum' to tolerate overflow and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003"
+    },
+    "false": {
+     "error": "ARITHMETIC_OVERFLOW",
+     "message": "[ARITHMETIC_OVERFLOW] Overflow in sum of decimals. Use 'try_sum' to tolerate overflow and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003"
+    },
+    "false_cast": {
+     "error": "ARITHMETIC_OVERFLOW",
+     "message": "[ARITHMETIC_OVERFLOW] Overflow in sum of decimals. Use 'try_sum' to tolerate overflow and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003"
+    }
+   }
+  },
+  {
+   "name": "ansi_window_sum_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT sum(9223372036854775807) OVER () AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT sum(9223372036854775807) OVER () AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "bigint",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "9223372036854775805"
+      ],
+      [
+       "9223372036854775805"
+      ],
+      [
+       "9223372036854775805"
+      ]
+     ]
+    },
+    "true_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'q9223372036854775805' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "9223372036854775805"
+      ],
+      [
+       "9223372036854775805"
+      ],
+      [
+       "9223372036854775805"
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_window_sum_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT sum(9223372036854775807) OVER () AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT sum(9223372036854775807) OVER () AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "bigint",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "ARITHMETIC_OVERFLOW",
+     "message": "[ARITHMETIC_OVERFLOW] overflow. Use 'try_add' to tolerate overflow and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003"
+    },
+    "true_cast": {
+     "error": "ARITHMETIC_OVERFLOW",
+     "message": "[ARITHMETIC_OVERFLOW] overflow. Use 'try_add' to tolerate overflow and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003"
+    },
+    "false": {
+     "error": "ARITHMETIC_OVERFLOW",
+     "message": "[ARITHMETIC_OVERFLOW] overflow. Use 'try_add' to tolerate overflow and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003"
+    },
+    "false_cast": {
+     "error": "ARITHMETIC_OVERFLOW",
+     "message": "[ARITHMETIC_OVERFLOW] overflow. Use 'try_add' to tolerate overflow and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003"
+    }
+   }
+  },
+  {
+   "name": "ansi_subquery_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT (SELECT max(CAST(`t`.`name` AS INT)) FROM `d1`.`t`) AS `x`",
+    "expanded_text": "SELECT (SELECT max(CAST(`t`.`name` AS INT)) FROM `d1`.`t`) AS `x`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "true_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_subquery_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT (SELECT max(CAST(`t`.`name` AS INT)) FROM `d1`.`t`) AS `x`",
+    "expanded_text": "SELECT (SELECT max(CAST(`t`.`name` AS INT)) FROM `d1`.`t`) AS `x`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o5026.collectToPython."
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o5043.collectToPython."
+    },
+    "false": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o5060.collectToPython."
+    },
+    "false_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o5077.collectToPython."
+    }
+   }
+  },
+  {
+   "name": "ansi_element_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT element_at(array(1), 5) AS `x`",
+    "expanded_text": "SELECT element_at(array(1), 5) AS `x`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "true_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_element_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT element_at(array(1), 5) AS `x`",
+    "expanded_text": "SELECT element_at(array(1), 5) AS `x`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "INVALID_ARRAY_INDEX_IN_ELEMENT_AT",
+     "message": "[INVALID_ARRAY_INDEX_IN_ELEMENT_AT] The index 5 is out of bounds. The array has 1 elements. Use `try_element_at` to tolerate accessing element at invalid index and return NULL instead. SQLSTATE: 22003"
+    },
+    "true_cast": {
+     "error": "INVALID_ARRAY_INDEX_IN_ELEMENT_AT",
+     "message": "[INVALID_ARRAY_INDEX_IN_ELEMENT_AT] The index 5 is out of bounds. The array has 1 elements. Use `try_element_at` to tolerate accessing element at invalid index and return NULL instead. SQLSTATE: 22003"
+    },
+    "false": {
+     "error": "INVALID_ARRAY_INDEX_IN_ELEMENT_AT",
+     "message": "[INVALID_ARRAY_INDEX_IN_ELEMENT_AT] The index 5 is out of bounds. The array has 1 elements. Use `try_element_at` to tolerate accessing element at invalid index and return NULL instead. SQLSTATE: 22003"
+    },
+    "false_cast": {
+     "error": "INVALID_ARRAY_INDEX_IN_ELEMENT_AT",
+     "message": "[INVALID_ARRAY_INDEX_IN_ELEMENT_AT] The index 5 is out of bounds. The array has 1 elements. Use `try_element_at` to tolerate accessing element at invalid index and return NULL instead. SQLSTATE: 22003"
+    }
+   }
+  },
+  {
+   "name": "ansi_size_null_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT size(CAST(NULL AS ARRAY<INT>)) AS `x`",
+    "expanded_text": "SELECT size(CAST(NULL AS ARRAY<INT>)) AS `x`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       false
+      ]
+     ],
+     "rows": [
+      [
+       "-1"
+      ]
+     ]
+    },
+    "true_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'q-1' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       false
+      ]
+     ],
+     "rows": [
+      [
+       "-1"
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_size_null_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT size(CAST(NULL AS ARRAY<INT>)) AS `x`",
+    "expanded_text": "SELECT size(CAST(NULL AS ARRAY<INT>)) AS `x`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "true_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_coercion_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`name` = 1 AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT `t`.`name` = 1 AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "boolean",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "boolean",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "true_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "boolean",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_coercion_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`name` = 1 AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT `t`.`name` = 1 AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "boolean",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"BIGINT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "true_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"BIGINT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"BIGINT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'a' of the type \"STRING\" cannot be cast to \"BIGINT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    }
+   }
+  },
+  {
+   "name": "ansi_off_over_on",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `x`, CAST(concat('q', `x`) AS INT) AS `y` FROM `d1`.`ansi_cast_on`",
+    "expanded_text": "SELECT `x`, CAST(concat('q', `x`) AS INT) AS `y` FROM `d1`.`ansi_cast_on`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ],
+     [
+      "y",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "true_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'a' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    "false_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'b' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    }
+   }
+  },
+  {
+   "name": "ansi_on_over_off",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `x`, CAST(concat('q', `x`) AS INT) AS `y` FROM `d1`.`ansi_cast_off`",
+    "expanded_text": "SELECT `x`, CAST(concat('q', `x`) AS INT) AS `y` FROM `d1`.`ansi_cast_off`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ],
+     [
+      "y",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ],
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ]
+     ]
+    },
+    "true_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ],
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    }
+   }
+  }
+ ]
 }

@@ -14,7 +14,8 @@ Run in a one-off container, with an embedded Derby metastore that is gone afterw
         /gen/gen_hive_view_goldens.py /out/hive-views.json
 
 The output is `tests/fixtures/spark-4.2.0/hive-views.json`, and the same name under `spark-3.5.9`.
-`tables` holds the statements that make the tables the views read.
+`tables` holds the statements that make the tables the views read. `ansi` holds views that store an ANSI mode, or none
+with the version that made them, each read by a session in either mode.
 """
 
 import atexit
@@ -50,12 +51,15 @@ conf = jvm.org.apache.hadoop.hive.conf.HiveConf(
 hms = jvm.org.apache.hadoop.hive.metastore.HiveMetaStoreClient(conf)
 VOLATILE = ("transient_lastDdlTime", "numFiles", "totalSize", "numRows", "rawDataSize")
 cases = {}
+ansi_reads = []
 
 
 @atexit.register
 def write():
     """Also after a failure (the run then ends with an error), to show the cases before it."""
-    OUT.write_text(json.dumps({"spark": VERSION, "tables": TABLES, "cases": cases}, indent=1) + "\n")
+    OUT.write_text(
+        json.dumps({"spark": VERSION, "tables": TABLES, "cases": cases, "ansi": ansi_reads}, indent=1) + "\n"
+    )
 
 
 def result(query):
@@ -274,4 +278,58 @@ hive_view("hive_materialized", "SELECT id FROM t", "SELECT `t`.`id` FROM `d1`.`t
 hive_view("presto", "/* Presto View: eyJvcmlnaW5hbFNxbCI6IlNFTEVDVCAxIn0= */", "/* Presto View */", [ID],
           parameters=(("presto_view", "true"), ("comment", "Presto View")))  # fmt: skip
 
-print(f"{len(cases)} cases")
+
+# The ANSI mode a text runs in: the stored one, else by the version that made the view, or the reader's.
+ANSI_TEXTS = {
+    "cast": ("SELECT CAST(`t`.`name` AS INT) AS `x` FROM `d1`.`t`", "int"),
+    "overflow": ("SELECT `t`.`id` + 2147483647 AS `x` FROM `d1`.`t`", "int"),
+    "divide": ("SELECT `t`.`id` / 0 AS `x` FROM `d1`.`t`", "double"),
+    "filter": ("SELECT `t`.`id` AS `x` FROM `d1`.`t` WHERE CAST(`t`.`name` AS INT) IS NULL", "int"),
+    "join": ("SELECT `t`.`id` AS `x` FROM `d1`.`t` JOIN `d1`.`wide` ON CAST(`t`.`name` AS INT) IS NULL", "int"),
+    "sort": ("SELECT `t`.`id` AS `x` FROM `d1`.`t` ORDER BY CAST(`t`.`name` AS INT), `t`.`id` LIMIT 1", "int"),
+    "group": ("SELECT count(1) AS `x` FROM `d1`.`t` GROUP BY CAST(`t`.`name` AS INT)", "bigint"),
+    "sum_argument": ("SELECT sum(CAST(`t`.`name` AS INT)) AS `x` FROM `d1`.`t`", "bigint"),
+    "sum_overflow": ("SELECT sum(9223372036854775807) AS `x` FROM `d1`.`t`", "bigint"),
+    "sum_decimal": ("SELECT sum(CAST(9e37 AS DECIMAL(38,0))) AS `x` FROM `d1`.`t`", "decimal(38,0)"),
+    "window_sum": ("SELECT sum(9223372036854775807) OVER () AS `x` FROM `d1`.`t`", "bigint"),
+    "subquery": ("SELECT (SELECT max(CAST(`t`.`name` AS INT)) FROM `d1`.`t`) AS `x`", "int"),
+    "element": ("SELECT element_at(array(1), 5) AS `x`", "int"),
+    "size_null": ("SELECT size(CAST(NULL AS ARRAY<INT>)) AS `x`", "int"),
+    "coercion": ("SELECT `t`.`name` = 1 AS `x` FROM `d1`.`t`", "boolean"),
+}
+STORED = {
+    "off": {f"view.sqlConfig.{ANSI}": "false", "spark.sql.create.version": "4.2.0"},
+    "on": {f"view.sqlConfig.{ANSI}": "true", "spark.sql.create.version": "4.2.0"},
+    "none_v4": {"spark.sql.create.version": "4.0.0"},
+    "none_v3": {"spark.sql.create.version": "3.5.9"},
+    "none": {},
+}
+
+
+def read_both(name, stored):
+    """The view read in either mode: each mode is set for the reader and taken back."""
+    reads = {}
+    for reader in ("true", "false"):
+        spark.conf.set(ANSI, reader)
+        reads[reader] = result(f"SELECT * FROM d1.{name}")
+        # The reader's own expression over the view keeps the reader's mode.
+        reads[f"{reader}_cast"] = result(f"SELECT CAST(concat('q', CAST(x AS STRING)) AS INT) AS y FROM d1.{name}")
+    spark.conf.unset(ANSI)
+    ansi_reads.append({"name": name, "stored": stored, "metastore": metastore(name, "d1"), "reads": reads})
+
+
+sql("USE default")
+for op, (text, kind) in ANSI_TEXTS.items():
+    # Every way to store the mode for one operator; the modes themselves for the rest.
+    for stored in STORED if op in ("cast", "sum_overflow") else ("off", "on"):
+        name = f"ansi_{op}_{stored}"
+        hive_view(name, text, text, [("x", kind)], parameters=tuple(STORED[stored].items()))
+        del cases[name]
+        read_both(name, stored)
+for name, inner, stored in (("ansi_off_over_on", "on", "off"), ("ansi_on_over_off", "off", "on")):
+    text = f"SELECT `x`, CAST(concat('q', `x`) AS INT) AS `y` FROM `d1`.`ansi_cast_{inner}`"
+    hive_view(name, text, text, [("x", "int"), ("y", "int")], parameters=tuple(STORED[stored].items()))
+    del cases[name]
+    read_both(name, stored)
+
+print(f"{len(cases)} cases, {len(ansi_reads)} ANSI views")

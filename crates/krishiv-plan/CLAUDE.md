@@ -32,6 +32,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/analyzer/prefix.rs` the prefix cache: a plan that is the last analysed root plus steps above it starts Resolve from the kept `Rel`
 - `src/analyzer/lineage.rs` column lineage of an analyzed plan
 - `src/analyzer/views.rs` the view side table: `ViewExpansion`, `locate_views`
+- `src/analyzer/view_modes.rs` `pin`: a view's text run in its own ANSI mode (`AnalysisContext::view_scopes`)
 - `src/analyzer/suggest.rs` the edit-distance ranking of `UNRESOLVED_COLUMN` proposals
 - `src/analyzer/access.rs` `authorize`, `table_ident` / `namespace_parts`
 - `AnalysisContext::definer_texts`: the inlined queries of `SQL SECURITY DEFINER` views authorized for their owner, trusted by node identity only (`analyzer/view_ctes.rs`, `view_ctes.rs`, `src/tests/definer_sources.rs`)

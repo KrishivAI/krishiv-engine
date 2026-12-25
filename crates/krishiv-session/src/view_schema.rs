@@ -29,7 +29,7 @@ use krishiv_common::error::{
 };
 use krishiv_common::names::check_column_name_duplication;
 use krishiv_plan::analyzer::{
-    AnalyzedPlan, CtePrecedencePolicy, MetastoreViewRules, StoredView, can_up_cast,
+    AnalyzedPlan, CtePrecedencePolicy, MetastoreViewRules, SparkProfile, StoredView, can_up_cast,
 };
 use krishiv_plan::{
     AttrId, BoundColumn, ColumnRef, Expr, ExprNode, LogicalPlan, Origin, PlanNode, ReadSource,
@@ -136,10 +136,9 @@ pub(crate) fn catalog_view_mode(view: &StoredView, enabled: bool) -> Option<View
 
 /// The settings Spark captures with a view that change what its text gives when it runs, with Spark's default, which
 /// a view that stores none has. Spark applies them to the text alone; here a text runs under the reader's, so they
-/// must be the same. The settings of the parser and of `WITH` are applied instead ([`view_parser`], [`view_ctes`]).
-const VIEW_SETTINGS: [(&str, Option<&str>); 4] = [
-    // What Spark assumes for a view that stores no mode depends on its version: not applied yet.
-    (ANSI, None),
+/// must be the same. The settings of the parser and of `WITH` are applied instead ([`view_parser`], [`view_ctes`]), and so is the
+/// ANSI mode ([`view_ansi`]).
+const VIEW_SETTINGS: [(&str, Option<&str>); 3] = [
     ("spark.sql.session.timeZone", None),
     ("spark.sql.mapKeyDedupPolicy", Some("EXCEPTION")),
     ("spark.sql.legacy.timeParserPolicy", Some("CORRECTED")),
@@ -183,13 +182,33 @@ pub(crate) fn check_view_settings(view: &StoredView, config: &Config) -> Result<
     Ok(())
 }
 
+/// The ANSI mode the text of a view runs in, `None` for one of no Hive metastore: the mode stored with it. For a view that
+/// stores none it is never the reader's: Spark 3.5 has it off, its default; Spark 4 has it on for a view made by Spark 4 and
+/// off for an older one or one that names no version (4.0.0 alone had it on for all; 4.0 here is as 4.0.1 and later).
+pub(crate) fn view_ansi(view: &StoredView, profile: SparkProfile) -> Option<bool> {
+    let rules = view.metastore.as_ref()?;
+    let made_by_spark_4 = || {
+        let version = view.properties.get("spark.sql.create.version");
+        profile >= SparkProfile::V4_0 && version.is_some_and(|v| v.starts_with("4."))
+    };
+    let stored = rules.settings.get(ANSI).map(|v| is_true(v));
+    Some(stored.unwrap_or_else(made_by_spark_4))
+}
+
+fn is_true(value: &str) -> bool {
+    value.trim().eq_ignore_ascii_case("true")
+}
+
 /// How the text of a Hive metastore's view parses: the type of a bare `TIMESTAMP`, double-quoted identifiers and the
 /// reserved keywords as when the view was made, Spark's default for what it does not store, and the rest as the
-/// reader's. The last two hold in ANSI mode only, which is the reader's by [`check_view_settings`].
-pub(crate) fn view_parser(rules: &MetastoreViewRules, reader: ParserOptions) -> ParserOptions {
+/// reader's. The last two hold in ANSI mode only: `ansi`, the text's own ([`view_ansi`]).
+pub(crate) fn view_parser(
+    rules: &MetastoreViewRules,
+    reader: ParserOptions,
+    ansi: bool,
+) -> ParserOptions {
     let setting = |key: &str| rules.settings.get(key).map(|v| v.trim());
-    let on = |key: &str| setting(key).is_some_and(|v| v.eq_ignore_ascii_case("true"));
-    let ansi = setting(ANSI).is_none_or(|v| v.eq_ignore_ascii_case("true"));
+    let on = |key: &str| setting(key).is_some_and(is_true);
     ParserOptions {
         timestamp_ntz: setting("spark.sql.timestampType")
             .is_some_and(|v| v.eq_ignore_ascii_case("TIMESTAMP_NTZ")),

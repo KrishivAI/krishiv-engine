@@ -21,9 +21,8 @@ use crate::hive::value::TValue;
 const CHANGED_TABLE: [&str; 2] = ["column_added", "table_widened"];
 
 /// Cases with another answer than Spark's, and the class it has.
-const DIFFERENT: [(&str, ErrorClass); 9] = [
+const DIFFERENT: [(&str, ErrorClass); 8] = [
     // Made under a setting that this session has another value of.
-    ("ansi_off", ErrorClass::KrishivUnsupportedFeature),
     ("zone", ErrorClass::KrishivUnsupportedFeature),
     // Damaged entries: a catalog failure, the detail in the log.
     ("too_few_names", ErrorClass::KrishivCatalogFailure),
@@ -212,10 +211,7 @@ fn a_view_made_under_another_setting_reads_once_the_setting_is_the_same() {
     let dir = tempfile::tempdir().unwrap();
     let server = FakeMetastore::start(with_views(dir.path()));
     let cases = cases();
-    for (name, key, value) in [
-        ("ansi_off", "spark.sql.ansi.enabled", "false"),
-        ("zone", "spark.sql.session.timeZone", "Asia/Tokyo"),
-    ] {
+    for (name, key, value) in [("zone", "spark.sql.session.timeZone", "Asia/Tokyo")] {
         let query = &cases[name]["queries"][0];
         let s = session(&server.address, &[]);
         let e = read(&s, &here(query)).unwrap_err().to_string();
@@ -223,6 +219,63 @@ fn a_view_made_under_another_setting_reads_once_the_setting_is_the_same() {
         s.conf().set(key, value).unwrap();
         assert_eq!(read(&s, &here(query)).unwrap(), spark(query), "{name}");
     }
+}
+
+/// The text of a view runs in the ANSI mode stored with it, else by the version that made it, whatever the reader's is; the
+/// reader's own expressions over the view keep the reader's. A view of the other mode is refused when it holds an
+/// aggregate that has no mode of its own.
+#[test]
+fn a_text_runs_in_the_ansi_mode_of_its_view() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/spark-4.2.0/hive-views.json");
+    let all: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let reads = all["ansi"].as_array().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = tables(dir.path());
+    for read in reads {
+        let name = read["name"].as_str().unwrap();
+        state.tables.insert(
+            ("d1".to_owned(), name.to_owned()),
+            view("d1", name, &read["metastore"]),
+        );
+    }
+    let server = FakeMetastore::start(state);
+    let (mut wrong, mut refused) = (Vec::new(), 0);
+    for ansi in ["true", "false"] {
+        let s = session(&server.address, &[]);
+        s.conf().set("spark.sql.ansi.enabled", ansi).unwrap();
+        for case in reads {
+            let name = case["name"].as_str().unwrap();
+            let on = matches!(case["stored"].as_str().unwrap(), "on" | "none_v4");
+            let sums = ["sum_", "window_sum"].iter().any(|n| name.contains(n));
+            let own = format!("SELECT * FROM hms.d1.{name}");
+            let over = format!(
+                "SELECT CAST(concat('q', CAST(x AS STRING)) AS INT) AS y FROM hms.d1.{name}"
+            );
+            for (sql, key) in [(own, ansi.to_owned()), (over, format!("{ansi}_cast"))] {
+                let want = &case["reads"][&key];
+                let got = read(&s, &sql);
+                let right = match (&got, want["error"].as_str()) {
+                    (Err(e), _) if sums && on != (ansi == "true") => {
+                        refused += 1;
+                        e.error_class() == ErrorClass::KrishivUnsupportedFeature
+                    }
+                    // Spark's error of a subquery reaches Python without its class.
+                    (Err(e), Some("Py4JJavaError")) => {
+                        e.error_class() == ErrorClass::CastInvalidInput
+                    }
+                    (Err(e), Some(class)) => e.error_class().name() == class,
+                    (Ok(got), None) => *got == spark(want),
+                    _ => false,
+                };
+                if !right {
+                    wrong.push(format!("{name}, reader {key}: {got:?}\n  Spark {want}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(refused > 0, "no view with a sum was refused");
 }
 
 /// A text is parsed and its `WITH`s resolve under the settings stored with the view, Spark's defaults for those it does
