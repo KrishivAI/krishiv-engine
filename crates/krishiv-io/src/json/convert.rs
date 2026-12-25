@@ -316,7 +316,7 @@ fn java_number(t: &str) -> &str {
 /// Appends `v` as Jackson's generator writes it: no white space, numbers as
 /// Java prints them, characters above U+FFFF escaped; member names are
 /// keyed when `keyed`.
-fn push_compact(v: &JVal, keyed: bool, out: &mut String) {
+pub(super) fn push_compact(v: &JVal, keyed: bool, out: &mut String) {
     match v {
         JVal::Null | JVal::Broken(_) => out.push_str("null"),
         JVal::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -347,11 +347,16 @@ fn push_compact(v: &JVal, keyed: bool, out: &mut String) {
     }
 }
 
+/// Appends `s` to `out` as a JSON string.
+pub(crate) fn push_json_string(s: &str, out: &mut String) {
+    push_string(s, &[], false, out);
+}
+
 /// Appends `s` quoted, escaped as Jackson's generator does: the `?` at
 /// each offset of `lone` is that lone surrogate, which it escapes too, and
 /// so is each lone surrogate of a member name when `keyed_name`
 /// ([`super::decode::lone_unit`]).
-fn push_string(s: &str, lone: &[(usize, u32)], keyed_name: bool, out: &mut String) {
+pub(super) fn push_string(s: &str, lone: &[(usize, u32)], keyed_name: bool, out: &mut String) {
     out.push('"');
     let mut lone = lone.iter().peekable();
     for (at, c) in s.char_indices() {

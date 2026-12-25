@@ -20,9 +20,13 @@ mod moved;
 mod nested;
 mod options;
 mod replay;
+mod rescue;
 mod tree_size;
 mod unknown;
 mod utf8;
+
+pub(crate) use self::convert::push_json_string;
+pub(crate) use self::encode::{check_field, push_any};
 
 use std::sync::Arc;
 
@@ -161,6 +165,8 @@ mod infer_tests;
 mod memory_tests;
 #[cfg(test)]
 mod profile_tests;
+#[cfg(test)]
+mod rescue_tests;
 #[cfg(test)]
 mod spark_text_tests;
 #[cfg(test)]

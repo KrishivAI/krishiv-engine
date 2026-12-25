@@ -23,6 +23,7 @@ use krishiv_stream::sources::cloud_files::CloudFilesOptions;
 use krishiv_stream::sources::file::{
     FileDecoder, FileEntry, FileSource, FileSourceOptions, FileStore,
 };
+use krishiv_stream::sources::schema_evolution::SchemaEvolutionMode;
 use krishiv_stream::sources::source_log::{SourceLog, SourceLogEntry};
 use krishiv_stream::{ReadLimit, StreamSource, WriterId};
 use krishiv_types::batch::Batch;
@@ -250,12 +251,10 @@ fn unsupported_unknown_and_bad_options_are_refused_by_name() -> TestResult {
         ("cloudFiles.cleanSource", "KEEP"),
         ("cloudFiles.schemaLocation", "s3://b/schema"),
         ("cloudFiles.schemaEvolutionMode", "rescue"),
-        ("cloudFiles.rescuedDataColumn", "_rescued_data"),
         ("cloudFiles.noSuchOption", "1"),
         ("maxFilesPerTrigger", "5"),
         ("pathGlobFilter", "*.json"),
         ("modifiedAfter", "2026-01-01"),
-        ("rescuedDataColumn", "_rescued_data"),
     ] {
         let error = parse(&[(name, value)]).err().ok_or(name)?;
         assert_eq!(
@@ -271,6 +270,112 @@ fn unsupported_unknown_and_bad_options_are_refused_by_name() -> TestResult {
     }
     assert!(parse_at("in/[a", &[]).is_err());
     assert!(CloudFilesOptions::parse("in", &BTreeMap::new()).is_err());
+    Ok(())
+}
+
+// The options `rescuedDataColumn` and `readerCaseSensitive` of
+// <https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/options>
+// (read 2026-12-25); what is refused is our choice (design note 0.4-cloudfiles-parity, 3.3).
+#[test]
+fn the_rescued_data_column_is_named_once_and_only_where_it_works() -> TestResult {
+    const FORMAT: &str = "cloudFiles.format";
+    let plain = parse(&[])?;
+    assert_eq!(plain.rescued_column, None);
+    assert!(plain.reader_case_sensitive);
+    for name in ["rescuedDataColumn", "cloudFiles.rescuedDataColumn"] {
+        for format in ["avro", "csv", "json", "parquet", "xml"] {
+            let options = parse(&[(FORMAT, format), (name, "lost")])?;
+            assert_eq!(options.rescued_column.as_deref(), Some("lost"), "{format}");
+        }
+        for (format, column) in [
+            ("orc", "lost"),
+            ("text", "lost"),
+            ("binaryFile", "lost"),
+            ("json", ""),
+            ("json", " "),
+            ("json", "_corrupt_record"),
+            ("csv", "_Corrupt_Record"),
+        ] {
+            let error = parse(&[(FORMAT, format), (name, column)])
+                .err()
+                .ok_or_else(|| format!("{format} took '{column}'"))?;
+            assert_eq!(
+                error.error_class(),
+                ErrorClass::KrishivInvalidFormatOptionValue,
+                "{format} '{column}'"
+            );
+            assert!(error.to_string().contains("rescuedDataColumn"), "{error}");
+        }
+    }
+    let both = |other| {
+        parse(&[
+            ("rescuedDataColumn", "lost"),
+            ("cloudFiles.rescuedDataColumn", other),
+        ])
+    };
+    assert_eq!(both("lost")?.rescued_column.as_deref(), Some("lost"));
+    assert!(both("found").is_err());
+    assert!(
+        parse(&[
+            ("rescuedDataColumn", "bad"),
+            ("columnNameOfCorruptRecord", "bad"),
+        ])
+        .is_err()
+    );
+
+    let folded = parse(&[(FORMAT, "parquet"), ("readerCaseSensitive", "false")])?;
+    assert!(!folded.reader_case_sensitive);
+    // Our JSON reader matches names exactly.
+    assert!(parse(&[("readerCaseSensitive", "false")]).is_err());
+    assert!(parse(&[("readerCaseSensitive", "maybe")]).is_err());
+    Ok(())
+}
+
+// Schema page (read 2026-12-24): the rescued data column is added "to your schema by default as
+// _rescued_data when the schema is being inferred"; in `rescue` mode all new columns go to it, and
+// with `none` data is not rescued "unless the rescuedDataColumn option is set".
+#[test]
+fn the_mode_decides_whether_data_is_rescued_by_default() -> TestResult {
+    use SchemaEvolutionMode::{
+        AddNewColumns, AddNewColumnsWithTypeWidening, FailOnNewColumns, None as Ignore, Rescue,
+    };
+    let column = |format: &str, mode, inferred| -> TestResult<Option<String>> {
+        let options = parse(&[("cloudFiles.format", format)])?;
+        Ok(options.for_mode(mode, inferred)?.rescued_column)
+    };
+    let default = Some("_rescued_data".to_owned());
+    for mode in [
+        AddNewColumns,
+        AddNewColumnsWithTypeWidening,
+        Rescue,
+        FailOnNewColumns,
+    ] {
+        assert_eq!(column("json", mode, true)?, default, "{mode:?}");
+    }
+    assert_eq!(column("json", Ignore, true)?, None);
+    assert_eq!(column("json", Ignore, false)?, None);
+    assert_eq!(column("json", FailOnNewColumns, false)?, None);
+    assert_eq!(column("json", Rescue, false)?, default);
+    // ORC has no rescued data: nothing by default, an error when the mode needs it.
+    assert_eq!(column("orc", AddNewColumns, true)?, None);
+    assert!(column("orc", Rescue, true).is_err());
+    // A name the user gave stays, in every mode.
+    for mode in [AddNewColumns, Rescue, Ignore] {
+        let named = parse(&[("rescuedDataColumn", "lost")])?.for_mode(mode, true)?;
+        assert_eq!(named.rescued_column.as_deref(), Some("lost"));
+    }
+    Ok(())
+}
+
+// Type widening page (read 2026-12-25): `prefersDecimal` cannot be false in this mode.
+#[test]
+fn type_widening_needs_prefers_decimal() -> TestResult {
+    use SchemaEvolutionMode::{AddNewColumns, AddNewColumnsWithTypeWidening as Widen};
+    let off = parse(&[("prefersDecimal", "false")])?;
+    assert!(off.clone().for_mode(AddNewColumns, true).is_ok());
+    let error = off.for_mode(Widen, true).err().ok_or("accepted")?;
+    assert!(error.to_string().contains("prefersDecimal"), "{error}");
+    parse(&[("prefersDecimal", "true")])?.for_mode(Widen, true)?;
     Ok(())
 }
 

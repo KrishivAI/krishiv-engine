@@ -18,6 +18,7 @@ use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::Result as ExecResult;
+use krishiv_stream::checkpoint_file;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
 use krishiv_stream::sources::cloud_files::CloudFilesOptions;
 use krishiv_stream::sources::file::{
@@ -176,10 +177,15 @@ impl Query {
             .with_clock(Arc::new(move || clock.load(Ordering::SeqCst)));
         now(source.open(position))?;
         let at = now(source.initial_offset(SplitId::new("0"), true))?;
-        Ok(Running {
+        let mut run = Running {
             source,
             at: Offsets::from([(SplitId::new("0"), at)]),
-        })
+        };
+        if position >= 0 {
+            // A restart goes on from the batches that exist; this selects nothing new.
+            run.cut()?;
+        }
+        Ok(run)
     }
 
     /// The names of the files of hashes.
@@ -466,6 +472,8 @@ fn the_generic_clean_source_hashes_first_too() -> TestResult {
     let options = FileSourceOptions::parse(&map(&[ON, ("cleanSource", "delete")]))?;
     let mut run = query.start(options, -1)?;
     run.cut()?;
+    // A commit cleans the batches that an earlier commit covered.
+    run.commit()?;
     query.dir.put("b", b"three", 2);
     run.cut()?;
     run.commit()?;
@@ -495,5 +503,34 @@ fn the_option_is_checked() -> TestResult {
     // Without the option, or with the others off, nothing is refused here.
     FileSourceOptions::parse(&map(&[ON, ("ignoreMissingFiles", "false")]))?;
     FileSourceOptions::parse(&map(&[(ON.0, "false"), ("ignoreMissingFiles", "true")]))?;
+    Ok(())
+}
+
+#[test]
+fn a_damaged_or_newer_file_of_hashes_stops_the_start() -> TestResult {
+    let query = Query::new();
+    query.dir.put("a", b"one", 1);
+    query.dir.put("copy", b"one", 2);
+    let mut run = query.start(cloud(&[ON])?, -1)?;
+    run.cut()?;
+    run.commit()?;
+    drop(run);
+    let files = query.hash_files()?;
+    let path = files.first().ok_or("no file of hashes")?;
+    let good = now(now(query.store.get(path))?.bytes())?;
+
+    let newer = checkpoint_file::encode("source_hashes", 2, WriterId::random(), &"later")?;
+    let cut_short = good.slice(..good.len() - 2).to_vec();
+    for (bytes, expected) in [
+        (newer, "INVALID_LOG_VERSION.MAX_SUPPORTED_VERSION"),
+        (cut_short, "cannot be read"),
+    ] {
+        now(query.store.put(path, bytes.into()))?;
+        let error = query.start(cloud(&[ON])?, 0).err();
+        let error = error.map(|e| e.to_string()).unwrap_or_default();
+        assert!(error.contains(expected), "{expected}: {error}");
+    }
+    now(query.store.put(path, good.into()))?;
+    query.start(cloud(&[ON])?, 0)?;
     Ok(())
 }

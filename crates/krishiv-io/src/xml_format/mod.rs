@@ -12,6 +12,8 @@ mod infer;
 mod options;
 mod records;
 #[cfg(test)]
+mod rescue_tests;
+#[cfg(test)]
 mod tests;
 
 use std::sync::Arc;

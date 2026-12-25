@@ -32,6 +32,7 @@ use krishiv_common::secret::{OptionValue, SecretString, SecretValue};
 use crate::error::{Result, unsupported};
 use crate::io::SecretResolver;
 use crate::io::stores::is_store_option;
+use crate::rescued::RescuedData;
 use krishiv_common::Principal;
 
 /// Options every file source accepts, handled by the framework (listing,
@@ -206,6 +207,7 @@ pub struct FormatOptions {
     ignored: Vec<String>,
     write_seed: Option<String>,
     unknown_fields_error: bool,
+    rescued: Option<RescuedData>,
     columns_by_header: bool,
     /// The per-read `ignoreCorruptFiles` and `ignoreMissingFiles` options,
     /// when given: they take precedence over the session conf
@@ -230,6 +232,7 @@ impl fmt::Debug for FormatOptions {
             .field("ignored", &self.ignored)
             .field("write_seed", &self.write_seed)
             .field("unknown_fields_error", &self.unknown_fields_error)
+            .field("rescued", &self.rescued)
             .field("columns_by_header", &self.columns_by_header)
             .field("file_source", &self.file_source)
             .finish()
@@ -245,6 +248,7 @@ impl FormatOptions {
             && self.ignored == other.ignored
             && self.file_source == other.file_source
             && self.unknown_fields_error == other.unknown_fields_error
+            && self.rescued == other.rescued
             && self.columns_by_header == other.columns_by_header
     }
 }
@@ -350,6 +354,7 @@ impl OptionSchema {
                 ignored,
                 write_seed: None,
                 unknown_fields_error: false,
+                rescued: None,
                 columns_by_header: false,
                 file_source,
             },
@@ -639,6 +644,7 @@ impl FormatOptions {
             ignored: Vec::new(),
             write_seed: None,
             unknown_fields_error: false,
+            rescued: None,
             columns_by_header: false,
             file_source: FileSourceFlags::default(),
         }
@@ -691,6 +697,23 @@ impl FormatOptions {
     #[must_use]
     pub fn unknown_fields_error(&self) -> bool {
         self.unknown_fields_error
+    }
+
+    /// These options with a rescued data column: what a record holds that the
+    /// table schema has no place for goes there as a JSON object, and a value
+    /// that does not convert to its column's type no longer makes its record
+    /// malformed. `None` (the default) reads as Spark does.
+    #[must_use]
+    pub fn with_rescued_data(mut self, rescued: Option<RescuedData>) -> Self {
+        self.rescued = rescued;
+        self
+    }
+
+    /// The rescued data column, if the read has one (see
+    /// [`Self::with_rescued_data`]).
+    #[must_use]
+    pub fn rescued_data(&self) -> Option<&RescuedData> {
+        self.rescued.as_ref()
     }
 
     /// These options for a CSV read with a header that finds each column by

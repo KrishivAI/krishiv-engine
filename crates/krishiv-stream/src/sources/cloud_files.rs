@@ -7,20 +7,35 @@
 //! by the age of the commit. Its own options carry the `cloudFiles.` prefix. Wildcards in the path
 //! follow the loose rules of [`PathGlob`](super::path_glob::PathGlob); with `useStrictGlobber` the
 //! caller's store matches them. Turning `cleanSource` on for a stream that ran without it also
-//! cleans the files read before, their retention counted from its next commit. An option this build does not implement is refused by name, never ignored: a silent
+//! cleans the files read before, their retention counted from its next commit.
+//!
+//! The rescued data column (`rescuedDataColumn`) is named here and filled by the format readers.
+//! What the public pages say of it was read on 2026-12-25:
+//! <https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/schema>.
+//!
+//! An option this build does not implement is refused by name, never ignored: a silent
 //! default could skip files or read them twice.
 
 use std::collections::BTreeMap;
 
 use krishiv_common::error::KrishivError;
 use krishiv_exec::Result;
+use krishiv_types::equals_ignore_case;
 
 use super::clean_policy::CleanPolicy;
 use super::file::{CleanSource, FileSourceOptions, invalid_for, parse_duration_ms};
 use super::fingerprint::{self, SKIP_DUPLICATE_CONTENT};
+use super::schema_evolution::SchemaEvolutionMode;
 
 const FORMAT: &str = "cloudFiles";
 const PREFIX: &str = "cloudfiles.";
+const RESCUED_COLUMN: &str = "rescuedDataColumn";
+const READER_CASE_SENSITIVE: &str = "readerCaseSensitive";
+const PREFERS_DECIMAL: &str = "prefersDecimal";
+/// The rescued data column of a source that has one without naming it.
+const DEFAULT_RESCUED_COLUMN: &str = "_rescued_data";
+/// The formats whose readers can fill a rescued data column.
+const RESCUING_FORMATS: [&str; 5] = ["avro", "csv", "json", "parquet", "xml"];
 /// The default `cloudFiles.maxFilesPerTrigger`.
 const DEFAULT_MAX_FILES: u64 = 1000;
 
@@ -39,19 +54,17 @@ const SOURCE_OPTIONS: [&str; 8] = [
 
 /// Options without the prefix that hold for `cloudFiles` too and that this build does not
 /// implement for it: they select files or change the schema, so they are not passed on.
-const GENERIC_NOT_YET: [&str; 5] = [
+const GENERIC_NOT_YET: [&str; 4] = [
     "pathGlobFilter",
     "recursiveFileLookup",
     "modifiedAfter",
     "modifiedBefore",
-    "rescuedDataColumn",
 ];
 
 /// Options of `cloudFiles` this build knows and does not implement.
-const NOT_YET: [&str; 7] = [
+const NOT_YET: [&str; 6] = [
     "schemaLocation",
     "schemaEvolutionMode",
-    "rescuedDataColumn",
     "fetchParallelism",
     "pathRewrites",
     "resourceTag",
@@ -70,6 +83,12 @@ pub struct CloudFilesOptions {
     pub input_dir: String,
     /// The options for the file format, for the caller to check against that format's own.
     pub format_options: BTreeMap<String, String>,
+    /// The column for the data the schema cannot hold. [`parse`](Self::parse) sets the one the
+    /// user names; [`for_mode`](Self::for_mode) adds the default one.
+    pub rescued_column: Option<String>,
+    /// Whether the readers match column names by case (`readerCaseSensitive`, default `true`): a
+    /// column that differs only by case is then an unknown one, and rescued.
+    pub reader_case_sensitive: bool,
 }
 
 impl CloudFilesOptions {
@@ -96,6 +115,8 @@ impl CloudFilesOptions {
             },
             input_dir: String::new(),
             format_options: BTreeMap::new(),
+            rescued_column: None,
+            reader_case_sensitive: true,
         };
         let mut strict_globber = false;
         for (name, value) in options {
@@ -113,6 +134,10 @@ impl CloudFilesOptions {
                 ));
             } else if GENERIC_NOT_YET.iter().any(|o| o.eq_ignore_ascii_case(name)) {
                 return Err(invalid(name, value, "the option is not supported yet"));
+            } else if name.eq_ignore_ascii_case(RESCUED_COLUMN) {
+                parsed.name_rescued_column(name, value)?;
+            } else if name.eq_ignore_ascii_case(READER_CASE_SENSITIVE) {
+                parsed.reader_case_sensitive = flag(name, value)?;
             } else if lower != "path" && !name.eq_ignore_ascii_case(SKIP_DUPLICATE_CONTENT) {
                 parsed.format_options.insert(name.clone(), value.clone());
             }
@@ -123,6 +148,16 @@ impl CloudFilesOptions {
                 "",
                 "it is required and names the format of the files, such as 'json'",
             ));
+        }
+        if parsed.format == "json" && !parsed.reader_case_sensitive {
+            return Err(invalid(
+                READER_CASE_SENSITIVE,
+                "false",
+                "JSON files are only read with names matched by case",
+            ));
+        }
+        if let Some(column) = &parsed.rescued_column {
+            parsed.check_rescued_column(column)?;
         }
         if !strict_globber {
             parsed.source.path_glob = FileSourceOptions::glob_of(path)
@@ -148,6 +183,91 @@ impl CloudFilesOptions {
             parsed.source.clean_source = CleanSource::Policy(policy);
         }
         Ok(parsed)
+    }
+
+    /// The options of a source in `mode`, its schema `inferred` or given by the user.
+    ///
+    /// Without a name from the user, `_rescued_data` is the rescued data column of a source with an
+    /// inferred schema and of every source in the `rescue` mode. In the `none` mode data is rescued
+    /// only when the user names the column. A format whose reader cannot rescue data has no default
+    /// column.
+    ///
+    /// With type widening `prefersDecimal` is `true`, as the public page has it.
+    ///
+    /// # Errors
+    /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` for the `rescue` mode with a format that cannot rescue
+    /// data, for a corrupt record column with the default name, and for `prefersDecimal` set to
+    /// `false` with type widening.
+    pub fn for_mode(mut self, mode: SchemaEvolutionMode, inferred: bool) -> Result<Self> {
+        let rescues = RESCUING_FORMATS.contains(&self.format.as_str());
+        let by_default = match mode {
+            SchemaEvolutionMode::Rescue => true,
+            SchemaEvolutionMode::None => false,
+            _ => inferred && rescues,
+        };
+        if self.rescued_column.is_none() && by_default {
+            self.check_rescued_column(DEFAULT_RESCUED_COLUMN)?;
+            self.rescued_column = Some(DEFAULT_RESCUED_COLUMN.to_owned());
+        }
+        if mode == SchemaEvolutionMode::AddNewColumnsWithTypeWidening {
+            match self.format_option(PREFERS_DECIMAL) {
+                Some(value) if !flag(PREFERS_DECIMAL, value)? => {
+                    return Err(invalid(
+                        PREFERS_DECIMAL,
+                        value,
+                        "it must be 'true' with the schema evolution mode \
+                         addNewColumnsWithTypeWidening",
+                    ));
+                }
+                // The other formats have no such option.
+                None if matches!(self.format.as_str(), "json" | "xml") => {
+                    self.format_options
+                        .insert(PREFERS_DECIMAL.to_owned(), "true".to_owned());
+                }
+                _ => {}
+            }
+        }
+        Ok(self)
+    }
+
+    /// Takes the name from `cloudFiles.rescuedDataColumn` or the option without the prefix.
+    fn name_rescued_column(&mut self, name: &str, value: &str) -> Result<()> {
+        if value.trim().is_empty() {
+            return Err(invalid(name, value, "it must name a column"));
+        }
+        let column = self.rescued_column.get_or_insert_with(|| value.to_owned());
+        if column != value {
+            let reason = format!("the option is also given with the value '{column}'");
+            return Err(invalid(name, value, &reason));
+        }
+        Ok(())
+    }
+
+    fn check_rescued_column(&self, column: &str) -> Result<()> {
+        if !RESCUING_FORMATS.contains(&self.format.as_str()) {
+            let reason = format!("data of the format '{}' cannot be rescued", self.format);
+            return Err(invalid(RESCUED_COLUMN, column, &reason));
+        }
+        let corrupt = self
+            .format_option("columnNameOfCorruptRecord")
+            .unwrap_or("_corrupt_record");
+        if matches!(self.format.as_str(), "csv" | "json" | "xml")
+            && equals_ignore_case(corrupt, column)
+        {
+            return Err(invalid(
+                RESCUED_COLUMN,
+                column,
+                "it is also the name of the column for corrupt records",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The last value of a format option, its name matched ignoring case.
+    fn format_option(&self, name: &str) -> Option<&str> {
+        let mut options = self.format_options.iter().rev();
+        let found = options.find(|(n, _)| n.eq_ignore_ascii_case(name));
+        found.map(|(_, value)| value.as_str())
     }
 
     /// Applies the option `cloudFiles.<own>`, `own` in lower case and `name` as the user wrote it.
@@ -199,6 +319,7 @@ impl CloudFilesOptions {
                     return Err(invalid(name, value, "options are always validated"));
                 }
             }
+            "rescueddatacolumn" => self.name_rescued_column(name, value)?,
             "allowoverwrites" => self.source.allow_overwrites = flag(name, value)?,
             // `false` asks for what this build does: directory listing.
             "usenotifications" | "usemanagedfileevents" | "useincrementallisting" => {

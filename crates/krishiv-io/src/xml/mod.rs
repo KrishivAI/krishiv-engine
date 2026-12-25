@@ -1048,7 +1048,7 @@ fn row_text(vals: &[V], fields: &Fields) -> String {
 }
 
 /// A column type `from_xml` can build.
-fn check_read_type(dt: &DataType) -> Result<(), KrishivError> {
+pub(crate) fn check_read_type(dt: &DataType) -> Result<(), KrishivError> {
     match dt {
         DataType::Struct(fields) => fields
             .iter()
@@ -1364,6 +1364,7 @@ impl Writing<'_> {
 }
 
 mod infer;
+mod rescue;
 pub use infer::{InferAcc, infer_rows_ddl, schema_of_xml_ddl};
 
 // ---------------------------------------------------------------------------
@@ -1403,6 +1404,7 @@ pub struct XmlReader {
     exception: Option<Exception>,
     /// The fields as the values are read (they carry Spark type tags); `fields` is the type built.
     read_fields: Option<Fields>,
+    rescue: Option<rescue::Rescue>,
     today: i32,
 }
 
@@ -1438,6 +1440,7 @@ impl XmlReader {
             corrupt,
             exception,
             read_fields: None,
+            rescue: None,
             zone: Arc::clone(&env.time_zone),
             binary: env.binary_style,
             binary_readable: env.spark_version != krishiv_kernels::SparkVersion::V4_0,
@@ -1451,6 +1454,18 @@ impl XmlReader {
     #[must_use]
     pub fn with_read_fields(mut self, tagged: Fields) -> Self {
         self.read_fields = Some(tagged);
+        self
+    }
+
+    /// Rescues what the fields have no place for (`rescue.rs`). `exact`: names match by case;
+    /// `known`: names that are neither read nor rescued.
+    pub(crate) fn with_rescued(
+        mut self,
+        settings: crate::rescued::RescuedData,
+        exact: bool,
+        known: Vec<String>,
+    ) -> Self {
+        self.rescue = Some(rescue::Rescue::new(settings, exact, known, &self.fields));
         self
     }
 
@@ -1506,13 +1521,17 @@ impl XmlReader {
             }
             let mut bad = false;
             let mut row = match parse_document(docs.value(i)) {
-                Some(root) => reading.row(
-                    docs.value(i),
-                    self.read_fields.as_ref().unwrap_or(fields),
-                    &root,
-                    Some(&parsed.corrupt_column),
-                    &mut bad,
-                )?,
+                Some(root) => {
+                    let (doc, fields) =
+                        (docs.value(i), self.read_fields.as_ref().unwrap_or(fields));
+                    match &self.rescue {
+                        Some(rescue) => rescue.record(&reading, doc, fields, &root)?,
+                        None => {
+                            let corrupt = Some(parsed.corrupt_column.as_str());
+                            reading.row(doc, fields, &root, corrupt, &mut bad)?
+                        }
+                    }
+                }
                 None => {
                     // Not a document (an empty one included): a row of NULLs.
                     bad = true;

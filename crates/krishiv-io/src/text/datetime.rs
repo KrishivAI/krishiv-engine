@@ -296,7 +296,7 @@ impl Datetimes {
             .is_ok_and(|rules| matches!(p.parse_timestamp(s, rules), Ok(Some(_))))
     }
 
-    fn rules(&self) -> Result<&ZoneRef, KrishivError> {
+    pub(crate) fn rules(&self) -> Result<&ZoneRef, KrishivError> {
         self.rules.as_ref().map_err(Clone::clone)
     }
 

@@ -5,6 +5,9 @@
 //! column the table schema does not have
 //! ([`crate::FormatOptions::with_unknown_fields_error`]).
 //!
+//! With rescued data ([`crate::FormatOptions::with_rescued_data`]) columns are
+//! found by name too, as an unknown one is rescued under its name.
+//!
 //! Names are the ones schema inference gives (`infer.rs`, `column_names`), so
 //! an unknown one is a column that inferring this file adds. Spark infers the
 //! names from one file only: a caller that evolves a schema infers each file.
@@ -39,8 +42,9 @@ impl FirstRecord {
     ) -> Self {
         let mut other: Vec<String> = req.partition_columns.clone();
         other.push(opts.corrupt_column.clone());
+        other.extend(o.rescued_data().map(|r| r.column().to_owned()));
         Self {
-            by_name: opts.header && o.columns_by_header(),
+            by_name: opts.header && (o.columns_by_header() || o.rescued_data().is_some()),
             refuse_unknown: o.unknown_fields_error(),
             other,
             case_sensitive,
@@ -86,6 +90,11 @@ impl FirstRecord {
                 .into(),
             )),
         }
+    }
+
+    /// Whether `name` is a column that is known and not read from the file.
+    pub(super) fn is_other(&self, name: &str) -> bool {
+        self.other.iter().any(|o| self.same(o, name))
     }
 
     /// Where each of `data` is in the file, by its header.

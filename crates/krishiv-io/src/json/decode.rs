@@ -1195,6 +1195,8 @@ enum Out {
     Data { shape: Shape },
     /// `_metadata.row_index`: the record's position among the file's rows.
     RowIndex,
+    /// The rescued data column.
+    Rescued,
 }
 
 enum Source {
@@ -1247,6 +1249,8 @@ pub(crate) struct JsonDecoder {
     undecoded: bool,
     /// Set when a field outside the table schema fails the read.
     unknown: Option<super::unknown::UnknownFields>,
+    /// Finds the rescued data, with a rescued data column.
+    rescue: Option<super::rescue::Rescue>,
     /// What a malformed record held before its syntax error.
     cut: Option<JVal>,
     /// Reads the lines before a split that starts after byte 0, to count
@@ -1292,6 +1296,8 @@ impl JsonDecoder {
                 outs.push(Out::RowIndex);
             } else if f.name() == &opts.corrupt_column {
                 outs.push(Out::Corrupt);
+            } else if (o.rescued_data()).is_some_and(|r| r.column() == f.name()) {
+                outs.push(Out::Rescued);
             } else {
                 if table.column_with_name(f.name()).is_none() {
                     return Err(internal(format!("no column {}", f.name())).into());
@@ -1342,6 +1348,7 @@ impl JsonDecoder {
         let unknown = (o.unknown_fields_error())
             .then(|| super::unknown::UnknownFields::new(req, &opts))
             .transpose()?;
+        let rescue = (o.rescued_data()).map(|r| super::rescue::Rescue::new(req, &opts, r));
         Ok(Self {
             syntax: Syntax::from(&opts),
             o: opts,
@@ -1355,6 +1362,7 @@ impl JsonDecoder {
             row_no: 0,
             undecoded: false,
             unknown,
+            rescue,
             cut: None,
             text: if compact {
                 NonString::Compact
@@ -1678,7 +1686,7 @@ impl JsonDecoder {
             let at = self.index.get(name).copied()?;
             match self.outs.get(at)? {
                 Out::Data { shape } => Some((at, shape)),
-                Out::Corrupt | Out::RowIndex => None,
+                Out::Corrupt | Out::RowIndex | Out::Rescued => None,
             }
         };
         // A record with a string that cannot be decoded is kept or lost as
@@ -1705,6 +1713,8 @@ impl JsonDecoder {
         // (`REPEATED` in `tests/scripts/gen_json_nested_goldens.py`). The corrupt
         // text and the row index are set later.
         let mut vals = vec![NVal::Null; self.outs.len()];
+        // The members whose values are rescued rather than malformed.
+        let mut lost = Vec::new();
         for (n, (name, v)) in fields.iter().enumerate() {
             let Some((at, shape)) = column(name) else {
                 continue;
@@ -1716,6 +1726,11 @@ impl JsonDecoder {
             }
             match conv.value(shape, Some(name), Some(v), raw) {
                 Ok(v) => vals[at] = v,
+                Err(Fail::Partial(v, _)) if self.rescue.is_some() => {
+                    vals[at] = v;
+                    lost.push(n);
+                }
+                Err(Fail::Whole(_)) if self.rescue.is_some() => lost.push(n),
                 Err(Fail::Partial(v, cause)) => {
                     vals[at] = v;
                     first(&mut bad, cause);
@@ -1754,6 +1769,20 @@ impl JsonDecoder {
         // when one gave it, comes first (Spark's `badRecordException.orElse`).
         if bad.is_none() && replay.as_ref().is_some_and(|r| r.partial) {
             bad = Some(None);
+        }
+        if let Some(rescue) = &self.rescue
+            && bad.is_none()
+            && let Some(at) = self.outs.iter().position(|o| matches!(o, Out::Rescued))
+        {
+            let converted = |n: usize| {
+                let read = |r: &replay::Replay| r.members.get(n) == Some(&replay::Member::Read);
+                let name = &fields.get(n)?.0;
+                (replay.as_ref().is_none_or(read))
+                    .then(|| column(name).is_some() && !lost.contains(&n))
+            };
+            let text =
+                (rescue.record(&conv, fields, converted, raw)).map_err(FormatError::Other)?;
+            vals[at] = text.map_or(NVal::Null, |t| NVal::Leaf(Val::Text(t)));
         }
         Ok(Some((vals, bad)))
     }

@@ -73,8 +73,24 @@ fn is_nested(f: &Field) -> bool {
     }
 }
 
+/// Appends element `i` of `a` as JSON text, with NULL members and elements
+/// written as `null`; `None` (and nothing appended) when it is NULL.
+pub(crate) fn push_any(
+    dt: &Datetimes,
+    buf: &mut String,
+    a: &dyn Array,
+    f: &Field,
+    i: usize,
+) -> FormatResult<Option<()>> {
+    if is_nested(f) {
+        return JsonEncoder::push_nested(dt, false, buf, a, f, i);
+    }
+    let kind = kind_of(f).map_err(|_| crate::error::unsupported_column("JSON", f))?;
+    JsonEncoder::push_value(dt, buf, a, &kind, i)
+}
+
 /// Checks every type inside `f` is writable, so a refusal comes at planning, not mid-write.
-fn check_field(f: &Field) -> FormatResult<()> {
+pub(crate) fn check_field(f: &Field) -> FormatResult<()> {
     if !is_nested(f) {
         return kind_of(f)
             .map(drop)
