@@ -7,8 +7,8 @@
 //!
 //! - Bin-packing sorts too when the table declares an order.
 //! - An order equal to one of the table's is recorded with its id, any other with `0`.
-//! - Names in `sort_order` are case-sensitive.
-//! - `zorder(..)` and `hilbert(..)`, which Spark runs, are refused by name.
+//! - Column names in sort terms are case-sensitive; those of a curve follow `spark.sql.caseSensitive`.
+//! - `zorder(..)` and `hilbert(..)` are terms of their own (`curve.rs`), and only in lower case.
 
 use std::sync::Arc;
 
@@ -22,7 +22,9 @@ use iceberg::spec::{
 use krishiv_common::error::{
     InternalError, KrishivError, KrishivIcebergProcedureArgument, KrishivUnsupportedFeature,
 };
-use krishiv_exec::planner::{RewriteKey, RewriteOrder, RewriteTransform};
+use krishiv_exec::planner::{
+    RewriteKey, RewriteOrder, RewriteOrderRequest, RewriteStrategy, RewriteTransform,
+};
 use krishiv_io::ScalarValue;
 use krishiv_types::{DataType, DecimalType};
 
@@ -31,29 +33,38 @@ use super::super::write::{source_chain, value_at};
 use crate::plan::transform::partition_value;
 use crate::plan::{IcebergType, Transform};
 
-fn bad(message: String) -> KrishivError {
+pub(super) fn bad(message: String) -> KrishivError {
     KrishivIcebergProcedureArgument { message }.into()
 }
 
-fn unsupported(feature: String) -> KrishivError {
+pub(super) fn unsupported(feature: String) -> KrishivError {
     KrishivUnsupportedFeature { feature }.into()
 }
 
-fn internal(message: String) -> KrishivError {
+pub(super) fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
 }
 
-/// The order of a call on the table of `metadata`, named `table` in messages.
+/// The order `request` asks for on the table of `metadata`.
 ///
 /// # Errors
 /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` with Java's text for an argument Java refuses;
-/// `KRISHIV_UNSUPPORTED_FEATURE` for a z-order and a transform Krishiv cannot compute.
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a transform Krishiv cannot compute.
 pub(crate) fn resolve(
     metadata: &TableMetadata,
-    table: &str,
-    strategy: Option<&str>,
-    sort_order: Option<&str>,
+    request: &RewriteOrderRequest<'_>,
 ) -> Result<RewriteOrder, KrishivError> {
+    let RewriteOrderRequest {
+        table,
+        strategy,
+        sort_order,
+        ..
+    } = *request;
+    let parsed = sort_order.map(parse).transpose()?;
+    let curve = match (&parsed, sort_order) {
+        (Some(fields), Some(text)) => super::curve::of(fields, text)?,
+        _ => None,
+    };
     let sort = match strategy {
         None => sort_order.is_some(),
         Some(s) if s.eq_ignore_ascii_case("binpack") => {
@@ -71,9 +82,12 @@ pub(crate) fn resolve(
             )));
         }
     };
+    if let Some(curve) = curve {
+        return super::curve::order(metadata, request, &curve);
+    }
     let own = metadata.default_sort_order();
-    let fields = match sort_order {
-        Some(text) => bind(metadata, &parse(text)?)?,
+    let fields = match &parsed {
+        Some(fields) => bind(metadata, fields)?,
         None if sort && own.is_unsorted() => {
             return Err(bad(format!(
                 "Cannot sort data without a valid sort order, table '{table}' is unsorted and no sort order is provided"
@@ -91,7 +105,11 @@ pub(crate) fn resolve(
             .map_or(0, |o| o.order_id)
     };
     Ok(RewriteOrder {
-        sort,
+        strategy: if sort {
+            RewriteStrategy::Sort
+        } else {
+            RewriteStrategy::BinPack
+        },
         sort_order_id: i32::try_from(sort_order_id)
             .map_err(|_| internal(format!("sort order id {sort_order_id}")))?,
         keys: fields
@@ -163,7 +181,7 @@ fn key(
         }
     };
     Ok(Some(RewriteKey {
-        column,
+        columns: vec![column],
         transform,
         descending,
         nulls_first,
@@ -226,7 +244,10 @@ impl RewriteTransform for TransformKey {
         self.values.clone()
     }
 
-    fn apply(&self, column: &ArrayRef) -> krishiv_exec::Result<ArrayRef> {
+    fn apply(&self, columns: &[ArrayRef]) -> krishiv_exec::Result<ArrayRef> {
+        let column = columns
+            .first()
+            .ok_or_else(|| internal("a sort key without a column".to_owned()))?;
         let chain = source_chain(column, &self.path)?;
         let out: Vec<Option<ScalarValue>> = (0..column.len())
             .map(|row| {
@@ -284,20 +305,20 @@ impl RewriteTransform for TransformKey {
 
 /// One field of a `sort_order` argument, as written.
 #[derive(Debug, Clone, PartialEq)]
-struct OrderField {
-    term: Term,
+pub(super) struct OrderField {
+    pub(super) term: Term,
     descending: bool,
     nulls_first: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum Term {
+pub(super) enum Term {
     Column(Vec<String>),
     Call { name: String, args: Vec<Argument> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum Argument {
+pub(super) enum Argument {
     Column(Vec<String>),
     /// A whole number, as written.
     Number(String),
@@ -367,11 +388,6 @@ fn iceberg_term(term: &Term) -> Result<(Vec<String>, SpecTransform), KrishivErro
         Term::Column(c) => return Ok((c.clone(), SpecTransform::Identity)),
         Term::Call { name, args } => (name.to_ascii_lowercase(), args),
     };
-    if matches!(name.as_str(), "zorder" | "hilbert") {
-        return Err(unsupported(format!(
-            "rewrite_data_files with a {name} sort_order"
-        )));
-    }
     let columns: Vec<&Vec<String>> = args
         .iter()
         .filter_map(|a| match a {
@@ -420,7 +436,7 @@ fn iceberg_term(term: &Term) -> Result<(Vec<String>, SpecTransform), KrishivErro
 }
 
 /// A struct type as Java's `StructType.toString` writes it.
-fn struct_text(s: &StructType) -> String {
+pub(super) fn struct_text(s: &StructType) -> String {
     fn ty(t: &Type) -> String {
         match t {
             Type::Primitive(iceberg::spec::PrimitiveType::Decimal { precision, scale }) => {
@@ -691,7 +707,10 @@ mod tests {
                 "bucket(4, a, b)",
                 "more than one column reference: bucket(4, a, b)",
             ),
-            ("zorder(a, b)", "zorder"),
+            (
+                "zorder(a, b)",
+                "more than one column reference: zorder(a, b)",
+            ),
         ] {
             let e = term(text).unwrap_err().to_string();
             assert!(e.contains(want), "{text}: {e}");

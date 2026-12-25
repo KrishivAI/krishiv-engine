@@ -12,6 +12,7 @@
 use std::collections::BTreeMap;
 
 use krishiv_common::error::{KrishivError, KrishivIcebergProcedureArgument};
+use krishiv_exec::planner::RewriteStrategy;
 use krishiv_kernels::text::{
     java_double_string, java_parse_double, java_parse_integral, java_parse_long,
 };
@@ -50,6 +51,46 @@ const KNOWN: &[&str] = &[
 /// shuffle; Krishiv writes a sorted group from one ordered stream, so they are checked and have
 /// no effect.
 const SORT_ONLY: &[&str] = &["compression-factor", "shuffle-partitions-per-file"];
+/// The options only a z-order takes.
+const ZORDER_ONLY: &[&str] = &[MAX_OUTPUT_SIZE, VAR_LENGTH_CONTRIBUTION];
+const MAX_OUTPUT_SIZE: &str = "max-output-size";
+const VAR_LENGTH_CONTRIBUTION: &str = "var-length-contribution";
+/// The key bytes of a string or binary value when `var-length-contribution` is not set.
+const VAR_LENGTH_DEFAULT: usize = 8;
+
+/// Iceberg's name of the rewriter of `strategy`.
+const fn name(strategy: RewriteStrategy) -> &'static str {
+    match strategy {
+        RewriteStrategy::BinPack => "BIN-PACK",
+        RewriteStrategy::Sort => "SORT",
+        RewriteStrategy::ZOrder => "Z-ORDER",
+        RewriteStrategy::Hilbert => "HILBERT",
+    }
+}
+
+/// Whether `strategy` takes the option `key` that not every strategy takes.
+fn taken(strategy: RewriteStrategy, key: &str) -> bool {
+    (strategy != RewriteStrategy::BinPack && SORT_ONLY.contains(&key))
+        || (strategy == RewriteStrategy::ZOrder && ZORDER_ONLY.contains(&key))
+}
+
+/// The key bytes of a string or binary value, and the most bytes of an interleaved key, that the options of a z-order
+/// ask for. A value [`RewriteOptions::parse`] refuses reads as the default here: the refusal is its to raise, in the
+/// order Iceberg checks the options.
+pub(crate) fn curve_widths(map: &BTreeMap<String, String>) -> (usize, usize) {
+    let read = |name: &str, default: usize| {
+        map.get(name)
+            .and_then(|v| v.parse::<i32>().ok())
+            .and_then(|v| usize::try_from(v).ok())
+            .filter(|v| *v > 0)
+            .unwrap_or(default)
+    };
+    let max_output = read(MAX_OUTPUT_SIZE, i32::MAX as usize);
+    (
+        read(VAR_LENGTH_CONTRIBUTION, VAR_LENGTH_DEFAULT).min(max_output),
+        max_output,
+    )
+}
 
 /// `rewrite-job-order`: the order groups are rewritten in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,6 +225,24 @@ impl Reader<'_> {
         require(n > 0, PARTITIONS, n, "> 0")
     }
 
+    /// The checks of the options only a z-order takes.
+    fn zorder_only(&self) -> Result<(), KrishivError> {
+        let n = self.int(MAX_OUTPUT_SIZE)?.unwrap_or(i32::MAX);
+        if n <= 0 {
+            return Err(bad(format!(
+                "Cannot have the interleaved ZOrder value use less than 1 byte, '{MAX_OUTPUT_SIZE}' was set to {n}"
+            )));
+        }
+        let n = self.int(VAR_LENGTH_CONTRIBUTION)?.unwrap_or(1);
+        if n <= 0 {
+            return Err(bad(format!(
+                "Cannot use less than 1 byte for variable length types with ZOrder, '{VAR_LENGTH_CONTRIBUTION}' was \
+                 set to {n}"
+            )));
+        }
+        Ok(())
+    }
+
     /// Java's `Boolean.parseBoolean`: "true" in any case is true, every other value false.
     fn flag(&self, name: &str) -> Option<bool> {
         self.raw(name).map(|v| v.eq_ignore_ascii_case("true"))
@@ -208,7 +267,7 @@ fn unparsed(v: &str) -> KrishivError {
 }
 
 impl RewriteOptions {
-    /// The options of `map` for the `sort` strategy or bin-packing over `table_target`, the text of the table's
+    /// The options of `map` for `strategy` over `table_target`, the text of the table's
     /// `write.target-file-size-bytes` when it sets one; `has_spec` says whether the table has a partition spec id.
     ///
     /// The checks run in Java's order: the planner's (sizes, group limits, spec id, delete
@@ -220,21 +279,21 @@ impl RewriteOptions {
     /// or a value that does not parse (Java's texts).
     pub(crate) fn parse(
         map: &BTreeMap<String, String>,
-        sort: bool,
+        strategy: RewriteStrategy,
         table_target: Option<&str>,
         has_spec: &dyn Fn(i32) -> bool,
     ) -> Result<Self, KrishivError> {
         let mut unknown: Vec<&str> = map
             .keys()
             .map(String::as_str)
-            .filter(|k| !KNOWN.contains(k) && !(sort && SORT_ONLY.contains(k)))
+            .filter(|k| !KNOWN.contains(k) && !taken(strategy, k))
             .collect();
         if !unknown.is_empty() {
             unknown.sort_unstable();
             return Err(bad(format!(
                 "Cannot use options [{}], they are not supported by the action or the rewriter {}",
                 unknown.join(", "),
-                if sort { "SORT" } else { "BIN-PACK" }
+                name(strategy)
             )));
         }
         let r = Reader { map };
@@ -275,6 +334,9 @@ impl RewriteOptions {
             n => n.map(|n| saturating(n.into())),
         };
         r.sort_only()?;
+        if strategy == RewriteStrategy::ZOrder {
+            r.zorder_only()?;
+        }
         let concurrent = r.int("max-concurrent-file-group-rewrites")?.unwrap_or(5);
         let commits = r.int("partial-progress.max-commits")?.unwrap_or(10);
         let failed = r.int("partial-progress.max-failed-commits")?;
@@ -369,7 +431,7 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
-        RewriteOptions::parse(&m, false, None, &|id| id == 0)
+        RewriteOptions::parse(&m, RewriteStrategy::BinPack, None, &|id| id == 0)
     }
 
     #[test]
@@ -393,7 +455,8 @@ mod tests {
         let o = opts(&[("target-file-size-bytes", "1000")]).unwrap();
         assert_eq!((o.min_file_size, o.max_file_size), (750, 1800));
         let m = BTreeMap::new();
-        let o = RewriteOptions::parse(&m, false, Some("2000"), &|_| false).unwrap();
+        let o =
+            RewriteOptions::parse(&m, RewriteStrategy::BinPack, Some("2000"), &|_| false).unwrap();
         assert_eq!(o.target_file_size, 2000);
         let o = opts(&[
             ("min-file-size-bytes", "1"),
@@ -479,7 +542,8 @@ mod tests {
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                 .collect();
-            match RewriteOptions::parse(&map, false, table_target, &|id| id == 0) {
+            match RewriteOptions::parse(&map, RewriteStrategy::BinPack, table_target, &|id| id == 0)
+            {
                 Ok(_) => assert_eq!(answer, "ok", "{pairs:?}"),
                 Err(e) => assert_eq!(
                     e.to_string(),

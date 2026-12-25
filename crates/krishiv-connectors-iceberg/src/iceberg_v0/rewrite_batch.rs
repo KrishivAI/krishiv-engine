@@ -88,7 +88,7 @@ impl IcebergRewriteBatch {
         isolation: Isolation,
         options: &BTreeMap<String, String>,
     ) -> Result<Self> {
-        // `plan_rewrite` refused the options the strategy does not take; the sort strategy's are the larger set.
+        // `plan_rewrite` refused the options the strategy does not take; a z-order's are the largest set.
         // Without a snapshot it read none of them, and neither does this.
         let cadence = if target.base.current_snapshot().is_some() {
             let table_target = target
@@ -96,9 +96,12 @@ impl IcebergRewriteBatch {
                 .properties()
                 .get(super::write::TARGET_FILE_SIZE)
                 .map(String::as_str);
-            let o = RewriteOptions::parse(options, true, table_target, &|id| {
-                target.base.partition_spec_by_id(id).is_some()
-            })?;
+            let o = RewriteOptions::parse(
+                options,
+                krishiv_exec::planner::RewriteStrategy::ZOrder,
+                table_target,
+                &|id| target.base.partition_spec_by_id(id).is_some(),
+            )?;
             RewriteCadence {
                 max_concurrent: o.max_concurrent_groups,
                 partial: o.partial_progress.then_some(PartialProgress {

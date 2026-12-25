@@ -1,0 +1,344 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Sort keys along a space-filling curve: the Z-order and the Hilbert curve over byte strings.
+//!
+//! Every column becomes a [`KeyColumn`], a fixed number of bytes per row whose unsigned byte
+//! order is the column's order. [`zorder`] interleaves the bits of the columns, the most
+//! significant first; [`hilbert`] first maps the point to its place on the Hilbert curve. Either
+//! gives one byte string per row, compared as unsigned bytes.
+//!
+//! The encodings are those of Apache Iceberg 1.12.0's `ZOrderByteUtils` and `HilbertByteUtils`,
+//! because files clustered by either engine must interleave alike.
+
+use std::collections::TryReserveError;
+
+/// The bytes of a number's key.
+pub const NUMBER_BYTES: usize = 8;
+
+/// A column as fixed-width keys, one after the other. A row starts out as all zero bytes, the
+/// key of NULL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyColumn {
+    width: usize,
+    rows: usize,
+    bytes: Vec<u8>,
+}
+
+impl KeyColumn {
+    /// `rows` keys of `width` bytes, all zero.
+    ///
+    /// # Errors
+    /// The keys do not fit in memory.
+    pub fn zeroed(rows: usize, width: usize) -> Result<Self, TryReserveError> {
+        let len = rows.saturating_mul(width);
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(len)?;
+        bytes.resize(len, 0);
+        Ok(Self { width, rows, bytes })
+    }
+
+    /// The bytes of one key.
+    #[must_use]
+    pub const fn width(&self) -> usize {
+        self.width
+    }
+
+    /// The number of keys.
+    #[must_use]
+    pub const fn rows(&self) -> usize {
+        self.rows
+    }
+
+    /// The keys, first to last.
+    pub fn keys(&self) -> impl Iterator<Item = &[u8]> {
+        // A width of 0 has no bytes at all, so the `max` only avoids a chunk size of 0.
+        self.bytes.chunks_exact(self.width.max(1))
+    }
+
+    /// The keys to fill in, first to last.
+    pub fn keys_mut(&mut self) -> impl Iterator<Item = &mut [u8]> {
+        self.bytes.chunks_exact_mut(self.width.max(1))
+    }
+
+    /// The keys as one run of bytes.
+    #[must_use]
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
+/// The key of an integer: big-endian with the sign bit flipped.
+#[must_use]
+pub const fn integer_key(value: i64) -> [u8; NUMBER_BYTES] {
+    (value ^ i64::MIN).to_be_bytes()
+}
+
+/// The key of a double. `-0.0` sorts before `0.0`; every NaN has the one key, after infinity.
+#[must_use]
+pub const fn double_key(value: f64) -> [u8; NUMBER_BYTES] {
+    // Java's `doubleToLongBits` has a single NaN.
+    let bits = if value.is_nan() {
+        0x7ff8_0000_0000_0000
+    } else {
+        value.to_bits().cast_signed()
+    };
+    (bits ^ ((bits >> 63) | i64::MIN)).to_be_bytes()
+}
+
+/// The key of a boolean: only the first byte is set, for `true`.
+#[must_use]
+pub const fn boolean_key(value: bool) -> [u8; NUMBER_BYTES] {
+    [if value { 0x81 } else { 0 }, 0, 0, 0, 0, 0, 0, 0]
+}
+
+/// Writes the first bytes of `value` that fit into the zeroed `key`.
+pub fn binary_key(value: &[u8], key: &mut [u8]) {
+    for (to, from) in key.iter_mut().zip(value) {
+        *to = *from;
+    }
+}
+
+/// Writes the first whole characters of `value` that fit into the zeroed `key`.
+pub fn string_key(value: &str, key: &mut [u8]) {
+    let end = value.floor_char_boundary(key.len());
+    binary_key(value.as_bytes().get(..end).unwrap_or_default(), key);
+}
+
+/// Where the bits of an interleaved key come from: `(column, byte, shift)` for each of its bits,
+/// the most significant first.
+fn interleave_plan(widths: &[usize], width: usize) -> Vec<(usize, usize, u8)> {
+    let bits = width.saturating_mul(8);
+    let mut plan = Vec::new();
+    let longest = widths.iter().copied().max().unwrap_or(0);
+    for byte in 0..longest {
+        for shift in (0..8).rev() {
+            for (column, _) in widths
+                .iter()
+                .enumerate()
+                .filter(|(_, width)| byte < **width)
+            {
+                if plan.len() == bits {
+                    return plan;
+                }
+                plan.push((column, byte, shift));
+            }
+        }
+    }
+    plan
+}
+
+/// Writes the bits `plan` names out of `row` (one key per column) to the zeroed `key`.
+fn interleave(plan: &[(usize, usize, u8)], row: &[&[u8]], key: &mut [u8]) {
+    for (to, bits) in key.iter_mut().zip(plan.chunks(8)) {
+        for (at, &(column, byte, shift)) in (0u8..8).rev().zip(bits) {
+            let from = row
+                .get(column)
+                .and_then(|key| key.get(byte))
+                .copied()
+                .unwrap_or(0);
+            *to |= ((from >> shift) & 1) << at;
+        }
+    }
+}
+
+/// The Z-order keys of the rows of `columns`: the bits of the columns in turn, a column whose
+/// bytes are used up being left out, cut to `max_width` bytes.
+///
+/// The columns have one number of rows; with different ones the shortest counts.
+///
+/// # Errors
+/// The keys do not fit in memory.
+pub fn zorder(columns: &[KeyColumn], max_width: usize) -> Result<KeyColumn, TryReserveError> {
+    let widths: Vec<usize> = columns.iter().map(KeyColumn::width).collect();
+    let width = widths.iter().fold(0, |sum: usize, width| {
+        sum.saturating_add(*width).min(max_width)
+    });
+    let rows = columns.iter().map(KeyColumn::rows).min().unwrap_or(0);
+    let mut out = KeyColumn::zeroed(rows, width)?;
+    let plan = interleave_plan(&widths, width);
+    let mut keys: Vec<_> = columns.iter().map(KeyColumn::keys).collect();
+    let mut row = Vec::with_capacity(columns.len());
+    for key in out.keys_mut() {
+        row.clear();
+        // A column of width 0 has no keys and takes no part in the plan.
+        row.extend(keys.iter_mut().map(|keys| keys.next().unwrap_or_default()));
+        interleave(&plan, &row, key);
+    }
+    Ok(out)
+}
+
+/// Turns a point of 64-bit coordinates into its place on the Hilbert curve, as the "transposed"
+/// index of J. Skilling, *Programming the Hilbert curve* (AIP 2004).
+fn hilbert_transpose(axes: &mut [u64]) {
+    let Some((first, rest)) = axes.split_first_mut() else {
+        return;
+    };
+    for shift in (1..u64::BITS).rev() {
+        let bit = 1u64 << shift;
+        let below = bit.wrapping_sub(1);
+        // For the first axis the exchange of bits is one with itself.
+        if *first & bit != 0 {
+            *first ^= below;
+        }
+        for axis in &mut *rest {
+            if *axis & bit != 0 {
+                *first ^= below;
+            } else {
+                let swap = (*first ^ *axis) & below;
+                *first ^= swap;
+                *axis ^= swap;
+            }
+        }
+    }
+    let mut last = *first;
+    for axis in &mut *rest {
+        *axis ^= last;
+        last = *axis;
+    }
+    let mut adjust = 0;
+    for shift in (1..u64::BITS).rev() {
+        let bit = 1u64 << shift;
+        if last & bit != 0 {
+            adjust ^= bit.wrapping_sub(1);
+        }
+    }
+    *first ^= adjust;
+    for axis in rest {
+        *axis ^= adjust;
+    }
+}
+
+/// The Hilbert keys of the rows of `columns`, whose keys are [`NUMBER_BYTES`] wide (a wider one
+/// is cut, a shorter one is filled with zeros).
+///
+/// The columns have one number of rows; with different ones the shortest counts.
+///
+/// # Errors
+/// The keys do not fit in memory.
+pub fn hilbert(columns: &[KeyColumn]) -> Result<KeyColumn, TryReserveError> {
+    let widths = vec![NUMBER_BYTES; columns.len()];
+    let width = columns.len().saturating_mul(NUMBER_BYTES);
+    let rows = columns.iter().map(KeyColumn::rows).min().unwrap_or(0);
+    let mut out = KeyColumn::zeroed(rows, width)?;
+    let plan = interleave_plan(&widths, width);
+    let mut keys: Vec<_> = columns.iter().map(KeyColumn::keys).collect();
+    let mut axes = Vec::with_capacity(columns.len());
+    let mut bytes: Vec<[u8; NUMBER_BYTES]> = Vec::with_capacity(columns.len());
+    for key in out.keys_mut() {
+        axes.clear();
+        axes.extend(keys.iter_mut().map(|keys| {
+            let mut axis = [0; NUMBER_BYTES];
+            binary_key(keys.next().unwrap_or_default(), &mut axis);
+            u64::from_be_bytes(axis)
+        }));
+        hilbert_transpose(&mut axes);
+        bytes.clear();
+        bytes.extend(axes.iter().map(|axis| axis.to_be_bytes()));
+        let row: Vec<&[u8]> = bytes.iter().map(<[u8; NUMBER_BYTES]>::as_slice).collect();
+        interleave(&plan, &row, key);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn column(keys: &[&[u8]]) -> KeyColumn {
+        let mut column = KeyColumn::zeroed(keys.len(), keys[0].len()).unwrap();
+        for (to, from) in column.keys_mut().zip(keys) {
+            to.copy_from_slice(from);
+        }
+        column
+    }
+
+    fn grid_point(bits: u32, x: u64, y: u64) -> Vec<u64> {
+        let shift = u64::BITS.wrapping_sub(bits);
+        vec![x << shift, y << shift]
+    }
+
+    #[test]
+    fn bits_are_taken_in_turn_and_a_used_up_column_is_left_out() {
+        let (a, b) = (column(&[&[0xff, 0xff, 0xff]]), column(&[&[0x00]]));
+        let key = zorder(&[a.clone(), b.clone()], usize::MAX).unwrap();
+        assert_eq!(key.width(), 4);
+        assert_eq!(key.into_bytes(), [0b1010_1010, 0b1010_1010, 0xff, 0xff]);
+        let key = zorder(&[b, a], 3).unwrap();
+        assert_eq!(key.into_bytes(), [0b0101_0101, 0b0101_0101, 0xff]);
+    }
+
+    #[test]
+    fn keys_of_values() {
+        assert_eq!(integer_key(0), [0x80, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(integer_key(-1), [0x7f, 255, 255, 255, 255, 255, 255, 255]);
+        assert_eq!(double_key(-f64::NAN), double_key(f64::NAN));
+        assert_eq!(boolean_key(true)[0], 0x81);
+        let mut key = [0; 4];
+        string_key("ab\u{20ac}", &mut key);
+        assert_eq!(&key, b"ab\0\0");
+        let mut key = [0; 5];
+        string_key("ab\u{20ac}c", &mut key);
+        assert_eq!(&key, "ab\u{20ac}".as_bytes());
+    }
+
+    /// Neighbours on the curve are neighbours in the plane, and every cell is met once.
+    #[test]
+    fn the_hilbert_curve_visits_every_cell_by_single_steps() {
+        const BITS: u32 = 4;
+        let side = 1u64 << BITS;
+        let cells: Vec<(u64, u64)> = (0..side)
+            .flat_map(|x| (0..side).map(move |y| (x, y)))
+            .collect();
+        let axis = |of: fn(&Vec<u64>) -> u64| {
+            let keys: Vec<[u8; 8]> = cells
+                .iter()
+                .map(|&(x, y)| of(&grid_point(BITS, x, y)).to_be_bytes())
+                .collect();
+            column(&keys.iter().map(<[u8; 8]>::as_slice).collect::<Vec<_>>())
+        };
+        let keys = hilbert(&[axis(|p| p[0]), axis(|p| p[1])]).unwrap();
+        let mut order: Vec<(&[u8], (u64, u64))> = keys.keys().zip(cells.iter().copied()).collect();
+        order.sort_unstable();
+        assert_eq!(order.len(), 256);
+        for pair in order.windows(2) {
+            let ((_, (x, y)), (_, (u, v))) = (pair[0], pair[1]);
+            assert_eq!(x.abs_diff(u) + y.abs_diff(v), 1, "({x},{y}) to ({u},{v})");
+        }
+    }
+
+    #[test]
+    fn no_rows_and_no_columns() {
+        assert_eq!(zorder(&[], 8).unwrap().rows(), 0);
+        assert_eq!(
+            hilbert(&[KeyColumn::zeroed(0, 8).unwrap()])
+                .unwrap()
+                .into_bytes(),
+            [0u8; 0]
+        );
+        assert!(KeyColumn::zeroed(usize::MAX, 2).is_err());
+    }
+
+    proptest! {
+        #[test]
+        fn integers_keep_their_order(a: i64, b: i64) {
+            prop_assert_eq!(a.cmp(&b), integer_key(a).cmp(&integer_key(b)));
+        }
+
+        #[test]
+        fn doubles_keep_their_order(a: f64, b: f64) {
+            if !a.is_nan() && !b.is_nan() {
+                prop_assert_eq!(a.total_cmp(&b), double_key(a).cmp(&double_key(b)));
+            }
+        }
+
+        #[test]
+        fn one_column_keeps_its_order_on_both_curves(a: i64, b: i64) {
+            let one = column(&[&integer_key(a), &integer_key(b)]);
+            for keys in [zorder(std::slice::from_ref(&one), usize::MAX).unwrap(), hilbert(std::slice::from_ref(&one)).unwrap()] {
+                let keys: Vec<&[u8]> = keys.keys().collect();
+                prop_assert_eq!(a.cmp(&b), keys[0].cmp(keys[1]));
+            }
+        }
+    }
+}

@@ -64,6 +64,7 @@ pub mod ops;
 pub mod order;
 pub mod policy;
 pub mod reference;
+pub mod space_filling;
 pub mod specialize;
 pub mod string;
 pub mod r#struct;

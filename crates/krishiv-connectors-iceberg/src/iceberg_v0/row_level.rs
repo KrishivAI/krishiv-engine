@@ -221,16 +221,14 @@ impl RowLevelTable for IcebergRowLevel {
 
     fn rewrite_order(
         &self,
-        table: &str,
-        strategy: Option<&str>,
-        sort_order: Option<&str>,
+        request: &krishiv_exec::planner::RewriteOrderRequest<'_>,
     ) -> krishiv_exec::Result<krishiv_exec::planner::RewriteOrder> {
         let target = self.provider.write_target().ok_or_else(|| {
             KrishivError::from(krishiv_common::error::InternalError {
                 message: "a rewritten Iceberg table without a write target".to_owned(),
             })
         })?;
-        super::maintenance::sort_order::resolve(&target.base, table, strategy, sort_order)
+        super::maintenance::sort_order::resolve(&target.base, request)
     }
 
     fn plan_rewrite(
@@ -263,7 +261,7 @@ impl RowLevelTable for IcebergRowLevel {
             .properties()
             .get(super::write::TARGET_FILE_SIZE)
             .map(String::as_str);
-        let opts = RewriteOptions::parse(options, order.sort, table_target, &|id| {
+        let opts = RewriteOptions::parse(options, order.strategy, table_target, &|id| {
             target.base.partition_spec_by_id(id).is_some()
         })?;
         // The rewrite writes with the current spec; another one is not silently ignored.

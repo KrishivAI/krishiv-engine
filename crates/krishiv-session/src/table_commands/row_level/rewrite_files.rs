@@ -15,7 +15,7 @@
 //! ranges do not overlap. `where` picks whole files by partition and metrics and never drops a
 //! row ([`Session::rewrite_filter`]).
 //!
-//! Not here yet: z-orders and `branch` (refused by name).
+//! Not here yet: `branch` (refused by name).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -30,8 +30,9 @@ use krishiv_common::error::{
 use krishiv_exec::physical::TableWriteRequest;
 use krishiv_exec::planner::{
     REWRITE_GROUP_OPTION, REWRITE_SORT_ORDER_OPTION, REWRITE_STARTING_SEQUENCE_OPTION,
-    REWRITE_WRITE_MAX_OPTION, RewriteGroup, RewriteKey, RewriteOrder, RowLevelOperation,
-    RowLevelTable, RowLevelWrite, TableProviderResolver as _, exact_pushdown, run_rewrite,
+    REWRITE_WRITE_MAX_OPTION, RewriteGroup, RewriteKey, RewriteOrder, RewriteOrderRequest,
+    RowLevelOperation, RowLevelTable, RowLevelWrite, TableProviderResolver as _, exact_pushdown,
+    run_rewrite,
 };
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
 use krishiv_io::PushdownExpr;
@@ -245,8 +246,13 @@ impl Session {
     ) -> Result<RecordBatch, KrishivError> {
         refuse_unsupported(args)?;
         let (table, columns) = self.rewrite_target(quoted).await?;
-        let order =
-            table.rewrite_order(name, args.strategy.as_deref(), args.sort_order.as_deref())?;
+        let order = table.rewrite_order(&RewriteOrderRequest {
+            table: name,
+            strategy: args.strategy.as_deref(),
+            sort_order: args.sort_order.as_deref(),
+            options: &args.options,
+            case_sensitive: self.query_env().analysis.conf.case_sensitive,
+        })?;
         let filter = match &args.filter {
             Some(text) => Some(self.rewrite_filter(quoted, text).await?),
             None => None,
@@ -326,7 +332,7 @@ impl Session {
         }
         let mut computed = Vec::new();
         for (i, key) in keys.iter().enumerate() {
-            if let (Some(transform), Some(source)) = (&key.transform, key.column.first()) {
+            if let Some(transform) = &key.transform {
                 with_row_id.push(TableColumn {
                     name: key_name(i),
                     data_type: transform.data_type(),
@@ -335,7 +341,11 @@ impl Session {
                 });
                 computed.push(KeyColumn {
                     name: key_name(i),
-                    source: source.clone(),
+                    sources: key
+                        .columns
+                        .iter()
+                        .filter_map(|c| c.first().cloned())
+                        .collect(),
                     transform: Arc::clone(transform),
                 });
             }
@@ -367,7 +377,7 @@ impl Session {
             let mut path = of_t(&key_name(i));
             if key.transform.is_none() {
                 path.truncate(1);
-                path.extend(key.column.iter().cloned());
+                path.extend(key.columns.iter().flatten().cloned());
             }
             select.push(named(&path, &key_name(i))?);
         }
