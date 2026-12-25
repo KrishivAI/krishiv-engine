@@ -8,6 +8,7 @@
 #[cfg(test)]
 #[cfg(unix)]
 mod history_tests;
+pub(super) mod range;
 pub(super) mod rows;
 #[cfg(test)]
 #[cfg(unix)]
@@ -43,6 +44,16 @@ pub(super) enum FileChange {
         before: TaskDeletes,
         after: TaskDeletes,
     },
+}
+
+impl FileChange {
+    fn path(&self) -> &str {
+        match self {
+            Self::Added { file, .. }
+            | Self::Removed { file, .. }
+            | Self::DeletesChanged { file, .. } => &file.file.path,
+        }
+    }
 }
 
 /// The changes of one snapshot.

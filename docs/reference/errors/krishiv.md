@@ -313,6 +313,22 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 The grants store cannot be <operation>: <reason>. No grant was changed and access is denied until an administrator restores the store.
 ~~~
 
+## KRISHIV_ICEBERG_CHANGELOG_DELETE_FILES
+
+SQLSTATE `0A000`.
+
+~~~text
+Delete files are currently not supported in changelog scans. Set the read option "krishiv.read-delete-files" to "true" to apply them.
+~~~
+
+## KRISHIV_ICEBERG_CHANGELOG_OPTION
+
+SQLSTATE `22023`.
+
+~~~text
+<message>
+~~~
+
 ## KRISHIV_ICEBERG_COMMIT_CONFLICT
 
 SQLSTATE `40001`.

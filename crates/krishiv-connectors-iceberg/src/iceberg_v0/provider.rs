@@ -67,8 +67,8 @@ use super::types::arrow_schema;
 use super::write::DEFAULT_MAX_OPEN_FILES;
 use crate::plan::deletes::DeleteIndex;
 use crate::plan::{
-    DataFileEntry, FileFormatKind, PartitionValue, PruneOptions, Pruner, ScanPlan, TableSnapshot,
-    Transform, VersionSpec, WriterMetrics, decode,
+    DataFileEntry, FileFormatKind, FileScanTask, PartitionValue, PruneOptions, Pruner, ScanPlan,
+    TableSnapshot, Transform, VersionSpec, WriterMetrics, decode,
 };
 use futures::future::BoxFuture;
 
@@ -267,6 +267,33 @@ impl IcebergTableProvider {
         config: &Config,
     ) -> Result<Self, KrishivError> {
         let (plan, index) = table.plan_files(&snapshot).await?;
+        Self::from_plan(table, snapshot, plan, index, config, 1)
+    }
+
+    /// The provider of `files` alone, whole, under `snapshot`'s schema fields: no manifest is
+    /// read. For files whose deletes are known to be none.
+    ///
+    /// # Errors
+    /// As [`Self::open`], planning apart.
+    pub(super) fn of_files(
+        table: &IcebergTable,
+        snapshot: TableSnapshot,
+        files: Vec<Arc<DataFileEntry>>,
+        config: &Config,
+    ) -> Result<Self, KrishivError> {
+        let index = DeleteIndex::new(&[], &snapshot.partition_specs)?;
+        let plan = ScanPlan {
+            snapshot_id: snapshot.snapshot_id,
+            tasks: files
+                .into_iter()
+                .map(|file| FileScanTask {
+                    file,
+                    residual: None,
+                    deletes: Arc::default(),
+                })
+                .collect(),
+            ..ScanPlan::default()
+        };
         Self::from_plan(table, snapshot, plan, index, config, 1)
     }
 
