@@ -728,8 +728,9 @@ docker compose -f baselines/docker-compose.yml --profile nexmark stop nexmark-ka
 ```
 
 * **Data**: `$KRISHIV_DATA/nexmark/v1/e<events>_r<rate>_s<seed>/` (`events.jsonl`, `side_input.csv`,
-  `manifest.json`), from a seeded generator with 1 person to 3 auctions to 46 bids. A topic that holds another number
-  of events is refused: recreate the `nexmark-kafka` container.
+  `manifest.json`), from a seeded generator with 1 person to 3 auctions to 46 bids. Each backlog has an input topic
+  of its own, named by the checksum of its events. A topic with only part of its backlog (an interrupted load, or
+  records past Kafka's retention) is refused: recreate the `nexmark-kafka` container.
 * **Queries**: `queries/nexmark/spark/qNN.sql`, adapted from
   [nexmark/nexmark](https://github.com/nexmark/nexmark) (Apache-2.0) at commit
   `6b3646c3baec701f1fa74baf938d235f742e5d3c`. A `-- modified:` header says how a query differs from the original; the

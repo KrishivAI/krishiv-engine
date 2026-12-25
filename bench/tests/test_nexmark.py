@@ -36,11 +36,38 @@ def test_bids_and_auctions_refer_to_entities_already_sent():
             assert e["bid"]["bidder"] in persons
 
 
-def test_generate_never_regenerates_in_place(tmp_path):
+def test_generate_never_regenerates_in_place(tmp_path, monkeypatch):
+    monkeypatch.setenv("KRISHIV_DATA", str(tmp_path))
     out = nexmark_data.generate(tmp_path, 100)
     (out / "events.jsonl").write_text("kept")
     assert nexmark_data.generate(tmp_path, 100) == out
     assert (out / "events.jsonl").read_text() == "kept"
+    checksums = (tmp_path / "manifests" / f"nexmark-v{nexmark_data.VERSION}-{out.name}.sha256").read_text()
+    assert [line.split()[1] for line in checksums.splitlines()] == ["events.jsonl", "manifest.json", "side_input.csv"]
+
+
+def test_each_backlog_has_an_input_topic_of_its_own(tmp_path, monkeypatch):
+    monkeypatch.setenv("KRISHIV_DATA", str(tmp_path))
+    data = [nexmark_data.generate(tmp_path, 100, seed) for seed in (0, 1)]
+    topics = [nexmark.input_topic(d) for d in data]
+    assert topics[0] != topics[1]
+    assert topics[0] == nexmark.input_topic(data[0])
+
+
+def _fake_offsets(monkeypatch, earliest, latest):
+    monkeypatch.setattr(nexmark, "_docker", lambda *args: latest if args[-1] == "latest" else earliest)
+
+
+def test_topic_rows_leaves_out_deleted_records(monkeypatch):
+    _fake_offsets(monkeypatch, "t:0:10\nt:1:0\n", "t:0:50\nt:1:60\n")
+    assert nexmark.topic_rows("t") == 100
+
+
+def test_topic_rows_needs_an_offset_for_every_partition(monkeypatch):
+    for latest in ("t:0:50\n", "t:0:50\nt:1:\n", ""):
+        _fake_offsets(monkeypatch, "t:0:0\nt:1:0\n", latest)
+        with pytest.raises(RuntimeError, match="latest offsets"):
+            nexmark.topic_rows("t")
 
 
 def test_every_nexmark_query_has_a_file_or_a_reason():
@@ -65,7 +92,8 @@ def test_a_self_join_counts_the_slower_source():
         "durationMs": {"triggerExecution": 500},
         "sources": [{"endOffset": {"nexmark": {"0": 10, "1": 20}}}, {"endOffset": '{"nexmark":{"0":5,"1":5}}'}],
     }
-    assert nexmark.read_progress(report)[1] == 10
+    assert nexmark.read_progress(report, "nexmark")[1] == 10
+    assert nexmark.read_progress(report, "another")[1] == 0
 
 
 def test_the_mean_covers_only_queries_measured_on_both_sides():

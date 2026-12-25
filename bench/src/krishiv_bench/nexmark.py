@@ -92,8 +92,8 @@ def geomean_ratio(ours: dict[int, float], theirs: dict[int, float]) -> tuple[flo
     return math.exp(sum(math.log(ours[q] / theirs[q]) for q in common) / len(common)), len(common)
 
 
-def read_progress(report: dict) -> tuple[float, int]:
-    """`(end time, events read)` of one streaming progress report.
+def read_progress(report: dict, topic: str) -> tuple[float, int]:
+    """`(end time, events read from `topic`)` of one streaming progress report.
 
     A query with two Kafka sources (a self-join) reads the topic twice: the slower source counts.
     """
@@ -103,8 +103,8 @@ def read_progress(report: dict) -> tuple[float, int]:
         end = source["endOffset"]
         if isinstance(end, str):
             end = json.loads(end)
-        if end and "nexmark" in end:
-            offsets.append(sum(end["nexmark"].values()))
+        if end and topic in end:
+            offsets.append(sum(end[topic].values()))
     return start + report["durationMs"]["triggerExecution"] / 1000, min(offsets, default=0)
 
 
@@ -121,26 +121,46 @@ def create_topic(name: str) -> None:
     _topics("--create", "--topic", name, "--partitions", str(PARTITIONS), "--replication-factor", "1")
 
 
-def topic_rows(name: str) -> int:
-    """Records in `name`."""
+def _offsets(name: str, when: str) -> dict[int, int]:
+    """The `earliest` or `latest` offset of every partition of `name`."""
     out = _docker(
-        "exec", KAFKA, "/opt/kafka/bin/kafka-get-offsets.sh", "--bootstrap-server", BOOTSTRAP, "--topic", name
-    )
-    return sum(int(line.rsplit(":", 1)[1]) for line in out.split())
+        "exec", KAFKA, "/opt/kafka/bin/kafka-get-offsets.sh",
+        "--bootstrap-server", BOOTSTRAP, "--topic", name, "--time", when,
+    )  # fmt: skip
+    offsets = {}
+    for line in out.split():
+        topic, partition, offset = line.rsplit(":", 2)
+        if topic == name and offset:
+            offsets[int(partition)] = int(offset)
+    if offsets.keys() != set(range(PARTITIONS)):
+        raise RuntimeError(f"topic {name}: {when} offsets for partitions {sorted(offsets)}, not all {PARTITIONS}")
+    return offsets
 
 
-def load_backlog(data: Path, events: int) -> None:
-    """Write the backlog to the input topic, once per topic lifetime."""
-    if "nexmark" not in _topics("--list").split():
-        create_topic("nexmark")
-    have = topic_rows("nexmark")
+def topic_rows(name: str) -> int:
+    """Records `name` still holds: what retention deleted does not count."""
+    earliest, latest = _offsets(name, "earliest"), _offsets(name, "latest")
+    return sum(latest[p] - earliest[p] for p in latest)
+
+
+def input_topic(data: Path) -> str:
+    """The input topic of a backlog, named by its content: another backlog never shares it."""
+    return f"nexmark-in-{json.loads((data / 'manifest.json').read_text())['events_sha256'][:12]}"
+
+
+def load_backlog(data: Path, events: int) -> str:
+    """Write the backlog to its input topic, once per topic lifetime; returns the topic."""
+    topic = input_topic(data)
+    if topic not in _topics("--list").split():
+        create_topic(topic)
+    have = topic_rows(topic)
     if have == events:
-        return
+        return topic
     if have:
-        raise SystemExit(f"topic nexmark holds {have} records, not {events}: recreate the nexmark-kafka container")
+        raise SystemExit(f"topic {topic} holds {have} records, not {events}: recreate the nexmark-kafka container")
     command = [
         "docker", "exec", "-i", KAFKA, "/opt/kafka/bin/kafka-console-producer.sh",
-        "--bootstrap-server", BOOTSTRAP, "--topic", "nexmark",
+        "--bootstrap-server", BOOTSTRAP, "--topic", topic,
         "--property", "parse.key=true",
     ]  # fmt: skip
     # The event number is the key: both partitions advance through event time together.
@@ -152,16 +172,20 @@ def load_backlog(data: Path, events: int) -> None:
         producer.stdin.close()
     if producer.returncode:
         raise SystemExit(f"kafka-console-producer failed with exit {producer.returncode}")
+    have = topic_rows(topic)
+    if have != events:
+        raise SystemExit(f"topic {topic} holds {have} records after the load, not {events}")
+    return topic
 
 
-def register_views(spark, side_input: str, events: int) -> None:
+def register_views(spark, topic: str, side_input: str, events: int) -> None:
     """The `person`, `auction`, `bid` and `side_input` views over the input topic."""
     from pyspark.sql import functions as F
 
     stream = (
         spark.readStream.format("kafka")
         .option("kafka.bootstrap.servers", BOOTSTRAP)
-        .option("subscribe", "nexmark")
+        .option("subscribe", topic)
         .option("startingOffsets", "earliest")
         .option("maxOffsetsPerTrigger", max(1, events // BATCHES))
         .load()
@@ -175,8 +199,8 @@ def register_views(spark, side_input: str, events: int) -> None:
     spark.read.schema("key LONG, value STRING").csv(side_input).createOrReplaceTempView("side_input")
 
 
-def run_query(spark, query: Query, events: int, run_id: str, timeout: float) -> dict:
-    """Run one query over the backlog until 80% of it is read."""
+def run_query(spark, source: str, query: Query, events: int, run_id: str, timeout: float) -> dict:
+    """Run one query over the backlog in topic `source` until 80% of it is read."""
     from pyspark.sql import functions as F
 
     frame = spark.sql(query.sql)
@@ -195,7 +219,7 @@ def run_query(spark, query: Query, events: int, run_id: str, timeout: float) -> 
     deadline = time.monotonic() + timeout
     try:
         while True:
-            progress = [read_progress(p) for p in handle.recentProgress]
+            progress = [read_progress(p, source) for p in handle.recentProgress]
             if progress and progress[-1][1] >= MEASURED_END * events:
                 break
             if not handle.isActive:
@@ -240,9 +264,9 @@ def main(argv: list[str] | None = None) -> int:
 
 def _run(args: argparse.Namespace, root: Path, numbers: list[int]) -> int:
     data = nexmark_data.generate(root, args.events, args.seed)
-    load_backlog(data, args.events)
+    source = load_backlog(data, args.events)
     spark = _connect(args.port)
-    register_views(spark, f"/data/{data.relative_to(root)}/side_input.csv", args.events)
+    register_views(spark, source, f"/data/{data.relative_to(root)}/side_input.csv", args.events)
     run_id = str(int(time.time()))
     results: dict[str, dict] = {}
     for number in numbers:
@@ -250,7 +274,8 @@ def _run(args: argparse.Namespace, root: Path, numbers: list[int]) -> int:
             results[f"q{number}"] = {"unsupported": UNSUPPORTED[number]}
             continue
         try:
-            results[f"q{number}"] = run_query(spark, load_query(number), args.events, run_id, args.timeout)
+            query = load_query(number)
+            results[f"q{number}"] = run_query(spark, source, query, args.events, run_id, args.timeout)
         except Exception as error:  # one failed query must not lose the others
             results[f"q{number}"] = {"error": str(error).splitlines()[0][:500]}
         print(f"q{number}: {results[f'q{number}']}", flush=True)

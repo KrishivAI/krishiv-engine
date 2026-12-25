@@ -18,6 +18,7 @@ import argparse
 import json
 import math
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -102,6 +103,11 @@ def write_dbt_project(program: Program, out: Path) -> None:
     (out / "macros" / "from_raw.sql").write_text(
         "{% macro from_raw(table) %}{{ source('raw', table) }}{% endmacro %}\n"
     )
+    # A smaller program written over a larger one must not keep the larger one's models.
+    names = {view.name for view in program.views}
+    for model in (out / "models").glob("v*.sql"):
+        if re.fullmatch(r"v\d+", model.stem) and model.stem not in names:
+            model.unlink()
     for view in program.views:
         sql = select_sql(
             view,

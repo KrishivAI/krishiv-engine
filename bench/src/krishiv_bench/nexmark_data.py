@@ -121,8 +121,11 @@ def lines(events: int, seed: int = 0, events_per_second: int = 10_000) -> Iterat
 def generate(root: Path, events: int, seed: int = 0, events_per_second: int = 10_000) -> Path:
     """Write `events.jsonl`, `side_input.csv` and `manifest.json` under a versioned directory.
 
-    An existing complete directory is returned as it is: data is never regenerated in place.
+    An existing complete directory is returned as it is: data is never regenerated in place. The checksums go to
+    `$KRISHIV_DATA/manifests/`, like every other dataset's.
     """
+    from . import datasets
+
     out = root / "nexmark" / f"v{VERSION}" / f"e{events}_r{events_per_second}_s{seed}"
     if (out / "manifest.json").exists():
         return out
@@ -142,4 +145,5 @@ def generate(root: Path, events: int, seed: int = 0, events_per_second: int = 10
         "events_sha256": digest.hexdigest(),
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    datasets.write_manifest(out, f"nexmark-v{VERSION}-{out.name}")
     return out

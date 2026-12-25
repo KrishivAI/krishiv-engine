@@ -45,15 +45,26 @@ def test_dbt_project_uses_refs_sources_and_a_macro(tmp_path):
     assert f"- name: {program.tables[0]}" in (tmp_path / "models" / "sources.yml").read_text()
 
 
+def test_a_smaller_dbt_project_replaces_a_larger_one(tmp_path):
+    lp.write_dbt_project(lp.generate(20), tmp_path)
+    (tmp_path / "models" / "vendors.sql").write_text("SELECT 1")
+    small = lp.generate(5)
+    lp.write_dbt_project(small, tmp_path)
+    models = {path.stem for path in (tmp_path / "models").glob("*.sql")}
+    assert models == {view.name for view in small.views} | {"vendors"}
+
+
 class _Session:
     def __init__(self):
         self.statements: list[str] = []
+        self.collected: list[str] = []
 
     def sql(self, statement):
         self.statements.append(statement)
         return self
 
     def collect(self):
+        self.collected.append(self.statements[-1])
         return []
 
 
@@ -64,6 +75,7 @@ def test_measure_step_runs_every_phase():
     counts = {name: phase["statements"] for name, phase in step["phases"].items()}
     assert counts == {"create_tables": 10, "create_views": 100, "explain": len(program.chain_ends())}
     assert len(session.statements) == sum(counts.values())
+    assert session.collected == session.statements
 
 
 def test_growth_names_the_phases_that_are_faster_than_linear():
