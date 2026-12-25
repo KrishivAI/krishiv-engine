@@ -383,6 +383,29 @@ pub fn append_with(
     write_id: Option<&str>,
 ) -> Result<(), KrishivError> {
     use arrow_array::StringViewArray;
+
+    let schema = provider.scan()?.table_schema();
+    let ids: ArrayRef = Arc::new(Int64Array::from_iter_values(rows.iter().map(|r| r.0)));
+    let names: ArrayRef = match schema.field(1).data_type() {
+        DataType::Utf8View => Arc::new(StringViewArray::from_iter_values(rows.iter().map(|r| r.1))),
+        _ => Arc::new(StringArray::from_iter_values(rows.iter().map(|r| r.1))),
+    };
+    let batch = RecordBatch::try_new(schema, vec![ids, names])
+        .map_err(|e| internal(format!("a batch: {e}")))?;
+    append_batch(provider, batch, &[], write_id)
+}
+
+/// Appends `batch`, whose columns need not be the table's, with the write options `options`
+/// (`mergeSchema`), as [`append`] does.
+///
+/// # Errors
+/// The write's or the commit's failure.
+pub fn append_batch(
+    provider: &dyn krishiv_exec::planner::TableProvider,
+    batch: RecordBatch,
+    options: &[(&str, &str)],
+    write_id: Option<&str>,
+) -> Result<(), KrishivError> {
     use futures::StreamExt;
     use krishiv_exec::planner::{WriteMode, WriteRequest};
     use krishiv_exec::{
@@ -391,16 +414,13 @@ pub fn append_with(
     };
     use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 
-    let schema = provider.scan()?.table_schema();
-    let ids: ArrayRef = Arc::new(Int64Array::from_iter_values(rows.iter().map(|r| r.0)));
-    let names: ArrayRef = match schema.field(1).data_type() {
-        DataType::Utf8View => Arc::new(StringViewArray::from_iter_values(rows.iter().map(|r| r.1))),
-        _ => Arc::new(StringArray::from_iter_values(rows.iter().map(|r| r.1))),
-    };
-    let batch = RecordBatch::try_new(Arc::clone(&schema), vec![ids, names])
-        .map_err(|e| internal(format!("a batch: {e}")))?;
+    let schema = batch.schema();
     let mut request = WriteRequest::new(WriteMode::Append, "`db`.`t`", Arc::clone(&schema));
     request.write_id = write_id.map(str::to_owned);
+    request.options = options
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
     let sink = provider.writer(&request)?;
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

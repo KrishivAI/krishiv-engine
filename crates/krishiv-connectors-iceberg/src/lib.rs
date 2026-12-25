@@ -26,7 +26,7 @@ pub use rest_commit::{RestCommitTransport, TransportFailure, TransportReply};
 #[cfg(feature = "testing")]
 pub mod testing {
     pub use crate::iceberg_v0::testing::{
-        CommitRefusal, LiveFile, LocalIo, WrittenTable, append, append_with, apply_commit,
-        live_files, write_table, write_table_with,
+        CommitRefusal, LiveFile, LocalIo, WrittenTable, append, append_batch, append_with,
+        apply_commit, live_files, write_table, write_table_with,
     };
 }

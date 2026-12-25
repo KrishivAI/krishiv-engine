@@ -10,11 +10,13 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use arrow_array::{Int64Array, RecordBatch};
+use arrow_schema::{DataType, Field, Schema};
 use futures::executor::block_on;
 use krishiv_common::config::Config;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connectors_iceberg::testing::{
-    LocalIo, WrittenTable, append, apply_commit, write_table,
+    LocalIo, WrittenTable, append, append_batch, apply_commit, write_table,
 };
 use krishiv_exec::planner::TableProvider;
 use krishiv_session::catalog_decl::DeclMode;
@@ -198,6 +200,73 @@ fn an_append_commits_through_the_rest_catalog() {
         read_back(&server),
         pairs(&[(1, "a"), (2, "b"), (3, "c"), (4, "d")])
     );
+}
+
+/// An append with `mergeSchema` whose rows bring a column sends one commit: the wider schema and
+/// the snapshot together, on condition that the schema is the one the write read. The rows of
+/// before read NULL in the new column. The lost 200 is found by the probe, so neither the rows
+/// nor the column are added twice.
+#[test]
+fn an_append_adds_a_column_in_its_own_commit() {
+    for script in [&[][..], &[Fault::LostAfterApply]] {
+        let dir = tempfile::tempdir().unwrap();
+        let table = write_table(dir.path()).unwrap();
+        let (server, lake) = catalog(&table, script);
+        let io = LocalIo::new(dir.path()).unwrap();
+        let cat = built(&server, Some("true")).unwrap();
+        let schema_before = table.metadata["current-schema-id"].clone();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("score", DataType::Int64, true),
+            Field::new("id", DataType::Int64, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Int64Array::from(vec![40])),
+                Arc::new(Int64Array::from(vec![4])),
+            ],
+        )
+        .unwrap();
+        let options = [("mergeSchema", "true")];
+        append_batch(&*open(&cat, &io), batch, &options, None).unwrap();
+
+        assert_eq!(commits(&server), 1);
+        let post = server
+            .seen()
+            .into_iter()
+            .find(|s| s.method == "POST")
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_str(&post.body).unwrap();
+        let actions: Vec<&str> = body["updates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| u["action"].as_str().unwrap())
+            .collect();
+        for action in ["add-schema", "set-current-schema", "add-snapshot"] {
+            assert!(actions.contains(&action), "{action}: {actions:?}");
+        }
+        assert!(
+            body["requirements"].as_array().unwrap().iter().any(|r| {
+                r["type"] == "assert-current-schema-id" && r["current-schema-id"] == schema_before
+            }),
+            "{body}"
+        );
+        assert_ne!(
+            lake.lock().unwrap().metadata["current-schema-id"],
+            schema_before
+        );
+        let sql = "SELECT id, coalesce(name, concat('score ', score)) FROM lake.db.t";
+        assert_eq!(
+            rows(&session(&server, None), sql),
+            pairs(&[(1, "a"), (2, "b"), (3, "c"), (4, "score 40")])
+        );
+        let sql = "SELECT id, name FROM lake.db.t WHERE score IS NULL";
+        assert_eq!(
+            rows(&session(&server, None), sql),
+            pairs(&[(1, "a"), (2, "b"), (3, "c")])
+        );
+    }
 }
 
 /// The 200 is lost after the catalog applied the commit: the loop probes with `snapshots=all`,
