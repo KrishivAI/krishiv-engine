@@ -1522,6 +1522,7 @@ impl QueryRow {
                 crate::table_commands::column_mapping::WriteLineage::heap_bytes,
             )
             + operators
+            + self.used.heap_bytes()
     }
 }
 

@@ -19,6 +19,65 @@ pub(crate) struct RowUses {
     pub(crate) files: Option<super::Wrote>,
 }
 
+impl RowUses {
+    /// The heap these hold, counted in the query history's byte budget with the rest of the row.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        let files = match &self.files {
+            Some(super::Wrote::Table(name)) => name.len(),
+            Some(super::Wrote::Path) | None => 0,
+        };
+        self.reads
+            .iter()
+            .chain(self.writes.iter())
+            .map(securable_bytes)
+            .sum::<usize>()
+            + files
+    }
+}
+
+/// One securable of a row's reads or writes: its slot, its strings and its column names.
+fn securable_bytes(r: &SecurableRef) -> usize {
+    // Every field is named, so a new one cannot be left out of the count.
+    let SecurableRef {
+        kind,
+        name,
+        privilege,
+        columns,
+        catalog,
+        schema,
+        table,
+        format,
+        table_uuid,
+        snapshot_id,
+        reference,
+        outcome,
+        location,
+    } = r;
+    let optional = [
+        catalog,
+        schema,
+        table,
+        format,
+        table_uuid,
+        snapshot_id,
+        reference,
+        outcome,
+        location,
+    ];
+    size_of::<SecurableRef>()
+        + kind.len()
+        + name.len()
+        + privilege.len()
+        + columns
+            .iter()
+            .map(|c| size_of::<String>() + c.len())
+            .sum::<usize>()
+        + optional
+            .into_iter()
+            .map(|s| s.as_ref().map_or(0, String::len))
+            .sum::<usize>()
+}
+
 /// The table a planned scan of a securable reads, and at which version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ReadIdentity {

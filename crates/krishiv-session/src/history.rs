@@ -844,6 +844,32 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_rows_reads_and_writes_count_against_the_byte_bound() {
+        let log = crate::system::QueryLog::default();
+        let mut row = log.snapshot_row_for_tests("1");
+        let without = row.heap_bytes();
+        let used = crate::events::SecurableRef {
+            kind: "table".to_owned(),
+            name: "n".repeat(100),
+            privilege: "SELECT".to_owned(),
+            columns: vec!["c".repeat(200)],
+            catalog: None,
+            schema: None,
+            table: None,
+            format: None,
+            table_uuid: None,
+            snapshot_id: None,
+            reference: None,
+            outcome: None,
+            location: Some("l".repeat(300)),
+        };
+        row.used.reads = vec![used.clone()].into();
+        row.used.writes = vec![used].into();
+        let strings = "table".len() + 100 + "SELECT".len() + 200 + 300;
+        assert!(row.heap_bytes() >= without + 2 * strings);
+    }
+
     /// Rows added past the capacity while everything ran are trimmed as
     /// they finish.
     #[test]

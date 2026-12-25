@@ -483,6 +483,36 @@ fn a_setting_that_cannot_work_stops_the_start() {
             .unwrap_err()
             .contains("writes there already")
     );
+    // The same place spelled another way is the same place.
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    let mut spellings = vec![dir.path().join("./ol"), dir.path().join("sub/../ol")];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.path(), dir.path().join("link")).unwrap();
+        spellings.push(dir.path().join("link/ol"));
+    }
+    for events in spellings {
+        let events = events.display().to_string();
+        let both = [
+            (&c::OPENLINEAGE_FILE_PATH, file.as_str()),
+            (&c::EVENTS_FILE_PATH, events.as_str()),
+        ];
+        assert!(
+            sinks_of(&both)
+                .unwrap_err()
+                .contains("writes there already"),
+            "{events}"
+        );
+    }
+    let relative = [
+        (&c::OPENLINEAGE_FILE_PATH, "ol"),
+        (&c::EVENTS_FILE_PATH, "./ol"),
+    ];
+    assert!(
+        sinks_of(&relative)
+            .unwrap_err()
+            .contains("writes there already")
+    );
     let auth = [(&c::OPENLINEAGE_AUTH_HEADER_FILE, file.as_str())];
     assert!(sinks_of(&auth).unwrap_err().contains("openlineage.url"));
     for url in [

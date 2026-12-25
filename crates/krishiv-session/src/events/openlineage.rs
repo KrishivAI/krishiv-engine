@@ -7,7 +7,7 @@
 //! statement, an error's message, a literal or who ran it.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -311,6 +311,38 @@ impl EventSink for OpenLineageSink {
     }
 }
 
+/// The place a file sink's prefix writes to, so that two spellings of one place compare equal: absolute, without
+/// `.` and `..`, the symlinks of the directories that exist followed. The last name is the segments' stem and not a
+/// file, so a link of that name is not followed.
+fn resolved(prefix: &str) -> PathBuf {
+    let prefix = Path::new(prefix);
+    let prefix = std::path::absolute(prefix).unwrap_or_else(|_| prefix.to_path_buf());
+    let (directory, stem) = match (prefix.parent(), prefix.file_name()) {
+        (Some(directory), Some(stem)) => (directory, Some(stem)),
+        _ => (prefix.as_path(), None),
+    };
+    let mut out = PathBuf::new();
+    for component in directory.components() {
+        match component {
+            Component::CurDir => {}
+            // `out` has no links left in it, so its parent is the directory `..` names.
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => {
+                out.push(other);
+                if let Ok(real) = out.canonicalize() {
+                    out = real;
+                }
+            }
+        }
+    }
+    if let Some(stem) = stem {
+        out.push(stem);
+    }
+    out
+}
+
 /// The OpenLineage sinks `config` asks for: none, a file, a receiver, or both.
 ///
 /// # Errors
@@ -348,7 +380,7 @@ pub(crate) fn sinks(
     });
     let mut transports = Vec::new();
     if let Some(path) = file {
-        if text(&c::EVENTS_FILE_PATH).as_ref() == Some(&path) {
+        if text(&c::EVENTS_FILE_PATH).is_some_and(|events| resolved(&events) == resolved(&path)) {
             return Err(invalid(
                 c::OPENLINEAGE_FILE_PATH.key,
                 &path,
