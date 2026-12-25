@@ -188,7 +188,20 @@ async fn a_query_starts_is_listed_and_stops() {
         run_id: "another".to_owned(),
     };
     let refused = query(&run.channel, &stale, Command::Stop(true)).await;
-    assert!(refused.is_err_and(|e| e.message().contains("STREAMING_QUERY_RUN_ID_MISMATCH")));
+    assert!(refused.is_err_and(|e| {
+        e.message()
+            .contains("CONNECT_INVALID_PLAN.STREAMING_QUERY_RUN_ID_MISMATCH")
+    }));
+
+    let unknown = pb::StreamingQueryInstanceId {
+        id: "no-such-query".to_owned(),
+        run_id: id.run_id.clone(),
+    };
+    let refused = query(&run.channel, &unknown, Command::Stop(true)).await;
+    assert!(refused.is_err_and(|e| {
+        e.message()
+            .contains("CONNECT_INVALID_PLAN.STREAMING_QUERY_NOT_FOUND")
+    }));
 
     query(&run.channel, &id, Command::Stop(true))
         .await
