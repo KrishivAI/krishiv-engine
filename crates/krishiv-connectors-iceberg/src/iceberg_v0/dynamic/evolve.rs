@@ -62,7 +62,7 @@ pub(crate) struct Conflict {
 }
 
 impl Conflict {
-    fn new(path: &[String], table: impl Into<String>, rows: impl Into<String>) -> Self {
+    pub(super) fn new(path: &[String], table: impl Into<String>, rows: impl Into<String>) -> Self {
         Self {
             column: path.join("."),
             table: table.into(),

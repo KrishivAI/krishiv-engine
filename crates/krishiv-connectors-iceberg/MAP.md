@@ -222,7 +222,27 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
   metrics of the deferred tables. `payload.rs`: `PayloadReader`, for rows that bring
   their own schema (JSON or VARIANT payload column): limits on the schema text, rows grouped by schema, each bad row
   returned with its reason. `dead_letter.rs`: the fixed columns of the dead letter table and its rows.
+  `shares.rs`: one table's commit in another task (`dynamicCommitters` above 1): `share_of`, `Request`, `Reply`, `run`.
+  The coordinator (`SinkTables::with_shares`) keeps the locks, the deferred files and the retries. After a share without
+  a reply it reads the newest intent again before it commits or skips, and uses no floor when a record is unreadable.
+  `requests.rs`: `Combiner` joins the requests to create or change one table and has one call per table in flight;
+  `Remote` asks the coordinator's combiner (`answer`) and falls back to the catalog when that gives no success in time.
+  `Ok` says only that the table changed: load it and fit the rows again, a limited number of times.
+  `resolve.rs`: `Resolver`, a task's tables by uuid with the answers for the last 10 row types. Rows that do not fit load
+  the table, then ask the `Changer` (at most 4 times). A conflict is kept, and looked at again once per epoch.
+  `convert.rs`: the table's columns out of the rows by the fit; a row with a NULL in a required place is refused with
+  its reason, the others go on.
   `spread.rs`: `Spread` and `Salter`, the salt that deals the rows of a large table over several tasks.
+  `Salter::append` adds it as the last column, which the exchange hashes with the table name and `Task` never reads.
+  `create.rs`: `TableChanger`, the `Changer` over a `Catalog`. It opens the name first and takes the one missing step:
+  namespaces below the sink's own from the top, the table, or a schema commit. An existing table or a lost creation
+  answer means the table is opened and fitted; a lost answer to a schema commit is settled by a load, never sent again.
+  `progress.rs`: `metrics`, the deferred tables as a progress event's sink metrics; no event carries them yet.
+  `partition_by.rs`: `parse`, the text of `dynamicPartitionBy` as partition transforms.
+  `task.rs`: `Task`, one task in one epoch: takes each batch through router, payload reader, `Resolver`, `convert` and
+  `TaskWriter`. A section is one table uuid at one schema and one spec, so a table that changes in the epoch gets a
+  second one. Refused rows go to the dead-letter table, or fail the query without one. The copies made of the batch at
+  hand are not charged to the pool. Not wired to a query yet.
 
 ## Known limits (PR-25d review)
 - **Delete files re-read per built scan:** each `build` loads its own `DeleteState`, so a self-join or CTE reading a

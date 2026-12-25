@@ -10,6 +10,7 @@ use krishiv_common::error::InternalError;
 use super::super::decide::Node;
 use super::super::group::{Rules, commit_group};
 use super::super::intent::IntentId;
+use super::super::shares::{self, Reply};
 use super::*;
 
 const MINUTE: i64 = 60_000;
@@ -148,6 +149,10 @@ struct Disk {
     skipped: BTreeMap<(String, u64), Skipped>,
     /// Fail the next calls.
     broken: bool,
+    /// The newest intent of each table that a share wrote.
+    intents: BTreeMap<String, (IntentId, TableIntent)>,
+    /// Whether a record cannot be read.
+    unproven: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -195,6 +200,13 @@ impl DeferStore<String> for Store {
     async fn skip(&self, uuid: &str, group: u64, record: Skipped) -> Result<(), RecordsError> {
         self.call(|disk| {
             disk.skipped.insert((uuid.to_owned(), group), record);
+        })
+    }
+
+    async fn newest_intent(&self, uuid: &str, _: &str) -> Result<Newest, RecordsError> {
+        self.call(|disk| Newest {
+            intent: disk.intents.get(uuid).cloned(),
+            proven: !disk.unproven,
         })
     }
 }
@@ -474,4 +486,159 @@ async fn a_table_that_is_gone_gets_no_mark() {
     assert!(store.groups().is_empty());
     assert_eq!(table.0.snapshots(), []);
     assert_eq!(store.0.lock().unwrap().skipped.len(), 1);
+}
+
+/// What happens to the next requests on their way.
+#[derive(Debug)]
+enum Way {
+    /// The request does not arrive.
+    LostBefore,
+    /// The commit runs, but its reply does not arrive.
+    LostAfter,
+    /// The commit runs, and its reply never comes.
+    Silent,
+}
+
+/// Runs each request on `table`, as another task does: with its own state, over bytes.
+#[derive(Debug)]
+struct Shares {
+    table: Fake,
+    store: Store,
+    way: Mutex<VecDeque<Way>>,
+    /// The `fresh` and `floor` of each request.
+    seen: Mutex<Vec<(bool, Option<u64>)>>,
+}
+
+impl Shares {
+    fn new(table: &Fake, store: &Store, way: impl IntoIterator<Item = Way>) -> Self {
+        Self {
+            table: table.clone(),
+            store: store.clone(),
+            way: Mutex::new(way.into_iter().collect()),
+            seen: Mutex::default(),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl ShareRunner<String> for Shares {
+    async fn run(&self, request: Request<String>) -> Result<Reply, KrishivError> {
+        let way = self.way.lock().unwrap().pop_front();
+        if matches!(way, Some(Way::LostBefore)) {
+            return Err(error("no route"));
+        }
+        let (seen, uuid) = ((request.fresh, request.floor), request.uuid.clone());
+        self.seen.lock().unwrap().push(seen);
+        let request = shares::decode(&shares::encode(&request).unwrap()).unwrap();
+        let reply = shares::run(&self.table, request).await;
+        let reply: Reply = shares::decode(&shares::encode(&reply).unwrap()).unwrap();
+        // The records hold what the share wrote, whether or not its reply arrives.
+        if let (_, Some(intent)) = reply.clone().into_parts() {
+            self.store
+                .call(|disk| disk.intents.insert(uuid, intent))
+                .unwrap();
+        }
+        match way {
+            Some(Way::LostAfter) => Err(error("task died")),
+            Some(Way::Silent) => std::future::pending().await,
+            _ => Ok(reply),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_share_commits_the_deferred_sections_too() {
+    let (store, clock, table) = (Store::default(), Clock::default(), Fake::default());
+    let shares = Shares::new(&table, &store, []);
+    let tables = tables(&store, &clock).with_shares(&shares);
+    table.0.script([Next::Passing]);
+    run(&tables, due(&table, "a", Some(1)), false)
+        .await
+        .unwrap();
+    assert_eq!(store.groups(), [1]);
+    run(&tables, due(&table, "a", Some(2)), false)
+        .await
+        .unwrap();
+    assert_eq!(table.0.snapshots(), [(2, vec![1, 2])]);
+    assert!(store.groups().is_empty());
+}
+
+#[tokio::test]
+async fn sections_go_in_once_when_a_share_is_lost() {
+    for (way, landed) in [
+        (Way::LostBefore, false),
+        (Way::LostAfter, true),
+        (Way::Silent, true),
+    ] {
+        let name = format!("{way:?}");
+        let (store, clock, table) = (Store::default(), Clock::default(), Fake::default());
+        let shares = Shares::new(&table, &store, [way]);
+        let tables = tables(&store, &clock).with_shares(&shares);
+        run(&tables, due(&table, "a", Some(1)), false)
+            .await
+            .unwrap();
+        assert_eq!(store.groups(), [1], "{name}");
+        assert_eq!(table.0.snapshots().len(), usize::from(landed), "{name}");
+        run(&tables, due(&table, "a", Some(2)), false)
+            .await
+            .unwrap();
+        let epochs: Vec<_> = table.0.snapshots().into_iter().flat_map(|s| s.1).collect();
+        assert_eq!(epochs, [1, 2], "{name}");
+        assert!(store.groups().is_empty(), "{name}");
+        // The commit after a lost one looks first.
+        assert!(!shares.seen.lock().unwrap().last().unwrap().0, "{name}");
+        run(&tables, due(&table, "a", Some(3)), false)
+            .await
+            .unwrap();
+        assert!(shares.seen.lock().unwrap().last().unwrap().0, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_floor_without_proof_is_not_used_after_a_lost_share() {
+    let (store, clock, table) = (Store::default(), Clock::default(), Fake::default());
+    let shares = Shares::new(&table, &store, [Way::LostAfter]);
+    let tables = tables(&store, &clock).with_shares(&shares);
+    let work = |group| Due {
+        floor: Some(0),
+        ..due(&table, "a", Some(group))
+    };
+    run(&tables, work(1), false).await.unwrap();
+    store.call(|disk| disk.unproven = true).unwrap();
+    run(&tables, work(2), false).await.unwrap();
+    assert_eq!(
+        *shares.seen.lock().unwrap(),
+        [(true, Some(0)), (false, None)]
+    );
+}
+
+#[tokio::test]
+async fn while_the_intents_cannot_be_read_nothing_is_sent() {
+    let (store, clock, table) = (Store::default(), Clock::default(), Fake::default());
+    let shares = Shares::new(&table, &store, [Way::LostAfter]);
+    let tables = tables(&store, &clock).with_shares(&shares);
+    run(&tables, due(&table, "a", Some(1)), false)
+        .await
+        .unwrap();
+    store.break_it(true);
+    // The group cannot be written down either, so the query fails.
+    run(&tables, due(&table, "a", Some(2)), false)
+        .await
+        .unwrap_err();
+    assert_eq!(shares.seen.lock().unwrap().len(), 1);
+    assert_eq!(table.0.snapshots(), [(1, vec![1])]);
+}
+
+#[tokio::test]
+async fn rows_that_a_lost_share_landed_are_not_named_as_skipped() {
+    let (store, clock, table) = (Store::default(), Clock::default(), Fake::default());
+    let shares = Shares::new(&table, &store, [Way::LostAfter]);
+    let tables = tables(&store, &clock).with_shares(&shares);
+    run(&tables, due(&table, "a", Some(1)), true).await.unwrap();
+    table.0.script([Next::Lasting]);
+    run(&tables, due(&table, "a", Some(2)), true).await.unwrap();
+    let rows = store
+        .call(|disk| disk.skipped[&("a".to_owned(), 2)].rows.clone())
+        .unwrap();
+    assert_eq!(rows, BTreeMap::from([(2, 10)]));
 }

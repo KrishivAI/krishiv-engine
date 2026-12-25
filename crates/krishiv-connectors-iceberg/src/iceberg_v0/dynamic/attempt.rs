@@ -9,6 +9,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use super::decide::{Action, End, Known, Node, Section, Walk, walk};
 use super::defer::{Batch, Deferred, Files, join};
 use super::group::Failure;
@@ -80,6 +82,12 @@ pub(crate) trait Table: Sync {
 
     /// The error for epochs of which nothing says whether they are in the table.
     fn lost_mark(&self, epochs: &BTreeSet<u64>) -> Self::Error;
+
+    /// Makes later intents of this task get numbers above `n`, the number of an intent that another
+    /// task wrote.
+    fn number_above(&self, _n: u64) -> impl Future<Output = ()> + Send {
+        async {}
+    }
 }
 
 /// What the coordinator remembers about a table while it runs.
@@ -101,7 +109,8 @@ impl<L> Default for TableState<L> {
 }
 
 /// The option `onLostCommitMark`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub(crate) enum OnLost {
     /// Fail the query.
     Fail,

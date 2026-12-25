@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What a row looks like in the dead letter table.
 
-use arrow_array::StructArray;
 use arrow_array::types::{Int64Type, TimestampMicrosecondType};
+use arrow_array::{StringArray, StructArray};
 use arrow_schema::Field;
 use krishiv_kernels::cast::FixedOffset;
 use krishiv_kernels::variant::VariantColumnBuilder;
@@ -28,7 +28,7 @@ fn write(names: &ArrayRef, source: Source<'_>, of: &[Dead]) -> RecordBatch {
 }
 
 fn strings(batch: &RecordBatch, column: usize) -> Vec<Option<&str>> {
-    batch.column(column).as_string::<i32>().iter().collect()
+    batch.column(column).as_string_view().iter().collect()
 }
 
 fn names() -> ArrayRef {

@@ -11,8 +11,19 @@
 //! files of the run that is committed count.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use arrow_array::cast::AsArray as _;
+use arrow_array::{Int32Array, RecordBatch};
+use arrow_schema::{DataType, Field, Schema};
+use krishiv_common::error::KrishivError;
+
+use super::payload::arrow;
 use super::route::{Router, Target};
+use super::task::{column, text};
+
+/// The name of the salt column. Nothing looks it up: it is the last column of the exchange's input.
+const SALT: &str = "__krishiv_salt";
 
 /// What a table wrote in the last epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +86,27 @@ impl<'a> Salter<'a> {
             offset: producer,
             turns: HashMap::new(),
         }
+    }
+
+    /// `batch` with the salt of each row as its last column, an INT without nulls. `name` is the column
+    /// of the table names.
+    ///
+    /// The exchange hashes `name` and this column. The other columns keep their places, so the task's
+    /// `Input`, made from the schema without the salt, reads the new batch and never writes the salt.
+    pub(crate) fn append(
+        &mut self,
+        batch: &RecordBatch,
+        name: usize,
+    ) -> Result<RecordBatch, KrishivError> {
+        let names = text(column(batch, name)?)?;
+        let salts = self.salts(names.as_string::<i32>());
+        let old = batch.schema();
+        let mut fields = old.fields().to_vec();
+        fields.push(Arc::new(Field::new(SALT, DataType::Int32, false)));
+        let schema = Schema::new_with_metadata(fields, old.metadata().clone());
+        let mut columns = batch.columns().to_vec();
+        columns.push(Arc::new(Int32Array::from(salts)));
+        RecordBatch::try_new(Arc::new(schema), columns).map_err(arrow)
     }
 
     /// The salts of the rows with these table names, in order.

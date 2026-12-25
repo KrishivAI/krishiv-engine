@@ -892,7 +892,7 @@ fn int_property(
 
 /// `write.target-file-size-bytes` (Java's `propertyAsLong`); a value below 0
 /// rolls over as 0 does (every 1,000 rows).
-fn target_file_bytes(props: &HashMap<String, String>) -> Result<u64, KrishivError> {
+pub(super) fn target_file_bytes(props: &HashMap<String, String>) -> Result<u64, KrishivError> {
     let n = match props.get(TARGET_FILE_SIZE) {
         None => TARGET_FILE_SIZE_DEFAULT,
         Some(v) => v
@@ -1064,7 +1064,7 @@ fn key_bytes(values: &[Option<ScalarValue>], out: &mut Vec<u8>) {
 /// # Errors
 /// `INTERNAL_ERROR` when the shapes differ (another type, another struct
 /// field name or count).
-fn retype(array: &ArrayRef, target: &DataType) -> Result<ArrayRef, KrishivError> {
+pub(super) fn retype(array: &ArrayRef, target: &DataType) -> Result<ArrayRef, KrishivError> {
     if array.data_type() == target {
         return Ok(Arc::clone(array));
     }
