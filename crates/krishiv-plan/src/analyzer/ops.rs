@@ -275,6 +275,34 @@ impl Resolver<'_> {
         rel
     }
 
+    /// The columns of [`super::bind::Bindings::connectors`] entry `i`, read by `p`: a scan
+    /// without a qualifier, with fresh attributes. A connector has no file metadata column.
+    pub(super) fn connector(&mut self, p: &LogicalPlan, i: usize) -> Rel {
+        let bound = &self.b.connectors[i];
+        let out: Vec<Attr> = bound
+            .columns
+            .iter()
+            .map(|c| Attr {
+                col: BoundColumn {
+                    id: self.fresh(),
+                    name: c.name.clone(),
+                    data_type: c.data_type.clone(),
+                    nullable: c.nullable,
+                },
+                qual: no_qual(),
+                source: None,
+                duplicate: false,
+            })
+            .collect();
+        let node = PlanNode::Scan(Scan {
+            source: bound.source.clone(),
+            output: out.iter().map(|a| a.col.clone()).collect(),
+            version: None,
+            variant_requests: Vec::new(),
+        });
+        self.make(p.origin, node, out, &[])
+    }
+
     /// A read of a local relation: a scan without a qualifier over the
     /// columns of its Arrow schema, with fresh attributes.
     pub(super) fn local(
