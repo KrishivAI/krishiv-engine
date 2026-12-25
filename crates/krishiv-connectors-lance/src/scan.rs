@@ -56,6 +56,8 @@ pub(crate) struct ReadSchemas {
     pub(crate) read: LanceSchema,
     /// The bytes of `view`'s blobs are fetched in a second step.
     pub(crate) blobs: bool,
+    /// `view` as the table stores it.
+    stored_types: Schema,
     /// `view` in engine types.
     pub(crate) pruned: SchemaRef,
     /// `pruned` in the order asked for.
@@ -63,6 +65,11 @@ pub(crate) struct ReadSchemas {
 }
 
 impl ReadSchemas {
+    /// `batch`, which has the columns of `view`, in engine types.
+    pub(crate) fn engine_batch(&self, batch: &RecordBatch) -> Result<RecordBatch, KrishivError> {
+        to_engine(batch, &self.stored_types, &self.pruned)
+    }
+
     /// The schemas that read `projection` (`None`: every column) of `stored`.
     pub(crate) fn new(
         stored: &LanceSchema,
@@ -86,7 +93,8 @@ impl ReadSchemas {
             view.clone()
         };
         let returned = public_blob_v2_binary_output_schema(&view);
-        let pruned = engine_schema(&schema_59_to_60(&(&returned).into())?, table)?;
+        let stored_types = schema_59_to_60(&(&returned).into())?;
+        let pruned = engine_schema(&stored_types, table)?;
         let output = match projection {
             None => Arc::clone(&pruned),
             Some(columns) => project_schema(&pruned, columns)?,
@@ -95,6 +103,7 @@ impl ReadSchemas {
             view,
             read,
             blobs,
+            stored_types,
             pruned,
             output,
         })
@@ -464,7 +473,7 @@ impl LanceSource {
         // Measured here: past the bridge a slice hides the page it keeps alive.
         let held = open.ahead.saturating_add(batch.get_array_memory_size());
         share.resize(held).await?;
-        let batch = to_engine(&record_batch_59_to_60(&batch)?, &self.schemas.pruned)?;
+        let batch = self.schemas.engine_batch(&record_batch_59_to_60(&batch)?)?;
         let batch = match &self.projection {
             None => batch,
             Some(columns) => project_batch(&batch, columns)?,
