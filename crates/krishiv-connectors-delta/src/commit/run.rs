@@ -33,9 +33,9 @@ use crate::features::{WriteProtocol, check_write};
 /// a backoff), where Delta checks every winner in one round: a writer far behind with a small
 /// `maxCommitAttempts` can run out of attempts sooner. No winner goes unchecked.
 #[cfg(not(test))]
-pub(super) const WINNERS_PER_READ: usize = 1000;
+pub(crate) const WINNERS_PER_READ: usize = 1000;
 #[cfg(test)]
-pub(super) const WINNERS_PER_READ: usize = 4;
+pub(crate) const WINNERS_PER_READ: usize = 4;
 
 /// What one attempt came to.
 enum Outcome {
@@ -55,8 +55,20 @@ enum Round {
     Landed(u64),
     /// One of them carries this write's idempotency key: a retry of the same statement committed.
     Keyed(u64),
+    /// None is this write's, and one conflicts with it.
+    Conflict(KrishivError),
     /// None conflicts; the last checked version.
     Clear(u64),
+}
+
+/// A commit that returned no version.
+#[derive(Debug)]
+pub(crate) struct CommitFailure {
+    /// The failure.
+    pub(crate) error: KrishivError,
+    /// No attempt of this call wrote a commit, and none still can. When false a commit may be in
+    /// the log, now or later: the files it would reference must stay.
+    pub(crate) not_landed: bool,
 }
 
 /// What every attempt shares.
@@ -83,6 +95,40 @@ pub async fn commit(
     snapshot: SnapshotRef,
     staged: StagedCommit,
     limits: RetryLimits,
+) -> Result<Committed, KrishivError> {
+    commit_known(engine, snapshot, staged, limits)
+        .await
+        .map_err(|f| f.error)
+}
+
+/// [`commit`], whose failure says whether a commit may be in the log.
+///
+/// # Errors
+/// As [`commit`].
+pub(crate) async fn commit_known(
+    engine: &DeltaEngine,
+    snapshot: SnapshotRef,
+    staged: StagedCommit,
+    limits: RetryLimits,
+) -> Result<Committed, CommitFailure> {
+    let mut unsure = false;
+    run(engine, snapshot, staged, limits, &mut unsure)
+        .await
+        .map_err(|error| CommitFailure {
+            error,
+            not_landed: !unsure,
+        })
+}
+
+/// The commit loop. `unsure` is true while an attempt's commit may be in the log unseen: from
+/// the start of the attempt until it failed before its put, or until the winners of a lost race
+/// were read and none is this write's.
+async fn run(
+    engine: &DeltaEngine,
+    snapshot: SnapshotRef,
+    staged: StagedCommit,
+    limits: RetryLimits,
+    unsure: &mut bool,
 ) -> Result<Committed, KrishivError> {
     let started = Instant::now();
     let read_protocol = WriteProtocol::of(&snapshot);
@@ -146,7 +192,12 @@ pub async fn commit(
     loop {
         attempts += 1;
         let (p, s) = (Arc::clone(&prepared), Arc::clone(&snapshot));
-        let outcome = engine.delta_blocking(move |e| attempt(e, s, &p)).await??;
+        *unsure = true;
+        // An error of the attempt itself comes before its put.
+        let outcome = engine
+            .delta_blocking(move |e| attempt(e, s, &p))
+            .await?
+            .inspect_err(|_| *unsure = false)?;
         match outcome {
             Outcome::Committed {
                 version,
@@ -170,7 +221,12 @@ pub async fn commit(
                 let last = match round {
                     Round::Landed(v) => return Ok(landed(v, attempts)),
                     Round::Keyed(v) => return Ok(deduplicated(v)),
+                    Round::Conflict(error) => {
+                        *unsure = false;
+                        return Err(error);
+                    }
                     Round::Clear(_) if out_of_attempts => {
+                        *unsure = false;
                         return Err(retries_exceeded(
                             attempts,
                             start_version,
@@ -182,6 +238,7 @@ pub async fn commit(
                     }
                     Round::Clear(last) => last,
                 };
+                *unsure = false;
                 snapshot = snapshot_at(engine, last, &prepared.staged.table).await?;
                 // The race may have been lost to the same statement (a retry that overlapped it).
                 if let Some(version) = keyed_version(engine, &snapshot, &prepared).await? {
@@ -230,7 +287,9 @@ fn check_winners(
     }
     if !skip_checks {
         for w in &winners {
-            checker.check(w)?;
+            if let Err(e) = checker.check(w) {
+                return Ok(Round::Conflict(e));
+            }
         }
     }
     Ok(Round::Clear(last))
@@ -317,6 +376,9 @@ impl Prepared {
 /// the commit goes through [`KrishivCommitter`]; the kernel's post-commit snapshot is then stale
 /// for metadata and protocol (design note §2.3), so only `commits_since_checkpoint` is read
 /// from it. Never read a post-commit snapshot after an injected commit.
+///
+/// # Errors
+/// Only a failure before the put; one of the put, or after it, is [`Outcome::Failed`].
 fn attempt(e: &DeltaEngine, snapshot: SnapshotRef, p: &Prepared) -> Result<Outcome, KrishivError> {
     let table = p.staged.table.as_str();
     let kernel = |err: &delta_kernel::KernelError| from_kernel(err, table);
@@ -769,7 +831,7 @@ pub(crate) fn map_row(
         .collect())
 }
 
-fn strings(a: &ArrayRef) -> Result<Vec<Option<String>>, KrishivError> {
+pub(super) fn strings(a: &ArrayRef) -> Result<Vec<Option<String>>, KrishivError> {
     let a = arrow_cast::cast(a, &ArrowType::Utf8)
         .map_err(|e| internal(&format!("a scan row string column: {e}")))?;
     let a = a.as_string::<i32>();

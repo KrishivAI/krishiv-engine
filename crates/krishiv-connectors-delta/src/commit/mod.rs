@@ -49,6 +49,7 @@ pub(crate) mod metadata;
     )
 )]
 mod own;
+pub(crate) mod prepared;
 pub(crate) mod protocol;
 pub(crate) mod replace;
 mod run;
@@ -63,8 +64,8 @@ use delta_kernel::expressions::PredicateRef;
 
 pub use self::run::commit;
 pub(crate) use self::run::{
-    commit_info, commit_info_schema, latest_snapshot, map_row, replace_lost, write_id_row,
-    write_id_schema,
+    CommitFailure, WINNERS_PER_READ, commit_info, commit_info_schema, commit_known,
+    latest_snapshot, map_row, replace_lost, write_id_row, write_id_schema,
 };
 use self::winner::FileAction;
 
