@@ -7,6 +7,7 @@ pub mod copy;
 pub mod create;
 pub mod feed;
 pub mod frame;
+pub mod leave;
 mod log;
 pub mod options;
 pub mod partitions;

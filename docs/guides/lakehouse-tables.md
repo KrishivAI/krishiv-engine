@@ -191,6 +191,9 @@ to one fails with Spark's `FAILED_TO_LOAD_ROUTINE`, and a catalog that is not de
 not exist with `KRISHIV_ICEBERG_PROCEDURE_TABLE_NOT_FOUND`, and `expire_snapshots` and `remove_orphan_files` on a table whose `gc.enabled` property is false with
 `KRISHIV_ICEBERG_PROCEDURE_GC_DISABLED`; see the [error classes](../reference/errors/krishiv.md).
 
+On a table that has a tag named `krishiv_cdc_*`, `expire_snapshots` also keeps the snapshots of `main` down to the oldest
+such tag, however old they are: an ingest stream finds the place to resume from in them.
+
 ## Make a retried write safe
 
 A job that retries a statement after a timeout can append the same rows twice. Give the logical write a key and the
