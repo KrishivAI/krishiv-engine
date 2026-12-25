@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use krishiv_plan::analyzer::{NameForm, StoredView};
 use krishiv_session::catalog_decl::DeclMode;
-use krishiv_session::catalog_registry::{CallerCatalog, CatalogCaller, CatalogFactory, ScanInputs};
+use krishiv_session::catalog_registry::{CallerCatalog, CatalogCaller, CatalogFactory};
 use krishiv_store::egress::PrivateAddresses;
 use serde_json::Value;
 
@@ -18,7 +18,7 @@ pub(super) const GOLDEN: &str =
     include_str!("../../../../tests/fixtures/iceberg-1.12.0/view-spark-4.1.0.json");
 
 /// The document of `db.v` after the first step of golden case `case`, with a real UUID in place of the placeholder.
-fn document(case: &str) -> Value {
+pub(super) fn document(case: &str) -> Value {
     let golden: Value = serde_json::from_str(GOLDEN).unwrap();
     let case = golden["cases"]
         .as_array()
@@ -52,14 +52,14 @@ fn temporary() -> NameForm {
     }
 }
 
-fn runtime() -> tokio::runtime::Runtime {
+pub(super) fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
 }
 
-fn rest(server: &Server) -> Arc<dyn CallerCatalog> {
+pub(super) fn rest(server: &Server) -> Arc<dyn CallerCatalog> {
     let d = decl(
         &[
             (
@@ -145,18 +145,11 @@ fn a_rest_catalog_loads_lists_and_drops_views() {
 
 #[cfg(all(unix, feature = "sqlite"))]
 mod sql {
-    use krishiv_common::config::Config;
     use krishiv_connectors_iceberg::testing::LocalIo;
-    use krishiv_session::catalog_registry::ScopedStores;
 
     use super::super::sql_tests::{catalog_file, class, embedded, ns};
+    use super::super::view_write_tests::inputs;
     use super::*;
-
-    fn inputs(io: &LocalIo) -> ScanInputs {
-        let config = Arc::new(Config::new());
-        let stores = ScopedStores::new(Arc::clone(&config), Arc::clone(io.io().scheduler()), "/");
-        ScanInputs::new(io.io(), io.paths(), config, 1, stores)
-    }
 
     #[test]
     fn a_sql_catalog_loads_lists_and_drops_views() {

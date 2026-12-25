@@ -7,12 +7,15 @@ use std::sync::Arc;
 use krishiv_common::error::{ErrorClass, KrishivError};
 
 use super::test_server::{Reply, Seen, Server, serve};
-use super::{RestCaller, RestClient, RestConfig};
+use super::{RestCaller, RestClient, RestConfig, ViewWrite};
 use crate::location::RemoteLocationPolicy;
 
 const VIEWS: &str = r#"{"defaults": {}, "overrides": {}, "endpoints": [
     "GET /v1/{prefix}/namespaces/{namespace}/views",
     "GET /v1/{prefix}/namespaces/{namespace}/views/{view}",
+    "POST /v1/{prefix}/namespaces/{namespace}/views",
+    "POST /v1/{prefix}/namespaces/{namespace}/views/{view}",
+    "POST /v1/{prefix}/views/rename",
     "DELETE /v1/{prefix}/namespaces/{namespace}/views/{view}"]}"#;
 
 fn client(server: &Server) -> RestClient {
@@ -142,4 +145,110 @@ fn a_failed_drop_is_sent_once() {
         .unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::KrishivCatalogFailure);
     assert_eq!(calls(&server, "DELETE"), 1);
+}
+
+/// A server with every view endpoint that answers each `POST` with `reply`.
+fn writes(reply: impl Fn() -> Reply + Send + 'static) -> Server {
+    serve(move |r| match (r.method.as_str(), path(r)) {
+        (_, "/v1/config") => Reply::Json(200, VIEWS.to_owned()),
+        ("POST", _) => reply(),
+        _ => missing("NoSuchViewException"),
+    })
+}
+
+fn failed(status: u16) -> Reply {
+    Reply::Json(
+        status,
+        format!(r#"{{"error": {{"message": "no", "type": "X", "code": {status}}}}}"#),
+    )
+}
+
+#[test]
+fn a_view_write_answers_what_became_of_it() {
+    let who = RestCaller::server();
+    let body = serde_json::json!({"name": "v"});
+    let outcome = |reply: fn() -> Reply| {
+        let server = writes(reply);
+        let c = client(&server);
+        let done = [
+            c.create_view_as(&who, &db(), "v", &body).unwrap(),
+            c.commit_view_as(&who, &db(), "v", &body).unwrap(),
+            c.rename_view_as(&who, (&db(), "v"), (&db(), "w")).unwrap(),
+        ];
+        // An unknown outcome is the caller's to settle: nothing is sent twice here.
+        assert_eq!(calls(&server, "POST"), 3);
+        done
+    };
+    assert!(
+        outcome(|| Reply::Json(200, view("s3://b/v")))
+            .iter()
+            .all(|o| matches!(o, ViewWrite::Done))
+    );
+    assert!(
+        outcome(|| failed(409))
+            .iter()
+            .all(|o| matches!(o, ViewWrite::Conflict))
+    );
+    for status in [500, 502, 504] {
+        let server = writes(move || failed(status));
+        let got = client(&server).commit_view_as(&who, &db(), "v", &body);
+        assert!(matches!(got, Ok(ViewWrite::Unknown(_))), "{status}");
+        assert_eq!(calls(&server, "POST"), 1, "{status}");
+    }
+}
+
+#[test]
+fn a_view_write_names_the_view_and_a_missing_one_is_told() {
+    let who = RestCaller::server();
+    let server = writes(|| missing("NoSuchViewException"));
+    let c = client(&server);
+    let body = serde_json::json!({"updates": []});
+    assert!(matches!(
+        c.commit_view_as(&who, &db(), "v", &body),
+        Ok(ViewWrite::Missing)
+    ));
+    assert!(matches!(
+        c.rename_view_as(&who, (&db(), "v"), (&db(), "w")),
+        Ok(ViewWrite::Missing)
+    ));
+    let posts: Vec<_> = server
+        .seen()
+        .into_iter()
+        .filter(|r| r.method == "POST")
+        .collect();
+    assert_eq!(path(&posts[0]), "/v1/namespaces/db/views/v");
+    assert_eq!(path(&posts[1]), "/v1/views/rename");
+    let sent: serde_json::Value = serde_json::from_slice(posts[1].body.as_ref()).unwrap();
+    assert_eq!(
+        sent,
+        serde_json::json!({
+            "source": {"namespace": ["db"], "name": "v"},
+            "destination": {"namespace": ["db"], "name": "w"},
+        })
+    );
+}
+
+#[test]
+fn a_server_without_the_write_endpoints_is_not_asked() {
+    let server = serve(|r| match path(r) {
+        "/v1/config" => Reply::Json(
+            200,
+            r#"{"endpoints": ["GET /v1/{prefix}/namespaces/{namespace}/views"]}"#.to_owned(),
+        ),
+        _ => failed(500),
+    });
+    let c = client(&server);
+    let who = RestCaller::server();
+    let body = serde_json::json!({});
+    for got in [
+        c.create_view_as(&who, &db(), "v", &body),
+        c.commit_view_as(&who, &db(), "v", &body),
+        c.rename_view_as(&who, (&db(), "v"), (&db(), "w")),
+    ] {
+        let Err(e) = got else {
+            panic!("the write was sent");
+        };
+        assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    }
+    assert_eq!(calls(&server, "POST"), 0);
 }

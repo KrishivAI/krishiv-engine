@@ -45,7 +45,7 @@ use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, CatalogCapabilities, CatalogSoftDelete, CatalogWrite, CreateMode,
     DroppedKind, DroppedObject, NameForm, NamespaceChange, NamespaceInfo, Securable, StoredView,
-    TableChange, TableIdent, TableInfo, TableMeta, ViewCatalog,
+    TableChange, TableIdent, TableInfo, TableMeta, ViewCatalog, ViewDraft,
 };
 
 use crate::auth::{InboundCredential, Method};
@@ -373,6 +373,42 @@ pub trait CallerViews: Send + Sync {
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
     ) -> BoxFuture<'a, Result<bool, KrishivError>>;
+
+    /// As [`ViewCatalog::create_view`], for `caller`, with what the statement reads and writes with.
+    fn create_view<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        draft: &'a ViewDraft,
+        inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>>;
+
+    /// As [`ViewCatalog::replace_view`], for `caller`.
+    fn replace_view<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        draft: &'a ViewDraft,
+        inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>>;
+
+    /// As [`ViewCatalog::alter_view_properties`], for `caller`.
+    fn alter_view_properties<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        set: &'a BTreeMap<String, String>,
+        unset: &'a [String],
+        inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>>;
+
+    /// As [`ViewCatalog::rename_view`], for `caller`.
+    fn rename_view<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        from: &'a TableIdent,
+        to: &'a TableIdent,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>>;
 }
 
 /// The write half of a declared catalog (UC-8), with the caller of each call: the part of
@@ -649,6 +685,58 @@ impl CallerViews for ServerIdentity {
     ) -> BoxFuture<'a, Result<bool, KrishivError>> {
         match self.0.as_views() {
             Some(views) => views.drop_view(id),
+            None => Box::pin(std::future::ready(Err(no_views(self.0.name())))),
+        }
+    }
+
+    fn create_view<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        draft: &'a ViewDraft,
+        _inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        match self.0.as_views() {
+            Some(views) => views.create_view(id, draft),
+            None => Box::pin(std::future::ready(Err(no_views(self.0.name())))),
+        }
+    }
+
+    fn replace_view<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        draft: &'a ViewDraft,
+        _inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        match self.0.as_views() {
+            Some(views) => views.replace_view(id, draft),
+            None => Box::pin(std::future::ready(Err(no_views(self.0.name())))),
+        }
+    }
+
+    fn alter_view_properties<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        set: &'a BTreeMap<String, String>,
+        unset: &'a [String],
+        _inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        match self.0.as_views() {
+            Some(views) => views.alter_view_properties(id, set, unset),
+            None => Box::pin(std::future::ready(Err(no_views(self.0.name())))),
+        }
+    }
+
+    fn rename_view<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        from: &'a TableIdent,
+        to: &'a TableIdent,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        match self.0.as_views() {
+            Some(views) => views.rename_view(from, to),
             None => Box::pin(std::future::ready(Err(no_views(self.0.name())))),
         }
     }
@@ -1336,6 +1424,75 @@ impl ViewCatalog for DeclaredCatalog {
             let catalog = self.0.catalog()?;
             match catalog.as_views() {
                 Some(views) => views.drop_view(&self.1, id).await,
+                None => Err(no_views(&self.0.decl.name)),
+            }
+        })
+    }
+
+    fn create_view<'a>(
+        &'a self,
+        id: &'a TableIdent,
+        draft: &'a ViewDraft,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            match catalog.as_views() {
+                Some(views) => {
+                    views
+                        .create_view(&self.1, id, draft, self.inputs_of(id)?)
+                        .await
+                }
+                None => Err(no_views(&self.0.decl.name)),
+            }
+        })
+    }
+
+    fn replace_view<'a>(
+        &'a self,
+        id: &'a TableIdent,
+        draft: &'a ViewDraft,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            match catalog.as_views() {
+                Some(views) => {
+                    views
+                        .replace_view(&self.1, id, draft, self.inputs_of(id)?)
+                        .await
+                }
+                None => Err(no_views(&self.0.decl.name)),
+            }
+        })
+    }
+
+    fn alter_view_properties<'a>(
+        &'a self,
+        id: &'a TableIdent,
+        set: &'a BTreeMap<String, String>,
+        unset: &'a [String],
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            match catalog.as_views() {
+                Some(views) => {
+                    views
+                        .alter_view_properties(&self.1, id, set, unset, self.inputs_of(id)?)
+                        .await
+                }
+                None => Err(no_views(&self.0.decl.name)),
+            }
+        })
+    }
+
+    fn rename_view<'a>(
+        &'a self,
+        from: &'a TableIdent,
+        to: &'a TableIdent,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            match catalog.as_views() {
+                Some(views) => views.rename_view(&self.1, from, to).await,
                 None => Err(no_views(&self.0.decl.name)),
             }
         })

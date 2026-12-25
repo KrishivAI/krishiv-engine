@@ -21,7 +21,7 @@ use super::view_tests::GOLDEN;
 use crate::iceberg_sql::IcebergSqlCatalog;
 
 /// Where the golden run kept its warehouse.
-const WAREHOUSE: &str = "/tmp/view-wh";
+pub(super) const WAREHOUSE: &str = "/tmp/view-wh";
 
 /// The golden cases a reader of views answers; the others create, replace, alter or rename one.
 const CASES: &[&str] = &[
@@ -97,18 +97,18 @@ fn table(columns: Vec<(&str, ArrayRef)>) -> RecordBatch {
 }
 
 /// The catalog `cat` of the golden run: `cat.db.t`, `cat.db2.t` and the views installed so far.
-struct World {
-    dir: tempfile::TempDir,
-    session: Session,
+pub(super) struct World {
+    pub(super) dir: tempfile::TempDir,
+    pub(super) session: Session,
 }
 
 impl World {
     fn new() -> Self {
-        Self::with_settings(&[])
+        Self::with_settings(|_| Vec::new())
     }
 
-    /// The catalog declared with the settings `more` besides its type and URI.
-    fn with_settings(more: &[(&str, &str)]) -> Self {
+    /// The same catalog declared with the further settings `more` gives for its directory.
+    pub(super) fn with_settings(more: impl Fn(&Path) -> Vec<(&'static str, String)>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path();
         let file = IcebergSqlCatalog::open("cat", "cat", &path.join("catalog.db")).unwrap();
@@ -130,18 +130,18 @@ impl World {
         connection(path)
             .execute_batch("ALTER TABLE iceberg_tables ADD COLUMN iceberg_type VARCHAR(5)")
             .unwrap();
-        let uri = uri(path);
         let mut settings = vec![
-            ("krishiv.catalog.cat.type", "sql"),
-            ("krishiv.catalog.cat.uri", uri.as_str()),
+            ("krishiv.catalog.cat.type", "sql".to_owned()),
+            ("krishiv.catalog.cat.uri", uri(path)),
         ];
-        settings.extend(more);
+        settings.extend(more(path));
+        let settings: Vec<_> = settings.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let session = session(DeclMode::Embedded, &settings, &[]);
         Self { dir, session }
     }
 
     /// Leaves exactly the views of `views` (`db.v` → document) in the catalog.
-    fn install(&self, views: &Value) {
+    pub(super) fn install(&self, views: &Value) {
         let path = self.dir.path();
         let db = connection(path);
         db.execute("DELETE FROM iceberg_tables WHERE iceberg_type = 'VIEW'", [])
@@ -164,7 +164,7 @@ impl World {
     }
 
     /// Does to `cat.db.t` what the golden run's DDL step did, as another writer would.
-    fn change_table(&self, sql: &str) {
+    pub(super) fn change_table(&self, sql: &str) {
         let (a, b) = (ints(&[1, 2]), strings(&["x", "y"]));
         let db = connection(self.dir.path());
         let batch = match sql {
@@ -202,7 +202,7 @@ impl World {
     }
 
     /// The rows of `sql` as the golden file prints them, with its warehouse path.
-    fn answer(&self, sql: &str) -> Answer {
+    pub(super) fn answer(&self, sql: &str) -> Answer {
         let batches = match run(&self.session, sql) {
             Ok(batches) => batches,
             Err(e) => return Answer::Error(class(&e).to_owned(), e.to_string()),
@@ -231,7 +231,7 @@ impl World {
     }
 }
 
-fn connection(dir: &Path) -> rusqlite::Connection {
+pub(super) fn connection(dir: &Path) -> rusqlite::Connection {
     rusqlite::Connection::open(dir.join("catalog.db")).unwrap()
 }
 
@@ -294,7 +294,7 @@ fn nested_cell(column: &ArrayRef, row: usize) -> String {
 }
 
 #[derive(Debug, PartialEq)]
-enum Answer {
+pub(super) enum Answer {
     /// Column names (absent when no batch came back) and rows.
     Rows(Option<Vec<String>>, Vec<Vec<Option<String>>>),
     /// Error class and message.
@@ -302,7 +302,7 @@ enum Answer {
 }
 
 /// What the golden step answered. The class is the empty string where Spark's error had none.
-fn expected(step: &Value) -> Answer {
+pub(super) fn expected(step: &Value) -> Answer {
     if let Some(error) = step.get("error") {
         let text = |key: &str| error[key].as_str().unwrap_or_default().to_owned();
         return Answer::Error(text("condition"), text("message"));
@@ -326,7 +326,7 @@ fn expected(step: &Value) -> Answer {
     )
 }
 
-fn same(expected: &Answer, got: &Answer) -> bool {
+pub(super) fn same(expected: &Answer, got: &Answer) -> bool {
     match (expected, got) {
         (Answer::Rows(names, rows), Answer::Rows(got_names, got_rows)) => {
             rows == got_rows && (got_names.is_none() || names == got_names)
@@ -392,6 +392,12 @@ fn a_view_is_dropped_only_from_a_catalog_declared_with_write() {
         .flat_map(|case| case["steps"].as_array().unwrap())
         .find_map(|step| step.get("views").filter(|v| v.get("db.v").is_some()))
         .unwrap();
+    let option_write = |value: Option<&str>| -> Vec<(&'static str, String)> {
+        value
+            .map(|v| ("krishiv.catalog.cat.option.write", v.to_owned()))
+            .into_iter()
+            .collect()
+    };
     let stored = |world: &World| -> i64 {
         connection(world.dir.path())
             .query_row(
@@ -401,16 +407,16 @@ fn a_view_is_dropped_only_from_a_catalog_declared_with_write() {
             )
             .unwrap()
     };
-    for more in [&[][..], &[("krishiv.catalog.cat.option.write", "false")]] {
-        let world = World::with_settings(more);
+    for write in [None, Some("false")] {
+        let world = World::with_settings(|_| option_write(write));
         world.install(views);
         let Answer::Error(class, text) = world.answer("DROP VIEW cat.db.v") else {
-            panic!("dropped with {more:?}");
+            panic!("dropped with option.write = {write:?}");
         };
         assert_eq!(class, "KRISHIV_UNSUPPORTED_FEATURE", "{text}");
         assert_eq!(stored(&world), 1);
     }
-    let world = World::with_settings(&[("krishiv.catalog.cat.option.write", "true")]);
+    let world = World::with_settings(|_| option_write(Some("true")));
     world.install(views);
     if let Answer::Error(class, text) = world.answer("DROP VIEW cat.db.v") {
         panic!("{class}: {text}");

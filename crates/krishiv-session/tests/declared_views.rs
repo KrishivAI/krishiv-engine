@@ -15,7 +15,7 @@ use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, CatalogWrite, CreateMode, NameForm, NamespaceChange, NamespaceInfo,
     PolicyVersion, StoredView, TableChange, TableColumn, TableIdent, TableInfo, TableKind,
-    TableMeta, ViewCatalog, ViewText,
+    TableMeta, ViewCatalog, ViewDraft, ViewText,
 };
 use krishiv_session::auth::{Role, RolePolicy};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
@@ -140,6 +140,39 @@ impl ViewCatalog for Lake {
         Box::pin(async move {
             Ok(id.namespace == ["db"] && self.0.views.lock().unwrap().remove(&id.name).is_some())
         })
+    }
+
+    fn create_view<'a>(
+        &'a self,
+        _id: &'a TableIdent,
+        _draft: &'a ViewDraft,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        unreachable!("no test writes a view here")
+    }
+
+    fn replace_view<'a>(
+        &'a self,
+        _id: &'a TableIdent,
+        _draft: &'a ViewDraft,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        unreachable!("no test writes a view here")
+    }
+
+    fn alter_view_properties<'a>(
+        &'a self,
+        _id: &'a TableIdent,
+        _set: &'a BTreeMap<String, String>,
+        _unset: &'a [String],
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        unreachable!("no test writes a view here")
+    }
+
+    fn rename_view<'a>(
+        &'a self,
+        _from: &'a TableIdent,
+        _to: &'a TableIdent,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        unreachable!("no test writes a view here")
     }
 }
 

@@ -53,6 +53,7 @@ use super::types::{self, CatalogConfig, LoadedTable, Page, StorageCredential, Ta
 use crate::location::{LocationPolicy, check_location, check_scheme};
 
 mod views;
+pub use views::ViewWrite;
 
 /// The endpoint `loadCredentials` is advertised as.
 const LOAD_CREDENTIALS: &str = "GET /v1/{prefix}/namespaces/{namespace}/tables/{table}/credentials";
