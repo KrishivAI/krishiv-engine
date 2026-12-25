@@ -34,3 +34,11 @@ docstring), delete the `*.crc` files, and replace `changelog/wh/`.
 columns only, and its vectorized reader refuses the shredded files it writes. Regenerate with
 `tests/scripts/gen_iceberg_variant_goldens.py` (command in its docstring), delete the `*.crc` files, and replace
 `variant/wh/`.
+
+`cherrypick/` (P4, ice-procedures): `cherrypick_snapshot` and `publish_changes`. `cherrypick-spark-<version>.json` holds,
+per scenario, the refs, snapshots and rows before the first `CALL`, then for each statement its result or error and the
+state after it; snapshot ids are written `S1`, `S2`, … `before/<scenario>/` is the table before the first `CALL`, from
+the 4.1.0 run. `iceberg_v0/cherrypick_golden_tests.rs` replays the 4.1.0 file. The other two are for comparison: 4.0.0
+gives the same results, 3.5.9 other errors for missing, NULL, uncastable and extra arguments. Regenerate with
+`tests/scripts/gen_iceberg_cherrypick_goldens.py` (command in its docstring), delete the `*.crc` files, and replace
+`cherrypick/`.

@@ -4,6 +4,7 @@
 //! parameter lists in Java's order; `expire_snapshots` (`expire.rs`), `remove_orphan_files` and
 //! `rewrite_manifests` (`rewrite_manifests.rs`) run here, `rewrite_data_files` in the session;
 //! the procedures that move `main` or a branch, and `ancestors_of`, change refs only (`refs.rs`);
+//! `cherrypick_snapshot` and `publish_changes` do so too, or copy the snapshot (`cherrypick.rs`);
 //! a name outside this build is refused.
 
 use std::fmt;
@@ -22,6 +23,7 @@ use krishiv_plan::procedure::{
 use super::sink::io_clock;
 use super::table::IcebergTable;
 
+pub(crate) mod cherrypick;
 pub(crate) mod expire;
 pub(crate) mod orphans;
 pub(crate) mod paths;
@@ -140,6 +142,9 @@ const ROLLBACK_TO_SNAPSHOT: &[ProcedureParameter] =
     &[req("table", T::String), req("snapshot_id", T::Long)];
 const ROLLBACK_TO_TIMESTAMP: &[ProcedureParameter] =
     &[req("table", T::String), req("timestamp", T::Timestamp)];
+const CHERRYPICK_SNAPSHOT: &[ProcedureParameter] =
+    &[req("table", T::String), req("snapshot_id", T::Long)];
+const PUBLISH_CHANGES: &[ProcedureParameter] = &[req("table", T::String), req("wap_id", T::String)];
 const ANCESTORS_OF: &[ProcedureParameter] = &[req("table", T::String), opt("snapshot_id", T::Long)];
 
 /// Spark's candidate order of each procedure's parameter names (`Seq(..).toSet.toSeq` in Scala
@@ -178,7 +183,7 @@ const REMOVE_ORPHAN_FILES_ORDER: &[&str] = &[
 ];
 
 /// The procedures of an Iceberg catalog's `system` namespace.
-const NAMES: [&str; 10] = [
+const NAMES: [&str; 12] = [
     "expire_snapshots",
     "rewrite_manifests",
     "rewrite_data_files",
@@ -188,6 +193,8 @@ const NAMES: [&str; 10] = [
     "rollback_to_snapshot",
     "rollback_to_timestamp",
     "ancestors_of",
+    "cherrypick_snapshot",
+    "publish_changes",
     ALTER_REFS,
 ];
 
@@ -259,6 +266,8 @@ impl Procedure for Maintenance {
             "rollback_to_snapshot" => ROLLBACK_TO_SNAPSHOT,
             "rollback_to_timestamp" => ROLLBACK_TO_TIMESTAMP,
             "ancestors_of" => ANCESTORS_OF,
+            "cherrypick_snapshot" => CHERRYPICK_SNAPSHOT,
+            "publish_changes" => PUBLISH_CHANGES,
             ALTER_REFS => ALTER_REFS_PARAMETERS,
             _ => REMOVE_ORPHAN_FILES,
         }
@@ -315,6 +324,7 @@ impl Procedure for Maintenance {
                 }
                 "remove_orphan_files" => self.orphans(table, &args, ctx.memory.as_ref()).await,
                 "ancestors_of" => self.ancestors(table, &args).await,
+                "cherrypick_snapshot" | "publish_changes" => self.cherry_pick(table, &args).await,
                 ALTER_REFS => self.alter_refs(table, &args).await,
                 "fast_forward"
                 | "set_current_snapshot"
@@ -348,6 +358,49 @@ impl Maintenance {
             vec![
                 Arc::new(Int64Array::from(ids)),
                 Arc::new(Int64Array::from(times)),
+            ],
+        )
+    }
+
+    /// `cherrypick_snapshot` and `publish_changes`: one row, the picked snapshot and `main`'s
+    /// current one after it.
+    async fn cherry_pick(
+        &self,
+        table: &str,
+        args: &[ProcedureValue],
+    ) -> Result<RecordBatch, KrishivError> {
+        let unset = |parameter: &str| -> KrishivError {
+            KrishivIcebergProcedureArgument {
+                message: format!("Parameter '{parameter}' is not set"),
+            }
+            .into()
+        };
+        let given = match (self.name, args.get(1)) {
+            (_, Some(v @ (ProcedureValue::Long(_) | ProcedureValue::String(_)))) => v,
+            ("publish_changes", _) => return Err(unset("wap_id")),
+            _ => return Err(unset("snapshot_id")),
+        };
+        let t = self.tables.open(table).await?;
+        let (committer, io, clock) = t.maintenance_parts(io_clock)?;
+        let cx = super::commit::CommitContext {
+            io: &io,
+            clock: clock.as_ref(),
+            max_metadata_bytes: t.max_metadata_bytes(),
+        };
+        let (source, current) = match given {
+            ProcedureValue::Long(id) => cherrypick::pick(committer.as_ref(), cx, *id).await?,
+            ProcedureValue::String(id) => cherrypick::publish(committer.as_ref(), cx, id).await?,
+            _ => return Err(unset("snapshot_id")),
+        };
+        batch(
+            self.name,
+            vec![
+                Field::new("source_snapshot_id", DataType::Int64, false),
+                Field::new("current_snapshot_id", DataType::Int64, false),
+            ],
+            vec![
+                Arc::new(Int64Array::from(vec![source])),
+                Arc::new(Int64Array::from(vec![current])),
             ],
         )
     }

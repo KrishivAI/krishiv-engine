@@ -246,6 +246,9 @@ pub(crate) struct Validation {
     /// rows of the same files. The commit loop's caller then checks again and resolves on the
     /// new head. An append resolves nothing and leaves it off.
     pub(crate) own_conflicts: bool,
+    /// A picked snapshot (`maintenance/cherrypick.rs`): checked against each rebase's metadata
+    /// in place of the checks above.
+    pub(crate) cherry_pick: Option<super::maintenance::cherrypick::Pick>,
 }
 
 impl Default for Validation {
@@ -275,6 +278,7 @@ impl Validation {
             staged_schema_id: None,
             own_mark: None,
             own_conflicts: false,
+            cherry_pick: None,
         }
     }
 
@@ -343,6 +347,7 @@ impl Validation {
             || self.added_dvs()
             || self.removed()
             || self.new_deletes()
+            || self.cherry_pick.is_some()
     }
 
     /// Whether an intervening snapshot of `op` must be read for `content`.
@@ -989,6 +994,10 @@ pub(crate) async fn validate(
 ) -> Result<Option<Fired>, KrishivError> {
     if !v.runs() {
         return Ok(None);
+    }
+    // A cherry-pick has no other check, and its errors end the commit.
+    if let Some(pick) = &v.cherry_pick {
+        return pick.check(io, m, max_bytes).await.map(|()| None);
     }
     let parent_of = |id: i64| m.snapshot_by_id(id).map(|s| s.parent_snapshot_id());
     let walked = match walk(head, s0, v.max_intervening, parent_of) {
