@@ -1087,7 +1087,7 @@ impl Resolver<'_> {
                 } else if is_builtin_entry(&entry)
                     && let Some(at) = options_index(entry.id.name(), n)
                     && n > at
-                    && let Some(pairs) = literal_map_pairs(&kids[at].expr)
+                    && let Some(pairs) = self.options_pairs(entry.id.name(), &kids[at], e.origin)?
                 {
                     // A `map('k', 'v', ...)` of string literals is the
                     // options literal Spark's `convertToMapData` reads at
