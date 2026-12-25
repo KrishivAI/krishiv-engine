@@ -43,15 +43,42 @@ pub(crate) mod store;
 pub type DatasetName = Vec<String>;
 
 /// What identifies a pipeline, by the surface that deploys it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// It has no equality: two spellings of one `storage` URI name one pipeline,
+/// so keys are compared only in their parsed form.
+///
+/// `Debug` writes the scheme and length of a `storage` URI, which can hold a
+/// password or a signature.
+#[derive(Clone)]
 #[non_exhaustive]
 pub enum PipelineKey {
-    /// The `storage` URI of a Spark Declarative Pipelines run.
+    /// The `storage` URI of a Spark Declarative Pipelines run, as sent.
     Storage(String),
     /// An explicit name, unique in its catalog namespace.
     Name(String),
     /// The id of a pipeline that exists, as its status shows it. A deploy takes one of the others.
     Id(String),
+}
+
+impl fmt::Debug for PipelineKey {
+    // A storage URI may hold a credential, so only its scheme and length are printed.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Storage(uri) => {
+                let scheme = uri
+                    .split_once("://")
+                    .map(|(scheme, _)| scheme)
+                    .filter(|s| {
+                        s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
+                    })
+                    .unwrap_or("?");
+                write!(f, "Storage({scheme}, {} bytes)", uri.len())
+            }
+            Self::Name(name) => f.debug_tuple("Name").field(name).finish(),
+            Self::Id(id) => f.debug_tuple("Id").field(id).finish(),
+        }
+    }
 }
 
 /// The surface a deploy came from. It selects the default for a changed member.
@@ -644,5 +671,23 @@ mod tests {
         // The bytes of the relation, as a derived `Debug` would list them.
         assert!(!text.contains("104, 117"), "{text}");
         assert!(text.contains("token"), "{text}");
+    }
+
+    #[test]
+    fn debug_of_a_storage_key_writes_only_the_scheme() {
+        for (uri, scheme) in [
+            ("s3://user:hunter2@bucket/p", "s3"),
+            ("abfss://c@a.dfs.core.windows.net/p?sig=hunter2", "abfss"),
+            ("user:hunter2@bucket/p", "?"),
+            ("hunter2@x://bucket", "?"),
+        ] {
+            let request = RunRequest::new(PipelineKey::Storage(uri.to_owned()), RunTrigger::Manual);
+            let text = format!("{request:?}");
+            assert!(!text.contains("hunter2"), "{text}");
+            assert!(
+                text.contains(&format!("Storage({scheme}, {} bytes)", uri.len())),
+                "{text}"
+            );
+        }
     }
 }
