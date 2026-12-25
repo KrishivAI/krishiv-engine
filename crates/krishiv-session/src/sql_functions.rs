@@ -214,7 +214,7 @@ pub(crate) struct FunctionMap {
 impl FunctionMap {
     /// The function `name`.
     pub(crate) fn get(&self, name: &str) -> Option<&Entry> {
-        self.entries.get(&name.to_lowercase())
+        self.entries.get(&krishiv_types::fold_name(name))
     }
 
     /// The defined functions' names, sorted (lower case).
@@ -234,14 +234,17 @@ impl FunctionMap {
     /// This map without `name`, at the next version.
     fn without(&self, name: &str) -> Self {
         let mut next = self.clone();
-        next.entries.remove(&name.to_lowercase());
+        next.entries.remove(&krishiv_types::fold_name(name));
         next.version += 1;
         next
     }
 
     /// Whether the session dropped the built-in table function `name`.
     pub(crate) fn dropped_table(&self, name: &str) -> bool {
-        !self.dropped_tables.is_empty() && self.dropped_tables.contains(&name.to_lowercase())
+        !self.dropped_tables.is_empty()
+            && self
+                .dropped_tables
+                .contains(&krishiv_types::fold_name(name))
     }
 
     /// The version: how many changes the session has made.
@@ -290,7 +293,7 @@ impl SqlFunctions {
     pub(crate) fn drop_table_function(&self, name: &str) {
         let mut map = self.map.write().unwrap_or_else(PoisonError::into_inner);
         let mut next = (**map).clone();
-        next.dropped_tables.insert(name.to_lowercase());
+        next.dropped_tables.insert(krishiv_types::fold_name(name));
         next.version += 1;
         *map = Arc::new(next);
     }
@@ -1370,7 +1373,7 @@ impl QueryFunctions {
     ) -> BTreeSet<String> {
         self.temporary_calls(plan, profile)
             .iter()
-            .map(|name| name.to_lowercase())
+            .map(|name| krishiv_types::fold_name(name))
             .collect()
     }
 
@@ -1382,7 +1385,7 @@ impl QueryFunctions {
         name: &str,
         profile: SparkProfile,
     ) -> bool {
-        let name = name.to_lowercase();
+        let name = krishiv_types::fold_name(name);
         called.contains(&name)
             && (self.temporary_answers(&[], &name, false, profile)
                 || self.temporary_answers(&[], &name, true, profile))
@@ -1479,7 +1482,7 @@ impl FunctionRegistry for QueryFunctions {
         // `system.session.f`, as session UDFs do; stored ones under their
         // namespace (`default.f`, `spark_catalog.default.f`), and a bare
         // name after the temporary ones, in the current namespace.
-        let lower: Vec<String> = name.iter().map(|p| p.to_lowercase()).collect();
+        let lower: Vec<String> = name.iter().map(|p| krishiv_types::fold_name(p)).collect();
         let ns = |i: usize| fold(&name[i], self.case_sensitive);
         let temporary = |f: &String| {
             self.map
@@ -1620,7 +1623,7 @@ fn fold(namespace: &str, case_sensitive: bool) -> String {
     if case_sensitive {
         namespace.to_owned()
     } else {
-        namespace.to_lowercase()
+        krishiv_types::fold_name(namespace)
     }
 }
 

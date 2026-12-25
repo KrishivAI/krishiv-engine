@@ -18,6 +18,7 @@ use krishiv_types::batch::Batch;
 
 use crate::admission::Permit;
 use crate::session::SessionState;
+use krishiv_exec::planner::{TableWriteOutcome, WRITE_OUTCOME_METRIC, WRITE_TABLE_UUID_METRIC};
 
 /// The counters a query-end fold attributes, and when the query started:
 /// read at query start so the fold records the deltas. Bytes read and
@@ -34,6 +35,8 @@ pub(crate) struct QueryStart {
     files_written: u64,
     /// The statement's clock, which keeps how far runs counted its reads.
     planning: Arc<crate::session::PlanningClock>,
+    /// The table the plan writes, whose sink reports what it did.
+    writes: Option<(crate::events::Wrote, Option<String>)>,
 }
 
 impl Drop for QueryStart {
@@ -41,6 +44,29 @@ impl Drop for QueryStart {
         self.planning
             .count_bytes(IoCounters::get(&self.io.counters().bytes_read));
     }
+}
+
+/// What the sink of a write to `target` reported, if it did.
+fn written(
+    metrics: &krishiv_exec::QueryMetrics,
+    (target, location): (crate::events::Wrote, Option<String>),
+) -> Option<crate::events::Written> {
+    let text = |name: &str| {
+        metrics
+            .operators
+            .values()
+            .flat_map(|e| e.extra.iter())
+            .find_map(|(n, v)| match v {
+                krishiv_exec::Metric::Text(t) if n == name => Some(t.as_str()),
+                _ => None,
+            })
+    };
+    Some(crate::events::Written {
+        target,
+        outcome: TableWriteOutcome::from_metric_json(text(WRITE_OUTCOME_METRIC)?)?,
+        table_uuid: text(WRITE_TABLE_UUID_METRIC).map(str::to_owned),
+        location,
+    })
 }
 
 impl QueryStart {
@@ -53,23 +79,31 @@ impl QueryStart {
     /// env stopped counting (`planning`), so the analysis' and planning's reads are the run's.
     pub(crate) fn capture(
         state: &SessionState,
-        io: &krishiv_io::IoContext,
-        planning: &Arc<crate::session::PlanningClock>,
+        env: &crate::session::QueryEnv,
+        physical: &krishiv_exec::planner::PhysicalPlan,
     ) -> Self {
         let totals = state.io.totals();
-        let own = io.counters();
+        let own = env.io.counters();
         Self {
             started: Instant::now(),
-            io: io.clone(),
+            io: env.io.clone(),
             arbitration: state.runtime.memory_tree.stats(),
             cache_hits: IoCounters::get(&totals.cache_hits),
             cache_misses: IoCounters::get(&totals.cache_misses),
-            bytes_read: planning
+            bytes_read: env
+                .planning
                 .bytes_counted()
                 .min(IoCounters::get(&own.bytes_read)),
             bytes_written: IoCounters::get(&own.bytes_written),
             files_written: IoCounters::get(&own.files_written),
-            planning: Arc::clone(planning),
+            planning: Arc::clone(&env.planning),
+            writes: match physical.root() {
+                krishiv_exec::physical::PhysNode::TableWrite { request, table, .. } => Some((
+                    crate::events::Wrote::of_request(request.table_name()),
+                    env.catalog.write_location(table),
+                )),
+                _ => None,
+            },
         }
     }
 
@@ -135,6 +169,7 @@ impl QueryStart {
                 peak_memory_bytes: i64::try_from(metrics.memory.peak_reserved).unwrap_or(i64::MAX),
                 error_class: error_class.as_deref(),
                 hints: hints.filter(|_| status == Status::Succeeded),
+                wrote: self.writes.clone().and_then(|t| written(&metrics, t)),
                 // The most operators one query keeps.
                 operators: metrics
                     .operators
@@ -632,6 +667,11 @@ impl Admitted {
             permit,
             armed: true,
         }
+    }
+
+    /// The id of its `system.queries` row.
+    pub(crate) fn log_id(&self) -> &str {
+        &self.log_id
     }
 
     /// The row id and the permit, for the run that now owns them.

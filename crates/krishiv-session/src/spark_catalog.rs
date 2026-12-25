@@ -240,7 +240,7 @@ impl Catalog<'_> {
         if self.case_sensitive() {
             s.to_owned()
         } else {
-            s.to_lowercase()
+            krishiv_types::fold_name(s)
         }
     }
 
@@ -1125,10 +1125,10 @@ impl Catalog<'_> {
         // `f` is a built-in, a temporary or a stored function of the current namespace; `db.f` and
         // `spark_catalog.db.f` name a stored function of that namespace only.
         let (database, last) = match p.as_slice() {
-            [f] => (None, f.to_lowercase()),
-            [db, f] => (Some(db.as_str()), f.to_lowercase()),
+            [f] => (None, krishiv_types::fold_name(f)),
+            [db, f] => (Some(db.as_str()), krishiv_types::fold_name(f)),
             [cat, db, f] if cat.eq_ignore_ascii_case(crate::catalog::CATALOG) => {
-                (Some(db.as_str()), f.to_lowercase())
+                (Some(db.as_str()), krishiv_types::fold_name(f))
             }
             _ => {
                 self.refuse_nested_object(&p)?;
@@ -1172,10 +1172,12 @@ impl Catalog<'_> {
         if !builtin && !space.eq_ignore_ascii_case("session") {
             return None;
         }
-        let last = last.to_lowercase();
+        let last = krishiv_types::fold_name(last);
         self.functions_tagged(&self.current_database(), None)
             .into_iter()
-            .find(|(f, b)| *b == builtin && f.is_temporary && f.name.to_lowercase() == last)
+            .find(|(f, b)| {
+                *b == builtin && f.is_temporary && krishiv_types::fold_name(&f.name) == last
+            })
             .map(|(mut f, _)| {
                 f.name.clone_from(&p[0]);
                 f
@@ -1191,7 +1193,7 @@ impl Catalog<'_> {
             .functions()
             .in_namespace(db)
             .into_iter()
-            .find(|f| f.to_lowercase() == last)
+            .find(|f| krishiv_types::fold_name(f) == last)
             .map(|f| Function {
                 name: f,
                 catalog: Some(crate::catalog::CATALOG.to_owned()),

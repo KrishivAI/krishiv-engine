@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_exec::planner::TableProvider;
+use krishiv_exec::planner::{TableIdentity, TableProvider};
 use krishiv_exec::{
     FilterPushdown, GlobalState, LocalState, PushedFilter, RuntimeFilters, ScanPushdown,
     ScanPushdowns, Source, SourceRows, TaskContext,
@@ -49,6 +49,11 @@ impl TableProvider for ChangeFeedTable {
         Ok(Arc::new(ChangeScan {
             feed: self.feed.clone(),
         }))
+    }
+
+    /// The table at the last version the feed reads.
+    fn identity(&self) -> Option<TableIdentity> {
+        Some(self.feed.identity())
     }
 }
 

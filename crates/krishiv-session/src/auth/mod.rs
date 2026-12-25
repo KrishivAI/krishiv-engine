@@ -44,6 +44,7 @@ mod mtls;
 #[cfg(feature = "oidc")]
 mod oidc;
 mod oidc_config;
+mod platform_tag;
 mod principals;
 mod program;
 mod roles;
@@ -89,6 +90,9 @@ pub use impersonation::{ActAs, ActAsHint, Denial, ImpersonationConfig, is_name};
 pub use jose::Alg;
 pub use mtls::{ClientCertificates, MtlsConfig, PrincipalFrom};
 pub use oidc_config::OidcConfig;
+pub use platform_tag::{
+    PLATFORM_TAG_HEADER, PlatformTagRequest, PlatformTags, is_platform_reserved, refuse_other_tag,
+};
 pub use principals::{ImpersonationTarget, PrincipalPrivilege, PrincipalRights, PrincipalTable};
 pub use program::{ConfirmedProgram, ProgramRoles};
 pub use roles::RolePolicy;
@@ -358,6 +362,9 @@ pub struct Authenticated {
     /// The program behind a certificate of a confirmed role. It has no role of its own and may only open sessions
     /// that the platform's access check confirms.
     pub program: Option<ConfirmedProgram>,
+    /// What the request's statements are booked under: the tag a service set for the end user it
+    /// acts for (ADR 0075 part C), empty otherwise. It belongs to the request, never the session.
+    pub platform_tags: PlatformTags,
 }
 
 impl Authenticated {
@@ -373,7 +380,15 @@ impl Authenticated {
             read_only: false,
             no_paths: false,
             program: None,
+            platform_tags: PlatformTags::default(),
         }
+    }
+
+    /// This result booking its statements under `tags`.
+    #[must_use]
+    pub fn with_platform_tags(mut self, tags: PlatformTags) -> Self {
+        self.platform_tags = tags;
+        self
     }
 
     /// The same caller, as the confirmed program `program`.

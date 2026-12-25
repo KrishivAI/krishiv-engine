@@ -718,6 +718,8 @@ async fn run_listeners(
     // Every client's session is built from this one and none runs in it: the console does not list it.
     let template = base.id().to_owned();
     let authenticated = auth.is_enabled();
+    // Sign-ins and impersonation decisions go to the runtime's event sinks as audit events (SN3).
+    auth.send_events_to(Arc::clone(runtime.events()));
     let auth = Arc::new(auth);
     // One denial counter for the guards and every caller's session (ADR 0046 §8).
     let denials = auth.denials();
@@ -1005,8 +1007,8 @@ async fn run_listeners(
     let (connect_done, editor_done) =
         tokio::join!(manager.close_grants(GRANT_CLOSE_LIMIT), editor_grants);
     if !(connect_done && editor_done) {
-        tracing::warn!(
-            "the platform did not confirm the close of every session's grant; those end by themselves"
+        eprintln!(
+            "warning: the platform did not confirm the close of every session's grant; those end by themselves"
         );
     }
     signals.abort();
@@ -1154,9 +1156,13 @@ fn admin_router(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    let member_id = config
+        .get(&krishiv_common::config::SERVER_MEMBER_ID)
+        .and_then(krishiv_common::config::ConfigValue::as_str)
+        .unwrap_or_default();
     let alias_guard = Arc::clone(&guard);
     let admin_v1 = krishiv_server::admin_v1::router(
-        Arc::new(session_admin),
+        Arc::new(session_admin.with_member_id(member_id)),
         Arc::clone(&guard),
         krishiv_server::admin_v1::AdminConfig::for_listener(bound.ip(), allowed_hosts),
     );

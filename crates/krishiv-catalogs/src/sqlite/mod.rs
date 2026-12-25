@@ -171,7 +171,7 @@ impl SqliteCatalog {
         if self.case_sensitive {
             text.to_owned()
         } else {
-            text.to_lowercase()
+            krishiv_types::fold_name(text)
         }
     }
 

@@ -43,6 +43,8 @@ use tonic::{Code, Request, Status};
 mod ingest;
 #[path = "service/metadata.rs"]
 mod metadata;
+#[path = "service/platform_tags.rs"]
+mod platform_tags;
 #[path = "service/prepared.rs"]
 mod prepared;
 #[path = "service/read_only.rs"]
@@ -58,6 +60,8 @@ mod updates;
 
 const OPS: &str = "flight-operator-token-0123456789abcdef";
 const OTHER: &str = "flight-other-token-0123456789abcdefgh";
+/// The service `portal`, which acts for `alice` and may name a space (`Setup::tagging`).
+const PORTAL: &str = "flight-portal-token-0123456789abcdefg";
 
 fn secret(dir: &Path, name: &str, token: &str) -> String {
     use std::os::unix::fs::PermissionsExt;
@@ -67,8 +71,9 @@ fn secret(dir: &Path, name: &str, token: &str) -> String {
     format!("file:{}", path.display())
 }
 
-/// Two operators: `ops` and `other`.
+/// Two operators, `ops` and `other`, and the service `portal`.
 fn server_auth(dir: &Path) -> Arc<ServerAuth> {
+    let p = secret(dir, "p", PORTAL);
     let o = secret(dir, "o", OPS);
     let t = secret(dir, "t", OTHER);
     let config = AuthConfig::from_settings([
@@ -78,6 +83,14 @@ fn server_auth(dir: &Path) -> Arc<ServerAuth> {
         ("krishiv.auth.tokens.t.secret", t.as_str()),
         ("krishiv.auth.tokens.t.principal", "other"),
         ("krishiv.auth.tokens.t.role", "operator"),
+        ("krishiv.auth.tokens.p.secret", p.as_str()),
+        ("krishiv.auth.tokens.p.principal", "portal"),
+        ("krishiv.auth.tokens.p.kind", "service"),
+        ("krishiv.auth.tokens.p.role", "admin"),
+        ("krishiv.auth.principals.portal.expires", "2099-01-01"),
+        ("krishiv.auth.principals.portal.privileges", "impersonate"),
+        ("krishiv.auth.principals.portal.impersonates", "alice, bob"),
+        ("krishiv.auth.principals.portal.platformTags", "space_id"),
     ])
     .expect("auth config");
     Arc::new(ServerAuth::new(&config).expect("auth"))
@@ -119,6 +132,8 @@ struct Setup {
     base: Option<Session>,
     /// The platform's session-open check (MCP-E3); none when `None`.
     gate: Option<Arc<krishiv_connect_server::auth::SessionOpenGate>>,
+    /// The server accepts act-as headers, and platform tags with them.
+    tagging: bool,
 }
 
 async fn start_with(config: FlightSqlConfig, setup: Setup) -> Harness {
@@ -129,6 +144,7 @@ async fn start_with(config: FlightSqlConfig, setup: Setup) -> Harness {
         factory,
         base,
         gate,
+        tagging,
     } = setup;
     let dir = tempfile::tempdir().expect("tempdir");
     let auth = server_auth(dir.path());
@@ -145,8 +161,13 @@ async fn start_with(config: FlightSqlConfig, setup: Setup) -> Harness {
         None => manager,
     });
     let connect_auth = || {
-        ConnectAuth::new(Arc::clone(&auth) as Arc<dyn Authenticator>)
-            .with_denials(Arc::clone(&denials))
+        let connect = ConnectAuth::new(Arc::clone(&auth) as Arc<dyn Authenticator>)
+            .with_denials(Arc::clone(&denials));
+        if tagging {
+            connect.with_impersonation(Arc::clone(&auth))
+        } else {
+            connect
+        }
     };
     let server = ConnectServer::new(Arc::clone(&manager), server_config).with_auth(connect_auth());
     let flight = FlightSqlServer::new(

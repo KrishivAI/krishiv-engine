@@ -56,7 +56,7 @@ impl Session {
             crate::system::TextPolicy::from_config(&env.config),
             text,
             class,
-            self.operation_id(),
+            self.asked(),
         )?;
         self.stamp_row(&row);
         // The script's row is the statement's listed run: a failed script gets no refused row beside it.
@@ -249,6 +249,7 @@ impl ScriptRun {
                 operators: Vec::new(),
                 totals: None,
                 hints: None,
+                wrote: None,
             },
         );
     }

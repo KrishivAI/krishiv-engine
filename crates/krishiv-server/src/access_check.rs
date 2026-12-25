@@ -439,9 +439,8 @@ enum Refusal {
 /// The grant in the answer to a renewal, when it names exactly whom the renewal was for. The tenant is not compared:
 /// the platform answers with its own. A denial for a reason this engine does not know is a denial.
 fn renewed(body: &[u8], asked_at: Instant, of: &Principal) -> Result<SessionGrant, Refusal> {
-    let object = match serde_json::from_slice(body) {
-        Ok(Value::Object(object)) => object,
-        _ => return Err(Refusal::Away(PlatformAway::new("malformed answer"))),
+    let Ok(Value::Object(object)) = serde_json::from_slice(body) else {
+        return Err(Refusal::Away(PlatformAway::new("malformed answer")));
     };
     match parse_answer(body, asked_at).map_err(Refusal::Away)? {
         AccessCheckAnswer::Denied(DenyReason::UnknownGrant) => {

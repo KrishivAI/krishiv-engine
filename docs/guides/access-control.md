@@ -137,6 +137,34 @@ token expires or is revoked, for as long as the program keeps sending the same t
 Both lists are empty by default, and then certificates work as described above. Once either is set, a certificate whose
 role is in neither list, or that has no such name or more than one, is refused.
 
+## Platform tags
+
+A service that acts for end users can say which of its spaces a query belongs to. It sends the header
+`x-krishiv-platform-tag: space_id=<id>` beside `x-krishiv-act-as-user`, on Spark Connect and on Flight SQL. The id is
+percent-encoded UTF-8 of at most 256 bytes. The query's row in `system.queries`, its events and its usage record then
+hold it as `platform_tags`, so that usage can be added up per space.
+
+A principal may do so only when its settings name the key, next to the right to act for others:
+
+```properties
+krishiv.auth.principals.portal.privileges = impersonate
+krishiv.auth.principals.portal.impersonates = group:analysts
+krishiv.auth.principals.portal.platformTags = space_id
+```
+
+`space_id` is the only key. The header is refused with `KRISHIV_AUTH_IMPERSONATION_DENIED` when the principal lacks the
+setting, when no `x-krishiv-act-as-user` stands beside it, and when it is malformed, repeated or names another key. Each
+refusal leaves an audit record with the key and without the value. The statement API refuses the header.
+
+- The tag belongs to one request, not to the session: send it with each one.
+- Statements that a query runs inside itself, such as those of `EXECUTE IMMEDIATE`, have the query's tag.
+- A Flight SQL ticket keeps the tag of the `GetFlightInfo` that made it. A `DoGet` with another tag is refused; one
+  without a tag is accepted.
+- Reattaching to a Spark Connect operation keeps the operation's tag, and is refused with another one.
+- An answer from the result cache is booked under the tag of the request that got it.
+- `platform_tags` grants nothing: no access rule, resource group or cache key reads it. Clients cannot set tags whose
+  names start with `krishiv.platform.` themselves.
+
 ## No-paths sessions
 
 A caller that needs to write, but must not reach a file or run code, sends the gRPC header `x-krishiv-no-paths: true` on

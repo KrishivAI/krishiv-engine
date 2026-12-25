@@ -165,6 +165,10 @@ impl IcebergRowLevel {
 }
 
 impl RowLevelTable for IcebergRowLevel {
+    fn identity(&self) -> Option<krishiv_exec::planner::TableIdentity> {
+        krishiv_exec::planner::TableProvider::identity(&self.provider)
+    }
+
     fn capabilities(&self) -> RowLevelCapabilities {
         let mut c = RowLevelCapabilities::copy_on_write(CardinalityRule::SparkMergeCardinality);
         // A mode that cannot be read is the statement's error, raised by `scan` (`check_mode`).

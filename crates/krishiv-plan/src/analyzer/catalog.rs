@@ -843,11 +843,14 @@ impl MemoryCatalog {
         columns: Vec<TableColumn>,
         version: Option<TableVersion>,
     ) -> Self {
-        let namespace: Vec<String> = namespace.iter().map(|s| s.to_lowercase()).collect();
+        let namespace: Vec<String> = namespace
+            .iter()
+            .map(|s| krishiv_types::fold_name(s))
+            .collect();
         let ident = TableIdent {
             catalog: self.name.clone(),
             namespace: namespace.clone(),
-            name: name.to_lowercase(),
+            name: krishiv_types::fold_name(name),
         };
         let meta = TableMeta {
             ident: ident.clone(),
@@ -882,7 +885,7 @@ impl Catalog for MemoryCatalog {
             if form.case_sensitive {
                 s.clone()
             } else {
-                s.to_lowercase()
+                krishiv_types::fold_name(s)
             }
         };
         let key = (id.namespace.iter().map(fold).collect(), fold(&id.name));

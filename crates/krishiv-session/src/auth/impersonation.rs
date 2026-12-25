@@ -293,8 +293,12 @@ pub enum Denial {
     /// The caller's `krishiv.auth.principals.<name>.expires` has passed.
     Expired,
     /// Plain act-as metadata beside a signed assertion that names someone else, other groups
-    /// or another tenant (the transport's check, design P3-T061 §4.1).
+    /// or another tenant (the transport's check, design P3-T061 §4.1), or another platform tag.
     MetadataMismatch,
+    /// A platform tag on a request that acts for no one else.
+    NoImpersonation,
+    /// A platform tag whose key is not in the caller's `platformTags` list.
+    TagNotAllowed,
     /// The caller's token was made for an app: an app's session acts for its own person only.
     AppSession,
 }
@@ -317,6 +321,8 @@ impl Denial {
             Self::ActorMismatch => "actor_mismatch",
             Self::Expired => "expired",
             Self::MetadataMismatch => "metadata_mismatch",
+            Self::NoImpersonation => "no_impersonation",
+            Self::TagNotAllowed => "tag_not_allowed",
         }
     }
 

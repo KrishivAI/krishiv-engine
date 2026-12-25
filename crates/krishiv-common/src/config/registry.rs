@@ -33,6 +33,7 @@ mod advisor;
 mod connect_client;
 mod io;
 mod lakehouse;
+mod lineage;
 mod optimizer;
 mod result_cache;
 mod runtime_filter;
@@ -85,6 +86,7 @@ pub use lakehouse::{
     ICEBERG_COMMIT_MAX_INTERVENING, ICEBERG_MANIFEST_CACHE_BYTES, ICEBERG_WRITE_MAX_OPEN_FILES,
     ICEBERG_WRITE_STATISTICS_ENABLED, WRITE_COMMIT_RETRY_TIMEOUT, WRITE_IDEMPOTENCY_KEY,
 };
+pub use lineage::LINEAGE_COLUMNS_ENABLED;
 pub use optimizer::{
     DERIVED_KEYS_ABOVE, DISCOVER_KEYS, DISCOVER_KEYS_TIMEOUT, EXPERIMENTAL_GROUP_KEY_CODE_FORCE,
     GROUP_KEY_CODE, GROUP_KEY_CODE_MULTI_DIMENSION, JOIN_PRUNE_FIRST, LATE_PAYLOAD_JOIN,
@@ -221,6 +223,10 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &EVENTS_FILE_MAX_FILES,
     &EVENTS_TEXT_MAX_BYTES,
     &EVENTS_QUEUE_CAPACITY,
+    &OPENLINEAGE_URL,
+    &OPENLINEAGE_FILE_PATH,
+    &OPENLINEAGE_NAMESPACE,
+    &OPENLINEAGE_AUTH_HEADER_FILE,
     &ADVISOR_ENABLED,
     &ADVISOR_SPILL_MIN_PERCENT,
     &ADVISOR_SPILL_MIN_BYTES,
@@ -236,6 +242,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &ADVISOR_MAX_HINTS,
     &HISTORY_LITERALS,
     &HISTORY_MAX_BYTES,
+    &LINEAGE_COLUMNS_ENABLED,
     &UI_ENABLED,
     &UI_ALLOWED_HOSTS,
     &UI_ALLOWED_ORIGINS,
@@ -463,6 +470,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SERVER_READINESS_TIMEOUT,
     &SERVER_READINESS_FAILURE_THRESHOLD,
     &SERVER_READINESS_REQUIRED,
+    &SERVER_MEMBER_ID,
     &SERVER_ALLOW_CORE_DUMPS,
     &SERVER_METRICS_PUBLIC,
     &SERVER_ALLOWED_HOSTS,
@@ -836,6 +844,54 @@ pub static EVENTS_FILE_PATH: ConfigEntry = ConfigEntry {
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.3.0",
+    spark_alias: None,
+};
+
+/// Where OpenLineage events are posted (B2).
+pub static OPENLINEAGE_URL: ConfigEntry = ConfigEntry {
+    key: "krishiv.openlineage.url",
+    value_type: ValueType::String,
+    default: None,
+    doc: "The full URL OpenLineage run events are posted to, for example `https://lineage.example.com/api/v1/lineage`. `https` only, except to this machine; no credentials in it, and redirects are not followed. The names of tables, buckets and paths leave the machine. When unset, nothing is sent.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// Where OpenLineage events are written (B2).
+pub static OPENLINEAGE_FILE_PATH: ConfigEntry = ConfigEntry {
+    key: "krishiv.openlineage.file.path",
+    value_type: ValueType::String,
+    default: None,
+    doc: "A path prefix for a file of OpenLineage run events, one JSON document per line, rotated at `krishiv.events.file.maxBytes` and kept to `krishiv.events.file.maxFiles` segments. When unset, no file is written.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// The namespace of OpenLineage jobs (B2).
+pub static OPENLINEAGE_NAMESPACE: ConfigEntry = ConfigEntry {
+    key: "krishiv.openlineage.namespace",
+    value_type: ValueType::String,
+    default: None,
+    doc: "The job namespace of the OpenLineage events. When unset, it is `krishiv`.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// The credential for the OpenLineage receiver (B2).
+pub static OPENLINEAGE_AUTH_HEADER_FILE: ConfigEntry = ConfigEntry {
+    key: "krishiv.openlineage.authHeaderFile",
+    value_type: ValueType::String,
+    default: None,
+    doc: "A file with the value of the `Authorization` header sent to `krishiv.openlineage.url`, for example `Bearer <token>`. It is read again for each event, so a rotated token needs no restart.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
     spark_alias: None,
 };
 

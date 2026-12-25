@@ -25,6 +25,7 @@ use krishiv_common::error::KrishivError;
 use krishiv_connect_server::execute::ResponseBudget;
 use krishiv_connect_server::{ConnectAuth, ExecuteLimits, Operation, SessionManager, SessionOwner};
 use krishiv_memory::Reservation;
+use krishiv_session::auth::PlatformTags;
 
 use crate::encode::EncodeLimits;
 use crate::gate::FlightGate;
@@ -160,6 +161,10 @@ pub(crate) struct Payload {
     /// Whether a fetch of this ticket has begun: until then it is work the server accepted and a
     /// client has not collected, which a drain waits for (design P3-T066 §5.1).
     pub(crate) fetched: Arc<std::sync::atomic::AtomicBool>,
+    /// The platform tags of the `GetFlightInfo` that made the ticket: its fetch is booked under
+    /// them, and one that asks for others is refused. Empty on a prepared handle, whose runs
+    /// are each booked under the call's own.
+    pub(crate) platform_tags: PlatformTags,
 }
 
 /// The operations live on one handle (design §4.1, §4.5), shared by every copy of its payload.

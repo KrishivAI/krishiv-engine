@@ -84,12 +84,12 @@ pub use row_level::{
     RowLevelOperation, RowLevelProblem, RowLevelTable, RowLevelWrite, exact_pushdown,
 };
 pub use table::{
-    MemoryTable, MemoryTables, ProviderStatistics, SpilledTable, TableProvider,
+    MemoryTable, MemoryTables, ProviderStatistics, SpilledTable, TableIdentity, TableProvider,
     TableProviderResolver,
 };
 pub use table_base::{
     Isolation, ReadContext, ReadFiles, SkipReason, TableBase, TableVersion, TableWriteOutcome,
-    WRITE_OUTCOME_METRIC, WriteRows,
+    WRITE_OUTCOME_METRIC, WRITE_TABLE_UUID_METRIC, WriteOutcomeCell, WriteRows,
 };
 pub use write::{
     IDEMPOTENCY_KEY_OPTION, TableCapabilities, WriteMode, WriteRequest, idempotency_key_option,

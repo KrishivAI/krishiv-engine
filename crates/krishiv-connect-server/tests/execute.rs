@@ -565,6 +565,10 @@ async fn invalid_requests_are_refused_with_sparks_classes() {
     let e = collect(&run.channel, tagged).await.unwrap_err();
     assert_eq!(error_class(&e), "KRISHIV_INVALID_OPERATION_TAG");
     assert_eq!(info(&e)["sqlState"], "22023");
+    let mut reserved = request(root(range(1)));
+    reserved.tags = vec!["krishiv.platform.space_id=s1".to_owned()];
+    let e = collect(&run.channel, reserved).await.unwrap_err();
+    assert_eq!(error_class(&e), "KRISHIV_INVALID_OPERATION_TAG");
     let e = collect(&run.channel, request(pb::Plan::default()))
         .await
         .unwrap_err();

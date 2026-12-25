@@ -61,3 +61,16 @@ fn readiness_keys_default_and_validate() {
     assert!(c.set("krishiv.server.readiness.interval", "soon").is_err());
     assert!(c.set("krishiv.server.readiness.timeout", "fast").is_err());
 }
+
+#[test]
+fn the_member_id_is_empty_unless_given() {
+    let mut c = Config::new();
+    let id = |c: &Config| {
+        c.get(&SERVER_MEMBER_ID)
+            .and_then(ConfigValue::as_str)
+            .map(str::to_owned)
+    };
+    assert_eq!(id(&c).as_deref(), Some(""));
+    c.set("krishiv.server.memberId", "mbr_7").unwrap();
+    assert_eq!(id(&c).as_deref(), Some("mbr_7"));
+}

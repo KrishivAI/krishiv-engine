@@ -67,7 +67,7 @@ fn inbound_of(metadata: &tonic::metadata::MetadataMap) -> execute::InboundTrace 
     execute::InboundTrace {
         traceparent: text("traceparent"),
         baggage: text("baggage"),
-        credential: None,
+        caller: None,
     }
 }
 
@@ -295,7 +295,7 @@ impl SparkConnectService for ConnectService {
         let caller = self.caller(&request, Rpc::ExecutePlan)?;
         let mut inbound = inbound_of(request.metadata());
         let agent = user_agent(request.metadata());
-        inbound.credential = Some((caller.method, caller.credential.clone()));
+        inbound.caller = Some(caller.clone());
         let request = request.into_inner();
         let entry = self
             .session_for_work(
@@ -347,7 +347,8 @@ impl SparkConnectService for ConnectService {
         observe(&entry, request.client_type.as_deref(), agent.as_deref());
         let _gate = entry.shared().await;
         let options = krishiv_session::QueryOptions::new()
-            .inbound_credential(caller.method, caller.credential.clone());
+            .inbound_credential(caller.method, caller.credential.clone())
+            .platform_tags(caller.platform_tags.clone());
         analyze::analyze_plan(&entry, &request, &self.limits, &options)
             .await
             .map(Response::new)
@@ -527,6 +528,14 @@ impl SparkConnectService for ConnectService {
             return Err(entry
                 .errors()
                 .status(&InvalidCursorNotReattachable {}.into()));
+        }
+        // The operation keeps the tag it started under; asking for another is refused.
+        if !op.platform_tags().admits(&caller.platform_tags) {
+            let error = krishiv_session::auth::refuse_other_tag(
+                &caller,
+                krishiv_session::auth::Surface::Connect,
+            );
+            return Err(entry.errors().status(&error));
         }
         // Looked up before attaching: an unknown id leaves the attached
         // sender alone (`ExecuteHolder.runGrpcResponseSender`, lines 192-198).

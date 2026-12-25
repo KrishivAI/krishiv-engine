@@ -20,6 +20,7 @@ use krishiv_io::{ColumnPath, FilterId};
 use krishiv_plan::Expr;
 use krishiv_types::batch::Batch;
 
+use super::table::TableIdentity;
 use super::table_base::{ReadContext, TableBase, TableVersion};
 use crate::context::TaskContext;
 use crate::error::Result;
@@ -379,6 +380,11 @@ pub struct RewriteGroup {
 pub trait RowLevelTable: Send + Sync + fmt::Debug {
     /// What the table can do.
     fn capabilities(&self) -> RowLevelCapabilities;
+
+    /// Which table at which version the scans read ([`TableIdentity`]). The default does not know.
+    fn identity(&self) -> Option<TableIdentity> {
+        None
+    }
 
     /// The table at the statement's version. Every scan of one statement reads the same snapshot;
     /// a scan built with `row_id` emits `_krishiv_row_file` and `_krishiv_row_index`.

@@ -424,7 +424,7 @@ impl Expander<'_> {
                         .map(|p| if self.case_sensitive {
                             p.clone()
                         } else {
-                            p.to_lowercase()
+                            krishiv_types::fold_name(p)
                         })
                         .collect::<Vec<_>>()
                 );
@@ -706,7 +706,10 @@ impl Expander<'_> {
         let (namespace, table_key) = if self.case_sensitive {
             (namespace, table.clone())
         } else {
-            (namespace.to_lowercase(), table.to_lowercase())
+            (
+                krishiv_types::fold_name(&namespace),
+                krishiv_types::fold_name(table),
+            )
         };
         let entry = self.catalog.store.table(&namespace, &table_key);
         let candidate = ReadCandidate {

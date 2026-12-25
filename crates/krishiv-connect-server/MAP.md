@@ -70,7 +70,7 @@ Paths are relative to this crate.
   guide `docs/guides/access-control.md` "Read-only sessions".
   `src/auth/act_as.rs` (P3-T061 I2/I3, note amendment A12) trusted impersonation, per RPC in the layer: only
   `x-krishiv-act-as-user` (+ `-groups`, `-tenant`, URL-encoded) or `x-krishiv-act-as-token` asks, never
-  `UserContext.user_id`; decided by `ServerAuth::impersonate` / `impersonate_signed` from the connection's own peer
+  `UserContext.user_id`; `x-krishiv-platform-tag` beside them is accepted for a principal with `platformTags` only; decided by `ServerAuth::impersonate` / `impersonate_signed` from the connection's own peer
   (`ConnectAuth::with_impersonation`; without it, or with authentication off, act-as is refused); unreadable metadata,
   or plain metadata that disagrees with the assertion beside it, is refused through `refuse_impersonation`; every
   refusal `KRISHIV_AUTH_IMPERSONATION_DENIED`, `PERMISSION_DENIED`; a confirmed program's certificate (`krishiv.auth.program.confirmedRoles`,

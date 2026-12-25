@@ -32,6 +32,11 @@ In `system.queries` and `system.sessions`, `delegated_by` names the service that
 agent or token it acted for them with, as the platform named it. Both are null when the principal connected directly.
 `acting_app` names the app the session belongs to, when its login token was made for one, and is null otherwise.
 
+In `system.queries`, `platform_tags` is a map of the tags that a trusted service set on the request with the header
+`x-krishiv-platform-tag` (today only `space_id`); it is empty without one. They are kept apart from `tags`, which a
+session sets itself, so a client cannot write to them. See
+[Platform tags](../guides/access-control.md#platform-tags).
+
 ## `system.capabilities`
 
 Stability: stable since 0.3 for the row shape and the `surface` rows. The set of `feature` row names is experimental, because it follows the build's Cargo features.

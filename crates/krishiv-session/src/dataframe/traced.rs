@@ -63,7 +63,8 @@ impl DataFrame {
                     crate::system::TextPolicy::from_config(&a.env.config),
                     a.env.text.as_deref(),
                     a.env.statement_class,
-                    self.session.operation_id(),
+                    self.session.asked(),
+                    a.env.used.snapshot(),
                 );
                 self.session.stamp_row(&id);
                 *a.env.row.lock().unwrap_or_else(PoisonError::into_inner) = Some(id);

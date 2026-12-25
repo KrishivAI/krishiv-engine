@@ -22,8 +22,9 @@ use arrow_array::types::Int64Type;
 use arrow_array::{Array, RecordBatch};
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_exec::{GlobalState, LocalState, Sink, SinkStatus, TaskContext};
-use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN, planner::RowLevelOperation};
+use krishiv_exec::planner::{RowLevelOperation, WriteOutcomeCell};
+use krishiv_exec::{ExtraMetrics, GlobalState, LocalState, Sink, SinkStatus, TaskContext};
+use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
 use krishiv_memory::ConsumerHandle;
 use krishiv_types::batch::Batch;
 use tokio::sync::{mpsc, oneshot};
@@ -59,12 +60,18 @@ pub(crate) fn is_merge_on_read_input(schema: &arrow_schema::Schema) -> bool {
 pub(crate) struct MergeOnReadSink {
     write: Arc<MergeOnReadWrite>,
     op: RowLevelOperation,
+    /// What the commit did, reported as `write.outcome`.
+    outcome: WriteOutcomeCell,
 }
 
 impl MergeOnReadSink {
     /// The sink of `write` for `op`.
     pub(crate) fn new(write: Arc<MergeOnReadWrite>, op: RowLevelOperation) -> Self {
-        Self { write, op }
+        Self {
+            write,
+            op,
+            outcome: WriteOutcomeCell::default(),
+        }
     }
 }
 
@@ -321,8 +328,15 @@ impl Sink for MergeOnReadSink {
                 let _ = k.send(true);
             }
             let query_id = ctx.query().id().0.to_string();
-            self.write.commit(outputs, Some(&query_id)).await?;
+            let done = self.write.commit(outputs, Some(&query_id)).await?;
+            if let Some(o) = done.outcome {
+                self.outcome.set(o);
+            }
             Ok(())
         })
+    }
+
+    fn extra_metrics(&self) -> ExtraMetrics {
+        self.outcome.extra_metrics()
     }
 }

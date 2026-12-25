@@ -9,8 +9,8 @@ use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::principal::{Principal, PrincipalKind};
 
 use super::{
-    ActAs, ActAsHint, AuthConfig, Authenticated, ImpersonationCount, Method, Role, ServerAuth,
-    Surface,
+    ActAs, ActAsHint, AuthConfig, Authenticated, ImpersonationCount, Method, PlatformTagRequest,
+    PlatformTags, Role, ServerAuth, Surface,
 };
 
 fn loopback() -> SocketAddr {
@@ -57,7 +57,7 @@ fn denied(r: Result<Authenticated, KrishivError>) -> bool {
 fn impersonated_principal_is_the_end_user_through_the_caller() {
     let auth = server(&[]);
     let end = auth
-        .impersonate(
+        .impersonate_untagged(
             &portal(),
             Surface::Connect,
             loopback(),
@@ -70,7 +70,7 @@ fn impersonated_principal_is_the_end_user_through_the_caller() {
     assert_eq!(end.method, Method::Token);
     assert_eq!(end.token_id.as_deref(), Some("jti-1"));
     assert!(
-        auth.impersonate(
+        auth.impersonate_untagged(
             &portal(),
             Surface::Connect,
             loopback(),
@@ -85,7 +85,7 @@ fn end_user_role_applies_not_caller_role() {
     let auth = server(&[]);
     // An admin caller acting for a user with no listed group: viewer.
     let plain = auth
-        .impersonate(
+        .impersonate_untagged(
             &portal(),
             Surface::Connect,
             loopback(),
@@ -96,7 +96,7 @@ fn end_user_role_applies_not_caller_role() {
     // The highest role of the end user's groups.
     let groups = vec!["analysts".to_owned(), "dbas".to_owned()];
     let both = auth
-        .impersonate(
+        .impersonate_untagged(
             &portal(),
             Surface::Connect,
             loopback(),
@@ -111,7 +111,7 @@ fn end_user_role_applies_not_caller_role() {
     let claimed_admin = vec!["analysts".to_owned(), "dbas".to_owned()];
     for groups in [vec!["analysts".to_owned()], claimed_admin.clone()] {
         let capped = auth
-            .impersonate(
+            .impersonate_untagged(
                 &low,
                 Surface::Connect,
                 loopback(),
@@ -122,7 +122,7 @@ fn end_user_role_applies_not_caller_role() {
     }
     let mid = caller("portal", Role::Operator, Method::Token);
     let capped = auth
-        .impersonate(
+        .impersonate_untagged(
             &mid,
             Surface::Connect,
             loopback(),
@@ -143,7 +143,7 @@ fn user_named_like_a_service_cannot_impersonate() {
             Some(Role::Admin),
             method,
         );
-        assert!(denied(auth.impersonate(
+        assert!(denied(auth.impersonate_untagged(
             &user,
             Surface::Connect,
             loopback(),
@@ -157,7 +157,7 @@ fn user_named_like_a_service_cannot_impersonate() {
 fn expired_principal_cannot_impersonate() {
     let auth = server(&[("krishiv.auth.principals.portal.expires", "2001-01-01")]);
     let by_cert = caller("portal", Role::Admin, Method::Mtls);
-    assert!(denied(auth.impersonate(
+    assert!(denied(auth.impersonate_untagged(
         &by_cert,
         Surface::Connect,
         loopback(),
@@ -166,7 +166,7 @@ fn expired_principal_cannot_impersonate() {
     let later = server(&[("krishiv.auth.principals.portal.expires", "2999-01-01")]);
     assert!(
         later
-            .impersonate(&by_cert, Surface::Connect, loopback(), &ActAs::new("alice"))
+            .impersonate_untagged(&by_cert, Surface::Connect, loopback(), &ActAs::new("alice"))
             .is_ok()
     );
 }
@@ -175,7 +175,7 @@ fn expired_principal_cannot_impersonate() {
 fn impersonation_without_privilege_denied() {
     let auth = server(&[]);
     let other = caller("etl", Role::Admin, Method::Token);
-    assert!(denied(auth.impersonate(
+    assert!(denied(auth.impersonate_untagged(
         &other,
         Surface::Connect,
         loopback(),
@@ -183,12 +183,12 @@ fn impersonation_without_privilege_denied() {
     )));
     // Its own name needs no right, and is the caller unchanged.
     let me = auth
-        .impersonate(&other, Surface::Connect, loopback(), &ActAs::new("etl"))
+        .impersonate_untagged(&other, Surface::Connect, loopback(), &ActAs::new("etl"))
         .expect("itself");
     assert_eq!(me, other);
     // Its own name with groups is asking for something: refused.
     let with_groups = ActAs::new("etl").with_groups(vec!["dbas".to_owned()]);
-    assert!(denied(auth.impersonate(
+    assert!(denied(auth.impersonate_untagged(
         &other,
         Surface::Connect,
         loopback(),
@@ -205,7 +205,7 @@ fn impersonation_outside_allowlist_denied() {
         ActAs::new("carol").with_groups(vec!["devs".to_owned()]),
     ] {
         assert!(
-            denied(auth.impersonate(&portal(), Surface::Connect, loopback(), &act_as)),
+            denied(auth.impersonate_untagged(&portal(), Surface::Connect, loopback(), &act_as)),
             "{act_as:?}"
         );
     }
@@ -215,7 +215,7 @@ fn impersonation_outside_allowlist_denied() {
 fn chained_impersonation_refused() {
     let auth = server(&[]);
     let alice = auth
-        .impersonate(
+        .impersonate_untagged(
             &portal(),
             Surface::Connect,
             loopback(),
@@ -224,7 +224,7 @@ fn chained_impersonation_refused() {
         .expect("allowed");
     // Even acting as itself: a delegated principal never goes through impersonation again.
     for act_as in [ActAs::new("team-a"), ActAs::new("alice")] {
-        assert!(denied(auth.impersonate(
+        assert!(denied(auth.impersonate_untagged(
             &alice,
             Surface::Connect,
             loopback(),
@@ -236,7 +236,7 @@ fn chained_impersonation_refused() {
 #[test]
 fn plain_act_as_needs_loopback_or_a_client_certificate() {
     let auth = server(&[]);
-    assert!(denied(auth.impersonate(
+    assert!(denied(auth.impersonate_untagged(
         &portal(),
         Surface::Connect,
         remote(),
@@ -244,7 +244,7 @@ fn plain_act_as_needs_loopback_or_a_client_certificate() {
     )));
     let mtls = caller("portal", Role::Viewer, Method::Mtls);
     assert!(
-        auth.impersonate(&mtls, Surface::Connect, remote(), &ActAs::new("alice"))
+        auth.impersonate_untagged(&mtls, Surface::Connect, remote(), &ActAs::new("alice"))
             .is_ok()
     );
 }
@@ -261,7 +261,7 @@ fn malformed_requests_and_other_tenants_refused() {
         ActAs::new("alice").with_groups(too_many),
         ActAs::new("alice").with_tenant("t\n"),
     ] {
-        assert!(denied(auth.impersonate(
+        assert!(denied(auth.impersonate_untagged(
             &portal(),
             Surface::Connect,
             loopback(),
@@ -270,7 +270,7 @@ fn malformed_requests_and_other_tenants_refused() {
     }
     let mut in_t = portal();
     in_t.principal.tenant = Some("t1".to_owned());
-    assert!(denied(auth.impersonate(
+    assert!(denied(auth.impersonate_untagged(
         &in_t,
         Surface::Connect,
         loopback(),
@@ -278,12 +278,12 @@ fn malformed_requests_and_other_tenants_refused() {
     )));
     // The caller's tenant is the end user's.
     let same = auth
-        .impersonate(&in_t, Surface::Connect, loopback(), &ActAs::new("alice"))
+        .impersonate_untagged(&in_t, Surface::Connect, loopback(), &ActAs::new("alice"))
         .expect("allowed");
     assert_eq!(same.principal.tenant.as_deref(), Some("t1"));
     // Naming the caller's own tenant is the same request.
     assert!(
-        auth.impersonate(
+        auth.impersonate_untagged(
             &in_t,
             Surface::Connect,
             loopback(),
@@ -292,7 +292,7 @@ fn malformed_requests_and_other_tenants_refused() {
         .is_ok()
     );
     // A caller outside every tenant cannot place the end user in one (review m1).
-    assert!(denied(auth.impersonate(
+    assert!(denied(auth.impersonate_untagged(
         &portal(),
         Surface::Connect,
         loopback(),
@@ -308,7 +308,7 @@ fn block_cache_not_shared_across_tenants_via_impersonation() {
     let act = |user: &str, tenant: &str| {
         let mut front = portal();
         front.principal.tenant = Some(tenant.to_owned());
-        auth.impersonate(&front, Surface::Connect, loopback(), &ActAs::new(user))
+        auth.impersonate_untagged(&front, Surface::Connect, loopback(), &ActAs::new(user))
             .expect("allowed")
             .principal
     };
@@ -324,15 +324,15 @@ fn block_cache_not_shared_across_tenants_via_impersonation() {
 #[test]
 fn counters_count_each_decision_on_someone_else() {
     let auth = server(&[]);
-    let _ = auth.impersonate(
+    let _ = auth.impersonate_untagged(
         &portal(),
         Surface::Connect,
         loopback(),
         &ActAs::new("alice"),
     );
-    let _ = auth.impersonate(&portal(), Surface::Connect, loopback(), &ActAs::new("bob"));
-    let _ = auth.impersonate(&portal(), Surface::Connect, remote(), &ActAs::new("alice"));
-    let _ = auth.impersonate(
+    let _ = auth.impersonate_untagged(&portal(), Surface::Connect, loopback(), &ActAs::new("bob"));
+    let _ = auth.impersonate_untagged(&portal(), Surface::Connect, remote(), &ActAs::new("alice"));
+    let _ = auth.impersonate_untagged(
         &portal(),
         Surface::Connect,
         loopback(),
@@ -393,11 +393,12 @@ fn audit_event_has_no_token_text() {
         let auth = server(&[]);
         let act =
             ActAs::new("carol").with_groups(vec!["analysts".to_owned(), secret_group.to_owned()]);
-        let _ = auth.impersonate(&portal(), Surface::Connect, loopback(), &act);
-        let _ = auth.impersonate(&portal(), Surface::Connect, remote(), &ActAs::new("bob"));
+        let _ = auth.impersonate_untagged(&portal(), Surface::Connect, loopback(), &act);
+        let _ =
+            auth.impersonate_untagged(&portal(), Surface::Connect, remote(), &ActAs::new("bob"));
         // A caller-supplied name with a line break is never written (review m2).
         let forged = ActAs::new("mallory\nkrishiv::audit decision=allowed");
-        let _ = auth.impersonate(&portal(), Surface::Connect, loopback(), &forged);
+        let _ = auth.impersonate_untagged(&portal(), Surface::Connect, loopback(), &forged);
     });
     let logged = String::from_utf8(
         sink.0
@@ -466,7 +467,7 @@ async fn signed_assertion_off_is_refused_audited_and_counted() {
     let _guard = tracing::subscriber::set_default(subscriber);
     let auth = server(&[]);
     let r = auth
-        .impersonate_signed(
+        .impersonate_signed_untagged(
             &portal(),
             Surface::Connect,
             remote(),
@@ -507,7 +508,7 @@ async fn signed_assertion_from_a_caller_without_the_privilege_is_refused() {
     let auth = server(&[]);
     let batch = caller("batch", Role::Admin, Method::Token);
     let r = auth
-        .impersonate_signed(
+        .impersonate_signed_untagged(
             &batch,
             Surface::Connect,
             remote(),
@@ -597,7 +598,7 @@ fn signed_assertion_settings() {
 async fn signed_assertion_from_a_delegated_principal_is_refused() {
     let auth = server(&[]);
     let alice = auth
-        .impersonate(
+        .impersonate_untagged(
             &portal(),
             Surface::Connect,
             loopback(),
@@ -605,7 +606,7 @@ async fn signed_assertion_from_a_delegated_principal_is_refused() {
         )
         .expect("allowed");
     let r = auth
-        .impersonate_signed(
+        .impersonate_signed_untagged(
             &alice,
             Surface::Connect,
             remote(),
@@ -623,6 +624,182 @@ async fn signed_assertion_from_a_delegated_principal_is_refused() {
     );
 }
 
+#[test]
+fn impersonation_decisions_are_audit_events() {
+    use crate::events::{AuditEventKind, EngineEvent, EventBus, EventSink};
+    #[derive(Default)]
+    struct Sink(Mutex<Vec<AuditEventKind>>);
+    impl EventSink for Sink {
+        fn name(&self) -> &str {
+            "s"
+        }
+        fn deliver(&self, batch: &[Arc<EngineEvent>]) {
+            let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            for e in batch {
+                if let EngineEvent::Audit(a) = &**e {
+                    all.push(a.kind.clone());
+                }
+            }
+        }
+    }
+    let auth = server(&[]);
+    let bus = Arc::new(EventBus::new("c".into(), 100, 100));
+    let sink = Arc::new(Sink::default());
+    bus.register(Arc::clone(&sink) as Arc<dyn EventSink>);
+    auth.send_events_to(Arc::clone(&bus));
+    let at = |user: &str| {
+        auth.impersonate_untagged(&portal(), Surface::Connect, loopback(), &ActAs::new(user))
+    };
+    assert!(at("alice").is_ok());
+    assert!(denied(at("mallory")));
+    // Acting as itself is no impersonation: no event.
+    assert!(at("portal").is_ok());
+    // A gateway acts for its user on every request: an allowed decision is one event a minute per
+    // surface, service and end user (review finding 2); every denied one is an event.
+    assert!(at("alice").is_ok());
+    assert!(denied(at("mallory")));
+    assert!(at("team-a").is_ok());
+    assert!(
+        auth.impersonate_untagged(
+            &portal(),
+            Surface::FlightSql,
+            loopback(),
+            &ActAs::new("alice")
+        )
+        .is_ok()
+    );
+    bus.shutdown(std::time::Duration::from_secs(5));
+    let seen = sink
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let decisions: Vec<_> = seen
+        .iter()
+        .filter_map(|k| match k {
+            AuditEventKind::Impersonation {
+                service,
+                principal,
+                decision,
+            } => Some((service.as_str(), principal.as_str(), decision.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        decisions,
+        [
+            ("portal", "alice", "allowed"),
+            ("portal", "mallory", "denied"),
+            ("portal", "mallory", "denied"),
+            ("portal", "team-a", "allowed"),
+            ("portal", "alice", "allowed"),
+        ]
+    );
+    // Every decision is still counted.
+    assert_eq!(auth.impersonation_counts().allowed, 4);
+}
+
+#[test]
+fn repeated_audit_events_go_out_once_a_minute_per_key() {
+    use super::server::{RecentEvents, RepeatKey};
+    let mut recent = RecentEvents::default();
+    let now = std::time::Instant::now();
+    let key = || RepeatKey::ActAs(Surface::Connect, "portal".into(), "alice".into());
+    assert!(recent.due(key(), now));
+    assert!(!recent.due(key(), now + std::time::Duration::from_secs(59)));
+    assert!(recent.due(key(), now + std::time::Duration::from_secs(60)));
+    // A sign-in of the same names is another key.
+    assert!(recent.due(
+        RepeatKey::SignIn(Surface::Connect, Method::Token, "portal".into()),
+        now
+    ));
+}
+
+const TAGS: (&str, &str) = ("krishiv.auth.principals.portal.platformTags", "space_id");
+
+fn space(id: &str) -> PlatformTagRequest {
+    PlatformTagRequest::Tag(PlatformTags::space(id).expect("a valid id"))
+}
+
+fn tagged(auth: &ServerAuth, tag: &PlatformTagRequest) -> Result<Authenticated, KrishivError> {
+    let alice = ActAs::new("alice");
+    auth.impersonate(&portal(), Surface::Connect, loopback(), &alice, tag)
+}
+
+#[test]
+fn a_listed_platform_tag_is_kept_beside_the_end_user() {
+    let auth = server(&[TAGS]);
+    let end = tagged(&auth, &space("sp-1")).expect("allowed");
+    assert_eq!(end.principal.name, "alice");
+    assert_eq!(
+        end.platform_tags,
+        PlatformTags::space("sp-1").expect("valid")
+    );
+    // No tag asked for, none kept.
+    let end = tagged(&auth, &PlatformTagRequest::None).expect("allowed");
+    assert!(end.platform_tags.is_empty());
+}
+
+/// The act-as privilege alone does not let a principal say who pays.
+#[test]
+fn a_platform_tag_needs_its_own_grant() {
+    let auth = server(&[]);
+    assert!(denied(tagged(&auth, &space("sp-1"))));
+    // The same act-as without the tag is allowed.
+    assert!(tagged(&auth, &PlatformTagRequest::None).is_ok());
+    assert_eq!(
+        auth.impersonation_counts(),
+        ImpersonationCount {
+            allowed: 1,
+            denied: 1
+        }
+    );
+}
+
+#[test]
+fn a_malformed_platform_tag_refuses_the_request() {
+    let auth = server(&[TAGS]);
+    assert!(denied(tagged(&auth, &PlatformTagRequest::Malformed)));
+}
+
+/// The tag never makes up for a refused act-as.
+#[test]
+fn a_platform_tag_does_not_widen_the_act_as_lists() {
+    let auth = server(&[TAGS]);
+    let mallory = ActAs::new("mallory");
+    let tag = space("sp-1");
+    assert!(denied(auth.impersonate(
+        &portal(),
+        Surface::Connect,
+        loopback(),
+        &mallory,
+        &tag
+    )));
+}
+
+/// One audit record with the reason and the key; the caller's text is in no record.
+#[test]
+fn a_refused_platform_tag_is_audited_without_its_value() {
+    let sink = LogSink::default();
+    let writer = sink.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let auth = server(&[]);
+    assert!(denied(tagged(&auth, &space("sp-secret"))));
+    let logged = sink.text();
+    assert_eq!(logged.matches("krishiv::audit").count(), 1, "{logged}");
+    assert!(
+        logged.contains("reason_code=\"tag_not_allowed\""),
+        "{logged}"
+    );
+    assert!(logged.contains("space_id"), "{logged}");
+    assert!(!logged.contains("sp-secret"), "{logged}");
+}
+
 /// A token made for an app never acts for someone else, whatever its principal may do.
 #[test]
 fn an_app_session_never_impersonates() {
@@ -634,7 +811,8 @@ fn an_app_session_never_impersonates() {
             &caller,
             Surface::Connect,
             loopback(),
-            &act_as
+            &act_as,
+            &PlatformTagRequest::None
         )));
     }
 }

@@ -225,6 +225,8 @@ impl DataFrame {
             trace: None,
             ..self.clone()
         };
+        // The result outlives the request: it is not the request's any more.
+        out.session.platform_tags = crate::auth::PlatformTags::default();
         // The source's own `keep` stays with `LazyCheckpoint::source`: carried here too it would
         // double at every join of a frame with one derived from it.
         out.keep.clear();
@@ -276,6 +278,8 @@ impl DataFrame {
         };
         let disk_bytes = file.as_ref().map_or(0, |(f, _, _)| f.bytes());
         let mut frame = self.session.script_result(schema, batches).await?;
+        // The run was the request's; the rows it leaves behind outlive it.
+        frame.session.platform_tags = crate::auth::PlatformTags::default();
         frame.keep.push(Arc::new(
             state
                 .cache

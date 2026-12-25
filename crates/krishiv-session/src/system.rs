@@ -242,6 +242,7 @@ fn layout(table: &str) -> Option<Vec<(&'static str, Kind, bool)>> {
             ("planning_ns", Long, true),
             ("actor", Text, true),
             ("acting_app", Text, true),
+            ("platform_tags", Labels, false),
         ],
         "partition_advice" => crate::partition_advice::layout(),
         "resource_groups" => crate::system_groups::layout(),
@@ -557,6 +558,13 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
             long(rows.iter().map(|r| r.planning_ns)),
             text(rows.iter().map(|r| r.actor.as_deref())),
             text(rows.iter().map(|r| r.acting_app.as_deref())),
+            {
+                let tags: Vec<Vec<(String, String)>> = rows
+                    .iter()
+                    .map(|r| r.platform_tags.to_map().into_iter().collect())
+                    .collect();
+                labels_column(&tags.iter().map(Vec::as_slice).collect::<Vec<_>>())
+            },
         ];
     }
     let rows = capability_rows();
@@ -654,6 +662,8 @@ pub(crate) struct QueryRow {
     /// [`crate::sessions::owner_key`] of the principal: what the own-rows filter compares.
     pub(crate) owner: String,
     pub(crate) tags: Vec<(String, String)>,
+    /// What the platform books the query under; set when the row is made and never changed.
+    pub(crate) platform_tags: crate::auth::PlatformTags,
     pub(crate) trace_id: Option<String>,
     /// `READ`, `WRITE`, `DDL`, `SESSION` or `ADMIN` (T137); `None` when the
     /// statement was refused before it was classified or came from no SQL.
@@ -725,8 +735,13 @@ pub(crate) struct QueryRow {
     /// The advisor's hints for a finished query; `None` for one that did not finish or ran with
     /// `krishiv.advisor.enabled=false` (`Some` of none: finished, nothing to say).
     pub(crate) hints: Option<Arc<[HintRow]>>,
+    /// How the columns this statement wrote follow from what it read; `None` for one that wrote nothing,
+    /// failed, or ran with `krishiv.lineage.columns.enabled=false`.
+    pub(crate) column_lineage: Option<Arc<crate::table_commands::column_mapping::WriteLineage>>,
     /// The `seq` of the next query event of this row (P3 E9).
     pub(crate) event_seq: u64,
+    /// What its query read and its statement wrote, set at admission (SN3).
+    pub(crate) used: crate::events::RowUses,
 }
 
 /// One operator of a finished query, as `system.operators` lists it.
@@ -827,6 +842,8 @@ pub(crate) struct Finished<'a> {
     pub(crate) totals: Option<Totals>,
     /// The advisor's hints; `None` when none was computed.
     pub(crate) hints: Option<Vec<HintRow>>,
+    /// What the sink of a table write reported.
+    pub(crate) wrote: Option<crate::events::Written>,
 }
 
 /// The query-wide counters of a finished query.
@@ -981,6 +998,7 @@ impl QueryLog {
         ms: i64,
         text: Option<&str>,
         class: Option<&'static str>,
+        platform_tags: Option<&crate::auth::PlatformTags>,
     ) -> QueryRow {
         let (text, truncated) = match text {
             None => (None, false),
@@ -998,6 +1016,7 @@ impl QueryLog {
             acting_app: self.acting_app.clone(),
             owner: self.owner.clone(),
             tags: self.tags(),
+            platform_tags: platform_tags.cloned().unwrap_or_default(),
             trace_id: self.trace_id(),
             statement_class: class,
             state: "running",
@@ -1032,14 +1051,16 @@ impl QueryLog {
             workers: None,
             cancel_reason: None,
             hints: None,
+            column_lineage: None,
             event_seq: 0,
+            used: crate::events::RowUses::default(),
         }
     }
 
     /// A running row named `id` (tests of the history).
     #[cfg(test)]
     pub(crate) fn snapshot_row_for_tests(&self, id: &str) -> QueryRow {
-        self.row(TextPolicy::default(), id.to_owned(), 0, None, None)
+        self.row(TextPolicy::default(), id.to_owned(), 0, None, None, None)
     }
 
     /// The rows this session's queries `id` wrote ([`QueryHistory::rows_written`]).
@@ -1056,7 +1077,7 @@ impl QueryLog {
     /// Records a query that started now under a minted id and returns it.
     #[cfg(test)]
     pub(crate) fn begin(&self, text: Option<&str>, class: Option<&'static str>) -> String {
-        self.record(TextPolicy::default(), text, class, None)
+        self.record(TextPolicy::default(), text, class, Asked::default())
     }
 
     /// Records a query that started now, named `operation` when the caller
@@ -1071,14 +1092,20 @@ impl QueryLog {
         policy: TextPolicy,
         text: Option<&str>,
         class: Option<&'static str>,
-        operation: Option<&crate::QueryId>,
+        asked: Asked<'_>,
     ) -> Result<String, KrishivError> {
-        let Some(operation) = operation else {
-            return Ok(self.record(policy, text, class, None));
+        let Some(operation) = asked.operation else {
+            return Ok(self.record(policy, text, class, asked));
         };
         let id = operation.as_str().to_owned();
-        self.history
-            .push_given(self.row(policy, id.clone(), now_ms(), text, class))?;
+        self.history.push_given(self.row(
+            policy,
+            id.clone(),
+            now_ms(),
+            text,
+            class,
+            asked.platform_tags,
+        ))?;
         Ok(id)
     }
 
@@ -1089,12 +1116,14 @@ impl QueryLog {
         policy: TextPolicy,
         text: Option<&str>,
         class: Option<&'static str>,
-        operation: Option<&crate::QueryId>,
+        asked: Asked<'_>,
     ) -> String {
         let ms = now_ms();
-        let id = operation.map_or_else(|| self.history.mint(ms), |o| o.as_str().to_owned());
+        let id = asked
+            .operation
+            .map_or_else(|| self.history.mint(ms), |o| o.as_str().to_owned());
         self.history
-            .push(self.row(policy, id.clone(), ms, text, class));
+            .push(self.row(policy, id.clone(), ms, text, class, asked.platform_tags));
         id
     }
 
@@ -1134,6 +1163,7 @@ impl QueryLog {
                 operators: Vec::new(),
                 totals: None,
                 hints: None,
+                wrote: None,
             },
         );
     }
@@ -1169,6 +1199,13 @@ impl QueryLog {
         });
     }
 
+    /// What row `id`'s query read and its statement wrote (SN3), for its `finished` event.
+    pub(crate) fn set_used(&self, id: &str, used: crate::events::RowUses) {
+        self.history.update(&self.session_id, id, |row| {
+            row.used = used;
+        });
+    }
+
     /// Stamps the start of live row `id`: admission let it run.
     pub(crate) fn mark_started(&self, id: &str, group: Option<&str>, queued_ns: u64) {
         self.history.update(&self.session_id, id, |row| {
@@ -1185,15 +1222,18 @@ impl QueryLog {
     }
 
     /// Records a query answered from the result cache: a finished row of its own (with the
-    /// session's current tags and trace id) that took no execution.
+    /// session's current tags and trace id) that took no execution. `used` is what its analysis
+    /// read, as for a query that runs.
     pub(crate) fn record_replayed(
         &self,
         policy: TextPolicy,
         text: Option<&str>,
         class: Option<&'static str>,
-        operation: Option<&crate::QueryId>,
+        asked: Asked<'_>,
+        used: crate::events::RowUses,
     ) -> String {
-        let id = self.record(policy, text, class, operation);
+        let id = self.record(policy, text, class, asked);
+        self.set_used(&id, used);
         self.history
             .update(&self.session_id, &id, |row| row.result_cache_hit = true);
         self.finish(
@@ -1206,6 +1246,7 @@ impl QueryLog {
                 operators: Vec::new(),
                 totals: None,
                 hints: None,
+                wrote: None,
             },
         );
         id
@@ -1220,9 +1261,9 @@ impl QueryLog {
         text: Option<&str>,
         class: Option<&'static str>,
         error: &KrishivError,
-        operation: Option<&crate::QueryId>,
+        asked: Asked<'_>,
     ) -> String {
-        let id = self.record(policy, text, class, operation);
+        let id = self.record(policy, text, class, asked);
         let class = error.error_class().name();
         let state = outcome_state(class);
         self.finish(
@@ -1235,6 +1276,7 @@ impl QueryLog {
                 operators: Vec::new(),
                 totals: None,
                 hints: None,
+                wrote: None,
             },
         );
         self.note_error(&id, error);
@@ -1251,7 +1293,28 @@ impl QueryLog {
         self.history.update(&self.session_id, id, |row| {
             row.state = state;
             row.error_class = (state != "cancelled").then(|| class.to_owned());
+            if let Some(target) = row.used.files.clone() {
+                row.used.files_settled(&target, None);
+            }
         });
+    }
+
+    /// Records on row `id` how its file write to `target` went.
+    pub(crate) fn settle_files(
+        &self,
+        id: &str,
+        target: &crate::events::Wrote,
+        outcome: &'static str,
+    ) {
+        self.history.update(&self.session_id, id, |row| {
+            row.used.files_settled(target, Some(outcome));
+        });
+    }
+
+    /// Row `id` runs a query whose files are committed to `target` after it ended.
+    pub(crate) fn await_files(&self, id: &str, target: crate::events::Wrote) {
+        self.history
+            .update(&self.session_id, id, |row| row.used.files = Some(target));
     }
 
     /// Records the message of `error` on the row `id`: the client form (operator-only parameters
@@ -1428,7 +1491,7 @@ impl Catalog for SystemCatalog {
                 ident: TableIdent {
                     catalog: SYSTEM.to_owned(),
                     namespace: Vec::new(),
-                    name: id.name.to_lowercase(),
+                    name: krishiv_types::fold_name(&id.name),
                 },
                 columns,
                 version: None,
@@ -1474,6 +1537,11 @@ impl QueryRow {
                 .iter()
                 .map(|(k, v)| size_of::<(String, String)>() + k.len() + v.len())
                 .sum::<usize>()
+            + self
+                .platform_tags
+                .iter()
+                .map(|(_, v)| v.len())
+                .sum::<usize>()
             + opt(&self.trace_id)
             + opt(&self.text)
             + opt(&self.error_class)
@@ -1483,6 +1551,10 @@ impl QueryRow {
                     .map(|h| size_of::<HintRow>() + h.message.len())
                     .sum::<usize>()
             })
+            + self.column_lineage.as_deref().map_or(
+                0,
+                crate::table_commands::column_mapping::WriteLineage::heap_bytes,
+            )
             + operators
     }
 }
@@ -1666,6 +1738,7 @@ pub(crate) use columns::HintRow;
 mod caches;
 mod capabilities;
 mod row_stamps;
+pub(crate) use row_stamps::Asked;
 mod text;
 pub(crate) use text::TextPolicy;
 #[cfg(test)]

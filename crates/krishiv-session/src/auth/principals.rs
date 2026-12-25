@@ -10,7 +10,11 @@
 //! krishiv.auth.principals.<name>.privileges  = impersonate, check-statement   (closed list; default none)
 //! krishiv.auth.principals.<name>.impersonates = alice, team-*, group:analysts
 //! krishiv.auth.principals.<name>.expires      = 2027-03-01           (UTC date: a static token stops working, and the privileges end)
+//! krishiv.auth.principals.<name>.platformTags = space_id             (platform tags it may set; default none)
 //! ```
+//!
+//! `platformTags` lists the keys the principal may set in `x-krishiv-platform-tag` for the end
+//! users it acts for (ADR 0075 part C); like `impersonates` it needs `impersonate`.
 //!
 //! A principal name may contain dots (`etl.prod`, a DNS name from a certificate): the field is
 //! always the last segment. Only an empty name is refused.
@@ -86,6 +90,9 @@ pub struct PrincipalRights {
     /// When its static tokens stop working and its privileges end (the start of a UTC day), if
     /// set.
     pub expires: Option<SystemTime>,
+    /// The platform tag keys it may set for the end users it acts for (meaningful with
+    /// [`PrincipalPrivilege::Impersonate`]).
+    pub platform_tags: Vec<String>,
 }
 
 impl PrincipalRights {
@@ -157,20 +164,32 @@ impl PrincipalTable {
             "privileges" => entry.privileges = parse_privileges(key, raw)?,
             "impersonates" => entry.impersonates = parse_targets(key, raw)?,
             "expires" => entry.expires = Some(parse_date(key, raw)?),
+            "platformTags" => {
+                entry.platform_tags = super::platform_tag::parse_keys(raw)
+                    .map_err(|bad| invalid(key, &bad, "the only platform tag is `space_id`"))?;
+            }
             _ => return Err(invalid(key, key, "not a known authentication setting")),
         }
         Ok(())
     }
 
-    /// Refuses an `impersonates` list on a principal without `impersonate`.
+    /// Refuses an `impersonates` or `platformTags` list on a principal without `impersonate`.
     pub(super) fn validate(&self) -> Result<(), KrishivError> {
         for (name, rights) in &self.by_name {
-            if !rights.impersonates.is_empty() && !rights.has(PrincipalPrivilege::Impersonate) {
-                return Err(invalid(
-                    &format!("krishiv.auth.principals.{name}.impersonates"),
-                    "",
-                    "needs `impersonate` in krishiv.auth.principals.<name>.privileges",
-                ));
+            if rights.has(PrincipalPrivilege::Impersonate) {
+                continue;
+            }
+            for (field, set) in [
+                ("impersonates", !rights.impersonates.is_empty()),
+                ("platformTags", !rights.platform_tags.is_empty()),
+            ] {
+                if set {
+                    return Err(invalid(
+                        &format!("krishiv.auth.principals.{name}.{field}"),
+                        "",
+                        "needs `impersonate` in krishiv.auth.principals.<name>.privileges",
+                    ));
+                }
             }
         }
         Ok(())

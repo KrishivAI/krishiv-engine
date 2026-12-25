@@ -164,7 +164,10 @@ impl<'a> Mor<'a> {
     pub(super) fn run(&self, tasks: Vec<Task>) -> Result<TableMetadata, KrishivError> {
         let w = self.writer();
         let outputs = self.write(&w, tasks)?;
-        self.env.rt.block_on(w.commit(outputs, Some("q")))
+        self.env
+            .rt
+            .block_on(w.commit(outputs, Some("q")))
+            .map(|d| d.table)
     }
 
     /// Runs `tasks` up to their outputs.

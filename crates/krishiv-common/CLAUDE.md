@@ -12,6 +12,7 @@ Paths are relative to this crate.
 - `src/config/registry/io.rs` the `krishiv.io.*` request, coalescing, Parquet-read, cache and access-root entries (`maxConcurrentRequests` to `credentialsRefreshSkew`), re-exported by `registry.rs` (moved out to keep `registry.rs` under 2,000 lines)
 - `src/config/registry/spill.rs` the `krishiv.spill.*` entries, re-exported by `registry.rs`
 - `src/config/registry/python.rs` the Python UDF entries (`maxRecordsPerBatch`, `pythonUDF.arrow.enabled`, `krishiv.python.udf.threads`), re-exported by `registry.rs`
+- `src/config/registry/lineage.rs` the `krishiv.lineage.*` entries (`columns.enabled`), re-exported by `registry.rs`
 - `src/config/registry/result_cache.rs` the `krishiv.resultCache.*` entries, re-exported by `registry.rs` (moved out to keep `registry.rs` under 2,000 lines)
 - `src/config/registry/runtime_filter.rs` the core `krishiv.runtimeFilter.*` entries (enabled, IN-list and exact-set sizes, Bloom caps, adaptive pass rate), re-exported by `registry.rs` (same reason)
 - `src/config/registry/runtime_filter_bloom.rs` the at-scale runtime Bloom entries (`krishiv.runtimeFilter.bloom.atScale`, `memoryTier`), re-exported by `registry.rs` (same reason)

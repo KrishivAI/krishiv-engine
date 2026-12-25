@@ -55,6 +55,64 @@
         },
         "type": "object"
       },
+      "CheckStatementRequest": {
+        "properties": {
+          "catalog": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "settings": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "sparkProfile": {
+            "type": "string"
+          },
+          "sql": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CheckStatementResponse": {
+        "properties": {
+          "complete": {
+            "type": "boolean"
+          },
+          "context": {
+            "$ref": "#/components/schemas/StatementContext"
+          },
+          "incompleteReasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "objects": {
+            "items": {
+              "$ref": "#/components/schemas/StatementObject"
+            },
+            "type": "array"
+          },
+          "statementClass": {
+            "type": "string"
+          },
+          "statementSha256": {
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "ConfigEntry": {
         "properties": {
           "key": {
@@ -272,6 +330,9 @@
             "format": "int64",
             "type": "string"
           },
+          "memberId": {
+            "type": "string"
+          },
           "preview": {
             "type": "boolean"
           },
@@ -385,6 +446,17 @@
           "sessions": {
             "items": {
               "$ref": "#/components/schemas/Session"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "ObjectName": {
+        "properties": {
+          "parts": {
+            "items": {
+              "type": "string"
             },
             "type": "array"
           }
@@ -673,6 +745,55 @@
         },
         "type": "object"
       },
+      "StatementContext": {
+        "properties": {
+          "catalog": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "settings": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "sparkProfile": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StatementObject": {
+        "properties": {
+          "access": {
+            "type": "string"
+          },
+          "definer": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "privilege": {
+            "type": "string"
+          },
+          "via": {
+            "items": {
+              "$ref": "#/components/schemas/ObjectName"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "ValidateResourceGroupConfigRequest": {
         "properties": {
           "document": {
@@ -699,7 +820,7 @@
   },
   "info": {
     "title": "krishiv.admin.v1",
-    "version": "4"
+    "version": "7"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -1381,6 +1502,44 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/KillSessionResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/statements:check": {
+      "post": {
+        "operationId": "CheckStatement",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckStatementRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckStatementResponse"
                 }
               }
             },

@@ -39,7 +39,7 @@ Paths are relative to this crate.
   the table and releases a session the call created unless its answer went out (`kept`): an error or a dropped
   future, whatever the row's state (review M4); `traced` gives the queries a request starts its `traceparent` / `baggage` headers (P3-T068: per request, as Connect's `ExecutePlan`; applied where a query or update runs: `DoGet` of a statement, a command run by `GetFlightInfo`, `run_update`; `tests/service.rs` `a_requests_traceparent_names_the_trace_of_its_query_and_update`)
 - `src/statement.rs` `GetFlightInfo(CommandStatementQuery)` (slot, `Operation`, classify with `sql_query_with`, a
-  command runs once and is stored), `DoGet(TicketStatementQuery)` (re-analysis with the pinned clock,
+  command runs once and is stored; the ticket keeps the accepted platform tag, tests in `tests/service/platform_tags.rs`), `DoGet(TicketStatementQuery)` (re-analysis with the pinned clock,
   `SCHEMA_CHANGED`, the stored rows of a command), `described` (the announced schemas carry `ARROW:FLIGHT:SQL:PRECISION`/`SCALE`
   on decimal columns, note §17 A3; the batches none), `CancelFlightInfo` (only the operations live on the handle, `Payload::live`); marks are drop guards released in reverse
   (operation, fetch, response budget, call; §16 M3)

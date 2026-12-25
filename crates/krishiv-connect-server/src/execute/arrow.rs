@@ -405,6 +405,74 @@ pub fn empty_batch(schema: &SchemaRef, tz: Option<&Arc<str>>) -> Result<RecordBa
     spark_batch(&RecordBatch::new_empty(Arc::clone(schema)), tz)
 }
 
+/// `batch` under `schema`, the one its result was announced with. The batches of a plan can say
+/// less about nullability, or name a map's entries otherwise, than the analysis of the query;
+/// a reader that compares the two schemas (Arrow Flight does) refuses such a batch. The buffers
+/// are shared.
+///
+/// # Errors
+/// `INTERNAL_ERROR` when a column has another type, or a null where `schema` allows none.
+pub fn under_schema(batch: RecordBatch, schema: &SchemaRef) -> Result<RecordBatch, KrishivError> {
+    if batch.schema_ref() == schema {
+        return Ok(batch);
+    }
+    if batch.num_columns() != schema.fields().len() {
+        return Err(internal(format!(
+            "a result batch of {} columns, not {}",
+            batch.num_columns(),
+            schema.fields().len()
+        )));
+    }
+    let columns = batch
+        .columns()
+        .iter()
+        .zip(schema.fields())
+        .map(|(c, f)| relabelled(c, f.data_type()))
+        .collect::<Result<Vec<_>, _>>()?;
+    RecordBatch::try_new_with_options(
+        Arc::clone(schema),
+        columns,
+        &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
+    )
+    .map_err(|e| internal(format!("a result batch: {e}")))
+}
+
+/// `array` as `to`, which may differ from its type in the fields below it only.
+fn relabelled(array: &ArrayRef, to: &ArrowType) -> Result<ArrayRef, KrishivError> {
+    let arrow = |e: arrow_schema::ArrowError| internal(format!("a result column: {e}"));
+    Ok(match (array.data_type(), to) {
+        (from, to) if from == to => Arc::clone(array),
+        (ArrowType::Struct(from), ArrowType::Struct(fields)) if from.len() == fields.len() => {
+            let s = array.as_struct();
+            let columns = s
+                .columns()
+                .iter()
+                .zip(fields)
+                .map(|(c, f)| relabelled(c, f.data_type()))
+                .collect::<Result<Vec<_>, _>>()?;
+            let nulls = s.nulls().cloned();
+            Arc::new(
+                StructArray::try_new_with_length(fields.clone(), columns, nulls, s.len())
+                    .map_err(arrow)?,
+            )
+        }
+        (ArrowType::List(_), ArrowType::List(f)) => {
+            let l = array.as_list::<i32>();
+            let values = relabelled(l.values(), f.data_type())?;
+            let (offsets, nulls) = (l.offsets().clone(), l.nulls().cloned());
+            Arc::new(ListArray::try_new(Arc::clone(f), offsets, values, nulls).map_err(arrow)?)
+        }
+        (ArrowType::Map(_, a), ArrowType::Map(f, b)) if a == b => {
+            let m = array.as_map();
+            let entries: ArrayRef = Arc::new(m.entries().clone());
+            let entries = relabelled(&entries, f.data_type())?.as_struct().clone();
+            let (offsets, nulls) = (m.offsets().clone(), m.nulls().cloned());
+            Arc::new(MapArray::try_new(Arc::clone(f), offsets, entries, nulls, *b).map_err(arrow)?)
+        }
+        (from, to) => return Err(internal(format!("a result column of {from}, not {to}"))),
+    })
+}
+
 /// The codec named by `spark.sql.execution.arrow.compression.codec`
 /// (`none`, `zstd`, `lz4`; Spark 4.1+). An unknown name is `none`.
 #[must_use]

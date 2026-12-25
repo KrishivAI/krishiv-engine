@@ -5,17 +5,21 @@
 //! its stream) is turned into one [`QueryEvent`] by `QueryHistory`, the one choke point under `QueryLog`, so no
 //! row changes without an event or the reverse. Events go to an [`EventBus`]: per registered [`EventSink`] a
 //! bounded queue and one delivery thread. [`EventBus::emit`] never blocks and never fails; a full queue drops
-//! events (`Progress` first, then the oldest non-terminal one) and counts them per sink and kind. With no sink
-//! registered the bus is inactive and `QueryHistory` builds no event at all.
+//! events (`Progress` first, then sign-ins, then the oldest non-terminal one) and counts them per sink and kind.
+//! With no sink registered the bus is inactive and `QueryHistory` builds no event at all.
 //!
 //! What is not carried: error messages and credentials (the error *class* only), and statement literals:
 //! the text is always masked (`krishiv_sql::mask_literals`), whatever `krishiv.system.queryText.literals`
 //! says for `system.queries`, then cut to `krishiv.events.textMaxBytes`.
 //!
-//! Not built yet (design §6, §3.2, §4.2): `Progress` samples, `AuditEvent`s, the OTLP logs sink, `reads` /
-//! `writes` / `profile` on a finished query, store request counters in the usage record.
+//! Audit events ([`AuditEvent`], `audit.rs`: sign-ins, impersonation, refused checks, admin actions) go on the
+//! same bus as [`EngineEvent::Audit`], with a `seq` from the same counter; [`EventBus::audit`] builds one only
+//! while a sink is registered.
+//!
+//! Not built yet (design §6, §4.2): `Progress` samples, the OTLP logs sink, `profile` on a finished query,
+//! store request counters in the usage record.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -25,9 +29,19 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use krishiv_common::names::{NameRule, quote_if_needed};
+use krishiv_plan::analyzer::Securable;
 use serde_json::{Value, json};
 
 use crate::system::{QueryRow, now_ms};
+
+mod audit;
+pub(crate) mod openlineage;
+mod uses;
+mod wrote;
+pub use audit::{AuditEvent, AuditEventKind};
+pub(crate) use uses::{ReadIdentity, RowUses, StatementUses};
+pub(crate) use wrote::{COMMITTED, DEDUPLICATED, PENDING, SKIPPED, Written, Wrote};
 
 /// The `schema` member of a serialized event.
 pub const SCHEMA_NAME: &str = "krishiv.event.v1";
@@ -43,7 +57,7 @@ pub struct SchemaVersion {
 }
 
 /// The version this build writes.
-pub const SCHEMA_VERSION: SchemaVersion = SchemaVersion { major: 1, minor: 3 };
+pub const SCHEMA_VERSION: SchemaVersion = SchemaVersion { major: 1, minor: 8 };
 
 /// Who and what a query event is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +81,9 @@ pub struct QueryRef {
     pub trace_id: Option<String>,
     /// The session's tags and the request's.
     pub tags: Vec<(String, String)>,
+    /// What the platform books the query under (`space_id`), checked by the authentication layer and
+    /// never mixed with `tags`; empty for a query that is not tagged (minor 7).
+    pub platform_tags: BTreeMap<String, String>,
     /// The stage the event is about; `None` for an event of the whole query (every event in-process).
     pub stage_id: Option<u32>,
     /// The task (partition) of that stage; `None` as `stage_id`.
@@ -126,6 +143,12 @@ pub enum QueryEventKind {
         reason: Option<String>,
         /// What it used before it ended.
         usage: UsageRecord,
+        /// The tables, views, functions and paths it read, as [`FinishedEvent::reads`] (minor 6).
+        reads: Vec<SecurableRef>,
+        /// What it was to write; none of it is in the target unless the entry's `outcome` says so (minor 6).
+        writes: Vec<SecurableRef>,
+        /// Whether it ran at all: `false` when it was cancelled while it waited (minor 6).
+        started: bool,
     },
 }
 
@@ -141,6 +164,12 @@ pub struct FinishedEvent {
     pub error_class: Option<String>,
     /// The statement class, when known.
     pub statement_class: Option<String>,
+    /// What the query's analysis read (the `SELECT` checks, in first-use order); empty for a query refused
+    /// before it was admitted.
+    pub reads: Vec<SecurableRef>,
+    /// What its statement writes, creates or drops (its target checks); empty for a query no SQL statement
+    /// or table writer started (a write by path).
+    pub writes: Vec<SecurableRef>,
     /// Answered from the result cache, with no execution.
     pub result_cache_hit: bool,
 }
@@ -213,6 +242,9 @@ pub struct UsageRecord {
     pub delegated_by: Option<String>,
     /// The agent or token that acted for the principal, as the platform named it, if any (MCP-E3).
     pub actor: Option<String>,
+    /// The platform tags the usage is booked under, as they were when the query was submitted; empty
+    /// for a query that is not tagged (minor 7).
+    pub platform_tags: BTreeMap<String, String>,
     /// The app whose session it is, if any (DP-E1).
     pub acting_app: Option<String>,
     /// The session.
@@ -260,6 +292,112 @@ pub struct UsageRecord {
     pub result_cache_hit: bool,
 }
 
+/// A securable a query used and the privilege it was checked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SecurableRef {
+    /// `table`, `view`, `function`, `path`, `namespace`, `system`, `secret`, `connection` or `column`.
+    pub kind: String,
+    /// Its name as a denial names it: quoted parts, a path with its credentials redacted (ADR 0038).
+    pub name: String,
+    /// `SELECT`, `MODIFY`, `CREATE`, `DROP`, ...
+    pub privilege: String,
+    /// The columns of a table the query referenced, catalog spelling; empty for anything else and for a
+    /// read of whole rows (`count(*)`).
+    pub columns: Vec<String>,
+    /// The catalog of a table or view.
+    pub catalog: Option<String>,
+    /// The namespace of a table or view in its catalog: its parts joined by `.`, each quoted as Spark's
+    /// `quoteIfNeeded` does.
+    pub schema: Option<String>,
+    /// The bare name of a table or view.
+    pub table: Option<String>,
+    /// The table format (`iceberg`, `delta`), when the table has an identity of its own.
+    pub format: Option<String>,
+    /// The table's own id (Iceberg `table-uuid`, Delta `metaData.id`): it outlives a rename.
+    pub table_uuid: Option<String>,
+    /// The version read, or the one a write committed: an Iceberg snapshot id or a Delta version, as
+    /// decimal text (an Iceberg id does not fit a JSON number). A write that was `skipped` names the
+    /// unchanged version.
+    pub snapshot_id: Option<String>,
+    /// The branch or tag the version was read or written through (`ref` in JSON).
+    pub reference: Option<String>,
+    /// What a write did: `committed`, `deduplicated` (an earlier attempt with the same key had landed),
+    /// `skipped` (nothing to commit) or `pending` (files whose commit is still to come: a later event of
+    /// the query says how it went). `None` for a read and for a write that does not report it.
+    pub outcome: Option<String>,
+    /// The table's root. Never in the JSON: a path can say more than the reader of an event may know.
+    pub location: Option<String>,
+}
+
+impl SecurableRef {
+    /// `securable` checked for `privilege`, with `columns`.
+    #[must_use]
+    pub fn new(
+        securable: &Securable,
+        privilege: krishiv_plan::analyzer::Privilege,
+        columns: Vec<String>,
+    ) -> Self {
+        let shown = securable.to_string();
+        // The display is `<kind> <name>`; the kind is one word.
+        let (kind, name) = shown.split_once(' ').unwrap_or(("", shown.as_str()));
+        let ident = match securable {
+            Securable::Table(ident) | Securable::View(ident) => Some(ident),
+            _ => None,
+        };
+        Self {
+            kind: kind.to_owned(),
+            name: name.to_owned(),
+            privilege: privilege.to_string(),
+            columns,
+            catalog: ident.map(|i| i.catalog.clone()),
+            schema: ident.map(|i| {
+                let parts: Vec<_> = i
+                    .namespace
+                    .iter()
+                    .map(|p| quote_if_needed(p, NameRule::Spark4))
+                    .collect();
+                parts.join(".")
+            }),
+            table: ident.map(|i| i.name.clone()),
+            format: None,
+            table_uuid: None,
+            snapshot_id: None,
+            reference: None,
+            outcome: None,
+            location: None,
+        }
+    }
+
+    /// As JSON. A member that is not known is absent, never `null`; the location is left out.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        let mut doc = json!({
+            "kind": self.kind,
+            "name": self.name,
+            "privilege": self.privilege,
+            "columns": self.columns,
+        });
+        if let Some(members) = doc.as_object_mut() {
+            for (key, value) in [
+                ("catalog", &self.catalog),
+                ("schema", &self.schema),
+                ("table", &self.table),
+                ("format", &self.format),
+                ("table_uuid", &self.table_uuid),
+                ("snapshot_id", &self.snapshot_id),
+                ("ref", &self.reference),
+                ("outcome", &self.outcome),
+            ] {
+                if let Some(value) = value {
+                    members.insert(key.to_owned(), Value::String(value.clone()));
+                }
+            }
+        }
+        doc
+    }
+}
+
 /// The kinds of event, for a sink's `accept` filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -276,6 +414,16 @@ pub enum EventKindTag {
     Finished,
     /// [`QueryEventKind::Cancelled`]
     Cancelled,
+    /// [`AuditEventKind::AuthSucceeded`]
+    AuthSucceeded,
+    /// [`AuditEventKind::AuthFailed`]
+    AuthFailed,
+    /// [`AuditEventKind::Impersonation`]
+    Impersonation,
+    /// [`AuditEventKind::AccessDenied`]
+    AccessDenied,
+    /// [`AuditEventKind::AdminOperation`]
+    AdminOperation,
 }
 
 impl EventKindTag {
@@ -289,21 +437,47 @@ impl EventKindTag {
             Self::Progress => "progress",
             Self::Finished => "finished",
             Self::Cancelled => "cancelled",
+            Self::AuthSucceeded => "auth_succeeded",
+            Self::AuthFailed => "auth_failed",
+            Self::Impersonation => "impersonation",
+            Self::AccessDenied => "access_denied",
+            Self::AdminOperation => "admin_operation",
         }
     }
 
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 11] = [
         Self::Submitted,
         Self::Queued,
         Self::Started,
         Self::Progress,
         Self::Finished,
         Self::Cancelled,
+        Self::AuthSucceeded,
+        Self::AuthFailed,
+        Self::Impersonation,
+        Self::AccessDenied,
+        Self::AdminOperation,
     ];
 
-    /// An event that ends a query: dropped only when nothing else can go.
+    /// An event dropped only when nothing else can go: the end of a query, and the audit events that are
+    /// records (a refusal, an impersonation decision, an admin action). Sign-in events are not
+    /// ([`sign_in`](Self::sign_in)).
     const fn terminal(self) -> bool {
-        matches!(self, Self::Finished | Self::Cancelled)
+        matches!(
+            self,
+            Self::Finished
+                | Self::Cancelled
+                | Self::Impersonation
+                | Self::AccessDenied
+                | Self::AdminOperation
+        )
+    }
+
+    /// A sign-in event: it makes room for every event of a query and never takes the place of one, so
+    /// any number of refused credentials leaves the query events whole (each refusal is counted in
+    /// `krishiv_auth_failed_total`).
+    const fn sign_in(self) -> bool {
+        matches!(self, Self::AuthSucceeded | Self::AuthFailed)
     }
 }
 
@@ -322,12 +496,19 @@ impl QueryEventKind {
     }
 }
 
-/// Everything the bus carries (design §3.2 adds `Audit`).
+/// Everything the bus carries.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "built once per event and moved straight into the `Arc` every sink queue shares; boxing the query \
+              variant would add an allocation per query event and change the public pattern"
+)]
 pub enum EngineEvent {
     /// An event of one query.
     Query(QueryEvent),
+    /// An event of no one query: a sign-in, an impersonation, a refused check, an admin action.
+    Audit(AuditEvent),
 }
 
 impl EngineEvent {
@@ -336,6 +517,7 @@ impl EngineEvent {
     pub fn tag(&self) -> EventKindTag {
         match self {
             Self::Query(q) => q.kind.tag(),
+            Self::Audit(a) => a.kind.tag(),
         }
     }
 
@@ -344,6 +526,7 @@ impl EngineEvent {
     pub fn to_json(&self) -> Value {
         match self {
             Self::Query(q) => q.to_json(),
+            Self::Audit(a) => a.to_json(),
         }
     }
 }
@@ -367,6 +550,7 @@ impl UsageRecord {
             "principal": self.principal,
             "delegated_by": self.delegated_by,
             "actor": self.actor,
+            "platform_tags": self.platform_tags,
             "acting_app": self.acting_app,
             "session_id": self.session_id,
             "compute_id": self.compute_id,
@@ -420,6 +604,7 @@ impl QueryEvent {
                 "compute_id": self.query.compute_id,
                 "trace_id": self.query.trace_id,
                 "tags": tags,
+                "platform_tags": self.query.platform_tags,
                 "stage_id": self.query.stage_id,
                 "task_id": self.query.task_id,
                 "attempt": self.query.attempt,
@@ -442,11 +627,23 @@ impl QueryEvent {
                 "usage": f.usage.to_json(),
                 "error_class": f.error_class,
                 "statement_class": f.statement_class,
+                "reads": f.reads.iter().map(SecurableRef::to_json).collect::<Vec<_>>(),
+                "writes": f.writes.iter().map(SecurableRef::to_json).collect::<Vec<_>>(),
                 "result_cache_hit": f.result_cache_hit,
             }),
-            QueryEventKind::Cancelled { reason, usage } => {
-                json!({"reason": reason, "usage": usage.to_json()})
-            }
+            QueryEventKind::Cancelled {
+                reason,
+                usage,
+                reads,
+                writes,
+                started,
+            } => json!({
+                "reason": reason,
+                "usage": usage.to_json(),
+                "reads": reads.iter().map(SecurableRef::to_json).collect::<Vec<_>>(),
+                "writes": writes.iter().map(SecurableRef::to_json).collect::<Vec<_>>(),
+                "started": started,
+            }),
         };
         if let (Some(doc), Some(body)) = (doc.as_object_mut(), body.as_object()) {
             for (k, v) in body {
@@ -482,7 +679,7 @@ pub trait EventSink: Send + Sync + 'static {
 
 /// Counted drops of one sink, by kind.
 #[derive(Debug, Default)]
-struct Drops([AtomicU64; 6]);
+struct Drops([AtomicU64; EventKindTag::ALL.len()]);
 
 impl Drops {
     fn add(&self, kind: EventKindTag, n: u64) {
@@ -515,7 +712,8 @@ struct Queue {
 
 impl Queue {
     /// Queues `event`, or drops (and counts) what the capacity does not leave room for: `Progress`
-    /// first, then the oldest non-terminal event, and the new event last of all.
+    /// first, then the oldest sign-in, then (unless the new event is a sign-in) the oldest non-terminal
+    /// event, and the new event last of all.
     fn push(&self, event: &Arc<EngineEvent>) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.closed {
@@ -528,11 +726,17 @@ impl Queue {
                 self.drops.add(tag, 1);
                 return;
             }
-            let victim = state
-                .events
-                .iter()
-                .position(|e| e.tag() == EventKindTag::Progress)
-                .or_else(|| state.events.iter().position(|e| !e.tag().terminal()));
+            let oldest =
+                |of: fn(EventKindTag) -> bool| state.events.iter().position(|e| of(e.tag()));
+            let victim = oldest(|t| t == EventKindTag::Progress)
+                .or_else(|| oldest(EventKindTag::sign_in))
+                .or_else(|| {
+                    if tag.sign_in() {
+                        None
+                    } else {
+                        oldest(|t| !t.terminal())
+                    }
+                });
             match victim {
                 Some(i) => {
                     if let Some(gone) = state.events.remove(i) {
@@ -541,10 +745,13 @@ impl Queue {
                 }
                 None => {
                     self.drops.add(tag, 1);
-                    tracing::warn!(
-                        kind = tag.name(),
-                        "event queue full of terminal events: the incoming event was dropped"
-                    );
+                    // Not for a sign-in: one line per refused credential would flood the log instead.
+                    if !tag.sign_in() {
+                        tracing::warn!(
+                            kind = tag.name(),
+                            "event queue full of terminal events: the incoming event was dropped"
+                        );
+                    }
                     return;
                 }
             }
@@ -778,6 +985,22 @@ impl EventBus {
         }
     }
 
+    /// Emits the audit event `kind` (a `seq` from the bus's one counter) when a sink is registered; with
+    /// none, builds nothing. Never blocks, never fails.
+    pub fn audit(&self, kind: AuditEventKind) {
+        if !self.is_active() {
+            return;
+        }
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        self.emit(EngineEvent::Audit(AuditEvent {
+            version: SCHEMA_VERSION,
+            seq,
+            emitted_at_ms: now_ms(),
+            compute_id: self.compute_id.clone(),
+            kind,
+        }));
+    }
+
     /// Events of `kind` the sink named `sink` dropped.
     #[must_use]
     pub fn dropped(&self, sink: &str, kind: EventKindTag) -> u64 {
@@ -845,6 +1068,7 @@ impl EventBus {
             compute_id: self.compute_id.clone(),
             trace_id: row.trace_id.clone(),
             tags: row.tags.clone(),
+            platform_tags: row.platform_tags.to_map(),
             stage_id: None,
             task_id: None,
             attempt: None,
@@ -869,12 +1093,17 @@ impl EventBus {
             Transition::Ended if row.state == "cancelled" => QueryEventKind::Cancelled {
                 reason: row.cancel_reason.map(str::to_owned),
                 usage: self.usage(row, seq),
+                reads: row.used.reads.to_vec(),
+                writes: row.used.writes.to_vec(),
+                started: row.started_ms.is_some(),
             },
             Transition::Ended => QueryEventKind::Finished(Box::new(FinishedEvent {
                 state: row.state.to_owned(),
                 usage: self.usage(row, seq),
                 error_class: row.error_class.clone(),
                 statement_class: row.statement_class.map(str::to_owned),
+                reads: row.used.reads.to_vec(),
+                writes: row.used.writes.to_vec(),
                 result_cache_hit: row.result_cache_hit,
             })),
         };
@@ -894,6 +1123,7 @@ impl EventBus {
             principal: row.principal.clone(),
             delegated_by: row.delegated_by.clone(),
             actor: row.actor.clone(),
+            platform_tags: row.platform_tags.to_map(),
             acting_app: row.acting_app.clone(),
             session_id: row.session_id.clone(),
             compute_id: self.compute_id.clone(),
@@ -935,7 +1165,7 @@ pub(crate) enum Transition {
     Queued,
     /// `started_ms` was set.
     Started,
-    /// The row ended, or its outcome changed after it ended.
+    /// The row ended, or its outcome or its write's changed after it ended.
     Ended,
 }
 
@@ -945,6 +1175,8 @@ pub(crate) struct RowMark {
     state: &'static str,
     started: bool,
     ended: bool,
+    /// A write of the row waits for its commit.
+    pending: bool,
 }
 
 impl RowMark {
@@ -954,6 +1186,7 @@ impl RowMark {
             state: row.state,
             started: row.started_ms.is_some(),
             ended: row.ended_ms.is_some(),
+            pending: row.used.is_pending(),
         }
     }
 
@@ -961,8 +1194,10 @@ impl RowMark {
     pub(crate) fn since(self, after: Self) -> impl Iterator<Item = Transition> {
         let queued = after.state == "queued" && self.state != "queued";
         let started = after.started && !self.started;
-        // The first end, or a state change of a row that had ended (`QueryLog::fail`).
-        let ended = after.ended && (!self.ended || after.state != self.state);
+        // The first end, or a change of a row that had ended: its state (`QueryLog::fail`), or the files
+        // it wrote are committed now (`QueryLog::settle_files`).
+        let settled = self.pending && !after.pending;
+        let ended = after.ended && (!self.ended || after.state != self.state || settled);
         [
             queued.then_some(Transition::Queued),
             started.then_some(Transition::Started),
@@ -1094,9 +1329,9 @@ impl JsonLinesSink {
         Ok(())
     }
 
-    /// Writes the batch; on failure returns the error with the count of the batch's events an earlier
+    /// Writes the lines, each with its line end; on failure returns the error with the count of those an earlier
     /// segment's flush made durable, read under the same lock so a concurrent delivery cannot change it.
-    fn write(&self, batch: &[Arc<EngineEvent>]) -> Result<(), (std::io::Error, usize)> {
+    fn write(&self, batch: &[String]) -> Result<(), (std::io::Error, usize)> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let result = self.write_locked(&mut state, batch);
         let durable = state.durable;
@@ -1118,13 +1353,9 @@ impl JsonLinesSink {
         result.map_err(|e| (e, durable))
     }
 
-    fn write_locked(
-        &self,
-        state: &mut JsonState,
-        batch: &[Arc<EngineEvent>],
-    ) -> std::io::Result<()> {
+    fn write_locked(&self, state: &mut JsonState, batch: &[String]) -> std::io::Result<()> {
         state.durable = 0;
-        for (i, event) in batch.iter().enumerate() {
+        for (i, line) in batch.iter().enumerate() {
             if state.file.is_none() || state.written >= self.max_bytes {
                 if let Some(f) = state.file.as_mut() {
                     f.flush()?;
@@ -1133,8 +1364,6 @@ impl JsonLinesSink {
                 }
                 self.open_next(state)?;
             }
-            let mut line = event.to_json().to_string();
-            line.push('\n');
             let len = line.len() as u64;
             if let Some(f) = state.file.as_mut() {
                 f.write_all(line.as_bytes())?;
@@ -1156,7 +1385,8 @@ impl EventSink for JsonLinesSink {
     }
 
     fn deliver(&self, batch: &[Arc<EngineEvent>]) {
-        if let Err((e, durable)) = self.write(batch) {
+        let lines: Vec<String> = batch.iter().map(|e| format!("{}\n", e.to_json())).collect();
+        if let Err((e, durable)) = self.write(&lines) {
             self.failures.fetch_add(
                 batch.len().saturating_sub(durable) as u64,
                 Ordering::Relaxed,

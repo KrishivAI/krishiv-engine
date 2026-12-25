@@ -308,7 +308,7 @@ impl FunctionRegistry for SessionFunctions {
         {
             return FunctionLookup::Found(crate::python_udfs::entry_of(&def, version));
         }
-        let lower: Vec<String> = name.iter().map(|p| p.to_lowercase()).collect();
+        let lower: Vec<String> = name.iter().map(|p| krishiv_types::fold_name(p)).collect();
         match lower.as_slice() {
             [f] => match self.inner.lookup(std::slice::from_ref(f), profile) {
                 // Built-ins win over a same-name session UDF.

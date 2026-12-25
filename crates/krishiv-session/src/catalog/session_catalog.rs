@@ -26,7 +26,7 @@ pub(crate) fn key_of(name: &str, case_sensitive: bool) -> Cow<'_, str> {
     if case_sensitive {
         Cow::Borrowed(name)
     } else {
-        Cow::Owned(name.to_lowercase())
+        Cow::Owned(krishiv_types::fold_name(name))
     }
 }
 
@@ -225,7 +225,7 @@ impl SessionCatalog {
     /// gives when nothing holds it yet: the holders share the first one's entry.
     pub(crate) fn hold_source(&self, name: &str, table: TempTable) {
         let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
-        let held = sources.entry(name.to_lowercase()).or_insert(0);
+        let held = sources.entry(krishiv_types::fold_name(name)).or_insert(0);
         *held += 1;
         let dropped = if *held == 1 {
             self.put_collecting(name, table, Vec::new(), false, false).1
@@ -239,7 +239,7 @@ impl SessionCatalog {
 
     /// Gives one hold of [`Self::hold_source`] back; the entry goes with the last.
     pub(crate) fn release_source(&self, name: &str) {
-        let key = name.to_lowercase();
+        let key = krishiv_types::fold_name(name);
         let (removed, dropped) = {
             let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(held) = sources.get_mut(&key) else {
