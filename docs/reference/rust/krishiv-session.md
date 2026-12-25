@@ -8665,7 +8665,7 @@ pub struct RunRequest {
 | Name | Type | Documentation |
 |------|------|---------------|
 | `key` | `PipelineKey` | Which pipeline. |
-| `refresh_selection` | `Vec<DatasetName>` | Members to refresh; empty with no other selection means all. A<br>selection runs exactly the datasets it names, as in Spark. |
+| `refresh_selection` | `Vec<DatasetName>` | Members to refresh; empty with no other selection means all. A run<br>also refreshes the members downstream of a selected one, so that readers see one state;<br>Spark runs only the named datasets. |
 | `full_refresh_selection` | `Vec<DatasetName>` | Members to fully refresh. |
 | `full_refresh_all` | `bool` | Fully refresh every member. |
 | `caller` | `crate::Principal` | Who asks. The run itself executes as the pipeline's owner. |

@@ -314,6 +314,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.optimizer.latePayloadJoin", &LATE_PAYLOAD_JOIN),
     ("krishiv.optimizer.metadataAnswers", &METADATA_ANSWERS),
     (
+        "krishiv.pipeline.historyRetention",
+        &PIPELINE_HISTORY_RETENTION,
+    ),
+    (
         "krishiv.python.worker.executables",
         &PYTHON_WORKER_EXECUTABLES,
     ),
@@ -471,6 +475,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ),
     ("krishiv.optimizer.semiAntiJoinOrder", &SEMI_ANTI_JOIN_ORDER),
     (
+        "krishiv.pipeline.onDefinitionChange",
+        &PIPELINE_ON_DEFINITION_CHANGE,
+    ),
+    (
         "krishiv.platform.accessCheck.caFile",
         &PLATFORM_ACCESS_CHECK_CA_FILE,
     ),
@@ -541,6 +549,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.optimizer.shareFilteredScans",
         &SHARE_FILTERED_SCANS,
+    ),
+    (
+        "krishiv.pipeline.deploymentRetention",
+        &PIPELINE_DEPLOYMENT_RETENTION,
     ),
     (
         "krishiv.runtimeFilter.bloom.maxBytes",

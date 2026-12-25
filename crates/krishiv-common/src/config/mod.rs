@@ -36,6 +36,7 @@ mod legacy;
 mod partition_types;
 mod registry;
 mod registry_join;
+mod registry_pipeline;
 mod scan_instance;
 mod spark_defaults;
 mod spark_empty_text;
@@ -56,6 +57,9 @@ pub use join_cost::JOIN_COST;
 pub use partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION;
 pub use registry::*;
 pub use registry_join::*;
+pub use registry_pipeline::{
+    PIPELINE_DEPLOYMENT_RETENTION, PIPELINE_HISTORY_RETENTION, PIPELINE_ON_DEFINITION_CHANGE,
+};
 pub use scan_instance::EXEC_SCAN_INSTANCE_PROJECTION;
 pub use spark_defaults::{
     CoreType, MAX_FALLBACK_HOPS, SparkDefault, SparkEntry, is_spark_core_key, spark_default,
@@ -82,6 +86,48 @@ impl Scope {
             Scope::Cluster => "cluster",
         }
     }
+}
+
+/// What a config entry controls. Every entry names its group (there is no default), because a pipeline runs
+/// later, as its owner, with the settings it was deployed with: only [`ConfigGroup::General`] keys may be
+/// stored there ([`ConfigEntry::pipeline_settable`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigGroup {
+    /// Nothing below.
+    General,
+    /// Holds a credential, says where one is read or how it is renewed.
+    Credential,
+    /// How user code is isolated and limited.
+    Sandbox,
+    /// Which network addresses may be reached.
+    Egress,
+    /// How external catalogs are reached and which credentials they vend.
+    CatalogConnection,
+    /// Who may do or see what.
+    Security,
+}
+
+/// The key prefixes of the settings the registry has no entry for, one by one, but which the engine or a
+/// library it stands in for reads by name, with the group of all of them.
+const PREFIX_GROUPS: &[(&str, ConfigGroup)] = &[
+    ("spark.hadoop.", ConfigGroup::Credential),
+    ("fs.", ConfigGroup::Credential),
+    ("spark.sql.catalog.", ConfigGroup::CatalogConnection),
+    ("spark.datasource.", ConfigGroup::Credential),
+    ("krishiv.security.", ConfigGroup::Security),
+];
+
+/// The group of a key that has no registry entry, by its prefix. Letter case is ignored: object store settings
+/// are looked up without it.
+#[must_use]
+pub fn prefix_group(key: &str) -> Option<ConfigGroup> {
+    PREFIX_GROUPS
+        .iter()
+        .find(|(prefix, _)| {
+            key.get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        })
+        .map(|(_, group)| *group)
 }
 
 /// Who may set a config entry once the engine runs (E25). The platform's
@@ -486,6 +532,8 @@ pub struct ConfigEntry {
     /// The widest layer that may set the key: [`SettableBy::Startup`] for
     /// cluster scope, else [`SettableBy::Admin`] or [`SettableBy::User`].
     pub settable_by: SettableBy,
+    /// What the key controls; decides whether a pipeline may store it.
+    pub group: ConfigGroup,
     /// Krishiv version that added the entry.
     pub version_added: &'static str,
     /// Spark key accepted as an alias, if any.
@@ -493,6 +541,15 @@ pub struct ConfigEntry {
 }
 
 impl ConfigEntry {
+    /// Whether a pipeline may store a value for this key and apply it to its runs: a key any user may `SET`
+    /// at runtime, outside every group that touches credentials, isolation or access.
+    #[must_use]
+    pub fn pipeline_settable(&self) -> bool {
+        self.group == ConfigGroup::General
+            && self.scope == Scope::Session
+            && self.settable_by == SettableBy::User
+    }
+
     /// Parses `raw` as this entry's type. `key` is the key as the user
     /// wrote it, used in the error message; a Spark key's error is Spark's
     /// `INVALID_CONF_VALUE`.

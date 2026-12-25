@@ -2,7 +2,7 @@
 //! The `krishiv.exec.agg.sortedRuns` entry (kept out of `registry.rs`, which is at its size
 //! cap).
 
-use super::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use super::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 /// A grouped aggregate over a Parquet scan whose row groups hold disjoint
 /// key ranges aggregates each key's run of rows as it streams by.
@@ -20,6 +20,7 @@ pub static EXEC_AGG_SORTED_RUNS: ConfigEntry = ConfigEntry {
           `krishiv.deterministicOrder`.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.2",
     spark_alias: None,
 };

@@ -3,16 +3,18 @@
 //! 0019; the SlateDB backend of krishiv-state). All are fixed when the worker starts.
 
 use super::MIB;
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 const fn startup(
     key: &'static str,
+    group: ConfigGroup,
     value_type: ValueType,
     default: ConfigValue,
     doc: &'static str,
 ) -> ConfigEntry {
     ConfigEntry {
         key,
+        group,
         value_type,
         default: Some(default),
         doc,
@@ -26,6 +28,7 @@ const fn startup(
 /// Most state store instances one worker keeps open.
 pub static STATE_MAX_INSTANCES_PER_WORKER: ConfigEntry = startup(
     "krishiv.state.maxInstancesPerWorker",
+    ConfigGroup::General,
     ValueType::PositiveInt,
     ConfigValue::Int(128),
     "Most state store instances one worker keeps open at once. A stateful streaming operator opens \
@@ -37,6 +40,7 @@ pub static STATE_MAX_INSTANCES_PER_WORKER: ConfigEntry = startup(
 /// The write-buffer size at which a stateful operator flushes its state writes.
 pub static STATE_PUT_BUFFER_BYTES: ConfigEntry = startup(
     "krishiv.state.putBufferBytes",
+    ConfigGroup::General,
     ValueType::Size,
     ConfigValue::Size(64 * MIB),
     "Bytes of state writes a stateful streaming operator buffers in memory before it writes them \
@@ -48,6 +52,7 @@ pub static STATE_PUT_BUFFER_BYTES: ConfigEntry = startup(
 /// The state store block cache.
 pub static STATE_BLOCK_CACHE_BYTES: ConfigEntry = startup(
     "krishiv.state.blockCacheBytes",
+    ConfigGroup::General,
     ValueType::Size,
     ConfigValue::Size(256 * MIB),
     "Bytes of memory one worker uses to cache blocks of state store files read back from the \

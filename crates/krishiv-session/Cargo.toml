@@ -33,8 +33,8 @@ krishiv-plan-codec = { path = "../krishiv-plan-codec", version = "=0.3.0" }
 krishiv-sql = { path = "../krishiv-sql", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 krishiv-udf-sdk = { path = "../krishiv-udf-sdk", version = "=0.3.0" }
-# The `EXPLAIN VERBOSE` JSON document; OIDC token and JWK set parsing (`auth/jose.rs`).
-serde = { workspace = true, features = ["std"] }
+# The pipeline deployment record (`pipelines/record.rs`); the `EXPLAIN VERBOSE` JSON document; OIDC token and JWK set parsing (`auth/jose.rs`).
+serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
 # OIDC signature checks (P3-T002 PR-14d; design §3.3): RSA PKCS#1 v1.5 and ECDSA, feature `oidc`.
 aws-lc-rs = { workspace = true, optional = true }

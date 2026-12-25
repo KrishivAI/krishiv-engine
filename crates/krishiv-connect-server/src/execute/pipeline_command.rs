@@ -243,7 +243,7 @@ fn start_run(
         builder.scope(),
         &session.parser_options(),
     )?;
-    let start = PipelineStart::new(session, &builder.finish()?, storage, selection, run.dry)?;
+    let start = PipelineStart::new(&builder.finish()?, storage, selection, run.dry)?;
     if !graph.start() {
         return Err(
             SparkConnectIllegalStateExecutionStateExecuteHolderAlreadyExistsGraph {
@@ -423,7 +423,7 @@ pub(super) async fn produce(sender: &Sender, answer: Answer) -> Result<(), Stop>
                 .send(sender.response(Some(ResponseType::PipelineCommandResult(result))))
                 .await?;
         }
-        Answer::Run(run) => run_events(sender, *run).await?,
+        Answer::Run(run) => Box::pin(run_events(sender, *run)).await?,
     }
     complete(sender).await
 }

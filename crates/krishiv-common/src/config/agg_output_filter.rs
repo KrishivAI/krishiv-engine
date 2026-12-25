@@ -2,7 +2,7 @@
 //! The `krishiv.exec.agg.outputFilter` entry (kept out of `registry.rs`, which is at its size
 //! cap).
 
-use super::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use super::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 /// A filter over a grouped aggregate's values (a `HAVING`) is also
 /// evaluated by the aggregate before it decodes its groups' keys.
@@ -17,6 +17,7 @@ pub static EXEC_AGG_OUTPUT_FILTER: ConfigEntry = ConfigEntry {
           are the same either way.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };

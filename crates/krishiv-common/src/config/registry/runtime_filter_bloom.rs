@@ -3,7 +3,7 @@
 //! item 13, study 36 §4.4): `atScale` and the memory tier; and of runtime
 //! filter targets through join key equalities (`equatedSites`); residual bounds; the small-table wait.
 
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 /// `krishiv.runtimeFilter.bloom.atScale`: larger runtime Bloom filters for scans far larger than the build.
 pub static RUNTIME_FILTER_BLOOM_AT_SCALE: ConfigEntry = ConfigEntry {
@@ -17,6 +17,7 @@ pub static RUNTIME_FILTER_BLOOM_AT_SCALE: ConfigEntry = ConfigEntry {
           explicitly to true. Results do not change.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -33,6 +34,7 @@ pub static RUNTIME_FILTER_BLOOM_MEMORY_TIER: ConfigEntry = ConfigEntry {
           only while `krishiv.runtimeFilter.bloom.atScale` is on. Results do not change.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -47,6 +49,7 @@ pub static RUNTIME_FILTER_EQUATED_SITES: ConfigEntry = ConfigEntry {
           `a.k = b.k` below, a filter on `b.k` also filters `a.k` at `a`'s scan. Results do not change.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -62,6 +65,7 @@ pub static RUNTIME_FILTER_RESIDUAL_BOUNDS: ConfigEntry = ConfigEntry {
           rows no build row can match (`p <= max(b)`) before the join. Results do not change.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.3.1",
     spark_alias: None,
 };
@@ -78,6 +82,7 @@ pub static RUNTIME_FILTER_SMALL_TABLE_WAIT: ConfigEntry = ConfigEntry {
           applies the filter only to the rows it reads after the build ends. Results do not change.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.3.1",
     spark_alias: None,
 };
@@ -96,6 +101,7 @@ pub static DPP_ENABLED: ConfigEntry = ConfigEntry {
           filters keep. Other runtime filters are not affected.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: Some("spark.sql.optimizer.dynamicPartitionPruning.enabled"),
 };
@@ -110,6 +116,7 @@ pub static DPP_REUSE_BROADCAST_ONLY: ConfigEntry = ConfigEntry {
           pruning filter.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: Some("spark.sql.optimizer.dynamicPartitionPruning.reuseBroadcastOnly"),
 };
@@ -123,6 +130,7 @@ pub static EXCHANGE_REUSE: ConfigEntry = ConfigEntry {
           broadcast is reused, so no runtime filter counts as Spark's dynamic partition pruning filter.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: Some("spark.sql.exchange.reuse"),
 };

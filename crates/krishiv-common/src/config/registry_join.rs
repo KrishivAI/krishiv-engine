@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::time::Duration;
 
-use super::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use super::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 /// Hash join keys in the row layout with a size-adaptive index (P2-T158).
 pub static EXEC_JOIN_ROW_LAYOUT: ConfigEntry = ConfigEntry {
@@ -17,6 +17,7 @@ pub static EXEC_JOIN_ROW_LAYOUT: ConfigEntry = ConfigEntry {
           columnar path.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -38,6 +39,7 @@ pub static EXEC_JOIN_DIRECT_INDEX: ConfigEntry = ConfigEntry {
           either way; `false` keeps the hashed probe.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.1",
     spark_alias: None,
 };
@@ -54,6 +56,7 @@ pub static EXEC_JOIN_FUSE_PROBE_SELECT: ConfigEntry = ConfigEntry {
           filter as an operator of its own and keep the runtime filters in the scan.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -71,6 +74,7 @@ pub static EXEC_JOIN_IDLE_SPILL_AFTER: ConfigEntry = ConfigEntry {
           memory idle; a longer one spills less often when the probe starts soon.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -93,6 +97,7 @@ pub static EXEC_COALESCE_INPUT: ConfigEntry = ConfigEntry {
           for each operator that joins its input. Results are the same either way.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -107,6 +112,7 @@ pub static EXEC_JOIN_STRATEGY: ConfigEntry = ConfigEntry {
           `NOT IN` and keys that cannot be ordered. Results are the same either way.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -122,6 +128,7 @@ pub static EXEC_JOIN_SMJ_BUFFER_BYTES: ConfigEntry = ConfigEntry {
           `spark.sql.sortMergeJoinExec.buffer.spill.threshold`), which have no effect here.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -136,6 +143,7 @@ pub static SQL_ASOF_JOIN_ENABLED: ConfigEntry = ConfigEntry {
           default, `ASOF JOIN` fails at parse time with `UNSUPPORTED_FEATURE.ASOF_JOIN`.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: Some("spark.sql.join.asofJoin.enabled"),
 };
@@ -150,6 +158,7 @@ pub static SQL_SORT_MERGE_ASOF_JOIN_ENABLED: ConfigEntry = ConfigEntry {
           with the same results.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: Some("spark.sql.join.sortMergeAsOfJoin.enabled"),
 };
@@ -169,6 +178,7 @@ pub static EXEC_DATAFLOW_SCHEDULING: ConfigEntry = ConfigEntry {
           restores the wave order.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.1",
     spark_alias: None,
 };

@@ -2,7 +2,7 @@
 //! The flags of the streaming temporal and lookup joins (0.4 S18): both Krishiv-only and off by
 //! default, so that `FOR SYSTEM_TIME AS OF <column>` and the `LOOKUP` hint behave as in Spark.
 
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 /// `krishiv.experimental.streaming.temporalJoin.enabled`.
 pub static EXPERIMENTAL_TEMPORAL_JOIN: ConfigEntry = ConfigEntry {
@@ -16,6 +16,7 @@ pub static EXPERIMENTAL_TEMPORAL_JOIN: ConfigEntry = ConfigEntry {
           refuses a column reference (`_LEGACY_ERROR_TEMP_0056`).",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -31,6 +32,7 @@ pub static EXPERIMENTAL_LOOKUP_JOIN: ConfigEntry = ConfigEntry {
           Off, the hint is ignored, as Spark ignores a hint it does not know.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };

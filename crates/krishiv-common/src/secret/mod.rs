@@ -76,7 +76,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::sync::OnceLock;
 use std::sync::atomic::{Ordering, compiler_fence};
 
-pub use classify::is_sensitive_key;
+pub use classify::{is_sensitive_key, path_has_credential};
 
 /// What every secret prints as: Spark's redaction marker, so EXPLAIN and
 /// error text read as Spark's where users see them.

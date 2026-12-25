@@ -16,7 +16,7 @@ use super::{
 use crate::Session;
 use crate::pipelines::{
     self, AnalysisInputs, Definition, DeployRequest, FlowSpec, MemberKind, MemberSpec,
-    PipelineGraph, PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, Surface,
+    PipelineGraph, PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, RunTrigger, Surface,
 };
 
 /// A checked start of a graph's run. Building it changes nothing; [`execute`](Self::execute) deploys
@@ -29,7 +29,7 @@ pub struct PipelineStart {
 }
 
 impl PipelineStart {
-    /// Checks that `graph` can be deployed to `storage` as the session's own principal. A `dry` start
+    /// Checks that `graph` can be deployed to `storage`. A `dry` start
     /// validates the graph and writes nothing.
     ///
     /// # Errors
@@ -38,7 +38,6 @@ impl PipelineStart {
     /// with too few or too many flows; `KRISHIV_UNSUPPORTED_FEATURE` for a persisted view and for a
     /// flow into something the graph does not define.
     pub fn new(
-        session: &Session,
         graph: &RegisteredGraph,
         storage: String,
         selection: RunSelection,
@@ -51,12 +50,10 @@ impl PipelineStart {
             .into());
         }
         let key = PipelineKey::Storage(storage);
-        let caller = (*session.state.principal).clone();
-        let mut deploy =
-            DeployRequest::new(key.clone(), Surface::Sdp, members(graph)?, caller.clone());
+        let mut deploy = DeployRequest::new(key.clone(), Surface::Sdp, members(graph)?);
         deploy.dry_run = dry;
         let run = (!dry).then(|| {
-            let mut run = RunRequest::new(key, caller);
+            let mut run = RunRequest::new(key, RunTrigger::Sdp);
             match selection {
                 RunSelection::Refresh => {}
                 RunSelection::FullRefresh => run.full_refresh_all = true,
@@ -293,8 +290,7 @@ mod tests {
         selection: RunSelection,
         dry: bool,
     ) -> Result<PipelineStart, KrishivError> {
-        let session = Session::builder().build()?;
-        PipelineStart::new(&session, &graph(text), STORAGE.to_owned(), selection, dry)
+        PipelineStart::new(&graph(text), STORAGE.to_owned(), selection, dry)
     }
 
     fn class(result: Result<PipelineStart, KrishivError>) -> String {
