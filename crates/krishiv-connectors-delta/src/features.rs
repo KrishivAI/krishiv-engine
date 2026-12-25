@@ -278,7 +278,8 @@ impl WriteProtocol {
     }
 }
 
-fn has_invariants(schema: &StructType) -> bool {
+/// Whether some column of `schema`, nested ones included, carries `delta.invariants`.
+pub(crate) fn has_invariants(schema: &StructType) -> bool {
     fn in_type(t: &DataType) -> bool {
         match t {
             DataType::Struct(s) => has_invariants(s),
@@ -326,16 +327,32 @@ pub fn check_write(table: &str, protocol: &WriteProtocol) -> Result<(), KrishivE
                 Err(unsupported_for_write(table, &unsupported))
             }
         }
-        _ => Err(DeltaInvalidProtocolVersion {
-            table_name_or_path: table.to_owned(),
-            reader_required: protocol.read.min_reader_version.to_string(),
-            writer_required: version.to_string(),
-            delta_version: delta_version(),
-            supported_readers: SUPPORTED_READERS.to_owned(),
-            supported_writers: WRITABLE_WRITERS.to_owned(),
-        }
-        .into()),
+        _ => Err(invalid_writer_version(
+            table,
+            protocol.read.min_reader_version,
+            version,
+            WRITABLE_WRITERS,
+        )),
     }
+}
+
+/// `DELTA_INVALID_PROTOCOL_VERSION` for a table at `(reader, writer)`, where Krishiv writes the
+/// writer versions `supported`.
+pub(crate) fn invalid_writer_version(
+    table: &str,
+    reader: i32,
+    writer: i32,
+    supported: &str,
+) -> KrishivError {
+    DeltaInvalidProtocolVersion {
+        table_name_or_path: table.to_owned(),
+        reader_required: reader.to_string(),
+        writer_required: writer.to_string(),
+        delta_version: delta_version(),
+        supported_readers: SUPPORTED_READERS.to_owned(),
+        supported_writers: supported.to_owned(),
+    }
+    .into()
 }
 
 /// Checks the protocol a create will write against the writer allow-list, before the create

@@ -10,14 +10,22 @@
 //! again with the same bytes after an unclear answer, until it is known whose commit has the
 //! version.
 //!
+//! `gate.rs` says which tables Krishiv writes when it is not bound to the kernel's rule, and which
+//! of them need this path: a feature that only constrains rows or columns (CHECK constraints,
+//! generated and identity columns) refuses a write while the table uses it, not while its protocol
+//! merely supports it.
+//!
 //! Not wired yet: the commit loop still builds every commit with the kernel. `tests.rs` holds the
-//! parity of the two paths (test P1 of the design), `tests/store.rs` the answers of a store (P8).
+//! parity of the two paths (test P1 of the design), `tests/store.rs` the answers of a store (P8),
+//! `tests/gate.rs` the gate, compared with the kernel's own refusals.
 
 mod build;
+mod gate;
 mod store;
 
 #[cfg(test)]
 mod tests;
 
 pub(super) use build::{Stamp, build};
+pub(super) use gate::{check_writable, in_use, kernel_refuses};
 pub(super) use store::{LogStore, OwnPut, Put, Sent, TableLog, commit_bytes};

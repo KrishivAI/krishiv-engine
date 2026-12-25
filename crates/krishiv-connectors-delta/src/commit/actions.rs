@@ -379,7 +379,7 @@ fn has_type(schema: &StructType, pred: &dyn Fn(&DataType) -> bool) -> bool {
 
 /// The refusals a metaData carries: CHECK constraints, generated and identity columns (§3.3)
 /// and `variant` columns, which Krishiv's writer does not write.
-fn refused_features(
+pub(in crate::commit) fn refused_features(
     configuration: &HashMap<String, String>,
     schema: &StructType,
 ) -> BTreeSet<&'static str> {
