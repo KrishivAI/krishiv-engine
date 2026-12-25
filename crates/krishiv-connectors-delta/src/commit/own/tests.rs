@@ -24,6 +24,7 @@ use delta_kernel::{
 use krishiv_exec::CancellationToken;
 use krishiv_io::{IoConfig, IoScheduler, StoreId};
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+use object_store::ObjectStore;
 use serde_json::{Value, json};
 use url::Url;
 
@@ -35,6 +36,8 @@ use crate::engine::eval::create_many;
 use crate::engine::json::encode;
 use crate::engine::pool::LogPool;
 use crate::engine::{DeltaEngine, DeltaLimits, KrishivEngineData};
+
+mod store;
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -48,10 +51,16 @@ struct Env {
     log: PathBuf,
     rt: tokio::runtime::Runtime,
     engine: DeltaEngine,
+    cancel: Arc<CancellationToken>,
 }
 
 impl Env {
     fn of(table: &str) -> Self {
+        Self::on(table, Arc::new(crate::TestLocalStore::new()))
+    }
+
+    /// The same on `store`, which must serve the local file system.
+    fn on(table: &str, store: Arc<dyn ObjectStore>) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("t");
         let log = dir.join("_delta_log");
@@ -71,18 +80,18 @@ impl Env {
             .unwrap();
         let sched = IoScheduler::new(IoConfig::default());
         let id = StoreId::new("file");
-        let store = Arc::new(crate::TestLocalStore::new());
-        sched.register_whole_listing_store(id.clone(), store as _);
+        sched.register_whole_listing_store(id.clone(), store);
         let process: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
         sched.attach_memory(&process);
         let pool: &'static LogPool = Box::leak(Box::new(LogPool::new(2)));
+        let cancel = Arc::new(CancellationToken::new());
         let engine = DeltaEngine::new(
             sched.context().with_memory(process),
             id,
             Url::from_directory_path(&dir).unwrap(),
             rt.handle().clone(),
             DeltaLimits::default(),
-            Arc::new(CancellationToken::new()),
+            Arc::clone(&cancel) as _,
             pool,
         )
         .unwrap();
@@ -91,6 +100,7 @@ impl Env {
             log,
             rt,
             engine,
+            cancel,
         }
     }
 

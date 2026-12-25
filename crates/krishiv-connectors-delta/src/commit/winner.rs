@@ -251,7 +251,7 @@ pub(crate) fn files_of(
 }
 
 /// The URL and bytes of the commit file of `version`; none when there is no such file.
-fn read_bytes(
+pub(super) fn read_bytes(
     engine: &DeltaEngine,
     version: u64,
     table: &str,
