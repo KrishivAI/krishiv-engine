@@ -19,11 +19,11 @@ fn schema(fields: &[(&str, DataType)]) -> StructType {
     )
 }
 
+/// The message of a refused layout; Spark raises them all as one class.
 fn message(fields: &[(&str, DataType)], topic: Option<&str>) -> String {
-    RowLayout::new(&schema(fields), topic)
-        .err()
-        .unwrap()
-        .to_string()
+    let e = RowLayout::new(&schema(fields), topic).err().unwrap();
+    assert_eq!(e.error_class(), ErrorClass::LegacyErrorTemp3080, "{e}");
+    e.to_string()
 }
 
 fn batch(columns: Vec<(&str, ArrayRef)>) -> Batch {
