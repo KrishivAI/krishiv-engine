@@ -123,6 +123,15 @@ pub fn assert_batch_equals_stream_with(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use arrow_array::{Array, ArrayRef, RecordBatch};
+    use arrow_cast::display::array_value_to_string;
+    use futures::executor::block_on;
+    use krishiv_common::error::KrishivError;
+    use krishiv_session::Session;
+
     use super::*;
 
     fn row(cells: &[&str]) -> Row {
@@ -176,21 +185,101 @@ mod tests {
         assert!(multiset_diff(&a, &a).is_empty());
     }
 
-    /// Placeholder runner for the real engine; replaced by the Krishiv session in P4.
-    struct Krishiv;
+    /// Rows of each epoch of the replayed input.
+    const ROWS_PER_EPOCH: usize = 5;
+
+    /// The engine's session: the view `input` with the column `value`, bounded for the batch run and
+    /// `rate-micro-batch` for the streaming run.
+    struct Krishiv {
+        epochs: usize,
+    }
+
+    fn failed(e: impl std::fmt::Display) -> RunnerError {
+        RunnerError::Failed(e.to_string())
+    }
+
+    fn rows(batches: &[RecordBatch]) -> Result<Vec<Row>, KrishivError> {
+        let mut out = Vec::new();
+        for batch in batches {
+            for i in 0..batch.num_rows() {
+                let cell =
+                    |a: &ArrayRef| (!a.is_null(i)).then(|| array_value_to_string(a, i).unwrap());
+                out.push(batch.columns().iter().map(cell).collect());
+            }
+        }
+        Ok(out)
+    }
 
     impl QueryRunner for Krishiv {
-        fn run_batch(&self, _sql: &str) -> Result<Vec<Row>, RunnerError> {
-            Err(RunnerError::NotImplemented("batch execution (P2)"))
+        fn run_batch(&self, sql: &str) -> Result<Vec<Row>, RunnerError> {
+            let session = Session::new().map_err(failed)?;
+            let total = ROWS_PER_EPOCH * self.epochs;
+            block_on(async {
+                session
+                    .sql(&format!("SELECT id AS value FROM range({total})"))
+                    .await?
+                    .create_or_replace_temp_view("input")
+                    .await?;
+                rows(&session.sql(sql).await?.collect().await?)
+            })
+            .map_err(failed)
         }
-        fn run_stream_replay(&self, _sql: &str, _epochs: usize) -> Result<Vec<Row>, RunnerError> {
-            Err(RunnerError::NotImplemented("stream replay (P4)"))
+
+        fn run_stream_replay(&self, sql: &str, epochs: usize) -> Result<Vec<Row>, RunnerError> {
+            if epochs != self.epochs {
+                return Err(failed("the runner was made for another epoch count"));
+            }
+            let session = Session::new().map_err(failed)?;
+            let (tell, told) = mpsc::channel();
+            block_on(async {
+                session
+                    .read_stream()
+                    .format("rate-micro-batch")
+                    .option("rowsPerBatch", &ROWS_PER_EPOCH.to_string())
+                    .load()?
+                    .create_or_replace_temp_view("input")
+                    .await?;
+                let query = session
+                    .sql(sql)
+                    .await?
+                    .write_stream()
+                    .foreach_batch(move |batch, id| {
+                        let _ = tell.send((id, rows(&block_on(batch.collect())?)?));
+                        Ok(())
+                    })
+                    .start()
+                    .await?;
+                // The source has no end: keep the first `epochs` epochs, then stop the query.
+                let mut out = Vec::new();
+                for expected in 0..epochs {
+                    let (id, mut got) =
+                        told.recv_timeout(Duration::from_secs(60))
+                            .unwrap_or_else(|e| {
+                                panic!("epoch {expected}: {e}: {:?}", query.exception())
+                            });
+                    assert_eq!(usize::try_from(id), Ok(expected), "epochs out of order");
+                    out.append(&mut got);
+                }
+                query.stop().await?;
+                Ok::<_, KrishivError>(out)
+            })
+            .map_err(failed)
         }
     }
 
+    /// The queries a streaming query can run today: projections and filters. Aggregations, windows
+    /// and joins join this list when a streaming query can run them.
     #[test]
-    #[ignore = "P4: streaming execution not implemented"]
-    fn batch_equals_stream_for_nexmark_q5() -> Result<(), InvariantError> {
-        assert_batch_equals_stream(&Krishiv, "SELECT 1", 4)
+    fn batch_equals_stream_for_projections_and_filters() {
+        let runner = Krishiv { epochs: 4 };
+        for sql in [
+            "SELECT value FROM input",
+            "SELECT value, value * 10 AS ten FROM input WHERE value % 2 = 0",
+            "SELECT CAST(value AS STRING) AS s, IF(value % 3 = 0, NULL, value) AS n \
+             FROM input WHERE value > 7",
+            "SELECT value FROM input WHERE value < 0",
+        ] {
+            assert_batch_equals_stream(&runner, sql, runner.epochs).unwrap();
+        }
     }
 }
