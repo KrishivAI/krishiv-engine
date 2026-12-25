@@ -60,6 +60,15 @@ merged paths in `NewManifests::merged` for §7.4 cleanup; tests `merge_tests.rs`
 count/switch/target, packEnd order, two specs, review-1 P2's `DELETED` entry, v3 row ids, empty manifests dropped
 and delete manifests merged apart, v1, first attempt only; every merged manifest read back through
 `Manifest::parse_avro`)
+· `merge_schema.rs` (FEB-5 item 2) an append with `mergeSchema` (or `merge-schema`, any case) adds the input's new
+top-level columns: `merge` matches the input's columns to the table's by name (exact, else one match without case; two are
+`INCOMPATIBLE_DATA_FOR_TABLE.AMBIGUOUS_COLUMN_NAME`), widens the current schema with fresh optional ids after the
+table's last column id, and gives `sink.rs` a target of that schema; `Merged::arrange` puts each batch in the table's
+order with NULL for a column the input lacks (refused when it is required: `CANNOT_FIND_DATA`); `Merged::stage` puts the
+schema into the append's own commit, which asserts the table's current schema id: a schema another writer changed is a
+conflict, never merged twice. Limits: appends only (an overwrite with the option is not merged), columns are added and never
+widened (another type is `KRISHIV_UNSUPPORTED_FEATURE`), top-level columns only. An input whose columns already are the
+table's, in order, takes the plain append path. Tests `merge_schema_tests.rs`
 · `commit.rs` (PR-36a, design note §7, Tier U) the append commit loop `commit_append` over the crate-private
 `CommitTable` (`commit(requirements, updates) -> CommitOutcome { Committed, Conflict { stale }, Unknown, Failed }`,
 `load(all_snapshots)`; the REST status mapping documented on `CommitOutcome`, implemented by the catalog client

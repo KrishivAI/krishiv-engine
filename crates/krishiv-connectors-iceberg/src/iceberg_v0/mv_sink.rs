@@ -242,9 +242,9 @@ fn refused_unrecognized(
     })
 }
 
-/// `base` with `schema` its current schema, in memory only: the metadata an overwrite's files
+/// `base` with `schema` its current schema, in memory only: the metadata a write's files
 /// are written under (their field ids, partition values and metrics are `schema`'s).
-fn with_current_schema(
+pub(super) fn with_current_schema(
     base: &TableMetadata,
     schema: Schema,
 ) -> Result<TableMetadata, KrishivError> {
@@ -252,7 +252,7 @@ fn with_current_schema(
         .add_current_schema(schema)
         .and_then(TableMetadataBuilder::build)
         .map(|r| r.metadata)
-        .map_err(|e| internal(format!("the MV table's schema as the write's: {e}")))
+        .map_err(|e| internal(format!("the table's schema as the write's: {e}")))
 }
 
 impl IcebergMvTable {
