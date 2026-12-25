@@ -309,7 +309,10 @@ mod lance {
             schema
                 .fields()
                 .iter()
-                .map(|f| (f.name.clone(), f.data_type.simple_string(), f.nullable))
+                .map(|f| {
+                    let data_type = DataType::from_arrow_field(f).unwrap();
+                    (f.name().clone(), data_type.simple_string(), f.is_nullable())
+                })
                 .collect()
         }
 

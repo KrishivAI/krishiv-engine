@@ -48,7 +48,7 @@ impl StoreProvider {
     /// The registered store `url` is in.
     fn store_id(&self, url: &Url) -> Result<StoreId, KrishivError> {
         if url.scheme() == "file" {
-            // The session registers it. It limits listings only; `Places` checks each path.
+            // The session registers it. It limits listings only; `Places` checks each path and its links.
             return Ok(StoreId::new("file"));
         }
         let (id, _, _) = register_with_options(
@@ -58,6 +58,20 @@ impl StoreProvider {
             &self.options,
         )?;
         Ok(id)
+    }
+
+    /// Refuses `url` if it is in another store than the table and the session does not allow it:
+    /// that store would be set up, with the table's options, only because a manifest names it.
+    /// `Places` checks each file later, and every local one.
+    fn check_store(&self, url: &Url) -> lance_core::Result<()> {
+        if url.scheme() == "file" || same_store(url, &self.root) {
+            return Ok(());
+        }
+        let place = self.extract_path(url)?;
+        let places = Places::new(url, None, Arc::clone(&self.elsewhere));
+        places
+            .check(self.ctx.principal(), &place, false)
+            .map_err(external)
     }
 
     /// What Lance names the store by in the cache keys that hold one: the store and whoever reads
@@ -92,6 +106,7 @@ impl ObjectStoreProvider for StoreProvider {
         base_path: Url,
         params: &ObjectStoreParams,
     ) -> lance_core::Result<ObjectStore> {
+        self.check_store(&base_path)?;
         let id = self.store_id(&base_path).map_err(external)?;
         let location = Url::parse(LOCATION).map_err(external)?;
         let prefix = self.cache_prefix(&id);
@@ -118,6 +133,7 @@ impl ObjectStoreProvider for StoreProvider {
         url: &Url,
         _storage_options: Option<&HashMap<String, String>>,
     ) -> lance_core::Result<String> {
+        self.check_store(url)?;
         let id = self.store_id(url).map_err(external)?;
         Ok(self.cache_prefix(&id))
     }
@@ -210,6 +226,18 @@ impl fmt::Debug for LanceSession {
     }
 }
 
+/// Whether two URLs name the same bucket or container the same way (`s3a` is `s3`).
+fn same_store(a: &Url, b: &Url) -> bool {
+    fn store(url: &Url) -> (&str, &str, Option<&str>, Option<u16>) {
+        let scheme = match url.scheme() {
+            "s3a" => "s3",
+            scheme => scheme,
+        };
+        (scheme, url.username(), url.host_str(), url.port())
+    }
+    store(a) == store(b)
+}
+
 fn external<E: std::error::Error + Send + Sync + 'static>(error: E) -> lance_core::Error {
     lance_core::Error::io_source(Box::new(error))
 }
@@ -234,7 +262,7 @@ mod tests {
                 registry: Arc::clone(&registry),
                 options: BTreeMap::new(),
                 root: "file:///t".parse().unwrap(),
-                elsewhere: Arc::new(|_| false),
+                elsewhere: Arc::new(|_, _| false),
             };
             provider.cache_prefix(&StoreId::new(store))
         };
@@ -243,5 +271,34 @@ mod tests {
             assert_eq!(prefix("ada", store), prefix("ada", store), "{store}");
         }
         assert_ne!(prefix("ada", "file"), prefix("ada", "s3://b"));
+    }
+
+    #[test]
+    fn another_store_is_asked_about_before_it_is_set_up() {
+        let sched = Arc::new(IoScheduler::new(IoConfig::default()));
+        let provider = StoreProvider {
+            ctx: sched.context(),
+            registry: Arc::new(StoreRegistry::new(Arc::new(Config::default()))),
+            options: BTreeMap::new(),
+            root: "s3://b/t".parse().unwrap(),
+            elsewhere: Arc::new(|place, _| place == "s3://shared/x"),
+        };
+        for (url, allowed) in [
+            ("s3://b/t/data/1.lance", true),
+            // The same bucket: each file in it is checked later.
+            ("s3a://b/u", true),
+            ("s3://shared/x", true),
+            ("s3://shared/y", false),
+            ("s3://other/t", false),
+            ("abfss://b@acc.dfs.core.windows.net/t", false),
+        ] {
+            let url: Url = url.parse().unwrap();
+            assert_eq!(provider.check_store(&url).is_ok(), allowed, "{url}");
+            if !allowed {
+                let prefix = provider.calculate_object_store_prefix(&url, None);
+                let shown = prefix.unwrap_err().to_string();
+                assert!(shown.contains("PATH `"), "{shown}");
+            }
+        }
     }
 }
