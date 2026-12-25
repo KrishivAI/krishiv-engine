@@ -6,7 +6,7 @@ on:
   merge_group:
     types: [checks_requested]
   # No push and no schedule trigger (owner 2026-11-08: run each gate once). A push to main only measures
-  # (main-measure.yml: budgets and wheel sizes; codspeed.yml). The nightly run is nightly.yml, which calls this
+  # (main-measure.yml, after approved growth: budgets and wheel sizes; codspeed.yml). The nightly run is nightly.yml, which calls this
   # workflow for every job below and adds the heavy ones; `github.event_name` is then `schedule`.
   workflow_call:
 
