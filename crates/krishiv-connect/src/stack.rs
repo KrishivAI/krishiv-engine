@@ -4,10 +4,10 @@
 //! Decoding, dropping and translating a message nested a thousand levels
 //! deep recurses a thousand levels, about 3 KiB of stack per level in a debug
 //! build: more than the 2 MiB of a test or async-runtime worker thread. A
-//! message deeper than [`INLINE_LEVELS`] therefore runs on a thread of its
-//! own ([`krishiv_common::stack::on_big_stack`], which the SQL lowering uses
-//! too) whose stack fits [`crate::wire::MAX_NESTING`] levels whatever the
-//! caller's stack is. The stack is virtual memory: only the pages a deep
+//! message deeper than [`INLINE_LEVELS`] therefore runs on a thread with a big
+//! stack, a new one unless the caller is on one
+//! ([`krishiv_common::stack::on_big_stack`], which the SQL lowering uses too),
+//! that fits [`crate::wire::MAX_NESTING`] levels whatever the caller's stack is. The stack is virtual memory: only the pages a deep
 //! message touches are ever mapped.
 
 use krishiv_common::error::{InternalError, KrishivError};
@@ -34,8 +34,8 @@ pub(crate) fn on_deep_stack<R: Send>(f: impl FnOnce() -> R + Send) -> Result<R, 
 pub struct Deep<T: Send>(Option<Box<T>>);
 
 impl<T: Send> Deep<T> {
-    /// Takes `value`. Each drop, clone and comparison of a `Deep` runs on a thread of its own with a
-    /// big stack: never put one on a per-row path.
+    /// Takes `value`. Each drop, clone and comparison of a `Deep` runs on a big stack, which
+    /// starts a thread unless the caller is on one: never put one on a per-row path.
     pub fn new(value: T) -> Self {
         Self(Some(Box::new(value)))
     }

@@ -35,6 +35,8 @@ struct Faults {
     land_then_exists: bool,
     /// The GET fails with a transient error.
     get_fails: bool,
+    /// A create overwrites, as on a store that ignores `If-None-Match`.
+    ignore_create: bool,
 }
 
 #[derive(Default)]
@@ -68,8 +70,11 @@ impl ObjectStore for FaultStore {
         &self,
         location: &Path,
         payload: PutPayload,
-        opts: PutOptions,
+        mut opts: PutOptions,
     ) -> object_store::Result<PutResult> {
+        if self.faults.lock().is_ok_and(|f| f.ignore_create) {
+            opts.mode = PutMode::Overwrite;
+        }
         let land_then_exists = self
             .faults
             .lock()
@@ -135,6 +140,19 @@ fn root() -> (Arc<FaultStore>, CheckpointRoot) {
         Path::from("ckpt/q1"),
     );
     (store, root)
+}
+
+/// A root on a store that ignores `If-None-Match`.
+pub(crate) fn root_ignoring_create() -> CheckpointRoot {
+    let (store, root) = root();
+    set(
+        &store,
+        Faults {
+            ignore_create: true,
+            ..Faults::default()
+        },
+    );
+    root
 }
 
 fn set(store: &FaultStore, f: Faults) {
@@ -206,6 +224,7 @@ async fn a_failed_read_back_is_the_stores_error() {
         Faults {
             land_then_exists: true,
             get_fails: true,
+            ..Faults::default()
         },
     );
     let e = root.create("epochs/3.json", file(1)).await.err();
@@ -214,5 +233,47 @@ async fn a_failed_read_back_is_the_stores_error() {
             .is_some_and(|e| e.error_class() != ErrorClass::ConcurrentStreamLogUpdate
                 && e.to_string().contains("503")),
         "{e:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_store_that_refuses_a_second_create_passes_the_check() {
+    let (store, root) = root();
+    assert!(root.require_exclusive_create().await.is_ok());
+    // A first create that landed on a retry is a create too.
+    set(
+        &store,
+        Faults {
+            land_then_exists: true,
+            ..Faults::default()
+        },
+    );
+    assert!(root.require_exclusive_create().await.is_ok());
+    assert_eq!(
+        root.list("").await.unwrap_or_default(),
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test]
+async fn a_store_that_ignores_the_condition_is_refused() {
+    let (store, root) = root();
+    set(
+        &store,
+        Faults {
+            ignore_create: true,
+            ..Faults::default()
+        },
+    );
+    let e = root.require_exclusive_create().await.err();
+    assert!(
+        e.as_ref().is_some_and(|e| e.error_class()
+            == ErrorClass::KrishivObjectStoreCreateNotExclusive
+            && e.to_string().contains("ckpt/q1")),
+        "{e:?}"
+    );
+    assert_eq!(
+        root.list("").await.unwrap_or_default(),
+        Vec::<String>::new()
     );
 }
