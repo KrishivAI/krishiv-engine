@@ -8,8 +8,8 @@ description: "Serve the read-only MCP tools of krishiv server over HTTP: the tok
 (port 8080 by default). An agent then queries the tables of the server under its own principal, with that principal's
 grants. It is off until you turn it on.
 
-`stream_status` and `mv_status` do not see the server's streams and materialized views over HTTP yet: they answer empty
-with `status` `no_runtime`.
+`stream_status` lists the streaming queries of the server that the token's principal started; an administrator also sees
+only its own. `mv_status` answers empty until the server serves materialized view status.
 
 Every request needs a signed bearer token that is valid for 15 minutes at most. The static tokens and client
 certificates of the other surfaces are not accepted at `/mcp`.

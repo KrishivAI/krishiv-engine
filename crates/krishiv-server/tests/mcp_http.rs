@@ -30,7 +30,9 @@ use krishiv_session::auth::{
 };
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{CallerCatalog, CatalogDeps, CatalogFactory, CatalogSetup};
-use krishiv_session::{EngineRuntime, Session};
+use krishiv_session::{
+    DeliveryGuarantee, EngineRuntime, Principal, PrincipalKind, Session, StreamInfo,
+};
 use rmcp::model::{CallToolRequestParams, ProtocolVersion, ReadResourceRequestParams};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
@@ -196,10 +198,11 @@ impl Server {
         pairs.extend_from_slice(change);
         let (config, _) = Config::from_pairs(pairs).expect("config");
         let denials = Arc::new(DeniedCounts::default());
+        let streams = Arc::clone(base.runtime().streams());
         let writes = mcp_write_sessions(base.clone(), &config, Arc::clone(&denials), None);
         let sessions = mcp_sessions(base.clone(), &config, denials, None).expect("sessions");
         Self::start_with(change, |mcp| {
-            let tools = SessionTools::new(sessions, &mcp.limits);
+            let tools = SessionTools::new(sessions, &mcp.limits).with_streams(streams);
             Arc::new(if mcp.run_write {
                 tools.with_writes(writes.expect("write sessions"), admin_only)
             } else {
@@ -1187,6 +1190,48 @@ async fn a_query_history_is_its_callers_own() {
     let refused = server.tool(&bob, "get_query_profile", id).await;
     assert_eq!(refused["isError"], true, "{refused}");
     assert!(!refused.to_string().contains("4711"), "{refused}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_sees_only_its_own_streams() {
+    let (base, _dir) = engine().await;
+    let server = Server::over(&base, &[]).await;
+    let (ann, bob) = (server.token("ann"), server.token("bob"));
+    let ids = async |token: &str| {
+        let result = server.tool(token, "stream_status", json!({})).await;
+        assert_eq!(result["structuredContent"]["status"], "ok", "{result}");
+        let streams = result["structuredContent"]["streams"].as_array();
+        let streams = streams.expect("streams").iter();
+        streams.map(|s| s["stream_id"].clone()).collect::<Vec<_>>()
+    };
+    assert!(ids(&ann).await.is_empty());
+
+    // Streams that start after a caller's first call are seen by its next one.
+    for (id, owner) in [("s-ann", "ann"), ("s-bob", "bob")] {
+        let owner = Principal::new(owner, PrincipalKind::User);
+        let stream = StreamInfo::new(id, &owner, 1_000, DeliveryGuarantee::AtLeastOnce);
+        base.runtime().streams().upsert(stream);
+    }
+    assert_eq!(ids(&ann).await, ["s-ann"]);
+    assert_eq!(ids(&bob).await, ["s-bob"]);
+    let admin = server.token_as("root", Role::Admin);
+    assert!(ids(&admin).await.is_empty());
+
+    // Another caller's stream is answered as one that does not exist.
+    let mut refusals = Vec::new();
+    for id in ["s-bob", "s-none"] {
+        let refused = server.tool(&ann, "stream_status", json!({"dataset": id}));
+        let refused = refused.await;
+        assert_eq!(refused["isError"], true, "{refused}");
+        refusals.push(refused.to_string().replace(id, "ID"));
+    }
+    assert_eq!(refusals[0], refusals[1]);
+
+    let views = server.tool(&ann, "mv_status", json!({})).await;
+    assert_eq!(
+        views["structuredContent"]["status"], "materialized_views_not_served",
+        "{views}"
+    );
 }
 
 const WRITES: (&str, &str) = ("krishiv.mcp.http.writeTools", "run_write");

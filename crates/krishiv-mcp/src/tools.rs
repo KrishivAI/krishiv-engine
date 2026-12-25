@@ -119,7 +119,7 @@ impl McpConfig {
 /// The tool implementations: settings plus the one-query-at-a-time limiter.
 #[derive(Debug)]
 pub struct Tools {
-    config: McpConfig,
+    pub(crate) config: McpConfig,
     /// Where a call's session comes from; `None` is the parquet files of `config.data`.
     sessions: Option<Sessions>,
     /// What `run_write` needs; `None` leaves the tool out.
@@ -526,7 +526,7 @@ impl Tools {
             max_rows: limits.max_rows,
             max_seconds: limits.max_seconds,
             gate_bytes: DEFAULT_GATE_BYTES,
-            // The stream tools answer `no_runtime`: a registry here would be shared by every caller.
+            // Set per caller by `with_streams`.
             streams: None,
         };
         let sessions = Sessions {

@@ -9,8 +9,8 @@ use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
 use krishiv_common::principal::{Principal, PrincipalKind};
 use krishiv_mcp::tools::{Answer, SessionLimits, SessionSource, Tools};
-use krishiv_session::Session;
 use krishiv_session::auth::{McpCaller, McpLimits, Role};
+use krishiv_session::{Session, StreamRegistry};
 use serde_json::{Map, Value};
 
 use super::PrincipalTools;
@@ -71,6 +71,8 @@ struct Writes {
 pub struct SessionTools {
     sessions: Arc<OpenSession>,
     writes: Option<Writes>,
+    /// The streaming queries of the server's runtime.
+    streams: Option<Arc<StreamRegistry>>,
     limits: SessionLimits,
     kept: Mutex<HashMap<Key, Kept>>,
 }
@@ -91,6 +93,7 @@ impl SessionTools {
         Self {
             sessions: Arc::from(sessions),
             writes: None,
+            streams: None,
             limits: SessionLimits {
                 max_rows: count(limits.max_rows),
                 max_bytes: count(limits.max_bytes),
@@ -114,6 +117,13 @@ impl SessionTools {
         self
     }
 
+    /// Lets `stream_status` report the streaming queries in `streams`, to each caller its own.
+    #[must_use]
+    pub fn with_streams(mut self, streams: Arc<StreamRegistry>) -> Self {
+        self.streams = Some(streams);
+        self
+    }
+
     /// The write sessions, for a caller that has the tool.
     fn writes_of(&self, caller: &McpCaller) -> Option<&Arc<OpenSession>> {
         (self.writes.as_ref())
@@ -122,7 +132,10 @@ impl SessionTools {
     }
 
     fn open_tools(&self, caller: &McpCaller) -> Tools {
-        let tools = Tools::over_sessions(source(&self.sessions, caller), self.limits);
+        let mut tools = Tools::over_sessions(source(&self.sessions, caller), self.limits);
+        if let Some(streams) = &self.streams {
+            tools = tools.with_streams(Arc::clone(streams), principal_of(caller));
+        }
         match self.writes_of(caller) {
             Some(sessions) => tools.with_writes(source(sessions, caller)),
             None => tools,
@@ -153,10 +166,16 @@ impl SessionTools {
     }
 }
 
-/// The sessions `open` gives `caller`.
-fn source(open: &Arc<OpenSession>, caller: &McpCaller) -> SessionSource {
+/// The principal of `caller`'s sessions, and the owner of the streams it sees.
+fn principal_of(caller: &McpCaller) -> Principal {
     let mut principal = Principal::new(&caller.principal, PrincipalKind::User);
     principal.groups.clone_from(&caller.groups);
+    principal
+}
+
+/// The sessions `open` gives `caller`.
+fn source(open: &Arc<OpenSession>, caller: &McpCaller) -> SessionSource {
+    let principal = principal_of(caller);
     let (sessions, role) = (Arc::clone(open), caller.role);
     Arc::new(move || sessions(principal.clone(), role))
 }
@@ -198,6 +217,7 @@ mod tests {
         SessionTools {
             sessions: Arc::new(|_, _| unreachable!("no call is made")),
             writes: None,
+            streams: None,
             limits: SessionLimits {
                 max_rows: 1,
                 max_bytes: 1,
