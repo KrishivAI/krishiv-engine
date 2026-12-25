@@ -29,6 +29,7 @@ krishiv-kernels = { path = "../krishiv-kernels", version = "=0.3.0" }
 krishiv-functions = { path = "../krishiv-functions", version = "=0.3.0" }
 krishiv-sql = { path = "../krishiv-sql", version = "=0.3.0" }
 reedline = { workspace = true }
+krishiv-metadata = { path = "../krishiv-metadata", version = "=0.3.0", optional = true }
 krishiv-server = { path = "../krishiv-server", version = "=0.3.0", optional = true }
 krishiv-session = { path = "../krishiv-session", version = "=0.3.0", optional = true }
 krishiv-mcp = { path = "../krishiv-mcp", version = "=0.3.0", optional = true }
@@ -83,6 +84,8 @@ mcp = ["krishiv/mcp", "dep:krishiv-mcp"]
 collations-icu = ["krishiv/collations-icu"]
 # `krishiv server`: Spark Connect (gRPC) and the admin server (healthz, readyz, metrics).
 server = [
+    # The cluster record of `krishiv.coordinator.dir`.
+    "dep:krishiv-metadata",
     "dep:krishiv-server",
     "krishiv-server/session",
     "krishiv-server/metrics-prometheus",

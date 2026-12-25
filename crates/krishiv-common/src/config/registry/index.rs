@@ -33,6 +33,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.advisor.enabled", &ADVISOR_ENABLED),
     ("krishiv.agent.gateBytes", &AGENT_GATE_BYTES),
     ("krishiv.connect.address", &CONNECT_ADDRESS),
+    ("krishiv.coordinator.dir", &COORDINATOR_DIR),
     ("krishiv.io.egress.proxy", &IO_EGRESS_PROXY),
     ("krishiv.metrics.enabled", &METRICS_ENABLED),
     ("krishiv.network.timeout", &NETWORK_TIMEOUT),

@@ -93,6 +93,11 @@ mod observation;
 pub mod otlp;
 #[cfg(feature = "unstable-ir")]
 pub mod parameter_types;
+/// How the server compares a folder of its own with the paths that queries may reach.
+#[doc(hidden)]
+pub mod places {
+    pub use crate::access::{allowed_roots, overlap, resolve_links};
+}
 /// The renderer behind [`DataFrame::show`], for Spark Connect's `show_string` and `html_string`.
 #[cfg(feature = "unstable-ir")]
 #[doc(hidden)]

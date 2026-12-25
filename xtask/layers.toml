@@ -26,6 +26,7 @@ krishiv-exec = 4
 krishiv-plan-codec = 4
 krishiv-state = 4
 krishiv-stream = 4
+krishiv-metadata = 5
 krishiv-shuffle = 5
 krishiv-scheduler = 5
 krishiv-session = 5

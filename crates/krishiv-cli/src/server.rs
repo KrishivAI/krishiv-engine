@@ -60,7 +60,7 @@ use krishiv_session::{EngineRuntime, Session, Transport};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
-use crate::stderr_report;
+use crate::{coordinator_dir, stderr_report};
 
 /// Each authenticated caller's session factory: the role matrix, joined by the `external`
 /// provider when `krishiv.access.provider` lists it (ADR 0049 §1: `external`, `roles+external`).
@@ -427,6 +427,8 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
             .and_then(|p| u16::try_from(p).ok())
             .ok_or("krishiv.connect.port is not a port number")?,
     };
+    // Held until the engine is gone: the folder's lock ends with this value.
+    let coordinator = coordinator_dir::open(&config, auth.is_enabled())?;
     let tokio = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("krishiv-server")
@@ -448,6 +450,7 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
     // Every handle on the engine runtime went with the async block; dropping
     // the tokio runtime ends the tasks that were left.
     drop(tokio);
+    drop(coordinator);
     result
 }
 

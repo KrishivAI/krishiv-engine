@@ -40,7 +40,8 @@ mod statement_context;
 pub use analysis_stage::{AnalysisStage, StageWatch};
 pub use intersection::{IntersectionPolicy, SystemOnlyPolicy};
 pub use path_prefix::PathPrefixPolicy;
-pub(crate) use path_prefix::{allowed_roots, resolve_links, same_place};
+pub(crate) use path_prefix::same_place;
+pub use path_prefix::{allowed_roots, overlap, resolve_links};
 pub use read_only::ReadOnlyPolicy;
 pub use statement_context::StatementContext;
 

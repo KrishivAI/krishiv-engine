@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// krishiv.metadata.v1: the payload of one entry of the coordinator's log.
+//
+// These messages have no version of their own: the format version of the log's
+// files is theirs. Readers are strict: a field that they do not know stops
+// them. So a field is added only with a new file version.
+syntax = "proto3";
+
+package krishiv.metadata.v1;
+
+message LogEntry {
+  oneof payload {
+    // Written by a leader after an election. 0.4 has no elections.
+    Blank blank = 1;
+    Membership membership = 2;
+    Campaign campaign = 3;
+    Batch batch = 4;
+  }
+}
+
+message Blank {}
+
+// The voters and the nodes of the Raft group.
+message Membership {
+  // One set of voters, or two during a change of members.
+  repeated VoterSet configs = 1;
+  // Every voter and learner, by rising id.
+  repeated Node nodes = 2;
+}
+
+message VoterSet {
+  // Rising.
+  repeated uint64 node_ids = 1;
+}
+
+message Node {
+  uint64 id = 1;
+  // The UUID of the node's volume, 16 bytes.
+  bytes volume_id = 2;
+  // Where other nodes reach it. Empty: not known, which is normal for the
+  // single node of 0.4.
+  string address = 3;
+}
+
+// A process start asks to lead. It takes no batch index.
+message Campaign {
+  // The node id in the Raft group.
+  uint64 node_id = 1;
+  // The process start number, as in krishiv.task.v1.MemberId.
+  fixed64 process_start = 2;
+  uint64 term = 3;
+  // The state machine's next batch index at this point; a check, not a source.
+  uint64 next_at = 4;
+}
+
+// Records that are applied together or not at all.
+message Batch {
+  uint64 term = 1;
+  // The state machine's batch index, from 1, not the index in the log.
+  uint64 at = 2;
+  // 16 random bytes, so a caller that repeats a batch can be told that it was
+  // stored already.
+  bytes id = 3;
+  // Each is a krishiv.task.v1.Envelope with a kind of 100 to 199.
+  repeated bytes records = 4;
+}
