@@ -30,9 +30,11 @@ mod coalesce;
 mod directories;
 pub mod distinct_samples;
 pub mod fault;
+mod held;
 pub mod inferred;
 pub mod key_facts;
 pub mod latency;
+mod listing;
 pub mod local_dirs;
 #[cfg(unix)]
 pub mod local_listing;
@@ -77,9 +79,9 @@ pub use self::block_cache::{
 };
 pub use self::cache::{CacheKey, CacheStats, MetadataCache};
 pub use self::coalesce::{Coalesced, Waste, coalesce, coalesce_with};
-use self::directories::without_markers;
 pub use self::distinct_samples::{DistinctSample, DistinctSamples, SampleKey};
 pub use self::fault::{FaultStats, FaultStore, GetRecord, ScheduledRequest, TransientError};
+pub use self::held::{Held, HeldIntoIter};
 pub use self::inferred::{InferKey, InferredSchemas, infer_schema_cached};
 pub use self::key_facts::{KeyFact, KeyFactKey, KeyFacts};
 pub use self::latency::{LATENCY_BUCKETS, LatencyHistogram};
@@ -947,22 +949,6 @@ impl SecretResolver for CachedSecrets {
     }
 }
 
-/// Bytes read for file metadata, with the memory they hold reserved from
-/// the query's pool (when the context has one, [`IoContext::with_memory`]);
-/// released when dropped. Data reads are reserved by the scan instead.
-#[derive(Debug)]
-pub struct Held<T> {
-    value: T,
-    _reservation: Option<Reservation>,
-}
-
-impl<T> std::ops::Deref for Held<T> {
-    type Target = T;
-    fn deref(&self) -> &T {
-        &self.value
-    }
-}
-
 /// A speculative footer read: the offset of its first byte and the bytes.
 #[derive(Debug, Clone)]
 pub struct Tail {
@@ -1137,10 +1123,7 @@ impl IoContext {
             let held = usize::try_from(bytes).unwrap_or(usize::MAX);
             r.shrink(r.size().saturating_sub(held));
         }
-        Ok(Held {
-            value,
-            _reservation: reservation,
-        })
+        Ok(Held::new(value, reservation))
     }
 
     /// The query's counters.
@@ -1315,10 +1298,7 @@ impl IoContext {
         let reservation = self.reserve(len).await?;
         self.count(|c| &c.tail_reads, 1);
         let bytes = self.get_one(file, start..file.size).await?;
-        Ok(Held {
-            value: Tail { start, bytes },
-            _reservation: reservation,
-        })
+        Ok(Held::new(Tail { start, bytes }, reservation))
     }
 
     async fn get_one(&self, file: &FileRef, range: Range<u64>) -> Result<Bytes> {
@@ -1699,96 +1679,6 @@ impl IoContext {
             }
         })
         .await
-    }
-
-    /// Every object under the directory `prefix` of `store`, at any depth. The markers an object
-    /// store keeps for directories (empty `dir/` objects) are not among them.
-    ///
-    /// # Errors
-    /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
-    pub async fn list(&self, store: &StoreId, prefix: &Path) -> Result<Vec<ObjectMeta>> {
-        let listed = self.list_after(store, prefix, None).await?;
-        Ok(if store.is_remote() {
-            without_markers(prefix, listed)
-        } else {
-            listed
-        })
-    }
-
-    /// Every object under the directory `prefix` of `store`, at any depth,
-    /// whose path sorts strictly after `offset` (UTF-8 byte order), sorted
-    /// by path: object_store's `list_with_offset`, the listing a Delta log
-    /// replay starts from. Stores that do not list in order are sorted here.
-    /// Unlike [`Self::list`], it keeps the markers of directories: a log has none.
-    ///
-    /// # Errors
-    /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
-    pub async fn list_from(
-        &self,
-        store: &StoreId,
-        prefix: &Path,
-        offset: &Path,
-    ) -> Result<Vec<ObjectMeta>> {
-        let mut out = self.list_after(store, prefix, Some(offset)).await?;
-        // The default `list_with_offset` filters but does not sort, and
-        // neither does the local file system's walk.
-        out.retain(|m| m.location.as_ref() > offset.as_ref());
-        out.sort_unstable_by(|a, b| a.location.as_ref().cmp(b.location.as_ref()));
-        Ok(out)
-    }
-
-    /// [`Self::list`], or [`Self::list_from`] when `offset` is given.
-    async fn list_after(
-        &self,
-        store: &StoreId,
-        prefix: &Path,
-        offset: Option<&Path>,
-    ) -> Result<Vec<ObjectMeta>> {
-        let (s, lane) = self.sched.store(store)?;
-        let cfg = &self.sched.config;
-        let display = format!("{store}/{prefix}");
-        let object_wait = if lane.whole_listing {
-            Duration::MAX
-        } else {
-            cfg.request_timeout
-        };
-        let mut attempt = 0;
-        loop {
-            // The timeout bounds the wait for each object (and so each
-            // page), not the whole listing, which may take many pages. A
-            // failed listing starts again: resuming after the last object
-            // would assume a lexicographic order not every store keeps.
-            let (retry_after, reason) = {
-                let _permit = lane.admit(Direction::Read, prefix).await?;
-                self.count(|c| &c.requests, 1);
-                let mut listed = match offset {
-                    Some(offset) => s.list_with_offset(Some(prefix), offset),
-                    None => s.list(Some(prefix)),
-                };
-                let mut out = Vec::new();
-                loop {
-                    match tokio::time::timeout(object_wait, futures::StreamExt::next(&mut listed))
-                        .await
-                    {
-                        Ok(None) => return Ok(out),
-                        Ok(Some(Ok(m))) => out.push(m),
-                        Ok(Some(Err(e))) => match transient(&e) {
-                            Some(ra) => break (ra, store_reason(&e)),
-                            None => {
-                                return Err(store_failed(&display, attempt + 1, &store_reason(&e)));
-                            }
-                        },
-                        Err(_elapsed) => break (None, "the listing timed out".to_owned()),
-                    }
-                }
-            };
-            if attempt >= cfg.max_retries {
-                return Err(store_failed(&display, attempt + 1, &reason));
-            }
-            self.count(|c| &c.retries, 1);
-            tokio::time::sleep(self.sched.backoff(attempt, retry_after)).await;
-            attempt += 1;
-        }
     }
 
     /// The object `path` of `store`, if there is one (a directory is not
