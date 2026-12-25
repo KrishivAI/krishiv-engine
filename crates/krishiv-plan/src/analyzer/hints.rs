@@ -228,10 +228,13 @@ impl Hints {
     ) -> Arc<LogicalPlan> {
         let ident: Option<Vec<String>> = match &p.node {
             PlanNode::SubqueryAlias { alias, .. } => Some(alias_parts(alias)),
-            PlanNode::Scan(s) => match &s.source {
+            PlanNode::Scan(crate::Scan { source, .. })
+            | PlanNode::StreamScan(crate::StreamScan { source, .. }) => match source {
                 ReadSource::Table { name, .. } => Some(name.clone()),
                 // Neither a file read nor a local relation has a table name.
-                ReadSource::Files { .. } | ReadSource::Local(_) => Some(Vec::new()),
+                ReadSource::Files { .. } | ReadSource::Local(_) | ReadSource::Connector { .. } => {
+                    Some(Vec::new())
+                }
             },
             PlanNode::CteRef(r) => Some(vec![r.name.clone()]),
             PlanNode::JoinHint {
@@ -240,9 +243,12 @@ impl Hints {
             } => {
                 let inner = match &input.node {
                     PlanNode::SubqueryAlias { alias, .. } => Some(alias_parts(alias)),
-                    PlanNode::Scan(s) => match &s.source {
+                    PlanNode::Scan(crate::Scan { source, .. })
+                    | PlanNode::StreamScan(crate::StreamScan { source, .. }) => match source {
                         ReadSource::Table { name, .. } => Some(name.clone()),
-                        ReadSource::Files { .. } | ReadSource::Local(_) => None,
+                        ReadSource::Files { .. }
+                        | ReadSource::Local(_)
+                        | ReadSource::Connector { .. } => None,
                     },
                     PlanNode::CteRef(r) => Some(vec![r.name.clone()]),
                     _ => None,

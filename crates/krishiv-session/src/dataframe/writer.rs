@@ -158,6 +158,8 @@ impl DataFrameWriter {
     /// the output has not; `ALL_PARTITION_COLUMNS_NOT_ALLOWED` when every
     /// output column is a partition column.
     pub async fn save(self, path: &str) -> Result<(), KrishivError> {
+        #[cfg(feature = "streaming")]
+        self.df.refuse_batch_write("write").await?;
         self.save_reporting(path, None).await.map(drop)
     }
 
@@ -225,6 +227,41 @@ impl DataFrameWriter {
                 .on_executor(async move {
                     df.session
                         .save_lance(&df, &path, &mode, &options, &partition_by)
+                        .await
+                })
+                .await
+                .map(|()| Vec::new());
+        }
+        if !dry
+            && self
+                .df
+                .session
+                .is_connector_format(&self.format.to_lowercase())
+        {
+            self.assert_not_bucketed("save")?;
+            // The save mode is checked first, as `save`'s docs order the refusals.
+            krishiv_io::SaveMode::parse(&self.mode)?;
+            // The SDK's write carries no partitioning (IE-11d): refuse it rather than drop it.
+            if !self.partition_by.is_empty() {
+                return Err(krishiv_common::error::KrishivUnsupportedFeature {
+                    feature: "partitionBy on a write into a connector".to_owned(),
+                }
+                .into());
+            }
+            let df = self.df;
+            let session = df.session.clone();
+            let (format, mode, options) = (self.format.to_lowercase(), self.mode, self.options);
+            let mode = krishiv_io::SaveMode::parse(&mode)?;
+            let paths: Vec<String> = [path]
+                .into_iter()
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned)
+                .collect();
+            drop(admitted);
+            return session
+                .on_executor(async move {
+                    df.session
+                        .write_connector(&df, &format, mode, &options, paths)
                         .await
                 })
                 .await
@@ -412,6 +449,8 @@ impl DataFrameWriter {
     /// `UNSUPPORTED_OVERWRITE.TABLE`;
     /// `TABLE_OR_VIEW_ALREADY_EXISTS`; analysis and write errors.
     pub async fn save_as_table(self, table: &str) -> Result<(), KrishivError> {
+        #[cfg(feature = "streaming")]
+        self.df.refuse_batch_write("write").await?;
         let mode = krishiv_io::SaveMode::parse(&self.mode)?;
         if let (None, Some(_)) = (&self.bucket_by, &self.sort_by) {
             return Err(krishiv_common::error::SortByWithoutBucketing {}.into());
@@ -462,6 +501,8 @@ impl DataFrameWriter {
     /// `PARTITION_BY_NOT_ALLOWED_WITH_INSERT_INTO` after `partition_by`;
     /// `TABLE_OR_VIEW_NOT_FOUND`; the arity and write errors of `INSERT INTO`.
     pub async fn insert_into(self, table: &str) -> Result<(), KrishivError> {
+        #[cfg(feature = "streaming")]
+        self.df.refuse_batch_write("write").await?;
         let mode = krishiv_io::SaveMode::parse(&self.mode)?;
         self.assert_not_bucketed("insertInto")?;
         if !self.partition_by.is_empty() {
@@ -697,6 +738,8 @@ impl DataFrameWriterV2 {
 
     /// Runs the request with `mode` on the session's executor.
     async fn run(self, mode: crate::table_commands::V2Mode) -> Result<(), KrishivError> {
+        #[cfg(feature = "streaming")]
+        self.df.refuse_batch_write("writeTo").await?;
         let spec = self.spec();
         let df = self.df;
         let session = df.session.clone();

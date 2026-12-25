@@ -1913,7 +1913,7 @@ use crate::catalog::TempRename;
 use partition_fields::partition_fields;
 use rename::written_view_target;
 use resolve_column::{resolve_column, unsupported_column_name};
-mod provider;
+pub(crate) mod provider;
 pub(crate) use provider::short_provider;
 mod assign;
 use assign::{Source, assign, can_store, overflow_in_table_insert};
@@ -1940,6 +1940,7 @@ pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
 mod owned_directory_tests;
 
 mod bucket;
+mod connector_writes;
 mod declared_refs;
 pub(crate) use bucket::bucket_spec;
 mod declared_ddl;

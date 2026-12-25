@@ -56,14 +56,15 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
 - `src/mv_table.rs` the MV table contract the lake connectors implement
 - `src/profile/scans.rs` `profile_scans`: the named tables a plan scans and the columns its filters compare with values by `=`/`IN`
-- `src/carrier.rs` moves a value between decimal carriers and between the calendar struct and `Interval(MonthDayNano)`
+- `src/carrier.rs` moves a value between decimal, string, binary and list carriers and between the calendar struct and `Interval(MonthDayNano)`
 - `src/operator.rs` Source, Operator and Sink traits
 - `src/driver.rs` the pipeline driver: yields, memory waits, spill servicing, cancellation
 - `src/runner.rs` `QueryRunner` and the scheduler
 - `src/files.rs` `FileReads`: reads by path listed and their schema inferred, or taken from a user schema
 - `src/profile/hints.rs` `hints(plan, metrics, settings)`, the advisor
 - `src/physical/mod.rs` `PhysNode` and `PhysicalPlan` as serializable data
-- `src/physical/stream.rs` the incremental-view stream nodes as plan data
+- `src/physical/stream.rs` the incremental-view stream nodes and the streaming source as plan data
+- `src/physical/instantiate/stream_ops.rs` a streaming plan's filters and projections as operators, compiled again per epoch
 - `src/planner/mod.rs` physical planner; `src/planner/runtime_filter.rs` runtime-filter sites
 - `src/planner/build.rs` `Planner::demand`: a projection or an aggregate passes the columns it reads down through filters, aliases
 - `src/planner/build_project.rs` an exact, narrowing expression above an inner hash join computed on the build input before its table is built

@@ -138,6 +138,7 @@ mod repartition;
 mod resolve;
 mod setops;
 mod sqlfn;
+mod streaming;
 mod subquery;
 mod subquery_cte;
 mod subquery_legacy;
@@ -179,9 +180,9 @@ pub(crate) use bind::names_builtin;
 pub use builtins::BuiltinFunctions;
 pub use catalog::{
     AccessDecision, AccessPolicy, AllowAll, ArgType, Arity, BoxFuture, BuiltinTableFunctions,
-    CallTypes, Catalog, CatalogResolver, Constant, DenyAll, FileMetadata, FileSchemaResolver,
-    FunctionEntry, FunctionLookup, FunctionRegistry, InputBuilder, InputType, Inputs,
-    MemoryCatalog, NameForm, Operator, PolicyVersion, Principal, PrincipalKind, Privilege,
+    CallTypes, Catalog, CatalogResolver, ConnectorResolver, Constant, DenyAll, FileMetadata,
+    FileSchemaResolver, FunctionEntry, FunctionLookup, FunctionRegistry, InputBuilder, InputType,
+    Inputs, MemoryCatalog, NameForm, Operator, PolicyVersion, Principal, PrincipalKind, Privilege,
     ResultType, RowColumnPolicy, Securable, SourceKind, SqlFrontend, TableColumn,
     TableFunctionKind, TableFunctionLookup, TableFunctionRegistry, TableIdent, TableKind,
     TableMeta,
@@ -193,6 +194,7 @@ pub use coerce::{cast_always_refused, cast_may_yield_null};
 pub use input_file::bind_input_files;
 pub use metric_view::{is_unplannable, refuse_unplannable};
 pub use sqlfn::{SqlFunction, SqlParam};
+pub use streaming::{OutputMode, StreamingRules, check_batch, check_streaming};
 pub use table_change::{
     AlterInput, AlterRules, AlteredTable, CatalogCapabilities, ColumnPosition, NamespaceChange,
     TableChange, TypeWidening, apply_changes,
@@ -740,6 +742,9 @@ pub struct AnalysisContext {
     /// [`FileSchemaResolver`]); without it such reads are
     /// `KRISHIV_UNSUPPORTED_FEATURE`.
     pub files: Option<Arc<dyn FileSchemaResolver>>,
+    /// Connectors registered with the session (see [`ConnectorResolver`]); without it a
+    /// connector read is `KRISHIV_UNSUPPORTED_FEATURE`.
+    pub connectors: Option<Arc<dyn ConnectorResolver>>,
     /// The session variables the query resolves, taken once per query
     /// (see [`VariableSnapshot`]).
     pub variables: Arc<VariableSnapshot>,

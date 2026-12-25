@@ -605,9 +605,10 @@ impl EngineRuntime {
         self.session_seq.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// A worker-local index outside the registry (tests that run a task
-    /// directly, with no `system.queries` row).
-    #[cfg(test)]
+    /// A worker-local index outside the registry: a streaming query, which
+    /// `system.streams` lists, and tests that run a task directly. Neither
+    /// has a `system.queries` row.
+    #[cfg(any(test, feature = "streaming"))]
     pub(crate) fn next_index(&self) -> u64 {
         self.query_index.fetch_add(1, Ordering::Relaxed)
     }
@@ -927,6 +928,8 @@ impl EngineRuntime {
         if state.closed.swap(true, std::sync::atomic::Ordering::AcqRel) {
             return None;
         }
+        #[cfg(feature = "streaming")]
+        state.streams.request_close();
         let n = self.cancel_session(number, reason);
         self.sessions.retire(number, || {
             crate::sessions::SessionRow::of(&state, Some(end), 0)

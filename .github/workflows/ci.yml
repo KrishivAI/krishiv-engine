@@ -130,7 +130,7 @@ jobs:
         run: |
           python=true
           if { [ "$EVENT" = "pull_request" ] || [ "$EVENT" = "merge_group" ]; } && ! git diff --name-only "$BASE_SHA...$HEAD_SHA" \
-            | grep -qE '^(crates/krishiv-python/|python/|tests/iceberg-interop/|bench/queries/|xtask/|pyproject\.toml$|\.github/workflows/(ci|wheels)\.yml$|\.github/scripts/(wheel-test|approval-label)\.sh$|\.github/scripts/third_party_notices\.py$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|budgets\.json$)'; then
+            | grep -qE '^(crates/krishiv-python/|python/|tests/iceberg-interop/|bench/queries/|xtask/|pyproject\.toml$|\.github/workflows/(ci|wheels)\.yml$|\.github/scripts/(wheel-test|approval-label|docs-examples-test)\.sh$|tests/scripts/docs_examples_|\.github/scripts/third_party_notices\.py$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|budgets\.json$)'; then
             python=false
           fi
           echo "python=$python" >> "$GITHUB_OUTPUT"
@@ -443,7 +443,7 @@ jobs:
       # The release gate on the nightly run (.github/scripts/require-green-nightly.sh), with a fake `gh`.
       - name: tests/scripts/ (release gate, candidate version and runner re-run tests)
         working-directory: tests/scripts
-        run: uv run --frozen --no-sync --project ../../python pytest -q -p no:cacheprovider test_require_green_nightly.py test_rc_version.py test_rerun_lost_runners.py
+        run: uv run --frozen --no-sync --project ../../python pytest -q -p no:cacheprovider test_require_green_nightly.py test_rc_version.py test_rerun_lost_runners.py test_docs_examples_run.py
       # The public Python API is a checked-in snapshot (docs/concepts/stability.md); source only, no wheel.
       - name: python/public-api.txt
         run: python3 -I tests/scripts/python_public_api.py --check
@@ -690,6 +690,9 @@ jobs:
             # Server TLS (`tls`) and OIDC (`oidc`), both off by default: the in-memory rustls handshakes,
             # and the JWT verifier against keys generated per run.
             cargo nextest run -p krishiv-session --features tls,oidc --lib -E 'test(/auth::mtls_tests::tls/) | test(/auth::oidc_tests/)' --locked
+            # The streaming query builders (`streaming`), off by default until a query can run.
+            cargo nextest run -p krishiv-session --features streaming --test streaming_refusals --locked
+            cargo test -p krishiv-session --features streaming --doc --locked streaming
           fi
           # The Arrow 59 pairs (Lance) are off by default.
           if in_scope krishiv-arrow-bridge; then

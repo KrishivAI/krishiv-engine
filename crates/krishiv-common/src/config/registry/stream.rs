@@ -4,7 +4,8 @@
 //! adaptive epoch's ceiling and switch (S3-B), unaligned checkpoints, and the
 //! entries read when a streaming query starts: checkpoint retention and the
 //! recovery rules of its start (S0 §5.4, §5.5; design 0.4-S6-S7 D3-D5), each
-//! fixed for the query when it starts (a later `SET` applies to the next start).
+//! fixed for the query when it starts (a later `SET` applies to the next start);
+//! and the operator's limits on active queries (design 0.4-DS-2 §4), set at start-up.
 
 use std::borrow::Cow;
 use std::time::Duration;
@@ -84,8 +85,8 @@ pub static STREAM_MAX_EPOCH_INTERVAL: ConfigEntry = ConfigEntry {
           set; the default is lowered to `krishiv.checkpointInterval` when that is shorter. \
           Continuous queries adapt; epoch-batched ones only with \
           `krishiv.experimental.stream.adaptEpochs`. Fixed for a run when it starts. Nothing \
-          reads it yet: it takes effect with the epoch coordinator (0.4 S2), which also adds \
-          `krishiv.stream.epochInterval` and `krishiv.checkpointInterval`.",
+          reads it yet: it takes effect when streaming queries run on the epoch coordinator \
+          (0.4).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.4.0",
@@ -130,11 +131,14 @@ const fn per_query(
 /// How many checkpoints a streaming query keeps (Spark's `minBatchesToRetain`).
 pub static STREAM_MIN_EPOCHS_TO_RETAIN: ConfigEntry = per_query(
     "krishiv.stream.minEpochsToRetain",
-    ValueType::Int32 { min: 1 },
+    // Spark 4.2.0 accepts any int when it is set and refuses one below 1 when the query starts
+    // ("minBatchesToRetain has to be positive"); so does the coordinator (S2 R16 (b)).
+    ValueType::Int32 { min: i32::MIN },
     Some(ConfigValue::Int(100)),
     "How many of its newest usable checkpoints a streaming query keeps; older ones and the state \
      only they name are deleted. A query that may fall back to an older checkpoint \
-     (`krishiv.stream.recovery.onCorruptCheckpoint` = `previous`) needs at least 2.",
+     (`krishiv.stream.recovery.onCorruptCheckpoint` = `previous`) needs at least 2. A value below 1 is \
+     accepted when set and refused when the query starts, as in Spark.",
     Some("spark.sql.streaming.minBatchesToRetain"),
 );
 
@@ -201,3 +205,146 @@ pub static STREAM_RECOVERY_CLOSE_TIMEOUT: ConfigEntry = per_query(
      of a retry.",
     None,
 );
+/// The interval between a continuous query's barriers (S0 §2.4, S2 §4.3).
+pub static STREAM_EPOCH_INTERVAL: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.epochInterval",
+    value_type: ValueType::Duration,
+    default: Some(ConfigValue::Duration(Duration::from_secs(1))),
+    doc: "Interval between the barriers of a continuous streaming query: each barrier closes an \
+          epoch, so its rows are emitted and its watermark advances. A barrier is a checkpoint \
+          barrier only when `krishiv.checkpointInterval` has passed since the last one. An \
+          epoch-batched query cuts its epochs at its trigger's interval instead, and every \
+          barrier there is a checkpoint. Must be above zero. Fixed for a run when it starts. \
+          Provisional default, to be tuned by the epoch interval experiment (E16). Nothing reads it yet: it takes effect when streaming queries run on \
+          the epoch coordinator (0.4).",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// The time between a continuous query's checkpoints (S0 §2.4 as amended by S3-B).
+pub static STREAM_CHECKPOINT_INTERVAL: ConfigEntry = ConfigEntry {
+    key: "krishiv.checkpointInterval",
+    value_type: ValueType::Duration,
+    default: Some(ConfigValue::Duration(Duration::from_secs(10))),
+    doc: "Time between the checkpoints of a continuous streaming query: a barrier is a \
+          checkpoint barrier, which commits state and prepares the sinks, when this much time \
+          has passed since the last checkpoint barrier, whatever the epochs' length. A barrier \
+          records its kind, so a replay cuts the same checkpoints. Epoch-batched queries \
+          checkpoint every epoch, as Spark commits each micro-batch. Must be above zero. Fixed \
+          for a run when it starts. Provisional default, to be tuned by the checkpoint \
+          interval experiment (E16). Nothing reads it yet: it takes effect when streaming queries run on \
+          the epoch coordinator (0.4).",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// How many checkpoints make one lake commit (S0 §2.4, §5.2).
+pub static STREAM_COMMIT_EVERY_CHECKPOINTS: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.commitEveryCheckpoints",
+    value_type: ValueType::Int32 { min: 1 },
+    default: Some(ConfigValue::Int(1)),
+    doc: "Number of checkpoints whose prepared sink transactions a streaming query commits to \
+          its lake tables together. One grouping holds for every sink of the query, so a \
+          commit group means the same checkpoints on each of them. 1 commits every \
+          checkpoint. At least 1. Fixed for a run when it starts. Provisional default, to be \
+          tuned by the lake commit cadence experiment (E26). Nothing reads it yet: it takes effect when streaming queries run on \
+          the epoch coordinator (0.4).",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// How many checkpoint epochs may await their manifest at once (S2 R11).
+pub static STREAM_MAX_IN_FLIGHT_CHECKPOINTS: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.maxInFlightCheckpoints",
+    value_type: ValueType::Int32 { min: 1 },
+    default: Some(ConfigValue::Int(1)),
+    doc: "Most checkpoint epochs of a continuous streaming query whose barrier was requested \
+          and whose checkpoint is not yet durable. At the bound the next checkpoint barrier \
+          waits; barriers that only close an epoch do not. An epoch that waits only for its \
+          group's lake commit does not count. At least 1. Fixed for a run when it starts. Nothing reads it yet: it takes effect when streaming queries run on \
+          the epoch coordinator (0.4).",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// How many times an epoch is attempted before the query fails (S0 §2.7, S2 R17).
+pub static STREAM_MAX_EPOCH_ATTEMPTS: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.maxEpochAttempts",
+    value_type: ValueType::Int32 { min: 1 },
+    default: Some(ConfigValue::Int(4)),
+    doc: "Most attempts a streaming query makes at one epoch, counted since its newest durable \
+          checkpoint, before it fails with the last failure as the cause; as \
+          `spark.task.maxFailures`, the first run counts. A new durable checkpoint resets the \
+          count. At least 1. Fixed for a run when it starts. Nothing reads it yet: it takes effect when streaming queries run on \
+          the epoch coordinator (0.4).",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// How long a cancelled streaming task has to stop (S0 §2.7, S2 R17).
+pub static STREAM_CANCEL_GRACE_PERIOD: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.cancelGracePeriod",
+    value_type: ValueType::Duration,
+    default: Some(ConfigValue::Duration(Duration::from_secs(30))),
+    doc: "Time a streaming task has to stop after its query cancels it, for a retry or a stop. \
+          A task still running after it counts as lost: the query retries without it, or, \
+          after a second grace period, fails. Fixed for a run when it starts. Nothing reads it yet: it takes effect when streaming queries run on \
+          the epoch coordinator (0.4).",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// The most streaming queries one process runs at a time (DS-2 §4).
+pub static STREAM_MAX_ACTIVE_QUERIES: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.maxActiveQueries",
+    value_type: ValueType::Int32 { min: 1 },
+    default: Some(ConfigValue::Int(64)),
+    doc: "Most streaming queries active in one process at a time. Each holds a thread and its own \
+          query memory until it stops. A start past the limit is refused with \
+          `KRISHIV_STREAM_TOO_MANY_QUERIES`. At least 1.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// The most streaming queries one principal runs at a time (DS-2 §4).
+pub static STREAM_MAX_ACTIVE_QUERIES_PER_PRINCIPAL: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.maxActiveQueriesPerPrincipal",
+    value_type: ValueType::Int32 { min: 1 },
+    default: Some(ConfigValue::Int(16)),
+    doc: "Most streaming queries one principal has active in one process at a time, over all of \
+          its sessions; `krishiv.stream.maxActiveQueries` still bounds them together. A start \
+          past the limit is refused with `KRISHIV_STREAM_TOO_MANY_QUERIES`. At least 1.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// How long a running query goes without its rights checked again (DS-2 §4).
+pub static STREAM_AUTHORIZATION_INTERVAL: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.authorizationInterval",
+    value_type: ValueType::Duration,
+    default: Some(ConfigValue::Duration(Duration::from_secs(60))),
+    doc: "Longest time a running streaming query goes on without its principal's rights to its \
+          source and sink being checked again. They are also checked at every start and at the \
+          first epoch after a grant changes. A check runs between two epochs; a query whose \
+          right is gone fails there. Zero checks before every epoch.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};

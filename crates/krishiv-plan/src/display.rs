@@ -295,6 +295,13 @@ impl Display for NodeLine<'_> {
                 scan.version
                     .map_or(Ok(()), |v| write!(f, " @ version {}", v.0))
             }
+            PlanNode::StreamScan(scan) => {
+                write!(f, "StreamScan {} [", SourceText(&scan.source))?;
+                for (i, c) in scan.output.iter().enumerate() {
+                    write!(f, "{}{}#{}", sep(i), c.name, c.id.0)?;
+                }
+                f.write_str("]")
+            }
             PlanNode::Project { exprs, .. } => write!(f, "Project [{}]", List(exprs)),
             PlanNode::WithColumns { columns, .. } => {
                 f.write_str("WithColumns [")?;
@@ -786,6 +793,19 @@ impl Display for SourceText<'_> {
                     }
                 }
                 options
+            }
+            // Keys only: a connector's option values are its own business
+            // (hosts, tokens, queries) and never reach a plan printout.
+            ReadSource::Connector { name, options, .. } => {
+                write!(f, "Connector {name}")?;
+                if !options.is_empty() {
+                    f.write_str(" {")?;
+                    for (i, k) in options.keys().enumerate() {
+                        write!(f, "{}{k}", sep(i))?;
+                    }
+                    f.write_str("}")?;
+                }
+                return Ok(());
             }
             // Printed by the node line, which has the columns.
             ReadSource::Local(l) => {

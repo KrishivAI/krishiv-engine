@@ -20,8 +20,9 @@ use crate::{
     FieldOp, FrameBound, FrameUnits, FunctionCall, FunctionId, FunctionKind, Grouping,
     JoinCondition, JoinKind, JoinStrategy, Literal, LogicalPlan, NullOrdering, Origin, PivotValue,
     Plan, PlanId, PlanNode, ReadSource, ResolvedExpr, ResolvedFunction, Scan, SetOperation,
-    SortDirection, SortOrder, SourceId, Span, SqlArgs, Star, SubqueryKind, TableVersion,
-    UnpivotColumnSet, WindowExpr, WindowFrame, WindowSpec, WindowSpecRef, YearMonthField,
+    SortDirection, SortOrder, SourceId, Span, SqlArgs, Star, StreamScan, SubqueryKind,
+    TableVersion, UnpivotColumnSet, WindowExpr, WindowFrame, WindowSpec, WindowSpecRef,
+    YearMonthField,
 };
 
 // ---- generator ------------------------------------------------------------
@@ -503,6 +504,10 @@ impl Gen<'_> {
                     ),
                 },
             },
+            2 if self.flag() => PlanNode::StreamScan(StreamScan {
+                source: self.source(),
+                output: self.many(0, 2, Gen::bound),
+            }),
             2 => PlanNode::Scan(Scan {
                 variant_requests: Vec::new(),
                 source: self.source(),
@@ -1268,6 +1273,15 @@ fn m_source(s: &mut ReadSource, w: &mut Walk) -> bool {
             l.rows() + 1,
             l.bytes(),
         )),
+        ReadSource::Connector {
+            options,
+            user_schema,
+            ..
+        } => ReadSource::Connector {
+            name: "other".to_owned(),
+            options: options.clone(),
+            user_schema: user_schema.clone(),
+        },
     };
     site!(w, *s = other);
     match s {
@@ -1293,6 +1307,22 @@ fn m_source(s: &mut ReadSource, w: &mut Walk) -> bool {
             );
             site!(w, *schema = flipped);
             m_string(format, w) || m_values(paths, w) || m_options(options, w)
+        }
+        ReadSource::Connector {
+            name,
+            options,
+            user_schema,
+        } => {
+            let flipped = user_schema.as_ref().map_or_else(
+                || {
+                    Some(krishiv_types::StructType::new([
+                        krishiv_types::StructField::new("c", DataType::Integer, true),
+                    ]))
+                },
+                |_| None,
+            );
+            site!(w, *user_schema = flipped);
+            m_string(name, w) || m_options(options, w)
         }
         // Nothing inside to mutate: the hash and counts are the whole value.
         ReadSource::Local(_) => false,
@@ -1462,6 +1492,18 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
                     }],
                 })
             );
+            site!(
+                w,
+                output.push(output.first().cloned().unwrap_or(BoundColumn {
+                    id: AttrId(0),
+                    name: "x".to_owned(),
+                    data_type: DataType::Integer,
+                    nullable: false,
+                }))
+            );
+            m_source(source, w) || output.iter_mut().any(|c| m_bound(c, w))
+        }
+        PlanNode::StreamScan(StreamScan { source, output }) => {
             site!(
                 w,
                 output.push(output.first().cloned().unwrap_or(BoundColumn {

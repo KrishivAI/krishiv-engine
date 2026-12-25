@@ -78,6 +78,23 @@ impl SqlQuery {
 }
 
 impl Session {
+    /// A handle of the session `state`, with nothing of one statement.
+    pub(crate) fn of_state(state: Arc<SessionState>) -> Self {
+        Self {
+            state,
+            locals: Arc::from([]),
+            operation: None,
+            deadline: None,
+            query_start: None,
+            drain_exempt: false,
+            write_open: false,
+            request_tags: Arc::from([]),
+            inbound_trace: None,
+            inbound_baggage: Arc::from([]),
+            request_inbound: None,
+        }
+    }
+
     /// A session on `runtime` with configuration `config`.
     pub(super) fn on_runtime(
         runtime: Arc<EngineRuntime>,
@@ -112,6 +129,7 @@ impl Session {
             python_runtime: None,
             sql_functions: SqlFunctions::default(),
             relations: RelationStore::new(),
+            connectors: krishiv_exec::connector::ConnectorRegistry::new(),
             plan_ids: 0,
             sql_sources: 1,
             cwd: None,
@@ -171,60 +189,51 @@ impl Session {
                 SessionFunctions::new(Arc::clone(&udfs)).with_python(Arc::clone(&python_udfs)),
             ) as Arc<dyn FunctionRegistry>,
         };
-        let session = Session {
-            locals: Arc::from([]),
-            operation: None,
-            deadline: None,
-            query_start: None,
-            drain_exempt: false,
-            write_open: false,
-            request_tags: Arc::from([]),
-            inbound_trace: None,
-            inbound_baggage: Arc::from([]),
-            request_inbound: None,
-            state: Arc::new(SessionState {
-                conf: Arc::new(seed.conf),
-                catalog: Arc::new(seed.catalog),
-                cache,
-                analyzer: krishiv_plan::analyzer::CachingAnalyzer::new(),
-                variables: Arc::new(seed.variables),
-                profile: parts.profile,
-                principal: parts.principal,
-                policy: parts.policy,
-                mode: parts.mode,
-                managed: parts.managed,
-                grants: parts.grants,
-                functions,
-                base_functions,
-                udfs,
-                python_udfs,
-                python_runtime: Mutex::new(seed.python_runtime),
-                persisted_functions: Mutex::new(None),
-                sql_functions: seed.sql_functions,
-                commit_log_probes: Mutex::new(HashMap::new()),
-                number: runtime.next_session(),
-                closed: AtomicBool::new(false),
-                activity: crate::sessions::Activity::default(),
-                runtime,
-                memory,
-                relations: seed.relations,
-                io,
-                cwd,
-                planner: Arc::new(DefaultPlanner),
-                plan_ids: AtomicI64::new(seed.plan_ids),
-                // One session id for traces and `system.queries`.
-                session_id: queries.session_id().to_owned(),
-                queries,
-                admission: parts
-                    .admission
-                    .or(runtime_admission)
-                    .unwrap_or_else(|| Arc::new(Unlimited)),
-                statements: AtomicU64::new(0),
-                sql_sources: AtomicU32::new(seed.sql_sources),
-                denials: std::sync::OnceLock::new(),
-                inbound: Mutex::new(None),
-            }),
-        };
+        let session = Self::of_state(Arc::new(SessionState {
+            conf: Arc::new(seed.conf),
+            catalog: Arc::new(seed.catalog),
+            cache,
+            analyzer: krishiv_plan::analyzer::CachingAnalyzer::new(),
+            variables: Arc::new(seed.variables),
+            profile: parts.profile,
+            principal: parts.principal,
+            policy: parts.policy,
+            mode: parts.mode,
+            managed: parts.managed,
+            grants: parts.grants,
+            functions,
+            base_functions,
+            udfs,
+            python_udfs,
+            python_runtime: Mutex::new(seed.python_runtime),
+            persisted_functions: Mutex::new(None),
+            connectors: Arc::new(seed.connectors),
+            sql_functions: seed.sql_functions,
+            commit_log_probes: Mutex::new(HashMap::new()),
+            number: runtime.next_session(),
+            closed: AtomicBool::new(false),
+            activity: crate::sessions::Activity::default(),
+            runtime,
+            memory,
+            relations: seed.relations,
+            io,
+            cwd,
+            planner: Arc::new(DefaultPlanner),
+            plan_ids: AtomicI64::new(seed.plan_ids),
+            // One session id for traces and `system.queries`.
+            session_id: queries.session_id().to_owned(),
+            queries,
+            admission: parts
+                .admission
+                .or(runtime_admission)
+                .unwrap_or_else(|| Arc::new(Unlimited)),
+            statements: AtomicU64::new(0),
+            sql_sources: AtomicU32::new(seed.sql_sources),
+            denials: std::sync::OnceLock::new(),
+            inbound: Mutex::new(None),
+            #[cfg(feature = "streaming")]
+            streams: Arc::new(crate::stream::SessionStreams::new()),
+        }));
         if let Some(grants) = &session.state.grants {
             grants.bind_catalog(&session.state.catalog.store);
         }
@@ -503,7 +512,7 @@ impl Session {
     ///
     /// The copy is not atomic against statements running concurrently on
     /// this session: each piece (configuration, temporary tables and views,
-    /// functions, variables) is copied consistently on its own, but a
+    /// functions, variables, registered connectors) is copied consistently on its own, but a
     /// concurrent DDL statement may land in some pieces and not others.
     /// Callers that need one snapshot serialise the session's statements
     /// around the call (the Connect server's `CloneSession` must do so).
@@ -555,6 +564,9 @@ impl Session {
             // its own (content-addressed and owner-counted, so sharing is
             // invisible otherwise).
             relations: Arc::clone(&state.relations),
+            // Copied: a copied view that reads through a connector reads in the clone too, and a
+            // connector registered on one session later is not seen by the other.
+            connectors: state.connectors.copy(),
             // Read after the copies: the ids the copied functions, views
             // and DataFrame plans carry are all below these, so the clone
             // never hands out one of them again.
@@ -598,6 +610,11 @@ impl Session {
         if self.state.closed.swap(true, Ordering::AcqRel) {
             return 0;
         }
+        // The streaming queries first: they read the caches and stores that go next.
+        #[cfg(feature = "streaming")]
+        self.state
+            .streams
+            .close(crate::stream::close_timeout(&self.state));
         // The session's cached relations go with it: their memory, and the
         // spill scopes of those on disk (once no cancelled query reads them).
         self.state.cache.close();
@@ -1124,6 +1141,8 @@ struct Seed {
     python_runtime: Option<Arc<dyn krishiv_exec::python_eval::UdfRuntime>>,
     sql_functions: SqlFunctions,
     relations: Arc<RelationStore>,
+    /// The connectors written against `krishiv-connector-sdk` the session starts with.
+    connectors: krishiv_exec::connector::ConnectorRegistry,
     /// The first DataFrame plan id the session hands out.
     plan_ids: i64,
     /// The first SQL source id the session hands out.

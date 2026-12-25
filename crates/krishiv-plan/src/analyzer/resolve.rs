@@ -328,6 +328,12 @@ pub(super) struct Resolver<'a> {
     /// A `Hint` relation was resolved in this analysis (or in the prefix a warm start seeded from), so
     /// the hint passes have something to do; without one they skip their walks of the whole plan.
     pub(super) saw_hint: bool,
+    /// A stream was resolved in this analysis (or in the prefix a warm start seeded from): only then does
+    /// [`Resolver::streams`] walk a plan.
+    pub(super) saw_stream: bool,
+    /// The output attributes of the `WITH` definitions that read a stream: a [`crate::CteRef`] names its definition
+    /// by them.
+    pub(super) streaming_ctes: std::collections::HashSet<AttrId>,
 }
 
 type Resolved = (
@@ -395,6 +401,8 @@ impl<'a> Resolver<'a> {
             session_ranges: std::collections::HashSet::new(),
             window_columns: std::collections::HashSet::new(),
             saw_hint: false,
+            saw_stream: false,
+            streaming_ctes: std::collections::HashSet::new(),
         }
     }
 }
@@ -506,7 +514,10 @@ pub(super) fn first_free_id(root: &LogicalPlan) -> Result<u64, AnalysisError> {
         let mut bump = |c: &BoundColumn| top = top.max(c.id.0.saturating_add(1));
         match node {
             Node::Plan(p) => match &p.node {
-                PlanNode::Scan(s) => s.output.iter().for_each(&mut bump),
+                PlanNode::Scan(crate::Scan { output, .. })
+                | PlanNode::StreamScan(crate::StreamScan { output, .. }) => {
+                    output.iter().for_each(&mut bump);
+                }
                 PlanNode::Range { output, .. } => bump(output),
                 PlanNode::MapPartitions { output, .. }
                 | PlanNode::GroupMap { output, .. }
@@ -635,6 +646,7 @@ impl Resolver<'_> {
             if first_call {
                 match &p.node {
                     PlanNode::Scan(_)
+                    | PlanNode::StreamScan(_)
                     | PlanNode::Sql { .. }
                     | PlanNode::Read(ReadSource::Files { .. }) => self.uncacheable = true,
                     // `Read(Local)` is cacheable on purpose (content-addressed,
@@ -1244,9 +1256,12 @@ impl Resolver<'_> {
             } => self.metric_view_read(p, input, name, dimensions, measures, output, *ansi, env),
             // Listed, not wildcarded: a new `PlanNode` variant must be
             // placed here or in `leaf_node` to compile.
-            PlanNode::Read(ReadSource::Files { .. } | ReadSource::Local(_))
+            PlanNode::Read(
+                ReadSource::Files { .. } | ReadSource::Local(_) | ReadSource::Connector { .. },
+            )
             | PlanNode::Sql { .. }
             | PlanNode::Scan(_)
+            | PlanNode::StreamScan(_)
             | PlanNode::CteRef(_)
             | PlanNode::PartialAggregate { .. }
             | PlanNode::Shift { .. }
@@ -1291,6 +1306,13 @@ impl Resolver<'_> {
                 }
             }
             PlanNode::Read(ReadSource::Local(l)) => self.local(p, l),
+            // Resolved through the session's connector registry (IE-11d E-3).
+            PlanNode::Read(source @ ReadSource::Connector { .. }) => {
+                match self.b.connectors.iter().position(|c| c.source == *source) {
+                    Some(i) => Ok(self.connector(p, i)),
+                    None => Err(unsupported("reading through a connector", o)),
+                }
+            }
             PlanNode::Sql { .. } => {
                 let root = self.b.sql.get(&addr(&**p)).cloned();
                 let env0 = self.root_env.clone();
@@ -1301,34 +1323,36 @@ impl Resolver<'_> {
                     _ => Err(unsupported("SQL text", o)),
                 }
             }
-            PlanNode::Scan(s) => {
-                let name = match &s.source {
+            PlanNode::Scan(crate::Scan { source: read, output, .. }) | PlanNode::StreamScan(crate::StreamScan { source: read, output }) => {
+                self.saw_stream |= matches!(p.node, PlanNode::StreamScan(_));
+                let name = match read {
                     ReadSource::Table { name, .. } => name.clone(),
-                    ReadSource::Files { .. } | ReadSource::Local(_) => Vec::new(),
+                    ReadSource::Files { .. }
+                    | ReadSource::Local(_)
+                    | ReadSource::Connector { .. } => Vec::new(),
                 };
                 let source = self.b.scans.get(&name).copied();
                 // Bind checked every scan of a table; one it did not bind
                 // never reaches a plan.
-                if matches!(s.source, ReadSource::Table { .. }) && source.is_none() {
+                if matches!(read, ReadSource::Table { .. }) && source.is_none() {
                     return Err(unsupported("a scan of an unchecked table", o));
                 }
                 if let Some(declared) = self.b.scan_declared.get(&name) {
-                    for c in &s.output {
+                    for c in output {
                         if let Some(d) = declared.get(&c.name) {
                             self.declared.insert(c.id, Arc::clone(d));
                         }
                     }
                 }
                 if let Some(comments) = self.b.scan_comments.get(&name) {
-                    for c in &s.output {
+                    for c in output {
                         if let Some(t) = comments.get(&c.name) {
                             self.comments.insert(c.id, Arc::clone(t));
                         }
                     }
                 }
                 let qual: Arc<[String]> = name.into();
-                let out = s
-                    .output
+                let out = output
                     .iter()
                     .map(|c| Attr {
                         col: c.clone(),
@@ -1601,6 +1625,9 @@ impl Resolver<'_> {
             }
             let e = self.env(visible.clone(), scope, env.outer.clone());
             let r = self.rel(&c.plan, &e)?;
+            if self.streams(&r.plan) {
+                self.streaming_ctes.extend(r.out.iter().map(|a| a.col.id));
+            }
             defs.push(Cte {
                 name: c.name.clone(),
                 plan: Arc::clone(&r.plan),

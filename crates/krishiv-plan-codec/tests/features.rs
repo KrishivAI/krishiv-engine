@@ -3029,6 +3029,36 @@ fn a_tail_needs_its_feature() {
     );
 }
 
+// ---- a streaming query's source (stream_source) --------------------------
+
+/// A streaming source lists `stream_source` (semantic: a batch scan of the same source reads other rows), and a
+/// reader without it refuses the plan naming it.
+#[test]
+fn a_streaming_source_needs_stream_source() {
+    assert_eq!(Feature::StreamSource.kind(), FeatureKind::Semantic);
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::StreamSource),
+    );
+    for name in ["stream_source_format", "stream_source_table"] {
+        let m = message(name);
+        assert!(
+            m.features.iter().any(|f| f == "stream_source"),
+            "{name}: {:?}",
+            m.features
+        );
+        assert_eq!(
+            decode_with(&m.encode_to_vec(), &Limits::default(), &older).unwrap_err(),
+            CodecError::UnsupportedFeatures {
+                missing: vec!["stream_source".to_owned()]
+            },
+            "{name}"
+        );
+    }
+}
+
 // ---- incremental stream nodes (ivm_v1) ------------------------------------
 
 const IVM_CASES: [&str; 6] = [
@@ -4013,6 +4043,46 @@ fn text_scans_and_writes_under_legacy_list_the_feature() {
     assert!(!lists(PhysNode::OneRow, legacy()));
     assert!(!lists(files("json"), inventory::env()));
     assert!(!lists(write("csv"), inventory::env()));
+}
+
+/// A connector read is local only in 0.4 (IE-11d E7): encoding it fails with
+/// `KRISHIV_CONNECTOR_UNAVAILABLE`, naming the connector and no option.
+#[test]
+fn a_connector_read_is_refused_at_encode() {
+    let mut root = cases()
+        .into_iter()
+        .find(|(n, _)| n == "table_write")
+        .unwrap()
+        .1
+        .root()
+        .clone();
+    let PhysNode::TableWrite { table, .. } = &mut root else {
+        panic!("not a table write");
+    };
+    let mut options = std::collections::BTreeMap::new();
+    options.insert(
+        "token".to_owned(),
+        krishiv_common::secret::OptionValue::from_user("token", "canary-value"),
+    );
+    table.source = krishiv_plan::ReadSource::connector("range", options);
+    let err = encode(&plan_of(root)).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::ConnectorUnavailable {
+            connector: "range".to_owned()
+        }
+    );
+    assert!(!err.to_string().contains("canary-value"));
+    let e = err.krishiv_error().unwrap();
+    assert_eq!(
+        e.error_class(),
+        krishiv_common::error::ErrorClass::KrishivConnectorUnavailable
+    );
+    assert!(
+        CodecError::Corrupt("x".to_owned())
+            .krishiv_error()
+            .is_none()
+    );
 }
 
 /// The scan of a change feed is encoded whole, so a pushed variant extraction or a Spark DPP mark on it lists

@@ -19,7 +19,8 @@ use krishiv_exec::{ExecConfig, OperatorId, QueryContext, QueryId, WorkloadClass}
 use krishiv_memory::{Clock, MemoryConfig, MemoryError, MemoryPool, Reservation, TreePool};
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{
-    EdgeId, EpochId, SourceId, SourceOffset, SourceSplit, SplitId, TaskId,
+    EdgeId, EpochContext, EpochId, SourceId, SourceOffset, SourceSplit, SplitId, TaskId,
+    WatermarkView,
 };
 
 use crate::BarrierAck;
@@ -27,11 +28,11 @@ use crate::source::{ReadUnit, SplitEvent, SplitReader};
 
 use super::*;
 
-fn schema() -> SchemaRef {
+pub(super) fn schema() -> SchemaRef {
     Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, false)]))
 }
 
-fn batch(rows: i64) -> Batch {
+pub(super) fn batch(rows: i64) -> Batch {
     let col = Int64Array::from_iter_values(0..rows);
     Batch::new(RecordBatch::try_new(schema(), vec![Arc::new(col)]).unwrap())
 }
@@ -43,7 +44,7 @@ fn batch_from(start: i64, rows: i64) -> Batch {
 }
 
 /// The values of a `batch` column, in order.
-fn values(batch: &Batch) -> Vec<i64> {
+pub(super) fn values(batch: &Batch) -> Vec<i64> {
     batch
         .data()
         .column(0)
@@ -54,7 +55,7 @@ fn values(batch: &Batch) -> Vec<i64> {
         .to_vec()
 }
 
-fn query(pool: Arc<dyn MemoryPool>) -> Arc<QueryContext> {
+pub(super) fn query(pool: Arc<dyn MemoryPool>) -> Arc<QueryContext> {
     QueryContext::new(
         QueryId(1),
         WorkloadClass::Interactive,
@@ -63,7 +64,7 @@ fn query(pool: Arc<dyn MemoryPool>) -> Arc<QueryContext> {
     )
 }
 
-fn pool(limit: usize) -> Arc<dyn MemoryPool> {
+pub(super) fn pool(limit: usize) -> Arc<dyn MemoryPool> {
     TreePool::new(&MemoryConfig {
         limit: Some(limit),
         ..MemoryConfig::default()
@@ -473,9 +474,8 @@ async fn rows_pass_a_chain_of_tasks_under_backpressure() {
     let mid_in = StreamExchangeReader::open(&a, EDGE, 0, 0..1, reservation(&root, "a")).unwrap();
     let mut sink_in =
         StreamExchangeReader::open(&b, EdgeId(4), 0, 0..1, reservation(&root, "b")).unwrap();
-    let mut frames: Vec<_> = (0..50)
-        .map(|i| StreamFrame::Data(batch_from(i * 16, 16)))
-        .collect();
+    let mut frames = vec![epoch_start(0)];
+    frames.extend((0..50).map(|i| StreamFrame::Data(batch_from(i * 16, 16))));
     frames.push(StreamFrame::End);
     let clock: Arc<dyn Clock> = Arc::new(krishiv_exec::TokioClock);
     let mut source = StreamTask::new(
@@ -589,6 +589,15 @@ impl FrameInput for TimedControl {
     }
 }
 
+/// `EpochStart(epoch)`: a reader refuses rows before it (S2 R4).
+fn epoch_start(epoch: u64) -> StreamFrame {
+    StreamFrame::EpochStart(Arc::new(EpochContext {
+        epoch: EpochId(epoch),
+        batch_timestamp_us: 0,
+        watermark: WatermarkView::default(),
+    }))
+}
+
 fn barrier(epoch: u64) -> StreamFrame {
     StreamFrame::Barrier(BarrierFrame {
         epoch: EpochId(epoch),
@@ -684,7 +693,12 @@ async fn cancel_during_a_sliced_send_fails_the_receivers_epoch() {
         big_bytes > 4 * 4096,
         "{big_bytes}: the batch needs several slices"
     );
-    let frames = [StreamFrame::Data(big), barrier(1), StreamFrame::End];
+    let frames = [
+        epoch_start(1),
+        StreamFrame::Data(big),
+        barrier(1),
+        StreamFrame::End,
+    ];
     let mut task = StreamTask::new(
         ListInput::new(frames),
         PassThrough::default(),
@@ -717,6 +731,7 @@ async fn cancel_during_a_sliced_send_fails_the_receivers_epoch() {
     let e = loop {
         match reader.recv().await {
             Ok(Some(StreamFrame::Data(b))) => rows += b.num_rows(),
+            Ok(Some(StreamFrame::EpochStart(_))) => {}
             Ok(Some(other)) => panic!("only slices of the batch went: {other:?}"),
             Ok(None) => panic!("the input must not finish cleanly"),
             Err(e) => break e,
@@ -738,7 +753,12 @@ async fn a_task_whose_run_was_dropped_mid_send_refuses_to_run_again() {
     let mut reader =
         StreamExchangeReader::open(&channel, EDGE, 0, 0..1, reservation(&root, "r")).unwrap();
     let writer = StreamExchangeWriter::open(&channel, &plan(), 0, 1).unwrap();
-    let frames = [StreamFrame::Data(batch(4096)), barrier(1), StreamFrame::End];
+    let frames = [
+        epoch_start(1),
+        StreamFrame::Data(batch(4096)),
+        barrier(1),
+        StreamFrame::End,
+    ];
     let mut task = StreamTask::new(
         ListInput::new(frames),
         PassThrough::default(),
@@ -757,7 +777,7 @@ async fn a_task_whose_run_was_dropped_mid_send_refuses_to_run_again() {
     drop(task);
     let e = loop {
         match reader.recv().await {
-            Ok(Some(StreamFrame::Data(_))) => {}
+            Ok(Some(StreamFrame::Data(_) | StreamFrame::EpochStart(_))) => {}
             Ok(Some(other)) => panic!("no barrier after a partial batch: {other:?}"),
             Ok(None) => panic!("the input must not finish cleanly"),
             Err(e) => break e,
@@ -793,6 +813,7 @@ async fn a_row_larger_than_the_floor_goes_through_a_task_as_oversized() {
         .unwrap(),
     );
     let frames = [
+        epoch_start(1),
         StreamFrame::Data(big.clone()),
         StreamFrame::Data(big),
         barrier(1),
@@ -817,7 +838,7 @@ async fn a_row_larger_than_the_floor_goes_through_a_task_as_oversized() {
     .await
     .expect("no deadlock");
     ran.unwrap();
-    assert_eq!(kinds(&got), ["data1", "data1", "barrier1", "end"]);
+    assert_eq!(kinds(&got), ["start1", "data1", "data1", "barrier1", "end"]);
 }
 
 // ---- The S2 §2 seam: stepped emits, acks, the ended ack, cancel ----
@@ -834,6 +855,8 @@ fn ack(epoch: u64, source_positions: SourcePositions) -> BarrierAck {
         event_time: Vec::new(),
         watermarks: Vec::new(),
         split_watermarks: Vec::new(),
+        ended_splits: Vec::new(),
+        new_splits: Vec::new(),
         state: Vec::new(),
         prepared: Vec::new(),
         rows_in: 0,

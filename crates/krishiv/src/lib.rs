@@ -46,6 +46,11 @@
 struct ReadmeDoctests;
 
 pub use krishiv_common::error::{ErrorClass, ErrorQueryContext, KrishivError as Error};
+/// The handle of a streaming query, its reports, and the queries of a session (feature `streaming`).
+#[cfg(feature = "streaming")]
+pub use krishiv_session::stream::{
+    StreamingQuery, StreamingQueryManager, StreamingQueryProgress, StreamingQueryStatus,
+};
 pub use krishiv_session::{
     AggregateProperties, AggregateUdf, ArgField, CancelReason, Column, CounterSample, DataFrame,
     DataFrameReader, DataFrameWriter, EngineRuntime, EngineRuntimeBuilder, Estimate, ExplainMode,
@@ -56,8 +61,15 @@ pub use krishiv_session::{
     TextOptions, UdfArg, UdfError, UdfInputType, UdfLibrary, UdfProperties, agent, dot_of_profile,
     functions, mermaid_of_profile, register_build_features,
 };
+/// Structured Streaming's builders and what they take (feature `streaming`).
+#[cfg(feature = "streaming")]
+pub use krishiv_session::{DataStreamReader, DataStreamWriter, ForeachWriter, Trigger};
 /// Spark SQL data types, for [`Column::cast`].
 pub use krishiv_types::DataType;
+
+/// The connector SDK (experimental, `krishiv.experimental.connectorSdk`): write a source or sink in Rust and
+/// register it with [`Session::with_connector`].
+pub use krishiv_connector_sdk as connector;
 
 /// A result with Krishiv's [`Error`].
 pub type Result<T, E = Error> = std::result::Result<T, E>;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What a relation reads: [`ReadSource`] (an unresolved read), [`Scan`] (a resolved one),
+//! What a relation reads: [`ReadSource`] (an unresolved read), [`Scan`] (a resolved one), [`StreamScan`] (a streaming one),
 //! [`TableVersion`] and a read's time travel ([`TimeTravel`], [`TableVersionSpec`]). Split out of
 //! `plan.rs` to keep it under 2,000 lines.
 
@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use krishiv_common::secret::OptionValue;
 
+use crate::walk::{Node, visit_distinct};
 use crate::{BoundColumn, Expr};
 
 /// What an unresolved read reads.
@@ -53,6 +54,19 @@ pub enum ReadSource {
     /// `LocalRelation`). Built only from a lease; the analyzer resolves it
     /// to a [`Scan`] with the Arrow schema's columns.
     Local(crate::LocalRelation),
+    /// A table read through a connector registered with the experimental
+    /// connector SDK (`krishiv-connector-sdk`, `krishiv.experimental.connectorSdk`).
+    /// Local only in 0.4: the plan codec refuses it
+    /// (`KRISHIV_CONNECTOR_UNAVAILABLE`).
+    #[non_exhaustive]
+    Connector {
+        /// The name the connector was registered under (lower case).
+        name: String,
+        /// Options handed to the connector, typed like a file read's.
+        options: BTreeMap<String, OptionValue>,
+        /// The schema the user declared; `None` lets the connector report it.
+        user_schema: Option<krishiv_types::StructType>,
+    },
 }
 
 impl ReadSource {
@@ -73,19 +87,19 @@ impl ReadSource {
             Self::Table { time_travel, .. } | Self::Files { time_travel, .. } => {
                 time_travel.as_ref()
             }
-            Self::Local(_) => None,
+            Self::Local(_) | Self::Connector { .. } => None,
         }
     }
 
-    /// This read with the time-travel clause `travel`; a local relation is returned unchanged
-    /// (it has no versions, and no syntax gives it a clause).
+    /// This read with the time-travel clause `travel`; a local relation or connector read is
+    /// returned unchanged (it has no versions, and no syntax gives it a clause).
     #[must_use]
     pub fn with_time_travel(mut self, travel: TimeTravel) -> Self {
         match &mut self {
             Self::Table { time_travel, .. } | Self::Files { time_travel, .. } => {
                 *time_travel = Some(travel);
             }
-            Self::Local(_) => {}
+            Self::Local(_) | Self::Connector { .. } => {}
         }
         self
     }
@@ -106,12 +120,25 @@ impl ReadSource {
         }
     }
 
+    /// A read through the connector registered as `name`, with its schema
+    /// left to the connector.
+    #[must_use]
+    pub fn connector(name: impl Into<String>, options: BTreeMap<String, OptionValue>) -> Self {
+        Self::Connector {
+            name: name.into(),
+            options,
+            user_schema: None,
+        }
+    }
+
     /// This read with the user-declared `schema`; a table read is returned
     /// unchanged (Spark's `NamedTable` has no schema).
     #[must_use]
     pub fn with_schema(mut self, schema: krishiv_types::StructType) -> Self {
-        if let Self::Files { schema: s, .. } = &mut self {
-            *s = Some(schema);
+        match &mut self {
+            Self::Files { schema: s, .. } => *s = Some(schema),
+            Self::Connector { user_schema, .. } => *user_schema = Some(schema),
+            Self::Table { .. } | Self::Local(_) => {}
         }
         self
     }
@@ -132,6 +159,32 @@ pub struct Scan {
     /// ([`krishiv_io::VariantRequest::output_type`]) instead of the variant.
     /// Empty unless the variant-pushdown rule rewrote the scan.
     pub variant_requests: Vec<krishiv_io::VariantRequest>,
+}
+
+/// A streaming read: what `readStream` builds. It is built resolved, as [`PlanNode::Range`](crate::PlanNode::Range)
+/// is: the reader knows the schema before the plan exists, so its column ids are kept by the analyzer.
+///
+/// A plan that holds one is a streaming plan ([`LogicalPlan::is_streaming`](crate::LogicalPlan::is_streaming)); it
+/// runs only through `writeStream`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamScan {
+    /// The table, or the format with its options; a source that is not files (`rate`, `kafka`) has no paths.
+    pub source: ReadSource,
+    /// The columns of a row, with their attribute ids.
+    pub output: Vec<BoundColumn>,
+}
+
+impl crate::LogicalPlan {
+    /// Whether this plan reads a stream anywhere, subqueries included (Spark's `isStreaming`).
+    pub fn is_streaming(&self) -> bool {
+        visit_distinct(Node::Plan(self), |n| match n {
+            Node::Plan(p) if matches!(p.node, crate::PlanNode::StreamScan(_)) => {
+                std::ops::ControlFlow::Break(())
+            }
+            _ => std::ops::ControlFlow::Continue(()),
+        })
+        .is_break()
+    }
 }
 
 /// Field-metadata key the analyzer puts on every field of the generated

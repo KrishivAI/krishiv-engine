@@ -24,13 +24,14 @@ use krishiv_exec::window::{FrameBound, FrameUnits, RankLike, WindowFunction, Win
 use krishiv_exec::{FetchSlot, RowStageSettings, SortKey};
 use krishiv_io::ColumnPath;
 use krishiv_plan::{
-    AttrId, BoundColumn, CastMode, DayTimeField, Expr, ExprNode, FunctionId, FunctionKind, Literal,
-    Origin, ReadSource, ResolvedExpr, ResolvedFunction, Scan, YearMonthField,
+    AttrId, BoundColumn, CastMode, Expr, ExprNode, FunctionId, FunctionKind, Literal, Origin,
+    ReadSource, ResolvedExpr, ResolvedFunction, Scan,
 };
 use krishiv_types::DataType;
 
 use crate::arrow::{schema_bytes, type_bytes};
 use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
+use crate::encode_units::{day_time_field, year_month_field};
 use crate::error::{CodecError, Result};
 use crate::features::arrow_type_is_nested;
 use crate::features::{Feature, legacy_level, plan_features};
@@ -205,7 +206,7 @@ pub(crate) struct Encoder {
     expr_ids: HashMap<*const Expr, u32>,
     /// Whether a nested type was written: checked against the header,
     /// which [`plan_features`] derives from the plan on its own.
-    nested: Cell<bool>,
+    pub(crate) nested: Cell<bool>,
 }
 
 fn layout(layout: &[AttrId]) -> Vec<u64> {
@@ -524,6 +525,7 @@ impl Encoder {
             PhysNode::StreamRecomputeGroups(a) => {
                 Kind::StreamRecomputeGroups(self.stream_aggregate(a)?)
             }
+            PhysNode::StreamSource(s) => Kind::StreamSource(self.stream_source(s)?),
             PhysNode::StreamDistinct(d) => Kind::StreamDistinct(self.stream_distinct(d)?),
             PhysNode::SortMergeJoin(join) => Kind::SortMergeJoin(self.merge_join(join)?),
             PhysNode::NestedLoopJoin(join) => Kind::NestedLoopJoin(self.nested_loop(join)?),
@@ -1131,7 +1133,7 @@ fn origin(o: Origin) -> Option<pb::Origin> {
     })
 }
 
-fn bound_column(c: &BoundColumn, nested: &Cell<bool>) -> Result<pb::BoundColumn> {
+pub(crate) fn bound_column(c: &BoundColumn, nested: &Cell<bool>) -> Result<pb::BoundColumn> {
     Ok(pb::BoundColumn {
         id: c.id.0,
         name: c.name.clone(),
@@ -1612,7 +1614,7 @@ pub(crate) fn percentile_expr(
     }
 }
 
-fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSource> {
+pub(crate) fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSource> {
     use pb::read_source::Kind;
     let options = |options: &std::collections::BTreeMap<String, OptionValue>| {
         options
@@ -1670,6 +1672,11 @@ fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSourc
             batches: l.batches() as u64,
             bytes: l.bytes(),
         }),
+        ReadSource::Connector { name, .. } => {
+            return Err(CodecError::ConnectorUnavailable {
+                connector: name.clone(),
+            });
+        }
         _ => {
             return Err(CodecError::Unsupported(
                 "a read source this version does not know".to_owned(),
@@ -1979,20 +1986,4 @@ fn nested_member(l: &Literal, nested: &Cell<bool>) -> Result<pb::Literal> {
         ));
     }
     literal(l, nested)
-}
-
-fn year_month_field(f: YearMonthField) -> pb::YearMonthField {
-    match f {
-        YearMonthField::Year => pb::YearMonthField::Year,
-        YearMonthField::Month => pb::YearMonthField::Month,
-    }
-}
-
-fn day_time_field(f: DayTimeField) -> pb::DayTimeField {
-    match f {
-        DayTimeField::Day => pb::DayTimeField::Day,
-        DayTimeField::Hour => pb::DayTimeField::Hour,
-        DayTimeField::Minute => pb::DayTimeField::Minute,
-        DayTimeField::Second => pb::DayTimeField::Second,
-    }
 }
