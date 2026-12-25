@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use arrow_array::cast::AsArray as _;
 use arrow_array::{
     ArrayRef, BinaryArray, Date32Array, Decimal128Array, Int8Array, Int16Array, Int32Array,
     Int64Array, RecordBatch, StringArray, TimestampMicrosecondArray,
@@ -108,7 +109,7 @@ fn the_type_changes_spark_reads_are_read_and_the_rest_refused() {
     assert!(ok(&d18, day.clone()).unwrap().contains("100"));
     assert!(ok(&d18, D::Int32).is_none() && ok(&d18, D::Float64).is_none());
     assert!(ok(&d9, D::Binary).is_none() && ok(&d9, day.clone()).is_none());
-    // A byte-stored decimal reads only as binary, in the least bytes for its precision.
+    // A byte-stored decimal reads only as binary: the bytes the file holds.
     assert!(
         ok(&d30, D::Binary)
             .unwrap()
@@ -185,6 +186,65 @@ fn a_legacy_byte_stored_decimal_is_not_read_as_an_integer() {
     }
     assert!(read(D::Decimal128(18, 2)).is_some());
     assert!(read(D::Binary).unwrap().contains("[0, 0, 0, 100]"));
+}
+
+/// A byte-stored decimal read as `binary` is the stored bytes (a Spark 4.2.0
+/// run): a `FIXED_LEN_BYTE_ARRAY` keeps its width, wider than the precision
+/// needs or not, and a minimal `BYTE_ARRAY` stays minimal.
+#[test]
+fn a_byte_stored_decimal_reads_as_its_stored_binary() {
+    use parquet::data_type::{ByteArray, ByteArrayType};
+    let env = Env::new();
+    let schema = parse_message_type(
+        "message spark_schema { required fixed_len_byte_array(8) f (DECIMAL(9,2)); \
+         required binary b (DECIMAL(9,2)); }",
+    )
+    .unwrap();
+    let mut bytes = Vec::new();
+    let mut writer =
+        SerializedFileWriter::new(&mut bytes, Arc::new(schema), Arc::default()).unwrap();
+    let mut group = writer.next_row_group().unwrap();
+    let values = [100_i64, -100, 0, 128, -129];
+    let mut column = group.next_column().unwrap().unwrap();
+    let fixed: Vec<_> = values
+        .iter()
+        .map(|v| FixedLenByteArray::from(v.to_be_bytes().to_vec()))
+        .collect();
+    column
+        .typed::<FixedLenByteArrayType>()
+        .write_batch(&fixed, None, None)
+        .unwrap();
+    column.close().unwrap();
+    let minimal: [&[u8]; 5] = [&[0x64], &[0x9c], &[0], &[0, 0x80], &[0xff, 0x7f]];
+    let mut column = group.next_column().unwrap().unwrap();
+    let variable: Vec<_> = minimal
+        .iter()
+        .map(|v| ByteArray::from(v.to_vec()))
+        .collect();
+    column
+        .typed::<ByteArrayType>()
+        .write_batch(&variable, None, None)
+        .unwrap();
+    column.close().unwrap();
+    group.close().unwrap();
+    writer.close().unwrap();
+    let f = env.put("decimal.parquet", bytes);
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("f", DataType::Binary, true),
+        Field::new("b", DataType::Binary, true),
+    ]));
+    let batches = env
+        .scan(&f, &ScanRequest::all(schema), &env.options(&[]))
+        .unwrap();
+    let column = |i: usize| -> Vec<Vec<u8>> {
+        batches
+            .iter()
+            .flat_map(|batch| batch.column(i).as_binary::<i32>().iter())
+            .map(|v| v.unwrap().to_vec())
+            .collect()
+    };
+    assert_eq!(column(0), values.map(|v| v.to_be_bytes().to_vec()));
+    assert_eq!(column(1), minimal.map(<[u8]>::to_vec));
 }
 
 /// The Parquet rules do not widen what other formats accept.
