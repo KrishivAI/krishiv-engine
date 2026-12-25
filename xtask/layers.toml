@@ -33,6 +33,7 @@ krishiv-session = 5
 krishiv-udf-pool = 5
 krishiv-connectors-kafka = 5
 krishiv-connectors-kinesis = 5
+krishiv-connectors-rabbitmq = 5
 krishiv-connectors-iceberg = 5
 krishiv-catalogs = 5
 krishiv-connectors-delta = 5

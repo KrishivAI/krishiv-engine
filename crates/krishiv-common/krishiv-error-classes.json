@@ -636,6 +636,12 @@
     ],
     "sqlState" : "HY008"
   },
+  "KRISHIV_RABBITMQ_CLIENT_ERROR" : {
+    "message" : [
+      "The RabbitMQ client could not <operation>: <reason>. Check the options of the broker and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_REGEXP_BACKTRACK_LIMIT_EXCEEDED" : {
     "message" : [
       "Matching the pattern <pattern> in <functionName> exceeded the backtracking limit of <limit> steps on one input, so the query was stopped. Simplify the pattern (nested or overlapping quantifiers such as `(a+)+` backtrack exponentially). Spark on the JVM has no such limit and would keep running."

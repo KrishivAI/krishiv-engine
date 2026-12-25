@@ -1852,6 +1852,7 @@ Krishiv raises.
 | [`KRISHIV_QUERY_RESULT_LIMIT`](krishiv.md#krishiv_query_result_limit) | `HY008` |
 | [`KRISHIV_QUERY_SCAN_LIMIT`](krishiv.md#krishiv_query_scan_limit) | `HY008` |
 | [`KRISHIV_QUERY_TIMEOUT`](krishiv.md#krishiv_query_timeout) | `HY008` |
+| [`KRISHIV_RABBITMQ_CLIENT_ERROR`](krishiv.md#krishiv_rabbitmq_client_error) | `08000` |
 | [`KRISHIV_REGEXP_BACKTRACK_LIMIT_EXCEEDED`](krishiv.md#krishiv_regexp_backtrack_limit_exceeded) | `54000` |
 | [`KRISHIV_RESERVED_NAME`](krishiv.md#krishiv_reserved_name) | `42939` |
 | [`KRISHIV_RESERVED_TEMP_VIEW_NAME`](krishiv.md#krishiv_reserved_temp_view_name) | `42602` |

@@ -828,6 +828,14 @@ SQLSTATE `HY008`.
 The query <queryId> ran longer than its limit of <limit>, set by "<setting>", and was cancelled. <advice>
 ~~~
 
+## KRISHIV_RABBITMQ_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The RabbitMQ client could not <operation>: <reason>. Check the options of the broker and that the service can be reached; the log has the details.
+~~~
+
 ## KRISHIV_REGEXP_BACKTRACK_LIMIT_EXCEEDED
 
 SQLSTATE `54000`.

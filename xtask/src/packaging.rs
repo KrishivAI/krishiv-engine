@@ -261,6 +261,15 @@ const ROWS: &[Row] = &[
         reasons: &[],
     },
     Row {
+        key: "rabbitmq",
+        name: "RabbitMQ sources and sinks",
+        source: Source::Crate("krishiv-connectors-rabbitmq"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-rabbitmq` yet; the facade and the CLI have no `rabbitmq` feature until a session can use the connector (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
         key: "cdc",
         name: "Change data capture sources",
         source: Source::Crate("krishiv-connectors-cdc"),
