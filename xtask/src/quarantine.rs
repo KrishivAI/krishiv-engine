@@ -35,7 +35,7 @@ struct Entry {
 }
 
 /// Days since 1970-01-01 of a `YYYY-MM-DD` date.
-fn days(date: &str) -> Result<i64, String> {
+pub(crate) fn days(date: &str) -> Result<i64, String> {
     let bad = || format!("{date:?} is not a YYYY-MM-DD date");
     let mut it = date.split('-');
     let mut next = |len: usize| -> Result<i64, String> {
@@ -68,7 +68,7 @@ fn days(date: &str) -> Result<i64, String> {
     Ok(era * 146_097 + doe - 719_468)
 }
 
-fn today() -> i64 {
+pub(crate) fn today() -> i64 {
     i64::try_from(crate::profile::utc_now_millis() / 86_400_000).unwrap_or(0)
 }
 

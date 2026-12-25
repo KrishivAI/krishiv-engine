@@ -401,6 +401,14 @@ jobs:
           uv run --frozen --no-sync ruff check
           uv run --frozen --no-sync ruff format --check
           uv run --frozen --no-sync ty check
+      - name: integrations/prefect-krishiv (ruff, ty, unit tests)
+        working-directory: integrations/prefect-krishiv
+        run: |
+          uv sync --frozen
+          uv run --frozen --no-sync ruff check
+          uv run --frozen --no-sync ruff format --check
+          uv run --frozen --no-sync ty check
+          uv run --frozen --no-sync pytest -q
       - name: bench/ (ruff, ty)
         working-directory: bench
         run: |
@@ -1284,7 +1292,7 @@ jobs:
           run=true
           if [ "$EVENT" = "pull_request" ]; then
             if ! git diff --name-only "$BASE_SHA...$HEAD_SHA" \
-              | grep -qE '^(crates/krishiv-kernels/|crates/krishiv-python/|crates/krishiv-arrow-bridge/|crates/krishiv-common/|\.github/workflows/ci\.yml$|Cargo\.(toml|lock)$|rust-toolchain\.toml$)'; then
+              | grep -qE '^(crates/krishiv-kernels/|crates/krishiv-python/|crates/krishiv-arrow-bridge/|crates/krishiv-alloc/|crates/krishiv-common/|\.github/workflows/ci\.yml$|Cargo\.(toml|lock)$|rust-toolchain\.toml$)'; then
               run=false
             fi
           fi
@@ -1310,6 +1318,12 @@ jobs:
         env:
           CARGO_PROFILE_DEV_OVERFLOW_CHECKS: "false"
         run: cargo +nightly-2026-08-12 miri test -p krishiv-python --test stream_ffi --locked
+      # ADR 0029: `krishiv_alloc::remap`, the global allocator's `mmap`/`mremap` paths (rustix takes its
+      # libc backend under Miri). The rest of the crate's `unsafe` calls mimalloc and glibc, which Miri
+      # cannot run (crates/krishiv-alloc/CLAUDE.md).
+      - name: Miri (krishiv-alloc remap)
+        if: steps.gate.outputs.run == 'true'
+        run: "cargo +nightly-2026-08-12 miri test -p krishiv-alloc --locked --lib remap::"
 
   # krishiv-udf-sandbox's suite inside a default Docker container (crate CLAUDE.md, "Tests owned
   # by later PRs"): Docker's default seccomp profile decides whether Landlock and seccomp are

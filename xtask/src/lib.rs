@@ -32,6 +32,7 @@ pub mod map;
 pub mod metrics_gate;
 pub mod package_pages;
 pub mod packaging;
+pub mod patches;
 pub mod pgo;
 pub mod policy;
 pub mod precheck;
