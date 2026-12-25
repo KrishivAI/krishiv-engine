@@ -179,11 +179,14 @@ fn tree_string(fields: &[Fld]) -> String {
 
 fn tree_fields(fields: &[Fld], depth: usize, out: &mut String) {
     for f in fields {
-        tree_line(&f.name, &f.ty, f.nullable, depth, out);
+        let suffix = format!(" (nullable = {})", f.nullable);
+        tree_line(&f.name, &f.ty, &suffix, depth, out);
     }
 }
 
-fn tree_line(name: &str, ty: &Ty, nullable: bool, depth: usize, out: &mut String) {
+/// One line of the tree and the lines under it. `suffix` differs by what holds the type: a struct
+/// field, an array element, a map key (none) or a map value.
+fn tree_line(name: &str, ty: &Ty, suffix: &str, depth: usize, out: &mut String) {
     let prefix = " |   ".repeat(depth - 1) + " |-- ";
     let type_text = match ty {
         Ty::Leaf(t) => leaf_name(t),
@@ -191,17 +194,17 @@ fn tree_line(name: &str, ty: &Ty, nullable: bool, depth: usize, out: &mut String
         Ty::Array(..) => "array".to_owned(),
         Ty::Map(..) => "map".to_owned(),
     };
-    out.push_str(&format!(
-        "{prefix}{name}: {type_text} (nullable = {nullable})\n"
-    ));
+    out.push_str(&format!("{prefix}{name}: {type_text}{suffix}\n"));
     match ty {
         Ty::Struct(fs) => tree_fields(fs, depth + 1, out),
         Ty::Array(e, contains_null) => {
-            tree_line("element", e, *contains_null, depth + 1, out);
+            let suffix = format!(" (containsNull = {contains_null})");
+            tree_line("element", e, &suffix, depth + 1, out);
         }
         Ty::Map(k, v, contains_null) => {
-            tree_line("key", k, false, depth + 1, out);
-            tree_line("value", v, *contains_null, depth + 1, out);
+            tree_line("key", k, "", depth + 1, out);
+            let suffix = format!(" (valueContainsNull = {contains_null})");
+            tree_line("value", v, &suffix, depth + 1, out);
         }
         Ty::Leaf(_) => {}
     }
