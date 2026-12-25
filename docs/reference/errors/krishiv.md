@@ -1124,6 +1124,14 @@ SQLSTATE `54000`.
 The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0).
 ~~~
 
+## KRISHIV_SUBSCRIPTION_EXPIRED
+
+SQLSTATE `55000`.
+
+~~~text
+Cannot subscribe to <table> from this position: <reason>. Subscribe again from the latest position, after reading the table if the missed changes matter.
+~~~
+
 ## KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE
 
 SQLSTATE `22023`.

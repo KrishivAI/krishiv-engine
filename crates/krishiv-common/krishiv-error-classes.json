@@ -857,6 +857,12 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_SUBSCRIPTION_EXPIRED" : {
+    "message" : [
+      "Cannot subscribe to <table> from this position: <reason>. Subscribe again from the latest position, after reading the table if the missed changes matter."
+    ],
+    "sqlState" : "55000"
+  },
   "KRISHIV_TEMPORAL_JOIN_UNSUPPORTED" : {
     "message" : [
       "The join with <relation> FOR SYSTEM_TIME AS OF <timeColumn> cannot be a temporal join:"
