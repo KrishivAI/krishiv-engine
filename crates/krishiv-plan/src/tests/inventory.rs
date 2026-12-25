@@ -98,6 +98,7 @@ fn expr_kind(expr: &Expr) -> &'static str {
         ExprNode::Cast { .. } => "ExprNode::Cast",
         ExprNode::Collate { .. } => "ExprNode::Collate",
         ExprNode::StoredField { .. } => "ExprNode::StoredField",
+        ExprNode::WithMetadata { .. } => "ExprNode::WithMetadata",
         ExprNode::Alias { .. } => "ExprNode::Alias",
         ExprNode::MultiAlias { .. } => "ExprNode::MultiAlias",
         ExprNode::Pipe { .. } => "ExprNode::Pipe",

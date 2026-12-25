@@ -398,13 +398,13 @@ impl Reorder<'_> {
         let Some(out) = p.resolved_output() else {
             return new;
         };
-        Arc::new(LogicalPlan {
-            node: PlanNode::Project {
+        Arc::new(
+            LogicalPlan::new(PlanNode::Project {
                 input: new,
                 exprs: out.iter().map(column).collect(),
-            },
-            origin: p.origin,
-        })
+            })
+            .with_origin(p.origin),
+        )
     }
 
     /// `p` reordered for a consumer that reads columns by id; its output

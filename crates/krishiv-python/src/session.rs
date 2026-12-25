@@ -370,6 +370,12 @@ impl PySession {
         PyDataFrame::new(reader.table(name))
     }
 
+    /// The rows of the table-valued function `name` called with `args` (`spark.tvf`).
+    fn table_function(&self, name: &str, args: Vec<PyColumn>) -> PyDataFrame {
+        let args = args.into_iter().map(|c| c.inner);
+        PyDataFrame::new(self.inner.table_function(name, args))
+    }
+
     /// Drops the temporary table or view `name`; whether it existed. The
     /// tables that hold `create_dataframe` data are not the user's to drop:
     /// a DataFrame still reads them.

@@ -347,6 +347,12 @@ impl FileTable {
         footers.own.take().or_else(|| footers.shared.upgrade())
     }
 
+    /// The URI of each listed file, in listing order, as Spark's `Dataset.inputFiles` prints it:
+    /// `file:///dir/f` for a local file, the path quoted as `java.net.URI` quotes it.
+    pub fn file_uris(&self) -> impl Iterator<Item = String> + '_ {
+        self.scan.file_uris()
+    }
+
     /// The same table printing its files' `_metadata.file_path` under `roots` (see
     /// [`FileScan::with_path_roots`]).
     #[must_use]

@@ -75,6 +75,7 @@ pub(super) fn same(cache: &CachingAnalyzer, plan: LogicalPlan, c: &AnalysisConte
             assert_eq!(w, k);
             assert_eq!(w.output_declared, k.output_declared);
             assert_eq!(w.output_comments, k.output_comments);
+            assert_eq!(w.output_metadata, k.output_metadata);
         }
         (Err(w), Err(k)) => assert_eq!(w, k),
         (w, k) => panic!("warm {w:?} but cold {k:?}"),

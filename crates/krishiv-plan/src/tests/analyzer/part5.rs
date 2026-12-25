@@ -34,6 +34,7 @@ fn warm_like_cold(name: &str, plan: LogicalPlan, ctx: &AnalysisContext) -> usize
                 );
                 assert_eq!(w.output_declared, k.output_declared, "{name}");
                 assert_eq!(w.output_comments, k.output_comments, "{name}");
+                assert_eq!(w.output_metadata, k.output_metadata, "{name}");
             }
             (Err(w), Err(k)) => assert_eq!(w, k, "{name}"),
             (w, k) => panic!("{name}: warm {:?} but cold {:?}", w.err(), k.err()),

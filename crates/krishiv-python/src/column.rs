@@ -10,6 +10,7 @@ use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyFloat, PyInt, PyString};
 
+use crate::dataframe::PyDataFrame;
 use crate::errors::to_py;
 use crate::window::PyWindowSpec;
 
@@ -30,6 +31,14 @@ impl PyColumn {
 impl PyColumn {
     fn alias(&self, name: &str) -> Self {
         Self::wrap(self.inner.clone().alias(name))
+    }
+
+    /// `alias(name, metadata=...)`, `metadata` a JSON object.
+    fn alias_with_metadata(&self, py: Python<'_>, name: &str, metadata: &str) -> PyResult<Self> {
+        let metadata = krishiv_types::parse_metadata(metadata).map_err(|e| to_py(py, &e))?;
+        Ok(Self::wrap(
+            self.inner.clone().alias_with_metadata(name, metadata),
+        ))
     }
 
     /// `self AS (a, b, ..)` over a generator.
@@ -140,6 +149,12 @@ impl PyColumn {
                 .clone()
                 .is_in(values.into_iter().map(|c| c.inner)),
         )
+    }
+
+    /// `isin(df)`: whether a row of `query` equals this value.
+    fn isin_query(&self, py: Python<'_>, query: &PyDataFrame) -> PyResult<Self> {
+        let column = self.inner.clone().is_in_query(&query.as_subquery());
+        column.map(Self::wrap).map_err(|e| to_py(py, &e))
     }
 
     fn get_field(&self, name: &str) -> Self {

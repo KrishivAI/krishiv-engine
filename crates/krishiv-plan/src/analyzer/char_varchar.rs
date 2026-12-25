@@ -202,6 +202,9 @@ impl Resolver<'_> {
         if let Some(t) = self.comments.get(&from).cloned() {
             self.comments.insert(to, t);
         }
+        if let Some(m) = self.field_metadata.get(&from).cloned() {
+            self.field_metadata.insert(to, m);
+        }
         if self.session_ranges.contains(&from) {
             self.session_ranges.insert(to);
         }
@@ -486,11 +489,24 @@ fn is_internal_cast_alias(e: &Expr) -> bool {
         if matches!(&unstored(expr).node, ExprNode::Cast { mode: crate::CastMode::Ansi, .. }))
 }
 
-/// `e` without the [`ExprNode::StoredField`] of a view's read projection.
+/// `e` without the [`ExprNode::StoredField`] of a view's read projection or explicit metadata.
 fn unstored(e: &Expr) -> &Expr {
     match &e.node {
-        ExprNode::StoredField { expr, .. } => expr,
+        ExprNode::StoredField { expr, .. } | ExprNode::WithMetadata { expr, .. } => expr,
         _ => e,
+    }
+}
+
+/// The metadata `written` gives its column explicitly, if it does. An alias without its own takes that of the
+/// alias it renames (Spark's `Alias.metadata`): the outermost one wins.
+pub(crate) fn explicit_metadata(written: Option<&Expr>) -> Option<&krishiv_types::Metadata> {
+    let mut e = written?;
+    loop {
+        match &e.node {
+            ExprNode::Alias { expr, .. } => e = expr,
+            ExprNode::WithMetadata { metadata, .. } => return Some(metadata),
+            _ => return None,
+        }
     }
 }
 
@@ -886,11 +902,26 @@ impl Resolver<'_> {
         // An item already resolved comes from a stored analyzed plan (a DataFrame's temporary view): its
         // read-side padding call stands for the padded column.
         let stored = written.is_some_and(|w| matches!(w.node, ExprNode::Resolved(_)));
+        // Explicit metadata replaces all the column under it has (Spark's `Alias.metadata`): its comment and its
+        // declared `CHAR`/`VARCHAR` type, which is metadata too.
+        if let (Some(metadata), ExprNode::Resolved(ResolvedExpr::Alias { output, .. })) =
+            (explicit_metadata(written), &b.expr.node)
+        {
+            match metadata.comment() {
+                Some(t) => self.comments.insert(output.id, Arc::from(t)),
+                None => self.comments.remove(&output.id),
+            };
+            self.field_metadata
+                .insert(output.id, Arc::new(metadata.clone()));
+            self.declared.remove(&output.id);
+            return;
+        }
         // A view's read projection gives each column the metadata the view stored (Spark's `explicitMetadata`):
         // its comment, or none, whatever the column under it has.
         if let (Some(stored), ExprNode::Resolved(ResolvedExpr::Alias { output, .. })) =
             (stored_comment(written), &b.expr.node)
         {
+            self.field_metadata.remove(&output.id);
             match stored {
                 Some(t) => {
                     self.comments.insert(output.id, Arc::from(t));
@@ -901,13 +932,17 @@ impl Resolver<'_> {
             }
         // A column comment follows the same alias of a bare column (Spark's `Alias` keeps a named child's
         // metadata; any other expression starts without it), and a stored plan's padded `CHAR` column.
-        } else if !self.comments.is_empty()
+        } else if !(self.comments.is_empty() && self.field_metadata.is_empty())
             && let ExprNode::Resolved(ResolvedExpr::Alias { expr, output }) = &b.expr.node
             && let Some(c) = commented_column(expr, internal_cast)
                 .or_else(|| read_padded_column(expr).filter(|_| stored).map(|(c, _)| c))
-            && let Some(t) = self.comments.get(&c.id).cloned()
         {
-            self.comments.insert(output.id, t);
+            if let Some(t) = self.comments.get(&c.id).cloned() {
+                self.comments.insert(output.id, t);
+            }
+            if let Some(m) = self.field_metadata.get(&c.id).cloned() {
+                self.field_metadata.insert(output.id, m);
+            }
         }
         if self.declared.is_empty() {
             return;

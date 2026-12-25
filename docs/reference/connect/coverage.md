@@ -9,7 +9,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 
 ## Relation.rel_type
 
-62 arms: 26 done, 22 partial, 10 missing, 4 out of scope.
+62 arms: 27 done, 21 partial, 10 missing, 4 out of scope.
 
 | # | Arm | Status | Refused fields | IR target | Task | Group |
 |---:|---|---|---|---|---|---:|
@@ -34,7 +34,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 20 | show_string | missing |  | the translator refuses it; the server answers a ROOT show_string itself (connect-server execute/show_string.rs: runs the input, ToPrettyString cells, truncate, vertical; AnalyzePlan of it is not done): execute, then format as Spark's Dataset.showString (truncate, vertical); returns a one-row, one-column relation | P3-T012 | 4 |
 | 21 | drop | partial | columns that are qualified or tied to a DataFrame | ColumnNames(Drop): by name; a plain one-part column expression resolves over the input (ambiguous is an error); unknown names ignored | P3-T012 | 4 |
 | 22 | tail | done |  | Tail (the last n rows in plan order; not Sort + Limit); a negative n is INVALID_LIMIT_LIKE_EXPRESSION.IS_NEGATIVE from the analyzer | P3-T012 | 3 |
-| 23 | with_columns | partial | Alias.metadata | WithColumns; metadata on the column field | P3-T012 | 4 |
+| 23 | with_columns | done |  | WithColumns; metadata on the column field | P3-T012 | 4 |
 | 24 | hint | done |  | Hint; as Spark 4.2: parameters are literals or lists of them, a partitioning hint is dropped with a warning (3.5 reads parameters differently) | P3-T012 | 3 |
 | 25 | unpivot | partial | absent values, values that are not columns, and a column that is also an id or listed twice | Project(ids, values) then Unpivot with nulls kept; values absent → every non-id column, known only after analysis | P3-T012 | 2 |
 | 26 | to_schema | missing |  | lowering: Project of by-name Cast and reorder (Spark's Dataset.to) | P3-T012 | 4 |
@@ -87,7 +87,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 3 | unresolved_function | partial | is_user_defined_function (qualified names) and is_internal | Function with qualifier; internal functions map to Spark's internal names where Krishiv has them, otherwise 56K00-style refusal naming the function | P3-T012 | 1 |
 | 4 | expression_string | done |  | krishiv_sql::parse_and_lower_named_expression, as Session::select_expr and Session::expr (parser options from TranslateConf) | P3-T012a | 1 |
 | 5 | unresolved_star | done |  | Star | P2-T091a | 0 |
-| 6 | alias | partial | metadata and several names | Alias; several names → MultiAlias (exists) | P3-T012 | 1 |
+| 6 | alias | partial | several names | Alias; several names → MultiAlias (exists) | P3-T012 | 1 |
 | 7 | cast | done |  | Cast | P2-T091a | 0 |
 | 8 | unresolved_regex | missing |  | Star { regex } (the field exists) | P3-T012 | 2 |
 | 9 | sort_order | missing |  | SortOrder, only inside Sort and Window | P3-T012 | 2 |

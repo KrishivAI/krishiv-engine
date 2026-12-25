@@ -13,14 +13,94 @@
 
 use std::sync::Arc;
 
-use arrow_schema::SchemaRef;
+use arrow_schema::{Schema, SchemaRef};
 use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::{AnalysisMode, AnalyzedPlan};
+use krishiv_plan::{Expr, ExprNode, PlanNode};
+use krishiv_types::Metadata;
+use krishiv_types::arrow::SPARK_METADATA_KEY;
 
 use super::{Analysis, DataFrame, ExplainMode};
 
+/// [`super::client_schema_of`] with each column's Spark metadata (a table column's comment,
+/// `withMetadata`, `alias(metadata=)`) as JSON under [`SPARK_METADATA_KEY`]. Only for callers
+/// that show a schema: a batch's schema never carries it.
+fn schema_with_metadata_of(analyzed: &AnalyzedPlan) -> SchemaRef {
+    let schema = super::client_schema_of(analyzed);
+    if analyzed.output_metadata.iter().all(Metadata::is_empty) {
+        return schema;
+    }
+    let fields: Vec<_> = schema
+        .fields()
+        .iter()
+        .zip(&analyzed.output_metadata)
+        .map(|(field, metadata)| {
+            if metadata.is_empty() {
+                return Arc::clone(field);
+            }
+            let mut entries = field.metadata().clone();
+            entries.insert(SPARK_METADATA_KEY.to_owned(), metadata.json());
+            Arc::new(field.as_ref().clone().with_metadata(entries))
+        })
+        .collect();
+    Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()))
+}
+
 impl DataFrame {
-    /// The result's schema, as [`Self::schema`], for a caller that only shows it: every catalog table
+    /// The frame with column `name`'s metadata replaced by `metadata` (PySpark's
+    /// `withMetadata`). The column keeps its values and type; the metadata it had, a comment
+    /// included, is gone.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// # let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![
+    /// #     arrow_schema::Field::new("a", arrow_schema::DataType::Int32, false),
+    /// # ]));
+    /// # s.register_batches("t", schema, vec![])?;
+    /// let metadata = krishiv_types::parse_metadata(r#"{"unit":"m"}"#)?;
+    /// let df = s.table("t").with_metadata("a", metadata);
+    /// let schema = futures::executor::block_on(df.schema_with_metadata())?;
+    /// let json = &schema.field(0).metadata()[krishiv_types::arrow::SPARK_METADATA_KEY];
+    /// assert_eq!(json, r#"{"unit":"m"}"#);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    #[must_use]
+    pub fn with_metadata(&self, name: &str, metadata: Metadata) -> Self {
+        let value = ExprNode::WithMetadata {
+            expr: Arc::new(crate::functions::col(name).expr),
+            metadata,
+        };
+        self.derive(PlanNode::WithColumns {
+            input: Arc::clone(&self.plan),
+            columns: vec![(name.to_owned(), Arc::new(Expr::new(value)))],
+        })
+    }
+
+    /// The result's schema, as [`Self::schema`], where a column with Spark metadata carries it as
+    /// JSON under the Arrow field-metadata key [`SPARK_METADATA_KEY`]. The batches of
+    /// [`Self::collect`] have [`Self::schema`]'s fields, without it.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// # let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![
+    /// #     arrow_schema::Field::new("a", arrow_schema::DataType::Int32, false),
+    /// # ]));
+    /// # s.register_batches("t", schema, vec![])?;
+    /// let schema = futures::executor::block_on(s.table("t").schema_with_metadata())?;
+    /// assert!(schema.field(0).metadata().is_empty());
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Spark's analysis errors.
+    pub async fn schema_with_metadata(&self) -> Result<SchemaRef, KrishivError> {
+        let df = self.clone();
+        self.session
+            .on_executor(async move { Ok(schema_with_metadata_of(&df.analysis().await?.analyzed)) })
+            .await
+    }
+
+    /// The result's schema, as [`Self::schema_with_metadata`], for a caller that only shows it: every catalog table
     /// and view the plan reads needs `Browse` (metadata), not `Select` (ADR 0046 §3b); a read by path
     /// still needs `Select` (its schema is inferred from file contents). The analysis is
     /// not kept, so a later action analyzes again and asks `Select`.
@@ -43,7 +123,7 @@ impl DataFrame {
         self.session
             .on_executor(async move {
                 let analyzed = df.metadata_analysis_here().await?;
-                Ok(super::client_schema_of(&analyzed))
+                Ok(schema_with_metadata_of(&analyzed))
             })
             .await
     }

@@ -969,8 +969,20 @@ fn with_columns_errors() {
         );
     }
     assert!(message(&with_columns(vec![alias_of(&["a", "b"], None)])).contains("[a, b]"));
-    let metadata = with_columns(vec![alias_of(&["x"], Some("{\"k\":1}"))]);
-    assert_eq!(code(&metadata), ErrorClass::KrishivUnsupportedFeature);
+    let metadata = with_columns(vec![alias_of(&["x"], Some("[1]"))]);
+    assert_eq!(code(&metadata), ErrorClass::InvalidJsonDataType);
+}
+
+#[test]
+fn with_columns_carries_the_metadata_of_an_alias() {
+    let r = with_columns(vec![alias_of(&["x"], Some("{\"k\":1}"))]);
+    let PlanNode::WithColumns { columns, .. } = node(&r) else {
+        panic!("not WithColumns")
+    };
+    let ExprNode::WithMetadata { metadata, .. } = &columns[0].1.node else {
+        panic!("no metadata on {:?}", columns[0].1)
+    };
+    assert_eq!(metadata.json(), "{\"k\":1}");
 }
 
 // ---- generators in select lists and withColumn ----------------------------------------------

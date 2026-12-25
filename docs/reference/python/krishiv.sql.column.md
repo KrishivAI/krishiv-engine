@@ -28,6 +28,9 @@ A column expression. Build one with `F.col`, `df["name"]` or an operator.
 def alias(self, *alias: str, **kwargs: Any) -> Column
 ```
 
+This column named `alias`. With one name, `metadata=` (a dict) sets the metadata of the
+resulting column; several names are for a generator.
+
 ### `asc`
 
 ```python

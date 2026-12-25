@@ -82,8 +82,8 @@ use crate::operator::{GlobalState, LocalState, Source};
 mod meta_cols;
 pub(crate) use meta_cols::spark_dir_text;
 use meta_cols::{
-    any_metadata, constant_string, spark_file_name, spark_file_path, with_metadata_column,
-    with_row_id,
+    any_metadata, constant_string, spark_file_name, spark_file_path, spark_file_uri,
+    with_metadata_column, with_row_id,
 };
 
 /// The row id's file column (`BinaryView`, an encoded [`RowFile`]). Internal:
@@ -331,6 +331,11 @@ impl FileScan {
     #[must_use]
     pub fn files(&self) -> &[FileRef] {
         &self.files
+    }
+
+    /// The URI of each of [`Self::files`], as Spark's `inputFiles` and `input_file_name()` print it.
+    pub(crate) fn file_uris(&self) -> impl Iterator<Item = String> + '_ {
+        self.files.iter().map(|f| spark_file_uri(f, &self.roots))
     }
 
     /// The format the files are read with.
