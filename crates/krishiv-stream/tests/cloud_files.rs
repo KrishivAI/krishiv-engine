@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::future::Future;
 use std::pin::pin;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
@@ -241,12 +242,12 @@ fn unsupported_unknown_and_bad_options_are_refused_by_name() -> TestResult {
         ("cloudFiles.maxFileAge", "1 month"),
         ("cloudFiles.maxFileAge", "days"),
         ("cloudFiles.includeExistingFiles", "yes"),
-        ("cloudFiles.allowOverwrites", "true"),
+        ("cloudFiles.allowOverwrites", "maybe"),
         ("cloudFiles.useNotifications", "true"),
         ("cloudFiles.useManagedFileEvents", "true"),
         ("cloudFiles.useIncrementalListing", "auto"),
         ("cloudFiles.validateOptions", "false"),
-        ("cloudFiles.cleanSource", "DELETE"),
+        ("cloudFiles.cleanSource", "KEEP"),
         ("cloudFiles.schemaLocation", "s3://b/schema"),
         ("cloudFiles.schemaEvolutionMode", "rescue"),
         ("cloudFiles.rescuedDataColumn", "_rescued_data"),
@@ -268,7 +269,7 @@ fn unsupported_unknown_and_bad_options_are_refused_by_name() -> TestResult {
             "{name}: {text}"
         );
     }
-    assert!(parse_at("in/*.json", &[]).is_err());
+    assert!(parse_at("in/[a", &[]).is_err());
     assert!(CloudFilesOptions::parse("in", &BTreeMap::new()).is_err());
     Ok(())
 }
@@ -500,5 +501,211 @@ fn a_second_writer_is_stopped_at_its_first_entry() -> TestResult {
     let conflict = now(two.latest_offset(&first(&two)?, &ReadLimit::All));
     assert_eq!(class(conflict), Some(ErrorClass::ConcurrentStreamLogUpdate));
     assert!(two.log().is_empty());
+    Ok(())
+}
+
+const DAY: i64 = 86_400_000;
+
+/// A source as [`start`] makes it, for any input path, with a clock the test sets.
+fn start_at(
+    dir: &Arc<Dir>,
+    root: &CheckpointRoot,
+    path: &str,
+    pairs: &[(&str, &str)],
+    position: i64,
+    clock: &Arc<AtomicI64>,
+) -> TestResult<FileSource> {
+    let clock = Arc::clone(clock);
+    let source = raw_source(dir, parse_at(path, pairs)?.source, path)?
+        .with_log(root.clone(), WriterId::random())
+        .with_clock(Arc::new(move || clock.load(Ordering::Relaxed)));
+    now(source.open(position))?;
+    Ok(source)
+}
+
+fn paths(dir: &Dir) -> Vec<String> {
+    let files = dir.0.lock().map(|f| f.clone()).unwrap_or_default();
+    files.into_iter().map(|f| f.path).collect()
+}
+
+/// Adds the file `name`, cuts the batch that reads it and commits that batch.
+fn read_one(dir: &Dir, source: &FileSource, at: &Offsets, name: &str) -> TestResult<Offsets> {
+    dir.put(name, 1, 1);
+    let (files, end) = cut(source, at)?;
+    assert_eq!(files, 1, "{name}");
+    now(source.committed(&end))?;
+    Ok(end)
+}
+
+#[test]
+fn clean_source_options_are_checked_together() -> TestResult {
+    let refused = |pairs: &[(&str, &str)], option: &str| -> TestResult {
+        let error = parse(pairs).err().ok_or(option.to_owned())?;
+        assert_eq!(
+            error.error_class(),
+            ErrorClass::KrishivInvalidFormatOptionValue
+        );
+        assert!(error.to_string().contains(option), "{error}");
+        Ok(())
+    };
+    let destination = "cloudFiles.cleanSource.moveDestination";
+    let retention = "cloudFiles.cleanSource.retentionDuration";
+    refused(&[("cloudFiles.cleanSource", "MOVE")], destination)?;
+    refused(
+        &[("cloudFiles.cleanSource", "DELETE"), (retention, "7 days")],
+        retention,
+    )?;
+    parse(&[("CLOUDFILES.CLEANSOURCE", "move"), (destination, "done")])?;
+    // Not looked at while the option is off.
+    parse(&[("cloudFiles.cleanSource", "OFF"), (retention, "x")])?;
+    Ok(())
+}
+
+#[test]
+fn a_file_is_deleted_once_its_commit_is_old_enough() -> TestResult {
+    let (dir, root, clock) = (
+        Arc::new(Dir::default()),
+        root(),
+        Arc::new(AtomicI64::new(0)),
+    );
+    let pairs = [("cloudFiles.cleanSource", "DELETE")];
+    let source = start_at(&dir, &root, "in", &pairs, -1, &clock)?;
+    assert!(source.committed_is_destructive());
+    let at = read_one(&dir, &source, &first(&source)?, "a")?;
+    clock.store(20 * DAY, Ordering::Relaxed);
+    let at = read_one(&dir, &source, &at, "b")?;
+    assert_eq!(paths(&dir), ["in/a", "in/b"]);
+    drop(source);
+
+    // The commit times outlive the run.
+    clock.store(30 * DAY, Ordering::Relaxed);
+    let source = start_at(&dir, &root, "in", &pairs, 1, &clock)?;
+    let at = read_one(&dir, &source, &at, "c")?;
+    assert_eq!(paths(&dir), ["in/b", "in/c"]);
+    clock.store(50 * DAY, Ordering::Relaxed);
+    read_one(&dir, &source, &at, "d")?;
+    assert_eq!(paths(&dir), ["in/c", "in/d"]);
+    Ok(())
+}
+
+#[test]
+fn files_to_read_again_after_a_fall_back_are_kept() -> TestResult {
+    let (dir, root, clock) = (
+        Arc::new(Dir::default()),
+        root(),
+        Arc::new(AtomicI64::new(0)),
+    );
+    let pairs = [("cloudFiles.cleanSource", "DELETE")];
+    let source = start_at(&dir, &root, "in", &pairs, -1, &clock)?;
+    let at0 = read_one(&dir, &source, &first(&source)?, "a")?;
+    let at = read_one(&dir, &source, &at0, "b")?;
+    read_one(&dir, &source, &at, "c")?;
+    drop(source);
+
+    clock.store(100 * DAY, Ordering::Relaxed);
+    let source = start_at(&dir, &root, "in", &pairs, 0, &clock)?;
+    now(source.committed(&at0))?;
+    assert_eq!(paths(&dir), ["in/b", "in/c"]);
+    Ok(())
+}
+
+#[test]
+fn a_file_is_moved_with_its_path_below_the_input() -> TestResult {
+    let (dir, clock) = (Arc::new(Dir::default()), Arc::new(AtomicI64::new(0)));
+    let pairs = [
+        ("cloudFiles.cleanSource", "MOVE"),
+        ("cloudFiles.cleanSource.moveDestination", "done"),
+        ("cloudFiles.cleanSource.retentionDuration", "1 day"),
+    ];
+    let source = start_at(&dir, &root(), "in/*.json", &pairs, -1, &clock)?;
+    let at = read_one(&dir, &source, &first(&source)?, "x/a.json")?;
+    clock.store(DAY, Ordering::Relaxed);
+    read_one(&dir, &source, &at, "b.json")?;
+    assert_eq!(paths(&dir), ["done/x/a.json", "in/b.json"]);
+    Ok(())
+}
+
+#[test]
+fn clean_source_without_an_open_log_fails_before_anything_is_read() -> TestResult {
+    let dir = Arc::new(Dir::default());
+    dir.put("a", 1, 1);
+    let options = parse(&[("cloudFiles.cleanSource", "DELETE")])?.source;
+    let source = raw_source(&dir, options, "in")?.with_log(root(), WriterId::random());
+    let outcome = first(&source)
+        .map_err(Into::into)
+        .and_then(|at| cut(&source, &at));
+    assert!(outcome.is_err());
+    assert_eq!(paths(&dir), ["in/a"]);
+    Ok(())
+}
+
+/// Which of `files` a source on `path` reads.
+fn matched(path: &str, files: &[&str]) -> TestResult<Vec<String>> {
+    let dir = Arc::new(Dir::default());
+    if let Ok(mut listed) = dir.0.lock() {
+        listed.extend(files.iter().map(|path| FileEntry {
+            path: (*path).to_owned(),
+            size: 1,
+            modified_ms: 1,
+        }));
+    }
+    let clock = Arc::new(AtomicI64::new(0));
+    let source = start_at(&dir, &root(), path, &[], -1, &clock)?;
+    cut(&source, &first(&source)?)?;
+    let mut read: Vec<String> = source.log().concat().into_iter().map(|f| f.path).collect();
+    read.sort();
+    Ok(read)
+}
+
+#[test]
+fn a_path_with_wildcards_selects_by_the_loose_rules() -> TestResult {
+    let files = ["in/a.json", "in/x/b.json", "in/c.csv", "in/_tmp/d.json"];
+    // `*` crosses directories; hidden names below the fixed part stay out.
+    assert_eq!(matched("in/*.json", &files)?, ["in/a.json", "in/x/b.json"]);
+    assert_eq!(matched("*.csv", &files)?, ["in/c.csv"]);
+    // The fixed part may be hidden itself, and the scheme may be written another way.
+    assert_eq!(
+        matched(
+            "s3a://b/_in/*.json",
+            &["s3://b/_in/a.json", "s3://b/_in/.c.json"]
+        )?,
+        ["s3://b/_in/a.json"]
+    );
+    assert_eq!(matched("/in/{a,b}*", &["/in/a1", "/in/c1"])?, ["/in/a1"]);
+    Ok(())
+}
+
+#[test]
+fn the_directory_to_list_ends_before_the_first_wildcard() -> TestResult {
+    for (path, dir) in [
+        ("in", "in"),
+        ("s3://b/in/", "s3://b/in/"),
+        ("s3://b/in/2026-*/x", "s3://b/in/"),
+        ("in/a\\*b/*.json", "in/"),
+        ("*.json", ""),
+    ] {
+        assert_eq!(parse_at(path, &[])?.input_dir, dir, "{path}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_overwritten_file_is_read_again_only_when_asked_for() -> TestResult {
+    for (allow, again) in [("false", 0), ("true", 1)] {
+        let (dir, root) = (Arc::new(Dir::default()), root());
+        let options = parse(&[("cloudFiles.allowOverwrites", allow)])?.source;
+        dir.put("a", 1, 1);
+        let source = start(&dir, &root, options.clone(), -1)?;
+        let (_, at) = cut(&source, &first(&source)?)?;
+        assert_eq!(cut(&source, &at)?.0, 0);
+        drop(source);
+        if let Ok(mut files) = dir.0.lock() {
+            files[0].modified_ms = 2;
+        }
+        let source = start(&dir, &root, options, 0)?;
+        let (files, at) = cut(&source, &at)?;
+        assert_eq!(files, again, "{allow}");
+        assert_eq!(cut(&source, &at)?.0, 0);
+    }
     Ok(())
 }

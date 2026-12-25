@@ -148,7 +148,7 @@ async fn a_crash_before_the_record_repeats_the_entry() -> Result<(), Failure> {
     cleaner.committed(1, 8 * DAY, entry).await?;
     assert_eq!(store.paths(), ["/in/1"]);
     let mut log = CleanLog::open(root, SourceId(0), WriterId::random()).await?;
-    assert_eq!(log.due(100 * DAY, 0).await?, 1..2);
+    assert_eq!(log.due(u64::MAX, 100 * DAY, 0).await?, 1..2);
     Ok(())
 }
 

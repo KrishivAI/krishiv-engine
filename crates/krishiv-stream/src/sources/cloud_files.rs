@@ -3,8 +3,11 @@
 //!
 //! The source under it is [`FileSource`](super::file::FileSource); only the options differ from
 //! Spark's file source: 1000 files per trigger by default, both limits together, a soft byte
-//! limit, no `maxFileAge`, and `includeExistingFiles`. Its own options carry the `cloudFiles.`
-//! prefix. An option this build does not implement is refused by name, never ignored: a silent
+//! limit, no `maxFileAge`, `includeExistingFiles`, `allowOverwrites`, and a `cleanSource` that works
+//! by the age of the commit. Its own options carry the `cloudFiles.` prefix. Wildcards in the path
+//! follow the loose rules of [`PathGlob`](super::path_glob::PathGlob); with `useStrictGlobber` the
+//! caller's store matches them. Turning `cleanSource` on for a stream that ran without it also
+//! cleans the files read before, their retention counted from its next commit. An option this build does not implement is refused by name, never ignored: a silent
 //! default could skip files or read them twice.
 
 use std::collections::BTreeMap;
@@ -12,6 +15,7 @@ use std::collections::BTreeMap;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::Result;
 
+use super::clean_policy::CleanPolicy;
 use super::file::{CleanSource, FileSourceOptions, invalid_for, parse_duration_ms};
 
 const FORMAT: &str = "cloudFiles";
@@ -60,6 +64,9 @@ pub struct CloudFilesOptions {
     pub format: String,
     /// How the source selects files.
     pub source: FileSourceOptions,
+    /// The directory to list: the path up to its first part with a wildcard. The store must list
+    /// paths in the same form. Empty for a relative path that starts with a wildcard.
+    pub input_dir: String,
     /// The options for the file format, for the caller to check against that format's own.
     pub format_options: BTreeMap<String, String>,
 }
@@ -81,8 +88,11 @@ impl CloudFilesOptions {
                 max_file_age_ms: None,
                 file_name_only: false,
                 clean_source: CleanSource::Off,
+                allow_overwrites: false,
+                path_glob: None,
                 include_existing_files: Some(true),
             },
+            input_dir: String::new(),
             format_options: BTreeMap::new(),
         };
         let mut strict_globber = false;
@@ -112,12 +122,28 @@ impl CloudFilesOptions {
                 "it is required and names the format of the files, such as 'json'",
             ));
         }
-        if !strict_globber && path.contains(['*', '?', '[', ']', '{', '}']) {
-            return Err(invalid(
-                "path",
-                path,
-                "a path with wildcards needs 'cloudFiles.useStrictGlobber' = 'true'; the looser default matching is not supported yet",
-            ));
+        if !strict_globber {
+            parsed.source.path_glob = FileSourceOptions::glob_of(path)
+                .map_err(|reason| invalid("path", path, &reason))?;
+        }
+        parsed.input_dir = listed_dir(path).to_owned();
+        // The last value wins, as for the options above.
+        let of = |name: &str| {
+            let found = options
+                .iter()
+                .rev()
+                .find(|(n, _)| n.to_ascii_lowercase().strip_prefix(PREFIX) == Some(name));
+            found.map(|(_, value)| value.as_str())
+        };
+        let policy = CleanPolicy::parse(
+            &parsed.input_dir,
+            of("cleansource"),
+            of("cleansource.retentionduration"),
+            of("cleansource.movedestination"),
+        )
+        .map_err(|e| invalid(e.option, &e.value, e.reason))?;
+        if let Some(policy) = policy {
+            parsed.source.clean_source = CleanSource::Policy(policy);
         }
         Ok(parsed)
     }
@@ -171,20 +197,15 @@ impl CloudFilesOptions {
                     return Err(invalid(name, value, "options are always validated"));
                 }
             }
-            // `false` asks for what this build does: directory listing, each path read once.
-            "allowoverwrites"
-            | "usenotifications"
-            | "usemanagedfileevents"
-            | "useincrementallisting" => {
+            "allowoverwrites" => self.source.allow_overwrites = flag(name, value)?,
+            // `false` asks for what this build does: directory listing.
+            "usenotifications" | "usemanagedfileevents" | "useincrementallisting" => {
                 if flag(name, value)? {
                     return Err(invalid(name, value, "only 'false' is supported yet"));
                 }
             }
-            "cleansource" => {
-                if !value.trim().eq_ignore_ascii_case("off") {
-                    return Err(invalid(name, value, "only 'OFF' is supported yet"));
-                }
-            }
+            // Read together, once the path is known.
+            "cleansource" | "cleansource.retentionduration" | "cleansource.movedestination" => {}
             _ if NOT_YET.iter().any(|o| o.eq_ignore_ascii_case(own)) => {
                 return Err(invalid(name, value, "the option is not supported yet"));
             }
@@ -257,4 +278,14 @@ fn parse_interval_ms(text: &str) -> Option<i64> {
         total = total.checked_add(number.checked_mul(ms)?)?;
     }
     Some(total)
+}
+
+/// `path` up to the last `/` before its first wildcard; all of it without one.
+fn listed_dir(path: &str) -> &str {
+    let Some(wildcard) = path.find(['*', '?', '[', '{']) else {
+        return path;
+    };
+    // In a pattern `\` takes the next character literally, so the text before one is the limit.
+    let plain = path[..wildcard].find('\\').unwrap_or(wildcard);
+    path[..plain].rfind('/').map_or("", |end| &path[..=end])
 }

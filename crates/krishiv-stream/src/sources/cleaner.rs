@@ -61,7 +61,7 @@ impl Cleaner {
         files: impl Fn(u64) -> Vec<FileEntry>,
     ) -> Result<()> {
         self.log.committed(n, now_ms).await?;
-        let due = self.log.due(now_ms, self.policy.retention_ms).await?;
+        let due = self.log.due(n, now_ms, self.policy.retention_ms).await?;
         let mut done = None;
         for entry in due.start.max(self.next)..due.end {
             let (policy, store) = (&self.policy, self.store.as_ref());

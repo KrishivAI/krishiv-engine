@@ -19,14 +19,14 @@ async fn open(root: &CheckpointRoot) -> Result<CleanLog> {
 #[tokio::test]
 async fn an_entry_is_due_once_its_retention_has_passed_since_the_commit() -> Result<()> {
     let mut log = open(&root()).await?;
-    assert_eq!(log.due(0, 0).await?, 0..0);
+    assert_eq!(log.due(u64::MAX, 0, 0).await?, 0..0);
     log.committed(0, DAY).await?;
     log.committed(1, 3 * DAY).await?;
-    assert_eq!(log.due(8 * DAY - 1, 7 * DAY).await?, 0..0);
-    assert_eq!(log.due(8 * DAY, 7 * DAY).await?, 0..1);
-    assert_eq!(log.due(10 * DAY, 7 * DAY).await?, 0..2);
+    assert_eq!(log.due(u64::MAX, 8 * DAY - 1, 7 * DAY).await?, 0..0);
+    assert_eq!(log.due(u64::MAX, 8 * DAY, 7 * DAY).await?, 0..1);
+    assert_eq!(log.due(u64::MAX, 10 * DAY, 7 * DAY).await?, 0..2);
     // A clock that went back never makes an entry due.
-    assert_eq!(log.due(0, 7 * DAY).await?, 0..0);
+    assert_eq!(log.due(u64::MAX, 0, 7 * DAY).await?, 0..0);
     Ok(())
 }
 
@@ -40,14 +40,14 @@ async fn a_restart_keeps_the_commit_times_and_what_is_left_to_clean() -> Result<
     log.cleaned_through(1).await?;
 
     let mut log = open(&root).await?;
-    assert_eq!(log.due(100 * DAY, 7 * DAY).await?, 2..4);
+    assert_eq!(log.due(u64::MAX, 100 * DAY, 7 * DAY).await?, 2..4);
     // The restart repeats the last commit call: the first time stays.
     log.committed(3, 50 * DAY).await?;
     log.committed(1, 50 * DAY).await?;
-    assert_eq!(log.due(10 * DAY, 7 * DAY).await?, 2..4);
+    assert_eq!(log.due(u64::MAX, 10 * DAY, 7 * DAY).await?, 2..4);
     log.cleaned_through(3).await?;
     log.cleaned_through(2).await?;
-    assert_eq!(open(&root).await?.due(100 * DAY, 0).await?, 4..4);
+    assert_eq!(open(&root).await?.due(u64::MAX, 100 * DAY, 0).await?, 4..4);
     Ok(())
 }
 
@@ -56,10 +56,13 @@ async fn a_restart_keeps_the_commit_times_and_what_is_left_to_clean() -> Result<
 async fn an_entry_without_a_time_takes_the_next_later_one() -> Result<()> {
     let root = root();
     let mut log = open(&root).await?;
-    assert_eq!(log.due(100 * DAY, 0).await?, 0..0);
+    assert_eq!(log.due(u64::MAX, 100 * DAY, 0).await?, 0..0);
     log.committed(3, 5 * DAY).await?;
-    assert_eq!(log.due(12 * DAY - 1, 7 * DAY).await?, 0..0);
-    assert_eq!(open(&root).await?.due(12 * DAY, 7 * DAY).await?, 0..4);
+    assert_eq!(log.due(u64::MAX, 12 * DAY - 1, 7 * DAY).await?, 0..0);
+    assert_eq!(
+        open(&root).await?.due(u64::MAX, 12 * DAY, 7 * DAY).await?,
+        0..4
+    );
     Ok(())
 }
 
@@ -86,7 +89,21 @@ async fn a_damaged_commit_time_is_an_error_and_other_names_are_ignored() -> Resu
     root.create("sources/0/0.committed", b"torn".to_vec())
         .await?;
     let mut log = open(&root).await?;
-    let e = log.due(DAY, 0).await.err().map(|e| e.to_string());
+    let e = log.due(u64::MAX, DAY, 0).await.err().map(|e| e.to_string());
     assert!(e.is_some_and(|e| e.contains("sources/0/0.committed")));
+    Ok(())
+}
+
+/// After a start from an earlier checkpoint the later entries have old times and are read again.
+#[tokio::test]
+async fn an_entry_above_the_newest_committed_one_is_not_due() -> Result<()> {
+    let root = root();
+    let mut log = open(&root).await?;
+    for n in 0..4 {
+        log.committed(n, 0).await?;
+    }
+    let mut log = open(&root).await?;
+    assert_eq!(log.due(1, 100 * DAY, 7 * DAY).await?, 0..2);
+    assert_eq!(log.due(3, 100 * DAY, 7 * DAY).await?, 0..4);
     Ok(())
 }

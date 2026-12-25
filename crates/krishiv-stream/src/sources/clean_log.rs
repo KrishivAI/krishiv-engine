@@ -105,13 +105,25 @@ impl CleanLog {
     }
 
     /// The entries whose files may be cleaned at `now_ms`: those not cleaned yet, oldest first,
-    /// that were committed at least `retention_ms` ago.
+    /// that were committed at least `retention_ms` ago. None is above `newest`, the entry committed
+    /// last: after a start from an earlier checkpoint the entries above it keep the times of the
+    /// run before, and are yet to be read again.
     ///
     /// # Errors
     /// A commit time that is missing or cannot be read; the store's error.
-    pub async fn due(&mut self, now_ms: i64, retention_ms: i64) -> Result<std::ops::Range<u64>> {
+    pub async fn due(
+        &mut self,
+        newest: u64,
+        now_ms: i64,
+        retention_ms: i64,
+    ) -> Result<std::ops::Range<u64>> {
         let mut end = self.next;
-        let recorded: Vec<(u64, Option<i64>)> = self.times.iter().map(|(n, t)| (*n, *t)).collect();
+        let recorded: Vec<(u64, Option<i64>)> = self
+            .times
+            .iter()
+            .map(|(n, t)| (*n, *t))
+            .take_while(|(n, _)| *n <= newest)
+            .collect();
         for (n, known) in recorded {
             let committed = match known {
                 Some(ms) => ms,

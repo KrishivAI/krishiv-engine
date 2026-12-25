@@ -13,10 +13,14 @@
 //! [`SourceLog`] under the checkpoint before the cut returns, and [`FileSource::open`] reads the
 //! log back at a start; without it the log is in memory only.
 //!
+//! `cloudFiles.cleanSource` ([`CleanSource::Policy`]) needs the durable log: its [`Cleaner`] runs
+//! from the `committed` hook, by the time each entry was committed.
+//!
 //! Limits: the store reads a whole file into memory, and the set of seen files is never pruned.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use arrow_schema::SchemaRef;
 use futures::FutureExt;
@@ -30,6 +34,10 @@ use krishiv_types::batch::Batch;
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
 use serde::{Deserialize, Serialize};
 
+use super::clean_log::CleanLog;
+use super::clean_policy::{CleanPolicy, split_location};
+use super::cleaner::Cleaner;
+use super::path_glob::PathGlob;
 use super::source_log::{SourceLog, SourceLogEntry};
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_root::CheckpointRoot;
@@ -81,7 +89,12 @@ pub enum CleanSource {
     Delete,
     /// Move the file under this directory, keeping its path.
     Archive(String),
+    /// Delete or move the file some time after its commit (`cloudFiles.cleanSource`).
+    Policy(CleanPolicy),
 }
+
+/// The time now, in milliseconds since the epoch.
+pub type WallClock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 /// The file source's options, parsed with Spark's rules and messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,6 +116,12 @@ pub struct FileSourceOptions {
     /// `cloudFiles.includeExistingFiles`: whether the files there at the first start are read.
     /// `None` for Spark's formats, which have no such option and always read them.
     pub include_existing_files: Option<bool>,
+    /// `cloudFiles.allowOverwrites`: whether a file with a new modification time is read again.
+    /// One overwritten between its selection and its reading can be read twice.
+    pub allow_overwrites: bool,
+    /// The pattern the files must match, from [`FileSourceOptions::glob_of`]; `None` when the
+    /// store does the matching. The store then lists everything under the pattern's base.
+    pub path_glob: Option<PathGlob>,
 }
 
 impl FileSourceOptions {
@@ -201,6 +220,8 @@ impl FileSourceOptions {
             file_name_only: flag("fileNameOnly")?,
             clean_source,
             include_existing_files: None,
+            allow_overwrites: false,
+            path_glob: None,
         })
     }
 }
@@ -232,6 +253,16 @@ impl FileSourceOptions {
         Ok(())
     }
 
+    /// The pattern of `path`, or `None` when it has no wildcards. It is over the path below the
+    /// bucket or container, so that a file matches however its scheme is written.
+    ///
+    /// # Errors
+    /// The reason a pattern cannot be read.
+    pub(super) fn glob_of(path: &str) -> std::result::Result<Option<PathGlob>, String> {
+        let glob = PathGlob::parse(&path_key(path)).map_err(|e| e.to_string())?;
+        Ok(Some(glob).filter(PathGlob::has_wildcards))
+    }
+
     /// The hash of what decides **which files belong** to a source over `input_path`. Limits,
     /// order and age stay out: changing them must not refuse a start. An option counts only when
     /// it is not at its default, so one added later leaves the hashes of older logs as they are.
@@ -239,6 +270,12 @@ impl FileSourceOptions {
         let mut parts = BTreeMap::from([("path", input_path.trim_end_matches('/'))]);
         if self.file_name_only {
             parts.insert("fileNameOnly", "true");
+        }
+        if self.allow_overwrites {
+            parts.insert("allowOverwrites", "true");
+        }
+        if self.path_glob.is_some() {
+            parts.insert("globber", "loose");
         }
         let text: String = parts.iter().map(|(k, v)| format!("{k}={v}\0")).collect();
         format!("crc32c:{:08x}", crc32c(text.as_bytes()))
@@ -258,6 +295,8 @@ struct Log {
     committed: i64,
     /// The newest batch whose files `cleanSource` has handled.
     cleaned: i64,
+    /// Whether [`FileSource::open`] has read the durable log.
+    opened: bool,
 }
 
 impl Log {
@@ -295,6 +334,11 @@ pub struct FileSource {
     /// [`FileSourceOptions::identity_hash`].
     options_hash: String,
     durable: Option<SourceLog>,
+    /// Where the progress of a [`CleanSource::Policy`] is kept: beside the durable log.
+    clean_log: Option<(CheckpointRoot, WriterId)>,
+    /// Built by [`Self::open`] for a [`CleanSource::Policy`]; out of its place while it runs.
+    cleaner: Mutex<Option<Cleaner>>,
+    clock: WallClock,
     log: Mutex<Log>,
 }
 
@@ -325,15 +369,22 @@ impl FileSource {
     ) -> Result<Self> {
         options.check_archive_dir(input_path)?;
         let options_hash = options.identity_hash(input_path);
+        let input_parts = match &options.path_glob {
+            Some(glob) => path_parts(glob.base()),
+            None => path_parts(input_path),
+        };
         Ok(Self {
             id,
             schema,
             store,
             decoder,
             options,
-            input_parts: path_parts(input_path),
+            input_parts,
             options_hash,
             durable: None,
+            clean_log: None,
+            cleaner: Mutex::new(None),
+            clock: Arc::new(system_time_ms),
             log: Mutex::new(Log::new()),
         })
     }
@@ -342,7 +393,15 @@ impl FileSource {
     /// [`Self::open`] before the first cut.
     #[must_use]
     pub fn with_log(mut self, root: CheckpointRoot, writer: WriterId) -> Self {
-        self.durable = Some(SourceLog::new(root, self.id, writer));
+        self.durable = Some(SourceLog::new(root.clone(), self.id, writer));
+        self.clean_log = Some((root, writer));
+        self
+    }
+
+    /// The source with `clock` in place of the system's time, for [`CleanSource::Policy`].
+    #[must_use]
+    pub fn with_clock(mut self, clock: WallClock) -> Self {
+        self.clock = clock;
         self
     }
 
@@ -359,7 +418,7 @@ impl FileSource {
             .as_ref()
             .ok_or_else(|| internal("the file source has no durable log to open"))?;
         let entries = durable.read_all().await?;
-        let log = self.rebuild(entries, position);
+        let mut log = self.rebuild(entries, position);
         if position > log.last() {
             return Err(internal(&format!(
                 "the checkpoint is at entry {position} of the log of source {}, which ends at {}",
@@ -377,6 +436,14 @@ impl FileSource {
                 .into());
             }
         }
+        if let (CleanSource::Policy(policy), Some((root, writer))) =
+            (&self.options.clean_source, &self.clean_log)
+        {
+            let progress = CleanLog::open(root.clone(), self.id, *writer).await?;
+            let cleaner = Cleaner::new(policy.clone(), Arc::clone(&self.store), progress);
+            *self.lock_cleaner() = Some(cleaner);
+        }
+        log.opened = true;
         *self.lock() = log;
         Ok(())
     }
@@ -420,7 +487,7 @@ impl FileSource {
 
     fn mark_seen(&self, log: &mut Log, files: &[FileEntry]) {
         for file in files {
-            log.seen.insert(self.identity(&file.path));
+            log.seen.insert(self.identity(file));
             log.newest_ms = log.newest_ms.max(Some(file.modified_ms));
         }
     }
@@ -437,11 +504,29 @@ impl FileSource {
         self.log.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn identity(&self, path: &str) -> String {
-        if self.options.file_name_only {
+    /// What a file is known by once read: two files of the same identity are read once.
+    fn identity(&self, file: &FileEntry) -> String {
+        let path = &file.path;
+        let name = if self.options.file_name_only {
             path.rsplit('/').next().unwrap_or(path).to_owned()
         } else {
-            path.to_owned()
+            path.clone()
+        };
+        if self.options.allow_overwrites {
+            format!("{name}\0{}", file.modified_ms)
+        } else {
+            name
+        }
+    }
+
+    /// Whether a listed path belongs to the input: not hidden, and matched by the pattern if any.
+    fn is_input(&self, path: &str) -> bool {
+        match &self.options.path_glob {
+            Some(glob) => {
+                let key = path_key(path);
+                glob.matches(&key) && !is_hidden_path(&key, &self.input_parts)
+            }
+            None => !is_hidden_path(path, &self.input_parts),
         }
     }
 
@@ -469,8 +554,8 @@ impl FileSource {
         let mut fresh: Vec<FileEntry> = listed
             .into_iter()
             .filter(|f| {
-                !is_hidden_path(&f.path, &self.input_parts)
-                    && !log.seen.contains(&self.identity(&f.path))
+                self.is_input(&f.path)
+                    && !log.seen.contains(&self.identity(f))
                     && threshold.is_none_or(|t| f.modified_ms >= t)
             })
             .collect();
@@ -509,7 +594,16 @@ impl FileSource {
     }
 
     async fn cut(&self, start: i64, limit: &ReadLimit) -> Result<i64> {
-        let last = self.lock().last();
+        let (last, opened) = {
+            let log = self.lock();
+            (log.last(), log.opened)
+        };
+        if !opened && matches!(self.options.clean_source, CleanSource::Policy(_)) {
+            // Refused here, not at the commit: by then the rows are out.
+            return Err(internal(
+                "'cloudFiles.cleanSource' needs the source's durable log, and it is not open",
+            ));
+        }
         if start < last {
             // Batches above the start exist already: adopt them, select nothing new.
             return Ok(last);
@@ -554,7 +648,38 @@ impl FileSource {
         Ok(units)
     }
 
+    fn lock_cleaner(&self) -> MutexGuard<'_, Option<Cleaner>> {
+        self.cleaner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Records that batch `newest` is committed and cleans what the policy says is due.
+    async fn clean_by_policy(&self, newest: i64) -> Result<()> {
+        let Ok(n) = u64::try_from(newest) else {
+            return Ok(());
+        };
+        let mut cleaner = self
+            .lock_cleaner()
+            .take()
+            .ok_or_else(|| internal("the file source's cleaner is not open, or already runs"))?;
+        let files = |entry: u64| {
+            let log = self.lock();
+            let entry = i64::try_from(entry).ok();
+            let files = entry.and_then(|i| log.read_files(i)).unwrap_or_default();
+            files.to_vec()
+        };
+        let outcome = cleaner.committed(n, (self.clock)(), files).await;
+        *self.lock_cleaner() = Some(cleaner);
+        outcome
+    }
+
     async fn clean(&self, newest_committed: i64) -> Result<()> {
+        if let CleanSource::Policy(_) = &self.options.clean_source {
+            {
+                let mut log = self.lock();
+                log.committed = log.committed.max(newest_committed);
+            }
+            return self.clean_by_policy(newest_committed).await;
+        }
         // Files of the batches before the newest committed one; the newest stays in place.
         let (files, upto) = {
             let mut log = self.lock();
@@ -570,7 +695,7 @@ impl FileSource {
         };
         for path in &files {
             let outcome = match &self.options.clean_source {
-                CleanSource::Off => Ok(()),
+                CleanSource::Off | CleanSource::Policy(_) => Ok(()),
                 CleanSource::Delete => self.store.delete(path).await,
                 CleanSource::Archive(dir) => {
                     let to = format!("{dir}/{}", path.trim_start_matches('/'));
@@ -586,6 +711,18 @@ impl FileSource {
         log.cleaned = log.cleaned.max(upto);
         Ok(())
     }
+}
+
+/// The system's time in milliseconds since the epoch.
+fn system_time_ms() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// `path` below its bucket or container, without empty parts and `.`: how patterns and files are
+/// compared.
+fn path_key(path: &str) -> String {
+    path_parts(split_location(path).1).join("/")
 }
 
 /// The parts of `path`, without empty parts and `.`.

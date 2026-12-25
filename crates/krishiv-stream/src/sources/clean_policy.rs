@@ -193,7 +193,7 @@ impl MoveTarget {
 
 /// `path`'s scheme and bucket, and the rest. Local paths have an empty location, with or without
 /// `file:`; `s3a` and `s3n` are `s3`.
-fn split_location(path: &str) -> (String, &str) {
+pub(super) fn split_location(path: &str) -> (String, &str) {
     let is_scheme = |s: &str| {
         s.starts_with(|c: char| c.is_ascii_alphabetic())
             && s.chars()
