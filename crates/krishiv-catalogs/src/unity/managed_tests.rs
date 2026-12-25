@@ -305,11 +305,11 @@ fn each_commit_answer_has_its_own_outcome() {
     ));
     assert!(matches!(
         answer(429, "ResourceExhaustedException"),
-        UcCommitAnswer::BackfillFirst
+        UcCommitAnswer::BackfillFirst(_)
     ));
     assert!(matches!(
         answer(429, "TooManyRequestsException"),
-        UcCommitAnswer::Throttled
+        UcCommitAnswer::Throttled(_)
     ));
     for (status, code) in [
         (408, "RequestTimeout"),

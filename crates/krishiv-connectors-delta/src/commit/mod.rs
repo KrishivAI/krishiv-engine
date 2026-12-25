@@ -46,6 +46,7 @@ pub mod conflict;
 pub(crate) mod metadata;
 mod own;
 pub(crate) use own::{check_writable, in_use, kernel_refuses, plannable};
+pub use own::{Answer as CatalogAnswer, CatalogCommitter, RatifiedCommit, Reply as CatalogReply};
 pub(crate) mod prepared;
 pub(crate) mod protocol;
 pub(crate) mod replace;

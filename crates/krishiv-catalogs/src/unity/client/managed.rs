@@ -116,9 +116,9 @@ pub enum UcCommitAnswer {
     /// Another commit has the version.
     VersionExists,
     /// Too many commits are unpublished: publish them, then send this commit again.
-    BackfillFirst,
+    BackfillFirst(KrishivError),
     /// The server asks for fewer requests: wait, then send this commit again.
-    Throttled,
+    Throttled(KrishivError),
     /// The commit may or may not have landed. Its staged file must stay; only the same commit may be sent again.
     Unknown(KrishivError),
     /// The commit did not land by this request.
@@ -324,8 +324,10 @@ impl UnityClient {
                 (409, Some("CommitVersionConflictException")) => {
                     return UcCommitAnswer::VersionExists;
                 }
-                (429, Some("ResourceExhaustedException")) => return UcCommitAnswer::BackfillFirst,
-                (429, _) => return UcCommitAnswer::Throttled,
+                (429, Some("ResourceExhaustedException")) => {
+                    return UcCommitAnswer::BackfillFirst(self.fail(e, relation));
+                }
+                (429, _) => return UcCommitAnswer::Throttled(self.fail(e, relation)),
                 (status, _) => status == 408 || (status >= 500 && status != 501),
             },
             UnityError::Timeout

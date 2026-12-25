@@ -37,21 +37,22 @@ const SENDS: u32 = 5;
 
 /// A commit the catalog has accepted, or is asked to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::commit) struct RatifiedCommit {
-    pub(in crate::commit) version: u64,
+pub struct RatifiedCommit {
+    /// The version it is, or asks to be.
+    pub version: u64,
     /// The name of its file in `_delta_log/_staged_commits/`.
-    pub(in crate::commit) file_name: String,
+    pub file_name: String,
     /// The file's size in bytes.
-    pub(in crate::commit) size: u64,
+    pub size: u64,
     /// When the store last wrote the file, in epoch milliseconds.
-    pub(in crate::commit) modified_ms: i64,
+    pub modified_ms: i64,
     /// Its in-commit timestamp.
-    pub(in crate::commit) timestamp_ms: i64,
+    pub timestamp_ms: i64,
 }
 
 /// What a catalog says to a commit.
 #[derive(Debug)]
-pub(in crate::commit) enum Answer {
+pub enum Answer {
     /// It is the table's commit of its version.
     Accepted,
     /// The version has a commit. It may be this one, from an earlier send.
@@ -67,10 +68,10 @@ pub(in crate::commit) enum Answer {
 }
 
 /// A catalog's answer on its way.
-pub(in crate::commit) type Reply<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub type Reply<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// The catalog's side of one table's commits.
-pub(in crate::commit) trait CatalogCommitter: Send + Sync {
+pub trait CatalogCommitter: Send + Sync {
     /// Asks the catalog to accept `commit`. The future is always run to its end.
     fn add<'a>(&'a self, commit: &'a RatifiedCommit) -> Reply<'a, Answer>;
 

@@ -264,6 +264,11 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `CREATE TABLE` (the first metadata file through the connector's `create_table`, then the entry; no CTAS or REPLACE),
   `DROP TABLE` (the entry only; `PURGE` refused), `RENAME TO`; tables that are not Iceberg refused. Tests
   `declared/hive_ddl_tests.rs`, `declared/glue_ddl_tests.rs` (SQL through sessions over stateful fakes: races, lost answers).
+- `src/declared/unity_commit.rs` (feature `unity-session`, unity-writes step 3) `ManagedCommitter`, the Delta connector's
+  `CatalogCommitter` for one opened `MANAGED` table over `ManagedRead::call` (`unity_scan.rs`; off the runtime's workers, runs
+  to its end when dropped). An `add` that broke off is `Unknown`, never refused; a number UC cannot hold is refused unsent.
+  `unpublished` is an error when the table is gone or has another id (dropped and created again). It never sends again:
+  the connector's `CatalogLog` does. The commit loop does not use it yet. Tests `declared/unity_commit_tests.rs`.
 - `src/declared/glue_commit.rs` (feature `glue-session`, IF-2 PR 4) `GluePointerStore`, the connector's `PointerStore` over
   `GlueCatalog`'s client (`glue/write.rs`: `GetTable` with every field, `UpdateTable`, `CreateTable`/`DeleteTable`,
   `CreateDatabase`/`DeleteDatabase`), from Iceberg 1.12.0's `GlueTableOperations`/`IcebergToGlueConverter`: `GetTable`,
