@@ -43,7 +43,7 @@ default = ["collations-icu"]
 iceberg = ["dep:krishiv-catalogs", "krishiv-catalogs/session", "krishiv-catalogs/iceberg-rest"]
 # Declared `unity` catalogs on the session builder: `krishiv::catalogs` (UnityFactory).
 unity = ["dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
-delta = ["krishiv-session/delta"]
+delta = ["krishiv-session/delta", "krishiv-flight-sql?/delta"]
 # Serve a session over Spark Connect: `krishiv::connect`.
 connect = ["dep:krishiv-connect-server"]
 # Arrow Flight SQL on the Connect port: `krishiv::flight_sql`.
