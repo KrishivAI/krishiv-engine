@@ -82,7 +82,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `iceberg-rest` catalogs. Every directory and file is opened once and checked as what was opened (`opened.rs`), entries below an open directory
   reached through its descriptor on Linux. `tests.rs` (listings, hints, links out of the roots, a FIFO), `commit_tests.rs`.
 - `src/opened.rs` (feature `session`; #1324) `check_opened` (the file or directory that is open goes through the location policy: on Linux its
-  real path from `/proc/self/fd`, elsewhere the path's device and inode must be the open one's) and `anchored` (`/proc/self/fd/<fd>` on Linux).
+  real path from `/proc/self/fd`, on Apple's systems from `F_GETPATH`, on another Unix it is refused), `list` and `has_file` (entries through the open
+  directory's descriptor) and `anchored` (`/proc/self/fd/<fd>` on Linux).
 - `src/sqlite/` (feature `sqlite`; PB-07, ADR 0014 item 6, ADR 0037 `per_query`; `rusqlite` with the bundled C amalgamation, default features off) the embedded catalog:
   `mod.rs` `SqliteCatalog` (`Catalog` + `CatalogWrite`, `open` / `open_in_memory`, `table_details`, `list_namespaces`, `list_tables`; one connection behind a
   mutex, WAL, `synchronous=FULL`, a 10 s busy timeout; one `BEGIN IMMEDIATE` transaction per change, which bumps the epoch only when it changes

@@ -126,7 +126,6 @@ impl HadoopWarehouse {
         check_opened(
             &self.catalog,
             &file,
-            &from,
             &relation,
             &*self.policy,
             "staged metadata file",
@@ -153,7 +152,7 @@ impl HadoopWarehouse {
         let warn = |what: &str, e: &std::io::Error| {
             tracing::warn!(relation, version, error = %e, "the commit stands, but {what}");
         };
-        if let Err(e) = dir.held.sync_all() {
+        if let Err(e) = dir.file.sync_all() {
             warn("its directory was not flushed to disk", &e);
         }
         // Two writers finishing out of order must not move the hint back.
