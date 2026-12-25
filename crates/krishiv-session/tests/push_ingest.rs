@@ -93,7 +93,7 @@ fn commits(dir: &Path) -> Vec<Vec<(String, i64)>> {
 /// `system.ingest_streams` as `s` sees it, one text line per call.
 async fn listed(s: &Session) -> Vec<String> {
     use arrow_array::cast::AsArray as _;
-    let sql = "SELECT concat_ws(' ', stream_id, state, coalesce(committed_offset, '-'), rows, commits, \
+    let sql = "SELECT concat_ws(' ', stream_id, state, coalesce(CAST(committed_offset AS STRING), '-'), rows, commits, \
                isnotnull(oldest_uncommitted_at), isnotnull(ended_at), coalesce(error_class, '-')) AS line \
                FROM system.ingest_streams ORDER BY opened_at, line";
     let batches = s.sql(sql).await.unwrap().collect().await.unwrap();
