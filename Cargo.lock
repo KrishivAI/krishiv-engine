@@ -4214,6 +4214,7 @@ dependencies = [
  "krishiv-connector-sdk",
  "krishiv-connectors-delta",
  "krishiv-exec",
+ "krishiv-ext-js",
  "krishiv-ext-wasm",
  "krishiv-functions",
  "krishiv-io",

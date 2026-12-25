@@ -110,8 +110,9 @@ give the line of the TypeScript source, without a column.
 The function runs in QuickJS compiled to WebAssembly. It sees its arguments and the JavaScript standard library. There is
 no file, network, environment or timer access, no `fetch`, no `require` and no `import`.
 
-- One instance has 128 MiB of memory, of which JavaScript gets 80 MiB, and a stack of 256 KiB.
-- One batch of rows may run for 30 seconds. Cancelling the query stops a function that does not return.
+- One instance has 128 MiB of memory (`krishiv.udf.javascript.memoryLimit`), of which JavaScript gets at most 80 MiB,
+  and a stack of 256 KiB. A higher setting does not raise the 80 MiB.
+- One batch of rows may run for 30 seconds (`krishiv.udf.wasm.batchTimeout`). Cancelling the query stops a function that does not return.
 - A function that hits a limit fails the query; the session and other queries go on.
 
 Global variables live as long as the instance, which is one task of one query. Do not count rows with them: how rows are

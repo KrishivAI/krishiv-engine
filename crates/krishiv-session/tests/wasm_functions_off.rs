@@ -33,3 +33,12 @@ fn an_unknown_language_is_refused_by_name() {
 fn a_build_without_the_feature_names_it() {
     assert!(refused("WASM").contains("extensions-wasm"));
 }
+
+#[cfg(not(feature = "extensions-js"))]
+#[test]
+fn a_build_without_javascript_names_its_feature() {
+    for language in ["JAVASCRIPT", "typescript"] {
+        let e = refused(language);
+        assert!(e.contains("extensions-js"), "{e}");
+    }
+}

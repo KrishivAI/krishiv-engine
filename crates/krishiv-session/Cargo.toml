@@ -66,6 +66,8 @@ rustls = { workspace = true, optional = true, features = ["aws_lc_rs", "std", "t
 tracing-subscriber = { workspace = true, optional = true, features = ["registry", "std"] }
 # WebAssembly functions (`wasm_udfs.rs`, feature `extensions-wasm`).
 krishiv-ext-wasm = { path = "../krishiv-ext-wasm", version = "=0.3.0", optional = true }
+# JavaScript and TypeScript functions (`js_udfs.rs`, feature `extensions-js`).
+krishiv-ext-js = { path = "../krishiv-ext-js", version = "=0.3.0", optional = true }
 # Delta tables (`delta.rs`, feature `delta`).
 krishiv-connectors-delta = { path = "../krishiv-connectors-delta", version = "=0.3.0", optional = true }
 url = { workspace = true, optional = true }
@@ -110,6 +112,8 @@ oidc = ["dep:aws-lc-rs", "dep:reqwest"]
 delta = ["dep:krishiv-connectors-delta", "dep:url"]
 # `CREATE TEMPORARY FUNCTION ... LANGUAGE WASM` (links wasmtime; ADR 0066): U2.
 extensions-wasm = ["dep:krishiv-ext-wasm"]
+# `LANGUAGE JAVASCRIPT` and `TYPESCRIPT`: QuickJS and oxc as WebAssembly modules on that host (U4).
+extensions-js = ["extensions-wasm", "dep:krishiv-ext-js"]
 # Access to the logical-plan IR (`Session::from_plan`, `DataFrame::plan`):
 # for the Python facade and tests; not covered by semver.
 unstable-ir = []
@@ -154,6 +158,10 @@ workspace = true
 [[test]]
 name = "wasm_functions"
 required-features = ["extensions-wasm"]
+
+[[test]]
+name = "js_udf"
+required-features = ["extensions-js"]
 
 [[test]]
 name = "delta_tables"
