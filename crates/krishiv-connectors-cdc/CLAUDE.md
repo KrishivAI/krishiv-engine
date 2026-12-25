@@ -99,7 +99,8 @@ yet). `readStream` does not reach them yet, so no artifact links the crate.
 - The crate opens no socket: address checks and TLS are the caller's (ADR 0068).
 - Of `postgres-protocol` only SCRAM and the client messages are used. Its `backend::Message` does not know
   `CopyBothResponse` and reserves the length a server claims, so `client.rs` frames messages itself, with a limit.
-- A decoder never panics and never allocates for a count the message cannot hold (fuzz target `pgoutput_decode`).
+- A decoder never panics and never allocates for a count the message cannot hold (fuzz targets
+  `pgoutput_decode` and, over the whole event loop, `mysql_binlog`).
 - Goldens come from a real server, never from memory.
 - MySQL: a position is the end of a transaction, never inside one. Past 4 GiB of a file nothing is a boundary until the
   file ends: the server cannot start there.
