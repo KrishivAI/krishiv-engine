@@ -221,3 +221,43 @@ fn values_that_name_their_predecessor_twice_end_in_an_error_not_a_gigabyte() {
         "{text}"
     );
 }
+
+#[test]
+fn the_body_of_a_function_in_another_language_stays_as_written() {
+    // Outside the body the statement is substituted; a tag and a comment before the body change nothing.
+    assert_eq!(
+        ok(
+            "CREATE FUNCTION f${x}(s STRING) RETURNS STRING LANGUAGE JAVASCRIPT AS $$ return `${s}`; $$"
+        ),
+        "CREATE FUNCTION fv(s STRING) RETURNS STRING LANGUAGE JAVASCRIPT AS $$ return `${s}`; $$"
+    );
+    let tagged = "create or replace temporary function f() returns int language typescript as /* ts */ $a$`${x}$$`$a$";
+    assert_eq!(ok(tagged), tagged);
+    // The next statement of a script is substituted again.
+    assert_eq!(
+        ok("CREATE FUNCTION f() RETURNS INT LANGUAGE JAVASCRIPT AS $$`${x}`$$; SELECT $$${x}$$"),
+        "CREATE FUNCTION f() RETURNS INT LANGUAGE JAVASCRIPT AS $$`${x}`$$; SELECT $$v$$"
+    );
+}
+
+#[test]
+fn other_dollar_quoted_text_is_substituted_as_in_spark() {
+    for (text, expected) in [
+        ("SELECT $$${x}$$", "SELECT $$v$$"),
+        (
+            "CREATE FUNCTION f() RETURNS STRING LANGUAGE SQL AS $$SELECT '${x}'$$",
+            "CREATE FUNCTION f() RETURNS STRING LANGUAGE SQL AS $$SELECT 'v'$$",
+        ),
+        (
+            "SELECT 'language javascript' AS $$${x}$$",
+            "SELECT 'language javascript' AS $$v$$",
+        ),
+        // A column named `language` in a statement that creates no function.
+        (
+            "SELECT language javascript, 1 AS $$${x}$$",
+            "SELECT language javascript, 1 AS $$v$$",
+        ),
+    ] {
+        assert_eq!(ok(text), expected);
+    }
+}
