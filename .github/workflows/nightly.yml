@@ -277,12 +277,86 @@ jobs:
         run: |
           KRISHIV_TPCH_SF1_DIR="$KRISHIV_DATA/tpch-dbgen/sf1" KRISHIV_TPCDS_SF1_DIR="$KRISHIV_DATA/tpcds/sf1" \
             cargo test --release -p krishiv-exec --locked --test planner rule_differential -- --ignored
+      - name: TPC-H Q1 at SF1, SQL and DataFrame, against the answer set
+        if: ${{ !cancelled() }}
+        run: |
+          KRISHIV_TPCH_SF1="$KRISHIV_DATA/tpch-dbgen/sf1" \
+            cargo test --release -p krishiv-session --locked --test it q1_sql_and_dataframe_agree_at_sf1 -- --ignored
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: tpcds-sf1
           path: target/tpcds-sf1
           if-no-files-found: warn
+
+  # AUDIT-F11: tests that are `#[ignore]` in every PR run and that no job ran.
+  ignored-tests:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - name: protoc
+        run: sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+      - name: Python with pyspark-client
+        run: |
+          uv venv --python 3.12 "$RUNNER_TEMP/venv"
+          uv pip install --python "$RUNNER_TEMP/venv/bin/python" pyspark-client==4.3.0
+      - name: PySpark clients against `krishiv server`
+        run: |
+          # The server's Python workers default to `python3`.
+          export PATH="$RUNNER_TEMP/venv/bin:$PATH" KRISHIV_TEST_PYSPARK_PYTHON="$RUNNER_TEMP/venv/bin/python"
+          cargo test --release --locked -p krishiv-cli --features server --test server -- --ignored
+      - name: Skewed join, 10M rows
+        if: ${{ !cancelled() }}
+        env:
+          # The hot key does not fit the test's 256 MiB default (see its doc comment).
+          KRISHIV_SKEW_MIB: "1024"
+        run: cargo test --release --locked -p krishiv-exec --test hash_join zipf_full_size -- --ignored
+
+  # UAT-EM-6: the `krishiv` command line of main, with the release features (binaries.yml `RELEASE_FEATURES`), as an
+  # artifact the acceptance run downloads. Not a release binary: default CPU level, no PGO.
+  cli-main:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
+      KRISHIV_GIT_SHA: ${{ github.sha }}
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - name: protoc
+        run: sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
+      - name: Build
+        run: cargo build --release --locked -p krishiv-cli --features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity
+      - name: The binary names this commit
+        run: target/release/krishiv --version | tee /dev/stderr | grep -qx "commit=$GITHUB_SHA"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: krishiv-cli-main
+          path: target/release/krishiv
+          if-no-files-found: error
 
   # P2-T151: Rust code reached through the Python API. The extension is built
   # under cargo-llvm-cov instrumentation, the Python tests run against it, and the
@@ -1080,7 +1154,7 @@ jobs:
 
   # A lost hosted runner is re-run once by its own workflow (rerun-lost-runners.yml).
   rerun-lost-runners:
-    needs: [guard, all-features, all-features-clippy, differential, tpcds-sf1, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, nightly-result]
+    needs: [guard, all-features, all-features-clippy, differential, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, nightly-result]
     if: failure() && github.run_attempt == 1 && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1098,7 +1172,7 @@ jobs:
   # A run in which every heavy job was skipped (a guard that said no, a job `if:` that never matched) is red,
   # never a green run that tested nothing.
   nightly-result:
-    needs: [guard, all-features, all-features-clippy, differential, tpcds-sf1, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture]
+    needs: [guard, all-features, all-features-clippy, differential, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture]
     if: always() && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5

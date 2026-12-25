@@ -30,8 +30,8 @@ env:
 # P2 CI policy (P2-T145, ADR 0029 CI topology):
 # - PR gates run on ubuntu-latest with DEFAULT features only (plus
 #   `cargo hack --each-feature check`, check not test). `--all-features` test runs,
-#   coverage, mutation, fuzz and macro benchmarks run nightly on GitHub-hosted
-#   runners (nightly.yml).
+#   coverage, mutation and fuzz run nightly on GitHub-hosted runners (nightly.yml). No schedule runs the macro
+#   benchmarks: nightly-bench.yml is manual.
 # - Docs/plan-only PRs and bench PRs outside the test inputs (bench/queries/, bench/src/) skip the Rust jobs
 #   (`changes` job). `changes` and
 #   `policy` (pr-policy.yml) only build the small `xtask` crate; they always run
@@ -1467,6 +1467,9 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.wheel-legs) }}
     name: wheels (${{ matrix.name }})
+    env:
+      # Read at build time: `krishiv.build_info()["commit"]`. The import test asserts it.
+      KRISHIV_GIT_SHA: ${{ github.sha }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -1508,6 +1511,7 @@ jobs:
         run: |
           uv venv --python "$PY" "$RUNNER_TEMP/venv"
           uv pip install --python "$RUNNER_TEMP/venv/bin/python" dist/*.whl pytest pytest-cov
+          "$RUNNER_TEMP/venv/bin/python" -c 'import os, krishiv; info = krishiv.build_info(); assert info["commit"] == os.environ["KRISHIV_GIT_SHA"], info'
           # P2-T130: python/tests/test_stubs.py runs `mypy --strict` over the examples and
           # `mypy.stubtest` against the built extension; both skip when mypy is absent. The pin is
           # the one python/README.md shows. Required on the coverage leg; elsewhere a missing
