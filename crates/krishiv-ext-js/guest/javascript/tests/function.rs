@@ -112,6 +112,12 @@ fn every_type_and_null_survives_the_round_trip() {
             Some(1_766_620_800_123_456),
             None,
         ])),
+        // Odd microseconds in 2100 and 2200.
+        Arc::new(TimestampMicrosecondArray::from(vec![
+            Some(4_102_444_800_123_457),
+            Some(7_258_118_400_999_999),
+            Some(-7_258_118_400_999_999),
+        ])),
         Arc::new(
             TimestampMicrosecondArray::from(vec![Some(-1), Some(1), None]).with_timezone("UTC"),
         ),
@@ -249,6 +255,41 @@ fn other_accepted_results() {
 }
 
 #[test]
+fn a_float_may_be_infinite_or_nan() {
+    let float = |s: &str| {
+        one(s, DataType::Float32)
+            .unwrap()
+            .as_primitive::<Float32Type>()
+            .value(0)
+    };
+    assert_eq!(float("() => -Infinity"), f32::NEG_INFINITY);
+    assert!(float("() => NaN").is_nan());
+}
+
+#[test]
+fn a_struct_field_may_have_any_name() {
+    let fields = Fields::from(vec![
+        Field::new("__proto__", DataType::Int32, true),
+        Field::new("constructor", DataType::Int32, true),
+    ]);
+    let row: ArrayRef = Arc::new(StructArray::new(
+        fields,
+        vec![
+            Arc::new(Int32Array::from(vec![1])),
+            Arc::new(Int32Array::from(vec![2])),
+        ],
+        None,
+    ));
+    let to = row.data_type().clone();
+    assert_eq!(
+        &run("(x) => ({...x})", to, vec![Arc::clone(&row)]).unwrap(),
+        &row
+    );
+    let keys = run("(x) => Object.keys(x).join()", DataType::Utf8, vec![row]).unwrap();
+    assert_eq!(keys.as_string::<i32>().value(0), "__proto__,constructor");
+}
+
+#[test]
 fn results_are_not_converted_silently() {
     let ts = DataType::Timestamp(TimeUnit::Microsecond, None);
     let ints = DataType::List(Arc::new(Field::new("element", DataType::Int32, true)));
@@ -273,6 +314,11 @@ fn results_are_not_converted_silently() {
             "() => 128",
             DataType::Int8,
             "returned 128, which TINYINT cannot hold",
+        ),
+        (
+            "() => -1e39",
+            DataType::Float32,
+            ", which FLOAT cannot hold",
         ),
         (
             "() => 1n",

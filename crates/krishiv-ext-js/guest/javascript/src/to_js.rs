@@ -12,7 +12,7 @@ use arrow_array::{
 use arrow_schema::{DataType, TimeUnit};
 use rquickjs::{
     Array as JsArray, BigInt, Ctx, Error, IntoJs, Object, Result, TypedArray, Value,
-    function::Constructor,
+    function::Constructor, object::Property,
 };
 
 /// Milliseconds of a day.
@@ -57,7 +57,12 @@ pub(crate) fn value<'js>(cx: &Ctx<'js>, array: &dyn Array, row: usize) -> Result
         DataType::Struct(fields) => {
             let object = Object::new(cx.clone())?;
             for (field, column) in fields.iter().zip(array.as_struct().columns()) {
-                object.set(field.name(), value(cx, column, row)?)?;
+                // Defined, not set: setting `__proto__` would change the prototype instead of adding a field.
+                let field_value = Property::from(value(cx, column, row)?)
+                    .writable()
+                    .enumerable()
+                    .configurable();
+                object.prop(field.name(), field_value)?;
             }
             object.into_js(cx)
         }

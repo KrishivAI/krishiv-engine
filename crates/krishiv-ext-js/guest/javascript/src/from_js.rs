@@ -77,7 +77,7 @@ pub(crate) fn array<'js>(cx: &Ctx<'js>, values: &[Value<'js>], to: &DataType) ->
                 .collect::<Int64Array>(),
         ),
         DataType::Float32 => Arc::new(
-            each(values, |v| Ok(number(v, to)? as f32))?
+            each(values, |v| float(v, to))?
                 .into_iter()
                 .collect::<Float32Array>(),
         ),
@@ -110,7 +110,10 @@ pub(crate) fn array<'js>(cx: &Ctx<'js>, values: &[Value<'js>], to: &DataType) ->
         }
         DataType::Timestamp(TimeUnit::Microsecond, zone) => {
             let micros = |v: &Value<'js>| {
-                let micros = (millis(cx, v, to)? * 1000.0).round();
+                let ms = millis(cx, v, to)?;
+                // Whole and fractional part apart: the product of the whole number rounds away the last
+                // microsecond of dates far from 1970.
+                let micros = ms.trunc() * 1000.0 + (ms.fract() * 1000.0).round();
                 // 2^63 is exact as f64 and one more than i64::MAX.
                 match (-(2f64.powi(63))..2f64.powi(63)).contains(&micros) {
                     true => Ok(micros as i64),
@@ -305,6 +308,16 @@ fn out_of_range(v: &Value<'_>, to: &DataType) -> Failure {
 
 fn number(v: &Value<'_>, to: &DataType) -> Result<f64> {
     v.as_number().ok_or_else(|| mismatch(v, to))
+}
+
+/// Infinity and NaN pass; a finite number that would become infinite does not.
+fn float(v: &Value<'_>, to: &DataType) -> Result<f32> {
+    let n = number(v, to)?;
+    let f = n as f32;
+    if n.is_finite() && !f.is_finite() {
+        return Err(out_of_range(v, to));
+    }
+    Ok(f)
 }
 
 fn in_range(n: f64, min: f64, max: f64, v: &Value<'_>, to: &DataType) -> Result<f64> {
