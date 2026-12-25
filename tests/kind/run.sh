@@ -183,7 +183,7 @@ spec:
   resources: { cpu: "1", memory: 2Gi }
   storage: { size: 1Gi }
   authSecret: { name: analytics-token }
-  settingsConfigMap: { name: analytics-settings }
+  settingsConfigMap: analytics-settings
   drainGraceSeconds: 5
 YAML
 
