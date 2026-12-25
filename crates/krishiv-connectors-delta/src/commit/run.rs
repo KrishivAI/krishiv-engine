@@ -60,11 +60,11 @@ enum Round {
 }
 
 /// What every attempt shares.
-struct Prepared {
-    staged: StagedCommit,
-    engine_info: String,
-    blind_append: bool,
-    read_version: u64,
+pub(super) struct Prepared {
+    pub(super) staged: StagedCommit,
+    pub(super) engine_info: String,
+    pub(super) blind_append: bool,
+    pub(super) read_version: u64,
 }
 
 /// Commits `staged` on `snapshot`, the snapshot its statement read (see the parent module).
@@ -334,7 +334,7 @@ fn attempt(e: &DeltaEngine, snapshot: SnapshotRef, p: &Prepared) -> Result<Outco
 
 /// One attempt's kernel transaction on `snapshot`, committed through `committer` (when none,
 /// Krishiv's own actions pick the committer, see [`attempt`]).
-fn transaction(
+pub(super) fn transaction(
     e: &DeltaEngine,
     snapshot: SnapshotRef,
     p: &Prepared,

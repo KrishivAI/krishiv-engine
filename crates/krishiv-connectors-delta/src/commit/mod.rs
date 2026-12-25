@@ -40,6 +40,15 @@ pub mod column_mapping;
 mod committer;
 pub mod conflict;
 pub(crate) mod metadata;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        unused_imports,
+        reason = "the commit loop calls the own path in the next step of #1665"
+    )
+)]
+mod own;
 pub(crate) mod protocol;
 pub(crate) mod replace;
 mod run;

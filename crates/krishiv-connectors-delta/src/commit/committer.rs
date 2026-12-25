@@ -52,7 +52,7 @@ fn action_name(data: &FilteredEngineData) -> KernelResult<String> {
 }
 
 /// `lines` parsed into one action batch against `schema`.
-fn parse(
+pub(super) fn parse(
     engine: &dyn Engine,
     lines: &[&Value],
     schema: SchemaRef,
