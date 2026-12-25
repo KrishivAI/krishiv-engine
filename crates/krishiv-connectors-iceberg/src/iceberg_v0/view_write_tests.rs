@@ -342,17 +342,17 @@ fn metadata_files_are_numbered_and_compressed_as_javas() {
             .next_location(base)
     };
     let first = named(&[], None).unwrap();
-    assert!(first.starts_with("s3://b/v/metadata/00000-"), "{first}");
-    assert!(first.ends_with(".gz.metadata.json"), "{first}");
+    assert!(first.starts_with("s3://b/v/metadata/00000-"));
+    assert!(first.ends_with(".gz.metadata.json"));
     let next = named(
         &[(COMPRESSION, "NONE"), (METADATA_PATH, "s3://b/m/")],
         Some("s3://b/v/metadata/00041-abc.metadata.json"),
     )
     .unwrap();
-    assert!(next.starts_with("s3://b/m/00042-"), "{next}");
-    assert!(!next.contains(".gz"), "{next}");
+    assert!(next.starts_with("s3://b/m/00042-"));
+    assert!(!next.contains(".gz"));
     let unnumbered = named(&[], Some("s3://b/v/metadata/x.json")).unwrap();
-    assert!(unnumbered.contains("/00000-"), "{unnumbered}");
+    assert!(unnumbered.contains("/00000-"));
     let error = named(&[(COMPRESSION, "zstd")], None).unwrap_err();
     assert!(error.to_string().contains("zstd"), "{error}");
     assert!(named(&[], Some("m/2147483647-a.metadata.json")).is_err());
