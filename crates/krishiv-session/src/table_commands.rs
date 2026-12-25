@@ -1952,6 +1952,8 @@ mod insert_parameters;
 mod view_insert;
 mod writes;
 
+#[cfg(any(feature = "delta", feature = "hudi"))]
+mod by_path;
 mod create;
 pub(crate) use create::with_default_collation;
 #[cfg(feature = "delta")]

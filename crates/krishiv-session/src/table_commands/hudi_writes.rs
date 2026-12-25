@@ -119,6 +119,19 @@ fn entry(path: &str, columns: &[TableColumn]) -> CatalogTable {
     }
 }
 
+/// The columns of the table at the qualified `path` without Hudi's own, `None` when there is no table.
+///
+/// # Errors
+/// What opening the table fails with.
+pub(super) async fn path_columns(
+    path: &str,
+    env: &crate::session::QueryEnv,
+) -> Result<Option<Vec<StoreColumn>>, KrishivError> {
+    let source = hudi_source(path, &BTreeMap::new());
+    let columns = env.catalog.hudi().existing_columns(&source).await?;
+    Ok(columns.map(|columns| entry(path, &columns).columns))
+}
+
 /// Hudi's names for SQL, in lower case, and the options they stand for.
 const SQL_NAMES: [(&str, &str); 5] = [
     ("primarykey", "hoodie.datasource.write.recordkey.field"),

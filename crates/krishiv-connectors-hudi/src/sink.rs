@@ -254,6 +254,12 @@ impl Job {
                 Err(e) => Err(e),
             },
             Change::Overwrite { .. } => table.overwrite(rows).await,
+            // A table without partitions is one partition: Spark replaces all of it.
+            Change::OverwritePartitions
+                if !crate::partitions::partitioned(&table.hudi_options()) =>
+            {
+                table.overwrite(rows).await
+            }
             Change::OverwritePartitions => table.dynamic_partition_overwrite(rows).await,
             Change::RowLevel { instant } => {
                 return self

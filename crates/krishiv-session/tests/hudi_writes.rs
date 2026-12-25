@@ -298,6 +298,25 @@ fn updates_at_the_same_time_lose_nothing() {
     );
 }
 
+/// `DEFAULT` for a table named by its path: a Hudi column has none, so it is NULL.
+#[test]
+fn an_update_by_path_takes_default() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = session();
+    let path = tmp.path().join("t");
+    save(&s, &path, "SELECT 1 AS id, 'a' AS v", "append", &[]).unwrap();
+    run(
+        &s,
+        &format!("UPDATE HUDI.`{}` SET v = DEFAULT", path.display()),
+    )
+    .unwrap();
+    let row = rows(&s, &path, true).unwrap().concat();
+    assert!(
+        row.contains(r#""id":1"#) && !row.contains(r#""v""#),
+        "{row}"
+    );
+}
+
 /// A write that never finished: its marker files stay, readers do not see it and the next write works.
 #[test]
 fn an_unfinished_write_is_not_seen_and_does_not_block() {

@@ -82,6 +82,8 @@ call (`op => 'schedule'`) are refused.
 As in Hudi, an `UPDATE` cannot assign a record key or partition column. The save mode `ignore` leaves an existing table alone without an
 error, where Spark with Hudi 1.2.1 fails.
 
+`UPDATE`, `DELETE` and `MERGE INTO` take a catalog table or a path (`` UPDATE hudi.`s3://bucket/trips` SET fare = 0 ``).
+
 `UPDATE`, `DELETE` and `MERGE INTO` also work on a table without a record key: a row keeps the key Hudi made for it.
 
 When several source rows of a `MERGE INTO` match one row, the one with the highest ordering value is written, or the last one if the table has no

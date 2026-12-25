@@ -22,6 +22,11 @@ const HIVE_STYLE: &str = "hoodie.datasource.write.hive_style_partitioning";
 const URL_ENCODED: &str = "hoodie.datasource.write.partitionpath.urlencode";
 const KEY_GENERATOR: &str = "hoodie.table.keygenerator.";
 
+/// Whether a table with these properties has partition columns.
+pub(crate) fn partitioned(options: &HashMap<String, String>) -> bool {
+    options.get(FIELDS).is_some_and(|f| !f.trim().is_empty())
+}
+
 /// The columns of `schema` that the paths of `partitions` tell, and per partition their values.
 pub(crate) fn told<'a>(
     schema: &Schema,
