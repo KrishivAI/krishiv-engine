@@ -159,7 +159,8 @@ once.
 ## What a call may do
 
 - **Read, and nothing else.** The statement must be a single read. It runs in a new session for the token's principal
-  that allows no write, whatever the principal's grants are.
+  that allows no write, whatever the principal's grants are. The one exception is the [write tool](#let-callers-write),
+  which is off unless you turn it on.
 - **Built-in functions only.** A statement that calls a user-defined function, directly or through a view, is refused.
   So is one that reads a table of a Python data source. None of that code runs.
 - **Tables, not paths.** A read of a file by its path (``SELECT * FROM csv.`/data/a.csv` ``) is refused, also under
@@ -167,6 +168,39 @@ once.
 - **Resources follow the tools.** [Listing the resources](mcp.md#resources) and reading one run as `list_tables` and
   `describe_table`, with the same checks and limits. A resource holds columns and no rows.
 - **No environment variables.** `${env:NAME}` in a statement stays as written.
+
+## Let callers write
+
+The endpoint has one write tool, `run_write`, and leaves it out unless you name it:
+
+```toml
+"krishiv.mcp.http.writeTools" = "run_write"
+```
+
+It runs one `INSERT INTO`, or one `CREATE TABLE ... AS SELECT` that makes a new table, and nothing else: no `MERGE`,
+`UPDATE`, `DELETE` or `DROP`, no `INSERT OVERWRITE` or `REPLACE WHERE`, no `CREATE OR REPLACE TABLE`, and no table with
+a `LOCATION`. A write takes two calls:
+
+1. With `sql` alone, the tool writes nothing. It answers with the plan of the query whose rows would be
+   written, with the estimated rows and bytes, and a `confirm_token`. Whether the caller may write to the table is
+   checked in step 2, when the statement runs.
+2. With the same `sql` and that `confirm_token`, it runs the statement.
+
+A token works once, for five minutes, for that statement and that caller. The server keeps it in memory: after a
+restart, or behind a load balancer when another server answers, the caller asks for the plan again. The two calls let a
+person read the plan first, but the server cannot tell whether one did: a client can confirm on its own. Leave the
+client's own approval for this tool on; the tool list marks it as one that changes data.
+
+- **Who may write.** The statement runs as the token's principal, under the same access policy as on Spark Connect.
+  Where the server's roles decide access to data, only a token with the role `admin` gets the tool, and other callers
+  do not see it. Where a catalog's grants decide, every caller sees it and the grants are checked when the statement runs.
+- **Where tables are stored.** As on Spark Connect, the folder or bucket of the tables must be under
+  `krishiv.io.local.allowedRoots` or `krishiv.io.objectStore.allowedPrefixes`, for administrators too. Otherwise the
+  write is refused with `KRISHIV_INSUFFICIENT_PERMISSIONS` on a path.
+- **The other rules hold.** Built-in functions only, tables and no paths, no environment variables, and the same
+  limits. `run_query` still only reads.
+- **A write over the time limit** may or may not have been committed. The answer says so; read the table before you try
+  again.
 
 ## Limits
 
@@ -197,6 +231,7 @@ not lift this limit.
 The server logs one record to `krishiv::audit` for each tool call, refused ones included, and for each token minted or
 revoked. A record holds no token and none of the literal values in the statement. A request over a rate limit is
 recorded with the tool `-`, because its body is not read; so is a call that names no tool, with the outcome
-`unknown_tool`. A statement that a limit stopped before it ran has the outcome `not_run`. A mint or revoke that the
+`unknown_tool`. A statement that a limit stopped before it ran has the outcome `not_run`, and so has a `run_write` call
+that wrote nothing: a plan, or a token that did not match. A mint or revoke that the
 caller may not do leaves a record as well. Listing the resources is recorded as `list_tables`, reading one as
 `describe_table`, and a resource URI that cannot name a table as a call that names no tool.

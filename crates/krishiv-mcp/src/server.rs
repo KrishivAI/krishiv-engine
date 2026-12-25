@@ -446,7 +446,13 @@ mod tests {
         }
 
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("nums.csv"), "id,word\n1,secret\n").unwrap();
+        let session = krishiv_session::Session::new().unwrap();
+        let rows = session.sql("SELECT 1 AS id, 'secret' AS word").await;
+        let nums = dir.path().join("nums");
+        (rows.unwrap().write().format("parquet"))
+            .save(nums.to_str().unwrap())
+            .await
+            .unwrap();
         let mut client = connect(KrishivMcpServer::with_tools(McpConfig::new(dir.path()))).await;
         let listed = ask(&mut client, "resources/list", json!({})).await;
         let resources = listed["result"]["resources"].as_array().unwrap();

@@ -30,6 +30,8 @@ use tokio::sync::Semaphore;
 
 use crate::gate::{SetupLock, check_analysis, check_read};
 
+pub mod write;
+
 /// Tools of this server, in `tools/list` order.
 pub const TOOL_NAMES: [&str; 13] = [
     "list_catalogs",
@@ -120,6 +122,8 @@ pub struct Tools {
     config: McpConfig,
     /// Where a call's session comes from; `None` is the parquet files of `config.data`.
     sessions: Option<Sessions>,
+    /// What `run_write` needs; `None` leaves the tool out.
+    writes: Option<write::Writes>,
     running: Semaphore,
     waiting: AtomicUsize,
     next_id: AtomicUsize,
@@ -537,6 +541,7 @@ impl Tools {
         Self {
             config,
             sessions,
+            writes: None,
             running: Semaphore::new(running.clamp(1, Semaphore::MAX_PERMITS)),
             waiting: AtomicUsize::new(0),
             history: std::sync::Mutex::default(),
@@ -558,6 +563,11 @@ impl Tools {
     }
 
     async fn dispatch(&self, name: &str, args: &Map<String, Value>) -> Result<Answer, Answer> {
+        if name == write::TOOL_NAME
+            && let Some(writes) = &self.writes
+        {
+            return self.run_write(writes, args).await;
+        }
         let mut limits = Limits::new(&self.config);
         if let Some(sessions) = &self.sessions {
             limits.max_bytes = sessions.max_bytes;
@@ -808,14 +818,11 @@ impl Tools {
         Answer::err(render_error(error, Some(&source), None))
     }
 
-    /// Gate, queue, build a fresh session, and run `sql` under `limits`.
-    async fn run(&self, sql: &str, limits: &Limits) -> Answer {
-        if let Err(e) = check_read(sql) {
-            return self.error_answer(&e, sql);
-        }
+    /// A place among the running statements, after waiting in the queue.
+    async fn slot(&self) -> Result<tokio::sync::SemaphorePermit<'_>, Answer> {
         if self.waiting.fetch_add(1, Ordering::AcqRel) >= QUEUE_DEPTH {
             self.waiting.fetch_sub(1, Ordering::AcqRel);
-            return Answer {
+            return Err(Answer {
                 not_run: true,
                 ..plain_err(
                     &KrishivMcpQueueFull {
@@ -823,15 +830,24 @@ impl Tools {
                     }
                     .into(),
                 )
-            };
+            });
         }
         // Released when the permit arrives or when the caller drops this
         // future while it waits.
         let waiting = WaitGuard(&self.waiting);
         let permit = self.running.acquire().await;
         drop(waiting);
-        let Ok(_permit) = permit else {
-            return arg_err("the server is shutting down".to_owned());
+        permit.map_err(|_| arg_err("the server is shutting down".to_owned()))
+    }
+
+    /// Gate, queue, build a fresh session, and run `sql` under `limits`.
+    async fn run(&self, sql: &str, limits: &Limits) -> Answer {
+        if let Err(e) = check_read(sql) {
+            return self.error_answer(&e, sql);
+        }
+        let _permit = match self.slot().await {
+            Ok(permit) => permit,
+            Err(answer) => return answer,
         };
         let id = format!("q{}", self.next_id.fetch_add(1, Ordering::Relaxed));
         let started = Instant::now();

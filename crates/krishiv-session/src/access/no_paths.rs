@@ -15,7 +15,7 @@ use crate::session::SessionMode;
 /// The provider name a refusal in `mode` is audited under: `no_paths` for a no-paths session, else `read_only`.
 pub(super) fn refusal_provider(mode: SessionMode) -> &'static str {
     match mode {
-        SessionMode::NoPaths => "no_paths",
+        mode if mode.no_paths() => "no_paths",
         _ => READ_ONLY_PROVIDER,
     }
 }

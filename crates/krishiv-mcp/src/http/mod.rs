@@ -26,7 +26,7 @@ use serde_json::{Map, Value};
 use crate::protocol::SUPPORTED_PROTOCOL_VERSIONS;
 use crate::resources;
 use crate::server::{TOOL_SERVER_STATUS, info, server_status_payload, status_tool};
-use crate::tools::{Answer, definitions};
+use crate::tools::{Answer, definitions, write};
 
 /// The largest request body: a tool call is a statement and a few options.
 pub const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;
@@ -43,6 +43,12 @@ pub trait CallerTools: Send + Sync + 'static {
         name: &'a str,
         args: &'a Map<String, Value>,
     ) -> BoxFuture<'a, Answer>;
+
+    /// Whether the caller has the write tool. It is listed for, and accepted from, such a caller only.
+    fn can_write(&self, parts: &Parts) -> bool {
+        let _ = parts;
+        false
+    }
 
     /// Told of a call that names no tool, or of a read whose URI names no table: both are refused
     /// without [`CallerTools::call`]. The name is left out: it is the client's own text.
@@ -98,12 +104,17 @@ pub fn service(tools: Arc<dyn CallerTools>) -> Service {
     )
 }
 
-/// Every tool served over HTTP, with its read-only hint.
-fn tool_list() -> Vec<Tool> {
+/// Every tool served over HTTP to a caller, with its hints.
+fn tool_list(can_write: bool) -> Vec<Tool> {
     let mut tools = vec![status_tool()];
     tools.extend(definitions().into_iter().map(|(name, doc, schema)| {
         Tool::new(name, doc, Arc::new(schema)).annotate(ToolAnnotations::new().read_only(true))
     }));
+    if can_write {
+        let (name, doc, schema) = write::definition();
+        let hints = ToolAnnotations::new().read_only(false).destructive(true);
+        tools.push(Tool::new(name, doc, Arc::new(schema)).annotate(hints));
+    }
     tools
 }
 
@@ -149,9 +160,10 @@ impl ServerHandler for HttpServer {
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        Ok(ListToolsResult::with_all_items(tool_list()))
+        let can_write = self.tools.can_write(head(&context)?);
+        Ok(ListToolsResult::with_all_items(tool_list(can_write)))
     }
 
     async fn call_tool(
@@ -161,7 +173,10 @@ impl ServerHandler for HttpServer {
     ) -> Result<CallToolResponse, McpError> {
         let parts = head(&context)?;
         let name = request.name.as_ref();
-        if name != TOOL_SERVER_STATUS && !definitions().iter().any(|(known, ..)| *known == name) {
+        let known = name == TOOL_SERVER_STATUS
+            || definitions().iter().any(|(known, ..)| *known == name)
+            || (name == write::TOOL_NAME && self.tools.can_write(parts));
+        if !known {
             self.tools.unknown_tool(parts);
             return Err(McpError::invalid_params("tool not found", None));
         }

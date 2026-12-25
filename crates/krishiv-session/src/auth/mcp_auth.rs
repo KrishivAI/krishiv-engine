@@ -18,10 +18,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use krishiv_common::config::{
-    COMPUTE_ID, Config, ConfigEntry, MCP_AUDIENCE, MCP_HTTP_ENABLED, MCP_ISSUER_ENABLED,
-    MCP_ISSUER_KEY_FILE, MCP_ISSUER_PREVIOUS_KEY_FILE, MCP_ISSUER_URL, MCP_LIMITS_CONCURRENT,
-    MCP_LIMITS_MAX_BYTES, MCP_LIMITS_MAX_COST, MCP_LIMITS_MAX_ROWS, MCP_LIMITS_PER_MINUTE,
-    MCP_LIMITS_PER_TOKEN, MCP_LIMITS_TIMEOUT, MCP_REVOCATION_FILE, PLATFORM_ACCESS_CHECK_URL,
+    COMPUTE_ID, Config, ConfigEntry, MCP_AUDIENCE, MCP_HTTP_ENABLED, MCP_HTTP_WRITE_TOOLS,
+    MCP_ISSUER_ENABLED, MCP_ISSUER_KEY_FILE, MCP_ISSUER_PREVIOUS_KEY_FILE, MCP_ISSUER_URL,
+    MCP_LIMITS_CONCURRENT, MCP_LIMITS_MAX_BYTES, MCP_LIMITS_MAX_COST, MCP_LIMITS_MAX_ROWS,
+    MCP_LIMITS_PER_MINUTE, MCP_LIMITS_PER_TOKEN, MCP_LIMITS_TIMEOUT, MCP_REVOCATION_FILE,
+    PLATFORM_ACCESS_CHECK_URL,
 };
 use krishiv_common::error::KrishivError;
 
@@ -77,6 +78,8 @@ pub struct McpHttpConfig {
     pub issuer: Option<McpIssuerConfig>,
     /// The limits of one principal.
     pub limits: McpLimits,
+    /// Whether `krishiv.mcp.http.writeTools` names `run_write`, the one tool that writes.
+    pub run_write: bool,
 }
 
 impl McpHttpConfig {
@@ -113,7 +116,9 @@ impl McpHttpConfig {
         } else {
             None
         };
+        let run_write = write_tools(config)?;
         Ok(Some(Self {
+            run_write,
             audience,
             revocation_file,
             issuer,
@@ -138,6 +143,23 @@ impl McpHttpConfig {
             },
         }))
     }
+}
+
+/// Whether the write tool is on; a name that is not a write tool is refused.
+fn write_tools(config: &Config) -> Result<bool, KrishivError> {
+    let mut on = false;
+    let list = text(config, &MCP_HTTP_WRITE_TOOLS).unwrap_or_default();
+    for name in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+        if name != "run_write" {
+            return Err(invalid(
+                MCP_HTTP_WRITE_TOOLS.key,
+                name,
+                "the one write tool is `run_write`",
+            ));
+        }
+        on = true;
+    }
+    Ok(on)
 }
 
 fn flag(config: &Config, entry: &'static ConfigEntry) -> bool {

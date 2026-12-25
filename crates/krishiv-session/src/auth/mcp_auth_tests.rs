@@ -123,6 +123,18 @@ fn off_unless_enabled_and_the_defaults_are_the_documented_ones() {
 }
 
 #[test]
+fn the_write_tool_is_off_unless_named_and_an_unknown_name_is_refused() {
+    let setup = Setup::new();
+    let with = |value| setup.config(&[("krishiv.mcp.http.writeTools", value)]);
+    assert!(!setup.config(&[]).unwrap().unwrap().run_write);
+    assert!(!with("").unwrap().unwrap().run_write);
+    assert!(with("run_write").unwrap().unwrap().run_write);
+    let refused = with("run_write, drop_table").unwrap_err();
+    assert!(refused.contains("krishiv.mcp.http.writeTools"), "{refused}");
+    assert!(refused.contains("drop_table"), "{refused}");
+}
+
+#[test]
 fn an_incomplete_or_platform_setup_is_refused_by_the_key_at_fault() {
     let setup = Setup::new();
     for key in [

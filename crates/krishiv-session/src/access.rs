@@ -474,7 +474,7 @@ impl Session {
                     .map(|t| t.privilege),
             )
             .map_err(|e| audit_read_only(&self.state, class, e))?,
-            SessionMode::NoPaths => {
+            SessionMode::NoPaths | SessionMode::NoPathsBuiltins => {
                 no_paths_statement(class, statement)
                     .map_err(|e| audit_read_only(&self.state, class, e))?;
             }
@@ -495,10 +495,9 @@ impl Session {
     #[must_use = "the refusal to return"]
     pub fn refuse_read_only(&self, class: StatementClass) -> KrishivError {
         let e = match self.state.mode {
-            SessionMode::NoPaths => mode_not_allowed(
-                SessionMode::NoPaths,
-                format!("a statement of class {}", class.name()),
-            ),
+            mode if mode.no_paths() => {
+                mode_not_allowed(mode, format!("a statement of class {}", class.name()))
+            }
             _ => statement_not_allowed(class.name().to_owned()),
         };
         audit_read_only(&self.state, class, e)
@@ -552,7 +551,7 @@ impl Session {
                 .find(|(n, _)| *n == name)
                 .map(|(_, v)| v.as_str())
         };
-        if self.state.mode == SessionMode::NoPaths {
+        if self.state.mode.no_paths() {
             let of = |name| parameter(name).unwrap_or_default().to_owned();
             return no_paths_refusal(&of("securable"), &of("privilege"), e);
         }
