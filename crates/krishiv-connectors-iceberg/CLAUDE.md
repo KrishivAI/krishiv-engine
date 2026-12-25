@@ -91,6 +91,7 @@ result. Pending, not stubbed: MERGE through SQL. Concurrent writers: `race_k` (t
   a corrupt DV fail with Java's texts (class `KRISHIV_ICEBERG_INVALID_DELETES`, SQLSTATE KD001). An equality delete
   whose partition tuple, or its data file's, cannot be read is refused (`KRISHIV_UNSUPPORTED_FEATURE`), never
   offered to every file of the spec (review N4).
+- A file no table names is deleted through `storage::delete_or_warn`, never `let _ = io.delete(..)`: a failure is logged.
 - Commits (`commit.rs`) are **never retried blind**: a request whose outcome is unknown is probed, and only a resend of
   the same attempt (same snapshot id, base and manifest list) or a rebase after the branch moved off its base follows;
   every attempt of a write carries one snapshot id. A write that ends with any outcome unresolved is

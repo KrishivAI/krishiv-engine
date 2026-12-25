@@ -596,7 +596,7 @@ fn a_refused_request_without_a_snapshot_has_no_ids() {
 }
 
 /// A subscriber that enables every event and counts them.
-struct Counting(Arc<Mutex<usize>>);
+pub(super) struct Counting(pub(super) Arc<Mutex<usize>>);
 
 impl tracing::Subscriber for Counting {
     fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {

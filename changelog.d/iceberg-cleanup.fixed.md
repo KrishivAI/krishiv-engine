@@ -1,0 +1,1 @@
+A file that an Iceberg write could not clean up is now logged with its path and the cause, and a damaged Iceberg metadata file is reported as `KRISHIV_ICEBERG_METADATA_UNREADABLE` with the file and the reason instead of as an internal error.

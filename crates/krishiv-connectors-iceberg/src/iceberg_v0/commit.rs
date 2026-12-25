@@ -114,6 +114,7 @@ use super::append::{
 use super::filter::FilterError;
 use super::scan::{read_manifest_files, snapshot_refs};
 use super::statistics_file::skipped;
+use super::storage::delete_or_warn;
 use super::validate::{Validation, validate};
 
 /// The check named by a conflict whose overwrite found a file to remove no
@@ -957,7 +958,7 @@ impl Loop<'_> {
         let keep = found.manifest_list();
         let named: HashSet<&str> = m.snapshots().map(|s| s.manifest_list()).collect();
         for list in self.lists.iter().filter(|l| !named.contains(l.as_str())) {
-            let _ = self.cx.io.delete(list).await;
+            delete_or_warn(self.cx.io, list).await;
         }
         let stats: HashSet<&str> = m
             .statistics_iter()
@@ -968,7 +969,7 @@ impl Loop<'_> {
             .iter()
             .filter(|p| !stats.contains(p.as_str()))
         {
-            let _ = self.cx.io.delete(path).await;
+            delete_or_warn(self.cx.io, path).await;
         }
         let Ok(listed) = read_manifest_files(
             self.cx.io,
@@ -986,7 +987,7 @@ impl Loop<'_> {
         let manifests = new.manifests.iter().map(|m| &m.manifest_path);
         for path in manifests.chain(&new.merged) {
             if !listed.contains(path.as_str()) {
-                let _ = self.cx.io.delete(path).await;
+                delete_or_warn(self.cx.io, path).await;
             }
         }
     }
@@ -1087,7 +1088,7 @@ fn attempt_base(attempt: &Attempt) -> Option<i64> {
 }
 
 /// §7.4 failed with every outcome known: everything the write produced.
-/// Failures to delete leave orphans, never a wrong table.
+/// Failures to delete are logged and leave orphans, never a wrong table.
 async fn delete_all(io: &FileIO, new: &NewManifests, lists: &[String]) {
     let manifests = new.manifests.iter().map(|m| &m.manifest_path);
     for path in new
@@ -1099,6 +1100,6 @@ async fn delete_all(io: &FileIO, new: &NewManifests, lists: &[String]) {
         .chain(&new.statistics_files)
         .chain(lists)
     {
-        let _ = io.delete(path).await;
+        delete_or_warn(io, path).await;
     }
 }

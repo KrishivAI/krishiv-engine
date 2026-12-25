@@ -283,6 +283,12 @@
     "sqlState" : "KD001",
     "audience" : "operator"
   },
+  "KRISHIV_ICEBERG_METADATA_UNREADABLE" : {
+    "message" : [
+      "The Iceberg metadata file <path> cannot be used: it <reason>. The catalog names this file as the table's current metadata. If the file is damaged, restore it or point the catalog at an earlier metadata file of the table."
+    ],
+    "sqlState" : "22000"
+  },
   "KRISHIV_ICEBERG_ORPHAN_LOCATION_SHARED" : {
     "message" : [
       "Cannot remove orphan files under <location>: table <otherTable> is stored there."
