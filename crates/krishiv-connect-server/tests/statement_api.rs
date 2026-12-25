@@ -2462,12 +2462,13 @@ async fn a_kept_result_is_read_after_a_restart_by_its_owner_only() {
     assert_eq!(status["state"], "succeeded", "{status}");
     assert_eq!(status["manifest"], s["manifest"]);
     assert_eq!(status["created_at"], s["created_at"]);
-    let again = get(&second, OPERATOR, &result, Some(ARROW)).await;
-    assert_eq!(again.body, arrow);
+    // JSON first: no chunk is on the second server's disk yet.
     let j = get(&second, OPERATOR, &result, Some("application/json"))
         .await
         .json();
     assert_eq!(j, rows);
+    let again = get(&second, OPERATOR, &result, Some(ARROW)).await;
+    assert_eq!(again.body, arrow);
     // Restored, it is still its owner's alone.
     let other = get(&second, ADMIN, &result, Some(ARROW)).await;
     assert_eq!(other.status, StatusCode::FORBIDDEN);
