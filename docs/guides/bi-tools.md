@@ -1,13 +1,13 @@
 ---
-description: "Browse and query Krishiv from DBeaver and Apache Superset over Arrow Flight SQL: driver set-up, connection strings and what each tool can do."
+description: "Browse and query Krishiv from DBeaver, Apache Superset and ADBC over Arrow Flight SQL: driver set-up, connection strings and what each tool can do."
 ---
 
-# BI and SQL tools: DBeaver and Apache Superset
+# BI and SQL tools: DBeaver, Apache Superset and ADBC
 
 `krishiv server` serves [Arrow Flight SQL](flight-sql.md) on its Spark Connect port, so any tool with a Flight SQL
-driver can browse its catalog and run SQL. This page sets up two of them: DBeaver, through the Apache Arrow Flight SQL
-JDBC driver, and Apache Superset, through the `flightsql-dbapi` SQLAlchemy dialect. Both were run against a
-`krishiv server` built with the `flight-sql` feature; the harnesses are named under each tool.
+driver can browse its catalog and run SQL. This page sets up DBeaver, through the Apache Arrow Flight SQL JDBC driver,
+Apache Superset, through the `flightsql-dbapi` SQLAlchemy dialect, and programs that use the ADBC Flight SQL driver.
+All three were run against a `krishiv server` built with the `flight-sql` feature; the harnesses are named under each.
 
 Start the server with a token (see [Securing a single-node server](single-node-server-security.md)); the examples use
 `localhost:15002` and a token `<token>`.
@@ -84,7 +84,45 @@ Harness: `superset_flight_sql_dataset_and_chart` in `crates/krishiv-cli/tests/fl
 `tests/scripts/flight_sql_superset.py`, which drives Superset 6.1.0's own code in process: the connection test, the
 dataset picker's listings, a SQL Lab query and a chart query.
 
+## ADBC
+
+[ADBC](https://arrow.apache.org/adbc/) returns results as Arrow data, with no row conversion on the way. The Python
+packages of the Flight SQL driver:
+
+```text
+pip install adbc-driver-flightsql==1.13.0 adbc-driver-manager==1.13.0 pyarrow
+```
+
+<!-- no-run: needs adbc-driver-flightsql and a running Flight SQL server -->
+```python
+from adbc_driver_flightsql import dbapi
+
+options = {
+    "adbc.flight.sql.authorization_header": "Bearer <token>",
+    "adbc.flight.sql.rpc.with_cookie_middleware": "true",
+}
+with dbapi.connect("grpc+tls://localhost:15002", db_kwargs=options, autocommit=True) as conn:
+    with conn.cursor() as cur:
+        cur.execute("SELECT * FROM range(3)")
+        print(cur.fetch_arrow_table())
+```
+
+Use `grpc://` for a server without TLS; the token then travels in plaintext. The cookie option keeps the statements of
+one connection in one session, so a temporary view or a `SET` lasts until the connection closes. Keep `autocommit=True`:
+there are no transactions.
+
+What works: queries, DML and DDL; `execute_update` reports the rows an `INSERT` wrote into a file-format table;
+`adbc_get_objects`, `adbc_get_table_schema` and `adbc_get_table_types`; `adbc_ingest` into temporary and permanent
+tables in the `create`, `append`, `create_append` and `replace` modes. Temporary views of the connection's session are
+listed under the empty catalog and schema.
+
+Result types are Arrow types. A `TIMESTAMP` carries the session time zone, a `TIMESTAMP_NTZ` carries none, and a
+year-month interval is an Arrow month interval.
+
+Harness: `adbc_flight_sql_tpch_q1` and `adbc_flight_sql_tpch_q1_tls` in `crates/krishiv-cli/tests/flight_sql.rs` run
+`tests/scripts/flight_sql_adbc.py`.
+
 ## Trademarks
 
-DBeaver is a trademark of DBeaver Corporation. Apache Superset, Apache Arrow and Superset are trademarks of the Apache
+DBeaver is a trademark of DBeaver Corporation. Apache, Apache Arrow and Apache Superset are trademarks of the Apache
 Software Foundation. Krishiv is not affiliated with or endorsed by DBeaver Corporation or the ASF.
