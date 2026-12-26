@@ -296,7 +296,12 @@ impl Number {
             // Through text, which rounds once, to the nearest float.
             Self::Integer(v) => v.to_string().parse().ok()?,
             Self::Float(v) => v,
-            Self::Double(v) => v.to_string().parse().ok()?,
+            // Directly: a detour through decimal text would round twice.
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "rounds to the nearest float, as SQL's CAST to FLOAT does"
+            )]
+            Self::Double(v) => v as f32,
         };
         v.is_finite().then_some(v)
     }

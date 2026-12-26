@@ -233,11 +233,12 @@ fn ranking<'p>(
             PlanNode::Project { input, exprs } => {
                 let id = column(&key).map(|c| c.id);
                 let mut found = None;
+                let mut others = Vec::new();
                 for e in exprs {
                     if id.is_some_and(|id| output_id(e) == Some(id)) {
                         found = Some(e);
-                    } else if may_raise(e, ansi) && distance(e).is_none() {
-                        return None;
+                    } else if may_raise(e, ansi) {
+                        others.push(e);
                     }
                 }
                 match (id, found) {
@@ -245,6 +246,11 @@ fn ranking<'p>(
                     (Some(_), None) => return None,
                     // The key is a call over the projection's columns.
                     (None, _) => key = through(&key, exprs)?,
+                }
+                // The scan keeps the errors of the ranking distance only, so
+                // nothing else here may raise: not even another distance.
+                if others.iter().any(|e| !same_distance(e, &key)) {
+                    return None;
                 }
                 plan = input;
             }
@@ -267,6 +273,14 @@ fn ranking<'p>(
         approximate: None,
     };
     Some((scan, request))
+}
+
+/// Whether `a` and `b` are the same distance: metric, column and query.
+fn same_distance(a: &Expr, b: &Expr) -> bool {
+    matches!(
+        (distance(a), distance(b)),
+        (Some((m, c, q)), Some((n, d, r))) if m == n && c.id == d.id && q == r
+    )
 }
 
 /// `key`, a distance over a projection's output, over its input: the vector

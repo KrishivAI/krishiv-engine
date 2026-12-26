@@ -242,7 +242,11 @@ fn without_score(e: Arc<Expr>) -> Result<Arc<Expr>, KrishivError> {
     match &e.node {
         ExprNode::Star(s) if s.qualifier.is_empty() && s.regex.is_none() => {
             let mut s = s.clone();
-            s.except.push(vec![SCORE.to_owned()]);
+            // A name excluded twice is refused, so the query's own exclusion stays alone.
+            let listed = |p: &Vec<String>| matches!(p.as_slice(), [name] if name.eq_ignore_ascii_case(SCORE));
+            if !s.except.iter().any(listed) {
+                s.except.push(vec![SCORE.to_owned()]);
+            }
             Ok(Arc::new(Expr {
                 node: ExprNode::Star(s),
                 origin: e.origin,

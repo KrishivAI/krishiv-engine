@@ -50,6 +50,8 @@ fn rows(s: &Session, sql: &str) -> Result<Vec<(i32, f32)>, KrishivError> {
     Ok(batches
         .iter()
         .flat_map(|b| {
+            assert_eq!(b.column(0).null_count(), 0, "{sql}: NULL id");
+            assert_eq!(b.column(1).null_count(), 0, "{sql}: NULL _distance");
             let ids = b.column(0).as_primitive::<Int32Type>().values().to_vec();
             let distances = b.column(1).as_primitive::<Float32Type>().values().to_vec();
             ids.into_iter().zip(distances)

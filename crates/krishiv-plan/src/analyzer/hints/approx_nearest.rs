@@ -7,9 +7,10 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::Arc;
 
+use krishiv_common::error::FailedToParseTooComplex;
 use krishiv_common::stack::{STEP, on_big_stack};
 
-use super::{Hints, R, alias_parts, bad_parameter, relation_name};
+use super::{AnalysisError, Hints, R, alias_parts, bad_parameter, relation_name};
 use crate::analyzer::bind::addr;
 use crate::plan::{ApproxNearest, Scan};
 use crate::{Expr, ExprNode, Literal, LogicalPlan, PlanNode, ReadSource};
@@ -48,13 +49,18 @@ impl Hints {
             done: HashMap::new(),
             depth: 0,
             ctes: Vec::new(),
+            too_deep: false,
+            named_done: HashMap::new(),
         };
         let mut matched = vec![false; names.len()];
         let out = if names.is_empty() {
             marker.scans(input)
         } else {
-            self.named(input, &names, &mut matched, &mut marker)
+            self.named(input, &names, &mut matched, &mut marker, 0)
         };
+        if marker.too_deep {
+            return Err(AnalysisError::new(FailedToParseTooComplex {}, input.origin));
+        }
         for cte in marker.ctes {
             self.warnings.push(format!(
                 "Hint {shown} has no effect on '{cte}': give the hint inside its WITH query."
@@ -78,6 +84,36 @@ impl Hints {
         names: &[Vec<String>],
         matched: &mut [bool],
         marker: &mut Marker,
+        depth: usize,
+    ) -> Arc<LogicalPlan> {
+        // A shared subtree is walked once: nested self-joins double the paths to it.
+        if let Some((_, out)) = marker.named_done.get(&addr(&**p)) {
+            return Arc::clone(out);
+        }
+        let depth = depth + 1;
+        let out = if depth.is_multiple_of(STEP) {
+            on_big_stack(|| self.named_here(p, names, matched, marker, depth)).unwrap_or_else(
+                || {
+                    marker.too_deep = true;
+                    Arc::clone(p)
+                },
+            )
+        } else {
+            self.named_here(p, names, matched, marker, depth)
+        };
+        marker
+            .named_done
+            .insert(addr(&**p), (Arc::clone(p), Arc::clone(&out)));
+        out
+    }
+
+    fn named_here(
+        &self,
+        p: &Arc<LogicalPlan>,
+        names: &[Vec<String>],
+        matched: &mut [bool],
+        marker: &mut Marker,
+        depth: usize,
     ) -> Arc<LogicalPlan> {
         let ident = match &p.node {
             PlanNode::SubqueryAlias { alias, .. } => alias_parts(alias),
@@ -92,7 +128,9 @@ impl Hints {
             PlanNode::WithCte { .. } => return Arc::clone(p),
             _ => {
                 return Arc::clone(p)
-                    .map_children(|c| Ok::<_, Infallible>(self.named(&c, names, matched, marker)))
+                    .map_children(|c| {
+                        Ok::<_, Infallible>(self.named(&c, names, matched, marker, depth))
+                    })
                     .unwrap_or_else(|never| match never {});
             }
         };
@@ -111,6 +149,10 @@ struct Marker {
     depth: usize,
     /// The `WITH` definitions reached by reference, which stay as they are.
     ctes: Vec<String>,
+    /// Whether no thread could start to go deeper.
+    too_deep: bool,
+    /// The nodes the walk for named relations has left, by address, with what became of them.
+    named_done: HashMap<usize, (Arc<LogicalPlan>, Arc<LogicalPlan>)>,
 }
 
 impl Marker {

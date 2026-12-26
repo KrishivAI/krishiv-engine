@@ -496,10 +496,23 @@ fn approximate_rows_need_the_hint() {
         "{:?}",
         hinted.warnings()
     );
-    // The rows it does return are ranked by the engine's own distances.
-    let (exact, hinted) = (rows(&exact).unwrap(), rows(&hinted).unwrap());
-    assert_ne!(exact, hinted);
-    assert!(hinted.iter().any(|r| exact.contains(r)));
+
+    // The exact rows of the oracle, on distinct distances: the four nearest
+    // are ids 1, 4, 2 and 5; in row order the source keeps every second one
+    // of them (1 and 4), and the engine ranks what it got.
+    let vectors: Vec<Vector> = [5.0, 1.0, 3.0, 6.0, 2.0, 4.0]
+        .iter()
+        .map(|off: &f32| Some(vec![Some(0.5 + off), Some(-1.0), Some(2.0), Some(1.5)]))
+        .collect();
+    let env = env_of(&vectors, Mode::Approximate);
+    let sql = l2("ORDER BY d, id LIMIT 4");
+    let at = |id: i32, d: f32| (id, Some(d.to_bits()));
+    assert_eq!(
+        rows(&plan(&env, &sql)).unwrap(),
+        [at(1, 1.0), at(4, 2.0), at(2, 3.0), at(5, 4.0)]
+    );
+    let sql = sql.replacen("SELECT", "SELECT /*+ APPROX_NEAREST(vt, 0.9) */", 1);
+    assert_eq!(rows(&plan(&env, &sql)).unwrap(), [at(1, 1.0), at(4, 2.0)]);
 }
 
 #[test]

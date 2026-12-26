@@ -288,6 +288,7 @@ fn hybrid_search_merges_the_two_lists_by_rank() {
         "query => 'nosuch'",
         &[
             row(1, &[Some(0.0), None, one]),
+            row(2, &[Some(72.0), None, Some(0.015_873)]),
             row(3, &[Some(1.0), None, Some(0.016_393_4)]),
             row(4, &[Some(2.0), None, Some(0.016_129)]),
         ],
@@ -594,6 +595,9 @@ fn a_predicate_that_cannot_be_answered_is_refused() {
         "SELECT id FROM n WHERE lance_match(body, 'fox')",
         ErrorClass::UnresolvedRoutine,
     );
-    assert!(run(&s, "SELECT _score FROM n").is_err());
+    refused(
+        "SELECT _score FROM n",
+        ErrorClass::UnresolvedColumnWithSuggestion,
+    );
     assert!(run(&s, "SELECT id FROM n WHERE lance.lance_match(id, 'fox')").is_err());
 }

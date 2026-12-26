@@ -545,7 +545,11 @@ impl HybridQuery {
         );
         // `row_number` counts from 1, the ranks from 0.
         let share = |rank: Expr| {
-            let below = plus(rank.cast(DataType::Double), double(self.rrf_k - 1.0));
+            // Subtract first: `rrf_k - 1.0` loses an `rrf_k` near zero.
+            let below = plus(
+                minus(rank.cast(DataType::Double), double(1.0)),
+                double(self.rrf_k),
+            );
             Expr::function("coalesce", vec![over(double(1.0), below), double(0.0)])
         };
         let relevance = || plus(share(vector_rank()), share(text_rank()));
