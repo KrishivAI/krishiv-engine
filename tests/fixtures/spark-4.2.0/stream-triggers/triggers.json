@@ -1,0 +1,372 @@
+{
+ "1.realTime_4999ms_at_start": {
+  "condition": "INVALID_STREAMING_REAL_TIME_MODE_TRIGGER_INTERVAL",
+  "message": "[INVALID_STREAMING_REAL_TIME_MODE_TRIGGER_INTERVAL] The real-time trigger interval is set to 4999 ms. This is less than the 5000 ms minimum specified by spark.sql.streaming.realTimeMode.minBatchDuration. SQLSTATE: 22023",
+  "sqlState": "22023",
+  "type": "IllegalArgumentException"
+ },
+ "1.realTime_argument": {
+  "": {
+   "condition": "VALUE_NOT_NON_EMPTY_STR",
+   "message": "[VALUE_NOT_NON_EMPTY_STR] Value for `realTime` must be a non-empty string, got ''.",
+   "sqlState": null,
+   "type": "PySparkValueError"
+  },
+  "-1 seconds": {
+   "condition": null,
+   "message": "requirement failed: the batch duration should not be negative",
+   "sqlState": null,
+   "type": "IllegalArgumentException"
+  },
+  "0 seconds": {
+   "condition": null,
+   "message": "requirement failed: the batch duration should not be negative",
+   "sqlState": null,
+   "type": "IllegalArgumentException"
+  },
+  "4999 milliseconds": "accepted by trigger()",
+  "5 seconds": "accepted by trigger()"
+ },
+ "10.availableNow_false_client": {
+  "condition": "VALUE_NOT_TRUE",
+  "message": "[VALUE_NOT_TRUE] Value for `availableNow` must be True, got 'False'.",
+  "sqlState": null,
+  "type": "PySparkValueError"
+ },
+ "11.processingTime_1s_batch_2.5s.start_gaps_over_2500ms": true,
+ "11.warn": "WARN ProcessingTimeExecutor: Current batch is falling behind. The trigger interval is 1000 milliseconds, but spent <n> milliseconds",
+ "2.rtm_default_append_at_start": {
+  "condition": "STREAMING_REAL_TIME_MODE.OUTPUT_MODE_NOT_SUPPORTED",
+  "message": "[STREAMING_REAL_TIME_MODE.OUTPUT_MODE_NOT_SUPPORTED] Streaming real-time mode has the following limitation: The output mode Append is not supported. To work around this limitation, set the output mode to Update. In the future, Append may be supported. SQLSTATE: 0A000",
+  "sqlState": "0A000",
+  "type": "AnalysisException"
+ },
+ "2.rtm_foreachBatch_at_start": {
+  "condition": "STREAMING_REAL_TIME_MODE.OPERATOR_OR_SINK_NOT_IN_ALLOWLIST",
+  "message": "[STREAMING_REAL_TIME_MODE.OPERATOR_OR_SINK_NOT_IN_ALLOWLIST] Streaming real-time mode has the following limitation: The sink(s): org.apache.spark.sql.execution.streaming.sources.ForeachBatchSink is not in the sink allowlist for Real-Time Mode. To bypass this check, set spark.sql.streaming.realTimeMode.allowlistCheck to false. By changing this, you agree to run the query at your own risk. SQLSTATE: 0A000",
+  "sqlState": "0A000",
+  "type": "IllegalArgumentException"
+ },
+ "2.rtm_rate_source_update_query_exception": "[STREAMING_REAL_TIME_MODE.INPUT_STREAM_NOT_SUPPORTED] Streaming real-time mode has the following limitation: The input stream org.apache.spark.sql.execution.streaming.sources.RateStreamMicroBatchStream is not supported in Real-time Mode. SQLSTATE: 0A000",
+ "3.continuous_file_sink_query_exception": "Unknown type of trigger: ContinuousTrigger(1000)",
+ "4.availableNow_file_maxFiles1.batches[batchId,numInputRows]": [
+  [
+   0,
+   3
+  ],
+  [
+   1,
+   3
+  ],
+  [
+   2,
+   3
+  ]
+ ],
+ "4.availableNow_file_maxFiles1_watermark_agg.batches[batchId,numInputRows]": [
+  [
+   0,
+   3
+  ],
+  [
+   1,
+   3
+  ],
+  [
+   2,
+   3
+  ],
+  [
+   3,
+   0
+  ]
+ ],
+ "4.availableNow_rate_wrapper_off.batches[batchId,numInputRows]": [
+  [
+   0,
+   0
+  ]
+ ],
+ "4.availableNow_rate_wrapper_on.batches[batchId,numInputRows]": [
+  [
+   0,
+   0
+  ]
+ ],
+ "4.kafka_availableNow_maxOffsetsPerTrigger15.batches[batchId,numInputRows]": [
+  [
+   0,
+   14
+  ],
+  [
+   1,
+   14
+  ],
+  [
+   2,
+   14
+  ],
+  [
+   3,
+   14
+  ],
+  [
+   4,
+   14
+  ],
+  [
+   5,
+   14
+  ],
+  [
+   6,
+   6
+  ]
+ ],
+ "4.kafka_once_maxOffsetsPerTrigger15.batches[batchId,numInputRows]": [
+  [
+   0,
+   90
+  ]
+ ],
+ "4.once_file_maxFiles1.batches[batchId,numInputRows]": [
+  [
+   0,
+   9
+  ]
+ ],
+ "4.watermark_agg.availableNow.batches[batchId,numInputRows,watermark]": [
+  [
+   0,
+   3,
+   "1970-01-01T00:00:00.000Z"
+  ],
+  [
+   1,
+   3,
+   "2026-01-01T00:00:05.000Z"
+  ],
+  [
+   2,
+   3,
+   "2026-01-01T00:00:15.000Z"
+  ],
+  [
+   3,
+   0,
+   "2026-01-01T00:00:25.000Z"
+  ]
+ ],
+ "4.watermark_agg.availableNow.emitted_windows": [
+  [
+   0,
+   []
+  ],
+  [
+   1,
+   []
+  ],
+  [
+   2,
+   [
+    "2026-01-01 00:00:00"
+   ]
+  ],
+  [
+   3,
+   [
+    "2026-01-01 00:00:10"
+   ]
+  ]
+ ],
+ "4.watermark_agg.processingTime.emitted_windows": [
+  [
+   0,
+   []
+  ],
+  [
+   1,
+   []
+  ],
+  [
+   2,
+   [
+    "2026-01-01 00:00:00"
+   ]
+  ],
+  [
+   3,
+   [
+    "2026-01-01 00:00:10"
+   ]
+  ]
+ ],
+ "5.once_after_uncommitted_batch1": {
+  "commits": [
+   "0",
+   "1"
+  ],
+  "first_run[batchId,rows]": [
+   [
+    0,
+    3
+   ],
+   [
+    1,
+    3
+   ]
+  ],
+  "offsets": [
+   "0",
+   "1"
+  ],
+  "once_run[batchId,rows]": [
+   [
+    1,
+    3
+   ]
+  ]
+ },
+ "6.continuous_offset_log_lines": [
+  "v1",
+  "",
+  "<source offsets JSON>"
+ ],
+ "6.continuous_then_processingTime": "Cannot invoke \"org.apache.spark.sql.execution.streaming.runtime.WatermarkTracker.currentWatermark()\" because the return value of \"org.apache.spark.sql.execution.streaming.runtime.MicroBatchExecution.watermarkTracker()\" is null",
+ "6.kafka_pt_rtm_pt.batchIds": {
+  "exceptions": [
+   null,
+   null,
+   null
+  ],
+  "offset_json_shape": "{\"<topic>\":{\"<partition>\":<next offset>}} in both",
+  "pt": [
+   0,
+   1
+  ],
+  "pt_again": [
+   5,
+   6
+  ],
+  "rtm": [
+   2,
+   3,
+   4
+  ],
+  "rtm_startOffset_is_previous_endOffset": true
+ },
+ "6.kafka_uncommitted_then_rtm": {
+  "before": {
+   "commits": [],
+   "offsets": [
+    "0"
+   ]
+  },
+  "first_rtm_batch": [
+   0,
+   null
+  ],
+  "warn": "Deleting extra entries in offset log to sync up with commit log. Last committed batch id = -1, last offset log batch id = 0"
+ },
+ "6.processingTime_then_continuous": "Expected object but got JInt(3)",
+ "7.idle_progress_processingTime": [
+  {
+   "batchId": 0,
+   "durationMs_keys": [
+    "addBatch",
+    "commitOffsets",
+    "getBatch",
+    "latestOffset",
+    "queryPlanning",
+    "triggerExecution",
+    "walCommit"
+   ],
+   "numInputRows": 3
+  },
+  {
+   "batchId": 1,
+   "durationMs_keys": [
+    "latestOffset",
+    "triggerExecution"
+   ],
+   "numInputRows": 0
+  }
+ ],
+ "7.rtm_first_offset_file_after_5s": true,
+ "7.rtm_log_transitions[offsets,commits]": [
+  [
+   [],
+   []
+  ],
+  [
+   [
+    "0"
+   ],
+   [
+    "0"
+   ]
+  ],
+  [
+   [
+    "0",
+    "1"
+   ],
+   [
+    "0"
+   ]
+  ],
+  [
+   [
+    "0",
+    "1"
+   ],
+   [
+    "0",
+    "1"
+   ]
+  ],
+  [
+   [
+    "0",
+    "1",
+    "2"
+   ],
+   [
+    "0",
+    "1",
+    "2"
+   ]
+  ]
+ ],
+ "7.rtm_progress_durationMs_keys": [
+  "addBatch",
+  "commitOffsets",
+  "getBatch",
+  "latestOffset",
+  "queryPlanning",
+  "triggerExecution",
+  "walCommit"
+ ],
+ "7.rtm_progress_endOffset_equals_latestOffset": true,
+ "8.continuous_progress": {
+  "lastProgress_is_None": true,
+  "recentProgress_len": 0
+ },
+ "9.rtm_idle_batches[batchId,numInputRows,addBatch_ms_ge_5000]": [
+  [
+   0,
+   90,
+   true
+  ],
+  [
+   1,
+   0,
+   true
+  ],
+  [
+   2,
+   0,
+   true
+  ]
+ ]
+}

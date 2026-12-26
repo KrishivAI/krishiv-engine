@@ -18,6 +18,7 @@ use super::epoch::{AckOutcome, EpochTracker};
 use super::io::{BatchSinkHook, CoordinatorEvent, CoordinatorIo};
 use super::retention::{Leaving, Retention};
 use super::run::{CloseOutcome, LoopConfig};
+use super::source_commit::SourceCommits;
 use super::store::{CheckpointStore, CreateOutcome};
 use super::write::{WriteDone, WriteKind, WriteLane};
 use crate::ack::BarrierAck;
@@ -122,6 +123,8 @@ pub(crate) struct LoopCore<'a> {
     pub(crate) ended_splits: BTreeSet<SourceSplit>,
     /// Splits this generation's acks reported found (`new_splits`, R2), not yet in a record.
     pub(crate) found: BTreeSet<SourceSplit>,
+    /// What the sources are told once an epoch is committed (S0 §6.1).
+    pub(crate) source_commits: SourceCommits,
     /// A `Cancel` was read by [`LoopCore::race`]: the caller's loop ends as cancelled.
     pub(crate) cancelled: bool,
     /// A `Stop` was read: no later epoch starts.
@@ -162,6 +165,7 @@ impl<'a> LoopCore<'a> {
             released: BTreeSet::new(),
             ended_splits: BTreeSet::new(),
             found: BTreeSet::new(),
+            source_commits: SourceCommits::default(),
             cancelled: false,
             stopping: false,
             close: CloseOutcome {
@@ -289,6 +293,18 @@ impl<'a> LoopCore<'a> {
         }
     }
 
+    /// Takes the manifests the run found at its start. Epochs before the oldest one have no usable
+    /// manifest, so the stateful tasks may let go of them from their first commit.
+    pub(super) fn set_retention(&mut self, retention: Retention) {
+        if let Some(before) = retention
+            .oldest_retained()
+            .and_then(|oldest| oldest.0.checked_sub(1))
+        {
+            self.config.released.raise(EpochId(before));
+        }
+        self.retention = retention;
+    }
+
     /// R16 (b): `epoch`'s manifest is durable; deletes the manifests that left retention, oldest
     /// first, then releases the newest one deleted to every live source task. `None` on
     /// `Cancel` (read while a delete or a send runs, R12); a manifest whose delete was cut short
@@ -343,6 +359,7 @@ impl<'a> LoopCore<'a> {
         let Some(through) = released else {
             return Ok(Some(()));
         };
+        self.config.released.raise(through);
         let io = self.io;
         let tasks: Vec<TaskId> = self.assignment.tasks().collect();
         for task in tasks {
@@ -612,6 +629,39 @@ impl<'a> LoopCore<'a> {
         stop.map_or(Ok(None), Err)
     }
 
+    /// Tells every source that `epoch` is committed (S0 §6.1), after its marker is durable. The
+    /// calls are idempotent and a restart repeats them, so a failure or a `Cancel` (`Ok(None)`)
+    /// may drop one.
+    pub(crate) async fn source_committed(
+        &mut self,
+        epoch: EpochId,
+    ) -> Result<Option<()>, KrishivError> {
+        let io = self.io;
+        for source in self.config.sources.clone() {
+            let held_back =
+                self.config.destructive_hold_back && io.committed_is_destructive(source);
+            let Some((manifest, offsets)) = self.source_commits.due(epoch, source, held_back)
+            else {
+                continue;
+            };
+            raced!(
+                self,
+                io.source_committed(source, manifest, &offsets),
+                Ok(None)
+            );
+        }
+        self.source_commits.told(epoch);
+        Ok(Some(()))
+    }
+
+    /// The restart's repeat of the newest committed epoch's calls, once.
+    pub(crate) async fn repeat_source_committed(&mut self) -> Result<Option<()>, KrishivError> {
+        match self.source_commits.take_repeat() {
+            Some(epoch) => self.source_committed(epoch).await,
+            None => Ok(Some(())),
+        }
+    }
+
     /// Checks a finished write: only `Created` goes on (R13).
     pub(crate) fn on_write(done: WriteDone) -> Result<(EpochId, WriteKind), KrishivError> {
         match done.outcome {
@@ -644,6 +694,42 @@ impl<'a> LoopCore<'a> {
                     if Self::on_write(done)? == (epoch, kind) {
                         return Ok(Some(()));
                     }
+                }
+            }
+        }
+    }
+
+    /// Waits for `sleep` (the driver's idle or interval wait, S4 §2) while reading events, so a
+    /// `Cancel` or a task's loss is seen at once: `Some(())` when `sleep` finished or a
+    /// `Stop` was read (`stopping` says which), `None` on `Cancel` (the write in flight finished first, R12); a loss of this generation's task is
+    /// the error `on_event` gives.
+    pub(crate) async fn idle(
+        &mut self,
+        sleep: BoxFuture<'_, ()>,
+    ) -> Result<Option<()>, KrishivError> {
+        let mut sleep = sleep;
+        loop {
+            if self.stopping {
+                return Ok(Some(()));
+            }
+            let step = {
+                let step = self.step();
+                futures::pin_mut!(step);
+                match select(step, &mut sleep).await {
+                    Either::Left((step, _)) => step,
+                    Either::Right(((), _)) => return Ok(Some(())),
+                }
+            };
+            match step {
+                Step::Event(event) => {
+                    if !self.on_event(event)? {
+                        let _dropped = self.lane.fail();
+                        self.drain().await;
+                        return Ok(None);
+                    }
+                }
+                Step::Write(done) => {
+                    let _ = Self::on_write(done)?;
                 }
             }
         }

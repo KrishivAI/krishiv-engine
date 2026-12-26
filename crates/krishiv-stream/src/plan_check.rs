@@ -26,6 +26,8 @@ use krishiv_common::error::{
 use krishiv_state::StateOperatorId;
 use krishiv_types::{DataType, StructField, StructType};
 
+use crate::ttl::StateTtl;
+
 /// A stateful operator's kind, with Spark's `StateStoreWriter.shortName`
 /// (`StatefulOperatorsUtils` at v4.2.0).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -155,6 +157,8 @@ pub struct StoredOperator {
     pub lineage_version: u16,
     /// Kind, lineage and states.
     pub descriptor: OperatorDescriptor,
+    /// The state TTL the operator last wrote its state with, `None` without one (S14).
+    pub ttl: Option<StateTtl>,
 }
 
 /// D1 and D2 against a manifest's operators: they are put in ordinal order and paired with `plan`

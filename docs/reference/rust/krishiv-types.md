@@ -3484,6 +3484,138 @@ pub struct EpochContext {
 - **UnsafeUnpin**
 - **UnwindSafe**
 - **WithSubscriber**
+#### Enum `ProfileKind`
+
+Which profile created an epoch's record (S4 §1): informational for replay and `system.*`,
+never used to decide a cut (a record is replayed as recorded whatever the run's profile, S4 §5).
+
+```rust
+pub enum ProfileKind {
+    Continuous,
+    EpochBatched,
+    Triggered,
+}
+```
+
+##### Variants
+
+###### `Continuous`
+
+Records flow at once; the record holds no cut (S0 §2.5).
+
+###### `EpochBatched`
+
+A processing-time trigger: epochs cut on a wall-clock grid.
+
+###### `Triggered`
+
+`Once` or `AvailableNow`: epochs up to a target, then the query ends.
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> ProfileKind { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Copy**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Hash**
+  - ```rust
+    fn hash<__H: $crate::hash::Hasher>(self: &Self, state: &mut __H) { /* ... */ }
+    ```
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Ord**
+  - ```rust
+    fn cmp(self: &Self, other: &ProfileKind) -> $crate::cmp::Ordering { /* ... */ }
+    ```
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &ProfileKind) -> bool { /* ... */ }
+    ```
+
+- **PartialOrd**
+  - ```rust
+    fn partial_cmp(self: &Self, other: &ProfileKind) -> $crate::option::Option<$crate::cmp::Ordering> { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
 #### Struct `EpochRecord`
 
 The record of one epoch, written before the epoch runs (the analogue of Spark's offset log
@@ -3497,6 +3629,7 @@ pub struct EpochRecord {
     pub static_versions: std::collections::BTreeMap<SourceId, StaticVersion>,
     pub checkpoint: bool,
     pub conf: std::collections::BTreeMap<String, String>,
+    pub profile: ProfileKind,
 }
 ```
 
@@ -3510,6 +3643,7 @@ pub struct EpochRecord {
 | `static_versions` | `std::collections::BTreeMap<SourceId, StaticVersion>` | Optional per static source (S13 part B): the version a stream-static join reads in this epoch. |
 | `checkpoint` | `bool` | Whether the epoch is checkpointed; every generation obeys it. Always true in<br>epoch-batched / triggered. |
 | `conf` | `std::collections::BTreeMap<String, String>` | The confs that must not change on replay; fixed for a run. |
+| `profile` | `ProfileKind` | The profile of the run that created the record (S4 §1). |
 
 ##### Implementations
 

@@ -491,6 +491,15 @@ async fn an_older_reader_refuses_a_feature_it_lacks() {
     assert_eq!(started.restored.map(|m| m.epoch), Some(EpochId(1)));
 }
 
+/// S14: a checkpoint with a state TTL starts on this build.
+#[tokio::test]
+async fn a_state_ttl_checkpoint_starts() {
+    let (store, log) = ran(&[1]).await;
+    put_newer(&store, 2, Some("state-ttl"), &|_| ()).await;
+    let started = start(&log, &config(), &Fake::default()).await.unwrap();
+    assert_eq!(started.restored.map(|m| m.epoch), Some(EpochId(2)));
+}
+
 #[tokio::test]
 async fn a_newer_builds_live_generation_is_refused_and_not_counted() {
     let (_, log) = ran(&[1]).await;

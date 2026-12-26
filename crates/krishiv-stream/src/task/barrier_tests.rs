@@ -49,6 +49,7 @@ fn task(q: &Arc<QueryContext>) -> StreamTaskContext {
         generation: 4,
         conf: Arc::new(BTreeMap::new()),
         key_groups: 0..128,
+        released: crate::ReleasedThrough::default(),
         exec: exec(q, 100),
     }
 }

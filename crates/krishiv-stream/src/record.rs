@@ -11,8 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use krishiv_common::config::{SparkDefault, spark_default};
 use krishiv_types::stream::{
-    DurableRef, EpochContext, EpochId, EpochRecord, SourceId, SourceOffset, SourceSplit, SplitId,
-    StaticVersion, WatermarkView,
+    DurableRef, EpochContext, EpochId, EpochRecord, ProfileKind, SourceId, SourceOffset,
+    SourceSplit, SplitId, StaticVersion, WatermarkView,
 };
 use serde::{Deserialize, Serialize};
 
@@ -228,6 +228,36 @@ mod wire {
         static_versions: Vec<StaticJson>,
         checkpoint: bool,
         conf: Vec<ConfJson>,
+        profile: ProfileJson,
+    }
+
+    /// The record's [`ProfileKind`] (S4 §1).
+    #[derive(Serialize, Deserialize, Clone, Copy)]
+    #[serde(rename_all = "snake_case")]
+    pub(super) enum ProfileJson {
+        Continuous,
+        EpochBatched,
+        Triggered,
+    }
+
+    impl From<ProfileKind> for ProfileJson {
+        fn from(p: ProfileKind) -> Self {
+            match p {
+                ProfileKind::Continuous => Self::Continuous,
+                ProfileKind::EpochBatched => Self::EpochBatched,
+                ProfileKind::Triggered => Self::Triggered,
+            }
+        }
+    }
+
+    impl From<ProfileJson> for ProfileKind {
+        fn from(p: ProfileJson) -> Self {
+            match p {
+                ProfileJson::Continuous => Self::Continuous,
+                ProfileJson::EpochBatched => Self::EpochBatched,
+                ProfileJson::Triggered => Self::Triggered,
+            }
+        }
     }
 
     #[derive(Serialize, Deserialize)]
@@ -351,6 +381,7 @@ mod wire {
                     })
                     .collect(),
                 checkpoint: r.checkpoint,
+                profile: r.profile.into(),
                 conf: r
                     .conf
                     .iter()
@@ -385,6 +416,7 @@ mod wire {
                     }),
                 )?,
                 checkpoint: self.checkpoint,
+                profile: self.profile.into(),
                 conf: unique("conf", self.conf.into_iter().map(|c| Ok((c.key, c.value))))?,
             })
         }

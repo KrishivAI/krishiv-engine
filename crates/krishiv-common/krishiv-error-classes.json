@@ -851,6 +851,36 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_STATE_TTL_CHANGELOG_INPUT" : {
+    "message" : [
+      "A state time-to-live (krishiv.stream.stateTtl) cannot be used in this query: <source> delivers updates and deletes, and one that arrives after its key expired could not be applied. Say what such a change should do by setting krishiv.ivm.lateRetraction, or unset krishiv.stream.stateTtl."
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_STATE_TTL_CLOCK_CHANGED" : {
+    "message" : [
+      "The checkpoint's state expires on the <previous> clock, but krishiv.stream.stateTtl.clock is now <current>. Set krishiv.stream.stateTtl.clock back to <previous>, or start the query with a new checkpoint location."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_STATE_TTL_COMPLETE_MODE" : {
+    "message" : [
+      "A state time-to-live (krishiv.stream.stateTtl) cannot be used in the complete output mode, which writes every group in each epoch: an expired group would disappear from the result. Use the update output mode, or unset krishiv.stream.stateTtl."
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_STATE_TTL_NEEDS_WATERMARK" : {
+    "message" : [
+      "A state time-to-live (krishiv.stream.stateTtl) on the event clock needs an event-time watermark, and this query has none, so its state would never expire. Define one with withWatermark, or set krishiv.stream.stateTtl.clock=processing."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_STATE_TTL_PROCESSING_NONDETERMINISTIC" : {
+    "message" : [
+      "A state time-to-live on the processing clock expires keys by the time an epoch runs, so its results are not repeatable, which krishiv.deterministicOrder=true requires. Set krishiv.stream.stateTtl.clock=event, or krishiv.deterministicOrder=false."
+    ],
+    "sqlState" : "22023"
+  },
   "KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE" : {
     "message" : [
       "requirement failed: Percentiles must be in the range [0, 1]"
@@ -868,6 +898,12 @@
       "The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_STREAM_REAL_TIME_BATCH_DURATION" : {
+    "message" : [
+      "requirement failed: the batch duration should not be negative"
+    ],
+    "sqlState" : "22023"
   },
   "KRISHIV_STREAM_STATE_ANCESTRY_LIMIT" : {
     "message" : [

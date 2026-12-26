@@ -15,7 +15,7 @@ use futures::stream::{self, BoxStream, StreamExt as _};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_types::stream::EpochId;
 
-use crate::backend::{InvalidWrite, Result, StateBackend, StateHandle, internal};
+use crate::backend::{InvalidWrite, Result, StateBackend, StateHandle, SweepReport, internal};
 use crate::key::{KeyRef, in_groups};
 use crate::snapshot::{StateNamespace, StateSnapshot};
 
@@ -120,6 +120,7 @@ impl StateBackend for MemoryBackend {
     fn open<'a>(
         &'a self,
         ns: &'a StateNamespace,
+        _generation: u32,
         groups: Range<u32>,
         from: Option<&'a StateSnapshot>,
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>>> {
@@ -158,6 +159,15 @@ impl StateBackend for MemoryBackend {
             }) as Box<dyn StateHandle>)
         })();
         future::ready(opened).boxed()
+    }
+
+    /// Nothing to do: a restore already drops what its range wrote later, and nothing is durable.
+    fn sweep<'a>(
+        &'a self,
+        _generation: u32,
+        _retained: &'a [StateSnapshot],
+    ) -> BoxFuture<'a, Result<SweepReport>> {
+        future::ready(Ok(SweepReport::default())).boxed()
     }
 }
 
@@ -410,6 +420,11 @@ impl StateHandle for MemoryHandle {
 
     fn commit_epoch(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<StateSnapshot>> {
         future::ready(self.commit(epoch)).boxed()
+    }
+
+    /// Nothing to release: the store holds no checkpoints.
+    fn release(&mut self, _through: EpochId) -> BoxFuture<'_, ()> {
+        future::ready(()).boxed()
     }
 }
 
