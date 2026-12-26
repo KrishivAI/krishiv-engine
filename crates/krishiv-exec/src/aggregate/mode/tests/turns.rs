@@ -49,7 +49,7 @@ fn large_replays_take_turns() {
     let groups: Vec<u32> = (0..2 * small + 1).map(|i| u32::from(i >= small)).collect();
     let col = longs(i64::from(2 * small + 1), |i| i);
     a.fold(&groups, &col, &|_| true, None).unwrap();
-    assert!(!a.takes_turns(), "one table");
+    assert!(a.takes_turns(), "one phase builds a table too");
     a.in_phases();
     assert!(a.takes_turns());
     let mut few = acc();

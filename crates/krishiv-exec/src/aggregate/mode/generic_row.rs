@@ -221,7 +221,9 @@ mod tests {
             let got = made.evaluate(&[0]).unwrap();
             assert_eq!(&got, &col.slice(pick, 1), "{name}, {len}");
             let read = folded(&AggregateFunction::Mode);
-            assert!(made.size() > read.size(), "{name}, {len}");
+            // A tie of a read value builds a table in one phase too.
+            assert!(read.replay_size(0, read.widest) > 0, "{name}, {len}");
+            assert_eq!(made.size(), read.size(), "{name}, {len}");
         }
     }
 

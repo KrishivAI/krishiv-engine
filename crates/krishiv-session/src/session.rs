@@ -396,11 +396,16 @@ impl SessionBuilder {
     /// # Errors
     /// Configuration errors; `INTERNAL_ERROR` if the executor's runtimes
     /// cannot start.
-    pub fn build(self) -> Result<Session, KrishivError> {
+    pub fn build(mut self) -> Result<Session, KrishivError> {
         for (key, value) in &self.pairs {
             crate::conf::check_message_format(key, value, self.profile)?;
         }
-        let (runtime, config) = match self.runtime {
+        // Kept from the typed config: the profile's Spark may not know the key.
+        let untyped: Vec<(String, String)> = self
+            .pairs
+            .extract_if(.., |(k, _)| crate::conf::unknown_to(k, self.profile))
+            .collect();
+        let (runtime, mut config) = match self.runtime {
             Some(runtime) => {
                 if self.executor.is_some() {
                     return Err(krishiv_common::error::CannotModifyStaticConfig {
@@ -417,6 +422,9 @@ impl SessionBuilder {
                 (runtime, config)
             }
         };
+        for (key, value) in &untyped {
+            config.set_unchecked_text(key, value);
+        }
         if self.grants.is_some() && self.policy.is_none() {
             return Err(krishiv_common::error::KrishivInvalidConfigValue {
                 value: "grants".to_owned(),

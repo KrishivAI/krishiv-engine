@@ -226,6 +226,11 @@ pub(crate) fn check_pairs(pairs: &[(String, String)]) -> Result<(), KrishivError
     })
 }
 
+/// Whether `key` is one the Spark of `profile` does not know, so that it takes any text: 3.5 has no pipe syntax.
+pub(crate) fn unknown_to(key: &str, profile: SparkProfile) -> bool {
+    key == "spark.sql.operatorPipeSyntaxEnabled" && profile < SparkProfile::V4_0
+}
+
 /// `spark.sql.error.messageFormat` takes `DEBUG` since Spark 4.2; the shared check in `krishiv-common` knows no profile
 /// and has 4.2's options.
 pub(crate) fn check_message_format(
@@ -1116,8 +1121,7 @@ impl RuntimeConf {
             }
             .into());
         }
-        // Spark 3.5 has no pipe syntax, so to it this is an unknown key that takes any text.
-        if key == "spark.sql.operatorPipeSyntaxEnabled" && self.store.profile < SparkProfile::V4_0 {
+        if unknown_to(key, self.store.profile) {
             return self.store.update(|c| {
                 c.set_unchecked_text(key, value);
                 Ok(())

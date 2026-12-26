@@ -72,7 +72,7 @@
 //! the counts. A running window frame's snapshot is the group's winner, not
 //! a copy of its counts.
 //!
-//! An aggregation's ties are replayed while its result is made, a group at a
+//! Ties are settled through Spark's tables while a result is made, a group at a
 //! time: the accumulator's size holds what the group with the most values
 //! takes for it ([`replay_bytes`], and the room its longest nested value is
 //! hashed in) from the start. Several readers can make
@@ -336,7 +336,7 @@ impl ModeAcc {
     /// The bytes a replay takes at most once `rows` more values are in and
     /// the longest nested one hashes as `widest` bytes.
     fn replay_size(&self, rows: usize, widest: usize) -> usize {
-        if !self.replays() {
+        if !self.builds_table() {
             return 0;
         }
         let values = self.rows.longest().saturating_add(rows);
@@ -352,10 +352,17 @@ impl ModeAcc {
         self.hashed && (self.tables > 1 || self.built != BuiltValue::Read)
     }
 
+    /// Whether a result builds one of Spark's tables for a tie: a replay, or a
+    /// group's [`Leader`] made only then (an aggregation in one phase). A
+    /// running window's held leader is in [`running_size`](Self::running_size).
+    fn builds_table(&self) -> bool {
+        self.hashed && self.leader.is_none()
+    }
+
     /// Whether a result may wait for another reader's: see
     /// [`needs_turn`](Self::needs_turn).
     pub(super) fn takes_turns(&self) -> bool {
-        self.replays() && self.needs_turn(self.rows.longest())
+        self.builds_table() && self.needs_turn(self.rows.longest())
     }
 
     /// Whether the replay of a group of `values` values takes turns with the
@@ -688,6 +695,8 @@ impl ModeAcc {
         if self.replays() {
             return self.replayed(g, top).map(Some);
         }
+        let values = self.rows.values_of(g)?;
+        let _turn = (self.hashed && self.needs_turn(values)).then(|| lock(&self.turn));
         Ok(Some(self.leader(g)?.win.1))
     }
 
@@ -1858,8 +1867,8 @@ mod tests {
         }
     }
 
-    /// The size of an aggregation's state holds the tables of a replay of its
-    /// largest group; a window's, and one of an ordered form, has none.
+    /// The size of the state holds the tables a tie of its largest group takes,
+    /// in one phase or in several; an ordered form's has none.
     #[test]
     fn an_aggregation_s_size_holds_its_largest_replay() {
         for n in [1_u32, 2, 44, 45, 89, 90, 3_000] {
@@ -1868,9 +1877,10 @@ mod tests {
             let groups: Vec<u32> = (0..=n).map(|i| u32::from(i == n)).collect();
             let col = longs(i64::from(n) + 1, |i| i);
             a.fold(&groups, &col, &|_| true, None).unwrap();
-            let window = a.size();
+            let one_phase = a.size();
+            let replay = a.replay_size(0, a.widest);
             a.in_phases();
-            let replay = a.size() - window;
+            assert_eq!(a.size(), one_phase, "{n} values");
             if n == 1 {
                 assert_eq!(replay, 0);
                 continue;
@@ -1895,19 +1905,17 @@ mod tests {
             let mut a = ModeAcc::new(col.data_type().clone(), &AggregateFunction::Mode).unwrap();
             a.resize(1);
             a.fold(&vec![0; n], &col, &|_| true, None).unwrap();
-            let window = a.size();
             a.in_phases();
             let widest = row_lens(&col).into_iter().max().unwrap();
             assert!(widest >= 20_000);
             let want = replay_bytes(n) + buffers * 2 * widest;
-            assert_eq!(a.size() - window, want, "{n} values");
+            assert_eq!(a.replay_size(0, a.widest), want, "{n} values");
         }
         let mut a = ModeAcc::new(DataType::Int64, &AggregateFunction::ModeMin).unwrap();
         a.resize(1);
         a.fold(&[0; 9], &longs(9, |i| i), &|_| true, None).unwrap();
-        let window = a.size();
         a.in_phases();
-        assert_eq!(a.size(), window);
+        assert_eq!(a.replay_size(0, a.widest), 0);
     }
 
     /// A projection covers what the fold or merge after it holds.

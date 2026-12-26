@@ -474,6 +474,8 @@ mod path_filters;
 mod pipe_boundary;
 #[path = "pipe_set.rs"]
 mod pipe_set;
+#[path = "pipe_syntax_profile.rs"]
+mod pipe_syntax_profile;
 #[path = "pipeline_statements.rs"]
 mod pipeline_statements;
 #[path = "pivot_empty_cells.rs"]
