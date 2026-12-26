@@ -3539,6 +3539,7 @@ pub fn krishiv_session::Session::is_closed(&self) -> bool
 pub fn krishiv_session::Session::is_no_paths(&self) -> bool
 pub fn krishiv_session::Session::is_read_only(&self) -> bool
 pub fn krishiv_session::Session::is_restricted(&self) -> bool
+pub fn krishiv_session::Session::new_built_ins_only_session_as_with_profile(&self, krishiv_common::principal::Principal, alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>, krishiv_functions::signature::SparkProfile) -> Self
 pub fn krishiv_session::Session::new_no_paths_session_as_with_profile(&self, krishiv_common::principal::Principal, alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>, krishiv_functions::signature::SparkProfile) -> Self
 pub fn krishiv_session::Session::new_no_paths_session_with_profile(&self, krishiv_functions::signature::SparkProfile) -> Self
 pub fn krishiv_session::Session::new_read_only_session_as_with_profile(&self, krishiv_common::principal::Principal, alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>, krishiv_functions::signature::SparkProfile) -> Self
@@ -3581,6 +3582,7 @@ pub fn krishiv_session::Session::set_inbound_credential(&self, krishiv_session::
 impl krishiv_session::Session
 pub async fn krishiv_session::Session::statement_info(&self, &str) -> core::result::Result<krishiv_session::StatementInfo, krishiv_common::error::KrishivError>
 impl krishiv_session::Session
+pub fn krishiv_session::Session::substitutes_variables(&self) -> bool
 pub fn krishiv_session::Session::with_connector(&self, impl krishiv_connector_sdk::connector::Connector) -> core::result::Result<(), krishiv_common::error::KrishivError>
 impl core::clone::Clone for krishiv_session::Session
 pub fn krishiv_session::Session::clone(&self) -> krishiv_session::Session

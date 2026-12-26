@@ -326,7 +326,11 @@ impl Session {
         }
         self.state.catalog.put(
             &target.table,
-            TempTable::Provider { columns, table },
+            TempTable::Provider {
+                columns,
+                table,
+                user_code: false,
+            },
             case_sensitive,
         );
         self.state.cache.forget_view(&target.table, case_sensitive);

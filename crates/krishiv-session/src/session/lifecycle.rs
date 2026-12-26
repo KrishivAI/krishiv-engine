@@ -319,7 +319,7 @@ impl Session {
             grants: state.grants.clone(),
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
-            mode: SessionMode::ReadOnly,
+            mode: self.read_only_mode(),
             managed: None,
         };
         let config = runtime.current_config();
@@ -351,7 +351,7 @@ impl Session {
         profile: krishiv_plan::analyzer::SparkProfile,
     ) -> Self {
         match self.state.mode {
-            SessionMode::ReadOnly => {
+            SessionMode::ReadOnly | SessionMode::ReadOnlyBuiltins => {
                 self.new_read_only_session_as_with_profile(principal, policy, profile)
             }
             SessionMode::NoPaths => {
@@ -374,7 +374,40 @@ impl Session {
         profile: krishiv_plan::analyzer::SparkProfile,
     ) -> Self {
         let policy = Arc::new(crate::ReadOnlyPolicy::for_session(policy));
-        self.session_as(principal, policy, profile, SessionMode::ReadOnly, None)
+        self.session_as(principal, policy, profile, self.read_only_mode(), None)
+    }
+
+    /// [`Self::new_read_only_session_as_with_profile`] for a caller whose statements may run
+    /// built-in functions only (the MCP HTTP route): a statement that reaches a user function,
+    /// written by the caller or inside a view, a row filter or a mask, is refused with
+    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` before any of its code runs. `${...}` in a statement is
+    /// left as written, whatever `spark.sql.variable.substitute` and
+    /// `krishiv.server.sql.substituteEnvironment` say.
+    #[must_use]
+    pub fn new_built_ins_only_session_as_with_profile(
+        &self,
+        principal: krishiv_common::principal::Principal,
+        policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
+        profile: krishiv_plan::analyzer::SparkProfile,
+    ) -> Self {
+        let policy = Arc::new(crate::ReadOnlyPolicy::for_session(policy));
+        self.session_as(
+            principal,
+            policy,
+            profile,
+            SessionMode::ReadOnlyBuiltins,
+            None,
+        )
+    }
+
+    /// The mode of a read-only session made from this one: a session that runs built-in functions
+    /// only never makes one that runs more.
+    fn read_only_mode(&self) -> SessionMode {
+        if self.state.mode == SessionMode::ReadOnlyBuiltins {
+            SessionMode::ReadOnlyBuiltins
+        } else {
+            SessionMode::ReadOnly
+        }
     }
 
     /// Whether this session only reads (ON-E1): built by [`Self::new_read_only_session_as_with_profile`]
