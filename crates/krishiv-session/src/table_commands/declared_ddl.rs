@@ -16,7 +16,7 @@ use krishiv_plan::analyzer::{
 };
 use krishiv_sql::ast::{
     AlterNamespace, AlterNamespaceAction, CreateNamespace, CreateTable, DropBehavior,
-    DropNamespace, DropTable,
+    DropNamespace, DropTable, TableElement,
 };
 
 use super::assign::names_match;
@@ -208,8 +208,14 @@ impl Session {
                 "CREATE TABLE USING delta in a declared catalog (the Delta log is not written yet)",
             ));
         }
+        // Iceberg keeps `NOT NULL` at every level (a V2 catalog); file sources drop it.
+        let iceberg = provider.eq_ignore_ascii_case("iceberg");
+        let not_null = t.elements.iter().filter_map(|e| match e {
+            TableElement::Column(def) => Some(def.not_null),
+            _ => None,
+        });
         let mut columns: Vec<TableColumn> = Vec::new();
-        for c in self.columns_of(t, original)? {
+        for (c, not_null) in self.columns_of(t, original)?.into_iter().zip(not_null) {
             if c.default.is_some() || c.comment.is_some() {
                 return Err(unsupported(
                     "column DEFAULT and COMMENT in a declared catalog",
@@ -218,8 +224,12 @@ impl Session {
             columns.push(TableColumn {
                 name: c.name,
                 // A file source's schema is nullable at every level, as Spark's `asNullable` makes it.
-                data_type: c.data_type.as_nullable(),
-                nullable: c.nullable,
+                data_type: if iceberg {
+                    c.data_type
+                } else {
+                    c.data_type.as_nullable()
+                },
+                nullable: !(iceberg && not_null),
                 char_varchar: c.char_varchar,
             });
         }

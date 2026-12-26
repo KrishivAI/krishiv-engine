@@ -103,7 +103,7 @@ def test_start_local_takes_a_catalog_declaration(stub_uri: str) -> None:
     with krishiv.start_local({f"krishiv.catalog.lake.{k}": v for k, v in keys.items()}) as server:
         assert server.running
         pytest.importorskip("pyspark.sql.connect.session")
-        from pyspark.sql import SparkSession as ConnectSession
+        from pyspark.sql import SparkSession as ConnectSession  # ty: ignore[unresolved-import]
 
         client = ConnectSession.builder.remote(server.url).getOrCreate()
         try:
