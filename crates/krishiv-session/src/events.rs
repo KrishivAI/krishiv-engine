@@ -12,9 +12,12 @@
 //! the text is always masked (`krishiv_sql::mask_literals`), whatever `krishiv.system.queryText.literals`
 //! says for `system.queries`, then cut to `krishiv.events.textMaxBytes`.
 //!
-//! Not built yet (design §6, §3.2, §4.2): `Progress` samples, `AuditEvent`s, the OTLP logs sink, `reads` /
+//! A running query also sends `Progress` usage samples (EN-B2, the `progress` module).
+//!
+//! Not built yet (design §6, §3.2, §4.2): `AuditEvent`s, the OTLP logs sink, `reads` /
 //! `writes` / `profile` on a finished query, store request counters in the usage record.
 
+pub use krishiv_io::LocationBytes;
 use std::collections::VecDeque;
 use std::fmt;
 use std::io::Write as _;
@@ -27,6 +30,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::progress::LiveUsage;
 use crate::system::{QueryRow, now_ms};
 
 /// The `schema` member of a serialized event.
@@ -43,7 +47,7 @@ pub struct SchemaVersion {
 }
 
 /// The version this build writes.
-pub const SCHEMA_VERSION: SchemaVersion = SchemaVersion { major: 1, minor: 2 };
+pub const SCHEMA_VERSION: SchemaVersion = SchemaVersion { major: 1, minor: 3 };
 
 /// Who and what a query event is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,7 +200,8 @@ impl UsageRecordId {
 /// and `spill_files` are summed; `peak_memory_bytes`, `wall_ns` and `queued_ns` take the maximum (a peak and
 /// two times of the whole query, which workers' records overlap); `window_start_ms` takes the minimum and
 /// `window_end_ms` the maximum; `record_id` is per record (the query's key is `(session_id, query_id)`), and
-/// every other member is the same in all of a query's records. A null member counts as absent. The end
+/// every other member is the same in all of a query's records. `bytes_by_location` entries with the same
+/// `location`, `cloud` and `region` add up (and are folded again past [`krishiv_io::MAX_LOCATIONS`]). A null member counts as absent. The end
 /// figures are the usage of a `Finished` event or of a `Cancelled` one, whichever ended the query.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -242,6 +247,10 @@ pub struct UsageRecord {
     pub files_read: Option<i64>,
     /// Bytes it wrote.
     pub bytes_written: Option<i64>,
+    /// What `bytes_scanned` and `bytes_written` moved, per storage location; at most
+    /// [`krishiv_io::MAX_LOCATIONS`] named entries and one for the rest. Block-cache hits and
+    /// shuffle are not included.
+    pub bytes_by_location: Vec<LocationBytes>,
     /// Rows its write sinks took.
     pub rows_written: Option<i64>,
     /// Files it wrote.
@@ -378,6 +387,14 @@ impl UsageRecord {
             "rows_read": opt(self.rows_read),
             "files_read": opt(self.files_read),
             "bytes_written": opt(self.bytes_written),
+            "bytes_by_location": self.bytes_by_location.iter().map(|e| json!({
+                "location": e.location,
+                "cloud": e.cloud,
+                "region": e.region,
+                // Reads are withheld with `bytes_scanned`.
+                "bytes_read": self.bytes_scanned.map(|_| e.bytes_read),
+                "bytes_written": e.bytes_written,
+            })).collect::<Vec<_>>(),
             "rows_written": opt(self.rows_written),
             "files_written": opt(self.files_written),
             "spill_bytes": opt(self.spill_bytes),
@@ -694,6 +711,36 @@ pub struct EventBus {
     text_max: usize,
     capacity: usize,
     next_seq: AtomicU64,
+    /// The counters of the HTTP sender, once one is registered (feature `events-http`).
+    http: std::sync::OnceLock<Arc<HttpCounters>>,
+}
+
+/// The counters of the HTTP sender of the event file (EN-B1), read as gauges `krishiv_events_http_*`.
+#[derive(Debug, Default)]
+pub(crate) struct HttpCounters {
+    /// Events the receiver accepted.
+    pub(crate) sent: AtomicU64,
+    /// Single lines skipped because the receiver refused them.
+    pub(crate) rejected: AtomicU64,
+    /// Segments rotated away before they were sent.
+    pub(crate) lost_segments: AtomicU64,
+    /// Bytes on disk past the cursor.
+    pub(crate) lag_bytes: AtomicU64,
+    /// Unix milliseconds of the last accepted batch; 0 for none yet.
+    pub(crate) last_success_ms: AtomicU64,
+}
+
+impl EventBus {
+    /// The HTTP sender's counters, when one runs.
+    #[must_use]
+    pub(crate) fn http_counters(&self) -> Option<&Arc<HttpCounters>> {
+        self.http.get()
+    }
+
+    #[cfg(feature = "events-http")]
+    pub(crate) fn set_http_counters(&self, counters: Arc<HttpCounters>) {
+        self.http.set(counters).ok();
+    }
 }
 
 impl fmt::Debug for EventBus {
@@ -733,6 +780,7 @@ impl EventBus {
             text_max,
             capacity,
             next_seq: AtomicU64::new(0),
+            http: std::sync::OnceLock::new(),
         }
     }
 
@@ -826,23 +874,7 @@ impl EventBus {
 
     /// The event of `row` for the transition `kind` of query `row`, with its next `seq`.
     pub(crate) fn make(&self, row: &mut QueryRow, kind: Transition) -> EngineEvent {
-        // One counter for the bus: an operation id reused by a later execution never repeats a `seq`.
-        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
-        row.event_seq = seq + 1;
-        let query = QueryRef {
-            query_id: row.id.clone(),
-            session_id: row.session_id.clone(),
-            principal: row.principal.clone(),
-            delegated_by: row.delegated_by.clone(),
-            actor: row.actor.clone(),
-            compute_id: self.compute_id.clone(),
-            trace_id: row.trace_id.clone(),
-            tags: row.tags.clone(),
-            stage_id: None,
-            task_id: None,
-            attempt: None,
-            worker_id: None,
-        };
+        let (seq, query) = self.next(row);
         let kind = match kind {
             Transition::Submitted => QueryEventKind::Submitted {
                 statement_class: row.statement_class.map(str::to_owned),
@@ -871,6 +903,57 @@ impl EventBus {
                 result_cache_hit: row.result_cache_hit,
             })),
         };
+        Self::envelope(seq, query, kind)
+    }
+
+    /// The `progress` event of the running query `row`: its usage so far. Rows and files read and
+    /// rows written are counted when operators end, so they are not known yet.
+    pub(crate) fn progress(&self, row: &mut QueryRow, live: &LiveUsage) -> EngineEvent {
+        let (seq, query) = self.next(row);
+        let signed = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+        let nanos = |d: Duration| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX);
+        let counters = live.counters;
+        let spill = |n: u64| (!live.withheld).then_some(signed(n));
+        let usage = UsageRecord {
+            kind: UsageKind::Progress,
+            workload_class: live.workload_class.map(str::to_owned),
+            wall_ns: counters.elapsed.map(nanos),
+            cpu_ns: Some(nanos(counters.busy)),
+            bytes_scanned: live.bytes_read.map(signed),
+            bytes_written: Some(signed(live.bytes_written)),
+            bytes_by_location: live.bytes_by_location.clone(),
+            files_written: Some(signed(live.files_written)),
+            spill_bytes: spill(counters.spill_bytes),
+            spill_files: spill(counters.spill_files),
+            peak_memory_bytes: Some(signed(counters.peak_memory)),
+            ..self.usage(row, seq)
+        };
+        Self::envelope(seq, query, QueryEventKind::Progress(usage))
+    }
+
+    /// The next `seq` of `row`, and what names its query.
+    fn next(&self, row: &mut QueryRow) -> (u64, QueryRef) {
+        // One counter for the bus: an operation id reused by a later execution never repeats a `seq`.
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        row.event_seq = seq + 1;
+        let query = QueryRef {
+            query_id: row.id.clone(),
+            session_id: row.session_id.clone(),
+            principal: row.principal.clone(),
+            delegated_by: row.delegated_by.clone(),
+            actor: row.actor.clone(),
+            compute_id: self.compute_id.clone(),
+            trace_id: row.trace_id.clone(),
+            tags: row.tags.clone(),
+            stage_id: None,
+            task_id: None,
+            attempt: None,
+            worker_id: None,
+        };
+        (seq, query)
+    }
+
+    fn envelope(seq: u64, query: QueryRef, kind: QueryEventKind) -> EngineEvent {
         EngineEvent::Query(QueryEvent {
             version: SCHEMA_VERSION,
             seq,
@@ -902,6 +985,7 @@ impl EventBus {
             rows_read: row.rows_read,
             files_read: row.files_read,
             bytes_written: row.bytes_written,
+            bytes_by_location: row.bytes_by_location.clone(),
             rows_written: row.rows_written,
             files_written: row.files_written,
             spill_bytes: row.spill_bytes,
@@ -977,6 +1061,39 @@ fn cut(text: &str, max: usize) -> String {
     text[..end].to_owned()
 }
 
+/// The path of segment `n` under `prefix`: `<prefix>.<n:06>.jsonl`.
+pub(crate) fn segment_file(prefix: &std::path::Path, n: u64) -> PathBuf {
+    let mut name = prefix.as_os_str().to_owned();
+    name.push(format!(".{n:06}.jsonl"));
+    PathBuf::from(name)
+}
+
+/// The segment numbers on disk under `prefix`, ascending.
+pub(crate) fn list_segments(prefix: &std::path::Path) -> std::io::Result<Vec<u64>> {
+    let (Some(dir), Some(stem)) = (prefix.parent(), prefix.file_name()) else {
+        return Ok(Vec::new());
+    };
+    let dir = if dir.as_os_str().is_empty() {
+        std::path::Path::new(".")
+    } else {
+        dir
+    };
+    let head = format!("{}.", stem.to_string_lossy());
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if let Some(n) = name
+            .strip_prefix(&head)
+            .and_then(|r| r.strip_suffix(".jsonl"))
+            .and_then(|r| r.parse::<u64>().ok())
+        {
+            found.push(n);
+        }
+    }
+    found.sort_unstable();
+    Ok(found)
+}
+
 /// A sink that appends one JSON document per line to `<prefix>.<n>.jsonl`, moving to the next segment past
 /// `max_bytes` and keeping the newest `max_files`. A segment is complete lines only; a failed write is
 /// logged and counted in [`JsonLinesSink::failures`], never raised.
@@ -1020,36 +1137,13 @@ impl JsonLinesSink {
     }
 
     fn segment_path(&self, n: u64) -> PathBuf {
-        let mut name = self.prefix.as_os_str().to_owned();
-        name.push(format!(".{n:06}.jsonl"));
-        PathBuf::from(name)
+        segment_file(&self.prefix, n)
     }
 
     /// The segment numbers on disk under the prefix, ascending. A directory that cannot be listed is an
     /// error, not an empty list. Names are matched lossily so a non-UTF-8 prefix still finds its segments.
     fn existing_segments(&self) -> std::io::Result<Vec<u64>> {
-        let (Some(dir), Some(stem)) = (self.prefix.parent(), self.prefix.file_name()) else {
-            return Ok(Vec::new());
-        };
-        let dir = if dir.as_os_str().is_empty() {
-            std::path::Path::new(".")
-        } else {
-            dir
-        };
-        let head = format!("{}.", stem.to_string_lossy());
-        let mut found = Vec::new();
-        for entry in std::fs::read_dir(dir)? {
-            let name = entry?.file_name().to_string_lossy().into_owned();
-            if let Some(n) = name
-                .strip_prefix(&head)
-                .and_then(|r| r.strip_suffix(".jsonl"))
-                .and_then(|r| r.parse::<u64>().ok())
-            {
-                found.push(n);
-            }
-        }
-        found.sort_unstable();
-        Ok(found)
+        list_segments(&self.prefix)
     }
 
     fn open_next(&self, state: &mut JsonState) -> std::io::Result<()> {
@@ -1171,6 +1265,9 @@ impl EventSink for JsonLinesSink {
         }
     }
 }
+
+#[cfg(feature = "events-http")]
+pub(crate) mod http;
 
 #[cfg(test)]
 mod tests;

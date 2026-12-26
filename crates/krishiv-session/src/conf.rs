@@ -172,8 +172,29 @@ const UNSUPPORTED_CHAR_VARCHAR_SWITCHES: &[(&str, &str)] = &[
 pub(crate) fn check_pairs(pairs: &[(String, String)]) -> Result<(), KrishivError> {
     pairs.iter().try_for_each(|(k, v)| {
         refuse_unsupported_switch(k, v)?;
-        check_time_zone(k, v)
+        check_time_zone(k, v)?;
+        check_progress_interval(k, v)
     })
+}
+
+/// `INVALID_CONF_VALUE.REQUIREMENT` for a progress interval between zero and one second
+/// (EN-B2: sampling every query that often costs more than the samples are worth).
+fn check_progress_interval(key: &str, value: &str) -> Result<(), KrishivError> {
+    let entry = &krishiv_common::config::EVENTS_PROGRESS_INTERVAL;
+    if key != entry.key {
+        return Ok(());
+    }
+    match entry.parse(key, value)?.as_duration() {
+        Some(d) if !d.is_zero() && d < std::time::Duration::from_secs(1) => {
+            Err(InvalidConfValueRequirement {
+                conf_name: key.to_owned(),
+                conf_value: value.to_owned(),
+                conf_requirement: "The value must be 0 or at least 1s.".to_owned(),
+            }
+            .into())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// `INVALID_CONF_VALUE.TIME_ZONE` when `key` is a time zone setting (its

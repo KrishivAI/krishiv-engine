@@ -193,6 +193,8 @@ pub(crate) struct PlanningClock {
     /// the reads of its analysis and planning (schema inference, footers, distinct-value samples)
     /// count, and a later run of the same analysis does not count them again.
     bytes_counted: std::sync::atomic::AtomicU64,
+    /// The same counts per storage location.
+    locations_counted: std::sync::Mutex<Vec<krishiv_io::LocationBytes>>,
 }
 
 impl PlanningClock {
@@ -213,6 +215,24 @@ impl PlanningClock {
     pub(crate) fn bytes_counted(&self) -> u64 {
         self.bytes_counted
             .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// The per-location counts at [`Self::bytes_counted`].
+    pub(crate) fn locations_counted(&self) -> Vec<krishiv_io::LocationBytes> {
+        self.locations_counted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// A run counted the env's reads per location up to `counted`.
+    pub(crate) fn count_locations(&self, counted: &[krishiv_io::LocationBytes]) {
+        let mut all = self
+            .locations_counted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // As `count_bytes`: two runs of one analysis may report out of order.
+        krishiv_io::LocationBytes::keep_larger(&mut all, counted);
     }
 
     /// A run counted the env's reads up to `read` bytes.

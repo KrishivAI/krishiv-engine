@@ -48,6 +48,8 @@ use crate::store::{InMemoryCatalogStore, Warehouse};
 /// # Ok::<(), krishiv_common::error::KrishivError>(())
 /// ```
 pub struct EngineRuntime {
+    /// Sends `progress` events; before `history`, so it stops before the event sinks do.
+    _sampler: Option<crate::progress::Sampler>,
     /// The configuration the runtime was built with, as given: every session
     /// of the runtime starts from it, and its runtime-owned keys are fixed.
     pairs: Vec<(String, String)>,
@@ -451,7 +453,11 @@ impl EngineRuntime {
             }
             None => None,
         };
-        let events = Arc::new(Self::event_bus(&config, sinks));
+        let events = Arc::new(Self::event_bus(&config, sinks)?);
+        let interval = config
+            .get(&krishiv_common::config::EVENTS_PROGRESS_INTERVAL)
+            .and_then(krishiv_common::config::ConfigValue::as_duration)
+            .filter(|d| !d.is_zero() && events.is_active());
         let results = if private {
             Arc::clone(crate::result_cache::global())
         } else {
@@ -476,6 +482,8 @@ impl EngineRuntime {
         let admission = resource_groups
             .clone()
             .map(|g| g as Arc<dyn crate::admission::AdmissionController>);
+        let history = Arc::new(QueryHistory::new(capacity).with_events(events));
+        let sampler = interval.and_then(|d| crate::progress::Sampler::start(&history, d));
         let runtime = Self {
             pairs,
             config: Arc::new(config),
@@ -488,7 +496,8 @@ impl EngineRuntime {
             query_index: AtomicU64::new(0),
             session_seq: AtomicU64::new(0),
             draining: AtomicBool::new(false),
-            history: Arc::new(QueryHistory::new(capacity).with_events(events)),
+            history: Arc::clone(&history),
+            _sampler: sampler,
             profile_history,
             catalog_store: Arc::new(InMemoryCatalogStore::with_hub(Arc::clone(&invalidation))),
             invalidation,
@@ -995,7 +1004,7 @@ impl EngineRuntime {
     fn event_bus(
         config: &Config,
         sinks: Vec<Arc<dyn crate::events::EventSink>>,
-    ) -> crate::events::EventBus {
+    ) -> Result<crate::events::EventBus, KrishivError> {
         use krishiv_common::config as c;
         let bus = crate::events::EventBus::new(
             config
@@ -1032,10 +1041,43 @@ impl EngineRuntime {
                     .unwrap_or(8),
             )));
         }
+        Self::register_http_sender(config, &bus)?;
         for sink in sinks {
             bus.register(sink);
         }
-        bus
+        Ok(bus)
+    }
+
+    /// The HTTP sender of the event file, registered after the file sink so the bus flushes the file first.
+    #[cfg(feature = "events-http")]
+    fn register_http_sender(
+        config: &Config,
+        bus: &crate::events::EventBus,
+    ) -> Result<(), KrishivError> {
+        if let Some(settings) = crate::events::http::Settings::from_config(config)? {
+            let sink = crate::events::http::HttpSink::start(settings)?;
+            bus.set_http_counters(Arc::clone(sink.counters()));
+            bus.register(Arc::new(sink));
+        }
+        Ok(())
+    }
+
+    /// Without the `events-http` feature an enabled sender is a startup error, never silently off.
+    #[cfg(not(feature = "events-http"))]
+    fn register_http_sender(
+        config: &Config,
+        _bus: &crate::events::EventBus,
+    ) -> Result<(), KrishivError> {
+        if krishiv_common::experimental::is_enabled(config, "events.http") {
+            return Err(KrishivError::from(
+                krishiv_common::error::KrishivInvalidConfigValue {
+                    value: "'true'".to_owned(),
+                    key: "\"krishiv.experimental.events.http\"".to_owned(),
+                    reason: "this build has no `events-http` feature".to_owned(),
+                },
+            ));
+        }
+        Ok(())
     }
 
     /// Registers the engine gauges on the runtime's registry: closures over
@@ -1053,6 +1095,29 @@ impl EngineRuntime {
             let events = Arc::clone(self.history.events());
             metrics.add_gauge("krishiv.events.dropped", Vec::new(), move || {
                 Some(events.dropped_total())
+            })?;
+        }
+        if let Some(http) = self.history.events().http_counters() {
+            use std::sync::atomic::Ordering::Relaxed;
+            let c = Arc::clone(http);
+            metrics.add_gauge("krishiv.events.http.sent", Vec::new(), move || {
+                Some(c.sent.load(Relaxed))
+            })?;
+            let c = Arc::clone(http);
+            metrics.add_gauge("krishiv.events.http.rejected", Vec::new(), move || {
+                Some(c.rejected.load(Relaxed))
+            })?;
+            let c = Arc::clone(http);
+            metrics.add_gauge("krishiv.events.http.lost_segments", Vec::new(), move || {
+                Some(c.lost_segments.load(Relaxed))
+            })?;
+            let c = Arc::clone(http);
+            metrics.add_gauge("krishiv.events.http.lag_bytes", Vec::new(), move || {
+                Some(c.lag_bytes.load(Relaxed))
+            })?;
+            let c = Arc::clone(http);
+            metrics.add_gauge("krishiv.events.http.last_success", Vec::new(), move || {
+                Some(c.last_success_ms.load(Relaxed))
             })?;
         }
         {
@@ -1150,6 +1215,26 @@ mod tests {
     use krishiv_exec::{ExecConfig, QueryContext, QueryId, WorkloadClass};
 
     use super::*;
+
+    /// An interval of `0` starts no sampling thread, though the events have a reader.
+    #[test]
+    fn a_progress_interval_of_zero_starts_no_sampler() {
+        struct Sink;
+        impl crate::events::EventSink for Sink {
+            fn name(&self) -> &str {
+                "sink"
+            }
+            fn deliver(&self, _: &[Arc<crate::events::EngineEvent>]) {}
+        }
+        for (interval, sampling) in [("0", false), ("1s", true)] {
+            let rt = EngineRuntime::builder()
+                .event_sink(Arc::new(Sink))
+                .config("krishiv.events.progressInterval", interval)
+                .build()
+                .unwrap();
+            assert_eq!(rt._sampler.is_some(), sampling, "{interval}");
+        }
+    }
 
     /// A query attached after its session closed is refused, and a
     /// cancellation that arrives between a query's row and its context is

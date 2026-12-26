@@ -233,6 +233,12 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &EVENTS_FILE_MAX_FILES,
     &EVENTS_TEXT_MAX_BYTES,
     &EVENTS_QUEUE_CAPACITY,
+    &EVENTS_PROGRESS_INTERVAL,
+    &EXPERIMENTAL_EVENTS_HTTP,
+    &EVENTS_HTTP_ENDPOINT,
+    &EVENTS_HTTP_TOKEN_FILE,
+    &EVENTS_HTTP_CA_FILE,
+    &EVENTS_HTTP_KINDS,
     &ADVISOR_ENABLED,
     &ADVISOR_SPILL_MIN_PERCENT,
     &ADVISOR_SPILL_MIN_BYTES,
@@ -904,6 +910,78 @@ pub static EVENTS_TEXT_MAX_BYTES: ConfigEntry = ConfigEntry {
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.3.0",
+    spark_alias: None,
+};
+
+/// How often a running query reports its usage so far (EN-B2).
+pub static EVENTS_PROGRESS_INTERVAL: ConfigEntry = ConfigEntry {
+    key: "krishiv.events.progressInterval",
+    value_type: ValueType::Duration,
+    default: Some(ConfigValue::Duration(Duration::from_secs(10))),
+    doc: "How often each running query sends a `progress` event with its usage so far to the query event sinks. `0` sends none; other values below `1s` are refused. Without an event sink nothing is sampled.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// Experimental: the HTTP sender of usage records (EN-B1). The settings are `krishiv.events.http.*`.
+pub static EXPERIMENTAL_EVENTS_HTTP: ConfigEntry = ConfigEntry {
+    key: "krishiv.experimental.events.http",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Experimental: post the query events of the event file to the HTTP endpoint `krishiv.events.http.endpoint`. Needs `krishiv.events.file.path` and the `events-http` feature. The wire contract may change before this key is promoted.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// Endpoint of the HTTP sender (EN-B1).
+pub static EVENTS_HTTP_ENDPOINT: ConfigEntry = ConfigEntry {
+    key: "krishiv.events.http.endpoint",
+    value_type: ValueType::String,
+    default: None,
+    doc: "Experimental (needs `krishiv.experimental.events.http`): the full URL the event file's lines are posted to. `https` only, except `http` to a loopback address; a URL with user-info is refused.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// Token file of the HTTP sender (EN-B1).
+pub static EVENTS_HTTP_TOKEN_FILE: ConfigEntry = ConfigEntry {
+    key: "krishiv.events.http.tokenFile",
+    value_type: ValueType::String,
+    default: None,
+    doc: "Experimental: a file holding the bearer token of the HTTP sender; read again for each request. Required with the endpoint.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// CA roots of the HTTP sender (EN-B1).
+pub static EVENTS_HTTP_CA_FILE: ConfigEntry = ConfigEntry {
+    key: "krishiv.events.http.caFile",
+    value_type: ValueType::String,
+    default: None,
+    doc: "Experimental: a PEM file of root certificates. When set, only these are trusted by the HTTP sender.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// Which events the HTTP sender posts (EN-B1).
+pub static EVENTS_HTTP_KINDS: ConfigEntry = ConfigEntry {
+    key: "krishiv.events.http.kinds",
+    value_type: ValueType::String,
+    default: Some(ConfigValue::String(Cow::Borrowed("usage"))),
+    doc: "Experimental: `usage` posts the `finished`, `cancelled` and `progress` events; `all` posts every event.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
     spark_alias: None,
 };
 

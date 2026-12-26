@@ -3874,7 +3874,9 @@ What is not carried: error messages and credentials (the error *class* only), an
 the text is always masked (`krishiv_sql::mask_literals`), whatever `krishiv.system.queryText.literals`
 says for `system.queries`, then cut to `krishiv.events.textMaxBytes`.
 
-Not built yet (design §6, §3.2, §4.2): `Progress` samples, `AuditEvent`s, the OTLP logs sink, `reads` /
+A running query also sends `Progress` usage samples (EN-B2, the `progress` module).
+
+Not built yet (design §6, §3.2, §4.2): `AuditEvent`s, the OTLP logs sink, `reads` /
 `writes` / `profile` on a finished query, store request counters in the usage record.
 
 ```rust
@@ -4823,7 +4825,8 @@ combines those records (one, with `worker_id` `None`, in-process) member by memb
 and `spill_files` are summed; `peak_memory_bytes`, `wall_ns` and `queued_ns` take the maximum (a peak and
 two times of the whole query, which workers' records overlap); `window_start_ms` takes the minimum and
 `window_end_ms` the maximum; `record_id` is per record (the query's key is `(session_id, query_id)`), and
-every other member is the same in all of a query's records. A null member counts as absent. The end
+every other member is the same in all of a query's records. `bytes_by_location` entries with the same
+`location`, `cloud` and `region` add up (and are folded again past [`krishiv_io::MAX_LOCATIONS`]). A null member counts as absent. The end
 figures are the usage of a `Finished` event or of a `Cancelled` one, whichever ended the query.
 
 ```rust
@@ -4848,6 +4851,7 @@ pub struct UsageRecord {
     pub rows_read: Option<i64>,
     pub files_read: Option<i64>,
     pub bytes_written: Option<i64>,
+    pub bytes_by_location: Vec<LocationBytes>,
     pub rows_written: Option<i64>,
     pub files_written: Option<i64>,
     pub spill_bytes: Option<i64>,
@@ -4881,6 +4885,7 @@ pub struct UsageRecord {
 | `rows_read` | `Option<i64>` | Rows its scans produced. |
 | `files_read` | `Option<i64>` | Files its scans opened. |
 | `bytes_written` | `Option<i64>` | Bytes it wrote. |
+| `bytes_by_location` | `Vec<LocationBytes>` | What `bytes_scanned` and `bytes_written` moved, per storage location; at most<br>[`krishiv_io::MAX_LOCATIONS`] named entries and one for the rest. Block-cache hits and<br>shuffle are not included. |
 | `rows_written` | `Option<i64>` | Rows its write sinks took. |
 | `files_written` | `Option<i64>` | Files it wrote. |
 | `spill_bytes` | `Option<i64>` | Bytes spilled. |
@@ -5564,6 +5569,14 @@ How long dropping a bus waits for each sink to drain.
 
 ```rust
 pub const SHUTDOWN_FLUSH: std::time::Duration = _;
+```
+
+### Re-exports
+
+#### Re-export `LocationBytes`
+
+```rust
+pub use krishiv_io::LocationBytes;
 ```
 
 ## Module `functions`

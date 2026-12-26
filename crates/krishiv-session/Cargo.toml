@@ -60,6 +60,7 @@ opentelemetry-proto = { workspace = true, optional = true, features = ["gen-toni
 opentelemetry_sdk = { workspace = true, optional = true, features = ["trace"] }
 tracing-opentelemetry = { workspace = true, optional = true }
 prost = { workspace = true, optional = true, features = ["std"] }
+chrono = { workspace = true, optional = true, features = ["alloc"] }
 reqwest = { workspace = true, optional = true, features = ["blocking", "rustls"] }
 # Server TLS (P3-T002 PR-14c; design §3.5): rustls on the aws-lc-rs provider, never OpenSSL.
 rustls = { workspace = true, optional = true, features = ["aws_lc_rs", "std", "tls12"] }
@@ -122,6 +123,10 @@ telemetry-otlp = [
     "dep:tracing-opentelemetry",
     "dep:tracing-subscriber",
 ]
+
+# EN-B1 (experimental): the HTTP sender of the event file (`events/http.rs`), over the reqwest + rustls the OIDC and OTLP
+# features already use. Not in any release feature list until the receiving route exists.
+events-http = ["dep:chrono", "dep:reqwest", "dep:url"]
 
 # Structured JSON logs with the query's ids and a per-callsite rate limit (`logging.rs`).
 telemetry-logs = [

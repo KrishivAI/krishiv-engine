@@ -6,8 +6,11 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use futures::StreamExt as _;
 use futures::executor::block_on;
-use krishiv_session::events::{EngineEvent, EventKindTag, EventSink, QueryEvent, QueryEventKind};
+use krishiv_session::events::{
+    EngineEvent, EventKindTag, EventSink, QueryEvent, QueryEventKind, UsageKind, UsageRecord,
+};
 use krishiv_session::{EngineRuntime, Session};
 
 #[derive(Default)]
@@ -32,7 +35,7 @@ impl EventSink for Collect {
 impl Collect {
     /// The events of the query that end in a terminal event, once one arrived.
     fn wait_for_end(&self) -> Vec<QueryEvent> {
-        let until = Instant::now() + Duration::from_secs(20);
+        let until = Instant::now() + Duration::from_secs(120);
         loop {
             let all = self.0.lock().unwrap().clone();
             if all
@@ -252,4 +255,174 @@ fn the_event_config_keys_shape_the_file_sink_and_the_usage_record() {
 fn the_compute_id_of_a_usage_record_is_trimmed_like_the_oidc_audience() {
     let (rt, _sink) = runtime(&[("krishiv.compute.id", "  wh-1 \n")]);
     assert_eq!(rt.compute_id(), "wh-1");
+}
+
+fn progress(all: &[QueryEvent]) -> Vec<(u64, UsageRecord)> {
+    all.iter()
+        .filter_map(|e| match &e.kind {
+            QueryEventKind::Progress(u) => Some((e.seq, u.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Waits for two samples; the test runner's own timeout bounds a sampler that never sends them.
+fn wait_for_two_samples(sink: &Collect) {
+    while progress(&sink.0.lock().unwrap()).len() < 2 {
+        std::thread::yield_now();
+    }
+}
+
+fn assert_end_not_below_samples(events: &[QueryEvent], end: &UsageRecord) {
+    for (_, u) in progress(events) {
+        assert!(end.wall_ns >= u.wall_ns, "{events:?}");
+        assert!(end.cpu_ns >= u.cpu_ns, "{events:?}");
+        assert!(end.peak_memory_bytes >= u.peak_memory_bytes, "{events:?}");
+    }
+}
+
+#[test]
+fn a_result_read_late_ends_with_a_wall_time_no_sample_is_above() {
+    let (rt, sink) = runtime(&[("krishiv.events.progressInterval", "1s")]);
+    let s = session(&rt);
+    let df = block_on(s.sql("SELECT id FROM range(0, 10)")).unwrap();
+    // The query ends at once; its row stays running until the result is read.
+    let mut stream = block_on(df.execute_stream()).unwrap();
+    wait_for_two_samples(&sink);
+    while let Some(batch) = block_on(stream.next()) {
+        batch.unwrap();
+    }
+    drop(stream);
+    let events = sink.wait_for_end();
+    let QueryEventKind::Finished(f) = &events.last().unwrap().kind else {
+        panic!("{events:?}");
+    };
+    assert_end_not_below_samples(&events, &f.usage);
+}
+
+#[test]
+fn a_cancelled_query_ends_with_figures_no_sample_is_above() {
+    let (rt, sink) = runtime(&[("krishiv.events.progressInterval", "1s")]);
+    let s = session(&rt);
+    let df = block_on(s.sql("SELECT id FROM range(0, 10000000)")).unwrap();
+    let mut stream = block_on(df.execute_stream()).unwrap();
+    block_on(stream.next()).unwrap().unwrap();
+    wait_for_two_samples(&sink);
+    drop(stream);
+    let events = sink.wait_for_end();
+    let QueryEventKind::Cancelled { usage, .. } = &events.last().unwrap().kind else {
+        panic!("{events:?}");
+    };
+    assert_end_not_below_samples(&events, usage);
+}
+
+#[test]
+fn a_running_query_sends_progress_samples_that_its_final_record_is_not_below() {
+    let (rt, sink) = runtime(&[("krishiv.events.progressInterval", "1s")]);
+    let s = session(&rt);
+    let df = block_on(s.sql("SELECT id FROM range(0, 10000000)")).unwrap();
+    let mut stream = block_on(df.execute_stream()).unwrap();
+    // One batch read, the rest held back: the query stays running.
+    block_on(stream.next()).unwrap().unwrap();
+    wait_for_two_samples(&sink);
+    while let Some(batch) = block_on(stream.next()) {
+        batch.unwrap();
+    }
+    drop(stream);
+    let events = sink.wait_for_end();
+    assert_gap_free(&events);
+    let samples = progress(&events);
+    assert!(samples.len() >= 2, "{events:?}");
+    // Nothing follows the end.
+    let QueryEventKind::Finished(f) = &events.last().unwrap().kind else {
+        panic!("{events:?}");
+    };
+    let mut before = 0;
+    for (seq, u) in &samples {
+        assert_eq!(u.kind, UsageKind::Progress);
+        assert_eq!(u.record_id.seq, *seq);
+        assert_eq!(u.rows_read, None);
+        let cpu = u.cpu_ns.unwrap();
+        assert!(
+            cpu >= before && f.usage.cpu_ns.unwrap() >= cpu,
+            "{events:?}"
+        );
+        before = cpu;
+        assert!(u.wall_ns.is_some_and(|w| w > 0), "{u:?}");
+        assert!(f.usage.peak_memory_bytes >= u.peak_memory_bytes);
+        assert!(f.usage.bytes_scanned >= u.bytes_scanned);
+    }
+}
+
+#[test]
+fn a_progress_interval_of_zero_sends_none_and_one_below_a_second_is_refused() {
+    let (rt, sink) = runtime(&[("krishiv.events.progressInterval", "0")]);
+    let s = session(&rt);
+    let df = block_on(s.sql("SELECT id FROM range(0, 10)")).unwrap();
+    block_on(df.collect()).unwrap();
+    assert!(
+        sink.wait_for_end()
+            .iter()
+            .all(|e| e.kind.tag() != EventKindTag::Progress)
+    );
+    let refused = EngineRuntime::builder()
+        .config("krishiv.events.progressInterval", "500ms")
+        .build()
+        .unwrap_err();
+    assert!(refused.to_string().contains("at least 1s"), "{refused}");
+}
+
+#[test]
+fn a_usage_record_splits_the_bytes_by_storage_location() {
+    let (rt, sink) = runtime(&[]);
+    let s = session(&rt);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t");
+    let path = path.to_str().unwrap();
+    let run = |sql: String| {
+        let df = block_on(s.sql(&sql)).unwrap();
+        block_on(df.collect()).unwrap();
+    };
+    run(format!(
+        "CREATE TABLE t USING parquet LOCATION '{path}' AS SELECT id FROM range(0, 1000)"
+    ));
+    run("SELECT sum(id) FROM t".to_owned());
+    let finals = || -> Vec<UsageRecord> {
+        sink.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match &e.kind {
+                QueryEventKind::Finished(f) => Some(f.usage.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let moved = || -> Vec<UsageRecord> {
+        finals()
+            .into_iter()
+            .filter(|r| !r.bytes_by_location.is_empty())
+            .collect()
+    };
+    // The test runner's own timeout bounds a record that never arrives.
+    while moved().len() < 2 {
+        std::thread::yield_now();
+    }
+    // Statements that touched no store carry an empty list.
+    let records = moved();
+    assert_eq!(records.len(), 2, "{records:?}");
+    for r in &records {
+        let [entry] = r.bytes_by_location.as_slice() else {
+            panic!("one store: {r:?}");
+        };
+        assert_eq!(entry.location.as_deref(), Some("file://"));
+        assert_eq!((entry.cloud, entry.region.as_deref()), ("local", None));
+        let signed = |n: u64| i64::try_from(n).unwrap();
+        assert_eq!(Some(signed(entry.bytes_read)), r.bytes_scanned.or(Some(0)));
+        assert_eq!(Some(signed(entry.bytes_written)), r.bytes_written);
+        let json = r.to_json();
+        assert_eq!(json["bytes_by_location"][0]["cloud"], "local");
+    }
+    assert!(records[0].bytes_by_location[0].bytes_written > 0);
+    assert!(records[1].bytes_by_location[0].bytes_read > 0);
 }

@@ -1121,6 +1121,7 @@ pub fn krishiv_session::egress::egress_policy(&krishiv_common::config::Config, i
 pub fn krishiv_session::egress::egress_proxy(&krishiv_common::config::Config) -> core::option::Option<alloc::string::String>
 pub fn krishiv_session::egress::store_scope(&alloc::sync::Arc<krishiv_store::egress::EgressPolicy>, &krishiv_common::config::Config) -> core::result::Result<krishiv_store::egress::EgressScope, krishiv_common::error::KrishivError>
 pub mod krishiv_session::events
+pub use krishiv_session::events::LocationBytes
 #[non_exhaustive] pub enum krishiv_session::events::EngineEvent
 pub krishiv_session::events::EngineEvent::Query(krishiv_session::events::QueryEvent)
 impl krishiv_session::events::EngineEvent
@@ -1279,6 +1280,7 @@ impl core::marker::Copy for krishiv_session::events::SchemaVersion
 impl core::marker::StructuralPartialEq for krishiv_session::events::SchemaVersion
 #[non_exhaustive] pub struct krishiv_session::events::UsageRecord
 pub krishiv_session::events::UsageRecord::actor: core::option::Option<alloc::string::String>
+pub krishiv_session::events::UsageRecord::bytes_by_location: alloc::vec::Vec<krishiv_io::io::location::LocationBytes>
 pub krishiv_session::events::UsageRecord::bytes_scanned: core::option::Option<i64>
 pub krishiv_session::events::UsageRecord::bytes_written: core::option::Option<i64>
 pub krishiv_session::events::UsageRecord::compute_id: alloc::string::String
