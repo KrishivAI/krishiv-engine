@@ -10,7 +10,14 @@ publish = false
 
 [features]
 # `KafkaSourceFactory`: `readStream.format("kafka")` on the session's stream source registry (design 0.4-S9).
-session = ["dep:krishiv-session"]
+# The engine crates are for the factory alone; the source itself is built on the connector SDK.
+session = [
+  "dep:krishiv-common",
+  "dep:krishiv-exec",
+  "dep:krishiv-session",
+  "dep:krishiv-stream",
+  "dep:krishiv-types",
+]
 
 [dependencies]
 arrow-array.workspace = true
@@ -18,18 +25,23 @@ arrow-buffer.workspace = true
 arrow-schema.workspace = true
 futures = { workspace = true, features = ["alloc"] }
 krafka.workspace = true
-krishiv-common = { path = "../krishiv-common" }
-krishiv-exec = { path = "../krishiv-exec" }
-krishiv-functions = { path = "../krishiv-functions" }
+krishiv-common = { path = "../krishiv-common", optional = true }
+krishiv-connector-sdk = { path = "../krishiv-connector-sdk" }
+krishiv-exec = { path = "../krishiv-exec", optional = true }
 krishiv-session = { path = "../krishiv-session", features = ["streaming"], optional = true }
-krishiv-stream = { path = "../krishiv-stream" }
-krishiv-types = { path = "../krishiv-types" }
+krishiv-stream = { path = "../krishiv-stream", optional = true }
+krishiv-types = { path = "../krishiv-types", optional = true }
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
 krafka = { workspace = true, features = ["test-broker"] }
+krishiv-common = { path = "../krishiv-common" }
+krishiv-exec = { path = "../krishiv-exec" }
+krishiv-memory = { path = "../krishiv-memory" }
+krishiv-stream = { path = "../krishiv-stream" }
+krishiv-types = { path = "../krishiv-types" }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
 
 [[test]]

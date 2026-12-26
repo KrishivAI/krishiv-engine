@@ -19,6 +19,7 @@ krishiv-udf-sandbox = 1
 krishiv-kernels = 2
 krishiv-functions = 2
 krishiv-io = 2
+krishiv-ext-package = 2
 krishiv-sql = 3
 krishiv-plan = 3
 krishiv-optimizer = 3

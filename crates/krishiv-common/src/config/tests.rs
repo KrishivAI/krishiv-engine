@@ -6,6 +6,7 @@ use std::time::Duration;
 use super::*;
 use crate::error::ErrorClass;
 
+mod extensions;
 mod handled_booleans;
 mod readiness;
 mod spark_value_errors;

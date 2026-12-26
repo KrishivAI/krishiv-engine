@@ -22,9 +22,30 @@ use krafka::error::ErrorCode;
 use krafka::testing::{ApiKey, Control, FakeBroker, Fault, FaultHandle};
 use krafka::{Kafka, Record};
 use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_connectors_kafka::KafkaSource;
+use krishiv_connector_sdk::Options;
+use krishiv_stream::connector::{ConnectorSource, stream_context};
 use krishiv_stream::{ReadLimit, SplitEvent, SplitReader, StreamSource};
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
+
+/// The Kafka source as the engine runs it: through the connector adapter.
+struct KafkaSource {
+    kafka: Arc<krishiv_connectors_kafka::KafkaSource>,
+    engine: ConnectorSource,
+}
+
+impl KafkaSource {
+    fn data_lost(&self) -> bool {
+        self.kafka.data_lost()
+    }
+}
+
+impl std::ops::Deref for KafkaSource {
+    type Target = ConnectorSource;
+
+    fn deref(&self) -> &ConnectorSource {
+        &self.engine
+    }
+}
 
 fn offset(n: i64) -> SourceOffset {
     SourceOffset::new(1, &n.to_le_bytes())
@@ -47,7 +68,23 @@ fn source(broker: &FakeBroker, extra: &[(&str, &str)]) -> KafkaSource {
     for (k, v) in extra {
         options.insert((*k).to_owned(), (*v).to_owned());
     }
-    KafkaSource::try_new(SourceId(7), &options).expect("valid options")
+    let task = krishiv_exec::testing::standalone_task_context().expect("task");
+    let context = stream_context(krishiv_exec::connector::context_host(
+        Arc::clone(task.query()),
+        Arc::clone(task.executor()),
+        krishiv_memory::ConsumerHandle::register(
+            Arc::clone(task.query().pool()),
+            "connector",
+            None,
+        ),
+    ));
+    let kafka = krishiv_connectors_kafka::KafkaSource::try_new(&options, &context);
+    let kafka = Arc::new(kafka.expect("valid options"));
+    let inner = Arc::clone(&kafka) as Arc<dyn krishiv_connector_sdk::StreamSource>;
+    KafkaSource {
+        kafka,
+        engine: ConnectorSource::new(SourceId(7), "kafka", Options::new(), inner),
+    }
 }
 
 async fn kafka(broker: &FakeBroker) -> Kafka {

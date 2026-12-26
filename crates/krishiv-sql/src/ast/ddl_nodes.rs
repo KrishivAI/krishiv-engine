@@ -1843,3 +1843,54 @@ pub struct ShowDropped {
     /// Source text.
     pub span: Span,
 }
+
+/// `[FORCE] INSTALL name [FROM source] [VERSION 'v']` (ADR 0064; a Krishiv extension).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct InstallExtension {
+    /// The extension's name as written.
+    pub name: String,
+    /// `FROM ..`; none means the configured repository.
+    pub source: Option<ExtensionSource>,
+    /// `VERSION 'v'`: the version the package must have.
+    pub version: Option<String>,
+    /// `FORCE`: replaces another package installed as the same version.
+    pub force: bool,
+    /// Source text.
+    pub span: Span,
+}
+
+/// Where `INSTALL` gets a package from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ExtensionSource {
+    /// `FROM CORE`: Krishiv's own repository.
+    Core,
+    /// `FROM COMMUNITY`: the community repository.
+    Community,
+    /// `FROM '<path or URL>'`: one package file.
+    Location(String),
+}
+
+/// `LOAD [EXTENSION] {name | '<path>'}` (ADR 0064; a Krishiv extension).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LoadExtension {
+    /// What to load.
+    pub target: LoadTarget,
+    /// Source text.
+    pub span: Span,
+}
+
+/// What `LOAD` loads.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum LoadTarget {
+    /// An installed extension, by its name as written.
+    Name(String),
+    /// A package file, by its path as written.
+    Path(String),
+}
+
+/// `SHOW EXTENSIONS`: the installed extensions (ADR 0064; a Krishiv extension).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ShowExtensions {
+    /// Source text.
+    pub span: Span,
+}

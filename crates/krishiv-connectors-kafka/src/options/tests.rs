@@ -7,6 +7,12 @@ use std::collections::BTreeMap;
 use krishiv_common::error::{ErrorClass, KrishivError};
 
 use super::*;
+use crate::testing::{context, engine_error};
+
+/// The options with the services of a standalone task, and errors as the engine shows them.
+fn parse(options: &BTreeMap<String, String>) -> std::result::Result<KafkaOptions, KrishivError> {
+    KafkaOptions::parse(options, &context()).map_err(|e| engine_error(&e))
+}
 
 fn opts(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
@@ -22,7 +28,7 @@ fn base(extra: &[(&str, &str)]) -> BTreeMap<String, String> {
 }
 
 fn err(options: &BTreeMap<String, String>) -> KrishivError {
-    match KafkaOptions::parse(options) {
+    match parse(options) {
         Ok(o) => panic!("expected an error, got {o:?}"),
         Err(e) => e,
     }
@@ -38,7 +44,7 @@ fn reason(e: &KrishivError) -> String {
 
 #[test]
 fn defaults() {
-    let o = KafkaOptions::parse(&base(&[])).unwrap();
+    let o = parse(&base(&[])).unwrap();
     assert_eq!(o.strategy, Strategy::Subscribe(vec!["t".to_owned()]));
     assert_eq!(o.starting, StartingOffsets::Latest);
     assert!(o.fail_on_data_loss);
@@ -51,7 +57,7 @@ fn defaults() {
 
 #[test]
 fn options_are_case_insensitive_and_parsed() {
-    let o = KafkaOptions::parse(&opts(&[
+    let o = parse(&opts(&[
         ("KAFKA.bootstrap.servers", "h:9092"),
         ("Subscribe", " b, a ,a,, "),
         ("INCLUDEHEADERS", "TRUE"),
@@ -79,7 +85,7 @@ fn options_are_case_insensitive_and_parsed() {
 
 #[test]
 fn client_option_names_and_retries() {
-    let o = KafkaOptions::parse(&base(&[
+    let o = parse(&base(&[
         ("KAFKA.GROUP.ID", "g"),
         ("kafka.Isolation.Level", " READ_COMMITTED "),
         ("fetchOffset.numRetries", "5"),
@@ -99,7 +105,7 @@ fn client_option_names_and_retries() {
 #[test]
 fn option_names_of_any_text_are_accepted() {
     // Byte 6 is inside a character of the first; the prefix alone is no client option.
-    KafkaOptions::parse(&base(&[
+    parse(&base(&[
         ("abcde\u{e9}x", "1"),
         ("kafka.", "1"),
         ("\u{e9}", ""),
@@ -113,7 +119,7 @@ fn option_names_of_any_text_are_accepted() {
 
 #[test]
 fn assign_and_specific_offsets() {
-    let o = KafkaOptions::parse(&opts(&[
+    let o = parse(&opts(&[
         ("kafka.bootstrap.servers", "h"),
         ("assign", r#"{"b":[1,0],"a":[2,2]}"#),
         ("startingOffsets", r#"{"a":{"2":-2},"b":{"0":7,"1":-1}}"#),
@@ -273,7 +279,8 @@ fn kafka_values_are_never_shown() {
     assert!(!e.message().contains("s3cr3t"));
     assert!(e.message().contains(REDACTED));
     let e = invalid("KAFKA.sasl.jaas.config", "pw", "r");
-    assert!(!e.message().contains("pw"));
+    // The debug form has the message and every parameter.
+    assert!(!format!("{e:?}").contains("pw"));
 }
 
 #[test]
@@ -288,13 +295,13 @@ fn trigger_bounds_checks() {
         reason(&e),
         "The value of minOffsetPerTrigger(5) is higher than the maxOffsetsPerTrigger(4)."
     );
-    let o = KafkaOptions::parse(&base(&[("minOffsetsPerTrigger", "1")])).unwrap();
+    let o = parse(&base(&[("minOffsetsPerTrigger", "1")])).unwrap();
     assert_eq!(
         (o.min_offsets_per_trigger, o.max_trigger_delay),
         (Some(1), 900_000)
     );
     for (text, ms) in [("1s", 1_000), ("15m", 900_000), ("20", 20)] {
-        let o = KafkaOptions::parse(&base(&[("maxTriggerDelay", text)])).unwrap();
+        let o = parse(&base(&[("maxTriggerDelay", text)])).unwrap();
         assert_eq!(o.max_trigger_delay, ms, "{text}");
     }
     let e = err(&base(&[("maxTriggerDelay", "soon")]));
@@ -307,7 +314,7 @@ fn trigger_bounds_checks() {
 fn starting_offsets_checks() {
     let e = err(&base(&[("startingOffsetsByTimestampStrategy", "nope")]));
     assert_eq!(reason(&e), "No value found for 'NOPE'");
-    let o = KafkaOptions::parse(&base(&[("startingOffsetsByTimestampStrategy", "Latest")]));
+    let o = parse(&base(&[("startingOffsetsByTimestampStrategy", "Latest")]));
     assert_eq!(o.unwrap().starting, StartingOffsets::Latest);
     starting_timestamp_checks();
     for bad in [
@@ -327,7 +334,7 @@ fn starting_offsets_checks() {
 }
 
 fn starting_timestamp_checks() {
-    let starting = |extra: &[(&str, &str)]| KafkaOptions::parse(&base(extra)).unwrap().starting;
+    let starting = |extra: &[(&str, &str)]| parse(&base(extra)).unwrap().starting;
     // The global timestamp comes first, then the one per partition; what comes later is not read.
     assert_eq!(
         starting(&[
@@ -363,7 +370,7 @@ fn starting_timestamp_checks() {
 
 #[test]
 fn partition_cache_ttl_checks() {
-    let ttl = |v| KafkaOptions::parse(&base(&[("partition.metadata.cache.ttl.ms", v)]));
+    let ttl = |v| parse(&base(&[("partition.metadata.cache.ttl.ms", v)]));
     assert_eq!(
         ttl("250").unwrap().partition_cache_ttl,
         Some(Duration::from_millis(250))
@@ -380,7 +387,7 @@ fn partition_cache_ttl_checks() {
 
 #[test]
 fn a_pattern_matches_any_part_of_a_topic() {
-    let o = KafkaOptions::parse(&opts(&[
+    let o = parse(&opts(&[
         ("kafka.bootstrap.servers", "h"),
         ("subscribePattern", " a.c "),
     ]));
@@ -399,15 +406,15 @@ fn fail_on_data_loss_must_be_boolean() {
 
 #[test]
 fn client_errors_are_redacted() {
-    let hidden = KafkaOptions::parse(&base(&[])).unwrap().hidden;
-    let e = hidden.client_error("connect", &"password=hunter2");
+    let hidden = parse(&base(&[])).unwrap().hidden;
+    let e = engine_error(&hidden.client_error("connect", &"password=hunter2"));
     assert_eq!(e.error_class(), ErrorClass::KrishivKafkaClientError);
     assert!(!e.message().contains("hunter2"));
 }
 
 #[test]
 fn client_errors_leave_out_every_kafka_option_value() {
-    let hidden = KafkaOptions::parse(&base(&[
+    let hidden = parse(&base(&[
         (
             "kafka.bootstrap.servers",
             "canary-a.invalid:9092, canary-b.invalid:9093",
@@ -418,7 +425,7 @@ fn client_errors_leave_out_every_kafka_option_value() {
     ]))
     .unwrap()
     .hidden;
-    let shown = |text: &str| reason(&hidden.client_error("connect", &text));
+    let shown = |text: &str| reason(&engine_error(&hidden.client_error("connect", &text)));
     // krafka's text when no address resolves.
     assert_eq!(
         shown(

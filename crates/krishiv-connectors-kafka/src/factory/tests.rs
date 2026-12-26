@@ -77,9 +77,14 @@ fn the_built_source_has_the_schema_load_showed() {
         let options = options(&[("includeHeaders", headers)]);
         let shown = schema(&options).unwrap();
         let built = build(&options, DeclMode::Embedded).unwrap();
-        let arrow = built.source.schema();
-        let read: Vec<&str> = arrow.fields().iter().map(|f| f.name().as_str()).collect();
-        assert_eq!(names(&shown), read);
+        let read = built.source.schema();
+        assert_eq!(shown.fields().len(), read.fields().len());
+        for (shown, read) in shown.fields().iter().zip(read.fields()) {
+            let shown = shown
+                .data_type()
+                .to_arrow_field(shown.name(), shown.nullable());
+            assert_eq!(&shown, read.as_ref());
+        }
     }
 }
 

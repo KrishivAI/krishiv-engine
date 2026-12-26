@@ -19,6 +19,9 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
 - `context.rs`: `StreamTaskContext` (identity, generation, fixed confs, key-group range, exec `TaskContext`).
 - `operator.rs`: `StreamStateOp`, `EmitTrigger`, `EmitStep` (S0 §3.2).
 - `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1; `SplitEnd`: the unit and its split ended, S2 R3).
+- `connector.rs` (+ `connector/tests.rs`): `ConnectorSource`, a connector SDK `StreamSource` as this crate's
+  `StreamSource`: holds the `SourceId`, runs the calls on the engine's host and rebuilds registry errors;
+  `stream_context` for the connector's `open_stream` (design `0.4-sdk-cdc-kafka.md` §3).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
   `Delivery` (S0 §6.2).
 - `checkpoint_file.rs` (+ `checkpoint_file/tests.rs`): the file form of every checkpoint file (header line: kind,

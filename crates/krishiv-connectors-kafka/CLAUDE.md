@@ -6,19 +6,24 @@
 ## Purpose
 Kafka source (P4-T020) on krafka, a pure-Rust Kafka client (no librdkafka, no OpenSSL; rustls with aws-lc-rs).
 krafka is `=`-pinned (ADR 0016 update 2026-12-17: rdkafka needs OpenSSL for TLS, which is banned).
-Implements `krishiv_stream::StreamSource`: one split per topic partition (`<topic>-<partition>`), offsets as
+Implements the connector SDK's `StreamSource` (`krishiv-connector-sdk`; the engine reads it through
+`krishiv_stream::connector::ConnectorSource`): one split per topic partition (`<topic>-<partition>`), offsets as
 little-endian `i64` in a version-1 `SourceOffset`, Spark's Kafka source columns. The sink is a later task.
 `readStream.format("kafka")` reaches it through `KafkaSourceFactory` (feature `session`), registered with
 `EngineRuntimeBuilder::stream_source`; the facade feature `kafka` re-exports this crate. No server, CLI or Python entry yet.
 
 ## Layout
 - `src/lib.rs` crate root and re-exports.
+- `src/connector.rs` `KafkaConnector`: the SDK `Connector` named `kafka`; it opens streams only.
+- `src/error.rs` the crate's error constructors: an SDK `ConnectorError` with a registry class, its SQLSTATE and the
+  message parameters, from which the engine rebuilds the same registry error.
+- `src/testing.rs` (tests only) a `StreamContext` over the engine's host, and an SDK error as the engine reports it.
 - `src/options.rs` Spark's Kafka source options: `subscribe`, `subscribePattern`, `assign`, `startingOffsets`,
   `startingTimestamp`, `startingOffsetsByTimestamp` (and `...Strategy`), `minOffsetsPerTrigger`, `maxTriggerDelay`,
   `maxOffsetsPerTrigger`, `minPartitions`, `maxRecordsPerPartition`, `failOnDataLoss`, `includeHeaders`,
   `fetchOffset.numRetries`, `fetchOffset.retryIntervalMs`, `kafkaConsumer.pollTimeoutMs`,
   `partition.metadata.cache.ttl.ms` (Spark 4.3's, accepted for every Spark version), `kafka.*` client keys, validated
-  with Spark's error classes. Patterns are Java regexes on `krishiv-functions`' `Find`. Tests in `src/options/tests.rs`.
+  with Spark's error classes. Patterns are Java regexes from the context (`StreamContext::java_pattern`). Tests in `src/options/tests.rs`.
 - `src/ranges.rs` Spark's `KafkaOffsetRangeCalculator`: cuts for `maxRecordsPerPartition`, then `minPartitions`. The
   latter needs all ranges of an epoch, so only `StreamSource::read_epoch_units` applies it, `read_units` does not.
 - `src/source.rs` `KafkaSource`: partition discovery (a missing topic is an error after the retries), offset
@@ -44,7 +49,10 @@ little-endian `i64` in a version-1 `SourceOffset`, Spark's Kafka source columns.
 - `tests/session.rs` (feature `session`) `readStream` to a sink over the same `FakeBroker`.
 
 ## Invariants
-- One Cargo feature, `session` (the factory; pulls in `krishiv-session`): krafka is pure Rust; exactly-once sinks per ADR 0016 when the sink lands.
+- `src/` uses no engine crate but `krishiv-connector-sdk`, except `factory.rs` (feature `session`); the others are
+  dev-dependencies.
+- One Cargo feature, `session` (the factory; pulls in `krishiv-session` and the engine crates it needs): krafka is pure
+  Rust; exactly-once sinks per ADR 0016 when the sink lands.
 - `kafka.*` option values never appear in errors (they may hold credentials).
 - Client failures are `KRISHIV_KAFKA_CLIENT_ERROR`; data loss uses Spark's `KAFKA_DATA_LOSS.*` classes.
 - `#![forbid(unsafe_code)]`.

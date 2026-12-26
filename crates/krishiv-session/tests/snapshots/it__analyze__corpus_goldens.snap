@@ -1876,3 +1876,37 @@ error KRISHIV_UNSUPPORTED_FEATURE
 "lineage":[],
 "filters":[],
 "warnings":[]}
+
+-- InstallExtension: INSTALL geo FROM '/x/geo.kext'
+{"schema_version":"krishiv.analyze.v1",
+"statement_class":"ADMIN",
+"explain":null,
+"partial":false,
+"securables":[{"kind":"system","name":["cluster"],"display":"system `cluster`","privilege":"MANAGE","columns":[]},
+  {"kind":"path","name":["file:/x/geo.kext"],"display":"path 'file:/x/geo.kext'","privilege":"SELECT","columns":[]}],
+"output_schema":[],
+"lineage":[],
+"filters":[],
+"warnings":[]}
+
+-- LoadExtension: LOAD geo
+{"schema_version":"krishiv.analyze.v1",
+"statement_class":"ADMIN",
+"explain":null,
+"partial":false,
+"securables":[{"kind":"system","name":["cluster"],"display":"system `cluster`","privilege":"MANAGE","columns":[]}],
+"output_schema":[],
+"lineage":[],
+"filters":[],
+"warnings":[]}
+
+-- ShowExtensions: SHOW EXTENSIONS
+{"schema_version":"krishiv.analyze.v1",
+"statement_class":"READ",
+"explain":null,
+"partial":false,
+"securables":[],
+"output_schema":[],
+"lineage":[],
+"filters":[],
+"warnings":[]}

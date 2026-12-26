@@ -191,21 +191,62 @@ pub fn open_arguments(
 }
 
 /// A connector's failure as a Krishiv error. The message is the connector's own text with
-/// every secret value of `options` removed (a connector may echo what it was given).
+/// every secret value of `options` removed (a connector may echo what it was given). An error the
+/// connector gave a registered class of its own, with exactly that class's parameters, keeps the
+/// class; its parameter values are scrubbed the same way.
 #[must_use]
 pub fn krishiv_error(connector: &str, options: &Options, error: &ConnectorError) -> KrishivError {
     let message = scrub(&error.message, options);
     let connector = connector.to_owned();
     match error.kind {
-        ConnectorErrorKind::Unsupported => KrishivUnsupportedFeature { feature: message }.into(),
+        ConnectorErrorKind::Unsupported => KrishivUnsupportedFeature {
+            feature: format!("{message} (connector `{connector}`)"),
+        }
+        .into(),
         ConnectorErrorKind::InvalidOption => {
             KrishivConnectorInvalidOption { connector, message }.into()
         }
         ConnectorErrorKind::NotFound => KrishivConnectorNotFound { connector, message }.into(),
         ConnectorErrorKind::Cancelled => KrishivConnectorCancelled { connector }.into(),
-        // `Io`, and a class a connector chose for itself: the text carries the detail.
+        ConnectorErrorKind::Other => {
+            let parameters: Vec<(String, String)> = error
+                .parameters
+                .iter()
+                .map(|(name, value)| (name.clone(), scrub(value, options)))
+                .collect();
+            KrishivError::from_class_name(&error.class, &parameters)
+                // A class the registry does not have: the text carries the detail.
+                .unwrap_or_else(|| KrishivConnectorIo { connector, message }.into())
+        }
+        // `Io`, and any kind the SDK adds later.
         _ => KrishivConnectorIo { connector, message }.into(),
     }
+}
+
+/// `options` as error text hides them: every value of a connector without an option schema is
+/// sensitive (ADR 0065), and so is each one its schema flags.
+#[must_use]
+pub fn error_redactions(connector: &dyn Connector, mut options: Options) -> Options {
+    let specs = connector.options();
+    let plain: Vec<(String, String)> = options
+        .keys()
+        .filter_map(|key| match options.get(key) {
+            Some(SdkValue::Plain(value))
+                if specs.as_deref().is_none_or(|specs| {
+                    specs
+                        .iter()
+                        .any(|spec| spec.sensitive && spec.name.eq_ignore_ascii_case(key))
+                }) =>
+            {
+                Some((key.to_owned(), value.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    for (key, value) in plain {
+        options.insert(&key, SdkValue::Secret(Secret::new(value)));
+    }
+    options
 }
 
 /// `text` with each non-empty secret option value replaced by `***` (a short secret may also hide
@@ -289,7 +330,7 @@ impl ConnectorResolver for ConnectorSchemas {
                 .into());
             }
             let connector = self.registry.get(name)?;
-            let opts = sdk_options(name, options)?;
+            let opts = error_redactions(&*connector, sdk_options(name, options)?);
             let user_schema = schema.map(|s| {
                 let fields: Vec<_> = s
                     .fields()
@@ -320,9 +361,39 @@ impl ConnectorResolver for ConnectorSchemas {
     }
 }
 
+/// The services a context gives connector code that runs outside a scan, such as a streaming
+/// source: the cancellation of `query`, the blocking pool of `executor` and memory charged to
+/// `consumer`. Metrics are not kept: a stream reports its own progress.
+#[must_use]
+pub fn context_host(
+    query: Arc<crate::context::QueryContext>,
+    executor: Arc<dyn crate::executor::Executor>,
+    consumer: Arc<krishiv_memory::ConsumerHandle>,
+) -> Arc<dyn krishiv_connector_sdk::ContextHost> {
+    Arc::new(scan::ReadHost {
+        query,
+        executor,
+        consumer,
+        rows: Arc::default(),
+    })
+}
+
+/// An engine error as the SDK's, for a service the engine offers a connector: [`krishiv_error`]
+/// gives the same class and parameters back when the connector returns it.
+#[must_use]
+pub fn sdk_error(error: &KrishivError) -> ConnectorError {
+    let class = error.error_class().name();
+    error.message_parameters().iter().fold(
+        ConnectorError::other(class, error.sql_state().unwrap_or("XX000"), error.message()),
+        |e, (name, value)| e.with_parameter(name, value.clone()),
+    )
+}
+
+mod check;
 mod pushdown;
 mod scan;
 mod sink;
+pub use check::{check_connector, discover_connector};
 pub use scan::ConnectorTable;
 
 #[cfg(test)]

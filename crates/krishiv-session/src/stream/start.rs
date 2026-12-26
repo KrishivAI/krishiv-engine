@@ -212,12 +212,12 @@ fn source(
             "running a streaming query over a table".into(),
         )),
         ReadSource::Connector { name, options, .. } => {
-            let sources = &session.runtime().stream_sources;
-            let factory = sources.get(name).ok_or_else(|| {
+            let factory = crate::streaming::source_factory(session, name)?.ok_or_else(|| {
                 crate::streaming::unsupported(format!(
                     "running a streaming query over the `{name}` source"
                 ))
             })?;
+            let sources = &session.runtime().stream_sources;
             let built = factory.build(id, options, sources.deps())?;
             let columns = columns(name, &built.source.schema(), scan)?;
             let facts = SourceFacts {

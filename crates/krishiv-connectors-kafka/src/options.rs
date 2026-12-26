@@ -12,15 +12,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use krishiv_common::error::{
-    KrishivError, KrishivInvalidFormatOptionValue, KrishivKafkaClientError,
-    KrishivUnsupportedFeature, LegacyErrorTemp3206,
-};
-use krishiv_common::secret::REDACTED;
-use krishiv_exec::Result;
-use krishiv_functions::scalar::Find;
-use krishiv_stream::sources::time_string_ms;
+use krishiv_connector_sdk::{ConnectorError, JavaPattern, StreamContext};
 use serde_json::Value;
+
+use crate::error::{self, REDACTED, Result};
 
 /// Spark's default `maxTriggerDelay`: 15 minutes.
 const DEFAULT_MAX_TRIGGER_DELAY_MS: i64 = 900_000;
@@ -43,7 +38,7 @@ pub(crate) enum Strategy {
 #[derive(Debug, Clone)]
 pub(crate) struct TopicPattern {
     text: String,
-    regex: Arc<Find>,
+    regex: JavaPattern,
 }
 
 impl PartialEq for TopicPattern {
@@ -55,12 +50,13 @@ impl PartialEq for TopicPattern {
 impl Eq for TopicPattern {}
 
 impl TopicPattern {
-    fn new(text: &str) -> Result<Self> {
-        let regex = Find::new(text, "`subscribePattern`")
+    fn new(text: &str, context: &StreamContext) -> Result<Self> {
+        let regex = context
+            .java_pattern(text)
             .map_err(|e| invalid("subscribePattern", text, &e.to_string()))?;
         Ok(Self {
             text: text.to_owned(),
-            regex: Arc::new(regex),
+            regex,
         })
     }
 
@@ -154,7 +150,10 @@ impl KafkaOptions {
     /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` with Spark's message for every option Spark refuses;
     /// `KRISHIV_UNSUPPORTED_FEATURE` for an option Spark takes that Krishiv does not yet;
     /// `KRISHIV_KAFKA_CLIENT_ERROR` when the client refuses a `kafka.*` option.
-    pub(crate) fn parse(options: &BTreeMap<String, String>) -> Result<Self> {
+    pub(crate) fn parse(
+        options: &BTreeMap<String, String>,
+        context: &StreamContext,
+    ) -> Result<Self> {
         let get = |name: &str| {
             options
                 .iter()
@@ -166,10 +165,7 @@ impl KafkaOptions {
             Some(v) if v.eq_ignore_ascii_case("true") => true,
             Some(v) if v.eq_ignore_ascii_case("false") => false,
             Some(v) => {
-                return Err(LegacyErrorTemp3206 {
-                    value: v.to_owned(),
-                }
-                .into());
+                return Err(error::not_a_boolean(v));
             }
         };
         if let Some(v) = get("endingOffsets") {
@@ -193,7 +189,7 @@ impl KafkaOptions {
         let strategy = match strategy_text {
             StrategyText::Assign(text) => Strategy::Assign(assign_partitions(text)?),
             StrategyText::Subscribe(topics) => Strategy::Subscribe(topics),
-            StrategyText::Pattern(text) => Strategy::Pattern(TopicPattern::new(text)?),
+            StrategyText::Pattern(text) => Strategy::Pattern(TopicPattern::new(text, context)?),
         };
         let fail_on_data_loss = match get("failOnDataLoss") {
             None => true,
@@ -209,9 +205,9 @@ impl KafkaOptions {
         };
         let max_trigger_delay = match get("maxTriggerDelay") {
             None => DEFAULT_MAX_TRIGGER_DELAY_MS,
-            Some(v) => {
-                time_string_ms(v).map_err(|reason| invalid("maxTriggerDelay", v, &reason))?
-            }
+            Some(v) => context
+                .duration_ms(v)
+                .map_err(|e| invalid("maxTriggerDelay", v, &e.message))?,
         };
         if let Some(max) = max_trigger
             && max < 1
@@ -255,7 +251,7 @@ impl KafkaOptions {
             offset_retry_interval: Duration::from_millis(offset_retry_interval),
             poll_timeout: Duration::from_millis(poll_timeout),
             client,
-            hidden: Hidden::new(hidden),
+            hidden: Hidden::new(hidden, context.clone()),
         })
     }
 }
@@ -582,31 +578,27 @@ pub(crate) fn client_option(option: &str) -> Option<&str> {
 }
 
 /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` with Spark's message as the reason.
-pub(crate) fn invalid(option: &str, value: &str, reason: &str) -> KrishivError {
+pub(crate) fn invalid(option: &str, value: &str, reason: &str) -> ConnectorError {
     let value = if client_option(option).is_some() {
         REDACTED
     } else {
         value
     };
-    KrishivInvalidFormatOptionValue {
-        value: format!("'{value}'"),
-        option: format!("\"{option}\""),
-        format: format!("\"{FORMAT}\""),
-        reason: reason.to_owned(),
-    }
-    .into()
+    error::invalid_option(
+        &format!("'{value}'"),
+        &format!("\"{option}\""),
+        &format!("\"{FORMAT}\""),
+        reason,
+    )
 }
 
-fn invalid_redacted(option: &str, reason: &str) -> KrishivError {
+fn invalid_redacted(option: &str, reason: &str) -> ConnectorError {
     invalid(option, REDACTED, reason)
 }
 
 /// `KRISHIV_UNSUPPORTED_FEATURE`.
-pub(crate) fn unsupported(feature: &str) -> KrishivError {
-    KrishivUnsupportedFeature {
-        feature: feature.to_owned(),
-    }
-    .into()
+pub(crate) fn unsupported(feature: &str) -> ConnectorError {
+    ConnectorError::unsupported(feature)
 }
 
 /// Adds the texts of the client option `name` that an error may not show: its value, and for the
@@ -634,20 +626,27 @@ fn hide(name: &str, value: &str, hidden: &mut BTreeSet<String>) {
 
 /// The texts of the `kafka.*` options that no error may show.
 #[derive(Clone)]
-pub(crate) struct Hidden(Arc<[String]>);
+pub(crate) struct Hidden {
+    texts: Arc<[String]>,
+    /// Takes every other secret out of a reason.
+    context: StreamContext,
+}
 
 impl std::fmt::Debug for Hidden {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Hidden({} values)", self.0.len())
+        write!(f, "Hidden({} values)", self.texts.len())
     }
 }
 
 impl Hidden {
-    fn new(texts: BTreeSet<String>) -> Self {
+    fn new(texts: BTreeSet<String>, context: StreamContext) -> Self {
         let mut texts: Vec<String> = texts.into_iter().collect();
         // Longest first: an address is replaced whole, not only its host.
         texts.sort_by_key(|t| std::cmp::Reverse(t.len()));
-        Self(texts.into())
+        Self {
+            texts: texts.into(),
+            context,
+        }
     }
 
     /// `KRISHIV_KAFKA_CLIENT_ERROR`, with the option values and other secrets left out of `reason`.
@@ -655,16 +654,12 @@ impl Hidden {
         &self,
         operation: &str,
         reason: &impl std::fmt::Display,
-    ) -> KrishivError {
+    ) -> ConnectorError {
         let reason = self
-            .0
+            .texts
             .iter()
             .fold(reason.to_string(), |text, value| replace_text(&text, value));
-        KrishivKafkaClientError {
-            operation: operation.to_owned(),
-            reason: krishiv_common::redact::redact(&reason).into_owned(),
-        }
-        .into()
+        error::client(operation, &self.context.redact(&reason))
     }
 }
 

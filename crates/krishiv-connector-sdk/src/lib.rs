@@ -6,18 +6,22 @@
 //! plain data: Arrow types, `std` types and SDK-owned structs. **No semver promise**: the crate is
 //! `publish = false` at `0.0.x`, and any trait change or Arrow major bumps `0.0.x`.
 //!
-//! 0.4 scope: batch read, batch write (append, overwrite), local execution only.
+//! 0.4 scope: batch read, batch write (append, overwrite) and streaming reads ([`StreamSource`], opened
+//! with [`Connector::open_stream`]).
 
 #![forbid(unsafe_code)]
 
+mod check;
 mod connector;
 mod context;
 mod error;
 mod eval;
 mod filter;
+mod manifest;
 mod options;
 mod scan;
 mod secret;
+mod stream;
 mod write;
 
 /// The Arrow arrays the SDK is built against (re-exported so a connector uses the same major).
@@ -25,13 +29,24 @@ pub use arrow_array as arrow;
 /// The Arrow schema crate the SDK is built against.
 pub use arrow_schema;
 
+pub use check::{
+    CheckOutcome, CheckRequest, CheckResult, DiscoverRequest, DiscoveredObject, ObjectKind,
+};
 pub use connector::{Connector, ConnectorVersion, OpenMode, OpenRequest, Table};
-pub use context::{ContextHost, Lease, PlanContext, ReadContext, WriteContext};
+pub use context::{
+    ContextHost, JavaPattern, Lease, PlanContext, ReadContext, StreamContext, WriteContext,
+};
 pub use error::{ConnectorError, ConnectorErrorKind};
 pub use filter::{CompareOp, Filter, FilterSupport, Literal, PushdownResult};
+pub use manifest::{
+    AuthMethod, ConnectorProfile, ConnectorStatus, MANIFEST_VERSION, Manifest, NetworkPath,
+};
 pub use options::{OptionKind, OptionSpec, OptionValue, Options};
 pub use scan::{Partition, ReadTask, ScanPlan, ScanRequest, Statistics};
 pub use secret::Secret;
+pub use stream::{
+    ReadLimit, ReadUnit, SourceOffset, SplitEvent, SplitId, SplitReader, StreamSource,
+};
 pub use write::{
     CommitError, CommitMessage, CommitSemantics, TaskWriter, Write, WriteCapabilities, WriteHandle,
     WriteMode, WriteRequest,

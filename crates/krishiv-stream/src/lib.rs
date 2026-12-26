@@ -13,6 +13,7 @@ pub mod ack;
 pub mod checkpoint_file;
 pub mod checkpoint_log;
 pub mod checkpoint_root;
+pub mod connector;
 pub mod context;
 pub mod coordinator;
 pub mod delivery;

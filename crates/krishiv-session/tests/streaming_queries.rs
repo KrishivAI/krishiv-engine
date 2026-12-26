@@ -3,10 +3,19 @@
 //! the rows a batch query then reads.
 #![cfg(test)]
 
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
+use arrow_array::{Int64Array, RecordBatch};
+use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
+use krishiv_connector_sdk::{
+    BoxFuture, Connector, ConnectorError, ConnectorVersion, OpenRequest, ReadLimit, ReadUnit,
+    SourceOffset, SplitEvent, SplitId, SplitReader, StreamContext, StreamSource, Table,
+};
 use krishiv_session::{DataFrame, EngineRuntime, ForeachWriter, Session};
 
 /// Five rows an epoch: `value` 0, 1, 2 and so on, one timestamp for each epoch.
@@ -327,4 +336,137 @@ fn a_socket_stream_checks_its_options_and_schema_at_load() {
     let schema = block_on(stamped.schema()).unwrap();
     let names: Vec<_> = schema.fields().iter().map(|f| f.name()).collect();
     assert_eq!(names, ["value", "timestamp"]);
+}
+
+/// An outside connector that streams `id = 0, 1, 2` from one split.
+#[derive(Debug)]
+struct Three;
+
+#[derive(Debug)]
+struct ThreeReader(Option<RecordBatch>, SourceOffset);
+
+fn id_schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]))
+}
+
+fn at(rows: u8) -> SourceOffset {
+    SourceOffset::new(1, &[rows])
+}
+
+impl Connector for Three {
+    fn name(&self) -> Cow<'_, str> {
+        Cow::Borrowed("three")
+    }
+    fn version(&self) -> ConnectorVersion {
+        ConnectorVersion::new(0, 1)
+    }
+    fn open<'a>(
+        &'a self,
+        _: &'a OpenRequest,
+    ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+        Box::pin(async { Err(ConnectorError::unsupported("batch reads")) })
+    }
+    fn open_stream<'a>(
+        &'a self,
+        _: &'a OpenRequest,
+        _: StreamContext,
+    ) -> BoxFuture<'a, Result<Arc<dyn StreamSource>, ConnectorError>> {
+        Box::pin(async { Ok(Arc::new(Three) as Arc<dyn StreamSource>) })
+    }
+}
+
+impl StreamSource for Three {
+    fn schema(&self) -> SchemaRef {
+        id_schema()
+    }
+    fn replayable(&self) -> bool {
+        true
+    }
+    fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>, ConnectorError>> {
+        Box::pin(async { Ok(vec![SplitId::new("s")]) })
+    }
+    fn initial_offset(
+        &self,
+        _: SplitId,
+        _: bool,
+    ) -> BoxFuture<'_, Result<SourceOffset, ConnectorError>> {
+        Box::pin(async { Ok(at(0)) })
+    }
+    fn latest_offset<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+        _: &'a ReadLimit,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>, ConnectorError>> {
+        Box::pin(async { Ok(start.keys().map(|s| (s.clone(), at(3))).collect()) })
+    }
+    fn read_units(
+        &self,
+        split: SplitId,
+        from: SourceOffset,
+        _: Option<SourceOffset>,
+    ) -> BoxFuture<'_, Result<Vec<ReadUnit>, ConnectorError>> {
+        Box::pin(async move { Ok(vec![ReadUnit::new(split, 0, 1, &from.bytes)]) })
+    }
+    fn reader(
+        &self,
+        unit: ReadUnit,
+    ) -> BoxFuture<'_, Result<Box<dyn SplitReader>, ConnectorError>> {
+        Box::pin(async move {
+            let from = i64::from(unit.descriptor.first().copied().unwrap_or(0));
+            let ids = Int64Array::from_iter_values(from..3);
+            let rows = RecordBatch::try_new(id_schema(), vec![Arc::new(ids)])
+                .map_err(|e| ConnectorError::unsupported(e.to_string()))?;
+            let rows = (rows.num_rows() > 0).then_some(rows);
+            Ok(Box::new(ThreeReader(rows, at(3))) as Box<dyn SplitReader>)
+        })
+    }
+    fn combine_positions(
+        &self,
+        _: &SplitId,
+        positions: &[(ReadUnit, SourceOffset)],
+    ) -> Result<SourceOffset, ConnectorError> {
+        Ok(positions.last().map_or_else(|| at(0), |(_, p)| p.clone()))
+    }
+    fn committed<'a>(
+        &'a self,
+        _: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<(), ConnectorError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn committed_is_destructive(&self) -> bool {
+        false
+    }
+}
+
+impl SplitReader for ThreeReader {
+    fn next(&mut self) -> BoxFuture<'_, Result<SplitEvent, ConnectorError>> {
+        let event = self.0.take().map_or(SplitEvent::End, SplitEvent::Data);
+        Box::pin(async { Ok(event) })
+    }
+    fn position(&self) -> SourceOffset {
+        self.1.clone()
+    }
+}
+
+#[test]
+fn an_sdk_connector_is_a_stream_source_behind_the_sdk_key() {
+    let s = Session::new().unwrap();
+    s.with_connector(Three).unwrap();
+    block_on(async {
+        let off = s.read_stream().format("three").load().unwrap_err();
+        assert!(off.to_string().contains("connectorSdk"), "{off}");
+        s.conf().set("krishiv.experimental.connectorSdk", "true")?;
+        let query = s
+            .read_stream()
+            .format("three")
+            .load()?
+            .write_stream()
+            .format("memory")
+            .query_name("three")
+            .start()
+            .await?;
+        filled(&s, "three", 3).await?;
+        query.stop().await
+    })
+    .unwrap();
 }

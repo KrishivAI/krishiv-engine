@@ -61,7 +61,7 @@ pub use lower::{
 };
 pub use params::{ParameterMarker, parameter_markers};
 pub use reads::{is_bare_default, shared_from_query, statement_reads};
-pub use redact::redact_sql;
+pub use redact::{is_engine_source, redact_sql};
 pub use summary::{mask_literals, query_summary, sanitize_query_text};
 
 /// The deepest tree the parser builds, counted in nested expressions,
