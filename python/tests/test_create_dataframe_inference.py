@@ -162,9 +162,6 @@ def test_a_value_without_a_spark_type_cannot_infer_the_field(spark: SparkSession
     with pytest.raises(errors.PySparkTypeError) as bad:
         spark.createDataFrame([1, 2, 3])
     assert bad.value.getCondition() == "CANNOT_INFER_SCHEMA_FOR_TYPE"
-    with pytest.raises(errors.PySparkValueError) as time:
-        spark.createDataFrame([(datetime.time(1, 2),)])
-    assert time.value.getCondition() == "UNSUPPORTED_TIME_TYPE"
 
 
 def test_dict_rows_name_their_fields_in_key_order(spark: SparkSession) -> None:

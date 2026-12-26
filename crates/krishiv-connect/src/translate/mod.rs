@@ -110,7 +110,7 @@ use crate::proto::v4_3 as pb;
 use crate::proto::v4_3::plan::OpType;
 use crate::stack::{INLINE_LEVELS, on_deep_stack};
 use crate::wire;
-use errors::{not_set, unsupported_field, unsupported_variant};
+use errors::{not_set, unsupported, unsupported_field, unsupported_variant};
 
 type Result<T> = std::result::Result<T, KrishivError>;
 
@@ -332,6 +332,16 @@ pub fn sql_has_parameters(sql: &pb::Sql) -> bool {
 pub fn command_not_supported(command: &pb::Command) -> KrishivError {
     match &command.command_type {
         None => not_set("spark.connect.Command", "COMMANDTYPE_NOT_SET"),
+        // A feature the server lacks, as a streaming read says it, not a malformed plan.
+        Some(
+            c @ (pb::command::CommandType::WriteStreamOperationStart(_)
+            | pb::command::CommandType::StreamingQueryCommand(_)
+            | pb::command::CommandType::StreamingQueryManagerCommand(_)
+            | pb::command::CommandType::StreamingQueryListenerBusCommand(_)),
+        ) => unsupported(format!(
+            "streaming queries (spark.connect.Command.{})",
+            c.variant().field
+        )),
         Some(c) => {
             let v = c.variant();
             krishiv_common::error::ConnectInvalidPlanInvalidOneOfFieldNotSupported {

@@ -466,33 +466,25 @@ status = "included"
 file = "test_udf.py"
 cls = "BaseUDFTestsMixin"
 name = "test_named_arguments"
-status = "excluded"
-category = "engine-feature"
-reason = "named and keyword arguments for Python UDFs"
+status = "included"
 
 [[test]]
 file = "test_udf.py"
 cls = "BaseUDFTestsMixin"
 name = "test_named_arguments_negative"
-status = "excluded"
-category = "engine-feature"
-reason = "named and keyword arguments for Python UDFs"
+status = "included"
 
 [[test]]
 file = "test_udf.py"
 cls = "BaseUDFTestsMixin"
 name = "test_kwargs"
-status = "excluded"
-category = "engine-feature"
-reason = "named and keyword arguments for Python UDFs"
+status = "included"
 
 [[test]]
 file = "test_udf.py"
 cls = "BaseUDFTestsMixin"
 name = "test_named_arguments_and_defaults"
-status = "excluded"
-category = "engine-feature"
-reason = "named and keyword arguments for Python UDFs"
+status = "included"
 
 [[test]]
 file = "test_udf.py"
@@ -1120,33 +1112,25 @@ status = "included"
 file = "test_pandas_udf_scalar.py"
 cls = "ScalarPandasUDFTestsMixin"
 name = "test_named_arguments"
-status = "excluded"
-category = "engine-feature"
-reason = "named and keyword arguments for Python UDFs"
+status = "included"
 
 [[test]]
 file = "test_pandas_udf_scalar.py"
 cls = "ScalarPandasUDFTestsMixin"
 name = "test_named_arguments_negative"
-status = "excluded"
-category = "engine-feature"
-reason = "named and keyword arguments for Python UDFs"
+status = "included"
 
 [[test]]
 file = "test_pandas_udf_scalar.py"
 cls = "ScalarPandasUDFTestsMixin"
 name = "test_kwargs"
-status = "excluded"
-category = "engine-feature"
-reason = "named and keyword arguments for Python UDFs"
+status = "included"
 
 [[test]]
 file = "test_pandas_udf_scalar.py"
 cls = "ScalarPandasUDFTestsMixin"
 name = "test_named_arguments_and_defaults"
-status = "excluded"
-category = "engine-feature"
-reason = "named and keyword arguments for Python UDFs"
+status = "included"
 
 [[test]]
 file = "test_pandas_udf_scalar.py"
@@ -1295,9 +1279,7 @@ status = "included"
 file = "test_arrow_python_udf.py"
 cls = "ArrowPythonUDFTestsMixin"
 name = "test_named_arguments_negative"
-status = "excluded"
-category = "engine-feature"
-reason = "named and keyword arguments for Python UDFs"
+status = "included"
 
 [[test]]
 file = "test_arrow_python_udf.py"

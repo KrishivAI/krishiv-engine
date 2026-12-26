@@ -339,6 +339,28 @@ fn a_nested_schema_on_an_exchange_or_its_source_lists_nested_types() {
 }
 
 #[test]
+fn a_subquerys_sql_span_round_trips_and_is_ignorable() {
+    let plan = |site| {
+        plan_of(PhysNode::Filter {
+            input: Box::new(PhysNode::OneRow),
+            layout: Vec::new(),
+            predicate: inventory::predicate(),
+            subqueries: vec![krishiv_exec::physical::SubqueryPlan {
+                site,
+                ..inventory::subquery()
+            }],
+        })
+    };
+    let spanned = plan(Some(krishiv_common::error::ErrorSite {
+        source: 0,
+        start: 7,
+        end: 30,
+    }));
+    assert_eq!(round_trip(&spanned), spanned);
+    assert_eq!(plan_features(&spanned), plan_features(&plan(None)));
+}
+
+#[test]
 fn a_shared_subexpression_is_stored_once() {
     // `a > 10 AND a IS NOT NULL`: the column, the literal and three calls.
     let predicate = inventory::predicate();
@@ -804,7 +826,9 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "local_relation_source"
             | "timestamp_nanos" => 6,
             // Before the `variant_` prefix: added after the migration.
-            "variant_scan_request" => POST_MIGRATION_READER_VERSION,
+            "variant_scan_request" | "aggregate_product" | "python_udf_named_args" => {
+                POST_MIGRATION_READER_VERSION
+            }
             // Features added after the version was frozen: above every
             // sequential format version.
             n if n.starts_with("time_")

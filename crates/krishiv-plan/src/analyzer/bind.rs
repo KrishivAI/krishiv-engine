@@ -754,7 +754,10 @@ fn check_function(
                 origin,
             ));
         }
-        if named && super::builtins::named_signature(&f.name).is_none() {
+        if named
+            && super::builtins::named_signature(&f.name).is_none()
+            && !super::exprs::passes_names(&registry, ctx.profile)
+        {
             return Err(AnalysisError::new(
                 NamedParametersNotSupported {
                     function_name: quoted(&parts),
@@ -871,7 +874,10 @@ fn check_function(
     // call with a signature is checked during resolution, which rearranges
     // first.
     if named {
-        if super::builtins::named_signature(name).is_none() {
+        let python = registry
+            .as_ref()
+            .is_some_and(|found| super::exprs::passes_names(found, ctx.profile));
+        if super::builtins::named_signature(name).is_none() && !python {
             return Err(AnalysisError::new(
                 NamedParametersNotSupported {
                     function_name: quoted(&parts),

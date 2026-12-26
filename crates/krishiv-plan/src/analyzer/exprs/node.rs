@@ -4,6 +4,41 @@
 use super::*;
 
 impl Resolver<'_> {
+    /// Whether `f` passes its named arguments to a Python UDF, with their order checked. A Python UDF gets the
+    /// names as they are: Python matches them to its parameters when it is called. Never inlined: its temporaries
+    /// would grow the frame of the recursive resolver, which a deep plan must fit on a worker's stack.
+    #[inline(never)]
+    fn named_to_python(
+        &self,
+        f: &FunctionCall,
+        parts: &[String],
+        lookup_name: &str,
+        session_qualified: bool,
+        origin: crate::Origin,
+    ) -> Result<bool, AnalysisError> {
+        if f.arg_names.iter().all(Option::is_none) {
+            return Ok(false);
+        }
+        let found = if session_qualified {
+            self.ctx.functions.lookup(parts, self.ctx.profile)
+        } else {
+            self.ctx.functions.lookup(
+                std::slice::from_ref(&lookup_name.to_owned()),
+                self.ctx.profile,
+            )
+        };
+        if !passes_names(&found, self.ctx.profile) {
+            return Ok(false);
+        }
+        // Spark 4.0 compares the names exactly; later releases as the session resolves names.
+        let exact =
+            self.ctx.conf.case_sensitive || self.ctx.profile < crate::analyzer::SparkProfile::V4_1;
+        check_argument_order(parts, &f.arg_names, exact, origin)?;
+        Ok(true)
+    }
+
+    /// One node from its resolved children. A subquery is handled here: nested subqueries recurse through
+    /// this function, and `expr_node_any`'s frame is too large for one per level of a deep plan.
     pub(super) fn expr_node_inner(
         &mut self,
         e: &Arc<Expr>,
@@ -12,31 +47,33 @@ impl Resolver<'_> {
         window_fn: bool,
         cx: &Cx<'_>,
     ) -> Result<Bound, AnalysisError> {
-        // The display-only `UTF8_BINARY` marker (ADR 0043, update 2026-11-07) is a plain STRING to
-        // every operator and function: only an alias passes it on to the schema (calls re-mark
-        // their result in `expr_node`).
-        let plain_kids: Vec<Bound>;
+        if let ExprNode::Subquery { kind, plan } = &e.node {
+            let plain = without_binary_markers(kids);
+            let kids = plain.as_deref().unwrap_or(kids);
+            let b = self.subquery_node(e, kind, plan, kids, cx)?;
+            return Ok(with_shown_children(b, kids));
+        }
+        self.expr_node_any(e, kids, in_agg, window_fn, cx)
+    }
+
+    #[inline(never)]
+    fn expr_node_any(
+        &mut self,
+        e: &Arc<Expr>,
+        kids: &[Bound],
+        in_agg: bool,
+        window_fn: bool,
+        cx: &Cx<'_>,
+    ) -> Result<Bound, AnalysisError> {
         let reads_type = matches!(&e.node, ExprNode::Alias { .. })
             || matches!(&e.node, ExprNode::Function(f)
                 if f.name.eq_ignore_ascii_case("typeof") || f.name.eq_ignore_ascii_case("collation"));
-        let marked = |k: &Bound| {
-            k.ty.data_type
-                .as_ref()
-                .is_some_and(|t| t.any_type(&DataType::is_binary_marker))
-        };
-        let kids = if !reads_type && kids.iter().any(marked) {
-            plain_kids = kids
-                .iter()
-                .map(|k| {
-                    let mut k = k.clone();
-                    k.ty.data_type = k.ty.data_type.as_ref().map(DataType::without_binary_marker);
-                    k
-                })
-                .collect();
-            &plain_kids[..]
+        let plain_kids = if reads_type {
+            None
         } else {
-            kids
+            without_binary_markers(kids)
         };
+        let kids = plain_kids.as_deref().unwrap_or(kids);
         let outer = kids.iter().filter_map(|k| k.outer).min();
         let agg = kids.iter().find_map(|k| k.agg);
         let win = kids.iter().find_map(|k| k.win);
@@ -322,7 +359,9 @@ impl Resolver<'_> {
                 // rearranged into positional order (Spark's
                 // `FunctionBuilderBase` rearrangement), filling defaults; any
                 // other call with named arguments is unsupported.
-                let signature = if session_qualified {
+                let by_name =
+                    self.named_to_python(f, &parts, lookup_name, session_qualified, e.origin)?;
+                let signature = if session_qualified || by_name {
                     None
                 } else {
                     named_signature(lookup_name)
@@ -348,7 +387,7 @@ impl Resolver<'_> {
                     reordered.extend(filter);
                     reordered.extend(orders);
                     kids = reordered;
-                } else if f.arg_names.iter().any(Option::is_some) {
+                } else if !by_name && f.arg_names.iter().any(Option::is_some) {
                     return Err(AnalysisError::new(
                         NamedParametersNotSupported {
                             function_name: quoted(&parts),
@@ -630,6 +669,9 @@ impl Resolver<'_> {
                         },
                         e.origin,
                     ));
+                }
+                if by_name && let FunctionId::PythonUdf { arg_names, .. } = &mut entry.id {
+                    arg_names.clone_from(&f.arg_names);
                 }
                 // A Python UDAF takes no `DISTINCT` or `FILTER` (Spark 4.2.0
                 // `checkUnsupportedAggregateClause`); its `prettyName` has no
@@ -1656,69 +1698,7 @@ impl Resolver<'_> {
                     ..keep(column(&output))
                 }
             }
-            ExprNode::Subquery { kind, plan } => {
-                // A TABLE argument is refused here (`Table` below never runs); no lambda scope reaches a subquery.
-                super::super::python_udtf::refuse_table_argument(kind, e.origin)?;
-                let env = self.sub_env(cx);
-                let saved = std::mem::take(&mut self.lambdas);
-                let rel = self.subquery_rel(plan, &env);
-                let stale = std::mem::replace(&mut self.lambdas, saved);
-                debug_assert!(stale.is_empty(), "a subquery leaks lambda scopes");
-                let rel = rel?;
-                if self.streams(&rel.plan) {
-                    return Err(AnalysisError::new(
-                        InvalidSubqueryExpressionStreamingQuery {},
-                        e.origin,
-                    ));
-                }
-                let (data_type, nullable) = match kind {
-                    SubqueryKind::Scalar => {
-                        if rel.out.len() != 1 {
-                            return Err(AnalysisError::new(
-                                InvalidSubqueryExpressionScalarSubqueryReturnMoreThanOneOutputColumn {
-                                    number: rel.out.len().to_string(),
-                                },
-                                e.origin,
-                            ));
-                        }
-                        (
-                            arg_type(rel.out[0].col.data_type.clone(), true).data_type,
-                            true,
-                        )
-                    }
-                    SubqueryKind::Exists => (Some(DataType::Boolean), false),
-                    SubqueryKind::In(_) | SubqueryKind::Table(_) => (Some(DataType::Boolean), true),
-                };
-                let (kind, plan, values) = match kind {
-                    SubqueryKind::In(_) => {
-                        let (values, plan) = self.in_subquery(e, kids, &rel, cx)?;
-                        let exprs = values.iter().map(|v| Arc::clone(&v.expr)).collect();
-                        (SubqueryKind::In(exprs), plan, values)
-                    }
-                    k => (k.clone(), Arc::clone(&rel.plan), Vec::new()),
-                };
-                let level = cx.env.outer.len();
-                let expr = rebuilt(ExprNode::Subquery { kind, plan });
-                let original = Arc::clone(&expr);
-                let shown = shown_call(&expr, kids, &values);
-                let expr = self.null_in_subquery(expr);
-                let expr = self.in_global_aggregate(expr);
-                // A rewrite must not rename the output column: the written `IN`
-                // stays the shown form when no coercion gave one.
-                let shown = shown.or_else(|| (!Arc::ptr_eq(&original, &expr)).then_some(original));
-                Bound {
-                    shown,
-                    expr,
-                    outer: [outer, rel.outer.filter(|&l| l < level)]
-                        .into_iter()
-                        .flatten()
-                        .min(),
-                    ..keep(ArgType {
-                        data_type,
-                        nullable,
-                    })
-                }
-            }
+            ExprNode::Subquery { kind, plan } => self.subquery_node(e, kind, plan, kids, cx)?,
             ExprNode::Window(w) => self.window(e, w, kids, cx)?,
             ExprNode::Resolved(r) => keep({
                 use ResolvedExpr::{Column, LambdaVar, OuterColumn};
@@ -1758,14 +1738,39 @@ impl Resolver<'_> {
         {
             b.shown = Some(shown);
         }
-        if b.shown.is_none() && kids.iter().any(|k| k.shown.is_some()) {
-            b.shown = Some(with_children(
-                &b.expr,
-                kids.iter().map(Bound::shown).collect(),
-            ));
-        }
-        Ok(b)
+        Ok(with_shown_children(b, kids))
     }
+}
+
+/// The children without the display-only `UTF8_BINARY` marker (ADR 0043, update 2026-11-07), which is a
+/// plain STRING to every operator and function: only an alias passes it on to the schema (calls re-mark
+/// their result in `expr_node`). `None` when no child carries it.
+fn without_binary_markers(kids: &[Bound]) -> Option<Vec<Bound>> {
+    let marked = |k: &Bound| {
+        k.ty.data_type
+            .as_ref()
+            .is_some_and(|t| t.any_type(&DataType::is_binary_marker))
+    };
+    kids.iter().any(marked).then(|| {
+        kids.iter()
+            .map(|k| {
+                let mut k = k.clone();
+                k.ty.data_type = k.ty.data_type.as_ref().map(DataType::without_binary_marker);
+                k
+            })
+            .collect()
+    })
+}
+
+/// `b` with a shown form built from the children's, when it has none and a child has one.
+fn with_shown_children(mut b: Bound, kids: &[Bound]) -> Bound {
+    if b.shown.is_none() && kids.iter().any(|k| k.shown.is_some()) {
+        b.shown = Some(with_children(
+            &b.expr,
+            kids.iter().map(Bound::shown).collect(),
+        ));
+    }
+    b
 }
 
 /// `call`, a resolved function call, shown under `id`.

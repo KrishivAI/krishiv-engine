@@ -1155,14 +1155,20 @@ fn m_expr(e: &mut Arc<Expr>, w: &mut Walk) -> bool {
                         version,
                         eval_type,
                         thread_safe,
+                        arg_names,
                     } => FunctionId::PythonUdf {
                         name: name.clone(),
                         version: version.wrapping_add(1),
                         eval_type: *eval_type,
                         thread_safe: *thread_safe,
+                        arg_names: arg_names.clone(),
                     },
                 };
                 site!(w, *id = other);
+                // The same arguments under another name are another call.
+                if let FunctionId::PythonUdf { arg_names, .. } = id {
+                    site!(w, arg_names.push(Some("x".into())));
+                }
                 site!(w, flip(kind, FunctionKind::Scalar, FunctionKind::Window));
                 site!(w, *distinct = !*distinct);
                 site!(w, *nullable = !*nullable);
