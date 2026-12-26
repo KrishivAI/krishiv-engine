@@ -252,11 +252,48 @@ pub fn python_udf_call(
     version: u32,
     args: impl IntoIterator<Item = Column>,
 ) -> Result<Column, krishiv_common::error::KrishivError> {
+    python_udf_call_named(def, version, args.into_iter().map(|c| (None, c)))
+}
+
+/// [`python_udf_call`] with an optional name per argument, as Python's
+/// `f(col("a"), b=col("b"))`: positional arguments (`None`) come first.
+///
+/// ```
+/// use krishiv_plan::PythonEvalType;
+/// use krishiv_session::PythonUdfDef;
+/// use krishiv_session::functions::{col, python_udf_call_named};
+/// let def = PythonUdfDef {
+///     name: "f".to_owned(),
+///     eval_type: PythonEvalType::ArrowBatched,
+///     return_type: krishiv_types::DataType::Long,
+///     deterministic: true,
+///     thread_safe: true,
+/// };
+/// let args = [(None, col("a")), (Some("b".to_owned()), col("b"))];
+/// let c = python_udf_call_named(&def, 0x8000_0001, args)?;
+/// # Ok::<(), krishiv_common::error::KrishivError>(())
+/// ```
+///
+/// # Errors
+/// As [`python_udf_call`]. Analysis refuses names the UDF kind or the Spark
+/// version does not take.
+pub fn python_udf_call_named(
+    def: &crate::PythonUdfDef,
+    version: u32,
+    args: impl IntoIterator<Item = (Option<String>, Column)>,
+) -> Result<Column, krishiv_common::error::KrishivError> {
     let name = crate::python_udfs::anonymous_call_name(def, version)?;
+    let (names, args): (Vec<_>, Vec<_>) = args.into_iter().unzip();
+    let names = if names.iter().any(Option::is_some) {
+        names
+    } else {
+        Vec::new()
+    };
     Ok(Column::qualified_function(
         vec!["session".to_owned()],
         name,
-        args.into_iter().collect(),
+        names,
+        args,
     ))
 }
 
@@ -343,6 +380,17 @@ pub fn count_star() -> Column {
 #[must_use]
 pub fn count_distinct(cols: impl IntoIterator<Item = Column>) -> Column {
     Column::function("count", cols.into_iter().collect(), true)
+}
+
+/// A `DISTINCT` call of the aggregate `name`, `name(DISTINCT args)` (PySpark's `sum_distinct` and the like).
+///
+/// ```
+/// use krishiv_session::functions::{call_distinct_function, col};
+/// let c = call_distinct_function("sum", [col("n")]);
+/// ```
+#[must_use]
+pub fn call_distinct_function(name: &str, args: impl IntoIterator<Item = Column>) -> Column {
+    Column::function(name, args.into_iter().collect(), true)
 }
 
 /// `coalesce(cols)`: the first non-null value.
