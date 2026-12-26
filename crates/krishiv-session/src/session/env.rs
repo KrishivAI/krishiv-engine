@@ -4,10 +4,11 @@
 use super::*;
 
 /// The parser's configs (`ParserOptions::from_conf` reads these).
-pub(super) const PARSER_KEYS: [&str; 23] = [
+pub(super) const PARSER_KEYS: [&str; 24] = [
     "spark.sql.ansi.enabled",
     "spark.sql.ansi.enforceReservedKeywords",
     "spark.sql.ansi.doubleQuotedIdentifiers",
+    "spark.sql.ansi.relationPrecedence",
     "spark.sql.legacy.setopsPrecedence.enabled",
     "spark.sql.parser.escapedStringLiterals",
     "spark.sql.legacy.bangEqualsNot",

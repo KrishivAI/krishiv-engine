@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use super::DatasetName;
 use super::diff::Progress;
-use super::record::{OwnerIdentity, PipelineDeployment, StoredDecision, StoredKind};
+use super::record::{DefFp, OwnerIdentity, PipelineDeployment, StoredDecision, StoredKind};
 use super::run_record::RunRecord;
 
 pub(crate) mod runs;
@@ -129,6 +129,15 @@ pub(crate) struct PipelineCatalog {
     runs: BTreeMap<String, Vec<RunRecord>>,
     /// The version each member was last refreshed under, by pipeline.
     refreshed: BTreeMap<String, BTreeMap<DatasetName, u64>>,
+    /// The definition each member was last refreshed with. A view outside the pipeline can change it
+    /// without a new version.
+    refreshed_defs: BTreeMap<String, BTreeMap<DatasetName, DefFp>>,
+    /// The last epoch each pipeline committed. Kept apart from `runs`, whose old entries are dropped.
+    epochs: BTreeMap<String, u64>,
+    /// The members of each pipeline refreshed since its last epoch, also by runs no longer in `runs`.
+    out_of_step: BTreeMap<String, BTreeSet<DatasetName>>,
+    /// The running runs a stop asked to end. A later resume does not take the stop back.
+    stopping: BTreeSet<String>,
 }
 
 impl PipelineCatalog {

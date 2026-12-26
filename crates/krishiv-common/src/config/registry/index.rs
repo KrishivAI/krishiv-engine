@@ -64,6 +64,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.statement.enabled", &STATEMENT_ENABLED),
     ("krishiv.ui.allowedOrigins", &UI_ALLOWED_ORIGINS),
     ("krishiv.catalog.maxColumns", &CATALOG_MAX_COLUMNS),
+    ("krishiv.checkpointInterval", &STREAM_CHECKPOINT_INTERVAL),
     ("krishiv.deterministicOrder", &DETERMINISTIC_ORDER),
     ("krishiv.exec.agg.rowLayout", &EXEC_AGG_ROW_LAYOUT),
     ("krishiv.exec.agg.topNBound", &EXEC_AGG_TOP_N_BOUND),
@@ -115,6 +116,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.sql.timeType.enabled", &TIME_TYPE),
     ("krishiv.state.putBufferBytes", &STATE_PUT_BUFFER_BYTES),
     ("krishiv.statement.chunkBytes", &STATEMENT_CHUNK_BYTES),
+    ("krishiv.stream.epochInterval", &STREAM_EPOCH_INTERVAL),
     ("krishiv.stream.maxFrameBytes", &STREAM_MAX_FRAME_BYTES),
     ("krishiv.stream.minInputBytes", &STREAM_MIN_INPUT_BYTES),
     ("krishiv.stream.receiverBytes", &STREAM_RECEIVER_BYTES),
@@ -171,6 +173,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.statement.maxStoreBytes",
         &STATEMENT_MAX_STORE_BYTES,
+    ),
+    (
+        "krishiv.stream.maxEpochAttempts",
+        &STREAM_MAX_EPOCH_ATTEMPTS,
     ),
     (
         "krishiv.stream.maxEpochInterval",
@@ -243,6 +249,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.statement.maxResultBytes",
         &STATEMENT_MAX_RESULT_BYTES,
+    ),
+    (
+        "krishiv.stream.cancelGracePeriod",
+        &STREAM_CANCEL_GRACE_PERIOD,
     ),
     (
         "krishiv.stream.minEpochsToRetain",
@@ -645,6 +655,14 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.sql.repl.eagerEval.maxNumRows",
         &REPL_EAGER_EVAL_MAX_NUM_ROWS,
+    ),
+    (
+        "krishiv.stream.commitEveryCheckpoints",
+        &STREAM_COMMIT_EVERY_CHECKPOINTS,
+    ),
+    (
+        "krishiv.stream.maxInFlightCheckpoints",
+        &STREAM_MAX_IN_FLIGHT_CHECKPOINTS,
     ),
     (
         "spark.sql.legacy.statisticalAggregate",

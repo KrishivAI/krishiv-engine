@@ -414,6 +414,9 @@ pub(crate) struct Member {
     pub(crate) options: MemberOptions,
     /// `None` for a member that is no table.
     pub(crate) format: Option<StoredFormat>,
+    /// What a sink writes, in lower case. `None` for every other member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sink_format: Option<String>,
     pub(crate) artifacts: Vec<ArtifactRef>,
     /// Set only in the version that changed the member.
     pub(crate) decision: Option<StoredDecision>,

@@ -9,6 +9,7 @@ use krishiv_common::error::KrishivError;
 use krishiv_plan::{Expr, ExprNode, LogicalPlan, PlanNode, ReadSource, SqlArgs};
 
 use super::DatasetName;
+use super::analysis::folded;
 use super::conf::Lower;
 
 /// What one unresolved plan names. Views and functions of others are not expanded.
@@ -20,19 +21,28 @@ pub(crate) struct Names {
     pub(crate) code: BTreeSet<String>,
 }
 
-/// Collects the [`Names`] of `plan`. `lower` gives the plan of SQL text embedded in it.
-pub(crate) fn names(plan: &Arc<LogicalPlan>, lower: Lower<'_>) -> Result<Names, KrishivError> {
+/// Collects the [`Names`] of `plan`. `lower` gives the plan of SQL text embedded in it. A name a
+/// `WITH` clause in scope defines, compared by `case_sensitive`, is not a table the plan reads.
+pub(crate) fn names(
+    plan: &Arc<LogicalPlan>,
+    case_sensitive: bool,
+    lower: Lower<'_>,
+) -> Result<Names, KrishivError> {
     let mut out = Names::default();
-    let mut plans = vec![Arc::clone(plan)];
+    // Each plan with the folded `WITH` names in scope where it stands.
+    let mut plans = vec![(Arc::clone(plan), Arc::new(BTreeSet::<String>::new()))];
     let mut visited = Vec::new();
     let mut seen = BTreeSet::new();
-    while let Some(plan) = plans.pop() {
-        if !seen.insert(Arc::as_ptr(&plan) as usize) {
+    while let Some((plan, ctes)) = plans.pop() {
+        // A shared plan can read a name as a table in one place and as a `WITH` name in another.
+        if !seen.insert((Arc::as_ptr(&plan) as usize, Arc::clone(&ctes))) {
             continue;
         }
         let mut exprs: Vec<Arc<Expr>> = Vec::new();
         match &plan.node {
-            PlanNode::Read(ReadSource::Table { name, .. }) => out.tables.push(name.clone()),
+            PlanNode::Read(ReadSource::Table { name, .. }) => {
+                push_table(&mut out, name, &ctes, case_sensitive);
+            }
             PlanNode::TableFunction { name, args } => {
                 if is_client_code(name) {
                     out.code.insert(name.clone());
@@ -40,7 +50,8 @@ pub(crate) fn names(plan: &Arc<LogicalPlan>, lower: Lower<'_>) -> Result<Names, 
                 exprs.extend(args.iter().cloned());
             }
             PlanNode::Sql { query, args } => {
-                plans.push(lower(query, args)?);
+                // SQL text is a query of its own: no outer `WITH` name reaches into it.
+                plans.push((lower(query, args)?, Arc::default()));
                 match args {
                     SqlArgs::None => {}
                     SqlArgs::Positional(args) => exprs.extend(args.iter().cloned()),
@@ -54,7 +65,7 @@ pub(crate) fn names(plan: &Arc<LogicalPlan>, lower: Lower<'_>) -> Result<Names, 
             }
             PlanNode::Scan(scan) => {
                 if let ReadSource::Table { name, .. } = &scan.source {
-                    out.tables.push(name.clone());
+                    push_table(&mut out, name, &ctes, case_sensitive);
                 }
             }
             PlanNode::MapPartitions { udf, .. }
@@ -65,11 +76,29 @@ pub(crate) fn names(plan: &Arc<LogicalPlan>, lower: Lower<'_>) -> Result<Names, 
             }
             _ => {}
         }
-        plan.for_each_child(&mut |child| plans.push(Arc::clone(child)));
+        if let PlanNode::WithCte {
+            input,
+            ctes: defined,
+        } = &plan.node
+        {
+            // A definition sees the ones before it, the main query sees them all.
+            let mut scope = Arc::clone(&ctes);
+            for cte in defined {
+                plans.push((Arc::clone(&cte.plan), Arc::clone(&scope)));
+                Arc::make_mut(&mut scope).insert(folded(&cte.name, case_sensitive));
+            }
+            plans.push((Arc::clone(input), scope));
+        } else {
+            plan.for_each_child(&mut |child| {
+                plans.push((Arc::clone(child), Arc::clone(&ctes)));
+            });
+        }
         plan.for_each_expr(&mut |expr| exprs.push(Arc::clone(expr)));
         while let Some(expr) = exprs.pop() {
             match &expr.node {
-                ExprNode::Subquery { plan, .. } => plans.push(Arc::clone(plan)),
+                ExprNode::Subquery { plan, .. } => {
+                    plans.push((Arc::clone(plan), Arc::clone(&ctes)));
+                }
                 ExprNode::Function(call) if is_client_code(&call.name) => {
                     out.code.insert(call.name.clone());
                 }
@@ -81,6 +110,15 @@ pub(crate) fn names(plan: &Arc<LogicalPlan>, lower: Lower<'_>) -> Result<Names, 
         visited.push(plan);
     }
     Ok(out)
+}
+
+fn push_table(out: &mut Names, name: &[String], ctes: &BTreeSet<String>, case_sensitive: bool) {
+    if let [single] = name
+        && ctes.contains(&folded(single, case_sensitive))
+    {
+        return;
+    }
+    out.tables.push(name.to_vec());
 }
 
 /// Whether `name` is one a client's unregistered Python function or table function is called

@@ -7,7 +7,7 @@
 //! or before the next member once `stop` recorded a cancel. Members already refreshed keep their
 //! data; only a run whose members all succeeded records an epoch.
 //!
-//! One process holds one [`RunLocks`]: a pipeline has at most one run at work and one waiting, and
+//! One [`EngineRuntime`](crate::EngineRuntime) holds one [`RunLocks`], shared by its sessions: a pipeline has at most one run at work and one waiting, and
 //! a request that finds a waiting run joins it. A run ends with its last caller: dropping the
 //! future of the caller that drives it, or of the last one waiting for it, cancels it.
 //!
@@ -165,7 +165,7 @@ pub(super) async fn run_with(
     events: &mut (dyn FnMut(RunEvent) + Send),
     refresher: Arc<dyn Refresher>,
 ) -> Result<PipelineRun, KrishivError> {
-    let (send, mut receive) = mpsc::unbounded_channel();
+    let (send, mut receive) = mpsc::channel(EVENT_QUEUE);
     let this = session.clone();
     let mut work = pin!(session.on_executor(async move {
         execute(&this, request, &Events(send), None, refresher.as_ref()).await
@@ -184,15 +184,21 @@ pub(super) async fn run_with(
     result
 }
 
-struct Events(mpsc::UnboundedSender<RunEvent>);
+/// Events that may wait for a slow caller; a run then waits for it too.
+const EVENT_QUEUE: usize = 256;
+
+struct Events(mpsc::Sender<RunEvent>);
 
 impl Events {
-    fn send(&self, member: Option<&DatasetName>, message: String) {
+    async fn send(&self, member: Option<&DatasetName>, message: String) {
         // The caller may be gone; its run is then being cancelled.
-        let _ = self.0.send(RunEvent {
-            member: member.cloned(),
-            message,
-        });
+        let _ = self
+            .0
+            .send(RunEvent {
+                member: member.cloned(),
+                message,
+            })
+            .await;
     }
 }
 
@@ -281,8 +287,9 @@ async fn execute(
     let keep = history_retention(session, &deployment);
     let run_id = store
         .change_pipelines(|catalog| {
-            let id = catalog.queue_run(record, keep)?;
-            *locks.waiters().entry(id.clone()).or_default() += 1;
+            let mut waiters = locks.waiters();
+            let id = catalog.queue_run(record, keep, |id| waiters.contains_key(id))?;
+            *waiters.entry(id.clone()).or_default() += 1;
             Ok(id)
         })
         .map_err(refused)?;
@@ -327,7 +334,11 @@ async fn execute(
         };
         end.error = driven.as_ref().err().map(run_error);
         if matches!(driven, Ok(Driven::Finished)) {
-            end.epoch = Some(next_epoch(catalog.runs_of(&target.id)));
+            end.epoch = Some(
+                catalog
+                    .last_epoch(&target.id)
+                    .map_or(1, |last| last.saturating_add(1)),
+            );
         }
         catalog.finish_run(&target.id, &run_id, end);
     });
@@ -350,13 +361,6 @@ fn run_error(error: &KrishivError) -> RunError {
     }
 }
 
-fn next_epoch(runs: &[RunRecord]) -> u64 {
-    runs.iter()
-        .filter_map(|run| run.epoch)
-        .max()
-        .map_or(1, |last| last.saturating_add(1))
-}
-
 fn history_retention(session: &Session, deployment: &PipelineDeployment) -> usize {
     let key = PIPELINE_HISTORY_RETENTION.key;
     let stored = deployment.analysis.conf.get(key);
@@ -370,8 +374,8 @@ fn history_retention(session: &Session, deployment: &PipelineDeployment) -> usiz
 }
 
 fn case_sensitive(session: &Session, deployment: &PipelineDeployment) -> bool {
-    match deployment.analysis.conf.get("spark.sql.caseSensitive") {
-        Some(value) => value.eq_ignore_ascii_case("true"),
+    match analysis::case_sensitivity(&deployment.analysis.conf) {
+        Some(value) => value,
         None => {
             deploy::clean_session(session)
                 .query_env()
@@ -465,7 +469,8 @@ impl Snapshot {
         let mut decided = BTreeMap::new();
         for (name, &version) in &refreshed {
             if let Some(member) = member_in(version, name) {
-                before.insert(name.clone(), member.def_fp);
+                let def = catalog.refreshed_def(id, name).unwrap_or(member.def_fp);
+                before.insert(name.clone(), def);
             }
             let carried = row.carried_decisions.get(name);
             let carried = carried
@@ -487,7 +492,7 @@ impl Snapshot {
             .as_deref()
             .and_then(|uri| catalog.storage_mapping(uri)?.adopted_marker.clone());
         Some(Self {
-            out_of_step: out_of_step(catalog.runs_of(id)),
+            out_of_step: catalog.out_of_step(id),
             deployment,
             refreshed,
             before,
@@ -497,21 +502,6 @@ impl Snapshot {
             run,
         })
     }
-}
-
-/// The members that succeeded in runs after the last one with an epoch.
-fn out_of_step(runs: &[RunRecord]) -> BTreeSet<DatasetName> {
-    let last = runs
-        .iter()
-        .filter(|run| run.epoch.is_some())
-        .map(|run| run.started_at)
-        .max();
-    runs.iter()
-        .filter(|run| run.epoch.is_none() && last.is_none_or(|last| run.started_at >= last))
-        .flat_map(|run| &run.members)
-        .filter(|member| member.status == RunStatus::Succeeded)
-        .map(|member| member.member.clone())
-        .collect()
 }
 
 enum Driven {
@@ -535,7 +525,7 @@ async fn drive(
     );
     claim_storage(&owner, snapshot).await?;
     let steps = plan(&owner, snapshot, events).await?;
-    for (index, kind) in steps {
+    for (index, kind, def) in steps {
         let Some(member) = snapshot.deployment.members.get(index) else {
             continue;
         };
@@ -549,7 +539,9 @@ async fn drive(
             RefreshKind::Incremental => "refresh",
             RefreshKind::Full => "full refresh",
         };
-        events.send(Some(&member.ident), format!("{how} of {name} started"));
+        events
+            .send(Some(&member.ident), format!("{how} of {name} started"))
+            .await;
         let refreshed = refresher
             .refresh(RefreshJob {
                 session: &owner,
@@ -571,7 +563,7 @@ async fn drive(
         store.change_pipelines(|catalog| {
             catalog.record_member(&run.pipeline_id, &run.run_id, done);
             if refreshed.is_ok() {
-                catalog.mark_refreshed(&run.pipeline_id, &member.ident, run.version);
+                catalog.mark_refreshed(&run.pipeline_id, &member.ident, run.version, def);
             }
         });
         let ending = if refreshed.is_ok() {
@@ -579,7 +571,9 @@ async fn drive(
         } else {
             "failed"
         };
-        events.send(Some(&member.ident), format!("{how} of {name} {ending}"));
+        events
+            .send(Some(&member.ident), format!("{how} of {name} {ending}"))
+            .await;
         refreshed?;
     }
     Ok(Driven::Finished)
@@ -631,7 +625,7 @@ async fn plan(
     owner: &Session,
     snapshot: &Snapshot,
     events: &Events,
-) -> Result<Vec<(usize, RefreshKind)>, KrishivError> {
+) -> Result<Vec<(usize, RefreshKind, DefFp)>, KrishivError> {
     let deployment = &snapshot.deployment;
     let sensitive = case_sensitive(owner, deployment);
     let request = stored_request(deployment)?;
@@ -667,7 +661,7 @@ async fn plan(
         let kind = decide(snapshot, member, now, on_change);
         if chosen.contains(&index) {
             match kind {
-                Some(kind) => steps.push((index, kind)),
+                Some(kind) => steps.push((index, kind, now)),
                 None => undecided.push(undecided_name(snapshot, &member.ident)),
             }
         } else if snapshot.before.get(&member.ident) != Some(&now) {
@@ -677,7 +671,7 @@ async fn plan(
                     "{} has a definition its data was not refreshed with, and is not part of this run",
                     quoted(&member.ident)
                 ),
-            );
+            ).await;
         }
     }
     if undecided.is_empty() {
