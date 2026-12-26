@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use arrow_schema::{FieldRef, SchemaRef};
-use krishiv_stream::source::ReadLimit;
+use krishiv_connector_sdk::ReadLimit;
 use tokio::sync::watch;
 
 use super::Lsn;
@@ -360,6 +360,8 @@ impl Taken {
             ReadLimit::MaxFiles(max) => self.files > *max,
             ReadLimit::MaxBytes(max) => self.bytes > *max,
             ReadLimit::Composite(limits) => limits.iter().any(|l| self.exceeds(l)),
+            // A limit that this version does not know does not hold anything back.
+            _ => false,
         }
     }
 }

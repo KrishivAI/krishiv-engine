@@ -182,6 +182,39 @@ fn each_kind_maps_to_its_class() {
 }
 
 #[test]
+fn an_error_of_a_registered_class_keeps_the_class_and_hides_secrets() {
+    let mut o = krishiv_connector_sdk::Options::new();
+    o.insert(
+        "pin",
+        krishiv_connector_sdk::OptionValue::Secret(krishiv_connector_sdk::Secret::new("q7")),
+    );
+    let engine: KrishivError = krishiv_common::error::KrishivConnectorIo {
+        connector: "inner".to_owned(),
+        message: "login q7 refused".to_owned(),
+    }
+    .into();
+    let e = krishiv_error("range", &o, &super::sdk_error(&engine));
+    assert_eq!(class(&e), ErrorClass::KrishivConnectorIo);
+    let text = format!("{e} {e:?}");
+    assert!(text.contains("inner"), "the class's own parameters: {text}");
+    assert!(!text.contains("q7"), "{text}");
+
+    let time_zone: KrishivError = krishiv_common::error::InvalidConfValueTimeZone {
+        conf_name: "k".to_owned(),
+        conf_value: "x".to_owned(),
+    }
+    .into();
+    let sdk = super::sdk_error(&time_zone);
+    let back = krishiv_error("range", &o, &sdk);
+    assert_eq!(class(&back), ErrorClass::InvalidConfValueTimeZone);
+    assert_eq!(back.to_string(), time_zone.to_string());
+
+    // A parameter too many: the class's message cannot be built, so the text goes out as I/O.
+    let wrong = krishiv_error("range", &o, &sdk.with_parameter("more", "y"));
+    assert_eq!(class(&wrong), ErrorClass::KrishivConnectorIo);
+}
+
+#[test]
 fn a_short_secret_is_scrubbed_too_and_an_empty_one_changes_nothing() {
     let mut o = krishiv_connector_sdk::Options::new();
     o.insert(

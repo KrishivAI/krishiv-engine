@@ -12,7 +12,10 @@ plans partitions, reads Arrow batches and may write (append, overwrite). Local e
 - `scan.rs` — `ScanRequest`, `ScanPlan`, `Partition`, `ReadTask`, `Statistics`. `filter.rs` — `Filter`, `Literal`,
   `FilterSupport`, `PushdownResult`.
 - `write.rs` — `Write`, `TaskWriter`, `WriteRequest`, `CommitSemantics`, `CommitError`.
-- `context.rs` — `PlanContext`/`ReadContext`/`WriteContext` over the engine-implemented `ContextHost`.
+- `stream.rs` — `StreamSource`, `SplitReader`, `SplitId`, `SourceOffset`, `ReadUnit`, `ReadLimit`, `SplitEvent`: the streaming
+  side, for the engine's own connectors (`Connector::open_stream` refuses by default; no user route to it yet).
+- `context.rs` — `PlanContext`/`ReadContext`/`WriteContext`/`StreamContext` over the engine-implemented `ContextHost`.
+  `StreamContext` also hands out the source's files (`state`, `spool`) and runs work beside it (`spawn` → `Background`).
 - `eval.rs` — `Filter::evaluate`, the reference evaluation of the filter semantics over a batch.
 - `options.rs` — `OptionSpec`, `Options`; `secret.rs` — opaque `Secret`; `error.rs` — `ConnectorError`.
 

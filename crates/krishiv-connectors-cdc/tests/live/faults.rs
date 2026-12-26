@@ -5,6 +5,9 @@
 
 use std::collections::BTreeMap;
 
+use krishiv_connector_sdk::{
+    ConnectorError, Lease, LeaseGuard, ReadLimit, SourceOffset, SplitEvent, SplitId, StreamSource,
+};
 use krishiv_connectors_cdc::postgres::feed::FeedLimits;
 use krishiv_connectors_cdc::postgres::pgoutput::{Column, Relation, ReplicaIdentity};
 use krishiv_connectors_cdc::postgres::rows::TableSchema;
@@ -12,9 +15,7 @@ use krishiv_connectors_cdc::postgres::segment::Spool;
 use krishiv_connectors_cdc::postgres::server::Identity;
 use krishiv_connectors_cdc::postgres::slot::TableState;
 use krishiv_connectors_cdc::postgres::source::{PostgresReader, PostgresSource};
-use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
-use krishiv_stream::source::{ReadLimit, SplitEvent, StreamSource};
-use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
+use krishiv_stream::connector::storage::ObjectSpool;
 use object_store::ObjectStore;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
@@ -113,14 +114,17 @@ fn schema(id: u32, name: &str) -> TableSchema {
     .unwrap()
 }
 
-pub(super) fn reservation() -> Reservation {
-    let pool = TreePool::new(&MemoryConfig {
-        limit: Some(64 << 20),
-        quantum: 1,
-        ..MemoryConfig::default()
-    });
-    let id = pool.register("postgres-cdc", None);
-    Reservation::new(pool, id)
+/// Memory without a limit.
+struct Unlimited;
+
+impl LeaseGuard for Unlimited {
+    fn resize(&mut self, _bytes: usize) -> Result<(), ConnectorError> {
+        Ok(())
+    }
+}
+
+pub(super) fn reservation() -> Lease {
+    Lease::new(Box::new(Unlimited))
 }
 
 /// The ids of the rows between two positions.
@@ -132,7 +136,7 @@ pub(super) async fn ids(source: &PostgresSource, from: Lsn, to: Lsn) -> Vec<i32>
         loop {
             match reader.next().await.unwrap() {
                 SplitEvent::Data(batch) => {
-                    let column = batch.data().column(0).as_primitive::<Int32Type>();
+                    let column = batch.column(0).as_primitive::<Int32Type>();
                     ids.extend(column.values());
                 }
                 SplitEvent::End => break,
@@ -184,6 +188,7 @@ impl World {
             id: "one".to_owned(),
         };
         let root = CheckpointRoot::new(Arc::clone(&store), Path::from("slot"));
+        let root = Arc::new(CheckpointState::new(root));
         let id = identify(&mut control).await.unwrap().server;
         let mut slot = Slot::create(root, key.clone(), id, from).await.unwrap();
         // The tables are empty where the slot starts, so there is nothing to copy.
@@ -242,6 +247,7 @@ impl World {
         };
         let identity = identify(&mut self.control).await.unwrap();
         let root = CheckpointRoot::new(Arc::clone(&self.store), Path::from("slot"));
+        let root = Arc::new(CheckpointState::new(root));
         let slot = Slot::open(root, &self.key, &identity.server, status.confirmed)
             .await
             .unwrap();
@@ -273,17 +279,20 @@ impl World {
             identity.flushed,
             attached.clone(),
             limits,
-            Spool::new(Arc::clone(&self.store), self.spool()),
+            Spool::new(Arc::new(ObjectSpool::new(
+                Arc::clone(&self.store),
+                self.spool(),
+            ))),
             reservation(),
         );
         let mut sources = Vec::new();
-        for ((oid, name), number) in self.tables.iter().zip(1..) {
+        for (oid, name) in &self.tables {
             if !attached.contains_key(oid) {
                 sources.push(None);
                 continue;
             }
             let rows = Arc::clone(schema(*oid, name).rows());
-            let source = reader.source(SourceId(number), *oid, rows).await;
+            let source = reader.source(*oid, rows).await;
             sources.push(Some(source.unwrap()));
         }
         Live {

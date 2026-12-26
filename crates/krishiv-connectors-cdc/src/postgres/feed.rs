@@ -13,7 +13,7 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use krishiv_memory::{MemoryError, Reservation};
+use krishiv_connector_sdk::{ConnectorError, Lease};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::select;
 use tokio::sync::watch;
@@ -126,7 +126,7 @@ pub enum FeedError {
     #[error(
         "the Postgres reader needs more memory: raise the memory limit or lower the batch size"
     )]
-    Memory(#[source] MemoryError),
+    Memory(#[source] ConnectorError),
     /// One segment alone fills the spool.
     #[error(
         "a transaction needs more than the spool's limit of {limit} bytes ({written} are written): raise spoolBytes"
@@ -166,7 +166,7 @@ pub struct Feed<S> {
     delivered: u64,
     /// The end of the last segment handed over.
     handed: Lsn,
-    memory: Reservation,
+    memory: Lease,
     /// How much was read since the reservation was last adjusted.
     unaccounted: usize,
 }
@@ -183,7 +183,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Feed<S> {
         tables: BTreeSet<u32>,
         limits: FeedLimits,
         spool: Spool,
-        memory: Reservation,
+        memory: Lease,
         progress: watch::Receiver<Progress>,
     ) -> Self {
         let every = limits.status_every.max(Duration::from_millis(1));
@@ -399,15 +399,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Feed<S> {
     /// Makes the reservation as large as the memory in use.
     fn account(&mut self) -> Result<(), FeedError> {
         self.unaccounted = 0;
-        let (held, reserved) = (self.writer.held(), self.memory.size());
-        if held > reserved {
-            self.memory
-                .try_grow(held - reserved)
-                .map_err(FeedError::Memory)?;
-        } else {
-            self.memory.shrink(reserved - held);
-        }
-        Ok(())
+        self.memory
+            .resize(self.writer.held())
+            .map_err(FeedError::Memory)
     }
 }
 

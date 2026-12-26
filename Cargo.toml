@@ -220,7 +220,10 @@ iceberg = { version = "0.11.0", default-features = false }
 # implementation in krishiv-connectors-iceberg registers through the same crate
 # (already in the tree through iceberg).
 typetag = { version = "0.2.23", default-features = false }
-rdkafka = { version = "0.39", default-features = false }
+# Kafka client (ADR 0016 update 2026-12-17): pure Rust, pinned exactly, TLS
+# through rustls on aws-lc-rs (the `ring` default is off). Its `test-broker`
+# fake broker is enabled only in krishiv-connectors-kafka's dev-dependencies.
+krafka = { version = "=0.41.0", default-features = false, features = ["rustls-aws-lc-rs"] }
 wasmtime = { version = "49", default-features = false }
 axum = { version = "0.8.9", default-features = false }
 tower = { version = "0.5.3", default-features = false }

@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use krishiv_common::error::{KrishivError, KrishivPostgresCdcFailed};
+use krishiv_connector_sdk::ConnectorError;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::Lsn;
@@ -77,12 +77,9 @@ pub enum ServerError {
     NoIdentity(String),
 }
 
-impl From<ServerError> for KrishivError {
+impl From<ServerError> for ConnectorError {
     fn from(error: ServerError) -> Self {
-        KrishivPostgresCdcFailed {
-            reason: super::source::reason(&error),
-        }
-        .into()
+        crate::error::failed(&super::source::reason(&error))
     }
 }
 

@@ -3,8 +3,8 @@
 
 use crate::{
     BoxFuture, BoxStream, ConnectorError, Filter, Options, PlanContext, PushdownResult,
-    ReadContext, ReadTask, ScanPlan, ScanRequest, Statistics, Write, WriteCapabilities,
-    WriteContext, WriteHandle, WriteRequest,
+    ReadContext, ReadTask, ScanPlan, ScanRequest, Statistics, StreamContext, StreamSource, Write,
+    WriteCapabilities, WriteContext, WriteHandle, WriteRequest,
 };
 use crate::{OptionSpec, TaskWriter};
 use arrow_array::RecordBatch;
@@ -103,6 +103,23 @@ pub trait Connector: Send + Sync + 'static {
         &'a self,
         req: &'a OpenRequest,
     ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>>;
+    /// Open a streaming read. The source keeps `cx` for as long as it needs the engine's services. The
+    /// default refuses.
+    ///
+    /// # Errors
+    /// The connector does not stream, or an option is not valid. A connector should connect on first use,
+    /// not here, so that a query is analyzed without the outside system.
+    fn open_stream<'a>(
+        &'a self,
+        _req: &'a OpenRequest,
+        _cx: StreamContext,
+    ) -> BoxFuture<'a, Result<Arc<dyn StreamSource>, ConnectorError>> {
+        Box::pin(async {
+            Err(ConnectorError::unsupported(
+                "this connector does not support streaming reads",
+            ))
+        })
+    }
 }
 
 /// One opened table. `Debug` must print only option keys, never values.
@@ -185,11 +202,19 @@ pub trait Table: Send + Sync + fmt::Debug {
 mod tests {
     use super::*;
     use crate::{
-        CommitError, CompareOp, ContextHost, Filter, FilterSupport, Lease, Literal, WriteHandle,
-        WriteMode,
+        CommitError, CompareOp, ContextHost, Filter, FilterSupport, Lease, LeaseGuard, Literal,
+        WriteHandle, WriteMode,
     };
     use arrow_array::{Int64Array, RecordBatch};
     use arrow_schema::{DataType, Field, Schema};
+
+    struct Free;
+
+    impl LeaseGuard for Free {
+        fn resize(&mut self, _: usize) -> Result<(), ConnectorError> {
+            Ok(())
+        }
+    }
 
     /// A table of `0..n` that supports no pushdown and no writes: everything is the trait default.
     #[derive(Debug)]
@@ -256,7 +281,7 @@ mod tests {
         }
         fn add_metric(&self, _: &str, _: u64) {}
         fn reserve(&self, _: usize) -> Result<Lease, ConnectorError> {
-            Ok(Lease::new(Box::new(())))
+            Ok(Lease::new(Box::new(Free)))
         }
     }
 
@@ -319,6 +344,13 @@ mod tests {
         assert!(t.snapshot().is_none());
         assert!(Bare.options().is_none());
         assert_eq!(Bare.version().minor, 2);
+        let req = OpenRequest::analyze(Options::new(), Vec::new(), None);
+        let refused = Bare
+            .open_stream(&req, StreamContext::new(Arc::new(Host)))
+            .now_or_never()
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(refused.kind, crate::ConnectorErrorKind::Unsupported);
 
         let cx = WriteContext::new(Arc::new(Host));
         let err = futures::executor::block_on(t.task_writer(&WriteHandle::default(), 0, 0, cx))

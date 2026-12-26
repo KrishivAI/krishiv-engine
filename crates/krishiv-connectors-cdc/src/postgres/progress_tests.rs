@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use krishiv_stream::checkpoint_root::CheckpointRoot;
+use krishiv_stream::connector::storage::CheckpointState;
 use object_store::memory::InMemory;
 use object_store::path::Path;
 
@@ -14,6 +15,7 @@ const FLUSHED: Lsn = Lsn(1_000);
 
 async fn slot(confirmed: u64) -> Slot {
     let root = CheckpointRoot::new(Arc::new(InMemory::new()), Path::from("slot"));
+    let root = Arc::new(CheckpointState::new(root));
     let key = SlotKey {
         name: "krishiv".to_owned(),
         id: "one".to_owned(),

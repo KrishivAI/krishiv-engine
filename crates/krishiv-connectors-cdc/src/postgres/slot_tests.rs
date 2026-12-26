@@ -3,6 +3,10 @@
 
 use std::sync::Arc;
 
+use krishiv_stream::WriterId;
+use krishiv_stream::checkpoint_file;
+use krishiv_stream::checkpoint_root::CheckpointRoot;
+use krishiv_stream::connector::storage::CheckpointState;
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt};
@@ -30,9 +34,10 @@ impl Place {
         Self(Arc::new(InMemory::new()))
     }
 
-    fn root(&self) -> CheckpointRoot {
+    fn root(&self) -> Arc<dyn StateFiles> {
         let store: Arc<dyn ObjectStore> = Arc::<InMemory>::clone(&self.0);
-        CheckpointRoot::new(store, Path::from("slots/krishiv_orders"))
+        let root = CheckpointRoot::new(store, Path::from("slots/krishiv_orders"));
+        Arc::new(CheckpointState::new(root))
     }
 
     async fn create(&self, at: u64) -> Slot {
@@ -298,6 +303,33 @@ fn positions_are_text_in_the_file() {
     assert!(text.contains(r#""hold":"16/B374D848""#), "{text}");
     let (_, back): (_, TableState) = checkpoint_file::decode(KIND, 1..=1, &bytes).unwrap();
     assert_eq!(back, state);
+}
+
+/// The connector hands its record over as JSON. The file must be the one `checkpoint_file::encode` makes of the
+/// record itself, which is what releases before the SDK wrote.
+#[tokio::test]
+async fn the_file_is_the_one_written_before_the_sdk() {
+    let place = Place::new();
+    let mut slot = place.create(100).await;
+    add(&mut slot, "a", 100).await;
+    let newest = Path::from("slots/krishiv_orders/3.json");
+    let bytes = place.0.get(&newest).await.unwrap().bytes().await.unwrap();
+    let text = std::str::from_utf8(&bytes).unwrap();
+    let (header, body) = text.split_once('\n').unwrap();
+    assert_eq!(
+        body,
+        concat!(
+            r#"{"slot":{"name":"krishiv_orders","id":"one"},"#,
+            r#""server":{"system":"7431","timeline":1},"confirmed":"0/64","#,
+            r#""tables":{"a":{"state":"attached","start":"0/64"}}}"#
+        )
+    );
+
+    let header: serde_json::Value = serde_json::from_str(header).unwrap();
+    let writer = u128::from_str_radix(header["writer"].as_str().unwrap(), 16).unwrap();
+    let writer = WriterId(writer.to_be_bytes());
+    let before = checkpoint_file::encode(KIND, FORMAT_VERSION, writer, slot.record()).unwrap();
+    assert_eq!(before.as_slice(), &bytes[..]);
 }
 
 #[tokio::test]

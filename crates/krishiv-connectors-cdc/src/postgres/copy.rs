@@ -20,7 +20,7 @@
 //! dead rows that a vacuum cannot remove while the copy reads.
 
 use arrow_array::RecordBatch;
-use krishiv_common::error::{KrishivError, KrishivPostgresCdcFailed};
+use krishiv_connector_sdk::ConnectorError;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::Lsn;
@@ -62,12 +62,9 @@ pub enum CopyError {
     },
 }
 
-impl From<CopyError> for KrishivError {
+impl From<CopyError> for ConnectorError {
     fn from(error: CopyError) -> Self {
-        KrishivPostgresCdcFailed {
-            reason: super::source::reason(&error),
-        }
-        .into()
+        crate::error::failed(&super::source::reason(&error))
     }
 }
 

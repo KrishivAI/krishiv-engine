@@ -2,9 +2,12 @@
 //! The slot reader against a server that is a few bytes in a pipe. The clock is paused: it moves to the next
 //! timer when everything waits, so statuses can be counted.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use bytes::{BufMut, BytesMut};
 use futures::FutureExt;
-use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+use krishiv_connector_sdk::{ConnectorError, LeaseGuard};
+use krishiv_stream::connector::storage::ObjectSpool;
 use object_store::ObjectStore;
 use object_store::memory::InMemory;
 use object_store::path::Path;
@@ -179,18 +182,39 @@ struct Setup {
     progress: watch::Sender<Progress>,
 }
 
-pub(crate) fn reservation(limit: usize) -> Reservation {
-    let pool = TreePool::new(&MemoryConfig {
-        limit: Some(limit),
-        quantum: 1,
-        ..MemoryConfig::default()
-    });
-    let id = pool.register("postgres-cdc", None);
-    Reservation::new(pool, id)
+/// The memory a test gives the reader: it refuses more than `limit` bytes.
+struct Limited {
+    limit: usize,
+    held: Arc<AtomicUsize>,
+}
+
+impl LeaseGuard for Limited {
+    fn resize(&mut self, bytes: usize) -> Result<(), ConnectorError> {
+        if bytes > self.limit {
+            let message = format!("{bytes} bytes are more than {}", self.limit);
+            return Err(ConnectorError::other("OUT_OF_MEMORY", "53200", message));
+        }
+        self.held.store(bytes, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+/// A lease of at most `limit` bytes, and how many it holds.
+fn counted(limit: usize) -> (Lease, Arc<AtomicUsize>) {
+    let held = Arc::new(AtomicUsize::new(0));
+    let guard = Limited {
+        limit,
+        held: Arc::clone(&held),
+    };
+    (Lease::new(Box::new(guard)), held)
+}
+
+pub(crate) fn reservation(limit: usize) -> Lease {
+    counted(limit).0
 }
 
 /// A feed of the tables 1 and 2.
-fn setup_with(limits: FeedLimits, store: Arc<dyn ObjectStore>, memory: Reservation) -> Setup {
+fn setup_with(limits: FeedLimits, store: Arc<dyn ObjectStore>, memory: Lease) -> Setup {
     let (client, server) = duplex(1 << 20);
     let (progress, receiver) = watch::channel(Progress {
         confirmed: Lsn(START),
@@ -202,7 +226,7 @@ fn setup_with(limits: FeedLimits, store: Arc<dyn ObjectStore>, memory: Reservati
         Lsn(START),
         BTreeSet::from([1, 2]),
         limits,
-        Spool::new(store, Path::from("slot/run")),
+        Spool::new(Arc::new(ObjectSpool::new(store, Path::from("slot/run")))),
         memory,
         receiver,
     );
@@ -556,20 +580,21 @@ async fn refused_memory_is_an_error() {
 
 #[tokio::test(start_paused = true)]
 async fn memory_is_given_back_after_a_segment() {
+    let (memory, held) = counted(64 << 20);
     let Setup {
         mut server,
         mut feed,
         progress: _progress,
-    } = setup(LIMITS);
+    } = setup_with(LIMITS, Arc::new(InMemory::new()), memory);
     server.relation(1, TEXT).await;
     server.begin(110).await;
     server.insert(105, 1, "1", &"x".repeat(100 << 10)).await;
     let wait = timeout(LIMITS.linger, feed.next()).await;
     assert!(wait.is_err(), "the transaction is open");
-    assert!(feed.memory.size() >= 100 << 10);
+    assert!(held.load(Ordering::Relaxed) >= 100 << 10);
     server.commit(110).await;
     feed.next().await.unwrap().unwrap();
-    assert_eq!(feed.memory.size(), 0);
+    assert_eq!(held.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test(start_paused = true)]

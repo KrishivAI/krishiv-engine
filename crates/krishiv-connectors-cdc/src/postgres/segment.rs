@@ -26,13 +26,9 @@ use arrow_ipc::convert::try_fb_to_schema;
 use arrow_ipc::reader::{FileDecoder, read_footer_length};
 use arrow_ipc::writer::FileWriter;
 use arrow_schema::SchemaRef;
-use bytes::Bytes;
-use futures::stream::{self, Stream, StreamExt, TryStreamExt};
-use object_store::buffered::BufWriter;
-use object_store::path::Path;
-use object_store::{ObjectStore, ObjectStoreExt};
+use futures::stream::{self, StreamExt, TryStreamExt};
+use krishiv_connector_sdk::{BoxError, SpoolFile, SpoolStore};
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncWriteExt;
 
 use super::Lsn;
 use super::rows::{Change, ChangeRows, ColumnMapping, RowError, TableSchema, complete};
@@ -42,13 +38,11 @@ const VERSION_KEY: &str = "krishiv.segment";
 const VERSION: &str = "1";
 /// The transactions of a file, in its footer: `<rows>@<end>` for each, with a space between them.
 const TRANSACTIONS_KEY: &str = "krishiv.transactions";
-/// A file up to this size is one request; a larger one is uploaded in parts of it. The least S3 allows.
-const UPLOAD_PART: usize = 5 * 1024 * 1024;
 /// How much of a file's end is read first, in the hope that the footer is in it.
 const TAIL: u64 = 64 * 1024;
 /// The footer's length and the magic bytes after it.
 const TRAILER: usize = 10;
-/// Files closed or deleted at the same time.
+/// Files closed at the same time.
 const AT_ONCE: usize = 8;
 
 /// Why a segment cannot be written or read.
@@ -75,7 +69,7 @@ pub enum SegmentError {
         /// The file.
         path: String,
         /// The store's error.
-        source: Box<dyn std::error::Error + Send + Sync>,
+        source: BoxError,
     },
     /// The rows cannot be written to a file, or read from it.
     #[error("the rows of the segment file `{path}` cannot be written or read")]
@@ -116,16 +110,16 @@ impl SegmentError {
         }
     }
 
-    fn store(path: &Path, source: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self {
+    fn store(path: &str, source: impl Into<BoxError>) -> Self {
         Self::Store {
-            path: path.to_string(),
+            path: path.to_owned(),
             source: source.into(),
         }
     }
 
-    fn rows(path: &Path, source: impl Into<RowError>) -> Self {
+    fn rows(path: &str, source: impl Into<RowError>) -> Self {
         Self::Rows {
-            path: path.to_string(),
+            path: path.to_owned(),
             source: source.into(),
         }
     }
@@ -134,21 +128,20 @@ impl SegmentError {
 /// Where the segments of one run of the reader are.
 #[derive(Debug, Clone)]
 pub struct Spool {
-    store: Arc<dyn ObjectStore>,
-    root: Path,
+    store: Arc<dyn SpoolStore>,
 }
 
 impl Spool {
-    /// `root` must be new for every run of the reader: a task of an earlier run may still read its files, and
+    /// `store` must be new for every run of the reader: a task of an earlier run may still read its files, and
     /// one of its uploads may still arrive.
     #[must_use]
-    pub fn new(store: Arc<dyn ObjectStore>, root: Path) -> Self {
-        Self { store, root }
+    pub fn new(store: Arc<dyn SpoolStore>) -> Self {
+        Self { store }
     }
 
     /// The store, for the readers of its files.
     #[must_use]
-    pub fn store(&self) -> Arc<dyn ObjectStore> {
+    pub fn store(&self) -> Arc<dyn SpoolStore> {
         Arc::clone(&self.store)
     }
 
@@ -160,11 +153,14 @@ impl Spool {
         &self,
         files: impl IntoIterator<Item = &PartFile>,
     ) -> Result<(), SegmentError> {
-        let paths = files
-            .into_iter()
-            .map(PartFile::location)
-            .collect::<Vec<_>>();
-        self.delete(stream::iter(paths)).await
+        let names: Vec<String> = files.into_iter().map(|file| file.path.clone()).collect();
+        let Some(first) = names.first().cloned() else {
+            return Ok(());
+        };
+        self.store
+            .delete(names)
+            .await
+            .map_err(|e| SegmentError::store(&first, e))
     }
 
     /// Deletes every file of the spool, also those of segments that were never finished.
@@ -172,36 +168,17 @@ impl Spool {
     /// # Errors
     /// The store cannot list the files or refused to delete one.
     pub async fn clear(&self) -> Result<(), SegmentError> {
-        let files = self.store.list(Some(&self.root));
-        self.delete(files.map(|file| match file {
-            Ok(file) => Ok(file.location),
-            Err(e) => Err(SegmentError::store(&self.root, e)),
-        }))
-        .await
-    }
-
-    async fn delete(
-        &self,
-        paths: impl Stream<Item = Result<Path, SegmentError>>,
-    ) -> Result<(), SegmentError> {
-        paths
-            .map(|path| async move {
-                let path = path?;
-                match self.store.delete(&path).await {
-                    Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
-                    Err(e) => Err(SegmentError::store(&path, e)),
-                }
-            })
-            .buffer_unordered(AT_ONCE)
-            .try_collect()
+        self.store
+            .clear()
             .await
+            .map_err(|e| SegmentError::store("*", e))
     }
 }
 
 /// One file, as a unit of work names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartFile {
-    /// Its path in the store.
+    /// Its name in the spool.
     pub path: String,
     /// Its size in bytes.
     pub size: u64,
@@ -214,10 +191,6 @@ pub struct PartFile {
 }
 
 impl PartFile {
-    fn location(&self) -> Result<Path, SegmentError> {
-        Path::parse(&self.path).map_err(|_| self.damaged("its path is not valid"))
-    }
-
     fn damaged(&self, what: &'static str) -> SegmentError {
         SegmentError::Damaged {
             path: self.path.clone(),
@@ -478,7 +451,6 @@ impl SegmentWriter {
     fn start(&mut self, table: u32, schema: &Arc<TableSchema>) -> Result<OpenPart, SegmentError> {
         let name = format!("{:020}-{table}-{}.arrow", self.number, self.files);
         self.files += 1;
-        let path = self.spool.root.clone().join(name);
         let from = self.closed_to(table).unwrap_or(self.from);
         Ok(OpenPart {
             schema: Arc::clone(schema),
@@ -487,7 +459,7 @@ impl SegmentWriter {
             counted: 0,
             pending: 0,
             ends: Vec::new(),
-            file: FileUpload::new(Arc::clone(&self.spool.store), path, schema.spooled())?,
+            file: FileUpload::new(self.spool.store.as_ref(), name, schema.spooled())?,
         })
     }
 
@@ -569,7 +541,7 @@ impl OpenPart {
         let batch = self
             .rows
             .finish()
-            .map_err(|e| SegmentError::rows(&self.file.path, e))?;
+            .map_err(|e| SegmentError::rows(&self.file.name, e))?;
         self.file.write(&batch).await
     }
 
@@ -578,7 +550,7 @@ impl OpenPart {
     async fn close(mut self, table: u32, boundary: Lsn) -> Result<Part, SegmentError> {
         let to = self.ends.last().map_or(boundary, |(_, end)| *end);
         self.write_rows().await?;
-        let path = self.file.path.to_string();
+        let path = self.file.name.clone();
         let size = self.file.finish(&self.ends).await?;
         Ok(Part {
             table,
@@ -596,58 +568,51 @@ impl OpenPart {
 
 /// One Arrow IPC file on its way to the store.
 struct FileUpload {
-    path: Path,
+    name: String,
     /// Encodes into memory; the bytes are taken out after each batch.
     ipc: FileWriter<Vec<u8>>,
-    upload: BufWriter,
+    upload: Box<dyn SpoolFile>,
     size: u64,
-    /// The largest piece given to `upload`.
-    largest: usize,
 }
 
 impl std::fmt::Debug for FileUpload {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FileUpload")
-            .field("path", &self.path)
+            .field("name", &self.name)
             .field("size", &self.size)
             .finish_non_exhaustive()
     }
 }
 
 impl FileUpload {
-    fn new(
-        store: Arc<dyn ObjectStore>,
-        path: Path,
-        schema: &SchemaRef,
-    ) -> Result<Self, SegmentError> {
+    fn new(store: &dyn SpoolStore, name: String, schema: &SchemaRef) -> Result<Self, SegmentError> {
         let ipc =
-            FileWriter::try_new(Vec::new(), schema).map_err(|e| SegmentError::rows(&path, e))?;
-        let upload =
-            BufWriter::with_capacity(store, path.clone(), UPLOAD_PART).with_max_concurrency(1);
+            FileWriter::try_new(Vec::new(), schema).map_err(|e| SegmentError::rows(&name, e))?;
+        let upload = store
+            .create(&name)
+            .map_err(|e| SegmentError::store(&name, e))?;
         Ok(Self {
-            path,
+            name,
             ipc,
             upload,
             size: 0,
-            largest: 0,
         })
     }
 
     async fn write(&mut self, batch: &RecordBatch) -> Result<(), SegmentError> {
         self.ipc
             .write(batch)
-            .map_err(|e| SegmentError::rows(&self.path, e))?;
+            .map_err(|e| SegmentError::rows(&self.name, e))?;
         self.send().await
     }
 
     async fn send(&mut self) -> Result<(), SegmentError> {
-        let bytes = Bytes::from(std::mem::take(self.ipc.get_mut()));
+        let bytes = std::mem::take(self.ipc.get_mut());
         self.size += bytes.len() as u64;
-        self.largest = self.largest.max(bytes.len());
         self.upload
-            .put(bytes)
+            .write(bytes)
             .await
-            .map_err(|e| SegmentError::store(&self.path, e))
+            .map_err(|e| SegmentError::store(&self.name, e))
     }
 
     async fn finish(mut self, ends: &[(usize, Lsn)]) -> Result<u64, SegmentError> {
@@ -661,35 +626,32 @@ impl FileUpload {
         self.ipc.write_metadata(TRANSACTIONS_KEY, list);
         self.ipc
             .finish()
-            .map_err(|e| SegmentError::rows(&self.path, e))?;
+            .map_err(|e| SegmentError::rows(&self.name, e))?;
         self.send().await?;
         self.upload
-            .shutdown()
+            .finish()
             .await
-            .map_err(|e| SegmentError::store(&self.path, e))?;
+            .map_err(|e| SegmentError::store(&self.name, e))?;
         Ok(self.size)
     }
 
     /// Stops the upload. What a store keeps of an upload that cannot be stopped is for its own clean-up rule: the
     /// error would hide the one that led here.
     async fn abort(&mut self) {
-        drop(self.upload.abort().await);
+        self.upload.abort().await;
     }
 
-    /// At most one part waits, one is on its way, and the last piece can be over the size of a part.
+    /// What the upload holds in memory.
     fn held(&self) -> usize {
-        usize::try_from(self.size)
-            .unwrap_or(usize::MAX)
-            .min(2 * UPLOAD_PART + self.largest)
+        self.upload.held()
     }
 }
 
 /// Reads one file of a segment as the source's rows.
 #[derive(Debug)]
 pub struct PartReader {
-    store: Arc<dyn ObjectStore>,
+    store: Arc<dyn SpoolStore>,
     file: PartFile,
-    path: Path,
     rows: SchemaRef,
     mapping: ColumnMapping,
     opened: Option<Opened>,
@@ -710,25 +672,17 @@ struct Opened {
 
 impl PartReader {
     /// `rows` is the schema of the source's rows, [`TableSchema::rows`].
-    ///
-    /// # Errors
-    /// The path is not valid.
-    pub fn new(
-        store: Arc<dyn ObjectStore>,
-        file: PartFile,
-        rows: SchemaRef,
-    ) -> Result<Self, SegmentError> {
-        let path = file.location()?;
-        Ok(Self {
+    #[must_use]
+    pub fn new(store: Arc<dyn SpoolStore>, file: PartFile, rows: SchemaRef) -> Self {
+        Self {
             store,
             from: file.from,
             to: file.to,
             file,
-            path,
             rows,
             mapping: ColumnMapping::default(),
             opened: None,
-        })
+        }
     }
 
     /// Reads columns that the file has under another name, or not at all.
@@ -783,9 +737,9 @@ impl PartReader {
         let wanted = range.end - range.start;
         let bytes = self
             .store
-            .get_range(&self.path, range)
+            .read(&self.file.path, range)
             .await
-            .map_err(|e| SegmentError::store(&self.path, e))?;
+            .map_err(|e| SegmentError::store(&self.file.path, e))?;
         // The decoder cuts the header off without a check.
         if bytes.len() as u64 != wanted || bytes.len() < header {
             return Err(self.file.damaged("the store returned a part of a batch"));
@@ -793,7 +747,7 @@ impl PartReader {
         let spooled = opened
             .decoder
             .read_record_batch(block, &Buffer::from(bytes))
-            .map_err(|e| SegmentError::rows(&self.path, e))?
+            .map_err(|e| SegmentError::rows(&self.file.path, e))?
             .ok_or_else(|| self.file.damaged("a batch is empty"))?;
 
         let mut runs = Vec::new();
@@ -817,7 +771,7 @@ impl PartReader {
         let skip = count(&|end| end <= self.from);
         let take = count(&|end| end > self.from && end <= self.to);
         let batch = complete(&self.rows, &self.mapping, &spooled, runs)
-            .map_err(|e| SegmentError::rows(&self.path, e))?
+            .map_err(|e| SegmentError::rows(&self.file.path, e))?
             .slice(skip, take);
         opened.ends.truncate(ends);
         opened.ends.extend(rest);
@@ -825,17 +779,17 @@ impl PartReader {
         Ok(Some(batch))
     }
 
-    async fn tail(&self, bytes: u64) -> Result<Bytes, SegmentError> {
+    async fn tail(&self, bytes: u64) -> Result<Vec<u8>, SegmentError> {
         let size = self.file.size;
         self.store
-            .get_range(&self.path, size.saturating_sub(bytes)..size)
+            .read(&self.file.path, size.saturating_sub(bytes)..size)
             .await
-            .map_err(|e| SegmentError::store(&self.path, e))
+            .map_err(|e| SegmentError::store(&self.file.path, e))
     }
 
     async fn read_footer(&self) -> Result<Opened, SegmentError> {
         let damaged = |what| self.file.damaged(what);
-        let arrow = |e| SegmentError::rows(&self.path, e);
+        let arrow = |e| SegmentError::rows(&self.file.path, e);
 
         let mut tail = self.tail(TAIL).await?;
         let trailer = tail

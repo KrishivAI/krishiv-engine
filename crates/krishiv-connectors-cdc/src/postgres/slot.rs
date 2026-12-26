@@ -11,11 +11,9 @@
 //! the set takes effect only after its file is written.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use krishiv_common::error::KrishivError;
-use krishiv_stream::WriterId;
-use krishiv_stream::checkpoint_file::{self, CheckpointFileError};
-use krishiv_stream::checkpoint_root::CheckpointRoot;
+use krishiv_connector_sdk::{BoxError, ConnectorError, StateFiles};
 use serde::{Deserialize, Serialize};
 
 use super::Lsn;
@@ -151,26 +149,25 @@ pub enum SlotError {
         /// The table's state.
         state: String,
     },
-    /// A slot file could not be read.
+    /// A slot file could not be read, or is damaged.
     #[error("slot file `{name}`: {source}")]
     File {
         /// The file.
         name: String,
         /// Why.
-        source: CheckpointFileError,
+        source: BoxError,
     },
     /// The store failed, or another process wrote the slot's record
     /// (`CONCURRENT_STREAM_LOG_UPDATE`).
     #[error(transparent)]
-    Store(#[from] KrishivError),
+    Store(#[from] ConnectorError),
 }
 
 /// The record of one slot with what its tables reported since this process started. One process
 /// owns it; a second one fails at its first write.
 #[derive(Debug)]
 pub struct Slot {
-    root: CheckpointRoot,
-    writer: WriterId,
+    files: Arc<dyn StateFiles>,
     /// The number of the next file.
     next: u64,
     record: SlotRecord,
@@ -189,12 +186,12 @@ impl Slot {
     /// [`SlotError::Exists`] when this creation has a record, [`SlotError::File`] when the newest
     /// one cannot be read, [`SlotError::Store`] when the write fails.
     pub async fn create(
-        root: CheckpointRoot,
+        files: Arc<dyn StateFiles>,
         slot: SlotKey,
         server: ServerId,
         confirmed: Lsn,
     ) -> Result<Self, SlotError> {
-        let next = match newest(&root).await? {
+        let next = match newest(&*files).await? {
             Some((_, old)) if old.slot == slot => return Err(SlotError::Exists(slot)),
             Some((number, _)) => number.saturating_add(1),
             None => 0,
@@ -207,8 +204,7 @@ impl Slot {
             partitions: BTreeMap::new(),
         };
         let mut this = Self {
-            root,
-            writer: WriterId::random(),
+            files,
             next,
             record: record.clone(),
             reported: BTreeMap::new(),
@@ -227,13 +223,13 @@ impl Slot {
     /// # Errors
     /// [`SlotError`] when there is no usable record, or it is of another slot or server.
     pub async fn open(
-        root: CheckpointRoot,
+        files: Arc<dyn StateFiles>,
         slot: &SlotKey,
         server: &ServerId,
         confirmed: Lsn,
     ) -> Result<Self, SlotError> {
-        let Some((number, mut record)) = newest(&root).await? else {
-            return Err(SlotError::NoRecord(root.location()));
+        let Some((number, mut record)) = newest(&*files).await? else {
+            return Err(SlotError::NoRecord(files.location()));
         };
         if record.slot != *slot {
             return Err(SlotError::OtherSlot {
@@ -249,8 +245,7 @@ impl Slot {
         }
         record.confirmed = record.confirmed.max(confirmed);
         Ok(Self {
-            root,
-            writer: WriterId::random(),
+            files,
             next: number.saturating_add(1),
             record,
             reported: BTreeMap::new(),
@@ -499,14 +494,12 @@ impl Slot {
 
     async fn write(&mut self, record: SlotRecord) -> Result<(), SlotError> {
         let name = file_name(self.next);
-        let bytes = checkpoint_file::encode(KIND, FORMAT_VERSION, self.writer, &record).map_err(
-            |source| SlotError::File {
-                name: name.clone(),
-                source,
-            },
-        )?;
+        let json = serde_json::to_string(&record).map_err(|e| SlotError::File {
+            name: name.clone(),
+            source: e.into(),
+        })?;
         self.unsure = true;
-        self.root.create(&name, bytes).await?;
+        self.files.create(&name, KIND, FORMAT_VERSION, json).await?;
         self.unsure = false;
         self.next = self.next.saturating_add(1);
         self.record = record;
@@ -515,8 +508,8 @@ impl Slot {
 }
 
 /// The highest-numbered file and its record.
-async fn newest(root: &CheckpointRoot) -> Result<Option<(u64, SlotRecord)>, SlotError> {
-    let names = root.list("").await?;
+async fn newest(files: &dyn StateFiles) -> Result<Option<(u64, SlotRecord)>, SlotError> {
+    let names = files.list().await?;
     let number = names
         .iter()
         .filter_map(|name| name.strip_suffix(".json")?.parse::<u64>().ok())
@@ -525,11 +518,15 @@ async fn newest(root: &CheckpointRoot) -> Result<Option<(u64, SlotRecord)>, Slot
         return Ok(None);
     };
     let name = file_name(number);
-    let Some(bytes) = root.get(&name).await? else {
-        return Err(SlotError::NoRecord(format!("{}/{name}", root.location())));
+    let unreadable = |source: BoxError| SlotError::File {
+        name: name.clone(),
+        source,
     };
-    let (_, record) = checkpoint_file::decode(KIND, 1..=FORMAT_VERSION, &bytes)
-        .map_err(|source| SlotError::File { name, source })?;
+    let found = files.get(&name, KIND, FORMAT_VERSION).await;
+    let Some(found) = found.map_err(|e| unreadable(e.into()))? else {
+        return Err(SlotError::NoRecord(format!("{}/{name}", files.location())));
+    };
+    let record = serde_json::from_str(&found.json).map_err(|e| unreadable(e.into()))?;
     Ok(Some((number, record)))
 }
 

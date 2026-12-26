@@ -14,6 +14,9 @@ pub enum OptionKind {
     Bool,
     /// A signed integer.
     Integer,
+    /// A duration as the engine's time strings write it (`30s`, `15 min`); a connector reads the value with
+    /// [`StreamContext::duration_ms`](crate::StreamContext::duration_ms).
+    Duration,
 }
 
 /// One declared option. `sensitive` options are resolved as secrets and never shown in EXPLAIN or errors;

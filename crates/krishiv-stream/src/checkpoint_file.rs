@@ -201,21 +201,31 @@ pub fn encode<T: Serialize>(
         message: e.to_string(),
         written_by: None,
     })?;
+    encode_json(kind, format_version, writer, &body)
+}
+
+/// [`encode`] for a body that is JSON already; it goes into the file byte for byte.
+///
+/// # Errors
+/// When the header cannot be serialized (a bug).
+pub(crate) fn encode_json(
+    kind: &'static str,
+    format_version: u16,
+    writer: WriterId,
+    body: &[u8],
+) -> Result<Vec<u8>, CheckpointFileError> {
     let length = body.len() as u64;
     let header = Header {
         kind: kind.to_owned(),
         format_version,
         length,
         writer: writer.hex(),
-        crc32c: format!(
-            "{:08x}",
-            digest(kind, format_version, length, writer, &body)
-        ),
+        crc32c: format!("{:08x}", digest(kind, format_version, length, writer, body)),
     };
     let mut out =
         serde_json::to_vec(&header).map_err(|e| CheckpointFileError::Header(e.to_string()))?;
     out.push(b'\n');
-    out.extend_from_slice(&body);
+    out.extend_from_slice(body);
     Ok(out)
 }
 
@@ -229,6 +239,24 @@ pub fn decode<T: DeserializeOwned>(
     versions: std::ops::RangeInclusive<u16>,
     bytes: &[u8],
 ) -> Result<(u16, T), CheckpointFileError> {
+    let (version, body) = decode_json(kind, versions, bytes)?;
+    let value = serde_json::from_slice(body).map_err(|e| CheckpointFileError::Body {
+        kind,
+        message: e.to_string(),
+        written_by: None,
+    })?;
+    Ok((version, value))
+}
+
+/// [`decode`] without reading the body: returns its bytes, checked against the header.
+///
+/// # Errors
+/// As [`decode`], except for a body of another shape.
+pub(crate) fn decode_json<'a>(
+    kind: &'static str,
+    versions: std::ops::RangeInclusive<u16>,
+    bytes: &'a [u8],
+) -> Result<(u16, &'a [u8]), CheckpointFileError> {
     let newline = bytes
         .iter()
         .position(|&b| b == b'\n')
@@ -266,12 +294,7 @@ pub fn decode<T: DeserializeOwned>(
             max: *versions.end(),
         });
     }
-    let value = serde_json::from_slice(body).map_err(|e| CheckpointFileError::Body {
-        kind,
-        message: e.to_string(),
-        written_by: None,
-    })?;
-    Ok((header.format_version, value))
+    Ok((header.format_version, body))
 }
 
 #[cfg(test)]

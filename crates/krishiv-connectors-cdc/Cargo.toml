@@ -21,11 +21,7 @@ postgres-cdc = [
   "dep:arrow-schema",
   "dep:bytes",
   "dep:futures",
-  "dep:krishiv-common",
-  "dep:krishiv-memory",
-  "dep:krishiv-stream",
-  "dep:krishiv-types",
-  "dep:object_store",
+  "dep:krishiv-connector-sdk",
   "dep:postgres-protocol",
   "dep:serde",
   "dep:serde_json",
@@ -41,12 +37,7 @@ arrow-ipc = { workspace = true, optional = true }
 arrow-schema = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 futures = { workspace = true, features = ["alloc"], optional = true }
-krishiv-common = { path = "../krishiv-common", optional = true }
-krishiv-memory = { path = "../krishiv-memory", optional = true }
-# The source contract, and the checksummed create-once files the slot record is kept in.
-krishiv-stream = { path = "../krishiv-stream", optional = true }
-krishiv-types = { path = "../krishiv-types", optional = true }
-object_store = { workspace = true, features = ["tokio"], optional = true }
+krishiv-connector-sdk = { path = "../krishiv-connector-sdk", optional = true }
 postgres-protocol = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive", "std"], optional = true }
 serde_json = { workspace = true, features = ["std"], optional = true }
@@ -55,4 +46,10 @@ thiserror = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["io-util", "macros", "sync", "time"], optional = true }
 
 [dev-dependencies]
+krishiv-common = { path = "../krishiv-common" }
+krishiv-exec = { path = "../krishiv-exec" }
+krishiv-memory = { path = "../krishiv-memory" }
+krishiv-stream = { path = "../krishiv-stream" }
+krishiv-types = { path = "../krishiv-types" }
+object_store = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "test-util", "time"] }

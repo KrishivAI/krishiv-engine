@@ -123,10 +123,13 @@ fn counting_query(pool: &Arc<TreePool>, id: u64) -> Arc<QueryContext> {
     )
 }
 
-/// Reads this test binary once, so that its code is in the page cache before any poll is timed. A
-/// freshly linked binary can be evicted before it runs (a CI runner that has just linked many large
-/// test binaries): its first calls then wait on the disk, which the stall detector excuses only up to
-/// its allowance per fault. The pages of the driver under test are not what these tests bound.
+/// Reads this test binary once and maps its code, so that no timed poll waits for it. A freshly linked
+/// binary can be evicted before it runs (a CI runner that has just linked many large test binaries):
+/// its first calls then wait on the disk, which the stall detector excuses only up to its allowance per
+/// fault. The pages of the driver under test are not what these tests bound.
+///
+/// Reading alone does not hold on a machine short of memory: a cached page that nothing maps is the
+/// first that reclaim drops, so the code was gone again before the first query ran.
 fn warm_executable() {
     static WARM: std::sync::Once = std::sync::Once::new();
     WARM.call_once(|| {
@@ -134,7 +137,68 @@ fn warm_executable() {
         if let Ok(path) = std::env::current_exe() {
             drop(std::fs::read(path));
         }
+        #[cfg(target_os = "linux")]
+        drop(map_code());
     });
+}
+
+/// Maps every page of the code and constants this process runs from files, by reading them through
+/// `/proc/self/mem` (a read there faults the page into this process, as a call into it would). Returns
+/// the address ranges read.
+#[cfg(target_os = "linux")]
+fn map_code() -> std::io::Result<Vec<std::ops::Range<u64>>> {
+    use std::os::unix::fs::FileExt;
+
+    let memory = std::fs::File::open("/proc/self/mem")?;
+    let mut chunk = vec![0; 1 << 20];
+    let mut mapped = Vec::new();
+    for line in std::fs::read_to_string("/proc/self/maps")?.lines() {
+        // `start-end perms offset device inode path`
+        let mut fields = line.split_whitespace();
+        let (Some(range), Some(perms)) = (fields.next(), fields.next()) else {
+            continue;
+        };
+        let from_file = fields.nth(3).is_some_and(|path| path.starts_with('/'));
+        if !from_file || !perms.starts_with("r-") {
+            continue;
+        }
+        let Some((start, end)) = range.split_once('-') else {
+            continue;
+        };
+        let (Ok(mut at), Ok(end)) = (u64::from_str_radix(start, 16), u64::from_str_radix(end, 16))
+        else {
+            continue;
+        };
+        let start = at;
+        while at < end {
+            let len = usize::try_from(end - at).map_or(chunk.len(), |left| left.min(chunk.len()));
+            let read = memory.read_at(&mut chunk[..len], at)?;
+            if read == 0 {
+                break;
+            }
+            at += read as u64;
+        }
+        mapped.push(start..at);
+    }
+    Ok(mapped)
+}
+
+/// The warm-up reaches the code: it reads the whole segment this test's own function is in.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_warm_up_maps_the_code_of_this_binary() {
+    let here = the_warm_up_maps_the_code_of_this_binary as fn() as usize as u64;
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+    let segment = maps
+        .lines()
+        .filter_map(|line| line.split_whitespace().next()?.split_once('-'))
+        .map(|(start, end)| {
+            u64::from_str_radix(start, 16).unwrap()..u64::from_str_radix(end, 16).unwrap()
+        })
+        .find(|segment| segment.contains(&here))
+        .unwrap();
+    let mapped = map_code().unwrap();
+    assert!(mapped.contains(&segment), "{segment:x?} in {mapped:x?}");
 }
 
 fn executor(threads: usize) -> Arc<TokioExecutor> {

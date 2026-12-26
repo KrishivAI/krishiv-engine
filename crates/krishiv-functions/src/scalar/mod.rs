@@ -77,7 +77,7 @@ mod xpath;
 
 pub use json::schema_of_json_ddl;
 pub use random::is_stateful;
-pub use regex::{FullMatch, extract_all_pieces, split_regex};
+pub use regex::{Find, FullMatch, extract_all_pieces, split_regex};
 pub use xml::schema_of_xml_ddl;
 
 use std::fmt;

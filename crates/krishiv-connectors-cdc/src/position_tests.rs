@@ -5,8 +5,10 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use krishiv_common::error::ErrorClass;
+use krishiv_connector_sdk::ConnectorError;
 
 use super::*;
+use crate::testing::engine_error;
 
 /// A table's commits by id, and the ids that were read.
 #[derive(Default)]
@@ -16,7 +18,7 @@ struct Table {
 }
 
 impl History for Table {
-    async fn commit(&self, id: &str) -> Result<Option<Commit>, KrishivError> {
+    async fn commit(&self, id: &str) -> Result<Option<Commit>, ConnectorError> {
         self.read.lock().unwrap().push(id.to_owned());
         Ok(self.commits.get(id).cloned())
     }
@@ -240,7 +242,7 @@ async fn a_first_load_needs_an_empty_table() {
     ] {
         target.has_rows = true;
         let refused = start(&table, target, &orders(), &Kind::Cdc, recorded).await;
-        let error = KrishivError::from(refused.unwrap_err());
+        let error = engine_error(&ConnectorError::from(refused.unwrap_err()));
         assert_eq!(error.error_class(), ErrorClass::KrishivIngestTargetNotEmpty);
         target.has_rows = false;
         let first = start(&table, target, &orders(), &Kind::Cdc, recorded).await;
@@ -270,6 +272,6 @@ async fn a_position_that_cannot_be_read_stops_the_start() {
     table.commits.insert("2".to_owned(), newer);
     let error = table.start(3, entry("1")).await.unwrap_err();
     assert!(error.to_string().contains("commit 2"), "{error}");
-    let error = KrishivError::from(error);
+    let error = engine_error(&ConnectorError::from(error));
     assert_eq!(error.error_class(), ErrorClass::KrishivIngestHistoryGap);
 }

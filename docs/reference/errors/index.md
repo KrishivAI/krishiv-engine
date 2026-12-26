@@ -962,7 +962,15 @@ Krishiv raises.
 
 | Class | SQLSTATE |
 |---|---|
+| [`KAFKA_DATA_LOSS.ADDED_PARTITION_DOES_NOT_START_FROM_OFFSET_ZERO`](k.md#kafka_data_lossadded_partition_does_not_start_from_offset_zero) | `22000` |
+| [`KAFKA_DATA_LOSS.COULD_NOT_READ_OFFSET_RANGE`](k.md#kafka_data_losscould_not_read_offset_range) | `22000` |
+| [`KAFKA_DATA_LOSS.INITIAL_OFFSET_NOT_FOUND_FOR_PARTITIONS`](k.md#kafka_data_lossinitial_offset_not_found_for_partitions) | `22000` |
+| [`KAFKA_DATA_LOSS.PARTITIONS_DELETED`](k.md#kafka_data_losspartitions_deleted) | `22000` |
+| [`KAFKA_DATA_LOSS.PARTITIONS_DELETED_AND_GROUP_ID_CONFIG_PRESENT`](k.md#kafka_data_losspartitions_deleted_and_group_id_config_present) | `22000` |
+| [`KAFKA_DATA_LOSS.PARTITION_OFFSET_CHANGED`](k.md#kafka_data_losspartition_offset_changed) | `22000` |
+| [`KAFKA_DATA_LOSS.START_OFFSET_RESET`](k.md#kafka_data_lossstart_offset_reset) | `22000` |
 | [`KAFKA_DATA_SOURCE_NOT_ENABLED`](k.md#kafka_data_source_not_enabled) | `42K02` |
+| [`KAFKA_MALFORMED_RECORD_TIMESTAMP`](k.md#kafka_malformed_record_timestamp) | `22008` |
 | [`KLL_INVALID_INPUT_SKETCH_BUFFER`](k.md#kll_invalid_input_sketch_buffer) | `22000` |
 | [`KLL_SKETCH_INVALID_QUANTILE_RANGE`](k.md#kll_sketch_invalid_quantile_range) | `22003` |
 | [`KLL_SKETCH_K_MUST_BE_CONSTANT`](k.md#kll_sketch_k_must_be_constant) | `42K0E` |
@@ -1823,6 +1831,7 @@ Krishiv raises.
 | [`KRISHIV_JOIN_PARTITION_TOO_LARGE`](krishiv.md#krishiv_join_partition_too_large) | `53200` |
 | [`KRISHIV_JSON_NUMBER_NOT_DECIMAL`](krishiv.md#krishiv_json_number_not_decimal) | `22018` |
 | [`KRISHIV_JVM_FUNCTION_UNSUPPORTED`](krishiv.md#krishiv_jvm_function_unsupported) | `0A000` |
+| [`KRISHIV_KAFKA_CLIENT_ERROR`](krishiv.md#krishiv_kafka_client_error) | `08000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.JOIN_TYPE`](krishiv.md#krishiv_lookup_join_unsupportedjoin_type) | `0A000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NOT_BUILT`](krishiv.md#krishiv_lookup_join_unsupportednot_built) | `0A000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NO_KEY_EQUALITY`](krishiv.md#krishiv_lookup_join_unsupportedno_key_equality) | `0A000` |
@@ -1887,6 +1896,7 @@ Krishiv raises.
 | [`KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE`](krishiv.md#krishiv_statistics_percentile_out_of_range) | `22023` |
 | [`KRISHIV_STATISTICS_REQUIREMENT`](krishiv.md#krishiv_statistics_requirement) | `22023` |
 | [`KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`](krishiv.md#krishiv_stream_checkpoint_plan_features) | `0A000` |
+| [`KRISHIV_STREAM_DELIVERY_UNSUPPORTED`](krishiv.md#krishiv_stream_delivery_unsupported) | `0A000` |
 | [`KRISHIV_STREAM_FAILED_STARTS_LIMIT`](krishiv.md#krishiv_stream_failed_starts_limit) | `54000` |
 | [`KRISHIV_STREAM_STATE_ANCESTRY_LIMIT`](krishiv.md#krishiv_stream_state_ancestry_limit) | `54000` |
 | [`KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE`](krishiv.md#krishiv_substitution_circular_reference) | `22023` |

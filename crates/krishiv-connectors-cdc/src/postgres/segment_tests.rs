@@ -5,8 +5,12 @@ use std::time::Duration;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
+use bytes::Bytes;
+use krishiv_stream::connector::storage::ObjectSpool;
 use object_store::memory::InMemory;
+use object_store::path::Path;
 use object_store::throttle::{ThrottleConfig, ThrottledStore};
+use object_store::{ObjectStore, ObjectStoreExt};
 
 use super::super::pgoutput::{Column, Relation, ReplicaIdentity, Value};
 use super::*;
@@ -36,8 +40,13 @@ fn table(texts: &[&str]) -> Arc<TableSchema> {
     Arc::new(TableSchema::new(&relation).unwrap())
 }
 
+/// The files of the spool as the engine makes them, in a folder of the store.
+fn files_of(store: &Arc<dyn ObjectStore>) -> Arc<dyn SpoolStore> {
+    Arc::new(ObjectSpool::new(Arc::clone(store), Path::from("slot/run")))
+}
+
 fn spool(store: &Arc<dyn ObjectStore>) -> Spool {
-    Spool::new(Arc::clone(store), Path::from("slot/run"))
+    Spool::new(files_of(store))
 }
 
 fn memory() -> Arc<dyn ObjectStore> {
@@ -63,7 +72,7 @@ async fn insert(
 /// The rows of a file as `(id, commit position)`, and how many batches they came in.
 async fn read(store: &Arc<dyn ObjectStore>, part: &Part) -> (Vec<(i64, i64)>, usize) {
     let rows = Arc::clone(part.schema.rows());
-    let mut reader = PartReader::new(Arc::clone(store), part.file.clone(), rows).unwrap();
+    let mut reader = PartReader::new(files_of(store), part.file.clone(), rows);
     let (mut out, mut batches) = (Vec::new(), 0);
     while let Some(batch) = reader.next().await.unwrap() {
         assert_eq!(batch.schema_ref(), part.schema.rows());
@@ -343,7 +352,7 @@ async fn a_read_that_was_dropped_gives_the_same_batch_again() {
     writer.commit(Lsn(10)).unwrap();
     let segment = writer.finish(Lsn(10)).await.unwrap();
     let file = segment.parts[0].file.clone();
-    let mut reader = PartReader::new(plain, file, Arc::clone(schema.rows())).unwrap();
+    let mut reader = PartReader::new(files_of(&plain), file, Arc::clone(schema.rows()));
     for id in 1..=3 {
         store.config_mut(|c| c.wait_get_per_call = Duration::from_secs(3600));
         tokio::time::timeout(Duration::from_millis(20), reader.next())
@@ -385,7 +394,7 @@ async fn a_range_gives_the_transactions_that_end_in_it() {
         ] {
             let file = segment.parts[0].file.clone();
             let rows = Arc::clone(schema.rows());
-            let reader = PartReader::new(Arc::clone(&store), file, rows).unwrap();
+            let reader = PartReader::new(files_of(&store), file, rows);
             let mut reader = reader.between(Lsn(from), Lsn(to));
             let mut ids = Vec::new();
             while let Some(batch) = reader.next().await.unwrap() {
@@ -432,7 +441,7 @@ async fn files_are_deleted_once_or_twice_and_never_those_of_another_run() {
 #[tokio::test]
 async fn a_file_that_is_not_what_the_unit_says_is_refused() {
     async fn first(store: &Arc<dyn ObjectStore>, file: PartFile, rows: &SchemaRef) -> String {
-        let mut reader = PartReader::new(Arc::clone(store), file, Arc::clone(rows)).unwrap();
+        let mut reader = PartReader::new(files_of(store), file, Arc::clone(rows));
         let error = reader.next().await.unwrap_err();
         assert_eq!(error.stopped_table(), None);
         match error {
@@ -505,7 +514,7 @@ async fn a_file_that_is_not_what_the_unit_says_is_refused() {
     );
 
     // A file of a later version, which this one must not guess at.
-    let path = Path::parse(&good.path).unwrap();
+    let path = Path::from("slot/run").join(good.path.as_str());
     let mut ipc = FileWriter::try_new(Vec::new(), schema.spooled()).unwrap();
     ipc.write_metadata(VERSION_KEY, "2");
     let bytes = ipc.into_inner().unwrap();

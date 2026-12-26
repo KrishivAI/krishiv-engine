@@ -14,12 +14,13 @@ fn key(id: &str) -> SlotKey {
 }
 
 /// A slot `s` with the table `b` attached where the slot starts; the slot's files.
-async fn attached(client: &mut Client<TcpStream>, id: &str) -> (CheckpointRoot, Slot) {
+async fn attached(client: &mut Client<TcpStream>, id: &str) -> (Arc<CheckpointState>, Slot) {
     let made = "SELECT lsn FROM pg_create_logical_replication_slot('s', 'pgoutput')";
     let from: Lsn = text(&client.query(made).await.unwrap()[0], 0)
         .parse()
         .unwrap();
     let root = CheckpointRoot::new(Arc::new(InMemory::new()), Path::from("slot"));
+    let root = Arc::new(CheckpointState::new(root));
     let server = identify(client).await.unwrap().server;
     let mut slot = Slot::create(root.clone(), key(id), server, from)
         .await
@@ -105,7 +106,7 @@ fn as_postgres(server: &Server, command: &str) {
 
 /// A table that is durable at the end of the first server's log, and what `client`'s server says of itself.
 async fn resume(
-    root: CheckpointRoot,
+    root: Arc<CheckpointState>,
     position: Lsn,
     client: &mut Client<TcpStream>,
 ) -> (Identity, Result<(), SlotError>) {

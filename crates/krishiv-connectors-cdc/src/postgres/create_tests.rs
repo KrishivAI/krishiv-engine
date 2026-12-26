@@ -2,12 +2,13 @@
 //! The start against answers written here: what is made, in which order, and what is refused. That the SQL means
 //! what it should is for `tests/live.rs`.
 
-use krishiv_common::error::KrishivError;
+use krishiv_connector_sdk::ConnectorError;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
 use super::super::client::tests::{answer, done, refusal, signed_in};
 use super::super::lsn::Lsn;
 use super::*;
+use crate::testing::engine_error;
 
 const PIPELINE: &str = "01hzy3k9q8w7e6r5t4y3u2i1o0";
 const NAME: &str = "krishiv_01hzy3k9q8w7e6r5t4y3u2i1o0";
@@ -361,7 +362,9 @@ async fn a_slot_that_another_client_reads_ends_the_start_before_any_change() {
 
 #[test]
 fn an_error_of_the_start_has_its_class() {
-    let error = KrishivError::from(CreateError::PublicationExists("p".to_owned()));
+    let error = engine_error(&ConnectorError::from(CreateError::PublicationExists(
+        "p".to_owned(),
+    )));
     let shown = error.to_string();
     assert!(shown.contains("KRISHIV_POSTGRES_CDC_FAILED"), "{shown}");
     assert!(shown.contains("publication `p` exists already"), "{shown}");

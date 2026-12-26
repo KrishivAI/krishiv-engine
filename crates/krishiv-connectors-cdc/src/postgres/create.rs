@@ -11,7 +11,7 @@
 //!
 //! No slot is dropped here, whatever its state: that loses the changes it holds.
 
-use krishiv_common::error::{KrishivError, KrishivPostgresCdcFailed};
+use krishiv_connector_sdk::ConnectorError;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::client::{Client, ClientError, identifier};
@@ -124,12 +124,9 @@ pub enum CreateError {
     },
 }
 
-impl From<CreateError> for KrishivError {
+impl From<CreateError> for ConnectorError {
     fn from(error: CreateError) -> Self {
-        KrishivPostgresCdcFailed {
-            reason: super::source::reason(&error),
-        }
-        .into()
+        crate::error::failed(&super::source::reason(&error))
     }
 }
 

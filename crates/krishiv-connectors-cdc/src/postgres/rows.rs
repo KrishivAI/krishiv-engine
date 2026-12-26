@@ -30,12 +30,14 @@ use arrow_array::{
     Array, ArrayRef, Int64Array, ListArray, RecordBatch, StringViewArray, StructArray,
     TimestampMicrosecondArray, new_null_array,
 };
-use arrow_schema::{ArrowError, DataType as ArrowType, FieldRef, Fields, Schema, SchemaRef};
-use krishiv_types::{ArrayType, DataType};
+use arrow_schema::{ArrowError, DataType, Field, FieldRef, Fields, Schema, SchemaRef, TimeUnit};
 use serde::{Deserialize, Serialize};
 
 use super::Lsn;
 use super::pgoutput::{OldRow, Relation, Value};
+
+/// The time zone in the Arrow type of a Spark TIMESTAMP.
+const TIME_ZONE: &str = "UTC";
 
 /// The column with the kind of change.
 pub const CHANGE_TYPE: &str = "_change_type";
@@ -146,12 +148,12 @@ impl Kind {
     fn data_type(self) -> DataType {
         match self {
             Self::Bool => DataType::Boolean,
-            Self::Int2 => DataType::Short,
-            Self::Int4 => DataType::Integer,
-            Self::Int8 => DataType::Long,
-            Self::Float4 => DataType::Float,
-            Self::Float8 => DataType::Double,
-            Self::Text => DataType::String,
+            Self::Int2 => DataType::Int16,
+            Self::Int4 => DataType::Int32,
+            Self::Int8 => DataType::Int64,
+            Self::Float4 => DataType::Float32,
+            Self::Float8 => DataType::Float64,
+            Self::Text => DataType::Utf8View,
         }
     }
 
@@ -173,6 +175,11 @@ struct TableColumn {
     name: String,
     key: bool,
     kind: Kind,
+}
+
+/// An element of [`UNCHANGED`], as Spark names it.
+fn name_element() -> FieldRef {
+    Arc::new(Field::new("element", DataType::Utf8View, false))
 }
 
 /// One version of a table's columns, and the two row shapes made of them.
@@ -224,11 +231,11 @@ impl TableSchema {
 
         let own: Vec<FieldRef> = columns
             .iter()
-            .map(|c| Arc::new(c.kind.data_type().to_arrow_field(&c.name, true)))
+            .map(|c| Arc::new(Field::new(&c.name, c.kind.data_type(), true)))
             .collect();
-        let field =
-            |t: DataType, name: &str| -> FieldRef { Arc::new(t.to_arrow_field(name, false)) };
-        let names = DataType::Array(Arc::new(ArrayType::new(DataType::String, false)));
+        let field = |t: DataType, name: &str| -> FieldRef { Arc::new(Field::new(name, t, false)) };
+        let time = DataType::Timestamp(TimeUnit::Microsecond, Some(TIME_ZONE.into()));
+        let names = DataType::List(name_element());
         let [change_type, change_lsn, commit_ts, unchanged] = SPOOLED;
         let with = |added: Vec<FieldRef>| -> SchemaRef {
             Arc::new(Schema::new(
@@ -236,23 +243,19 @@ impl TableSchema {
             ))
         };
         let spooled = with(vec![
-            field(DataType::String, change_type),
-            field(DataType::Long, change_lsn),
-            field(DataType::Timestamp, commit_ts),
+            field(DataType::Utf8View, change_type),
+            field(DataType::Int64, change_lsn),
+            field(time.clone(), commit_ts),
             field(names.clone(), unchanged),
         ]);
         let sequence = Fields::from(vec![
-            field(DataType::Long, COMMIT_LSN),
-            field(DataType::Long, CHANGE_LSN),
-            field(DataType::Timestamp, COMMIT_TS),
+            field(DataType::Int64, COMMIT_LSN),
+            field(DataType::Int64, CHANGE_LSN),
+            field(time, COMMIT_TS),
         ]);
         let rows = with(vec![
-            field(DataType::String, CHANGE_TYPE),
-            Arc::new(arrow_schema::Field::new(
-                SEQUENCE,
-                ArrowType::Struct(sequence),
-                false,
-            )),
+            field(DataType::Utf8View, CHANGE_TYPE),
+            field(DataType::Struct(sequence), SEQUENCE),
             field(names, UNCHANGED),
         ]);
         Ok(Self {
@@ -514,7 +517,7 @@ pub fn complete(
     let [change_type, change_lsn, commit_ts, unchanged] = added else {
         return Err(mismatch("a segment file lacks a column"));
     };
-    let Some(ArrowType::Struct(sequence)) =
+    let Some(DataType::Struct(sequence)) =
         rows.fields().get(query.len() + 1).map(|f| f.data_type())
     else {
         return Err(mismatch("the sequence is not a struct"));
@@ -578,7 +581,7 @@ pub fn complete(
 fn rename(lists: &ArrayRef, renamed: &[(&str, &str)]) -> Result<ArrayRef, RowError> {
     let names = lists.as_list_opt::<i32>();
     let names = names.and_then(|l| Some((l, l.values().as_string_view_opt()?)));
-    let (Some((list, names)), ArrowType::List(item)) = (names, lists.data_type()) else {
+    let (Some((list, names)), DataType::List(item)) = (names, lists.data_type()) else {
         return Err(mismatch("`_unchanged` is not a list of names"));
     };
     let now = |name| {
@@ -631,7 +634,6 @@ impl ChangeRows {
     #[must_use]
     pub fn new(schema: TableSchema) -> Self {
         let columns = schema.columns.iter().map(|c| c.kind.into()).collect();
-        let item = Arc::new(DataType::String.to_arrow_field("element", false));
         Self {
             schema,
             columns,
@@ -639,7 +641,7 @@ impl ChangeRows {
             change_lsn: Vec::new(),
             commit_ts: Vec::new(),
             unchanged: ListBuilder::new(StringViewBuilder::new().with_deduplicate_strings())
-                .with_field(item),
+                .with_field(name_element()),
             bytes: 0,
             broken: false,
         }
@@ -790,7 +792,7 @@ impl ChangeRows {
         let mut columns: Vec<ArrayRef> =
             self.columns.iter_mut().map(ColumnBuilder::finish).collect();
         let commit_ts = TimestampMicrosecondArray::from(std::mem::take(&mut self.commit_ts))
-            .with_timezone(krishiv_types::arrow::TIMESTAMP_ARROW_TIME_ZONE);
+            .with_timezone(TIME_ZONE);
         columns.extend([
             Arc::new(self.change_type.finish()) as ArrayRef,
             Arc::new(Int64Array::from(std::mem::take(&mut self.change_lsn))),

@@ -6,13 +6,14 @@ use std::collections::BTreeMap;
 
 use arrow_array::RecordBatch;
 use arrow_array::types::Int64Type;
-use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_common::error::ErrorClass;
+use krishiv_connector_sdk::{ConnectorError, Options, ReadLimit, SplitEvent, StreamSource};
 use krishiv_connectors_cdc::postgres::pgoutput::{Column, Relation, ReplicaIdentity};
 use krishiv_connectors_cdc::postgres::rows::TableSchema;
 use krishiv_connectors_cdc::postgres::segment::Spool;
 use krishiv_connectors_cdc::postgres::source::{PostgresReader, PostgresSource};
-use krishiv_stream::source::{ReadLimit, SplitEvent, StreamSource};
-use krishiv_types::stream::SourceId;
+use krishiv_exec::connector::krishiv_error;
+use krishiv_stream::connector::storage::ObjectSpool;
 use object_store::ObjectStore;
 use tokio::time::{Instant, sleep};
 
@@ -41,7 +42,7 @@ fn schema(id: u32, name: &str) -> TableSchema {
     .unwrap()
 }
 
-async fn latest(source: &PostgresSource, from: Lsn) -> Result<Lsn, KrishivError> {
+async fn latest(source: &PostgresSource, from: Lsn) -> Result<Lsn, ConnectorError> {
     let start = BTreeMap::from([(split(), offset(from))]);
     let end = source.latest_offset(&start, &ReadLimit::All).await?;
     Ok(position(&end[&split()]))
@@ -67,6 +68,7 @@ async fn stopped(source: &PostgresSource, from: Lsn) -> String {
         match latest(source, from).await {
             Ok(end) => assert_eq!(end, from, "it reads past the change"),
             Err(e) => {
+                let e = krishiv_error("postgres-cdc", &Options::new(), &e);
                 let class = ErrorClass::KrishivPostgresCdcSchemaChanged;
                 assert_eq!(e.error_class(), class, "{e}");
                 return e.to_string();
@@ -84,7 +86,7 @@ async fn batches(source: &PostgresSource, from: Lsn, to: Lsn) -> Vec<RecordBatch
         let mut reader = source.reader(unit).await.unwrap();
         loop {
             match reader.next().await.unwrap() {
-                SplitEvent::Data(batch) => batches.push(batch.data().clone()),
+                SplitEvent::Data(batch) => batches.push(batch),
                 SplitEvent::End => break,
                 _ => {}
             }
@@ -122,6 +124,7 @@ async fn a_changed_column_stops_only_its_table_and_a_mapping_lets_it_go_on() {
         id: "one".to_owned(),
     };
     let root = CheckpointRoot::new(Arc::clone(&store), Path::from("slot"));
+    let root = Arc::new(CheckpointState::new(root));
     let identity = identify(&mut control).await.unwrap();
     let mut slot = Slot::create(root, key, identity.server, from)
         .await
@@ -146,14 +149,16 @@ async fn a_changed_column_stops_only_its_table_and_a_mapping_lets_it_go_on() {
         identity.flushed,
         tables,
         LIMITS,
-        Spool::new(Arc::clone(&store), Path::from("spool")),
+        Spool::new(Arc::new(ObjectSpool::new(
+            Arc::clone(&store),
+            Path::from("spool"),
+        ))),
         reservation(),
     );
     let driver = tokio::spawn(driver);
     let open = async |table: usize| {
         let rows = Arc::clone(schema(oids[table], TABLES[table]).rows());
-        let id = SourceId(u32::try_from(table).unwrap());
-        reader.source(id, oids[table], rows).await.unwrap()
+        reader.source(oids[table], rows).await.unwrap()
     };
     let mapped = async |table: usize, to: Option<&str>| {
         let columns = BTreeMap::from([("v".to_owned(), to.map(str::to_owned))]);
@@ -204,8 +209,7 @@ async fn a_changed_column_stops_only_its_table_and_a_mapping_lets_it_go_on() {
     // A new column is in the next start's schema, and can be NULL.
     let rows = added.next_schema(&offset(stops[0])).unwrap();
     assert!(rows.field_with_name("w").unwrap().is_nullable());
-    let id = SourceId(0);
-    let source = reader.source(id, oids[0], rows).await.unwrap();
+    let source = reader.source(oids[0], rows).await.unwrap();
     let new = batches(&source, stops[0], next(&source, stops[0]).await).await;
     let w = new.iter().map(|b| b.column_by_name("w").unwrap());
     let w: Vec<_> = w

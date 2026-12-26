@@ -21,15 +21,10 @@ use std::time::Duration;
 use arrow_schema::{FieldRef, SchemaRef};
 use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
-use krishiv_common::error::{
-    InternalError, KrishivError, KrishivInvalidFormatOptionValue, KrishivPostgresCdcFailed,
-    KrishivPostgresCdcGap, KrishivPostgresCdcSchemaChanged, KrishivPostgresCdcTableStopped,
+use krishiv_connector_sdk::{
+    ConnectorError, Lease, ReadLimit, ReadUnit, SourceOffset, SplitEvent, SplitId, SplitReader,
+    SpoolStore, StreamSource,
 };
-use krishiv_memory::Reservation;
-use krishiv_stream::source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
-use krishiv_types::batch::Batch;
-use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
-use object_store::ObjectStore;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex, watch};
@@ -45,8 +40,7 @@ use super::progress::{self, TableProgress};
 use super::rows::{ColumnMapping, MappingError};
 use super::segment::{PartFile, PartReader, SegmentError, Spool};
 use super::slot::{Slot, SlotError, TableState};
-
-type Result<T, E = KrishivError> = std::result::Result<T, E>;
+use crate::error::{self, Result};
 
 const SPLIT: &str = "0";
 const OFFSET_VERSION: u16 = 1;
@@ -171,15 +165,10 @@ pub(super) fn reason(error: &dyn Error) -> String {
     text
 }
 
-impl From<SourceError> for KrishivError {
+impl From<SourceError> for ConnectorError {
     fn from(error: SourceError) -> Self {
-        let changed = |table, position: Lsn, columns| {
-            KrishivPostgresCdcSchemaChanged {
-                table,
-                position: position.to_string(),
-                columns,
-            }
-            .into()
+        let changed = |table: &str, position: Lsn, columns: &str| {
+            error::schema_changed(table, &position.to_string(), columns)
         };
         match error {
             SourceError::Slot(SlotError::Store(error)) => error,
@@ -192,17 +181,12 @@ impl From<SourceError> for KrishivError {
                 table,
                 position,
                 start,
-            } => KrishivPostgresCdcGap {
-                table,
-                position: position.to_string(),
-                start: start.to_string(),
-            }
-            .into(),
+            } => error::gap(&table, &position.to_string(), &start.to_string()),
             SourceError::NewColumns {
                 table,
                 position,
                 columns,
-            } => changed(table, position, columns),
+            } => changed(&table, position, &columns),
             SourceError::Gone {
                 table,
                 position,
@@ -210,7 +194,7 @@ impl From<SourceError> for KrishivError {
                 new,
             } => {
                 let columns = format!("{columns} dropped or renamed (new columns: {new})");
-                changed(table, position, columns)
+                changed(&table, position, &columns)
             }
             SourceError::Both {
                 table,
@@ -219,7 +203,7 @@ impl From<SourceError> for KrishivError {
                 target,
             } => {
                 let columns = format!("{column} is there again and is mapped to {target}");
-                changed(table, position, columns)
+                changed(&table, position, &columns)
             }
             SourceError::OtherType {
                 table,
@@ -229,37 +213,28 @@ impl From<SourceError> for KrishivError {
                 found,
             } => {
                 let columns = format!("{column} {found} (the query reads {expected})");
-                changed(table, position, columns)
+                changed(&table, position, &columns)
             }
             SourceError::Stopped {
                 table,
                 position,
                 reason: why,
-            } => KrishivPostgresCdcTableStopped {
-                table,
-                position: position.to_string(),
-                reason: why.map_or_else(|| "unknown".to_owned(), |why| reason(&*why)),
+            } => {
+                let why = why.map_or_else(|| "unknown".to_owned(), |why| reason(&*why));
+                error::table_stopped(&table, &position.to_string(), &why)
             }
-            .into(),
             SourceError::Mapping {
                 table,
                 value,
                 reason,
-            } => KrishivInvalidFormatOptionValue {
-                value: format!("'{value}'"),
-                option: "\"columnMapping\"".to_owned(),
-                format: "\"postgres-cdc\"".to_owned(),
-                reason: format!("table `{table}`: {reason}"),
-            }
-            .into(),
-            SourceError::Invalid(_) => InternalError {
-                message: error.to_string(),
-            }
-            .into(),
-            other => KrishivPostgresCdcFailed {
-                reason: reason(&other),
-            }
-            .into(),
+            } => error::invalid_option(
+                &format!("'{value}'"),
+                "\"columnMapping\"",
+                "\"postgres-cdc\"",
+                &format!("table `{table}`: {reason}"),
+            ),
+            SourceError::Invalid(_) => error::internal(&error.to_string()),
+            other => error::failed(&reason(&other)),
         }
     }
 }
@@ -482,7 +457,7 @@ impl PostgresReader {
         tables: BTreeMap<u32, String>,
         limits: FeedLimits,
         spool: Spool,
-        memory: Reservation,
+        memory: Lease,
     ) -> (Self, impl Future<Output = ()> + use<S>)
     where
         S: AsyncRead + AsyncWrite + Unpin,
@@ -540,7 +515,6 @@ impl PostgresReader {
     /// The reader does not have the table, or it is not attached to the slot.
     pub async fn source(
         &self,
-        id: SourceId,
         table: u32,
         schema: SchemaRef,
     ) -> Result<PostgresSource, SourceError> {
@@ -553,7 +527,6 @@ impl PostgresReader {
         };
         Ok(PostgresSource {
             shared: Arc::clone(&self.0),
-            id,
             table,
             start,
             schema,
@@ -649,7 +622,6 @@ impl PostgresReader {
 #[derive(Debug)]
 pub struct PostgresSource {
     shared: Arc<Shared>,
-    id: SourceId,
     table: u32,
     /// Where the table's copy ends.
     start: Lsn,
@@ -759,12 +731,12 @@ impl PostgresSource {
                 };
                 let descriptor = serde_json::to_vec(&unit)
                     .map_err(|_| SourceError::Invalid("a unit could not be written"))?;
-                Ok(ReadUnit {
-                    split: split.clone(),
+                Ok(ReadUnit::new(
+                    split.clone(),
                     index,
-                    version: UNIT_VERSION,
-                    descriptor: descriptor.into(),
-                })
+                    UNIT_VERSION,
+                    &descriptor,
+                ))
             })
             .collect()
     }
@@ -806,7 +778,7 @@ fn decode(offset: &SourceOffset) -> Result<Lsn, SourceError> {
 /// # Errors
 /// The unit is not one of a Postgres source.
 pub fn open_unit(
-    store: Arc<dyn ObjectStore>,
+    store: Arc<dyn SpoolStore>,
     schema: SchemaRef,
     unit: &ReadUnit,
 ) -> Result<Box<dyn SplitReader>> {
@@ -821,7 +793,7 @@ pub fn open_unit(
     else {
         return Err(SourceError::Invalid("this is not one of its read units").into());
     };
-    let rows = PartReader::new(store, file, schema).map_err(SourceError::from)?;
+    let rows = PartReader::new(store, file, schema);
     Ok(Box::new(UnitReader {
         rows: rows.mapped(mapping).between(from, to),
         position: from,
@@ -840,7 +812,7 @@ impl SplitReader for UnitReader {
     fn next(&mut self) -> BoxFuture<'_, Result<SplitEvent>> {
         async {
             Ok(match self.rows.next().await.map_err(SourceError::from)? {
-                Some(rows) => SplitEvent::Data(Batch::new(rows)),
+                Some(rows) => SplitEvent::Data(rows),
                 None => {
                     self.position = self.to;
                     SplitEvent::End
@@ -865,10 +837,6 @@ impl fmt::Debug for UnitReader {
 }
 
 impl StreamSource for PostgresSource {
-    fn id(&self) -> SourceId {
-        self.id
-    }
-
     fn schema(&self) -> SchemaRef {
         Arc::clone(&self.schema)
     }
@@ -887,7 +855,7 @@ impl StreamSource for PostgresSource {
         _at_query_start: bool,
     ) -> BoxFuture<'_, Result<SourceOffset>> {
         let start = check_split(&split).map(|()| encode(self.start));
-        ready(start.map_err(KrishivError::from)).boxed()
+        ready(start.map_err(ConnectorError::from)).boxed()
     }
 
     /// Never waits for the server.
@@ -914,7 +882,7 @@ impl StreamSource for PostgresSource {
 
     fn combine_positions(
         &self,
-        _split: SplitId,
+        _split: &SplitId,
         _units: &[(ReadUnit, SourceOffset)],
     ) -> Result<SourceOffset> {
         Err(SourceError::Invalid("it does not run in the continuous profile").into())
