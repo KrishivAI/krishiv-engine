@@ -81,6 +81,9 @@ impl Stored {
             "format": m.format.as_str(),
             "columns": m.columns.iter().map(|c| json!({
                 "name": c.name, "type": c.type_name, "nullable": c.nullable,
+                // `type` is for readers of the record and Spark cuts long
+                // struct types short in it; the result is read from this.
+                "spark": c.spark.as_ref().map(krishiv_types::DataType::json),
             })).collect::<Vec<_>>(),
             "chunks": m.chunks.iter().map(|c| json!({
                 "rows": c.rows, "bytes": c.bytes,
@@ -104,12 +107,15 @@ impl Stored {
             .iter()
             .map(|c| {
                 let type_name = c.get("type")?.as_str()?.to_owned();
-                let spark = krishiv_types::parse_data_type(&type_name).ok()?;
+                let spark = match c.get("spark")? {
+                    Value::Null => None,
+                    json => Some(krishiv_types::DataType::from_json(json.as_str()?).ok()?),
+                };
                 Some(Column {
                     name: c.get("name")?.as_str()?.to_owned(),
                     type_name,
                     nullable: c.get("nullable")?.as_bool()?,
-                    spark: Some(spark),
+                    spark,
                 })
             })
             .collect::<Option<Vec<_>>>()?;
@@ -424,6 +430,19 @@ mod tests {
             "struct<a:int,b:array<struct<c:string>>>",
         ]);
         assert_eq!(Stored::from_json(&all.to_json()), Some(all));
+    }
+
+    /// A struct of more than 25 fields is cut short in its `type` text, and a field name may
+    /// need quoting: both are still read back as they were.
+    #[test]
+    fn a_record_round_trips_a_type_its_text_does_not_hold() {
+        let fields: Vec<String> = (0..30).map(|i| format!("f{i}:int")).collect();
+        let wide = format!("struct<`a b,c`:int,{}>", fields.join(","));
+        let mut record = stored(&[&wide]);
+        let column = &mut record.manifest.columns[0];
+        column.type_name = column.spark.as_ref().unwrap().simple_string();
+        assert!(column.type_name.contains("more fields"));
+        assert_eq!(Stored::from_json(&record.to_json()), Some(record));
     }
 
     #[test]

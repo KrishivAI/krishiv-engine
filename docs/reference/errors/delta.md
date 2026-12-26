@@ -191,6 +191,15 @@ SQLSTATE `42601`.
 Cannot create table ('<tableId>'). The associated location ('<tableLocation>') is not empty and also not a Delta table.
 ~~~
 
+## DELTA_DROP_COLUMN_ON_SINGLE_FIELD_SCHEMA
+
+SQLSTATE `0AKDC`.
+
+~~~text
+Cannot drop column from a schema with a single column. Schema:
+<schema>
+~~~
+
 ## DELTA_DUPLICATE_COLUMNS_ON_INSERT
 
 SQLSTATE `42701`.
@@ -498,12 +507,28 @@ SQLSTATE `42816`.
 The provided timestamp (<expr>) cannot be converted to a valid timestamp.
 ~~~
 
+## DELTA_UNSUPPORTED_COLUMN_MAPPING_MODE_CHANGE
+
+SQLSTATE `0AKDC`.
+
+~~~text
+Changing column mapping mode from '<oldMode>' to '<newMode>' is not supported.
+~~~
+
 ## DELTA_UNSUPPORTED_DROP_COLUMN
 
 SQLSTATE `0AKDC`.
 
 ~~~text
 DROP COLUMN is not supported for your Delta table. <advice>
+~~~
+
+## DELTA_UNSUPPORTED_DROP_PARTITION_COLUMN
+
+SQLSTATE `0AKDC`.
+
+~~~text
+Dropping partition columns (<columnList>) is not allowed.
 ~~~
 
 ## DELTA_UNSUPPORTED_EXPRESSION

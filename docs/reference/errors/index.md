@@ -1703,6 +1703,7 @@ Krishiv raises.
 | [`DELTA_CREATE_TABLE_SCHEME_MISMATCH`](delta.md#delta_create_table_scheme_mismatch) | `42KD7` |
 | [`DELTA_CREATE_TABLE_WITH_DIFFERENT_PARTITIONING`](delta.md#delta_create_table_with_different_partitioning) | `42KD7` |
 | [`DELTA_CREATE_TABLE_WITH_NON_EMPTY_LOCATION`](delta.md#delta_create_table_with_non_empty_location) | `42601` |
+| [`DELTA_DROP_COLUMN_ON_SINGLE_FIELD_SCHEMA`](delta.md#delta_drop_column_on_single_field_schema) | `0AKDC` |
 | [`DELTA_DUPLICATE_COLUMNS_ON_INSERT`](delta.md#delta_duplicate_columns_on_insert) | `42701` |
 | [`DELTA_FAILED_TO_MERGE_FIELDS`](delta.md#delta_failed_to_merge_fields) | `22005` |
 | [`DELTA_ILLEGAL_OPTION`](delta.md#delta_illegal_option) | `42616` |
@@ -1737,7 +1738,9 @@ Krishiv raises.
 | [`DELTA_TIMESTAMP_EARLIER_THAN_COMMIT_RETENTION`](delta.md#delta_timestamp_earlier_than_commit_retention) | `42816` |
 | [`DELTA_TIMESTAMP_GREATER_THAN_COMMIT`](delta.md#delta_timestamp_greater_than_commit) | `42816` |
 | [`DELTA_TIMESTAMP_INVALID`](delta.md#delta_timestamp_invalid) | `42816` |
+| [`DELTA_UNSUPPORTED_COLUMN_MAPPING_MODE_CHANGE`](delta.md#delta_unsupported_column_mapping_mode_change) | `0AKDC` |
 | [`DELTA_UNSUPPORTED_DROP_COLUMN`](delta.md#delta_unsupported_drop_column) | `0AKDC` |
+| [`DELTA_UNSUPPORTED_DROP_PARTITION_COLUMN`](delta.md#delta_unsupported_drop_partition_column) | `0AKDC` |
 | [`DELTA_UNSUPPORTED_EXPRESSION`](delta.md#delta_unsupported_expression) | `0A000` |
 | [`DELTA_UNSUPPORTED_FEATURES_FOR_READ`](delta.md#delta_unsupported_features_for_read) | `56038` |
 | [`DELTA_UNSUPPORTED_FEATURES_FOR_WRITE`](delta.md#delta_unsupported_features_for_write) | `56038` |
@@ -1829,7 +1832,9 @@ Krishiv raises.
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NOT_BUILT`](krishiv.md#krishiv_lookup_join_unsupportednot_built) | `0A000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NO_KEY_EQUALITY`](krishiv.md#krishiv_lookup_join_unsupportedno_key_equality) | `0A000` |
 | [`KRISHIV_MALFORMED_JSON`](krishiv.md#krishiv_malformed_json) | `22018` |
+| [`KRISHIV_MCP_COST_LIMIT`](krishiv.md#krishiv_mcp_cost_limit) | `54000` |
 | [`KRISHIV_MCP_QUEUE_FULL`](krishiv.md#krishiv_mcp_queue_full) | `53400` |
+| [`KRISHIV_MCP_RESULT_TOO_WIDE`](krishiv.md#krishiv_mcp_result_too_wide) | `54000` |
 | [`KRISHIV_MCP_STATEMENT_NOT_ALLOWED`](krishiv.md#krishiv_mcp_statement_not_allowed) | `42501` |
 | [`KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR`](krishiv.md#krishiv_mv_delta_table_needs_repair) | `55000` |
 | [`KRISHIV_MV_INCREMENTAL_REFRESH_FAILED`](krishiv.md#krishiv_mv_incremental_refresh_failed) | `55000` |
