@@ -17,6 +17,7 @@ krishiv-connectors-delta
 krishiv-plan-codec
 krishiv-udf-pool
 krishiv-sql
+krishiv-ext-package
 krishiv-session
 krishiv-catalogs
 krishiv-connect

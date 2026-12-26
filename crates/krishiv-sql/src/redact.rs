@@ -20,6 +20,7 @@
 //! of query text that sinks (EXPLAIN, profiles, history, `system.*`, error
 //! contexts) accept.
 
+use crate::providers::PROVIDER_CLASSES;
 use std::ops::Range;
 
 use krishiv_common::redact::{Mark, RedactedSql};
@@ -83,7 +84,10 @@ pub fn is_engine_source(name: &str) -> bool {
         "kafka",
     ];
     let lower = name.to_lowercase();
-    lower.starts_with("org.apache.spark.sql.") || SOURCES.contains(&lower.as_str())
+    SOURCES.contains(&lower.as_str())
+        || PROVIDER_CLASSES
+            .iter()
+            .any(|(class, _)| class.eq_ignore_ascii_case(name))
 }
 
 /// Whether some `USING name` of the statement names a source the engine does not know.
@@ -518,6 +522,12 @@ mod bare_value_tests {
             let shown = redact_sql(sql).to_string();
             assert!(shown.contains("7041"), "{shown}");
         }
+    }
+
+    #[test]
+    fn a_class_under_spark_s_own_package_is_exempt_only_when_the_engine_knows_it() {
+        let shown = redact_sql("CREATE TABLE t USING org.apache.spark.sql.acme OPTIONS (n '7041')");
+        assert!(!shown.to_string().contains("7041"), "{shown}");
     }
 
     #[test]

@@ -71,7 +71,8 @@ impl Session {
     pub(super) async fn create_connector_temp_view(
         &self,
         v: &CreatePermanentView,
-        name: &str,
+        // The written name and the catalog key, which is under `global_temp` for a global view.
+        (name, key): (&str, &str),
         connector: String,
         declared: &[TableColumn],
         env: &QueryEnv,
@@ -89,9 +90,9 @@ impl Session {
             krishiv_types::Collation::UTF8_BINARY,
         );
         let case_sensitive = env.analysis.conf.case_sensitive;
-        self.state.catalog.put(name, view, case_sensitive);
+        self.state.catalog.put(key, view, case_sensitive);
         // A replaced view must not keep serving the rows of the old one.
-        self.state.cache.forget_view(name, case_sensitive);
+        self.state.cache.forget_view(key, case_sensitive);
         Ok(())
     }
 

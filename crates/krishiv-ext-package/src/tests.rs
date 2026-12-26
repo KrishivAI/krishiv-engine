@@ -616,6 +616,40 @@ fn another_file_for_an_installed_version_needs_force() {
 }
 
 #[test]
+fn of_two_files_installed_at_once_for_one_version_one_is_refused() {
+    let first = package();
+    let second = package_with(&format!("description = \"rebuilt\"\n{MANIFEST}"));
+    for _ in 0..20 {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let start = std::sync::Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            [&first, &second]
+                .map(|package| {
+                    let (store, start) = (&store, &start);
+                    scope.spawn(move || {
+                        let verifier = Signed(Digest::of(package), signer());
+                        start.wait();
+                        store.install(
+                            package,
+                            Some(BUNDLE),
+                            ANY,
+                            &policy(),
+                            &verifier,
+                            LIMIT,
+                            false,
+                        )
+                    })
+                })
+                .map(|handle| handle.join().unwrap())
+        });
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        let folder = home.path().join("extensions/v1/wasm/acme_geo/1.2.0");
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 2);
+    }
+}
+
+#[test]
 fn a_name_never_leaves_the_store() {
     let home = tempfile::tempdir().unwrap();
     let store = Store::new(home.path());

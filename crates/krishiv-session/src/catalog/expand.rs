@@ -751,7 +751,11 @@ impl Expander<'_> {
                     input: Arc::new(
                         LogicalPlan::new(PlanNode::Read(read)).with_origin(plan.origin),
                     ),
-                    alias: entry.name.clone(),
+                    // The full name, so `default.t.id` resolves as for any table.
+                    alias: format!(
+                        "spark_catalog{ALIAS_PART_SEP}{}{ALIAS_PART_SEP}{}",
+                        entry.namespace, entry.name
+                    ),
                     columns: entry.columns.iter().map(|c| c.name.clone()).collect(),
                 })
                 .with_origin(plan.origin),

@@ -83,6 +83,10 @@ impl Store {
             return Err(ExtensionError::invalid(name, refusal));
         }
         let folder = self.folder(name, version)?;
+        let cannot_store =
+            |e| ExtensionError::not_available(name, format!("it cannot be stored: {e}"));
+        // Held until the files are written: two installs of different files must not both pass the check below.
+        let _lock = lock(&folder, version).map_err(cannot_store)?;
         let installed = installed(&folder).map_err(|e| unreadable(name, &e))?;
         let others: Vec<_> = installed.into_iter().filter(|d| *d != digest).collect();
         if let (Some(other), false) = (others.first(), force) {
@@ -108,9 +112,7 @@ impl Store {
             }
             Ok(())
         };
-        stored().map_err(|e| {
-            ExtensionError::not_available(name, format!("it cannot be stored: {e}"))
-        })?;
+        stored().map_err(cannot_store)?;
         Ok(checked)
     }
 
@@ -285,6 +287,20 @@ fn folders(
         }
     }
     Ok(names)
+}
+
+/// Locks a version against other installs, in this process or another, until the returned file is dropped. The lock
+/// file is next to the version's folder and stays there.
+fn lock(folder: &Path, version: &str) -> std::io::Result<File> {
+    let parent = folder.parent().ok_or(ErrorKind::NotFound)?;
+    fs::create_dir_all(parent)?;
+    let file = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(parent.join(format!("{version}.lock")))?;
+    file.lock()?;
+    Ok(file)
 }
 
 /// The digests of the packages in a version's folder.

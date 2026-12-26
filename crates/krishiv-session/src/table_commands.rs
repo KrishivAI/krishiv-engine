@@ -773,7 +773,7 @@ impl Session {
                 .join(".")
         });
         if let Some(connector) = using.and_then(|u| self.connector_named(&u)) {
-            self.create_connector_temp_view(v, name, connector, &columns, env, original)
+            self.create_connector_temp_view(v, (name, &key), connector, &columns, env, original)
                 .await?;
             return self.empty_frame().await;
         }
