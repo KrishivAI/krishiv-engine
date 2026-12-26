@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 import sqlalchemy as sa
-from sqlalchemy import event, exc
+from sqlalchemy import event, exc, util
 from sqlalchemy.engine import default
 
 from krishiv_sqlalchemy import MAP, STRUCT, TIMESTAMP_NTZ, TINYINT, VARIANT, KrishivDialect, KrishivTLSDialect, base
@@ -224,7 +224,7 @@ def test_a_page_of_rows_leaves_room_for_the_statement(monkeypatch: pytest.Monkey
         pages.append(context.execution_options.get("insertmanyvalues_page_size", 4))
 
     class Context:
-        execution_options: Any = sa.util.immutabledict()
+        execution_options: Any = util.immutabledict()
 
     statement = "INSERT INTO t VALUES (?)"
     monkeypatch.setattr(default.DefaultDialect, "_deliver_insertmanyvalues_batches", deliver)
