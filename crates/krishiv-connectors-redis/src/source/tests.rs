@@ -324,7 +324,11 @@ async fn entries_trimmed_before_they_were_read_are_an_error() {
         "{error}"
     );
     // The planned epoch is refused as well.
-    assert!(batches(&strict, &from, &whole).await.is_err());
+    let error = batches(&strict, &from, &whole).await.unwrap_err();
+    assert_eq!(
+        error.error_class().name(),
+        "KRISHIV_STREAM_SOURCE_DATA_LOSS"
+    );
     assert!(!strict.may_lose());
 
     let lax = source(&fake, &[EARLIEST, MAY_LOSE]);

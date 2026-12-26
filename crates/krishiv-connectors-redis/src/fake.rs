@@ -220,13 +220,43 @@ async fn header(input: &mut BufReader<TcpStream>, mark: char) -> Option<usize> {
 async fn serve(socket: TcpStream, state: Arc<Mutex<State>>) {
     let mut input = BufReader::new(socket);
     let mut known = false;
+    let mut queued: Option<Vec<Vec<Vec<u8>>>> = None;
     while let Some(parts) = command(&mut input).await {
-        let reply = answer(&mut lock(&state), &parts, &mut known);
+        let reply = transaction(&state, parts, &mut known, &mut queued);
         let Some(reply) = reply else { return };
         if input.get_mut().write_all(&reply).await.is_err() {
             return;
         }
     }
+}
+
+/// Holds the commands after MULTI and answers them all at EXEC under one lock, as a server does.
+fn transaction(
+    state: &Mutex<State>,
+    parts: Vec<Vec<u8>>,
+    known: &mut bool,
+    queued: &mut Option<Vec<Vec<Vec<u8>>>>,
+) -> Option<Vec<u8>> {
+    let name = parts.first()?.to_ascii_uppercase();
+    if name == b"MULTI" {
+        *queued = Some(Vec::new());
+        return Some(b"+OK\r\n".to_vec());
+    }
+    if name == b"EXEC" {
+        let commands = queued.take()?;
+        let mut state = lock(state);
+        let mut out = Vec::new();
+        array(&mut out, commands.len());
+        for command in commands {
+            out.extend(answer(&mut state, &command, known)?);
+        }
+        return Some(out);
+    }
+    if let Some(commands) = queued {
+        commands.push(parts);
+        return Some(b"+QUEUED\r\n".to_vec());
+    }
+    answer(&mut lock(state), &parts, known)
 }
 
 fn error(text: &str) -> Vec<u8> {

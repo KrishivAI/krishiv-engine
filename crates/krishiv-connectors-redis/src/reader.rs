@@ -21,7 +21,7 @@ use krishiv_types::stream::SourceOffset;
 use crate::offset::{Position, decode_unit};
 use crate::options::internal;
 use crate::reply::{Entry, EntryId};
-use crate::source::Shared;
+use crate::source::{Loss, Shared};
 
 /// The pause of an unbounded read after a page without entries.
 const PACE: Duration = Duration::from_millis(200);
@@ -69,12 +69,21 @@ impl RedisReader {
             self.position = position;
             return Ok(SplitEvent::Data(batch));
         };
-        let found = self
+        let (mut found, info) = self
             .shared
             .range(self.position.id, Some(to.id), most)
             .await?;
-        let read = self.read + found.len() as u64;
+        // Bounds without a count have no number to compare with at the end, so each fetch is checked for deleted
+        // entries. Counted bounds are compared exactly, and are not failed by a deletion past the end.
         let mut position = self.position;
+        let uncounted = self.from.count.zip(to.count).is_none();
+        if uncounted && self.shared.check(&position, &info)? == Loss::MadeAgain {
+            position = Position::restarted();
+            self.from = position;
+            self.read = 0;
+            (found, _) = self.shared.range(position.id, Some(to.id), most).await?;
+        }
+        let read = self.read + found.len() as u64;
         if let Some(last) = found.last() {
             position.id = last.id;
             position.count = position.count.map(|c| c + found.len() as u64);

@@ -17,8 +17,9 @@ use krishiv_store::egress::EgressScope;
 use krishiv_stream::source::{ReadLimit, ReadUnit, SplitReader, StreamSource};
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
 use krishiv_types::{ArrayType, DataType, StructField, StructType};
+use redis::Value;
 
-use crate::client::RedisClient;
+use crate::client::{RedisClient, RedisFailure};
 use crate::offset::{Position, unit};
 use crate::options::{FORMAT, RedisOptions, Start, client_error, internal, invalid};
 use crate::reader::RedisReader;
@@ -41,6 +42,16 @@ pub(crate) struct Shared {
     pub(crate) lost: AtomicBool,
     /// The log has a warning that there is no such key.
     missing: AtomicBool,
+}
+
+/// What [`Source::check`] found gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Loss {
+    None,
+    /// Entries were trimmed or deleted; the reader goes on from where it is.
+    Removed,
+    /// The key was deleted or made again; the reader starts over.
+    MadeAgain,
 }
 
 impl RedisSource {
@@ -132,10 +143,15 @@ impl Shared {
 
     /// What the server knows of the stream. A key that does not exist (yet) is an empty stream.
     pub(crate) async fn info(&self) -> Result<StreamInfo> {
-        const DESCRIBE: &str = "describe the stream";
         let mut command = redis::cmd("XINFO");
         command.arg("STREAM").arg(self.stream());
-        let info = match self.client.read(self.stream(), &command).await {
+        let reply = self.client.read(self.stream(), &command).await;
+        self.describe(reply)
+    }
+
+    fn describe(&self, reply: std::result::Result<Value, RedisFailure>) -> Result<StreamInfo> {
+        const DESCRIBE: &str = "describe the stream";
+        let info = match reply {
             Ok(reply) => StreamInfo::parse(&reply).map_err(|e| client_error(DESCRIBE, &e))?,
             Err(e) if e.code() == Some("ERR") && e.log_detail().contains("no such key") => {
                 if !self.missing.swap(true, Ordering::Relaxed) {
@@ -159,25 +175,42 @@ impl Shared {
         Ok(info)
     }
 
-    /// At most `count` entries after `after`, up to and with `to`.
+    /// At most `count` entries after `after`, up to and with `to`, and the stream's counters at that same moment.
     pub(crate) async fn range(
         &self,
         after: EntryId,
         to: Option<EntryId>,
         count: usize,
-    ) -> Result<Vec<Entry>> {
+    ) -> Result<(Vec<Entry>, StreamInfo)> {
         let end = to.map_or_else(|| "+".to_owned(), |id| id.to_string());
-        let mut command = redis::cmd("XRANGE");
-        command.arg(self.stream()).arg(format!("({after}")).arg(end);
-        command.arg("COUNT").arg(count);
-        let reply = self.client.read(self.stream(), &command).await;
-        reply
-            .and_then(|reply| entries(reply, after))
-            .map_err(|e| client_error("read entries", &e))
+        let mut range = redis::cmd("XRANGE");
+        range.arg(self.stream()).arg(format!("({after}")).arg(end);
+        range.arg("COUNT").arg(count);
+        let mut describe = redis::cmd("XINFO");
+        describe.arg("STREAM").arg(self.stream());
+        match self
+            .client
+            .read_together(self.stream(), &[range, describe])
+            .await
+        {
+            Ok(mut replies) => {
+                let info = replies
+                    .pop()
+                    .ok_or(RedisFailure::Protocol("a reply is missing"));
+                let found = replies
+                    .pop()
+                    .ok_or(RedisFailure::Protocol("a reply is missing"))
+                    .and_then(|reply| entries(reply, after))
+                    .map_err(|e| client_error("read entries", &e))?;
+                Ok((found, self.describe(info)?))
+            }
+            // A missing key fails `XINFO`; it has no entries.
+            Err(e) => Ok((Vec::new(), self.describe(Err(e))?)),
+        }
     }
 
     /// Whether entries after `from` are gone, which is an error unless `failOnDataLoss` is `false`.
-    fn check(&self, from: &Position, info: &StreamInfo) -> Result<bool> {
+    pub(crate) fn check(&self, from: &Position, info: &StreamInfo) -> Result<Loss> {
         // Without a count the id may be one that a user named and that is still to come.
         let made_again = from
             .count
@@ -186,38 +219,52 @@ impl Shared {
             .removed()
             .zip(from.count)
             .is_some_and(|(removed, count)| removed > count);
-        let available = if made_again {
-            "the key was deleted or made again"
+        let (loss, available) = if made_again {
+            (Loss::MadeAgain, "the key was deleted or made again")
         } else if trimmed || info.max_deleted > from.id.max(from.baseline) {
-            "some of them were trimmed or deleted before they were read"
+            (
+                Loss::Removed,
+                "some of them were trimmed or deleted before they were read",
+            )
         } else {
-            return Ok(false);
+            return Ok(Loss::None);
         };
         self.data_loss(format!("the entries after {}", from.id), available)?;
-        Ok(true)
+        Ok(loss)
     }
 
     /// At most `count` entries after `from`, and the position after them.
     ///
-    /// The server is asked for its counters after the entries: what is not missing then was not missing before.
+    /// The entries and the server's counters are read in one transaction, so an entry that is trimmed right after it was
+    /// read does not count as lost.
     pub(crate) async fn page(
         &self,
         from: &Position,
         count: usize,
     ) -> Result<(Vec<Entry>, Position)> {
-        let mut found = self.range(from.id, None, count).await?;
-        let info = self.info().await?;
+        let (mut found, mut info) = self.range(from.id, None, count).await?;
         let mut position = *from;
-        if self.check(from, &info)? {
-            if info.last < from.id {
-                position = Position::restarted();
-                found = self.range(position.id, None, count).await?;
-            }
+        let loss = self.check(from, &info)?;
+        if loss == Loss::MadeAgain {
+            position = Position::restarted();
+            (found, info) = self.range(position.id, None, count).await?;
+        }
+        if loss != Loss::None {
             position.count = None;
             position.baseline = info.max_deleted;
         }
         if let Some(last) = found.last() {
             position.id = last.id;
+        }
+        // At the end, the entries before and the ones read now are all the stream ever had, unless some went unseen.
+        if position.id == info.last
+            && let Some((before, added)) = position.count.zip(info.added)
+            && before + found.len() as u64 != added
+        {
+            self.data_loss(
+                format!("the entries after {}", from.id),
+                "some of them were trimmed or deleted before they were read",
+            )?;
         }
         position.count = if position.id == info.last {
             info.added
@@ -231,7 +278,7 @@ impl Shared {
     async fn cut(&self, from: Position, limit: Option<u64>) -> Result<Position> {
         let Some(mut left) = limit else {
             let info = self.info().await?;
-            let lost = self.check(&from, &info)?;
+            let lost = self.check(&from, &info)? != Loss::None;
             if !lost && info.last < from.id {
                 return Ok(from);
             }

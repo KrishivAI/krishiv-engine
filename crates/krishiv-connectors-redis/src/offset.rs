@@ -121,7 +121,8 @@ impl Position {
 }
 
 /// The unit that reads the entries after `from` up to and with `to`, or none when there are none. An end before the
-/// start means that the key was deleted and made again: what the new key has is read from its beginning.
+/// start, by its id or by the number of entries added, means that the key was deleted and made again: what the new
+/// key has is read from its beginning.
 pub(crate) fn unit(
     split: SplitId,
     from: &SourceOffset,
@@ -130,10 +131,10 @@ pub(crate) fn unit(
     let mut start = Position::decode(from)?;
     let end = to.map(Position::decode).transpose()?;
     if let Some(end) = end {
-        if end.id < start.id {
+        let fewer = matches!((end.count, start.count), (Some(e), Some(s)) if e < s);
+        if end.id < start.id || fewer {
             start = Position::restarted();
-        }
-        if end.id == start.id {
+        } else if end.id == start.id {
             return Ok(None);
         }
     }

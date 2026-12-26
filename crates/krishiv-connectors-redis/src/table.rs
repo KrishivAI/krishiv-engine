@@ -61,7 +61,12 @@ impl RedisTable {
         let shared = Arc::new(Shared::new(client, options));
         let info = shared.info().await?;
         let from = shared.options.starting.position(&info);
-        let to = ending.position(&info);
+        let mut to = ending.position(&info);
+        // An end past the newest entry would let the read take entries added after it was planned.
+        let latest = Position::latest(&info);
+        if to.id > latest.id {
+            to = latest;
+        }
         // An end before the start is an empty read here, and not a key that was made again.
         let found = if to.id > from.id {
             let split = SplitId::new(&shared.options.connection.stream);

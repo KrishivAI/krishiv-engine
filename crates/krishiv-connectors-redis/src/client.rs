@@ -125,14 +125,38 @@ impl RedisClient {
 
     /// Runs a command that only reads, again after a failure that can pass.
     pub(crate) async fn read(&self, key: &str, command: &Cmd) -> Result<Value, RedisFailure> {
+        self.retrying(key, std::slice::from_ref(command), false)
+            .await?
+            .pop()
+            .ok_or(RedisFailure::Protocol("a reply is missing"))
+    }
+
+    /// Runs commands that only read in one transaction, so that no write of another client comes between them. Returns
+    /// their replies; an error of any of them is the failure of all.
+    pub(crate) async fn read_together(
+        &self,
+        key: &str,
+        commands: &[Cmd],
+    ) -> Result<Vec<Value>, RedisFailure> {
+        let mut wrapped = vec![redis::cmd("MULTI")];
+        wrapped.extend_from_slice(commands);
+        wrapped.push(redis::cmd("EXEC"));
+        match self.retrying(key, &wrapped, true).await?.pop() {
+            Some(Value::Array(replies)) if replies.len() == commands.len() => Ok(replies),
+            _ => Err(RedisFailure::Protocol("a reply is missing")),
+        }
+    }
+
+    async fn retrying(
+        &self,
+        key: &str,
+        commands: &[Cmd],
+        together: bool,
+    ) -> Result<Vec<Value>, RedisFailure> {
         let mut attempt = 1;
         loop {
-            match self.write(key, std::slice::from_ref(command)).await {
-                Ok(mut replies) => {
-                    return replies
-                        .pop()
-                        .ok_or(RedisFailure::Protocol("a reply is missing"));
-                }
+            match self.in_order(key, commands, together).await {
+                Ok(replies) => return Ok(replies),
                 Err((_, e)) if e.is_transient() && attempt < READ_ATTEMPTS => {
                     tracing::debug!(attempt, detail = e.log_detail(), "Redis: {e}; trying again");
                     tokio::time::sleep(pause(attempt)).await;
@@ -150,12 +174,25 @@ impl RedisClient {
         key: &str,
         commands: &[Cmd],
     ) -> Result<Vec<Value>, (usize, RedisFailure)> {
+        self.in_order(key, commands, false).await
+    }
+
+    /// [`Self::write`]; with `together` the commands are one transaction, which a redirect sends again as a whole.
+    async fn in_order(
+        &self,
+        key: &str,
+        commands: &[Cmd],
+        together: bool,
+    ) -> Result<Vec<Value>, (usize, RedisFailure)> {
         let mut replies = Vec::with_capacity(commands.len());
         let mut ask = None;
         for _ in 0..=MAX_REDIRECTS {
+            if together {
+                replies.clear();
+            }
             let rest = commands.get(replies.len()..).unwrap_or_default();
-            let answered = self
-                .send(key, ask.take(), rest)
+            let (node, answered) = self
+                .send(key, ask.take(), rest, together)
                 .await
                 .map_err(|e| (replies.len(), e))?;
             let mut stopped = None;
@@ -175,7 +212,7 @@ impl RedisClient {
                     Err((replies.len(), RedisFailure::Protocol("a reply is missing")))
                 };
             };
-            match redirect(&error, key, self).await {
+            match redirect(&error, node, self) {
                 Some(Redirect::Moved(node)) => {
                     let mut state = self.inner.state.lock().await;
                     if state.routes.len() >= MAX_ROUTES {
@@ -203,12 +240,14 @@ impl RedisClient {
         key: &str,
         ask: Option<Node>,
         commands: &[Cmd],
-    ) -> Result<Vec<Value>, RedisFailure> {
+        together: bool,
+    ) -> Result<(Option<Node>, Vec<Value>), RedisFailure> {
         let asking = ask.is_some();
         let (node, mut connection) = self.connection(key, ask).await?;
         let mut pipeline = Pipeline::with_capacity(commands.len() * (1 + usize::from(asking)));
-        for command in commands {
-            if asking {
+        for (i, command) in commands.iter().enumerate() {
+            // One `ASKING` covers a whole transaction.
+            if asking && (!together || i == 0) {
                 pipeline.add_command(redis::cmd("ASKING"));
             }
             pipeline.add_command(command.clone());
@@ -219,9 +258,10 @@ impl RedisClient {
             .send_packed_commands(&pipeline, 0, count)
             .await
         {
+            Ok(values) if asking && together => Ok((node, values.into_iter().skip(1).collect())),
             // Every second reply is that of `ASKING`.
-            Ok(values) if asking => Ok(values.into_iter().skip(1).step_by(2).collect()),
-            Ok(values) => Ok(values),
+            Ok(values) if asking => Ok((node, values.into_iter().skip(1).step_by(2).collect())),
+            Ok(values) => Ok((node, values)),
             Err(e) => {
                 let failure = RedisFailure::of(&e);
                 if failure.needs_reconnect() {
@@ -282,30 +322,19 @@ impl RedisClient {
             state.connections.remove(&node);
         }
     }
-
-    /// The node the key was last sent to: the one an answer without a host means.
-    async fn host_of(&self, key: &str) -> Option<String> {
-        let state = self.inner.state.lock().await;
-        match state.routes.get(key.as_bytes()) {
-            Some((host, _)) => Some(host.clone()),
-            None => self
-                .inner
-                .settings
-                .servers
-                .first()
-                .map(|(host, _)| host.clone()),
-        }
-    }
 }
 
 /// The redirect in a server's answer, if it is one.
-async fn redirect(error: &RedisError, key: &str, client: &RedisClient) -> Option<Redirect> {
+fn redirect(error: &RedisError, sent_to: Option<Node>, client: &RedisClient) -> Option<Redirect> {
     // The library gives the address as one text, and the slot next to it.
     let (address, _slot) = error.redirect_node()?;
     let (host, port) = split_address(address)?;
-    // A node that does not know its own name leaves the host out and means the one that was asked.
     let host = if host.is_empty() || host == "?" {
-        client.host_of(key).await?
+        // A node that does not know its own name leaves the host out and means the one that was asked.
+        match sent_to {
+            Some((host, _)) => host,
+            None => client.inner.settings.servers.first()?.0.clone(),
+        }
     } else {
         host.to_owned()
     };

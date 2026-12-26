@@ -179,7 +179,8 @@ async fn retries_end_at_the_delivery_timeout() {
     fake.script((0..100).map(|_| Step::Error("LOADING wait".to_owned())));
     let sink = sink(&fake, &[("deliveryTimeoutMs", "500")]);
     let rows = batch(vec![("value", strings(&[Some("a")]))]);
-    assert!(write(&sink, &[rows]).await.is_err());
+    let error = write(&sink, &[rows]).await.unwrap_err();
+    assert_eq!(error.error_class().name(), "KRISHIV_REDIS_CLIENT_ERROR");
     assert!(fake.entries("out").is_empty());
 }
 
