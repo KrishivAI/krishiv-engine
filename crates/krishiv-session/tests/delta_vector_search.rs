@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `vector_search(TABLE t, 'v', query)` on Delta tables (feature `delta`, ai-index-1): the exact
+//! `vector_search(TABLE(t), 'v', query)` on Delta tables (feature `delta`, ai-index-1): the exact
 //! search, the search through an AI index, and that both give the same rows while the table and
 //! its index change.
 #![cfg(test)]
@@ -8,12 +8,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arrow_array::types::Float32Type;
-use arrow_array::{Int32Array, ListArray, RecordBatch};
+use arrow_array::{Array as _, ArrayRef, Int32Array, ListArray, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_session::{EngineRuntime, Session};
+use parquet::arrow::ArrowWriter;
+use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 
 struct World {
     rt: Arc<EngineRuntime>,
@@ -190,14 +193,19 @@ fn table(s: &Session, n: usize, props: &str) {
 
 /// The search of `input` for the `k` nearest rows to [`Q`].
 fn search(input: &str, k: usize, more: &str) -> String {
-    format!("SELECT id, score FROM vector_search(TABLE {input}, 'v', {Q}, top_k => {k}{more})")
+    format!("SELECT id, score FROM vector_search(TABLE({input}), 'v', {Q}, top_k => {k}{more})")
 }
 
 /// The same rows through the index with every list read, through it with the default number of
 /// lists for the first round, exactly, and by an ordinary `ORDER BY`.
 #[track_caller]
 fn same_rows(s: &Session, input: &str, step: &str) {
-    let exact = ok(s, &search(input, 5, ", exact => true"));
+    // `FROM` takes a query in parentheses; `TABLE(...)` has its own.
+    let table = input
+        .strip_prefix('(')
+        .and_then(|query| query.strip_suffix(')'))
+        .unwrap_or(input);
+    let exact = ok(s, &search(table, 5, ", exact => true"));
     let sorted = ok(
         s,
         &format!(
@@ -212,7 +220,7 @@ fn same_rows(s: &Session, input: &str, step: &str) {
     };
     assert_eq!(ids(&exact), ids(&sorted), "{step}: exact");
     ok(s, "SET krishiv.aiIndex.nprobe = 1000000");
-    assert_eq!(ok(s, &search(input, 5, "")), exact, "{step}: all lists");
+    assert_eq!(ok(s, &search(table, 5, "")), exact, "{step}: all lists");
     ok(s, "RESET krishiv.aiIndex.nprobe");
 }
 
@@ -221,7 +229,7 @@ fn a_search_without_an_index_is_exact() {
     let w = World::new();
     let s = w.open();
     table(&s, 30, "");
-    let sql = "SELECT * FROM vector_search(TABLE t, 'v', array(1, 0), top_k => 3)";
+    let sql = "SELECT * FROM vector_search(TABLE(t), 'v', array(1, 0), top_k => 3)";
     let got = ok(&s, sql);
     assert_eq!(got.len(), 3);
     // Cosine when there is no index: row 0 points the same way as the query.
@@ -229,7 +237,11 @@ fn a_search_without_an_index_is_exact() {
     assert!(searched(&s, sql).1.is_none());
     // Ten rows when `top_k` is not given.
     assert_eq!(
-        ok(&s, "SELECT * FROM vector_search(TABLE t, 'v', array(1, 0))").len(),
+        ok(
+            &s,
+            "SELECT * FROM vector_search(TABLE(t), 'v', array(1, 0))"
+        )
+        .len(),
         10
     );
 }
@@ -244,7 +256,7 @@ fn rows_without_a_score_are_not_returned() {
         "INSERT INTO t VALUES (1, array(1f, 1f)), (2, NULL), (3, array(1f, NULL)), \
          (4, array(0f, 0f)), (5, array(CAST('NaN' AS FLOAT), 1f)), (6, array(-1f, -1f))",
     );
-    let sql = "SELECT id FROM vector_search(TABLE t, 'v', array(1, 1))";
+    let sql = "SELECT id FROM vector_search(TABLE(t), 'v', array(1, 1))";
     assert_eq!(ok(&s, sql), ["1", "6"]);
     ok(&s, &format!("CREATE AI INDEX i ON t (v) {LISTS}"));
     // A zero vector has a distance.
@@ -261,7 +273,7 @@ fn a_row_of_another_length_fails_the_search() {
     assert_eq!(e.error_class(), ErrorClass::VectorDimensionMismatch, "{e}");
     // A filter below the search takes the row away.
     assert_eq!(
-        ok(&s, &search("(SELECT * FROM t WHERE id < 9)", 2, "")).len(),
+        ok(&s, &search("SELECT * FROM t WHERE id < 9", 2, "")).len(),
         2
     );
 }
@@ -361,7 +373,7 @@ fn model(index: &str, props: &str) {
     // An older version is searched as it was, with the index of today.
     same_rows(&s, "(SELECT * FROM t VERSION AS OF 1)", "time travel");
     assert_eq!(
-        ok(&s, &search("(SELECT * FROM t VERSION AS OF 1)", 1, ""))[0]
+        ok(&s, &search("SELECT * FROM t VERSION AS OF 1", 1, ""))[0]
             .split('|')
             .next(),
         Some("99")
@@ -518,7 +530,7 @@ fn a_query_vector_of_another_length_than_the_index_fails_as_an_exact_search() {
     ok(&s, &format!("CREATE AI INDEX i ON t (v) {LISTS}"));
     let e = rows(
         &s,
-        "SELECT * FROM vector_search(TABLE t, 'v', array(1, 2, 3))",
+        "SELECT * FROM vector_search(TABLE(t), 'v', array(1, 2, 3))",
     )
     .unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::VectorDimensionMismatch, "{e}");
@@ -614,7 +626,7 @@ fn recall(kind: &str, metric: &str) {
         let (got, counters) = searched(
             &s,
             &format!(
-                "SELECT id FROM vector_search(TABLE t, 'v', array({}))",
+                "SELECT id FROM vector_search(TABLE(t), 'v', array({}))",
                 text.join(", ")
             ),
         );
@@ -660,10 +672,10 @@ fn recall_of_codes_with_inner_product() {
     recall("ivf_pq", "inner_product");
 }
 
-/// 20,000 rows of [`DIM`] floats in a Delta table, about 5 MB, and a query near one of them.
+/// 100,000 rows of [`DIM`] floats in a Delta table, about 25 MB, and a query near one of them.
 fn large(w: &World) -> (PathBuf, String) {
     let mut rng = Normal(7);
-    let data: Vec<Vec<f32>> = (0..20_000)
+    let data: Vec<Vec<f32>> = (0..100_000)
         .map(|_| (0..DIM).map(|_| rng.next()).collect())
         .collect();
     let s = w.open();
@@ -686,10 +698,17 @@ fn an_index_is_built_and_searched_with_little_memory() {
     let w = World::new();
     let (path, q) = large(&w);
     let sql = |more: &str| {
-        format!("SELECT id, score FROM vector_search(TABLE t, 'v', {q}, top_k => 5{more})")
+        format!("SELECT id, score FROM vector_search(TABLE(t), 'v', {q}, top_k => 5{more})")
     };
     let s = w.limited("24MB", &path);
+    let spilled = || {
+        s.metrics()
+            .counter("krishiv.query.spill.files", &[])
+            .unwrap_or(0.0)
+    };
+    assert!(spilled() < 1.0, "the runtime is new");
     ok(&s, &format!("CREATE AI INDEX i ON t (v) {LISTS}"));
+    assert!(spilled() >= 1.0, "the build did not spill");
     let exact = ok(&s, &sql(", exact => true"));
     assert!(exact[0].starts_with("123|"), "{exact:?}");
     ok(&s, "SET krishiv.aiIndex.nprobe = 1000000");
@@ -721,4 +740,159 @@ fn a_build_without_enough_memory_leaves_no_index() {
         assert!(path.is_dir(), "{path:?} is left");
         todo.extend(children(&path));
     }
+}
+
+/// A table `t` and its index `i` as the first version of the file format wrote them.
+fn format_1() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ai-index/v1")
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for path in children(from) {
+        let target = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy_dir(&path, &target);
+        } else {
+            std::fs::copy(&path, target).unwrap();
+        }
+    }
+}
+
+/// The test's directory with its links resolved, as the table's location names it.
+fn root(w: &World) -> PathBuf {
+    w.dir.path().canonicalize().unwrap()
+}
+
+/// Wrote [`format_1`] once. Never run it again: the fixture shows that files of an older version
+/// stay readable, so a later format gets a folder of its own.
+#[test]
+#[ignore = "wrote the fixture of format 1 once"]
+fn write_the_format_1_fixture() {
+    let to = format_1();
+    assert!(!to.exists(), "{} is never written again", to.display());
+    let w = World::new();
+    let s = w.open();
+    let dir = root(&w);
+    table(
+        &s,
+        200,
+        &format!(
+            "LOCATION '{}' TBLPROPERTIES ('delta.enableDeletionVectors' = 'true')",
+            dir.join("t").display()
+        ),
+    );
+    ok(&s, "DELETE FROM t WHERE id = 99");
+    ok(&s, &format!("CREATE AI INDEX i ON t (v) {LISTS}"));
+    ok(&s, "INSERT INTO t VALUES (1000, array(100.25f, 4f))");
+    same_rows(&s, "t", "written");
+    copy_dir(&dir.join("t"), &to.join("t"));
+    let index = w.folder();
+    copy_dir(&index, &to.join(index.file_name().unwrap()));
+}
+
+/// The directory the fixture's table was in when it was written, from the table's pointer.
+fn written_in(table: &Path) -> String {
+    let location = children(&table.join("_delta_log"))
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .flat_map(|p| {
+            let text = std::fs::read_to_string(p).unwrap();
+            text.lines()
+                .map(|l| serde_json::from_str::<Value>(l).unwrap())
+                .collect::<Vec<_>>()
+        })
+        .filter_map(|action| {
+            let text = action["metaData"]["configuration"]["krishiv.ai-index"].as_str()?;
+            let pointer: Value = serde_json::from_str(text).unwrap();
+            Some(pointer["location"].as_str().unwrap().to_owned())
+        })
+        .next_back()
+        .unwrap();
+    let path = location.strip_prefix("file://").unwrap_or(&location);
+    path.rsplit_once('/').unwrap().0.to_owned()
+}
+
+/// Moves the copied fixture from the directory `old` to `new`. An index names its folder and its
+/// table's files by their whole paths, so the pointer, `files.parquet` and its checksum change;
+/// the centroids and the lists stay as they were written.
+fn moved(old: &str, new: &Path, index: &Path) {
+    let new = new.to_str().unwrap();
+    for path in children(&Path::new(new).join("t/_delta_log")) {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            std::fs::write(&path, text.replace(old, new)).unwrap();
+        }
+    }
+    let log = children(&index.join("log")).pop().unwrap();
+    let mut manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(&log).unwrap()).unwrap();
+    assert_eq!(manifest["format"], 1);
+    let files = index.join(manifest["files"]["path"].as_str().unwrap());
+    let batches: Vec<RecordBatch> =
+        ParquetRecordBatchReaderBuilder::try_new(std::fs::File::open(&files).unwrap())
+            .unwrap()
+            .build()
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+    let mut out = Vec::new();
+    let mut writer = ArrowWriter::try_new(&mut out, batches[0].schema(), None).unwrap();
+    for batch in &batches {
+        let at = batch.schema().index_of("path").unwrap();
+        let paths: &StringArray = batch.column(at).as_any().downcast_ref().unwrap();
+        // A store's paths have no leading slash.
+        let (old, new) = (old.trim_start_matches('/'), new.trim_start_matches('/'));
+        let paths = StringArray::from_iter_values(paths.iter().map(|p| {
+            let rest = p.unwrap().strip_prefix(old).unwrap();
+            format!("{new}{rest}")
+        }));
+        let mut columns: Vec<ArrayRef> = batch.columns().to_vec();
+        columns[at] = Arc::new(paths);
+        writer
+            .write(&RecordBatch::try_new(batch.schema(), columns).unwrap())
+            .unwrap();
+    }
+    writer.close().unwrap();
+    manifest["files"]["size"] = out.len().into();
+    let sum: Vec<String> = Sha256::digest(&out)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    manifest["files"]["sha256"] = sum.concat().into();
+    std::fs::write(&files, out).unwrap();
+    std::fs::write(&log, manifest.to_string()).unwrap();
+}
+
+#[test]
+fn an_index_of_format_1_is_searched_and_refreshed() {
+    let w = World::new();
+    let dir = root(&w);
+    copy_dir(&format_1(), &dir);
+    let t = dir.join("t");
+    moved(&written_in(&t), &dir, &w.folder());
+
+    let s = w.open();
+    ok(
+        &s,
+        &format!("CREATE TABLE t USING delta LOCATION '{}'", t.display()),
+    );
+    let check = |step: &str| {
+        same_rows(&s, "t", step);
+        let (found, counters) = searched(&s, &search("t", 5, ""));
+        let c = counters.unwrap();
+        // The rows come from the index, not from the exact search it falls back to.
+        assert!(
+            c.lists > 0 && c.fetched > 0 && c.exact == 0,
+            "{step}: {c:?}"
+        );
+        // The later file's row is the nearest; the deleted one would be among the five.
+        assert!(found[0].starts_with("1000|"), "{step}: {found:?}");
+        assert!(
+            !found.iter().any(|r| r.starts_with("99|")),
+            "{step}: {found:?}"
+        );
+    };
+    check("as written");
+    ok(&s, "REFRESH AI INDEX i ON t");
+    check("refreshed");
 }

@@ -232,12 +232,6 @@ impl RowLevelTable for DeltaRowLevel {
         c
     }
 
-    // A row-level statement writes its row ids back to the log, so its scan names a file by its
-    // path there; `files` is in the order of the table's files.
-    fn row_file_names(&self, _files: &[DataFileIdentity]) -> Vec<Vec<u8>> {
-        self.table.log_paths()
-    }
-
     /// A `MERGE` marks rows whenever the command writes vectors; a `DELETE` or `UPDATE` only
     /// when its condition has a data predicate: without a condition, or with one on partition
     /// columns only, delta-spark removes (and an `UPDATE` rewrites) whole files

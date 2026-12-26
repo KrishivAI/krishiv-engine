@@ -119,6 +119,29 @@ pub(crate) fn debug(
     name: &str,
     body: impl FnOnce(&mut Formatter<'_>, &str) -> fmt::Result,
 ) -> fmt::Result {
+    let (_reset, label) = shown_label(node, name);
+    match label {
+        Label::Plain => body(f, name),
+        Label::First(name) => body(f, &name),
+        Label::Again(text) => f.write_str(&text),
+    }
+}
+
+/// How `debug` names a node.
+enum Label {
+    /// Not shared: its name alone.
+    Plain,
+    /// The first print of a shared node: its name and number.
+    First(String),
+    /// A later print of a shared node: this text stands for all of it.
+    Again(String),
+}
+
+/// The label of `node`, and the guard that ends the outermost `debug` call.
+/// A function of its own, never inlined, because `debug` is on the stack once
+/// per level of the plan: what is worked out here must not add to its frame.
+#[inline(never)]
+fn shown_label(node: Node<'_>, name: &str) -> (Option<Reset<Labels>>, Label) {
     let outermost = SHOWN.with_borrow_mut(|s| {
         let start = s.is_none();
         if start {
@@ -126,15 +149,16 @@ pub(crate) fn debug(
         }
         start
     });
-    let _reset = outermost.then(|| Reset(&SHOWN));
+    let reset = outermost.then(|| Reset(&SHOWN));
     let label = SHOWN.with_borrow_mut(|s| {
         let labels = s.as_mut()?;
         let id = *labels.ids.get(&node.key())?;
         Some((id, labels.printed.insert(node.key())))
     });
-    match label {
-        None => body(f, name),
-        Some((id, true)) => body(f, &format!("{name} #{id}")),
-        Some((id, false)) => write!(f, "{name} #{id} (shared, printed above)"),
-    }
+    let label = match label {
+        None => Label::Plain,
+        Some((id, true)) => Label::First(format!("{name} #{id}")),
+        Some((id, false)) => Label::Again(format!("{name} #{id} (shared, printed above)")),
+    };
+    (reset, label)
 }

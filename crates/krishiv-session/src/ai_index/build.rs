@@ -617,11 +617,11 @@ impl Source<'_> {
 
     /// Each data file's row in `files.parquet`, by the text a scan names it with.
     fn file_ids(&self) -> Result<HashMap<Vec<u8>, i32>, KrishivError> {
-        let names = self.table.row_file_names(&self.files.files);
-        names
-            .into_iter()
+        self.files
+            .files
+            .iter()
             .enumerate()
-            .map(|(i, name)| Ok((name, length(i)?)))
+            .map(|(i, f)| Ok((f.row_file.clone(), length(i)?)))
             .collect()
     }
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `vector_search(TABLE t, 'c', <query vector> [, top_k => 10] [, exact => false])`, Krishiv's own table function: the rows of
+//! `vector_search(TABLE(t), 'c', <query vector> [, top_k => 10] [, exact => false])`, Krishiv's own table function: the rows of
 //! `t` with the best scores against the query vector, best first, and their `score`.
 //!
 //! The table is an ordinary resolved relation, so access checks, views, row filters and masks are in place before the search.
@@ -71,7 +71,7 @@ impl Resolver<'_> {
         } = &table.node
         else {
             return Err(unsupported(
-                "`vector_search` with a first argument that is not `TABLE t`",
+                "`vector_search` with a first argument that is not `TABLE(t)`",
                 table.origin,
             ));
         };
@@ -343,8 +343,9 @@ impl Resolver<'_> {
         let cast = Arc::new((**e).clone().cast(to.clone()).with_origin(e.origin));
         let cast = self.bind_search_argument(&cast, env)?;
         let value = self
-            .constant_value(&cast.expr, cast.ty.data_type.as_ref(), e.origin)?
-            .ok_or_else(non_foldable)?;
+            .fold_with_arrays(&cast.expr)
+            .ok_or_else(non_foldable)?
+            .map_err(|err| AnalysisError::new(err, e.origin))?;
         if value.is_empty() || value.is_null(0) {
             return Err(unexpected_null(param, shown, e.origin));
         }

@@ -388,13 +388,6 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
     /// Errors opening the table.
     fn scan(&self) -> Result<Arc<dyn ScanPushdown>>;
 
-    /// The value [`scan`](Self::scan) gives `_krishiv_row_file` for each of `files`, the table's
-    /// data files as [`TableProvider::data_files`](super::TableProvider::data_files) lists them,
-    /// in that order. The default is the encoded [`RowFile`], as the engine's scans name a file.
-    fn row_file_names(&self, files: &[DataFileIdentity]) -> Vec<Vec<u8>> {
-        files.iter().map(|f| RowFile::encode(&f.file)).collect()
-    }
-
     /// [`scan`](Self::scan) restricted to `files` (values of `_krishiv_row_file`): the input of a
     /// rewrite.
     ///

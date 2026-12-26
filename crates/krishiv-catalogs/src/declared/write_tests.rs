@@ -91,6 +91,11 @@ pub(super) fn catalog(table: &WrittenTable, script: &[Fault]) -> (Server, Arc<Mu
     let state = Arc::clone(&lake);
     let server = serve(move |r: &Seen| match (r.method.as_str(), path(r)) {
         (_, "/v1/config") => Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into()),
+        // `remove_orphan_files` lists the namespace for tables nested under this one.
+        ("GET", "/v1/namespaces/db/tables") => Reply::Json(
+            200,
+            r#"{"identifiers": [{"namespace": ["db"], "name": "t"}]}"#.into(),
+        ),
         ("GET", TABLE) => Reply::Json(200, state.lock().unwrap().load_body()),
         ("POST", TABLE) => state.lock().unwrap().commit(r.body.as_bytes()),
         _ => Reply::Json(

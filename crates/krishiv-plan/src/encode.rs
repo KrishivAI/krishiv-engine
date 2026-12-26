@@ -83,6 +83,7 @@ use crate::{
 mod approx_nearest;
 mod time_travel;
 mod variant;
+mod vector_search;
 
 /// The version of the canonical encoding layout.
 pub const ENCODING_VERSION: u16 = 17;
@@ -1154,9 +1155,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                     Some(true) => 2,
                 });
             }
-            PlanNode::JoinHint { strategy, .. } => {
-                self.str(strategy.name());
-            }
+            PlanNode::JoinHint { strategy, .. } => self.str(strategy.name()),
             PlanNode::SecurityBarrier { policy, .. } => self.policy(policy),
             PlanNode::Union {
                 inputs,
@@ -1174,35 +1173,15 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 });
                 self.u8(u8::from(*all));
             }
-            PlanNode::ReplicateRows { count, .. } => {
-                self.expr(count);
-            }
+            PlanNode::ReplicateRows { count, .. } => self.expr(count),
             PlanNode::Sample { bounds, seed, .. } => {
                 self.i64(bounds.lower.to_bits().cast_signed());
                 self.i64(bounds.upper.to_bits().cast_signed());
                 self.bool(seed.is_some());
                 self.i64(seed.unwrap_or(0));
             }
-            PlanNode::Offset { offset, .. } => {
-                self.expr(offset);
-            }
-            PlanNode::VectorSearch {
-                column,
-                query,
-                top_k,
-                exact,
-                output,
-                ..
-            } => {
-                self.expr(column);
-                self.len(query.0.len());
-                for v in query.0.iter() {
-                    self.i64(i64::from(v.to_bits()));
-                }
-                self.i64(i64::from(*top_k));
-                self.bool(*exact);
-                self.bound(output);
-            }
+            PlanNode::Offset { offset, .. } => self.expr(offset),
+            search @ PlanNode::VectorSearch { .. } => self.vector_search(search),
             PlanNode::Window {
                 exprs,
                 partition_by,

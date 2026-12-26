@@ -4,6 +4,8 @@
 //! not this table's index does.
 #![cfg(test)]
 
+mod file_url;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -199,7 +201,7 @@ fn an_index_is_created_shown_refreshed_and_dropped() {
     assert_eq!(shown.len(), 1);
     let row: Vec<&str> = shown[0].split('|').collect();
     assert_eq!(row[0], "i");
-    assert!(row[1].ends_with('t'), "{row:?}");
+    assert_eq!(row[1], "`default`.`t`");
     // 20 vectors: ceil(sqrt(20)) lists.
     assert_eq!((row[2], row[3], row[4]), ("v", "ivf_flat", "l2"));
     assert_eq!((row[6], row[7]), ("20", "5"));
@@ -373,9 +375,10 @@ fn a_refresh_does_not_commit_to_the_table() {
     let s = w.open();
     table(&s, "t", 4);
     ok(&s, "CREATE AI INDEX i ON t (v)");
-    let history = ok(&s, "DESCRIBE HISTORY t").len();
+    let log = w.dir.path().join("wh/t/_delta_log");
+    let commits = names(&log);
     ok(&s, "REFRESH AI INDEX i ON t");
-    assert_eq!(ok(&s, "DESCRIBE HISTORY t").len(), history);
+    assert_eq!(names(&log), commits);
 }
 
 #[test]
@@ -410,6 +413,7 @@ fn names_are_checked() {
     ok(&s, "DROP AI INDEX IF EXISTS i ON t");
     ok(&s, "CREATE AI INDEX i ON t (v)");
     let folder = w.folder();
+    let built = builds(&folder);
     refused(
         &s,
         "CREATE AI INDEX I ON t (v)",
@@ -428,7 +432,7 @@ fn names_are_checked() {
         ErrorClass::KrishivAiIndexNotFound,
     );
     assert_eq!(w.folder(), folder);
-    assert_eq!(builds(&folder).len(), 1);
+    assert_eq!(builds(&folder), built);
 }
 
 #[test]
@@ -530,6 +534,44 @@ fn columns_and_tables_an_index_cannot_have_are_refused() {
     assert!(w.folders().is_empty());
 }
 
+/// The files of a Delta table's log that hold commits, oldest first.
+fn commits(table: &Path) -> Vec<PathBuf> {
+    let log = table.join("_delta_log");
+    let mut all = names(&log);
+    all.retain(|n| n.strip_suffix(".json").is_some_and(|v| v.len() == 20));
+    all.iter().map(|n| log.join(n)).collect()
+}
+
+/// The table's newest `metaData` action.
+fn metadata(table: &Path) -> Value {
+    let mut found = None;
+    for commit in commits(table) {
+        for line in std::fs::read_to_string(commit).unwrap().lines() {
+            let action: Value = serde_json::from_str(line).unwrap();
+            if let Some(m) = action.get("metaData") {
+                found = Some(m.clone());
+            }
+        }
+    }
+    found.unwrap()
+}
+
+/// Commits the AI index property of the Delta table at `from` to the one at `to`, as another
+/// engine that copies a table's properties does.
+fn copy_property(from: &Path, to: &Path) {
+    let property = "krishiv.ai-index";
+    let pointer = metadata(from)["configuration"][property].clone();
+    assert!(pointer.is_string(), "{pointer}");
+    let mut copied = metadata(to);
+    copied["configuration"][property] = pointer;
+    let next = commits(to).len();
+    std::fs::write(
+        to.join(format!("_delta_log/{next:020}.json")),
+        serde_json::json!({ "metaData": copied }).to_string() + "\n",
+    )
+    .unwrap();
+}
+
 #[test]
 fn a_property_that_is_not_this_tables_index_never_deletes_another_folder() {
     let w = World::new();
@@ -538,13 +580,7 @@ fn a_property_that_is_not_this_tables_index_never_deletes_another_folder() {
     table(&s, "b", 4);
     ok(&s, "CREATE AI INDEX i ON a (v)");
     let folder = w.folder();
-    let property = "krishiv.ai-index";
-    let shown = ok(&s, &format!("SHOW TBLPROPERTIES a ('{property}')"));
-    let (_, pointer) = shown[0].split_once('|').unwrap();
-    ok(
-        &s,
-        &format!("ALTER TABLE b SET TBLPROPERTIES ('{property}' = '{pointer}')"),
-    );
+    copy_property(&w.dir.path().join("wh/a"), &w.dir.path().join("wh/b"));
     refused(
         &s,
         "REFRESH AI INDEX i ON b",
@@ -636,6 +672,14 @@ fn only_the_owner_or_an_admin_builds_an_index() {
         w.session("bob", false),
     );
     ok(&root, "GRANT CREATE ON SCHEMA default TO user:ana");
+    // Both may write the files, so what bob is refused below is refused as not the owner.
+    let files = file_url::file_url(&w.dir.path().join("wh"));
+    for user in ["ana", "bob"] {
+        ok(
+            &root,
+            &format!("GRANT ALL PRIVILEGES ON PATH '{files}' TO user:{user}"),
+        );
+    }
     table(&ana, "t", 4);
     ok(&ana, "GRANT SELECT ON TABLE t TO user:bob");
     assert!(rows(&bob, "CREATE AI INDEX i ON t (v)").is_err());
@@ -645,10 +689,11 @@ fn only_the_owner_or_an_admin_builds_an_index() {
 
     ok(&ana, "CREATE AI INDEX i ON t (v)");
     let folder = w.folder();
+    let built = builds(&folder);
     assert!(rows(&bob, "REFRESH AI INDEX i ON t").is_err());
     assert!(rows(&bob, "DROP AI INDEX i ON t").is_err());
     assert_eq!(w.folder(), folder);
-    assert_eq!(builds(&folder).len(), 1);
+    assert_eq!(builds(&folder), built);
     ok(&root, "REFRESH AI INDEX i ON t");
     ok(&ana, "DROP AI INDEX i ON t");
 }

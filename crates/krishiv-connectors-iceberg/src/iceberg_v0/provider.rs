@@ -570,6 +570,7 @@ impl TableProvider for IcebergTableProvider {
             files.push(DataFileIdentity {
                 name: file.path.to_string(),
                 file: file.clone(),
+                row_file: RowFile::encode(file),
                 deletes: deletes_text(&deletes),
             });
         }
