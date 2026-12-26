@@ -3959,6 +3959,7 @@ dependencies = [
  "krishiv-plan",
  "krishiv-plan-codec",
  "krishiv-sql",
+ "krishiv-stream",
  "krishiv-types",
  "krishiv-udf-sdk",
  "object_store",
@@ -3985,6 +3986,7 @@ dependencies = [
  "tracing-subscriber",
  "twox-hash",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -4097,6 +4099,7 @@ dependencies = [
  "krishiv-common",
  "krishiv-exec",
  "krishiv-memory",
+ "krishiv-plan",
  "krishiv-plan-codec",
  "krishiv-state",
  "krishiv-types",
@@ -4114,6 +4117,7 @@ version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
  "arrow-buffer 60.2.0",
+ "arrow-cast 60.2.0",
  "arrow-ipc 60.2.0",
  "arrow-schema 60.2.0",
  "arrow-select 60.2.0",

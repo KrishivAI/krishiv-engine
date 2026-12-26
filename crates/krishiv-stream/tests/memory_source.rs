@@ -181,3 +181,22 @@ fn the_memory_source_names_itself_and_refuses_a_foreign_offset() {
     let starts = BTreeMap::from([(split, foreign)]);
     assert!(block_on(source.latest_offset(&starts, &ReadLimit::All)).is_err());
 }
+
+/// S4 §3.2: `AvailableNow` targets are the batches added before the run; a batch added after is
+/// not read in the run, and a split the targets lack does not move.
+#[test]
+fn available_now_reads_up_to_the_targets_only() {
+    let source = source();
+    assert!(source.supports_available_now());
+    let from = start(&source);
+    source.add(batch(&[1, 2])).unwrap();
+    let starts = BTreeMap::from([(split(&source), from.clone())]);
+    let targets = block_on(source.prepare_available_now(&starts)).unwrap();
+    source.add(batch(&[3])).unwrap();
+    let ends = block_on(source.latest_offset_until(&starts, &ReadLimit::All, &targets)).unwrap();
+    let to = ends[&split(&source)].clone();
+    assert_eq!(read(&source, &from, &to), [1, 2]);
+    let none =
+        block_on(source.latest_offset_until(&starts, &ReadLimit::All, &BTreeMap::new())).unwrap();
+    assert_eq!(none[&split(&source)], from);
+}

@@ -24,7 +24,7 @@ use krishiv_shuffle::stream_remote::{RemoteSender, bridge};
 use krishiv_sim::stream::tcp_wire;
 use krishiv_stream::task::{FrameInput, FrameOutput, PassThrough, StreamTask, TaskTimes};
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::EdgeId;
+use krishiv_types::stream::{EdgeId, EpochContext, EpochId, WatermarkView};
 use turmoil::net::{TcpListener, TcpStream};
 
 const EDGE: EdgeId = EdgeId(11);
@@ -88,14 +88,31 @@ fn sim() -> turmoil::Sim<'static> {
         .build()
 }
 
-/// `FRAMES` data frames of `ROWS` rows, keys counting up, then `End`; never idle.
+/// `EpochStart(0)`, `FRAMES` data frames of `ROWS` rows, keys counting up, then `End`; never idle.
 struct Generator {
     next: i64,
+    started: bool,
+}
+
+impl Generator {
+    fn new() -> Self {
+        Self {
+            next: 0,
+            started: false,
+        }
+    }
 }
 
 impl FrameInput for Generator {
     fn next(&mut self) -> BoxFuture<'_, Result<Option<(usize, StreamFrame)>, KrishivError>> {
-        let frame = if self.next < FRAMES {
+        let frame = if !self.started {
+            self.started = true;
+            StreamFrame::EpochStart(Arc::new(EpochContext {
+                epoch: EpochId(0),
+                batch_timestamp_us: 0,
+                watermark: WatermarkView::default(),
+            }))
+        } else if self.next < FRAMES {
             self.next += 1;
             StreamFrame::Data(batch((self.next - 1) * ROWS))
         } else {
@@ -240,7 +257,7 @@ fn a_fast_source_slows_to_a_slow_sink_and_its_time_is_backpressured() {
         let held = root.child("source", None);
         let id = held.register("in-flight", None);
         let mut task = StreamTask::new(
-            Generator { next: 0 },
+            Generator::new(),
             PassThrough::default(),
             output,
             Arc::new(TokioClock),
@@ -339,7 +356,7 @@ fn cancelling_a_stalled_source_ends_it_and_the_sink_frees_its_memory() {
     sim.client("source", async move {
         let output = Remote(connect("sink").await?, None, 0);
         let mut task = StreamTask::new(
-            Generator { next: 0 },
+            Generator::new(),
             PassThrough::default(),
             output,
             Arc::new(TokioClock),
