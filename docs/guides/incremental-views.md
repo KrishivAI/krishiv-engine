@@ -102,6 +102,10 @@ When several hold at once, the one listed first is reported first.
 
 <!-- end generated: reasons -->
 
+In a view with a `PRIMARY KEY`, columns outside the key may call non-deterministic functions. `rand(<seed>)` restarts
+its sequence at every refresh, so its values can repeat between refreshes; use `rand()` without a seed, or `uuid()`,
+when the values must differ.
+
 ## Checking a view for drift
 
 A view's table should always hold the rows of its query. To verify it, set an interval:

@@ -57,7 +57,7 @@ pub fn classify(plan: &Plan) -> Classification {
 
 /// [`classify`] for a view with `options`. With a declared `PRIMARY KEY` that holds a key the plan proves unique, a
 /// non-deterministic call in a non-key column of the final projection is no reason (design
-/// `0.4-M5-contracts-explain-lints.md` §3): `ServeIndex` replaces the stored row of each key, so the row a change
+/// `0.4-M5-serving.md` §3): `ServeIndex` replaces the stored row of each key, so the row a change
 /// takes back need not compute to the value it had.
 #[must_use]
 pub fn classify_with(plan: &Plan, options: &IvmOptions) -> Classification {
