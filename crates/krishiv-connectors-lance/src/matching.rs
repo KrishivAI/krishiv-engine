@@ -133,6 +133,8 @@ impl FilterFirst {
             let addresses = addresses
                 .as_primitive_opt::<UInt64Type>()
                 .ok_or_else(|| internal("Lance's row addresses are not 64-bit integers"))?;
+            let converted = self.schemas.conversion_bound(&batch);
+            share.resize(held.saturating_add(converted)).await?;
             let batch = self.schemas.engine_batch(&record_batch_59_to_60(&batch)?)?;
             let matching = self.matcher.matching(&batch);
             seen += batch.num_rows() as u64;

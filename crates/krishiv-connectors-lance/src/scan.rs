@@ -37,6 +37,7 @@ use tokio::sync::OnceCell;
 
 use crate::blobs::rows_within;
 use crate::error::{from_lance, internal};
+use crate::extension;
 use crate::matching::FilterFirst;
 use crate::metadata::{MetadataColumn, extended, joined, reading, stored_only, taken};
 use crate::row_level::fragment_name;
@@ -70,6 +71,16 @@ pub(crate) struct ReadSchemas {
 }
 
 impl ReadSchemas {
+    /// An upper bound of the memory that converting the extension columns of `batch` adds: JSONB
+    /// written as text is at most six times its stored size.
+    pub(crate) fn conversion_bound(&self, batch: &arrow_array_59::RecordBatch) -> usize {
+        let columns = self.stored_types.fields().iter().zip(batch.columns());
+        columns
+            .filter(|(field, _)| extension::holds(field))
+            .map(|(_, column)| column.get_array_memory_size().saturating_mul(6))
+            .fold(0, usize::saturating_add)
+    }
+
     /// `batch`, which has the columns of `view`, in engine types.
     pub(crate) fn engine_batch(&self, batch: &RecordBatch) -> Result<RecordBatch, KrishivError> {
         to_engine(batch, &self.stored_types, &self.pruned)
@@ -495,7 +506,10 @@ impl LanceSource {
         let row_ids_bytes = ids.as_ref().map_or(0, |ids| array_bytes(ids));
         let hidden = array_bytes(&metadata).saturating_add(row_ids_bytes);
         let held = open.ahead.saturating_add(batch.get_array_memory_size());
-        share.resize(held.saturating_add(hidden)).await?;
+        let held = held.saturating_add(hidden);
+        // Converting extension values builds new arrays: that memory is waited for first.
+        let converted = self.schemas.conversion_bound(&batch);
+        share.resize(held.saturating_add(converted)).await?;
         let batch = self.schemas.engine_batch(&record_batch_59_to_60(&batch)?)?;
         let batch = if metadata.is_empty() {
             batch
@@ -516,7 +530,7 @@ impl LanceSource {
 fn array_bytes(arrays: &[ArrayRef]) -> usize {
     arrays
         .iter()
-        .map(|a| arrow_array::Array::get_array_memory_size(a))
+        .map(arrow_array::Array::get_array_memory_size)
         .sum()
 }
 

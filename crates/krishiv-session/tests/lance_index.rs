@@ -107,8 +107,18 @@ fn other_tables_and_views_have_no_indexes() {
         refused(&s, text, class, operation);
     }
     sql(&s, "CREATE VIEW v AS SELECT 1 AS id").unwrap();
-    assert!(sql(&s, "SHOW INDEXES FROM v").is_err());
-    assert!(sql(&s, "ALTER TABLE v DROP INDEX i").is_err());
+    refused(
+        &s,
+        "SHOW INDEXES FROM v",
+        ErrorClass::ExpectTableNotViewNoAlternative,
+        "v",
+    );
+    refused(
+        &s,
+        "ALTER TABLE v DROP INDEX i",
+        ErrorClass::ExpectTableNotViewUseAlterView,
+        "v",
+    );
     refused(
         &s,
         "SHOW INDEXES FROM missing",

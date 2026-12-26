@@ -124,7 +124,7 @@ fn wkb(metadata: &str) -> Option<Kind> {
 }
 
 /// Whether `field` is of an extension type of [`Kind`] or has one inside.
-fn holds(field: &Field) -> bool {
+pub(crate) fn holds(field: &Field) -> bool {
     if !matches!(Kind::of(field), Ok(None)) {
         return true;
     }

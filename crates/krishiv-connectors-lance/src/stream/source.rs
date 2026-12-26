@@ -32,7 +32,8 @@ use crate::metadata::stored_only;
 use crate::scan::{BLOB_BATCH_BYTES, ReadSchemas};
 use crate::table::{COUNTING, LanceLocation, LanceRef, ScanUnit, invalid, units_of};
 
-const OFFSET_VERSION: u16 = 1;
+/// Version 2 adds the identity of the table; version 1 offsets have none.
+const OFFSET_VERSION: u16 = 2;
 const UNIT_VERSION: u16 = 1;
 const BATCH_ROWS: u32 = 8192;
 
@@ -45,6 +46,9 @@ struct Offset {
     version: u64,
     /// The fragments of `version` that were read.
     fragments: u64,
+    /// When the newest version read was written, in nanoseconds: a table written again at the
+    /// same location has another time there. 0 is unknown.
+    table: u64,
 }
 
 impl Offset {
@@ -54,23 +58,39 @@ impl Offset {
             snapshot: false,
             version,
             fragments: 0,
+            table: 0,
         }
     }
 
+    /// The newest version whose rows were read, in part or whole; 0 for none.
+    fn read(self) -> u64 {
+        self.version
+            .saturating_sub(u64::from(!self.snapshot && self.fragments == 0))
+    }
+
     fn encode(self) -> SourceOffset {
-        let words = [u64::from(self.snapshot), self.version, self.fragments];
+        let words = [
+            u64::from(self.snapshot),
+            self.version,
+            self.fragments,
+            self.table,
+        ];
         SourceOffset::new(OFFSET_VERSION, &to_bytes(&words))
     }
 
     fn decode(offset: &SourceOffset) -> Result<Self> {
-        match words(&offset.bytes) {
-            Some([snapshot @ 0..=1, version, fragments]) if offset.version == OFFSET_VERSION => {
-                Ok(Self {
-                    snapshot: snapshot == 1,
-                    version,
-                    fragments,
-                })
-            }
+        let read = match offset.version {
+            1 => words(&offset.bytes).map(|[s, v, f]| [s, v, f, 0]),
+            OFFSET_VERSION => words(&offset.bytes),
+            _ => None,
+        };
+        match read {
+            Some([snapshot @ 0..=1, version, fragments, table]) => Ok(Self {
+                snapshot: snapshot == 1,
+                version,
+                fragments,
+                table,
+            }),
             _ => Err(internal("not a Lance stream offset")),
         }
     }
@@ -120,6 +140,7 @@ impl Unit {
                         snapshot: snapshot == 1,
                         version,
                         fragments,
+                        table: 0,
                     },
                     fragment,
                     start,
@@ -352,28 +373,60 @@ impl Inner {
             .boxed()
     }
 
+    /// When `version` was written, as [`Offset::table`] keeps it.
+    async fn written(&self, version: u64) -> Result<u64> {
+        let table = open(&self.location, &LanceRef::Version(version)).await?;
+        Ok(u64::try_from(table.manifest().timestamp_nanos).unwrap_or(0))
+    }
+
     async fn latest(&self, from: Offset, limit: &ReadLimit) -> Result<Offset> {
-        let latest = open(&self.location, &LanceRef::Latest).await?.version_id();
-        let read = from.version - u64::from(!from.snapshot && from.version > 0);
-        if latest < read {
+        let table = open(&self.location, &LanceRef::Latest).await?;
+        let latest = table.version_id();
+        let read = from.read();
+        let replaced = |found: String| {
             let operation = format!(
-                "streaming on from version {read}, as its newest version is {latest}: the table \
-                 was replaced; start the query with a new checkpoint"
+                "streaming on from version {read}, as {found}: the table was replaced; start \
+                 the query with a new checkpoint"
             );
-            return Err(unsupported(&self.location.name, operation));
+            unsupported(&self.location.name, operation)
+        };
+        if latest < read {
+            return Err(replaced(format!("its newest version is {latest}")));
+        }
+        if from.table != 0 && read > 0 {
+            match self.written(read).await {
+                Ok(written) if written != from.table => {
+                    return Err(replaced("another table wrote that version".to_owned()));
+                }
+                Ok(_) => {}
+                // A version that cleaning up old ones removed says nothing about the table.
+                Err(error) => {
+                    let versions = table.versions().await;
+                    if versions.map_or(true, |all| all.iter().any(|v| v.version == read)) {
+                        return Err(error);
+                    }
+                }
+            }
         }
         let mut budget = Budget::new(limit);
         let mut at = from;
         let mut versions = self.walk(from, latest);
-        while let Some((offset, fragments)) = versions.try_next().await? {
+        'versions: while let Some((offset, fragments)) = versions.try_next().await? {
             at = offset;
             for units in fragments.iter().skip(index(offset.fragments)?) {
                 if !budget.admits(units) {
-                    return Ok(at);
+                    break 'versions;
                 }
                 at.fragments += 1;
             }
             at = Offset::before(offset.version + 1);
+        }
+        if at != from && at.read() > 0 {
+            at.table = if at.read() == read && from.table != 0 {
+                from.table
+            } else {
+                self.written(at.read()).await?
+            };
         }
         Ok(at)
     }
@@ -405,6 +458,7 @@ impl Inner {
                     let unit = Unit {
                         from: Offset {
                             fragments: at,
+                            table: 0,
                             ..offset
                         },
                         fragment: scan.fragment,
@@ -526,6 +580,13 @@ impl LanceStreamSource {
                 let reason = format!("the newest version of the table is {latest}");
                 return Err(invalid(STARTING_VERSION, &version.to_string(), &reason));
             }
+        };
+        let start = match start.read() {
+            0 => start,
+            read => Offset {
+                table: inner.written(read).await?,
+                ..start
+            },
         };
         Ok(start.encode())
     }
@@ -728,14 +789,17 @@ mod tests {
             snapshot: true,
             version: 7,
             fragments: 3,
+            table: 5,
         };
         assert_eq!(Offset::decode(&from.encode()).unwrap(), from);
-        assert!(Offset::decode(&SourceOffset::new(OFFSET_VERSION, &[0; 23])).is_err());
-        assert!(Offset::decode(&SourceOffset::new(OFFSET_VERSION, &[2; 24])).is_err());
-        assert!(Offset::decode(&SourceOffset::new(2, &[0; 24])).is_err());
+        let old = SourceOffset::new(1, &to_bytes(&[1, 7, 3]));
+        assert_eq!(Offset::decode(&old).unwrap(), Offset { table: 0, ..from });
+        assert!(Offset::decode(&SourceOffset::new(OFFSET_VERSION, &[0; 31])).is_err());
+        assert!(Offset::decode(&SourceOffset::new(OFFSET_VERSION, &[2; 32])).is_err());
+        assert!(Offset::decode(&SourceOffset::new(3, &[0; 32])).is_err());
 
         let unit = Unit {
-            from,
+            from: Offset { table: 0, ..from },
             fragment: 9,
             start: 10,
             end: 20,
