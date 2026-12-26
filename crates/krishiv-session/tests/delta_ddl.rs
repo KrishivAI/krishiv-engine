@@ -278,6 +278,51 @@ fn table_and_column_comments_match_delta_spark() {
     ]);
 }
 
+/// The Hive form `CHANGE COLUMN name name STRING COMMENT ..` (`DDL.json` `other_alters`): the comment
+/// changes when the type is the column's own; another type is refused and commits nothing.
+#[test]
+fn the_hive_form_changes_a_delta_columns_comment() {
+    let oracle = oracle();
+    let case = oracle["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["case"] == "other_alters")
+        .unwrap();
+    let sql = case["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["sql"].as_str())
+        .find(|s| s.contains("full form"))
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("d13");
+    let s = Session::new().unwrap();
+    for setup in case["setup"].as_array().unwrap() {
+        let setup = setup
+            .as_str()
+            .unwrap()
+            .replace("{T}", "d13")
+            .replace("<path>", &dir.to_string_lossy());
+        run(&s, &setup).unwrap_or_else(|e| panic!("{setup}: {e}"));
+    }
+    run(&s, sql).unwrap();
+    let commits = log(&dir);
+    let (_, last) = commits.last().unwrap();
+    let schema = action(last, "metaData").unwrap()["schemaString"]
+        .as_str()
+        .unwrap();
+    assert!(schema.contains(r#""comment":"full form""#), "{schema}");
+
+    run(
+        &s,
+        "ALTER TABLE d13 CHANGE COLUMN name name INT COMMENT 'x'",
+    )
+    .unwrap_err();
+    assert_eq!(log(&dir).len(), commits.len());
+}
+
 #[test]
 fn add_columns_match_delta_spark() {
     replay(&["add_columns", "add_columns_positions", "add_columns_nested"]);

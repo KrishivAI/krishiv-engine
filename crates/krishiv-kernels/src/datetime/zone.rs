@@ -25,9 +25,10 @@
 use std::sync::{Arc, OnceLock};
 
 use jiff::Timestamp;
-use jiff::tz::TimeZone;
+use jiff::tz::{TimeZone, TimeZoneDatabase};
 use krishiv_common::error::{InvalidTimezone, KrishivError};
 
+use super::systemv;
 use crate::cast::{FixedOffset, TimeZoneRules};
 
 /// Microseconds in a second.
@@ -402,6 +403,15 @@ pub fn resolve_zone(text: &str) -> Result<ZoneRef, KrishivError> {
     Ok(zone)
 }
 
+/// The region `id` in the bundled time zone database.
+///
+/// Never `TimeZone::get`: when another crate of the build turns on `jiff`'s default features
+/// (`lance-jsonb` does), that reads the host's zone files first, and a host without the old names
+/// (`CET`, `EST5EDT`: `tzdata-legacy` on Debian and Ubuntu) would refuse zones Spark accepts.
+pub(super) fn region(id: &str) -> Result<TimeZone, jiff::Error> {
+    TimeZoneDatabase::bundled().get(id)
+}
+
 fn resolve_uncached(text: &str) -> Result<ZoneRef, KrishivError> {
     if text != text.trim() || text.is_empty() {
         return Err(invalid(text));
@@ -420,7 +430,7 @@ fn resolve_uncached(text: &str) -> Result<ZoneRef, KrishivError> {
         return Ok(match offset_seconds(id) {
             Some(secs) => ZoneRef::Fixed(FixedOffset(secs)),
             // A short id that names a region resolves like one.
-            None => ZoneRef::Named(Region::new(TimeZone::get(id).map_err(|_| invalid(text))?)),
+            None => ZoneRef::Named(Region::new(region(id).map_err(|_| invalid(text))?)),
         });
     }
     if matches!(padded.as_str(), "Z" | "UTC" | "GMT" | "UT") {
@@ -457,18 +467,22 @@ fn resolve_uncached(text: &str) -> Result<ZoneRef, KrishivError> {
         };
         return Ok(ZoneRef::Fixed(FixedOffset(secs)));
     }
-    TimeZone::get(&padded)
-        .map_err(|_| invalid(text))
-        .and_then(|zone| {
-            // `TimeZone::get` matches case-insensitively; Spark's
-            // `ZoneId.of` does not, so only the database's own spelling
-            // resolves (`etc/utc` is not a zone).
-            if zone.iana_name().is_some_and(|name| name == padded) {
-                Ok(ZoneRef::Named(Region::new(zone)))
-            } else {
-                Err(invalid(text))
-            }
-        })
+    // The JDK's `SystemV/*` ids are not in the IANA database.
+    if padded.starts_with("SystemV/") {
+        return systemv::zone(&padded)
+            .map(|zone| ZoneRef::Named(Region::new(zone)))
+            .ok_or_else(|| invalid(text));
+    }
+    region(&padded).map_err(|_| invalid(text)).and_then(|zone| {
+        // The database matches case-insensitively; Spark's
+        // `ZoneId.of` does not, so only the database's own spelling
+        // resolves (`etc/utc` is not a zone).
+        if zone.iana_name().is_some_and(|name| name == padded) {
+            Ok(ZoneRef::Named(Region::new(zone)))
+        } else {
+            Err(invalid(text))
+        }
+    })
 }
 
 fn invalid(text: &str) -> KrishivError {
@@ -574,6 +588,17 @@ const SHORT_IDS: [(&str, &str); 28] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Names a host's zone files may leave out resolve from the bundled database.
+    #[test]
+    fn old_region_names_resolve_whatever_the_host_has() {
+        for name in ["CET", "EST5EDT", "MET", "WET", "PST8PDT", "US/Pacific"] {
+            assert!(
+                matches!(resolve_zone(name), Ok(ZoneRef::Named(_))),
+                "{name}"
+            );
+        }
+    }
 
     /// `America/Los_Angeles` falls back at 2024-11-03 09:00 UTC (01:59:59 PDT, then 01:00 PST).
     #[test]

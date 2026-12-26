@@ -65,12 +65,18 @@ pub(super) fn delta_alter_action(action: &AlterTableAction) -> bool {
         | AlterTableAction::SetComment(_)
         | AlterTableAction::SetTblProperties(_)
         | AlterTableAction::UnsetTblProperties { .. } => true,
-        AlterTableAction::ChangeColumn { action, .. } => matches!(
-            action,
-            ChangeColumnAction::Comment(_)
-                | ChangeColumnAction::SetNotNull
-                | ChangeColumnAction::DropNotNull
-        ),
+        AlterTableAction::ChangeColumn { action, .. } => {
+            matches!(
+                action,
+                ChangeColumnAction::Comment(_)
+                    | ChangeColumnAction::SetNotNull
+                    | ChangeColumnAction::DropNotNull
+            ) || matches!(
+                action,
+                // The full form changes the comment; `delta_alter` checks that the type stays.
+                ChangeColumnAction::Hive(h) if h.comment.is_some() && h.position.is_none()
+            )
+        }
         AlterTableAction::AlterColumn { action, .. } => matches!(
             action,
             AlterColumnAction::Comment(_)
@@ -170,6 +176,17 @@ impl Session {
             } => {
                 let change = match action {
                     ChangeColumnAction::Comment(c) => ColumnChange::Comment(c.clone()),
+                    ChangeColumnAction::Hive(h) => {
+                        let (written, _) = h.data_type.to_column_type()?;
+                        let case_sensitive = env.analysis.conf.case_sensitive;
+                        // A column that does not resolve is the connector's error.
+                        if column_type(table, &path_of(column)?, case_sensitive)
+                            .is_some_and(|(_, current)| current != written)
+                        {
+                            return Err(refused("ALTER TABLE"));
+                        }
+                        ColumnChange::Comment(h.comment.clone().unwrap_or_default())
+                    }
                     ChangeColumnAction::SetNotNull => ColumnChange::SetNotNull,
                     _ => ColumnChange::DropNotNull,
                 };

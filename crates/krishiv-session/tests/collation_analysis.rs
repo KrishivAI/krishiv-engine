@@ -294,8 +294,11 @@ fn collation_dependent_calls_refuse_instead_of_matching_bytes() {
         format!("SELECT {l} RLIKE '^a'"),
         "SELECT 'Ab' COLLATE unicode_ci LIKE 'a%'".to_owned(),
         format!("SELECT regexp_replace({l}, 'a', 'x')"),
-        "SELECT replace('aAb' COLLATE unicode_ci, 'a', 'x')".to_owned(),
-        "SELECT translate('aAb' COLLATE unicode_ci, 'a', 'x')".to_owned(),
+        // ICU4J's search finds little of what is there in Thai.
+        "SELECT replace('aAb' COLLATE th_ci, 'a', 'x')".to_owned(),
+        "SELECT translate('aAb' COLLATE th_ci, 'a', 'x')".to_owned(),
+        // ICU4X takes Lakota's letter `ȟ` for an `h` with an accent.
+        "SELECT replace('ȟ' COLLATE lkt_ci_ai, 'h', 'x')".to_owned(),
         "SELECT trim('a' FROM 'aAb' COLLATE unicode_ci)".to_owned(),
         "SELECT split_part('aAb' COLLATE unicode_ci, 'x', 1)".to_owned(),
         "SELECT substring_index('aAb' COLLATE unicode_ci, 'x', 1)".to_owned(),
@@ -315,6 +318,52 @@ fn collation_dependent_calls_refuse_instead_of_matching_bytes() {
         "false"
     );
     assert_eq!(one("SELECT upper('ab' COLLATE utf8_lcase)"), "AB");
+}
+
+/// `replace` and `translate` over ICU collations, as Spark 4.2.1 answers them; every rule of the search is in
+/// `krishiv-kernels` (`string/icu_search`).
+#[cfg(feature = "collations-icu")]
+#[test]
+fn replace_and_translate_search_by_an_icu_collation() {
+    for (call, want) in [
+        (
+            "translate('AaBbCc' COLLATE unicode_ci, 'abc', '123')",
+            "112233",
+        ),
+        (
+            "translate('AaBbCc' COLLATE unicode, 'abc', '123')",
+            "A1B2C3",
+        ),
+        (
+            "translate('AaBbCc' COLLATE unicode_ci_rtrim, 'abc', '123')",
+            "112233",
+        ),
+        ("translate('ach' COLLATE cs_ci, 'c', 'x')", "ach"),
+        ("replace('AaBbCc' COLLATE unicode_ci, 'ab', 'X')", "AXbCc"),
+        (
+            "replace('Straße STRASSE' COLLATE unicode_ci_ai, 'ss', 'X')",
+            "StraXe STRAXE",
+        ),
+        ("replace('aAb', 'a' COLLATE unicode_ci, 'x')", "xxb"),
+        (
+            "replace(CAST(array('aAb') AS ARRAY<STRING COLLATE unicode_ci>)[0], 'a', 'x')",
+            "xxb",
+        ),
+    ] {
+        assert_eq!(one(&format!("SELECT {call}")), want, "{call}");
+        assert!(
+            one(&format!("SELECT collation({call})"))
+                .to_ascii_lowercase()
+                .contains("unicode")
+                || call.contains("cs_ci"),
+            "{call} keeps its collation"
+        );
+    }
+    // Only a collation that ignores accents but not case is refused (Spark's rule).
+    assert_eq!(
+        class("SELECT replace('aAb' COLLATE unicode_ai, 'a', 'x')"),
+        ErrorClass::DatatypeMismatchUnexpectedInputType
+    );
 }
 
 /// `İ` (U+0130) lower-cases to `i` + U+0307 and Spark (`lowercaseMatchLengthFrom`,
@@ -645,7 +694,7 @@ fn class_of(s: &Session, sql: &str) -> ErrorClass {
 fn unusual_operands_and_array_functions_do_not_compare_bytes() {
     for sql in [
         "SELECT (SELECT 'Ab' COLLATE utf8_lcase) RLIKE 'a'",
-        "SELECT replace(CAST(array('aAb') AS ARRAY<STRING COLLATE unicode_ci>)[0], 'a', 'x')",
+        "SELECT split_part(CAST(array('aAb') AS ARRAY<STRING COLLATE unicode_ci>)[0], 'a', 1)",
         "SELECT array_contains(array('a', 'b'), 'A' COLLATE utf8_lcase)",
         "SELECT array_position(array('a'), 'A' COLLATE unicode_ci)",
         "SELECT map_contains_key(map('a', 1), 'A' COLLATE utf8_lcase)",

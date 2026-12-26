@@ -266,6 +266,10 @@ pub(crate) struct EvalEnv {
     /// seeded random streams start at partition `k - 1` (`rand(7)` gives
     /// the seed's first value in round 1, `rand(8)`'s in round 2, ...).
     pub(crate) partition_shift: u32,
+    /// Whether the expression is inside a conditional, whose branches may not run: a constant
+    /// that fails to evaluate there fails only if a row reaches it. Set while compiling, never
+    /// plan data.
+    pub(crate) lazy: bool,
 }
 
 impl EvalEnv {
@@ -349,6 +353,7 @@ impl EvalEnv {
             binary_style,
             seed_salt: Arc::new(AtomicU64::new(0)),
             partition_shift: 0,
+            lazy: false,
         }
     }
 
@@ -390,6 +395,7 @@ impl EvalEnv {
                 .unwrap_or_default(),
             seed_salt: Arc::new(AtomicU64::new(0)),
             partition_shift: 0,
+            lazy: false,
         }
     }
 
@@ -669,10 +675,25 @@ fn compile_node(e: &Expr, input: Input<'_>) -> Result<Arc<dyn PhysExpr>> {
             if f.id == FunctionId::Builtin(Builtin::And) && f.args.len() == 2 {
                 return conjunction_of(f, input);
             }
+            // Spark's constant folding lets no operand of a conditional fail the query, the first
+            // included (`ConstantFolding`, v4.2.0).
+            let conditional = match &f.id {
+                FunctionId::Builtin(b) => *b == Builtin::When,
+                FunctionId::Registry { name, .. } => matches!(name.as_str(), "coalesce" | "nanvl"),
+                _ => false,
+            };
+            let branch_env = (conditional && !input.env.lazy).then(|| EvalEnv {
+                lazy: true,
+                ..input.env.clone()
+            });
+            let operand = Input {
+                env: branch_env.as_ref().unwrap_or(input.env),
+                ..input
+            };
             let mut args = f
                 .args
                 .iter()
-                .map(|a| compile(a, input))
+                .map(|a| compile(a, operand))
                 .collect::<Result<Vec<_>>>()?;
             // These write an interval as its string, which takes its fields.
             if let FunctionId::Registry { name, .. } = &f.id
@@ -803,19 +824,19 @@ enum Order {
 
 /// `None` where the order cannot show: no argument that may raise follows one
 /// that may be NULL (for a divisor, the left value cannot raise), or all are
-/// constants.
+/// constants (a divisor still goes first then).
 fn argument_order(f: &ResolvedFunction, args: &[Arc<dyn PhysExpr>], ansi: bool) -> Option<Order> {
     if args.len() < 2 || args.len() != f.args.len() {
-        return None;
-    }
-    // Constants stay constants (`is_constant`): `aes_encrypt` folds constant arguments to one IV.
-    if args.iter().all(|a| a.is_constant()) {
         return None;
     }
     if let Some(order) = divisor_first(f, args, ansi) {
         let left_ir = f.args.first()?;
         return (krishiv_plan::is_deterministic(left_ir) && krishiv_plan::may_raise(left_ir, ansi))
             .then_some(order);
+    }
+    // Constants stay constants (`is_constant`): `aes_encrypt` folds constant arguments to one IV.
+    if args.iter().all(|a| a.is_constant()) {
+        return None;
     }
     let order = ordered(f, args)?;
     // The first argument that may stop the later ones, and one after it that may raise.
@@ -981,9 +1002,9 @@ fn has_interval_left(args: &[Arc<dyn PhysExpr>]) -> bool {
     )
 }
 
-/// Spark's `DivModLike.eval` (`/`, `%`, `div`, `pmod`, `try_divide`, `try_mod`) evaluates the divisor first and the
-/// left operand only where the divisor is set (and, outside ANSI mode or in a `try_` form, not zero): an error in
-/// the left operand on the other rows never surfaces (see [`logic::right_then_left`]).
+/// Spark's `DivModLike.eval` (`/`, `%`, `mod`, `div`, `pmod`, `try_divide`, `try_mod`) evaluates the divisor first
+/// and the left operand only where the divisor is set (and, outside ANSI mode or in a `try_` form, not zero): an
+/// error in the left operand on the other rows never surfaces (see [`logic::right_then_left`]).
 ///
 /// Known divergence: this is the interpreted `eval`, which Spark runs only when it folds constants. Its generated
 /// code (the default) checks a zero divisor *before* the left operand when both operands are non-nullable and ANSI
@@ -998,7 +1019,7 @@ fn divisor_first(f: &ResolvedFunction, args: &[Arc<dyn PhysExpr>], ansi: bool) -
         FunctionId::Builtin(Builtin::Divide) => (!has_interval_left(args)).then_some(ansi),
         FunctionId::Builtin(Builtin::Remainder | Builtin::IntegralDivide) => Some(ansi),
         FunctionId::Registry { name, .. } => match name.as_str() {
-            "pmod" => Some(ansi),
+            "pmod" | "mod" => Some(ansi),
             "try_divide" | "try_mod" if !has_interval_left(args) => Some(false),
             _ => None,
         },
@@ -1773,6 +1794,7 @@ mod tests {
             binary_style: krishiv_kernels::binary_style::BinaryStyle::default(),
             seed_salt: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             partition_shift: 0,
+            lazy: false,
         }
     }
 

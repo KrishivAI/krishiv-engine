@@ -3706,6 +3706,7 @@ dependencies = [
  "icu_casemap",
  "icu_collator",
  "icu_locale_core",
+ "icu_normalizer",
  "jiff",
  "krishiv-common",
  "krishiv-types",
@@ -3719,6 +3720,7 @@ dependencies = [
  "sha2",
  "simdutf8",
  "thiserror 2.0.21",
+ "unicode-segmentation",
 ]
 
 [[package]]

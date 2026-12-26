@@ -319,6 +319,16 @@ pub(super) fn specs() -> Vec<Spec> {
         string,
     ));
     out.extend(scalar(
+        &["__replace_icu", "__translate_icu"],
+        &Inputs::Expects(vec![
+            int_arg.clone(),
+            text.clone(),
+            text.clone(),
+            text.clone(),
+        ]),
+        string,
+    ));
+    out.extend(scalar(
         &["__split_part_lcase"],
         &Inputs::Expects(vec![text.clone(), text.clone(), int_arg.clone()]),
         nullable_string,

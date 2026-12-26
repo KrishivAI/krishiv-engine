@@ -166,3 +166,100 @@ fn alter_table_parses_branch_and_tag_ddl() {
     };
     assert_eq!(def.retain_ms, Some(i64::MAX));
 }
+
+/// The Hive form of `CHANGE COLUMN`, several changes in one statement, and table constraints.
+#[test]
+fn alter_table_takes_hive_changes_lists_and_constraints() {
+    let action = |sql: &str| match tree(sql) {
+        ast::Statement::AlterTable(a) => a.action,
+        other => panic!("{sql}: {other:?}"),
+    };
+    let ast::AlterTableAction::ChangeColumn {
+        change: true,
+        action: ast::ChangeColumnAction::Hive(hive),
+        ..
+    } = action("ALTER TABLE t CHANGE COLUMN a b INT NOT NULL COMMENT 'x' AFTER c")
+    else {
+        panic!("Hive form");
+    };
+    assert_eq!(hive.new_name.value, "b");
+    assert!(hive.not_null);
+    assert_eq!(hive.comment.as_deref(), Some("x"));
+    assert!(matches!(
+        hive.position,
+        Some(ast::ChangeColumnAction::After(_))
+    ));
+    for (verb, is_change) in [("CHANGE", true), ("ALTER", false)] {
+        let ast::AlterTableAction::AlterColumns {
+            change, changes, ..
+        } = action(&format!(
+            "ALTER TABLE t {verb} COLUMN a TYPE BIGINT, b COMMENT 'x'"
+        ))
+        else {
+            panic!("{verb} list");
+        };
+        assert_eq!((change, changes.len()), (is_change, 2));
+    }
+    let ast::AlterTableAction::AddConstraint(c) =
+        action("ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0) ENFORCED")
+    else {
+        panic!("ADD CONSTRAINT");
+    };
+    assert_eq!(c.name.map(|n| n.value).as_deref(), Some("c"));
+    assert!(matches!(c.kind, ast::TableConstraintKind::Check(_)));
+    assert_eq!(c.characteristics.len(), 1);
+    let ast::AlterTableAction::AddConstraint(c) = action("ALTER TABLE t ADD PRIMARY KEY (a, b)")
+    else {
+        panic!("unnamed constraint");
+    };
+    assert!(c.name.is_none());
+    for (sql, exists) in [
+        ("ALTER TABLE t DROP CONSTRAINT c", false),
+        ("ALTER TABLE t DROP CONSTRAINT IF EXISTS c CASCADE", true),
+    ] {
+        let ast::AlterTableAction::DropConstraint {
+            name, if_exists, ..
+        } = action(sql)
+        else {
+            panic!("{sql}");
+        };
+        assert_eq!((name.value.as_str(), if_exists), ("c", exists));
+    }
+    let before_4_1 = ParserOptions {
+        table_constraints: false,
+        ..v43()
+    };
+    for sql in [
+        "ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0)",
+        "ALTER TABLE t DROP CONSTRAINT c",
+    ] {
+        assert!(
+            crate::parser::parse_statement_unchecked(sql, before_4_1).is_err(),
+            "{sql}"
+        );
+    }
+}
+
+/// What `ALTER TABLE` parses and then refuses: a rename or `NOT NULL` through the Hive form, and an
+/// unenforced `CHECK` (goldens `alter-table-refusals`).
+#[test]
+fn alter_table_refuses_hive_renames_and_unenforced_checks() {
+    use krishiv_common::error::ErrorClass;
+    for (sql, class) in [
+        (
+            "ALTER TABLE t CHANGE COLUMN a new_a INT",
+            ErrorClass::LegacyErrorTemp0034,
+        ),
+        (
+            "ALTER TABLE t CHANGE COLUMN a a INT NOT NULL",
+            ErrorClass::LegacyErrorTemp0034,
+        ),
+        (
+            "ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0) NOT ENFORCED",
+            ErrorClass::UnsupportedConstraintCharacteristic,
+        ),
+    ] {
+        let e = parse_statement(sql, &v43()).expect_err(sql);
+        assert_eq!(e.error.error_class(), class, "{sql}");
+    }
+}

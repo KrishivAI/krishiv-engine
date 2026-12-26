@@ -1,4 +1,10 @@
 ---
 source: crates/krishiv-connect/tests/goldens.rs
 ---
-[KRISHIV_UNSUPPORTED_FEATURE] The feature aliases with several names (spark.connect.Expression.Alias.name) is not supported by Krishiv yet. SQLSTATE: 0A000
+Project [__krishiv_generate_0_names.*]
++- Generate posexplode(arr), false, []
+   +- Read parquet [/data/t.parquet]
+-- plan ids --
+Project plan_id=1
+  Generate plan_id=-
+    Read plan_id=0

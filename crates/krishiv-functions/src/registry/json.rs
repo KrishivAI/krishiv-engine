@@ -17,9 +17,9 @@
 use krishiv_common::error::{
     DatatypeMismatchInvalidJsonMapKeyType, DatatypeMismatchInvalidJsonSchema,
     DatatypeMismatchNonFoldableInput, DatatypeMismatchNonStringType,
-    DatatypeMismatchUnexpectedInputType, DatatypeMismatchUnexpectedNull,
+    DatatypeMismatchUnexpectedInputType, DatatypeMismatchUnexpectedNull, ErrorClass,
     InvalidOptionsNonMapFunction, InvalidOptionsNonStringType, InvalidSchemaNonStringLiteral,
-    KrishivError, KrishivUnsupportedFeature,
+    KrishivError, KrishivUnsupportedFeature, ParseSyntaxError,
 };
 use krishiv_types::{
     ArrayType, DataType, StructField, StructType, TypeGrammar, parse_data_type_in,
@@ -43,7 +43,11 @@ pub(super) fn specs() -> Vec<Spec> {
     out.extend(scalar(&["json_object_keys"], &strict, array_result));
     out.extend(scalar(
         &["get_json_object"],
-        &Inputs::Expects(vec![exact(DataType::String), exact(DataType::String)]),
+        // `ExpectsInputTypes` as well: every release refuses a number or a timestamp.
+        &Inputs::Expects(vec![
+            InputType::Strict(DataType::String),
+            InputType::Strict(DataType::String),
+        ]),
         string_result,
     ));
     // `JSON_TABLE`'s lowering: the row texts (path and flag literal), then each column's value or existence.
@@ -263,6 +267,28 @@ fn has_non_string_map_key(t: &DataType) -> bool {
     }
 }
 
+/// A schema string with no token is not an empty field list (`STRUCT<>`): Spark 4.2.0 reports a
+/// blank one as `PARSE_EMPTY_STATEMENT` and a comment-only one as `PARSE_SYNTAX_ERROR`.
+pub(super) fn refuse_tokenless_schema(
+    schema: &str,
+    grammar: TypeGrammar,
+) -> Result<(), KrishivError> {
+    match parse_data_type_in(schema, grammar) {
+        Err(e) if e.error_class() == ErrorClass::ParseEmptyStatement => {
+            Err(if schema.trim().is_empty() {
+                e
+            } else {
+                ParseSyntaxError {
+                    error: "end of input".to_owned(),
+                    hint: String::new(),
+                }
+                .into()
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Parses a `from_json` schema under `grammar` (Spark 4.2 refuses `TIME(7..=9)` and has no
 /// `TIMESTAMP_NTZ(p)`; 4.3 has the nanosecond types only when they are enabled): a data type, or a
 /// bare struct field list (which Spark accepts without `struct<...>`). The direct parse's error is
@@ -275,9 +301,7 @@ pub(crate) fn parse_json_schema_in(
     match parse_data_type(schema).and_then(DataType::refuse_collations) {
         Ok(parsed) => Ok(parsed),
         Err(first) => {
-            if schema.trim().is_empty() {
-                return Err(first);
-            }
+            refuse_tokenless_schema(schema, grammar)?;
             match parse_data_type(&format!("struct<{schema}>"))
                 .and_then(DataType::refuse_collations)
             {

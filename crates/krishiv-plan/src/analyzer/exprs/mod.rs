@@ -10,17 +10,17 @@ use std::sync::Arc;
 
 use krishiv_common::error::{
     AggregateFunctionWithNondeterministicExpression, AmbiguousColumnReference,
-    AmbiguousLateralColumnAlias, AmbiguousReference, CannotResolveDataframeColumn,
-    CannotResolveStarExpand, DatatypeMismatchBinaryOpDiffTypes, DatatypeMismatchBinaryOpWrongType,
-    DatatypeMismatchCannotDropAllFields, DatatypeMismatchCastWithConfSuggestion,
-    DatatypeMismatchCastWithFuncSuggestion, DatatypeMismatchCastWithoutSuggestion,
-    DatatypeMismatchCreateMapKeyDiffTypes, DatatypeMismatchCreateMapValueDiffTypes,
-    DatatypeMismatchDataDiffTypes, DatatypeMismatchInSubqueryDataTypeMismatch,
-    DatatypeMismatchInSubqueryLengthMismatch, DatatypeMismatchInputSizeNotOne,
-    DatatypeMismatchInvalidOrderingType, DatatypeMismatchMapConcatDiffTypes,
-    DatatypeMismatchNonFoldableInput, DatatypeMismatchUnexpectedInputType,
-    DatatypeMismatchUnexpectedNull, DatatypeMismatchValueOutOfRange,
-    DuplicateRoutineParameterAssignmentBothPositionalAndNamed,
+    AmbiguousLateralColumnAlias, AmbiguousReference, AmbiguousReferenceToFields,
+    CannotResolveDataframeColumn, CannotResolveStarExpand, DatatypeMismatchBinaryOpDiffTypes,
+    DatatypeMismatchBinaryOpWrongType, DatatypeMismatchCannotDropAllFields,
+    DatatypeMismatchCastWithConfSuggestion, DatatypeMismatchCastWithFuncSuggestion,
+    DatatypeMismatchCastWithoutSuggestion, DatatypeMismatchCreateMapKeyDiffTypes,
+    DatatypeMismatchCreateMapValueDiffTypes, DatatypeMismatchDataDiffTypes,
+    DatatypeMismatchInSubqueryDataTypeMismatch, DatatypeMismatchInSubqueryLengthMismatch,
+    DatatypeMismatchInputSizeNotOne, DatatypeMismatchInvalidOrderingType,
+    DatatypeMismatchMapConcatDiffTypes, DatatypeMismatchNonFoldableInput,
+    DatatypeMismatchUnexpectedInputType, DatatypeMismatchUnexpectedNull,
+    DatatypeMismatchValueOutOfRange, DuplicateRoutineParameterAssignmentBothPositionalAndNamed,
     DuplicateRoutineParameterAssignmentDoubleNamedArgumentReference, DuplicatedMapKey,
     ExceptNestedColumnInvalidType, ExceptOverlappingColumns, FailedFunctionCall,
     FailedToParseTooComplex, FieldNotFound, GroupByPosOutOfRange, InternalError,
@@ -90,6 +90,10 @@ use operators::*;
 pub(super) use pretty::*;
 pub(super) use semantic::*;
 use shortcircuit::Decided;
+
+/// The variable of the `transform` a field read of an array of structs
+/// (Spark's `GetArrayStructFields`) is bound as.
+pub(in crate::analyzer) const ARRAY_FIELD_VAR: &str = "__subscript_element";
 
 /// Where an operator's expressions resolve.
 #[derive(Clone, Copy)]
@@ -423,6 +427,16 @@ fn mask_if(secret: bool, mut err: AnalysisError) -> AnalysisError {
 }
 
 impl Resolver<'_> {
+    /// Shows the first argument of `call`, which is bound again, as `base` was shown.
+    pub(super) fn show_first_as(&mut self, call: &Expr, base: &Bound) {
+        if let (ExprNode::Function(f), Some(shown)) = (&call.node, &base.shown)
+            && let Some(a) = f.args.first()
+        {
+            self.rebound
+                .insert(addr(&**a), (Arc::clone(a), Arc::clone(shown)));
+        }
+    }
+
     /// Binds `e` in `cx`, post-order with an explicit stack; a node shared
     /// within the expression is bound once.
     pub(super) fn expr(&mut self, e: &Arc<Expr>, cx: &Cx<'_>) -> Result<Bound, AnalysisError> {
@@ -632,7 +646,7 @@ impl Resolver<'_> {
                     self.in_cond = ctx.cond;
                     let b = self.expr_node(&x, &kids, ctx.agg, ctx.window_fn, cx);
                     self.secret_scope = prev;
-                    let b = b.map_err(|err| mask_if(is_secret, err))?;
+                    let mut b = b.map_err(|err| mask_if(is_secret, err))?;
                     // An aggregate or window function in a key would run in an
                     // input projection of its own, outside the evaluator that
                     // masks the key's errors.
@@ -646,6 +660,9 @@ impl Resolver<'_> {
                             "an aggregate or window function in an AES key",
                             x.origin,
                         ));
+                    }
+                    if let Some((_, shown)) = self.rebound.get(&addr(&*x)) {
+                        b.shown = Some(Arc::clone(shown));
                     }
                     done.insert((addr(&*x), ctx), b);
                 }

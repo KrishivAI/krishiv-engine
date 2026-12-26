@@ -16,7 +16,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `policy`, `ops`, `dispatch`: overflow policies, operations, and the CPU target choice (its cap is tested in `tests/target_cap.rs`)
 - `chunk`: the generic 64-row chunk engine; monomorphs `<L_SCALAR, R_SCALAR>` × policy, chosen once per batch
 - `Dispatch`: `KernelCtx` picks the CPU target at run time
-- `unsafe_dispatch` and `unsafe_utf8`: the only modules of this crate with `unsafe` (`src/unsafe_dispatch.rs`, `src/unsafe_utf8.rs`)
+- `unsafe_dispatch`, `unsafe_utf8` and `math/unsafe_trig`: the only modules of this crate with `unsafe`
 - `version`: the Spark version profile; error classes/messages differ by version
 - Kernels: `integer`, `decimal`, `float`, `compare`, `cast` (its text parsers are in `cast/text.rs`)
 - `string`: Spark string functions on `Utf8`/`LargeUtf8`
@@ -27,6 +27,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `float_sum`: FP SUM/AVG accumulators for weighted inputs, not the batch path
 - `binary_style`: `spark.sql.binaryOutputStyle` printing and Spark 4.1+'s `getBinaryParser` read-back
 - `string/collation_key.rs`: the collation key of a string and of nested values
+- `string/icu_search.rs`: `replace` and `translate` over ICU collations (`icu_search/off.rs` without `collations-icu`)
 - `variant/shred_schema.rs`: `ShreddedType` and Spark's shredding-schema inference, two algorithms
 - `reference`: row-at-a-time oracle for property tests, the fuzz target and benches (`tests/props.rs`, `fuzz/`)
 
@@ -34,12 +35,12 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 Paths are relative to this crate.
 - `src/lib.rs` module map and crate docs
 - `src/chunk.rs` generic 64-row chunk engine; `src/policy.rs` overflow policies (wrap, NULL, raise)
-- `src/dispatch.rs` `Target` and `KernelCtx`; `src/unsafe_dispatch.rs` and `src/unsafe_utf8.rs` the only `unsafe` modules
+- `src/dispatch.rs` `Target` and `KernelCtx`; `src/unsafe_dispatch.rs`, `src/unsafe_utf8.rs` and `src/math/unsafe_trig.rs` the only `unsafe` modules
 - `src/integer.rs`, `src/decimal.rs`, `src/float.rs` arithmetic kernels; `src/compare.rs` comparisons
 - `src/cast.rs` Spark CAST on Arrow carriers; `src/string.rs` string kernels
 - `src/hash.rs` and `src/hash/murmur3.rs` Murmur3 (seed 42), `src/hash/xxh64.rs` xxhash64, `src/hash/routing.rs` `H_kg`, `src/hash/java_decimal.rs` `Decimal.hashCode`
 - `src/map.rs` map functions over nested arrays
-- `src/datetime.rs` date and timestamp kernels; `src/math.rs` double functions, `src/math/fdlibm.rs` ports
+- `src/datetime.rs` date and timestamp kernels; `src/math.rs` double functions, `src/math/fdlibm.rs` ports, `src/math/intel_trig/` the x86-64 `sin`/`cos`/`tan` assembly, `src/math/aarch64_trig.rs` the aarch64 `sin`/`cos`
 - `src/reference.rs` row-at-a-time oracle for property tests
 
 ## Extension points

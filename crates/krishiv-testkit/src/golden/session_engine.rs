@@ -201,6 +201,11 @@ impl SessionEngine {
         options.spark_4_3_grammar = options.spark_4_3;
         options.spark_3_5_grammar =
             self.profile.unwrap_or_default() == krishiv_plan::analyzer::SparkProfile::V3_5;
+        let before_4_1 =
+            self.profile.unwrap_or_default() < krishiv_plan::analyzer::SparkProfile::V4_1;
+        options.table_constraints = !before_4_1;
+        options.consecutive_string_literals |= before_4_1;
+        options.adjacent_quoted_literals = before_4_1;
         options
     }
 

@@ -251,6 +251,11 @@ fn constant_charset_fails_over_no_rows() {
     for sql in [
         "SELECT encode('a', 'bogus') FROM range(0)",
         "SELECT decode(X'61', 'bogus') FROM range(0)",
+        "SELECT decode(encode('a', 'utf-8'), 'bogus') FROM range(0)",
+        "SELECT encode(concat('a', 'b'), 'bogus') FROM range(0)",
+        "SELECT encode('a', concat('bo', 'gus')) FROM range(0)",
+        "SELECT decode(encode('a', 'bogus'), 'utf-8') FROM range(0)",
+        "SELECT id FROM range(0) WHERE encode(concat('a', 'b'), 'bogus') IS NULL",
     ] {
         let err = match block_on(s.sql(sql)) {
             Ok(df) => block_on(df.collect()).expect_err(sql),
@@ -265,8 +270,102 @@ fn constant_charset_fails_over_no_rows() {
     for sql in [
         "SELECT encode(cast(id as string), 'bogus') FROM range(0)",
         "SELECT encode('a', null) FROM range(0)",
+        "SELECT encode(concat('a', null), 'bogus') FROM range(0)",
+        "SELECT encode(cast(rand() as string), 'bogus') FROM range(0)",
     ] {
         assert!(run(&s, sql).unwrap().is_empty(), "{sql}");
+    }
+    // The constant is evaluated, so its own error comes first.
+    let sql = "SELECT encode(cast(1/0 as string), 'bogus') FROM range(0)";
+    let err = run(&s, sql).expect_err(sql);
+    assert_eq!(err.error_class().name(), "DIVIDE_BY_ZERO", "{err}");
+}
+
+/// A branch of a conditional that no row takes does not fail the query (Spark 4.2.0, both modes).
+#[test]
+fn constant_charset_in_an_untaken_branch_is_not_checked() {
+    let s = Session::new().unwrap();
+    for (sql, want) in [
+        (
+            "SELECT case when id > 5 then decode(encode('a', 'bogus'), 'utf-8') end FROM range(1)",
+            "NULL",
+        ),
+        (
+            "SELECT if(id > 5, decode(encode('a', 'utf-8'), 'bogus'), 'z') FROM range(1)",
+            "z",
+        ),
+        (
+            "SELECT coalesce(cast(id as string), decode(X'61', 'bogus')) FROM range(1)",
+            "0",
+        ),
+    ] {
+        assert_eq!(run(&s, sql).unwrap(), [want], "{sql}");
+    }
+    let sql = "SELECT case when id >= 0 then encode('a', 'bogus') end FROM range(1)";
+    let err = run(&s, sql).expect_err(sql);
+    assert_eq!(
+        err.error_class().name(),
+        "INVALID_PARAMETER_VALUE.CHARSET",
+        "{err}"
+    );
+}
+
+/// What Spark 4.2.0 refuses at analysis, as `(ANSI, legacy)` classes (`None`: it runs).
+#[test]
+fn analysis_checks_follow_spark_in_both_modes() {
+    const ARRAY: Option<&str> = Some("DATATYPE_MISMATCH.ARRAY_FUNCTION_DIFF_TYPES");
+    const PAIR: Option<&str> = Some("DATATYPE_MISMATCH.BINARY_ARRAY_DIFF_TYPES");
+    const NULL: Option<&str> = Some("DATATYPE_MISMATCH.NULL_TYPE");
+    const STACK: Option<&str> = Some("DATATYPE_MISMATCH.STACK_COLUMN_DIFF_TYPES");
+    const INPUT: Option<&str> = Some("DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE");
+    let int = "named_struct('a', 1)";
+    let double = "named_struct('a', 1.5D)";
+    let cases = [
+        ("array_position(array(null), null)".to_owned(), NULL, NULL),
+        ("array_position(array(1), null)".to_owned(), None, None),
+        ("array_position(array(null), 1)".to_owned(), None, None),
+        ("array_remove(array(null), null)".to_owned(), None, None),
+        (
+            format!("array_position(array({int}), {double})"),
+            None,
+            ARRAY,
+        ),
+        (format!("array_remove(array({double}), {int})"), None, ARRAY),
+        (format!("array_append(array({int}), {double})"), None, ARRAY),
+        (
+            format!("array_insert(array({int}), 1, {double})"),
+            None,
+            ARRAY,
+        ),
+        (
+            format!("array_union(array({int}), array({double}))"),
+            None,
+            PAIR,
+        ),
+        (
+            format!("array_position(array(array({int})), array({double}))"),
+            None,
+            ARRAY,
+        ),
+        (
+            format!("array_append(array({int}), named_struct('A', 2))"),
+            None,
+            None,
+        ),
+        ("stack(3, null, 1, 'x')".to_owned(), STACK, STACK),
+        ("stack(2, 1, cast(null as void))".to_owned(), STACK, STACK),
+        ("stack(2, null, 1)".to_owned(), None, None),
+        ("concat(make_interval(0, 1), '')".to_owned(), None, INPUT),
+    ];
+    for (ansi, mode) in [(true, "true"), (false, "false")] {
+        let s = Session::new().unwrap();
+        run(&s, &format!("SET spark.sql.ansi.enabled = {mode}")).unwrap();
+        for (expr, in_ansi, in_legacy) in &cases {
+            let want = if ansi { in_ansi } else { in_legacy };
+            let got = run(&s, &format!("SELECT {expr}"));
+            let class = got.as_ref().err().map(|e| e.error_class().name());
+            assert_eq!(class, *want, "ansi={mode} {expr}: {got:?}");
+        }
     }
 }
 

@@ -1301,10 +1301,16 @@ async fn analyze_in_release(
     Box::pin(analyze_with(plan, ctx, slot))
         .await
         .map_err(|mut e| {
+            if ctx.profile < SparkProfile::V4_0 {
+                e.error = e.error.with_numeric_param_index();
+            }
             if ctx.profile < SparkProfile::V4_3 {
                 e.error = e
                     .error
                     .in_release(krishiv_common::error::SparkRelease::V4_2);
+            }
+            if ctx.profile < SparkProfile::V4_2 {
+                e.error = e.error.without_search_path();
             }
             e
         })

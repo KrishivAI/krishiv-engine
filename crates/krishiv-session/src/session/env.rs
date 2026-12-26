@@ -80,12 +80,18 @@ pub(super) fn attach_analysis(e: AnalysisError, text: Option<&RedactedSql>) -> K
 pub(super) fn parser_options(config: &Config, profile: SparkProfile) -> ParserOptions {
     let values = conf_values(config, &PARSER_KEYS);
     let spark_4_3 = profile >= SparkProfile::V4_3;
+    let from_conf = ParserOptions::from_conf(|k| values.get(k).map(String::as_str));
     ParserOptions {
         spark_4_3,
         spark_4_3_grammar: spark_4_3,
         spark_3_5_grammar: profile < SparkProfile::V4_0,
         qualified_temp_functions: profile >= SparkProfile::V4_2,
-        ..ParserOptions::from_conf(|k| values.get(k).map(String::as_str))
+        table_constraints: profile >= SparkProfile::V4_1,
+        // `'it''s'` is one literal with a quote from Spark 4.1; before, always two joined literals.
+        adjacent_quoted_literals: profile < SparkProfile::V4_1,
+        consecutive_string_literals: profile < SparkProfile::V4_1
+            || from_conf.consecutive_string_literals,
+        ..from_conf
     }
 }
 

@@ -144,6 +144,7 @@ pub(super) fn struct_of_ddl(
             }
         }
         Err(single_err) => {
+            super::json::refuse_tokenless_schema(ddl, grammar)?;
             // A table schema (`a INT, b DOUBLE`) becomes `STRUCT` of its columns.
             let wrapped = format!("STRUCT<{ddl}>");
             let table = krishiv_types::parse_data_type_in(&wrapped, grammar);

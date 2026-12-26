@@ -37,7 +37,11 @@ With ICU on:
 
 - Sort keys follow the Unicode collation rules for each strength: case-sensitive or not, and accent-sensitive or not.
 - `upper` and `lower` follow the collation's case rules.
-- `initcap` is refused under an ICU collation.
+- `replace` and `translate` search by the collation: `translate('AaB' COLLATE UNICODE_CI, 'ab', '12')` is `112`.
+  A letter pair that a language sorts as one letter (Czech `ch`) is found only as a pair.
+- `initcap`, `contains`, `startswith`, `endswith`, `instr`, `locate`, `split_part`, `substring_index` and the `trim`
+  functions with characters are refused under an ICU collation. So are `replace` and `translate` under Thai (`th`)
+  and under the accent-insensitive collations of six languages (see [known differences](../concepts/known-differences.md)).
 
 ## Things to know
 

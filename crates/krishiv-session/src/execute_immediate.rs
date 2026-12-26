@@ -210,7 +210,9 @@ impl Session {
                 // `system.queries` records the statement under its text and class (P3-T063 N3).
                 env.statement_class = Some(class.name());
                 plain.authorize_statement(&statement, class, &env).await?;
-                Box::pin(plain.run_statement(statement, env, &bound, &inner_text)).await?
+                plain
+                    .run_statement(statement, env, &bound, &inner_text)
+                    .await?
             }
         };
         Ok(frame)

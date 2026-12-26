@@ -1,0 +1,1229 @@
+{
+ "spark": "3.5.9",
+ "cases": [
+  {
+   "legacy": null,
+   "escaped": null,
+   "sql": "SELECT 'it''s' AS c",
+   "rows": [
+    [
+     "its"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": null,
+   "sql": "SELECT \"a\"\"b\" AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": null,
+   "sql": "SELECT '''' AS c",
+   "rows": [
+    [
+     ""
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": null,
+   "sql": "SELECT '''''' AS c",
+   "rows": [
+    [
+     ""
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": null,
+   "sql": "SELECT 'a''''b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": null,
+   "sql": "SELECT 'a' 'b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": null,
+   "sql": "SELECT 'a'  ''  'b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": null,
+   "sql": "SELECT 'a'\"b\" AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": null,
+   "sql": "SELECT 'a\"\"b' AS c",
+   "rows": [
+    [
+     "a\"\"b"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": null,
+   "sql": "SELECT r'a''b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": null,
+   "sql": "SELECT r'a' 'b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": null,
+   "sql": "SELECT 'a\\'''  AS c",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'''",
+    "hint": ""
+   }
+  },
+  {
+   "legacy": null,
+   "escaped": null,
+   "sql": "SELECT 1 AS `a``b`",
+   "rows": [
+    [
+     "1"
+    ]
+   ],
+   "columns": [
+    "a`b"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": null,
+   "sql": "SELECT 'it''s' = 'its' AS c",
+   "rows": [
+    [
+     "True"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": null,
+   "sql": "SELECT 'it''s'",
+   "rows": [
+    [
+     "its"
+    ]
+   ],
+   "columns": [
+    "its"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": null,
+   "sql": "SELECT DATE'2024-01-01'''",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "''''",
+    "hint": ": extra input ''''"
+   }
+  },
+  {
+   "legacy": "true",
+   "escaped": null,
+   "sql": "SELECT 'it''s' AS c",
+   "rows": [
+    [
+     "its"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": null,
+   "sql": "SELECT \"a\"\"b\" AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": null,
+   "sql": "SELECT '''' AS c",
+   "rows": [
+    [
+     ""
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": null,
+   "sql": "SELECT '''''' AS c",
+   "rows": [
+    [
+     ""
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": null,
+   "sql": "SELECT 'a''''b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": null,
+   "sql": "SELECT 'a' 'b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": null,
+   "sql": "SELECT 'a'  ''  'b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": null,
+   "sql": "SELECT 'a'\"b\" AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": null,
+   "sql": "SELECT 'a\"\"b' AS c",
+   "rows": [
+    [
+     "a\"\"b"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": null,
+   "sql": "SELECT r'a''b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": null,
+   "sql": "SELECT r'a' 'b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": null,
+   "sql": "SELECT 'a\\'''  AS c",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'''",
+    "hint": ""
+   }
+  },
+  {
+   "legacy": "true",
+   "escaped": null,
+   "sql": "SELECT 1 AS `a``b`",
+   "rows": [
+    [
+     "1"
+    ]
+   ],
+   "columns": [
+    "a`b"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": null,
+   "sql": "SELECT 'it''s' = 'its' AS c",
+   "rows": [
+    [
+     "True"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": null,
+   "sql": "SELECT 'it''s'",
+   "rows": [
+    [
+     "its"
+    ]
+   ],
+   "columns": [
+    "its"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": null,
+   "sql": "SELECT DATE'2024-01-01'''",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "''''",
+    "hint": ": extra input ''''"
+   }
+  },
+  {
+   "legacy": "false",
+   "escaped": null,
+   "sql": "SELECT 'it''s' AS c",
+   "rows": [
+    [
+     "its"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": null,
+   "sql": "SELECT \"a\"\"b\" AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": null,
+   "sql": "SELECT '''' AS c",
+   "rows": [
+    [
+     ""
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": null,
+   "sql": "SELECT '''''' AS c",
+   "rows": [
+    [
+     ""
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": null,
+   "sql": "SELECT 'a''''b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": null,
+   "sql": "SELECT 'a' 'b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": null,
+   "sql": "SELECT 'a'  ''  'b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": null,
+   "sql": "SELECT 'a'\"b\" AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": null,
+   "sql": "SELECT 'a\"\"b' AS c",
+   "rows": [
+    [
+     "a\"\"b"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": null,
+   "sql": "SELECT r'a''b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": null,
+   "sql": "SELECT r'a' 'b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": null,
+   "sql": "SELECT 'a\\'''  AS c",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'''",
+    "hint": ""
+   }
+  },
+  {
+   "legacy": "false",
+   "escaped": null,
+   "sql": "SELECT 1 AS `a``b`",
+   "rows": [
+    [
+     "1"
+    ]
+   ],
+   "columns": [
+    "a`b"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": null,
+   "sql": "SELECT 'it''s' = 'its' AS c",
+   "rows": [
+    [
+     "True"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": null,
+   "sql": "SELECT 'it''s'",
+   "rows": [
+    [
+     "its"
+    ]
+   ],
+   "columns": [
+    "its"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": null,
+   "sql": "SELECT DATE'2024-01-01'''",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "''''",
+    "hint": ": extra input ''''"
+   }
+  },
+  {
+   "legacy": null,
+   "escaped": "true",
+   "sql": "SELECT 'it''s' AS c",
+   "rows": [
+    [
+     "its"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": "true",
+   "sql": "SELECT \"a\"\"b\" AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": "true",
+   "sql": "SELECT '''' AS c",
+   "rows": [
+    [
+     ""
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": "true",
+   "sql": "SELECT '''''' AS c",
+   "rows": [
+    [
+     ""
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": "true",
+   "sql": "SELECT 'a''''b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": "true",
+   "sql": "SELECT 'a' 'b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": "true",
+   "sql": "SELECT 'a'  ''  'b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": "true",
+   "sql": "SELECT 'a'\"b\" AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": "true",
+   "sql": "SELECT 'a\"\"b' AS c",
+   "rows": [
+    [
+     "a\"\"b"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": "true",
+   "sql": "SELECT r'a''b' AS c",
+   "rows": [
+    [
+     "'ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": "true",
+   "sql": "SELECT r'a' 'b' AS c",
+   "rows": [
+    [
+     "'ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": "true",
+   "sql": "SELECT 'a\\'''  AS c",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'''",
+    "hint": ""
+   }
+  },
+  {
+   "legacy": null,
+   "escaped": "true",
+   "sql": "SELECT 1 AS `a``b`",
+   "rows": [
+    [
+     "1"
+    ]
+   ],
+   "columns": [
+    "a`b"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": "true",
+   "sql": "SELECT 'it''s' = 'its' AS c",
+   "rows": [
+    [
+     "True"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": "true",
+   "sql": "SELECT 'it''s'",
+   "rows": [
+    [
+     "its"
+    ]
+   ],
+   "columns": [
+    "its"
+   ]
+  },
+  {
+   "legacy": null,
+   "escaped": "true",
+   "sql": "SELECT DATE'2024-01-01'''",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "''''",
+    "hint": ": extra input ''''"
+   }
+  },
+  {
+   "legacy": "true",
+   "escaped": "true",
+   "sql": "SELECT 'it''s' AS c",
+   "rows": [
+    [
+     "its"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": "true",
+   "sql": "SELECT \"a\"\"b\" AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": "true",
+   "sql": "SELECT '''' AS c",
+   "rows": [
+    [
+     ""
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": "true",
+   "sql": "SELECT '''''' AS c",
+   "rows": [
+    [
+     ""
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": "true",
+   "sql": "SELECT 'a''''b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": "true",
+   "sql": "SELECT 'a' 'b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": "true",
+   "sql": "SELECT 'a'  ''  'b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": "true",
+   "sql": "SELECT 'a'\"b\" AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": "true",
+   "sql": "SELECT 'a\"\"b' AS c",
+   "rows": [
+    [
+     "a\"\"b"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": "true",
+   "sql": "SELECT r'a''b' AS c",
+   "rows": [
+    [
+     "'ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": "true",
+   "sql": "SELECT r'a' 'b' AS c",
+   "rows": [
+    [
+     "'ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": "true",
+   "sql": "SELECT 'a\\'''  AS c",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'''",
+    "hint": ""
+   }
+  },
+  {
+   "legacy": "true",
+   "escaped": "true",
+   "sql": "SELECT 1 AS `a``b`",
+   "rows": [
+    [
+     "1"
+    ]
+   ],
+   "columns": [
+    "a`b"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": "true",
+   "sql": "SELECT 'it''s' = 'its' AS c",
+   "rows": [
+    [
+     "True"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": "true",
+   "sql": "SELECT 'it''s'",
+   "rows": [
+    [
+     "its"
+    ]
+   ],
+   "columns": [
+    "its"
+   ]
+  },
+  {
+   "legacy": "true",
+   "escaped": "true",
+   "sql": "SELECT DATE'2024-01-01'''",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "''''",
+    "hint": ": extra input ''''"
+   }
+  },
+  {
+   "legacy": "false",
+   "escaped": "true",
+   "sql": "SELECT 'it''s' AS c",
+   "rows": [
+    [
+     "its"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": "true",
+   "sql": "SELECT \"a\"\"b\" AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": "true",
+   "sql": "SELECT '''' AS c",
+   "rows": [
+    [
+     ""
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": "true",
+   "sql": "SELECT '''''' AS c",
+   "rows": [
+    [
+     ""
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": "true",
+   "sql": "SELECT 'a''''b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": "true",
+   "sql": "SELECT 'a' 'b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": "true",
+   "sql": "SELECT 'a'  ''  'b' AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": "true",
+   "sql": "SELECT 'a'\"b\" AS c",
+   "rows": [
+    [
+     "ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": "true",
+   "sql": "SELECT 'a\"\"b' AS c",
+   "rows": [
+    [
+     "a\"\"b"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": "true",
+   "sql": "SELECT r'a''b' AS c",
+   "rows": [
+    [
+     "'ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": "true",
+   "sql": "SELECT r'a' 'b' AS c",
+   "rows": [
+    [
+     "'ab"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": "true",
+   "sql": "SELECT 'a\\'''  AS c",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'''",
+    "hint": ""
+   }
+  },
+  {
+   "legacy": "false",
+   "escaped": "true",
+   "sql": "SELECT 1 AS `a``b`",
+   "rows": [
+    [
+     "1"
+    ]
+   ],
+   "columns": [
+    "a`b"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": "true",
+   "sql": "SELECT 'it''s' = 'its' AS c",
+   "rows": [
+    [
+     "True"
+    ]
+   ],
+   "columns": [
+    "c"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": "true",
+   "sql": "SELECT 'it''s'",
+   "rows": [
+    [
+     "its"
+    ]
+   ],
+   "columns": [
+    "its"
+   ]
+  },
+  {
+   "legacy": "false",
+   "escaped": "true",
+   "sql": "SELECT DATE'2024-01-01'''",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "''''",
+    "hint": ": extra input ''''"
+   }
+  }
+ ]
+}

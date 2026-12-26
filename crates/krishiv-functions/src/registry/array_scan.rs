@@ -10,7 +10,7 @@
 //! (`Inputs::ArrayItem`; an untyped `NULL` value takes the element type),
 //! else `ARRAY_FUNCTION_DIFF_TYPES`; a first argument that is not an array
 //! is `UNEXPECTED_INPUT_TYPE` for `array_position` (an untyped `NULL` is
-//! `NULL_TYPE`) and `ARRAY_FUNCTION_DIFF_TYPES` for `array_remove`.
+//! `NULL_TYPE`, as is an untyped `NULL` in an array of them) and `ARRAY_FUNCTION_DIFF_TYPES` for `array_remove`.
 //! `array_repeat`'s count must already be an `INT`.
 
 use krishiv_common::error::{
@@ -100,6 +100,17 @@ fn searched<'a>(name: &str, c: &CallTypes<'a>) -> Result<&'a ArrayType, KrishivE
         }
         _ => return Err(different(name, c)),
     };
+    // An array of untyped NULLs has no type to search for an untyped NULL.
+    if name == "array_position"
+        && matches!(c.data_type(1), None | Some(DataType::Null))
+        && *array.element_type() == DataType::Null
+    {
+        return Err(DatatypeMismatchNullType {
+            sql_expr: call_sql(name, c),
+            function_name: format!("`{name}`"),
+        }
+        .into());
+    }
     // An untyped NULL value took the element type in the cast.
     let met = c
         .data_type(1)

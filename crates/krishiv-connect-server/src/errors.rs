@@ -40,7 +40,7 @@ use tonic::Status;
 
 use crate::operation::random_uuid;
 use crate::operation::replay::uuid_text;
-use crate::status::{exception_classes, status_of, status_with_id};
+use crate::status::{exception_classes, java_exception, status_of, status_with_id};
 
 /// Errors a session keeps (`SessionHolder.ERROR_CACHE_SIZE`).
 pub const CACHE_SIZE: usize = 20;
@@ -181,25 +181,32 @@ fn one(error: &KrishivError, i: usize) -> fed::Error {
     let cause_idx = (has_cause && i + 1 < MAX_CHAIN)
         .then(|| i32::try_from(i + 1).ok())
         .flatten();
+    // A Java exception has its own classes and message and is no
+    // `SparkThrowable`, as in its status (`status::java_exception`).
+    let (classes, message, spark_throwable) = match java_exception(e) {
+        Some((chain, message)) => (chain, message, None),
+        None => (
+            exception_classes(class, e.message_parameters()).to_vec(),
+            e.to_string(),
+            Some(fed::SparkThrowable {
+                error_class: Some(class.name().to_owned()),
+                message_parameters: e
+                    .message_parameters()
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), v.clone()))
+                    .collect(),
+                query_contexts: e.query_contexts().iter().map(context).collect(),
+                sql_state: e.sql_state().map(str::to_owned),
+                breaking_change_info: None,
+            }),
+        ),
+    };
     fed::Error {
-        error_type_hierarchy: exception_classes(class, e.message_parameters())
-            .iter()
-            .map(|c| (*c).to_owned())
-            .collect(),
-        message: e.to_string(),
+        error_type_hierarchy: classes.iter().map(|c| (*c).to_owned()).collect(),
+        message,
         stack_trace: Vec::new(),
         cause_idx,
-        spark_throwable: Some(fed::SparkThrowable {
-            error_class: Some(class.name().to_owned()),
-            message_parameters: e
-                .message_parameters()
-                .iter()
-                .map(|(k, v)| ((*k).to_owned(), v.clone()))
-                .collect(),
-            query_contexts: e.query_contexts().iter().map(context).collect(),
-            sql_state: e.sql_state().map(str::to_owned),
-            breaking_change_info: None,
-        }),
+        spark_throwable,
     }
 }
 

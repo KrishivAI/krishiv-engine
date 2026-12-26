@@ -1,9 +1,0 @@
-{
-  "cases": {
-    "dfs-timezone-alias": [
-      16
-    ]
-  },
-  "file": "nonansi/datetime/from_utc_timestamp",
-  "format_version": 1
-}

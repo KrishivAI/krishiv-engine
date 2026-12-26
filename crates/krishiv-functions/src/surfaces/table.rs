@@ -192,6 +192,14 @@ pub(super) const EXCLUSIONS: &[Exclusion] = &[
         "the analyzer's `translate` over `UTF8_LCASE` strings",
     ),
     Exclusion::all(
+        "__replace_icu",
+        "the analyzer's `replace` over strings of an ICU collation",
+    ),
+    Exclusion::all(
+        "__translate_icu",
+        "the analyzer's `translate` over strings of an ICU collation",
+    ),
+    Exclusion::all(
         "__json_table_rows",
         "the lowering of `JSON_TABLE`: the row texts of a document",
     ),

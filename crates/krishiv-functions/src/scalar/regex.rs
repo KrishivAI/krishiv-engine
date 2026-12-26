@@ -59,6 +59,7 @@ use krishiv_common::error::{
     InvalidParameterValueRegexGroupIndex, InvalidRegexpReplace, KrishivError,
     KrishivRegexpBacktrackLimitExceeded, UnableToAcquireMemory,
 };
+use krishiv_kernels::SparkVersion;
 
 use super::args::{Inputs, Prim, Str, internal, is_string};
 use super::{BindArg, BindOptions, Binding, FamilyResult, bad_types, listed};
@@ -94,7 +95,7 @@ pub(super) const NAMES: &[&str] = &[
 /// a registry function and stays out of [`NAMES`]. The executor binds it
 /// here to the `regexp_like` kernel, reporting Spark's `rlike` name in
 /// pattern errors.
-pub(super) fn bind(name: &str, args: &[BindArg], _opts: &BindOptions) -> FamilyResult {
+pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyResult {
     let listed = if name == "rlike" {
         "rlike"
     } else {
@@ -155,9 +156,11 @@ pub(super) fn bind(name: &str, args: &[BindArg], _opts: &BindOptions) -> FamilyR
             if !well_typed {
                 return Some((listed, Err(bad_types(listed, args))));
             }
+            // Spark 3.5 and 4.0 both run the V4_0 kernels.
+            let truncate = opts.kernel.spark_version() == SparkVersion::V4_0;
             Binding::new(
                 DataType::List(Arc::new(Field::new("element", DataType::Utf8View, true))),
-                split,
+                move |x: &Inputs<'_>| split(x, truncate),
             )
         }
         _ => return Some((listed, Err(bad_types(listed, args)))),
@@ -783,9 +786,10 @@ fn split_pattern(compiled: &Compiled, s: &str, limit: i32) -> Result<Vec<String>
     Ok(parts)
 }
 
-/// Spark 4.2 `split` of a non-empty `s` by the empty pattern: one piece per
-/// character; with `0 < limit < chars` the last holds the rest.
-fn split_empty(s: &str, limit: i32) -> Vec<String> {
+/// Spark `split` of a non-empty `s` by the empty pattern: one piece per
+/// character. With `0 < limit < chars`, the last piece holds the rest from
+/// Spark 4.1; before it (`truncate`), the rest is dropped.
+fn split_empty(s: &str, limit: i32, truncate: bool) -> Vec<String> {
     let chars: Vec<&str> = {
         let mut out = Vec::new();
         let mut rest = s;
@@ -800,6 +804,9 @@ fn split_empty(s: &str, limit: i32) -> Vec<String> {
         Ok(n) if n > 0 && n < chars.len() => n,
         _ => chars.len(),
     };
+    if truncate {
+        return chars[..count].iter().map(ToString::to_string).collect();
+    }
     // `s` is non-empty, so `count >= 1`.
     let mut parts: Vec<String> = chars[..count.saturating_sub(1)]
         .iter()
@@ -816,9 +823,10 @@ fn split_pieces(
     pattern: &str,
     compiled: &Compiled,
     limit: i32,
+    truncate: bool,
 ) -> Result<Vec<String>, KrishivError> {
     if !s.is_empty() && pattern.is_empty() {
-        return Ok(split_empty(s, limit));
+        return Ok(split_empty(s, limit, truncate));
     }
     split_pattern(compiled, s, limit)
 }
@@ -830,20 +838,23 @@ fn split_pieces(
 pub(super) struct Splitter {
     pattern: String,
     compiled: Compiled,
+    truncate: bool,
 }
 
 impl Splitter {
-    /// Compiles the Java regex `pattern` for [`Self::split`].
-    pub(super) fn new(pattern: &str) -> Result<Self, KrishivError> {
+    /// Compiles the Java regex `pattern` for [`Self::split`]; `truncate` is
+    /// Spark's empty-pattern rule before 4.1.
+    pub(super) fn new(pattern: &str, truncate: bool) -> Result<Self, KrishivError> {
         Ok(Self {
             pattern: pattern.to_owned(),
             compiled: Compiled::new(pattern, "`str_to_map`")?,
+            truncate,
         })
     }
 
     /// Splits `s` with Spark's limit semantics.
     pub(super) fn split(&self, s: &str, limit: i32) -> Result<Vec<String>, KrishivError> {
-        split_pieces(s, &self.pattern, &self.compiled, limit)
+        split_pieces(s, &self.pattern, &self.compiled, limit, self.truncate)
     }
 }
 
@@ -852,7 +863,8 @@ impl Splitter {
 /// The pattern compiles once per call.
 ///
 /// The list holds non-nullable `Utf8` items under the field `item`, as
-/// Spark's `array<string>` reads here.
+/// Spark's `array<string>` reads here. The empty pattern follows Spark 4.1
+/// and later.
 pub fn split_regex(
     input: &StringArray,
     pattern: &str,
@@ -876,7 +888,7 @@ pub fn split_regex(
             builder.append(false);
             continue;
         };
-        let pieces = split_pieces(s, pattern, &compiled, lim)?;
+        let pieces = split_pieces(s, pattern, &compiled, lim, false)?;
         // The pieces cover at most the input; each list element adds offsets.
         total = total.saturating_add(s.len());
         if total.saturating_add(pieces.len()) > i32::MAX as usize {
@@ -898,7 +910,7 @@ pub fn split_regex(
 /// row: the pieces of each non-null `str` around the matches of its
 /// pattern, NULL in for NULL out. The list holds non-nullable `Utf8View`
 /// items under the field `element`, as Spark's `array<string>` reads here.
-fn split(x: &Inputs<'_>) -> Result<ArrayRef, KrishivError> {
+fn split(x: &Inputs<'_>, truncate: bool) -> Result<ArrayRef, KrishivError> {
     const FUNCTION: &str = "`split`";
     let strings = x.strings(0)?;
     let patterns = x.str(1)?;
@@ -921,7 +933,7 @@ fn split(x: &Inputs<'_>) -> Result<ArrayRef, KrishivError> {
             continue;
         };
         let compiled = cache.compiled(pattern, FUNCTION)?;
-        for p in split_pieces(source, pattern, compiled, limit)? {
+        for p in split_pieces(source, pattern, compiled, limit, truncate)? {
             builder.values().append_value(p);
         }
         builder.append(true);

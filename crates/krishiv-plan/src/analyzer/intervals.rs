@@ -237,7 +237,13 @@ impl Resolver<'_> {
             let calendar = lk == Kind::Calendar || rk == Kind::Calendar;
             // `time + NULL`, `time - NULL` and `time - time` follow the operator.
             let times = matches!(op, "+" | "-") && kids.iter().any(is_time);
-            if !ansi(lk) && !ansi(rk) && !datetimes && !calendar && !times {
+            // So do a date and a string: `string - date` always, `date - string` only under ANSI (refused without).
+            let date_string = op == "-"
+                && matches!(
+                    (lk, rk),
+                    (Kind::Date, Kind::String) | (Kind::String, Kind::Date)
+                );
+            if !ansi(lk) && !ansi(rk) && !datetimes && !calendar && !times && !date_string {
                 return Ok(None);
             }
             let Some(inner) = self.operator(op, origin, kids, cx, true)? else {

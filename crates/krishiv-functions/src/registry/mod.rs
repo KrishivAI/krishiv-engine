@@ -399,6 +399,8 @@ fn grammar_row(name: &str) -> Option<SparkFunction> {
         "__like_fold_pattern" => "__like_fold_pattern",
         "__replace_lcase" => "__replace_lcase",
         "__translate_lcase" => "__translate_lcase",
+        "__replace_icu" => "__replace_icu",
+        "__translate_icu" => "__translate_icu",
         "__split_part_lcase" => "__split_part_lcase",
         "__substring_index_lcase" => "__substring_index_lcase",
         // The run-time `INDETERMINATE_COLLATION` of a call whose operands have no one collation (`str_to_map`, `split_part`).

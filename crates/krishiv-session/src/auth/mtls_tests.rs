@@ -625,12 +625,11 @@ mod tls {
         })
     }
 
-    /// One handshake in memory. On success, the server's view of the client's leaf and the
-    /// leaf the client saw from the server.
-    fn handshake(
+    /// One handshake in memory, both ends returned finished.
+    fn drive(
         server: &ServerTls,
         client: Arc<ClientConfig>,
-    ) -> Result<(Option<Vec<u8>>, Vec<u8>), String> {
+    ) -> Result<(ServerConnection, ClientConnection), String> {
         let mut s = ServerConnection::new(server.server_config()).map_err(|e| e.to_string())?;
         let name = ServerName::try_from("localhost").map_err(|e| e.to_string())?;
         let mut c = ClientConnection::new(client, name).map_err(|e| e.to_string())?;
@@ -658,6 +657,16 @@ mod tls {
         if c.is_handshaking() || s.is_handshaking() {
             return Err("handshake did not finish".to_owned());
         }
+        Ok((s, c))
+    }
+
+    /// One handshake in memory. On success, the server's view of the client's leaf and the
+    /// leaf the client saw from the server.
+    fn handshake(
+        server: &ServerTls,
+        client: Arc<ClientConfig>,
+    ) -> Result<(Option<Vec<u8>>, Vec<u8>), String> {
+        let (s, c) = drive(server, client)?;
         let peer = s
             .peer_certificates()
             .and_then(|chain| chain.first())
@@ -668,6 +677,29 @@ mod tls {
             .map(|leaf| leaf.as_ref().to_vec())
             .unwrap_or_default();
         Ok((peer, served))
+    }
+
+    /// Post-quantum key exchange is preferred (rustls `prefer-post-quantum`): a default client
+    /// and the listeners' server configuration agree on X25519MLKEM768, not plain X25519.
+    #[test]
+    fn tls_prefers_post_quantum_key_exchange() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cert, key) = server_files(dir.path(), "server");
+        let server = ServerTls::new(&tls_config(&cert, &key), &MtlsConfig::default())
+            .unwrap()
+            .unwrap();
+        let (s, c) = drive(&server, client(None)).unwrap();
+        let want = rustls::NamedGroup::X25519MLKEM768;
+        assert_eq!(
+            c.negotiated_key_exchange_group()
+                .map(rustls::crypto::SupportedKxGroup::name),
+            Some(want)
+        );
+        assert_eq!(
+            s.negotiated_key_exchange_group()
+                .map(rustls::crypto::SupportedKxGroup::name),
+            Some(want)
+        );
     }
 
     #[test]

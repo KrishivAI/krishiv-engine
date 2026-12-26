@@ -630,6 +630,32 @@ impl Resolver<'_> {
             }
             None => out,
         };
+        // Spark's `UnresolvedStar.expand`: a target that is a column but no struct.
+        if out.is_empty()
+            && s.plan_id.is_none()
+            && s.regex.is_none()
+            && let Some((name, prefix)) = s.qualifier.split_last()
+        {
+            let cs = self.ctx.conf.case_sensitive;
+            if cx.scope.iter().any(|a| {
+                fold_case(&a.col.name, cs) == fold_case(name, cs)
+                    && !matches!(a.col.data_type, DataType::Struct(_))
+                    && (prefix.is_empty() || qualifier_matches(&a.qual, prefix, cs))
+            }) {
+                // The Scala collection's own name, which 2.13 changed.
+                let seq = if self.ctx.profile < crate::analyzer::SparkProfile::V4_0 {
+                    "ArrayBuffer"
+                } else {
+                    "List"
+                };
+                return Err(AnalysisError::new(
+                    krishiv_common::error::LegacyErrorTemp1050 {
+                        attributes: format!("{seq}({})", s.qualifier.join(", ")),
+                    },
+                    origin,
+                ));
+            }
+        }
         // A qualified regex that matches nothing selects nothing; only a qualifier no column
         // answers to cannot be expanded.
         if out.is_empty() && !s.qualifier.is_empty() && !(s.regex.is_some() && had_columns) {
@@ -926,39 +952,20 @@ impl Resolver<'_> {
             .count();
         if dropped == st.fields().len() {
             // Every field goes: `struct<>`, which a struct update refuses
-            // but Spark's `EXCEPT` gives (null stays null).
-            let call = |name: &str, args: Vec<Arc<Expr>>| {
-                Arc::new(
-                    Expr::new(ExprNode::Function(FunctionCall {
-                        sql_operator: None,
-                        within_group: Vec::new(),
-                        name: name.to_owned(),
-                        qualifier: Vec::new(),
-                        args,
-                        arg_names: Vec::new(),
-                        distinct: false,
-                        filter: None,
-                    }))
-                    .with_origin(origin),
-                )
-            };
-            let null = Arc::new(
-                Expr::new(ExprNode::Cast {
-                    expr: Arc::new(
-                        Expr::new(ExprNode::Literal(Literal::Null(None))).with_origin(origin),
-                    ),
-                    to: DataType::Struct(StructType::new([])),
-                    mode: CastMode::Default,
-                })
+            // but Spark's `EXCEPT` gives; as in the general case below a
+            // NULL struct becomes the (empty) struct, not NULL.
+            return Ok(Arc::new(
+                Expr::new(ExprNode::Function(FunctionCall {
+                    sql_operator: None,
+                    within_group: Vec::new(),
+                    name: "named_struct".to_owned(),
+                    qualifier: Vec::new(),
+                    args: Vec::new(),
+                    arg_names: Vec::new(),
+                    distinct: false,
+                    filter: None,
+                }))
                 .with_origin(origin),
-            );
-            return Ok(call(
-                "when",
-                vec![
-                    call("isnull", vec![Arc::clone(base)]),
-                    null,
-                    call("named_struct", vec![]),
-                ],
             ));
         }
         // Spark rebuilds the struct from the kept fields (`CreateStruct`), so

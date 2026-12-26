@@ -1,9 +1,0 @@
-{
-  "cases": {
-    "dfs-error-expected-none": [
-      7
-    ]
-  },
-  "file": "nonansi/generator/stack",
-  "format_version": 1
-}
