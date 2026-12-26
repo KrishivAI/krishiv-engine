@@ -329,6 +329,91 @@ check("cwd_is_private", lambda: None if os.getcwd() == {dir:?} else 1/0)
     assert_eq!(o.get("cwd_is_private"), "ok");
 }
 
+/// Removes, outside the sandbox, the IPC objects a snippet reported as `made_<call>`, so a failing run leaves
+/// nothing on the host.
+fn remove_ipc_objects(o: &Outcome) {
+    // Command 0 of the `ctl` calls is IPC_RMID. A queue that the snippet already unlinked is no error here.
+    const REMOVE: &str = r#"
+import ctypes, sys
+libc = ctypes.CDLL(None)
+call, made = sys.argv[1:]
+{
+    "made_shmget": lambda: libc.shmctl(int(made), 0, None),
+    "made_msgget": lambda: libc.msgctl(int(made), 0, None),
+    "made_semget": lambda: libc.semctl(int(made), 0, 0),
+    "made_mq_open": lambda: libc.mq_unlink(made.encode()),
+}[call]()
+"#;
+    for (call, made) in o.results.iter().filter(|(k, _)| k.starts_with("made_")) {
+        let status = Command::new(python())
+            .args(["-I", "-c", REMOVE, call, made])
+            .status();
+        assert!(
+            status.as_ref().is_ok_and(std::process::ExitStatus::success),
+            "removing {call} {made}: {status:?}"
+        );
+    }
+}
+
+#[test]
+fn udf_cannot_use_system_v_ipc_or_message_queues() {
+    let d = dirs();
+    // IPC_PRIVATE is 0; 0o1600 is IPC_CREAT with mode 0600. An object that could be created is reported as
+    // `made_<call>`, and this process removes it: the sandbox may refuse the removal while it allows the creation.
+    // Only `shmat` and `msgrcv` return a long; the -1 of the others reads as 4294967295 when taken as one.
+    let code = r#"
+import ctypes
+libc = ctypes.CDLL(None, use_errno=True)
+def call(name, *args, restype=ctypes.c_int):
+    f = getattr(libc, name)
+    f.restype = restype
+    r = f(*args)
+    if r == -1:
+        raise OSError(ctypes.get_errno(), name)
+    return r
+def make(name, *args, made=None):
+    r = call(name, *args)
+    print(f"R:made_{name}:{r if made is None else made}", flush=True)
+check("shmget", lambda: make("shmget", 0, 4096, 0o1600))
+check("msgget", lambda: make("msgget", 0, 0o1600))
+check("semget", lambda: make("semget", 0, 1, 0o1600))
+check("shmat", lambda: call("shmat", -1, None, 0, restype=ctypes.c_long))
+check("shmdt", lambda: call("shmdt", None))
+check("shmctl", lambda: call("shmctl", -1, 2, None))
+check("msgsnd", lambda: call("msgsnd", -1, None, 0, 0))
+check("msgrcv", lambda: call("msgrcv", -1, None, 0, 0, 0, restype=ctypes.c_long))
+check("msgctl", lambda: call("msgctl", -1, 2, None))
+check("semop", lambda: call("semop", -1, None, 1))
+check("semtimedop", lambda: call("semtimedop", -1, None, 1, None))
+check("semctl", lambda: call("semctl", -1, 0, 2, None))
+name = "/krishiv-sandbox-test-%d" % os.getpid()
+check("mq_open", lambda: make("mq_open", name.encode(), os.O_CREAT | os.O_RDWR, 0o600, None, made=name))
+check("mq_unlink", lambda: call("mq_unlink", name.encode()))
+"#;
+    let o = run(&d, code, |_| {});
+    remove_ipc_objects(&o);
+    assert_eq!(o.exit, Some(0), "stderr: {}", o.stderr);
+    for check in [
+        "shmget",
+        "msgget",
+        "semget",
+        "shmat",
+        "shmdt",
+        "shmctl",
+        "msgsnd",
+        "msgrcv",
+        "msgctl",
+        "semop",
+        "semtimedop",
+        "semctl",
+        "mq_open",
+    ] {
+        assert_eq!(o.get(check), EPERM, "{check}");
+    }
+    // glibc reports an `EPERM` from `mq_unlink` as `EACCES`.
+    assert_eq!(o.get("mq_unlink"), EACCES);
+}
+
 #[test]
 fn udf_cannot_change_metadata_truncate_or_outlive_the_server() {
     use std::os::unix::fs::PermissionsExt;

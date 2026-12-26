@@ -83,8 +83,25 @@ The SQL statement API answers the first with HTTP `403` and the second with `503
 its body.
 
 An allowed answer is kept for 30 seconds per caller, so a client that opens several sessions in a row, or a caller
-whose allowed answer is still kept while the platform is briefly away, is not refused. A refusal is never kept. A
-server its owner registered with the platform, rather than one the platform runs, has no such setting and asks nothing.
+whose allowed answer is still kept while the platform is briefly away, is not refused. For a new session, a refusal is
+never kept. A server its owner registered with the platform, rather than one the platform runs, has no such setting
+and asks nothing.
+
+The admin listener asks the same question. A role that a platform token carries holds on every compute of the install, so
+on its own it does not open this compute's console or show other people's queries:
+
+- the console and every other route that needs `MONITOR`, `OPERATE` or `MANAGE` answer `403` to a caller without `RUN` on
+  this compute, and `503` when the platform does not answer;
+- `krishiv.admin.v1` treats an operator or administrator without `RUN` as a caller without a role: they see and cancel
+  only their own sessions and queries. When the platform does not answer, their calls get `503` rather than a list that
+  silently leaves out other people's work;
+- `/metrics` needs the viewer role only: it holds totals, never query text or user names;
+- a client certificate keeps the role this compute's configuration gives it, and is not asked about. Every other
+  credential is, a static token's operator included.
+
+An allowed answer is kept for 30 seconds here too, so the console can stay open that long after `RUN` is revoked, and an
+event stream that is already open goes on until it ends. The admin listener keeps a refusal for 5 seconds, so a new
+grant opens the console within that time; it never delays a new session.
 
 The platform is told only the caller's name and tenant, not how this server proved them. On a compute the platform
 runs, do not configure impersonation (`krishiv.auth.principals.<name>.privileges = impersonate`), local users or

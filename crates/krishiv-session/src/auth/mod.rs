@@ -34,10 +34,10 @@ mod denials;
 mod der;
 mod impersonation;
 #[cfg_attr(
-    all(not(feature = "oidc"), not(test)),
+    not(feature = "oidc"),
     expect(
-        dead_code,
-        reason = "only the router's shape test and `Alg` are used without the `oidc` verifier"
+        unused_imports,
+        reason = "only `Alg` and the principal-name rule are used without the `oidc` verifier"
     )
 )]
 mod jose;
@@ -70,8 +70,6 @@ mod assertion_tests;
 #[cfg(test)]
 mod impersonation_tests;
 #[cfg(test)]
-mod jose_tests;
-#[cfg(test)]
 #[cfg(feature = "oidc")]
 mod mcp_auth_tests;
 #[cfg(test)]
@@ -85,6 +83,8 @@ mod mcp_revoke_tests;
 mod mcp_tests;
 #[cfg(test)]
 mod mtls_tests;
+#[cfg(test)]
+mod oidc_config_tests;
 #[cfg(test)]
 #[cfg(feature = "oidc")]
 mod oidc_http_tests;
@@ -106,7 +106,7 @@ pub use credential::{CredentialKind, ExchangeClaims, InboundCredential};
 pub use denials::{DeniedCount, DeniedCounts};
 pub use der::{CertNames, DerError};
 pub use impersonation::{ActAs, ActAsHint, Denial, ImpersonationConfig, is_name};
-pub use jose::Alg;
+pub use krishiv_jose::Alg;
 #[cfg(feature = "oidc")]
 pub use mcp::{McpCaller, McpIssuer};
 #[cfg(feature = "oidc")]

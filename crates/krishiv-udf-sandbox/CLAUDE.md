@@ -71,6 +71,8 @@ Paths are relative to this crate.
   and their lifetime is not bound to the server (note §4.6).
 - No descriptor gets a signal owner: `fcntl` `F_SETOWN`, `F_SETOWN_EX` and `F_SETSIG` are `EPERM` (with `O_ASYNC`
   they would make the kernel signal the same-uid server, `SIGKILL` included, below Landlock ABI 6).
+- No System V shared memory, semaphore or message queue call and no POSIX message queue call succeeds: their
+  objects are outside `RLIMIT_AS`, outlive the worker and are shared between processes of one uid.
 - Socket pairs are connection-oriented only: datagram (and `SOCK_RAW`, a datagram pair for `AF_UNIX`) and RDM pairs
   are `EPERM`, since a datagram endpoint can `sendto` any writable pathname socket (Landlock scopes those from ABI 9).
 - The worker runs in its own session (`setsid`): no controlling terminal, no terminal signals from the server's

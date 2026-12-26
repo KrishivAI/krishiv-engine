@@ -38,6 +38,30 @@ Failures are reported as follows:
 
 If you configure no tokens, the server prints a random start-up token, as before, and accepts only that token.
 
+## Which OIDC access tokens are accepted
+
+With `krishiv.auth.oidc.issuer` set, the server also accepts access tokens (JWTs) from that OIDC provider.
+[Deployment](deploy.md) shows how to configure the provider and map its groups to roles. A token is accepted only if
+all of these hold:
+
+- **Signature:** a key from the issuer's key set signed it, with an algorithm listed in
+  `krishiv.auth.oidc.algorithms`. The default is `RS256` only; the list may hold `RS256`, `RS384`, `RS512`, `ES256`
+  and `ES384`. The key's type, and its own `alg` if it has one, must fit that algorithm. Unsigned tokens and HMAC
+  algorithms are never accepted, and a key inside the token itself is ignored.
+- **Issuer:** `iss` equals `krishiv.auth.oidc.issuer` exactly.
+- **Audience:** `aud` holds `krishiv.auth.oidc.audience`, or `krishiv:cmp:<id>` where `<id>` is the server's
+  `krishiv.compute.id`.
+- **Time:** `exp` is present and has not passed. `nbf` and `iat`, if present, are not in the future.
+  `krishiv.auth.oidc.clockSkew` (default 1 minute, at most 5) allows for clocks that differ.
+- **Lifetime:** the time from `iat` to `exp` is at most `krishiv.auth.oidc.maxLifetime` (default and maximum 24 hours).
+  Without `iat`, the time left until `exp` counts.
+- **Form:** the token is at most 16 KiB. Its header type, if present, is `JWT` or `at+jwt` (in any letter case, with or
+  without `application/` in front), it has no `crit` header, and no JSON member appears twice.
+- **User name:** the claim `krishiv.auth.oidc.principalClaim` (default `sub`) is present, not empty, at most 256 bytes
+  long, and has no control characters or invisible format characters.
+- **Groups:** the claim `krishiv.auth.oidc.roleClaim` (default `groups`), if present, is a string or a list of at most
+  256 strings.
+
 ## Path confinement
 
 By default, a server lets clients read and write any path the server process can reach. Once you configure
