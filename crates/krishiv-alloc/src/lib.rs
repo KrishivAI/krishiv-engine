@@ -212,6 +212,9 @@ mod fit;
 pub use fit::pool_limit;
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod thp_watch;
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod init {
     use std::ffi::{CStr, c_char, c_int};
 
@@ -226,7 +229,7 @@ mod init {
     /// (no allocation: a `&CStr` path is passed as it is, and the file is
     /// closed when its descriptor drops): the bytes read, `None` if it
     /// cannot be opened or read.
-    fn read_file(path: &CStr, buf: &mut [u8]) -> Option<usize> {
+    pub(super) fn read_file(path: &CStr, buf: &mut [u8]) -> Option<usize> {
         use rustix::fs::{Mode, OFlags, open};
         let fd = open(path, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()).ok()?;
         let mut n = 0;
@@ -336,6 +339,9 @@ mod init {
             std::sync::atomic::Ordering::Relaxed,
         );
         if generous {
+            if thp.is_none() {
+                super::thp_watch::start();
+            }
             return keep_freed_c_memory();
         }
         super::BOUNDED.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -430,6 +436,14 @@ static HUGE_MAPPINGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 /// pages: `MIMALLOC_ALLOW_THP` when the user set it, else `!bounded()`.
 pub fn huge_mappings() -> bool {
     HUGE_MAPPINGS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Turns huge pages off for a while when the kernel has none free
+/// (`thp_watch`); does nothing where no constructor runs.
+#[cfg(target_os = "linux")]
+fn watch_huge_pages() {
+    #[cfg(target_env = "gnu")]
+    thp_watch::tick();
 }
 
 /// A `MIMALLOC_ALLOW_THP` value as mimalloc reads a boolean option: `1`,

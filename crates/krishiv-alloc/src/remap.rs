@@ -71,6 +71,7 @@ impl<A: GlobalAlloc, const T: usize> Remap<A, T> {
                 unsafe { self.0.realloc(ptr, layout, new_size) }
             }
             (true, true) => {
+                crate::watch_huge_pages();
                 // SAFETY: `ptr` is a mapping of `old_size` bytes owned here;
                 // MAYMOVE lets the kernel move it, and on failure the old
                 // mapping is left intact (the caller keeps it).
@@ -146,6 +147,7 @@ unsafe fn unmap(ptr: *mut u8, size: usize) {
 #[cold]
 #[inline(never)]
 fn map(size: usize) -> *mut u8 {
+    crate::watch_huge_pages();
     map_with(size, crate::huge_mappings())
 }
 

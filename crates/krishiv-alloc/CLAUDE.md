@@ -21,6 +21,7 @@ Paths are relative to this crate.
 - `src/heap.rs` (feature `heap-stats`) `Counting<A>`, a global-allocator wrapper that counts live and peak heap bytes for memory measurements; `tests/heap_stats.rs` covers it
 - `src/remap.rs` (Linux) `Remap<A, const T>`, the binaries' global allocator on Linux glibc only (musl has no constructor, so `bounded()` and the THP policy are unknown there; musl binaries keep plain mimalloc, which honours `MIMALLOC_ALLOW_THP=0`) (`Binary<A>` = `Remap<A, THRESHOLD>`, 8 MiB): blocks of at least T bytes and alignment at most a page are their own anonymous mappings, grown by `mremap(MAYMOVE)` with no copy; others go to `A` (mimalloc). Huge pages are offered from 2 MiB when `huge_mappings()`: the user's `MIMALLOC_ALLOW_THP` when set (parsed by `thp_choice` as mimalloc reads it), else unless `bounded()` (perf gate L5 C3, `design/perf-c3-remap-realloc.md` in krishiv-internal)
 - `cpu_check` (x86-64 glibc, `.preinit_array`) runs `krishiv_common::cpu::check_cpuid_or_exit` before `init`, which is compiled for the build's CPU level
+- `src/thp_watch.rs` (Linux glibc) `tick`, called when `remap` maps or grows a block: reads `compact_stall` in `/proc/vmstat` at most every 250 ms, sets `PR_SET_THP_DISABLE` for 10 s when it rises by more than 500 a second (`design/0.4-cb-agg-high-cardinality.md` lever E in krishiv-internal). The limit is an estimate until B-CBAGG measures it
 - `Cargo.toml` depends on `libmimalloc-sys` (`extended`) and `krishiv-common`, and on Linux glibc on `rustix` (the constructor's file reads)
 
 ## Extension points
@@ -44,4 +45,5 @@ across T and alignments up to 16 pages, contents checked after every resize); ru
 - A limit from a configuration file or a runtime `SET` is enforced by the memory pools and uses `release`, without the options.
 - `remap`: whether a block is mapped depends only on its (size, align), which `GlobalAlloc` passes back at `dealloc`/`realloc`, so T is a `const` for the whole process; never make it a runtime setting.
 - A `MIMALLOC_*` variable the user set wins over the policy for `remap`'s mapped blocks too: `init` stores `HUGE_MAPPINGS` from `MIMALLOC_ALLOW_THP` (else `!bounded`) in both the generous and the tight branch.
+- `thp_watch` runs only when `init` starts it: a generous limit, no `MIMALLOC_ALLOW_THP`, and huge pages not already disabled for the process. It runs inside the global allocator, so nothing in it may allocate or wait for a lock. A child started while huge pages are off inherits the switch.
 - Its `unsafe` blocks (the constructor, the mimalloc calls) each carry a `// SAFETY:` comment.
