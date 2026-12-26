@@ -554,6 +554,17 @@ impl SessionOwner {
         }
     }
 
+    /// The owner a statement of the statement API belongs to: every part but the token id, which
+    /// changes while a program polls one statement. Another front end's groups, another agent and
+    /// a caller with other modes (read-only, no paths) are other owners.
+    #[must_use]
+    pub(crate) fn statement_key(&self) -> Self {
+        Self {
+            token_id: None,
+            ..self.clone()
+        }
+    }
+
     /// A digest of [`Self::cap_key`] that names the same owner in another process: what a kept
     /// result in object storage records (ADR 0067 §8).
     #[must_use]
