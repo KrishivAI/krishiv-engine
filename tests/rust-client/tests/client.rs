@@ -5,6 +5,7 @@
 //! default `sc://127.0.0.1:15002`. Expected values are Spark 4.x's.
 use spark_connect::functions::{col, count, sum};
 use spark_connect::lit;
+use spark_connect::plan::JoinType;
 use spark_connect::session::SparkSession;
 
 fn session() -> SparkSession {
@@ -312,4 +313,98 @@ mod relations {
             Some("dflt")
         );
     }
+}
+
+fn ids(df: &spark_connect::DataFrame) -> Vec<i64> {
+    df.collect()
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0).unwrap().as_i64().unwrap())
+        .collect()
+}
+
+#[test]
+#[ignore = "needs a running krishiv server"]
+fn inner_and_using_joins() {
+    let spark = session();
+    let a = spark.range(5).unwrap().with_column("k", col("id") % lit(3));
+    let b = spark
+        .range(3)
+        .unwrap()
+        .with_column_renamed("id", "k")
+        .with_column("v", col("k") * lit(10));
+    let on = a.clone().join(&b, Some(col("k").eq(col("k"))), JoinType::Cross);
+    assert_eq!(on.count().unwrap(), 15);
+    let using = a.join_using(&b, ["k"], JoinType::Inner);
+    assert_eq!(using.count().unwrap(), 5);
+    assert_eq!(using.columns().unwrap(), ["k", "id", "v"]);
+}
+
+#[test]
+#[ignore = "needs a running krishiv server"]
+fn with_column_rename_and_drop() {
+    let spark = session();
+    let df = spark
+        .range(3)
+        .unwrap()
+        .with_column("twice", col("id") * lit(2))
+        .with_column_renamed("id", "n")
+        .drop(["twice"]);
+    assert_eq!(df.columns().unwrap(), ["n"]);
+    assert_eq!(ids(&df), [0, 1, 2]);
+}
+
+#[test]
+#[ignore = "needs a running krishiv server"]
+fn set_operations() {
+    let spark = session();
+    let a = spark.range(6).unwrap();
+    let b = spark.range(3).unwrap();
+    assert_eq!(a.union(&b).count().unwrap(), 9);
+    assert_eq!(a.union(&b).distinct().count().unwrap(), 6);
+    assert_eq!(ids(&a.intersect(&b).sort([col("id")])), [0, 1, 2]);
+    assert_eq!(ids(&a.subtract(&b).sort([col("id")])), [3, 4, 5]);
+}
+
+#[test]
+#[ignore = "needs a running krishiv server"]
+fn sort_limit_and_offset() {
+    let spark = session();
+    let df = spark.range(10).unwrap().sort([col("id").desc()]);
+    assert_eq!(ids(&df.limit(3)), [9, 8, 7]);
+    assert_eq!(ids(&df.offset(8)), [1, 0]);
+}
+
+#[test]
+#[ignore = "needs a running krishiv server"]
+fn group_by_agg_with_alias() {
+    let spark = session();
+    let rows = spark
+        .range(10)
+        .unwrap()
+        .with_column("k", col("id") % lit(2))
+        .group_by([col("k")])
+        .agg([sum(col("id")).alias("s")])
+        .sort([col("k")])
+        .collect()
+        .unwrap();
+    let got: Vec<(i64, i64)> = rows
+        .iter()
+        .map(|r| (r.get(0).unwrap().as_i64().unwrap(), r.get(1).unwrap().as_i64().unwrap()))
+        .collect();
+    assert_eq!(got, [(0, 20), (1, 25)]);
+}
+
+#[test]
+#[ignore = "needs a running krishiv server"]
+fn drop_duplicates_and_to_df() {
+    let spark = session();
+    let df = spark
+        .range(6)
+        .unwrap()
+        .with_column("k", col("id") % lit(2))
+        .drop_duplicates(Some(vec!["k"]))
+        .to_df(["a", "b"]);
+    assert_eq!(df.columns().unwrap(), ["a", "b"]);
+    assert_eq!(df.count().unwrap(), 2);
 }

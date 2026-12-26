@@ -191,6 +191,10 @@ name = "delta_ddl"
 required-features = ["delta"]
 
 [[test]]
+name = "delta_schema_evolution"
+required-features = ["delta"]
+
+[[test]]
 name = "delta_defaults"
 required-features = ["delta"]
 
