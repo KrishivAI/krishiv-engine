@@ -1,0 +1,507 @@
+{
+ "format_version": 1,
+ "spark_version": "4.2.0",
+ "status": "oracle",
+ "generator": "tests/scripts/gen_streaming_file_sink_log_goldens.py",
+ "mode": "local[2], in-memory catalog, session time zone UTC, shuffle partitions 2",
+ "cases": [
+  {
+   "id": "three-batches",
+   "what": "Three batches with the defaults: the log files and what a batch read returns.",
+   "observed": {
+    "runs": [
+     {
+      "kind": "ok"
+     },
+     {
+      "kind": "ok"
+     },
+     {
+      "kind": "ok"
+     }
+    ],
+    "log": {
+     "0": [
+      "v1",
+      "{\"path\":\"file://<dir>/out/part-00000-<uuid>-c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}"
+     ],
+     "1": [
+      "v1",
+      "{\"path\":\"file://<dir>/out/part-00000-<uuid>-c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}"
+     ],
+     "2": [
+      "v1",
+      "{\"path\":\"file://<dir>/out/part-00000-<uuid>-c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}"
+     ]
+    },
+    "read": {
+     "schema": "struct<v:bigint>",
+     "rows": [
+      [
+       0
+      ],
+      [
+       1
+      ],
+      [
+       2
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "id": "compaction",
+   "what": "Five batches with a compact interval of 2: which ids are compact files and what they hold.",
+   "observed": {
+    "runs": [
+     {
+      "kind": "ok"
+     },
+     {
+      "kind": "ok"
+     },
+     {
+      "kind": "ok"
+     },
+     {
+      "kind": "ok"
+     },
+     {
+      "kind": "ok"
+     }
+    ],
+    "log": {
+     "0": [
+      "v1",
+      "{\"path\":\"file://<dir>/out/part-00000-<uuid>-c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}"
+     ],
+     "1.compact": [
+      "v1",
+      "{\"path\":\"file://<dir>/out/part-00000-<uuid>-c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}",
+      "{\"path\":\"file://<dir>/out/part-00000-<uuid>-c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}"
+     ],
+     "2": [
+      "v1",
+      "{\"path\":\"file://<dir>/out/part-00000-<uuid>-c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}"
+     ],
+     "3.compact": [
+      "v1",
+      "{\"path\":\"file://<dir>/out/part-00000-<uuid>-c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}",
+      "{\"path\":\"file://<dir>/out/part-00000-<uuid>-c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}",
+      "{\"path\":\"file://<dir>/out/part-00000-<uuid>-c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}",
+      "{\"path\":\"file://<dir>/out/part-00000-<uuid>-c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}"
+     ],
+     "4": [
+      "v1",
+      "{\"path\":\"file://<dir>/out/part-00000-<uuid>-c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}"
+     ]
+    },
+    "read": {
+     "schema": "struct<v:bigint>",
+     "rows": [
+      [
+       0
+      ],
+      [
+       1
+      ],
+      [
+       2
+      ],
+      [
+       3
+      ],
+      [
+       4
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "id": "cleanup",
+   "what": "Six batches with interval 2, no cleanup delay and one batch to retain: which log files are left.",
+   "observed": {
+    "runs": [
+     {
+      "kind": "ok"
+     },
+     {
+      "kind": "ok"
+     },
+     {
+      "kind": "ok"
+     },
+     {
+      "kind": "ok"
+     },
+     {
+      "kind": "ok"
+     },
+     {
+      "kind": "ok"
+     }
+    ],
+    "files": [
+     "3.compact",
+     "4",
+     "5"
+    ],
+    "read": {
+     "schema": "struct<v:bigint>",
+     "rows": [
+      [
+       0
+      ],
+      [
+       1
+      ],
+      [
+       2
+      ],
+      [
+       3
+      ],
+      [
+       4
+      ],
+      [
+       5
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "id": "path-encoding",
+   "what": "A sink directory with a space and partition values with a space, %, #, +, a slash and a non-ASCII letter.",
+   "observed": {
+    "run": {
+     "kind": "ok"
+    },
+    "log": {
+     "0": [
+      "v1",
+      "{\"path\":\"file://<dir>/o%20ut/p=\\u00e9/part-00000-<uuid>.c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}",
+      "{\"path\":\"file://<dir>/o%20ut/p=a%20b/part-00000-<uuid>.c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}",
+      "{\"path\":\"file://<dir>/o%20ut/p=a%2523b/part-00000-<uuid>.c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}",
+      "{\"path\":\"file://<dir>/o%20ut/p=a%2525b/part-00000-<uuid>.c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}",
+      "{\"path\":\"file://<dir>/o%20ut/p=a%252Fb/part-00000-<uuid>.c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}",
+      "{\"path\":\"file://<dir>/o%20ut/p=a+b/part-00000-<uuid>.c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}"
+     ]
+    },
+    "read": {
+     "schema": "struct<v:bigint,p:string>",
+     "rows": [
+      [
+       1,
+       "a b"
+      ],
+      [
+       2,
+       "a%b"
+      ],
+      [
+       3,
+       "a#b"
+      ],
+      [
+       4,
+       "a+b"
+      ],
+      [
+       5,
+       "a/b"
+      ],
+      [
+       6,
+       "\u00e9"
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "id": "empty-batch",
+   "what": "A batch whose input file has no rows, after one that has a row.",
+   "observed": {
+    "runs": [
+     {
+      "kind": "ok"
+     },
+     {
+      "kind": "ok"
+     }
+    ],
+    "log": {
+     "0": [
+      "v1",
+      "{\"path\":\"file://<dir>/out/part-00000-<uuid>-c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}"
+     ],
+     "1": [
+      "v1",
+      "{\"path\":\"file://<dir>/out/part-00000-<uuid>-c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}"
+     ]
+    },
+    "read": {
+     "schema": "struct<v:bigint>",
+     "rows": [
+      [
+       1
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "id": "used-directory-new-checkpoint",
+   "what": "A second query with a new checkpoint writes to a directory that has a log of two batches.",
+   "observed": {
+    "runs": [
+     {
+      "kind": "ok"
+     },
+     {
+      "kind": "ok"
+     },
+     {
+      "kind": "ok"
+     }
+    ],
+    "log": {
+     "0": [
+      "v1",
+      "{\"path\":\"file://<dir>/out/part-00000-<uuid>-c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}"
+     ],
+     "1": [
+      "v1",
+      "{\"path\":\"file://<dir>/out/part-00000-<uuid>-c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}"
+     ]
+    },
+    "read": {
+     "schema": "struct<v:bigint>",
+     "rows": [
+      [
+       1
+      ],
+      [
+       2
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "id": "mark-read",
+   "what": "A log file with a Krishiv commit mark (an entry with isDir = true) is read.",
+   "observed": {
+    "run": {
+     "kind": "ok"
+    },
+    "read": {
+     "schema": "struct<v:bigint>",
+     "rows": [
+      [
+       1
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "id": "mark-read-partitioned",
+   "what": "The same with a partitioned table: does the mark's path disturb partition inference?",
+   "observed": {
+    "run": {
+     "kind": "ok"
+    },
+    "read": {
+     "schema": "struct<v:bigint,p:int>",
+     "rows": [
+      [
+       1,
+       1
+      ],
+      [
+       2,
+       0
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "id": "mark-only",
+   "what": "The only log file holds a mark and no data file.",
+   "observed": {
+    "read": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "UNABLE_TO_INFER_SCHEMA",
+     "sqlstate": "42KD9",
+     "parameters": {
+      "format": "Parquet"
+     },
+     "message": "[UNABLE_TO_INFER_SCHEMA] Unable to infer schema for Parquet. It must be specified manually. SQLSTATE: 42KD9"
+    }
+   }
+  },
+  {
+   "id": "mark-compacted",
+   "what": "Spark goes on with the query and compacts the log file that has a mark.",
+   "observed": {
+    "runs": [
+     {
+      "kind": "ok"
+     },
+     {
+      "kind": "ok"
+     }
+    ],
+    "log": {
+     "0": [
+      "v1",
+      "{\"path\":\"file://<dir>/out/_spark_metadata/krishiv-mark/v1/q/s/1/-/1/1\",\"size\":0,\"isDir\":true,\"modificationTime\":1600000000000,\"blockReplication\":1,\"blockSize\":0,\"action\":\"add\"}",
+      "{\"path\":\"file://<dir>/out/part-00000-<uuid>-c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}"
+     ],
+     "1.compact": [
+      "v1",
+      "{\"path\":\"file://<dir>/out/_spark_metadata/krishiv-mark/v1/q/s/1/-/1/1\",\"size\":0,\"isDir\":true,\"modificationTime\":1600000000000,\"blockReplication\":1,\"blockSize\":0,\"action\":\"add\"}",
+      "{\"path\":\"file://<dir>/out/part-00000-<uuid>-c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}",
+      "{\"path\":\"file://<dir>/out/part-00000-<uuid>-c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}"
+     ]
+    },
+    "read": {
+     "schema": "struct<v:bigint>",
+     "rows": [
+      [
+       1
+      ],
+      [
+       2
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "id": "mark-compacted-with-retention",
+   "what": "The same with retention = 1h: the mark is years old, the data files are new.",
+   "observed": {
+    "runs": [
+     {
+      "kind": "ok"
+     },
+     {
+      "kind": "ok"
+     }
+    ],
+    "log": {
+     "0": [
+      "v1",
+      "{\"path\":\"file://<dir>/out/_spark_metadata/krishiv-mark/v1/q/s/1/-/1/1\",\"size\":0,\"isDir\":true,\"modificationTime\":1600000000000,\"blockReplication\":1,\"blockSize\":0,\"action\":\"add\"}",
+      "{\"path\":\"file://<dir>/out/part-00000-<uuid>-c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}"
+     ],
+     "1.compact": [
+      "v1",
+      "{\"path\":\"file://<dir>/out/part-00000-<uuid>-c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}",
+      "{\"path\":\"file://<dir>/out/part-00000-<uuid>-c000.snappy.parquet\",\"size\":\"<size>\",\"isDir\":false,\"modificationTime\":\"<ms>\",\"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}"
+     ]
+    },
+    "read": {
+     "schema": "struct<v:bigint>",
+     "rows": [
+      [
+       1
+      ],
+      [
+       2
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "id": "foreign-config-file",
+   "what": "`_spark_metadata/krishiv.json` lies next to the log files; Spark reads and then writes.",
+   "observed": {
+    "runs": [
+     {
+      "kind": "ok"
+     },
+     {
+      "kind": "ok"
+     }
+    ],
+    "read_before": {
+     "schema": "struct<v:bigint>",
+     "rows": [
+      [
+       1
+      ]
+     ]
+    },
+    "files": [
+     "0",
+     "1"
+    ],
+    "read": {
+     "schema": "struct<v:bigint>",
+     "rows": [
+      [
+       1
+      ],
+      [
+       2
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "id": "foreign-staging-directory",
+   "what": "A partitioned table's logged files lie under `stage/`, between the table's path and `p=`.",
+   "observed": {
+    "run": {
+     "kind": "ok"
+    },
+    "read": {
+     "schema": "struct<v:bigint,p:int>",
+     "rows": [
+      [
+       1,
+       1
+      ],
+      [
+       2,
+       0
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "id": "foreign-hidden-staging-directory",
+   "what": "The same under `_stage/`.",
+   "observed": {
+    "run": {
+     "kind": "ok"
+    },
+    "read": {
+     "schema": "struct<v:bigint,p:int>",
+     "rows": [
+      [
+       1,
+       1
+      ],
+      [
+       2,
+       0
+      ]
+     ]
+    }
+   }
+  }
+ ]
+}
