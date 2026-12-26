@@ -32,7 +32,8 @@ use krishiv_connect_server::auth::session_open::{
 };
 use krishiv_connect_server::server::PeerInfo;
 use krishiv_connect_server::{
-    ConnectAuth, SessionLimits, SessionManager, StatementApi, StatementConfig, role_sessions,
+    ConnectAuth, ResultObjectStore, SessionLimits, SessionManager, StatementApi, StatementConfig,
+    role_sessions,
 };
 use krishiv_session::auth::{
     AuthConfig, AuthFailure, Authenticated, Authenticator, Credentials, Method, Role, ServerAuth,
@@ -2441,4 +2442,87 @@ async fn an_unanswered_session_open_check_is_503() {
     assert_eq!(a.status, StatusCode::SERVICE_UNAVAILABLE, "{:?}", a.json());
     assert_eq!(error_class(&a), "KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE");
     assert_eq!(api.manager.counts().live, 0);
+}
+
+/// An API that also keeps results in `store`, as a process started on a shared bucket does.
+fn api_on(store: &Arc<object_store::memory::InMemory>) -> Api {
+    let remote = ResultObjectStore::new(
+        Arc::clone(store) as Arc<dyn object_store::ObjectStore>,
+        object_store::path::Path::from("results"),
+    );
+    api_with(|c| {
+        c.result_object_store = Some(remote);
+        c.chunk_bytes = 1;
+    })
+}
+
+async fn get(api: &Api, token: &str, path: &str, accept: Option<&str>) -> Answer {
+    call(api, "GET", path, Some(token), accept, None).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_result_is_read_after_a_restart_by_its_owner_only() {
+    let store = Arc::new(object_store::memory::InMemory::new());
+    let first = api_on(&store);
+    let s = submit(
+        &first,
+        OPERATOR,
+        json!({"statement": "SELECT id, make_ym_interval(1, 2) AS i FROM range(5)"}),
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "succeeded", "{s}");
+    let id = s["statement_id"].as_str().expect("id").to_owned();
+    let result = format!("{BASE}/{id}/result");
+    let arrow = get(&first, OPERATOR, &result, Some(ARROW)).await.body;
+    let rows = get(&first, OPERATOR, &result, Some("application/json"))
+        .await
+        .json();
+    first.api.shutdown(Duration::from_secs(5)).await;
+
+    let second = api_on(&store);
+    // Another caller first: nothing is restored for them.
+    let other = get(&second, ADMIN, &result, Some(ARROW)).await;
+    assert_eq!(other.status, StatusCode::FORBIDDEN);
+    assert_eq!(error_class(&other), "KRISHIV_STATEMENT_ACCESS_DENIED");
+    assert_eq!(second.api.stored_bytes(), 0);
+
+    let status = get(&second, OPERATOR, &format!("{BASE}/{id}"), None)
+        .await
+        .json();
+    assert_eq!(status["state"], "succeeded", "{status}");
+    assert_eq!(status["manifest"], s["manifest"]);
+    assert_eq!(status["created_at"], s["created_at"]);
+    // JSON first: no chunk is on the second server's disk yet.
+    let j = get(&second, OPERATOR, &result, Some("application/json"))
+        .await
+        .json();
+    assert_eq!(j, rows);
+    let again = get(&second, OPERATOR, &result, Some(ARROW)).await;
+    assert_eq!(again.body, arrow);
+    // Restored, it is still its owner's alone.
+    let other = get(&second, ADMIN, &result, Some(ARROW)).await;
+    assert_eq!(other.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_past_its_age_leaves_the_object_store() {
+    let store = Arc::new(object_store::memory::InMemory::new());
+    let remote = ResultObjectStore::new(
+        Arc::clone(&store) as Arc<dyn object_store::ObjectStore>,
+        object_store::path::Path::from("results"),
+    );
+    let first = api_with(|c| {
+        c.result_object_store = Some(remote);
+        c.result_ttl = Duration::ZERO;
+    });
+    let s = submit(&first, OPERATOR, json!({"statement": "SELECT 1"}))
+        .await
+        .json();
+    let id = s["statement_id"].as_str().expect("id");
+    first.api.sweep().await;
+
+    let second = api_on(&store);
+    let gone = get(&second, OPERATOR, &format!("{BASE}/{id}"), None).await;
+    assert_eq!(gone.status, StatusCode::FORBIDDEN);
 }
