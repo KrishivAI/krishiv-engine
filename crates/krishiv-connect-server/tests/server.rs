@@ -527,6 +527,7 @@ fn every_krishiv_key_sets_its_setting() {
     let mut c = krishiv_common::config::Config::new();
     for (k, v) in [
         ("krishiv.connect.maxInboundMessageSize", "2MB"),
+        ("krishiv.connect.inflightDecodeBytes", "64MB"),
         ("krishiv.connect.keepAlive.time", "7s"),
         ("krishiv.connect.keepAlive.timeout", "3s"),
         ("krishiv.connect.session.maintenanceInterval", "5s"),
@@ -542,6 +543,7 @@ fn every_krishiv_key_sets_its_setting() {
     }
     let s = ConnectServerConfig::from_config(&c);
     assert_eq!(s.max_inbound_message_size, 2 << 20);
+    assert_eq!(s.inflight_decode_bytes, 64 << 20);
     assert_eq!(
         s.keepalive,
         Some((Duration::from_secs(7), Duration::from_secs(3)))
