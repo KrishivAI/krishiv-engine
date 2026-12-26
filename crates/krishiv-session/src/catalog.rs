@@ -44,6 +44,7 @@ use krishiv_plan::{
 
 use crate::cache::{RelationCache, is_cache_name};
 
+mod connectors;
 mod declared;
 pub(crate) use declared::confined_inputs;
 #[cfg(test)]
@@ -68,6 +69,7 @@ pub(crate) use self::view_checks::{check_view_cycle, session_view_name};
 use self::file_tables::{FileScanOf, reference_key};
 pub(crate) use self::scans::reads_source;
 pub(crate) use self::scans::reads_stored_table;
+pub(crate) use self::scans::scan_sources;
 pub(crate) use self::scans::scans_more_than_once;
 #[cfg(feature = "delta")]
 pub(crate) use self::scans::{reads_delta_root, reads_files_at};
@@ -121,6 +123,9 @@ pub(crate) enum TempTable {
     Provider {
         columns: Vec<TableColumn>,
         table: Arc<dyn TableProvider>,
+        /// A scan runs code a user registered (a Python data source): refused in a session that
+        /// runs built-in functions only.
+        user_code: bool,
     },
     /// A read by path, with the columns inferred when the view was created.
     Files {
@@ -373,6 +378,8 @@ pub(crate) struct QueryCatalog {
     bound_scans: Mutex<Vec<Arc<dyn krishiv_exec::BoundScan>>>,
     /// The file tables of the query's scans, opened before planning.
     opened: Mutex<Vec<(FilesKey, Arc<FileTable>)>>,
+    /// The connector tables of the query's scans, opened before planning (IE-11d).
+    connector_tables: Mutex<Vec<(ReadSource, Arc<krishiv_exec::connector::ConnectorTable>)>>,
     epoch: u64,
     /// The current namespace (`USE`) as this query sees it.
     namespace: Vec<String>,
@@ -442,6 +449,7 @@ impl QueryCatalog {
             spellings: Mutex::new(HashMap::new()),
             bound_scans: Mutex::new(Vec::new()),
             opened: Mutex::new(Vec::new()),
+            connector_tables: Mutex::new(Vec::new()),
             epoch,
             namespace,
             catalog,
@@ -567,6 +575,23 @@ impl QueryCatalog {
             .unwrap_or_else(PoisonError::into_inner)
             .values()
             .any(|t| matches!(&**t, TempTable::Files { .. }))
+    }
+
+    /// Whether this query loaded a table whose scan runs code a user registered.
+    pub(crate) fn loaded_user_code(&self) -> bool {
+        self.loaded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .any(|t| {
+                matches!(
+                    &**t,
+                    TempTable::Provider {
+                        user_code: true,
+                        ..
+                    }
+                )
+            })
     }
 
     /// Whether a physical plan decided a scan against this catalog. Each
@@ -1543,6 +1568,7 @@ impl TableProviderResolver for QueryCatalog {
                     lease,
                 )))
             }
+            source @ ReadSource::Connector { .. } => self.connector_provider(source),
             _ => Err(unsupported("this scan")),
         }
     }
@@ -1731,9 +1757,14 @@ fn own_handle(table: &Arc<TempTable>) -> Arc<TempTable> {
             columns: columns.clone(),
             table: Arc::clone(table),
         }),
-        TempTable::Provider { columns, table } => Arc::new(TempTable::Provider {
+        TempTable::Provider {
+            columns,
+            table,
+            user_code,
+        } => Arc::new(TempTable::Provider {
             columns: columns.clone(),
             table: Arc::clone(table),
+            user_code: *user_code,
         }),
         _ => Arc::clone(table),
     }

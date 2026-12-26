@@ -357,6 +357,23 @@ impl Encoder {
                 }
                 self.time_travel(time_travel.as_ref(), bias);
             }
+            ReadSource::Connector {
+                name,
+                options,
+                user_schema,
+            } => {
+                self.tag("connector");
+                self.text(name);
+                self.num(options.len() as u64);
+                for (key, value) in options {
+                    self.text(key);
+                    self.option_value(value);
+                }
+                if let Some(schema) = user_schema {
+                    self.tag("schema");
+                    self.debug(schema);
+                }
+            }
         }
     }
 
@@ -624,6 +641,7 @@ impl Encoder {
                 version,
                 eval_type,
                 thread_safe,
+                arg_names,
                 ..
             } => {
                 self.num(u64::from(self.python_version(*version)));
@@ -633,6 +651,16 @@ impl Encoder {
                     self.debug(eval_type);
                     self.flag(*thread_safe);
                     self.flag(f.deterministic);
+                }
+                // `f(a => k, b => v)` and `f(b => k, a => v)` are different calls.
+                // A positional call keeps the key it had.
+                if !arg_names.is_empty() {
+                    self.num(u64::MAX);
+                    self.num(arg_names.len() as u64);
+                    for name in arg_names {
+                        self.flag(name.is_some());
+                        self.text(name.as_deref().unwrap_or_default());
+                    }
                 }
             }
             // A native UDF's version is the implementation's own: part of its definition.

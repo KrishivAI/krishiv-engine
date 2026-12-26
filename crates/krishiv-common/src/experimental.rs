@@ -73,6 +73,14 @@ mod tests {
     }
 
     #[test]
+    fn connector_sdk_is_off_until_set() {
+        assert!(!is_enabled(&Config::new(), "connectorSdk"));
+        let c = cfg(&[("krishiv.experimental.connectorSdk", "true")]);
+        assert!(is_enabled(&c, "connectorSdk"));
+        assert!(!is_enabled(&c, "ivm"));
+    }
+
+    #[test]
     fn unaligned_checkpoints_flag_is_independent() {
         let c = cfg(&[("krishiv.experimental.unalignedCheckpoints", "true")]);
         assert!(is_enabled(&c, "unalignedCheckpoints"));
