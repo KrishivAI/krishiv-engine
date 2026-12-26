@@ -26,10 +26,12 @@ use krishiv_exec::planner::{TableProvider, WriteMode, WriteRequest};
 use krishiv_io::SaveMode;
 use krishiv_plan::analyzer::{Privilege, TableColumn};
 use krishiv_plan::{BoundColumn, ReadSource, Scan};
+use krishiv_sql::StatementClass;
 
 use super::assign::{
     Source, ansi_store_cast_by_name, assign, legacy_store_cast, overflow_in_table_insert,
 };
+use super::lance::is_lance_table;
 use crate::dataframe::{Analysis, DataFrame};
 use crate::functions::{col, lit_null};
 use crate::lance::LANCE;
@@ -48,7 +50,9 @@ fn lance_source(path: &str, options: &BTreeMap<String, OptionValue>) -> ReadSour
 
 /// Refuses the options that name a version to read: a write always goes to the newest version of
 /// the main branch (`REFS.json`: "The branch option is read-only").
-fn refuse_read_only(options: &BTreeMap<String, OptionValue>) -> Result<(), KrishivError> {
+pub(super) fn refuse_read_only(
+    options: &BTreeMap<String, OptionValue>,
+) -> Result<(), KrishivError> {
     for name in ["branch", "tag", "version"] {
         if let Some((_, value)) = options.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)) {
             return Err(KrishivInvalidFormatOptionValue {
@@ -266,6 +270,25 @@ impl Session {
         let a = rows.action_analysis().await?;
         self.run_lance_write(&a, scan, WriteMode::Append, options, shown)
             .await
+    }
+
+    /// Before an insert into a Lance table reads its manifest or an idempotency key: asks
+    /// `Modify` and `Create` on the table's root, which Lance reads and writes by path. Does
+    /// nothing for a table of another format.
+    pub(super) async fn authorize_lance_write(
+        &self,
+        table: &CatalogTable,
+    ) -> Result<(), KrishivError> {
+        if !is_lance_table(table) {
+            return Ok(());
+        }
+        let root = self.qualify_path(&table.location.display().to_string())?;
+        self.authorize_qualified_root(
+            &root,
+            &[Privilege::Modify, Privilege::Create],
+            StatementClass::Write,
+        )
+        .await
     }
 
     /// Writes the rows of `df`, whose columns are those of the declared Lance `table`, after its

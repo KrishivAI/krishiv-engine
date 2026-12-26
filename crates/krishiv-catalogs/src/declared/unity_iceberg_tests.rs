@@ -123,10 +123,11 @@ fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivE
     block_on(async { s.sql(sql).await?.collect().await })
 }
 
-/// A table marked `table_type=lance` is refused by name in the error a query shows, whatever format Unity Catalog
-/// declares for it, and before the Iceberg endpoint is asked.
+/// A table marked `table_type=lance` is handed to the session as a Lance table, whatever format Unity Catalog
+/// declares for it, and the Iceberg endpoint is not asked. Asserted on the catalog, so that it holds with and without
+/// the session's Lance reader.
 #[test]
-fn a_table_marked_as_lance_is_refused_by_name() {
+fn a_table_marked_as_lance_is_loaded_as_a_lance_table() {
     for format in ["ICEBERG", "TEXT"] {
         let body = uc_table("EXTERNAL").replace("ICEBERG", format).replace(
             r#""columns": []"#,
@@ -137,13 +138,14 @@ fn a_table_marked_as_lance_is_refused_by_name() {
             UC_TABLE => Reply::Json(200, body.clone()),
             _ => Reply::Json(500, "{}".into()),
         });
-        let e = run(&session(&server), QUERY).unwrap_err();
-        assert_eq!(
-            e.error_class(),
-            ErrorClass::KrishivCatalogTableUnsupported,
-            "{format}: {e}"
-        );
-        assert!(e.to_string().contains("a Lance table"), "{e}");
+        let catalog = built(&server, &[PREFIXES]);
+        let caller = CatalogCaller::server("lake");
+        let t = ident(&["db"], "t");
+        let loaded = block_on(catalog.load_declared(&caller, &t, None, FORM))
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.lance.as_deref(), Some("s3://bucket/t"), "{format}");
+        assert!(loaded.table.is_none(), "{format}");
         assert!(sent(&server, CONFIG).is_empty());
     }
 }

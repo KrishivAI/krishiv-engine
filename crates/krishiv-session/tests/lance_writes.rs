@@ -365,4 +365,8 @@ fn a_repeated_insert_with_the_same_key_writes_once() {
         run(&s, "INSERT INTO t VALUES (4, 'd')").unwrap();
     }
     assert_eq!(versions(&s, &path), 4);
+    assert_eq!(
+        ints(&s, &path, None, 0),
+        [Some(1), Some(2), Some(3), Some(4)]
+    );
 }

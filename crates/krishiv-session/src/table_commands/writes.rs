@@ -295,6 +295,8 @@ impl Session {
             (None, None) => self.insert_target(&c.name, &name, &env).await?,
         };
         // A Delta table's defaults are the log's now, not the entry's copy (and a table by path has none).
+        #[cfg(feature = "lance")]
+        self.authorize_lance_write(&table).await?;
         let table = self.with_logged_defaults(table, &env).await?;
         if replace {
             if c.replace_where.is_some() {
@@ -436,6 +438,8 @@ impl Session {
             ..
         } = *target;
         let env = self.query_env();
+        #[cfg(feature = "lance")]
+        self.authorize_lance_write(table).await?;
         // The defaults are the table's now, on every write path (`writeTo` and `insertInto`
         // included), not the entry's copy.
         let table = &match target.declared {
@@ -725,6 +729,8 @@ impl Session {
             }
             // A key given as a secret is refused, never dropped.
             crate::session::writes::write_idempotency_key(&self.state.runtime.config, &options)?;
+            // Checked here, so a multi-table insert refuses a named version before any clause writes.
+            super::lance_writes::refuse_read_only(&options)?;
             if dry {
                 return Ok(());
             }

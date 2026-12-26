@@ -5,7 +5,7 @@ description: "The Lance Namespace catalog: declaring a server or a directory of 
 # Lance Namespace
 
 **Source: no. Sink: no.** A declared `lance` catalog lists the tables of a [Lance Namespace](https://lance.org/format/namespace/) and says where they
-are. Krishiv has no Lance reader yet, so a query on one of its tables is refused by name. Only a `krishiv server` built from source with the
+are. Reading through a Lance Namespace catalog is not supported yet, so a query on one of its tables is refused by name. Only a `krishiv server` built from source with the
 `catalog-lance` feature serves the catalog; no release artifact enables it, and a server or session without it refuses to start naming the type.
 
 `uri` decides which form it is. An `http://` or `https://` address is a server that speaks the Lance REST Namespace protocol:
@@ -37,7 +37,7 @@ below `krishiv.io.local.allowedRoots` or `krishiv.io.objectStore.allowedPrefixes
 | Statement | Server | Directory |
 |---|---|---|
 | `SHOW SCHEMAS`, `SHOW TABLES` | yes | yes (`default` only) |
-| `SELECT` | refused: no Lance reader | refused: no Lance reader |
+| `SELECT` | refused: not read through this catalog yet | refused: not read through this catalog yet |
 | `CREATE SCHEMA`, `DROP SCHEMA` | with `option.write`; `LOCATION` is refused | refused |
 | `CREATE TABLE … USING lance LOCATION '…'` without columns | with `option.write`: registers the existing table | refused |
 | `CREATE TABLE` with columns or without a location | refused | refused |

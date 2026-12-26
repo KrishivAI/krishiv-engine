@@ -20,7 +20,7 @@ use krishiv_types::batch::Batch;
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
 use lance_core::datatypes::Schema as LanceSchema;
 use lance_table::transaction::Operation;
-use lance_table::utils::stream::ReadBatchFutStream;
+use lance_table::utils::stream::{ReadBatchFut, ReadBatchFutStream};
 use lance_table_runtime::Table;
 use lance_table_runtime::blob::materialize_blob_v2_binary_batch;
 use lance_table_runtime::fragment::FragReadConfig;
@@ -448,6 +448,7 @@ impl Inner {
             schemas,
             columns,
             batches,
+            pending: None,
             described: None,
             from: unit.from,
             source: self,
@@ -626,7 +627,9 @@ struct LanceReader {
     schemas: ReadSchemas,
     columns: Columns,
     batches: ReadBatchFutStream,
-    /// Rows whose blobs are not fetched yet.
+    /// The batch being read: kept here, so a dropped `read` loses no rows.
+    pending: Option<ReadBatchFut>,
+    /// Rows read but not yet returned.
     described: Option<arrow_array_59::RecordBatch>,
     from: Offset,
 }
@@ -634,25 +637,34 @@ struct LanceReader {
 impl LanceReader {
     async fn read(&mut self) -> Result<Option<RecordBatch>> {
         let name = &self.source.location.name;
-        let mut batch = match self.described.take() {
-            Some(batch) => batch,
-            None => match self.batches.next().await {
-                Some(batch) => batch.await.map_err(|e| from_lance(&e, name))?,
-                None => return Ok(None),
-            },
+        // A dropped call must lose no rows: everything taken stays in `self` across each await.
+        if self.described.is_none() {
+            if self.pending.is_none() {
+                self.pending = self.batches.next().await;
+            }
+            let Some(pending) = self.pending.as_mut() else {
+                return Ok(None);
+            };
+            let read = pending.await;
+            self.pending = None;
+            self.described = Some(read.map_err(|e| from_lance(&e, name))?);
+        }
+        let Some(described) = self.described.clone() else {
+            return Ok(None);
         };
+        let mut batch = described.clone();
         if self.schemas.blobs && batch.num_rows() > 0 {
             let view = &self.schemas.view;
             let (rows, _) =
                 rows_within(view, &batch, BLOB_BATCH_BYTES).map_err(|e| from_lance(&e, name))?;
-            if rows < batch.num_rows() {
-                self.described = Some(batch.slice(rows, batch.num_rows() - rows));
-                batch = batch.slice(0, rows);
-            }
+            batch = batch.slice(0, rows);
             batch = materialize_blob_v2_binary_batch(&self.table, view, batch)
                 .await
                 .map_err(|e| from_lance(&e, name))?;
         }
+        let taken = batch.num_rows();
+        self.described = (taken < described.num_rows())
+            .then(|| described.slice(taken, described.num_rows() - taken));
         let batch = record_batch_59_to_60(&stored_only(&batch)?)?;
         let rows = batch.num_rows();
         let batch = self.schemas.engine_batch(&batch)?;
