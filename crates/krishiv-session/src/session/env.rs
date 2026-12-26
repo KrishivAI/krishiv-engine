@@ -335,7 +335,7 @@ impl Session {
     /// spill directory (created at instantiation). Writes build their sink
     /// from the plan with the query's I/O context, formats and configuration;
     /// batch splits resolve through the session's relation store.
-    pub(super) fn worker(&self, env: &QueryEnv) -> WorkerContext {
+    pub(crate) fn worker(&self, env: &QueryEnv) -> WorkerContext {
         let worker = WorkerContext::new(
             Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
         )

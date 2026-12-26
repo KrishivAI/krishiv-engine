@@ -1,0 +1,5790 @@
+{
+ "format_version": 1,
+ "generator": "tests/scripts/gen_jdbc_write_postgres_goldens.py",
+ "spark": "4.3.0",
+ "server": "16.16 (Debian 16.16-1.pgdg13+1)",
+ "driver": "org.postgresql:postgresql:42.7.10",
+ "zone": "Asia/Kolkata",
+ "types": [
+  {
+   "legacy": false,
+   "type": "boolean",
+   "create": [
+    "CREATE TABLE one (\"c\" BOOLEAN ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "boolean",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "true",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = 't'"
+      }
+     ],
+     "stored": "true"
+    },
+    {
+     "value": "false",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = 'f'"
+      }
+     ],
+     "stored": "false"
+    }
+   ],
+   "read": {
+    "type": "boolean",
+    "values": [
+     null,
+     "true",
+     "false"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "tinyint",
+   "create": [
+    "CREATE TABLE one (\"c\" SMALLINT ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "smallint",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "-128Y",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '-128'"
+      }
+     ],
+     "stored": "-128"
+    },
+    {
+     "value": "127Y",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '127'"
+      }
+     ],
+     "stored": "127"
+    }
+   ],
+   "read": {
+    "type": "smallint",
+    "values": [
+     null,
+     "-128",
+     "127"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "smallint",
+   "create": [
+    "CREATE TABLE one (\"c\" SMALLINT ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "smallint",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "-32768S",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '-32768'"
+      }
+     ],
+     "stored": "-32768"
+    }
+   ],
+   "read": {
+    "type": "smallint",
+    "values": [
+     null,
+     "-32768"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "int",
+   "create": [
+    "CREATE TABLE one (\"c\" INTEGER ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "integer",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "-2147483648",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '-2147483648'"
+      }
+     ],
+     "stored": "-2147483648"
+    }
+   ],
+   "read": {
+    "type": "int",
+    "values": [
+     null,
+     "-2147483648"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "bigint",
+   "create": [
+    "CREATE TABLE one (\"c\" BIGINT ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "bigint",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "-9223372036854775808L",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '-9223372036854775808'"
+      }
+     ],
+     "stored": "-9223372036854775808"
+    }
+   ],
+   "read": {
+    "type": "bigint",
+    "values": [
+     null,
+     "-9223372036854775808"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "float",
+   "create": [
+    "CREATE TABLE one (\"c\" FLOAT4 ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "real",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "float('1.5')",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1.5'"
+      }
+     ],
+     "stored": "1.5"
+    },
+    {
+     "value": "float('0.1')",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '0.1'"
+      }
+     ],
+     "stored": "0.1"
+    },
+    {
+     "value": "float('3.4028235E38')",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '3.4028235e+38'"
+      }
+     ],
+     "stored": "3.4028235e+38"
+    },
+    {
+     "value": "float('NaN')",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = 'NaN'"
+      }
+     ],
+     "stored": "NaN"
+    },
+    {
+     "value": "float('Infinity')",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = 'Infinity'"
+      }
+     ],
+     "stored": "Infinity"
+    }
+   ],
+   "read": {
+    "type": "float",
+    "values": [
+     null,
+     "1.5",
+     "0.1",
+     "3.4028235E38",
+     "NaN",
+     "Infinity"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "double",
+   "create": [
+    "CREATE TABLE one (\"c\" FLOAT8 ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "double precision",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "0.1D",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '0.1'"
+      }
+     ],
+     "stored": "0.1"
+    },
+    {
+     "value": "1.7976931348623157E308D",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1.7976931348623157e+308'"
+      }
+     ],
+     "stored": "1.7976931348623157e+308"
+    },
+    {
+     "value": "4.9E-324D",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '5e-324'"
+      }
+     ],
+     "stored": "5e-324"
+    },
+    {
+     "value": "double('NaN')",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = 'NaN'"
+      }
+     ],
+     "stored": "NaN"
+    },
+    {
+     "value": "double('-Infinity')",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '-Infinity'"
+      }
+     ],
+     "stored": "-Infinity"
+    }
+   ],
+   "read": {
+    "type": "double",
+    "values": [
+     null,
+     "0.1",
+     "1.7976931348623157E308",
+     "4.9E-324",
+     "NaN",
+     "-Infinity"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "decimal(10,2)",
+   "create": [
+    "CREATE TABLE one (\"c\" NUMERIC(10,2) ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "numeric(10,2)",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "-12345678.90",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '-12345678.90'"
+      }
+     ],
+     "stored": "-12345678.90"
+    }
+   ],
+   "read": {
+    "type": "decimal(10,2)",
+    "values": [
+     null,
+     "-12345678.90"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "decimal(38,18)",
+   "create": [
+    "CREATE TABLE one (\"c\" NUMERIC(38,18) ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "numeric(38,18)",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "12345678901234567890.123456789012345678",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '12345678901234567890.123456789012345678'"
+      }
+     ],
+     "stored": "12345678901234567890.123456789012345678"
+    }
+   ],
+   "read": {
+    "type": "decimal(38,18)",
+    "values": [
+     null,
+     "12345678901234567890.123456789012345678"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "string",
+   "create": [
+    "CREATE TABLE one (\"c\" TEXT ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "text",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "''",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = ''"
+      }
+     ],
+     "stored": ""
+    },
+    {
+     "value": "'a\\'\\\\ \\u00e9 \\U0001F600'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = 'a''\\ \u00e9 \ud83d\ude00'"
+      }
+     ],
+     "stored": "a'\\ \u00e9 \ud83d\ude00"
+    },
+    {
+     "value": "'line\\nend'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = 'line\nend'"
+      }
+     ],
+     "stored": "line\nend"
+    },
+    {
+     "value": "'nul\\0'",
+     "insert": [],
+     "error": {
+      "exception": "java.sql.BatchUpdateException",
+      "message": "Batch entry 0 INSERT INTO one (\"c\") VALUES (('nul\u0000')) was aborted: ERROR: invalid byte sequence for encoding \"UTF8\": 0x00"
+     }
+    }
+   ],
+   "read": {
+    "type": "string",
+    "values": [
+     null,
+     "",
+     "a'\\ \u00e9 \ud83d\ude00",
+     "line\nend"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "char(3)",
+   "create": [
+    "CREATE TABLE one (\"c\" TEXT ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "text",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "'ab'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = 'ab'"
+      }
+     ],
+     "stored": "ab"
+    }
+   ],
+   "read": {
+    "type": "string",
+    "values": [
+     null,
+     "ab"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "varchar(9)",
+   "create": [
+    "CREATE TABLE one (\"c\" TEXT ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "text",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "'abc'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = 'abc'"
+      }
+     ],
+     "stored": "abc"
+    }
+   ],
+   "read": {
+    "type": "string",
+    "values": [
+     null,
+     "abc"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "binary",
+   "create": [
+    "CREATE TABLE one (\"c\" BYTEA ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "bytea",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "X''",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '\\x'"
+      }
+     ],
+     "stored": "\\x"
+    },
+    {
+     "value": "X'00FF275C'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '\\x00ff275c'"
+      }
+     ],
+     "stored": "\\x00ff275c"
+    }
+   ],
+   "read": {
+    "type": "binary",
+    "values": [
+     null,
+     "",
+     "00FF275C"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "date",
+   "create": [
+    "CREATE TABLE one (\"c\" DATE ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "date",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "date'2024-02-29'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29'"
+      }
+     ],
+     "stored": "2024-02-29"
+    },
+    {
+     "value": "date'1582-10-04'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1582-10-04'"
+      }
+     ],
+     "stored": "1582-10-04"
+    },
+    {
+     "value": "date'1582-10-15'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1582-10-15'"
+      }
+     ],
+     "stored": "1582-10-15"
+    },
+    {
+     "value": "date'0001-01-01'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '0001-01-01'"
+      }
+     ],
+     "stored": "0001-01-01"
+    },
+    {
+     "value": "date'-0005-03-01'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '0006-03-01 BC'"
+      }
+     ],
+     "stored": "0006-03-01 BC"
+    },
+    {
+     "value": "date'9999-12-31'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '9999-12-31'"
+      }
+     ],
+     "stored": "9999-12-31"
+    }
+   ],
+   "read": {
+    "type": "date",
+    "values": [
+     null,
+     "2024-02-29",
+     "1582-10-04",
+     "1582-10-15",
+     "0001-01-01",
+     "-0005-03-01",
+     "9999-12-31"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "timestamp",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP WITH TIME ZONE ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp with time zone",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "timestamp'2024-02-29 12:34:56.789012'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.789012+05:30'"
+      }
+     ],
+     "stored": "2024-02-29 07:04:56.789012+00"
+    },
+    {
+     "value": "timestamp'2024-07-01 12:34:56.4'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-07-01 12:34:56.4+05:30'"
+      }
+     ],
+     "stored": "2024-07-01 07:04:56.4+00"
+    },
+    {
+     "value": "timestamp'1970-01-01 00:00:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1970-01-01 00:00:00+05:30'"
+      }
+     ],
+     "stored": "1969-12-31 18:30:00+00"
+    },
+    {
+     "value": "timestamp'2024-10-27 00:30:00Z'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-10-27 06:00:00+05:30'"
+      }
+     ],
+     "stored": "2024-10-27 00:30:00+00"
+    },
+    {
+     "value": "timestamp'2024-10-27 01:30:00Z'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-10-27 07:00:00+05:30'"
+      }
+     ],
+     "stored": "2024-10-27 01:30:00+00"
+    },
+    {
+     "value": "timestamp'1900-01-01 00:00:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1899-12-31 23:51:10+05:21:10'"
+      }
+     ],
+     "stored": "1899-12-31 18:30:00+00"
+    },
+    {
+     "value": "timestamp'0001-01-01 00:00:00Z'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '0001-01-01 06:16:56+05:53:28'"
+      }
+     ],
+     "stored": "0001-01-01 00:23:28+00"
+    }
+   ],
+   "read": {
+    "type": "timestamp",
+    "values": [
+     null,
+     "2024-02-29 12:34:56.789012",
+     "2024-07-01 12:34:56.4",
+     "1970-01-01 00:00:00",
+     "2024-10-27 06:00:00",
+     "2024-10-27 07:00:00",
+     "1900-01-01 00:00:00",
+     "0001-01-01 05:53:28"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "timestamp_ntz",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp without time zone",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "timestamp_ntz'2024-02-29 12:34:56.789012'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.789012'"
+      }
+     ],
+     "stored": "2024-02-29 12:34:56.789012"
+    },
+    {
+     "value": "timestamp_ntz'2024-03-31 02:30:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-03-31 02:30:00'"
+      }
+     ],
+     "stored": "2024-03-31 02:30:00"
+    },
+    {
+     "value": "timestamp_ntz'1582-10-10 01:02:03'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1582-10-20 01:02:03'"
+      }
+     ],
+     "stored": "1582-10-20 01:02:03"
+    },
+    {
+     "value": "timestamp_ntz'0001-01-01 00:00:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '0001-01-01 00:00:00'"
+      }
+     ],
+     "stored": "0001-01-01 00:00:00"
+    },
+    {
+     "value": "timestamp_ntz'9999-12-31 23:59:59'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '9999-12-31 23:59:59'"
+      }
+     ],
+     "stored": "9999-12-31 23:59:59"
+    }
+   ],
+   "read": {
+    "type": "timestamp",
+    "values": [
+     null,
+     "2024-02-29 12:34:56.789012",
+     "2024-03-31 02:30:00",
+     "1582-10-20 01:02:03",
+     "0001-01-01 00:00:00",
+     "9999-12-31 23:59:59"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "time(0)",
+   "create": [
+    "CREATE TABLE one (\"c\" TIME(0) ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "time(0) without time zone",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "time'12:34:56'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '12:34:56'"
+      }
+     ],
+     "stored": "12:34:56"
+    }
+   ],
+   "read": {
+    "type": "time(0)",
+    "values": [
+     null,
+     "12:34:56"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "time(6)",
+   "create": [
+    "CREATE TABLE one (\"c\" TIME(6) ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "time(6) without time zone",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "time'12:34:56.789012'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '12:34:56.789012'"
+      }
+     ],
+     "stored": "12:34:56.789012"
+    },
+    {
+     "value": "time'00:00:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '00:00:00'"
+      }
+     ],
+     "stored": "00:00:00"
+    },
+    {
+     "value": "time'23:59:59.999999'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '23:59:59.999999'"
+      }
+     ],
+     "stored": "23:59:59.999999"
+    },
+    {
+     "value": "time'01:02:03.120'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '01:02:03.12'"
+      }
+     ],
+     "stored": "01:02:03.12"
+    }
+   ],
+   "read": {
+    "type": "time(6)",
+    "values": [
+     null,
+     "12:34:56.789012",
+     "00:00:00",
+     "23:59:59.999999",
+     "01:02:03.12"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "time(9)",
+   "create": [
+    "CREATE TABLE one (\"c\" TIME(9) ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "time(6) without time zone",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "time'12:34:56.123456789'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '12:34:56.123457'"
+      }
+     ],
+     "stored": "12:34:56.123457"
+    },
+    {
+     "value": "time'23:59:59.999999999'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '24:00:00'"
+      }
+     ],
+     "stored": "24:00:00"
+    },
+    {
+     "value": "time'12:34:56.123456400'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '12:34:56.123456'"
+      }
+     ],
+     "stored": "12:34:56.123456"
+    }
+   ],
+   "read": {
+    "type": "time(6)",
+    "values": [
+     null,
+     "12:34:56.123457",
+     "23:59:59.999999999",
+     "12:34:56.123456"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "timestamp_ntz(9)",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP(9) ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp(6) without time zone",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "timestamp_ntz'2024-02-29 12:34:56.789012'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.789012'"
+      }
+     ],
+     "stored": "2024-02-29 12:34:56.789012"
+    },
+    {
+     "value": "timestamp_ntz'2024-02-29 12:34:56.123456789'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.123457'"
+      }
+     ],
+     "stored": "2024-02-29 12:34:56.123457"
+    },
+    {
+     "value": "timestamp_ntz'2024-02-29 12:34:56.123456400'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.123456'"
+      }
+     ],
+     "stored": "2024-02-29 12:34:56.123456"
+    },
+    {
+     "value": "timestamp_ntz'2024-12-31 23:59:59.999999999'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2025-01-01 00:00:00'"
+      }
+     ],
+     "stored": "2025-01-01 00:00:00"
+    },
+    {
+     "value": "timestamp_ntz'1969-12-31 23:59:59.999999999'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1970-01-01 00:00:00'"
+      }
+     ],
+     "stored": "1970-01-01 00:00:00"
+    },
+    {
+     "value": "timestamp_ntz'1900-01-01 00:00:00.000000001'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1900-01-01 00:00:00'"
+      }
+     ],
+     "stored": "1900-01-01 00:00:00"
+    },
+    {
+     "value": "timestamp_ntz'1960-01-01 00:00:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1960-01-01 00:00:00'"
+      }
+     ],
+     "stored": "1960-01-01 00:00:00"
+    },
+    {
+     "value": "timestamp_ntz'1970-01-01 00:00:00.120'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1970-01-01 00:00:00.12'"
+      }
+     ],
+     "stored": "1970-01-01 00:00:00.12"
+    }
+   ],
+   "read": {
+    "type": "timestamp",
+    "values": [
+     null,
+     "2024-02-29 12:34:56.789012",
+     "2024-02-29 12:34:56.123457",
+     "2024-02-29 12:34:56.123456",
+     "2025-01-01 00:00:00",
+     "1970-01-01 00:00:00",
+     "1900-01-01 00:00:00",
+     "1960-01-01 00:00:00",
+     "1970-01-01 00:00:00.12"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "timestamp_ltz(9)",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP(9) ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp(6) without time zone",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "timestamp_ltz'2024-02-29 12:34:56.789012'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.789012'"
+      }
+     ],
+     "stored": "2024-02-29 12:34:56.789012"
+    },
+    {
+     "value": "timestamp_ltz'2024-02-29 12:34:56.123456789'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.123457'"
+      }
+     ],
+     "stored": "2024-02-29 12:34:56.123457"
+    },
+    {
+     "value": "timestamp_ltz'2024-02-29 12:34:56.123456400'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.123456'"
+      }
+     ],
+     "stored": "2024-02-29 12:34:56.123456"
+    },
+    {
+     "value": "timestamp_ltz'2024-12-31 23:59:59.999999999'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2025-01-01 00:00:00'"
+      }
+     ],
+     "stored": "2025-01-01 00:00:00"
+    },
+    {
+     "value": "timestamp_ltz'1969-12-31 23:59:59.999999999'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1970-01-01 00:00:00'"
+      }
+     ],
+     "stored": "1970-01-01 00:00:00"
+    },
+    {
+     "value": "timestamp_ltz'1900-01-01 00:00:00.000000001'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1900-01-01 00:00:00'"
+      }
+     ],
+     "stored": "1900-01-01 00:00:00"
+    },
+    {
+     "value": "timestamp_ltz'1960-01-01 00:00:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1960-01-01 00:00:00'"
+      }
+     ],
+     "stored": "1960-01-01 00:00:00"
+    },
+    {
+     "value": "timestamp_ltz'1970-01-01 00:00:00.120'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1970-01-01 00:00:00.12'"
+      }
+     ],
+     "stored": "1970-01-01 00:00:00.12"
+    }
+   ],
+   "read": {
+    "type": "timestamp",
+    "values": [
+     null,
+     "2024-02-29 12:34:56.789012",
+     "2024-02-29 12:34:56.123457",
+     "2024-02-29 12:34:56.123456",
+     "2025-01-01 00:00:00",
+     "1970-01-01 00:00:00",
+     "1900-01-01 00:00:00",
+     "1960-01-01 00:00:00",
+     "1970-01-01 00:00:00.12"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "timestamp_ntz(7)",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP(7) ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp(6) without time zone",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "timestamp_ntz'2024-02-29 12:34:56.1234567'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.123457'"
+      }
+     ],
+     "stored": "2024-02-29 12:34:56.123457"
+    }
+   ],
+   "read": {
+    "type": "timestamp",
+    "values": [
+     null,
+     "2024-02-29 12:34:56.123457"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "array<time(6)>",
+   "create": [
+    "CREATE TABLE one (\"c\" TIME(6)[] ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "time(6) without time zone[]",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "array(time'12:34:56.789012', time'12:34:56', time'12:34:00', null)",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{12:34:56.789012,12:34:56,12:34:00,NULL}'"
+      }
+     ],
+     "stored": "{12:34:56.789012,12:34:56,12:34:00,NULL}"
+    }
+   ],
+   "read": {
+    "error": {
+     "exception": "org.apache.spark.SparkSQLException",
+     "message": "[COLUMN_ARRAY_ELEMENT_TYPE_MISMATCH] Some values in field 0 are incompatible with the column array type. Expected type \"ARRAY<TIMESTAMP>\". SQLSTATE: 0A000"
+    }
+   }
+  },
+  {
+   "legacy": false,
+   "type": "array<time(9)>",
+   "create": [
+    "CREATE TABLE one (\"c\" TIME(9)[] ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "time(6) without time zone[]",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "array(time'12:34:56.123456789', time'23:59:59.999999999', time'01:02:03.120', time'00:00:00.000000400', null)",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{12:34:56.123457,24:00:00,01:02:03.12,00:00:00,NULL}'"
+      }
+     ],
+     "stored": "{12:34:56.123457,24:00:00,01:02:03.12,00:00:00,NULL}"
+    }
+   ],
+   "read": {
+    "error": {
+     "exception": "org.apache.spark.SparkSQLException",
+     "message": "[COLUMN_ARRAY_ELEMENT_TYPE_MISMATCH] Some values in field 0 are incompatible with the column array type. Expected type \"ARRAY<TIMESTAMP>\". SQLSTATE: 0A000"
+    }
+   }
+  },
+  {
+   "legacy": false,
+   "type": "array<timestamp_ntz(9)>",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP(9)[] ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp(6) without time zone[]",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "array(timestamp_ntz'2024-02-29 12:34:56.123456789', timestamp_ntz'2024-02-29 12:34:56', null)",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{\"2024-02-29 12:34:56.123457\",\"2024-02-29 12:34:56\",NULL}'"
+      }
+     ],
+     "stored": "{\"2024-02-29 12:34:56.123457\",\"2024-02-29 12:34:56\",NULL}"
+    },
+    {
+     "value": "array(timestamp_ntz'2024-12-31 23:59:59.999999999', timestamp_ntz'1900-01-01 00:00:00.120')",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{\"2025-01-01 00:00:00\",\"1900-01-01 00:00:00.12\"}'"
+      }
+     ],
+     "stored": "{\"2025-01-01 00:00:00\",\"1900-01-01 00:00:00.12\"}"
+    },
+    {
+     "value": "array(timestamp_ntz'2024-02-29 12:34:56.000000400', timestamp_ntz'2024-02-29 12:34:00')",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{\"2024-02-29 12:34:56\",\"2024-02-29 12:34:00\"}'"
+      }
+     ],
+     "stored": "{\"2024-02-29 12:34:56\",\"2024-02-29 12:34:00\"}"
+    }
+   ],
+   "read": {
+    "type": "array<timestamp>",
+    "values": [
+     null,
+     "[2024-02-29 12:34:56.123457, 2024-02-29 12:34:56, null]",
+     "[2025-01-01 00:00:00, 1900-01-01 00:00:00.12]",
+     "[2024-02-29 12:34:56, 2024-02-29 12:34:00]"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "array<timestamp_ltz(9)>",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP(9)[] ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp(6) without time zone[]",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "array(timestamp_ltz'2024-02-29 12:34:56.123456789', timestamp_ltz'2024-02-29 12:34:56', null)",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{\"2024-02-29 07:04:56.123457\",\"2024-02-29 07:04:56\",NULL}'"
+      }
+     ],
+     "stored": "{\"2024-02-29 07:04:56.123457\",\"2024-02-29 07:04:56\",NULL}"
+    },
+    {
+     "value": "array(timestamp_ltz'2024-12-31 23:59:59.999999999', timestamp_ltz'1900-01-01 00:00:00.120')",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{\"2024-12-31 18:30:00\",\"1899-12-31 18:38:50.12\"}'"
+      }
+     ],
+     "stored": "{\"2024-12-31 18:30:00\",\"1899-12-31 18:38:50.12\"}"
+    },
+    {
+     "value": "array(timestamp_ltz'2024-02-29 12:34:56.000000400', timestamp_ltz'2024-02-29 12:34:00')",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{\"2024-02-29 07:04:56\",\"2024-02-29 07:04:00\"}'"
+      }
+     ],
+     "stored": "{\"2024-02-29 07:04:56\",\"2024-02-29 07:04:00\"}"
+    }
+   ],
+   "read": {
+    "type": "array<timestamp>",
+    "values": [
+     null,
+     "[2024-02-29 07:04:56.123457, 2024-02-29 07:04:56, null]",
+     "[2024-12-31 18:30:00, 1899-12-31 18:38:50.12]",
+     "[2024-02-29 07:04:56, 2024-02-29 07:04:00]"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "array<boolean>",
+   "create": [
+    "CREATE TABLE one (\"c\" BOOLEAN[] ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "boolean[]",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "array(true, null)",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{t,NULL}'"
+      }
+     ],
+     "stored": "{t,NULL}"
+    }
+   ],
+   "read": {
+    "type": "array<boolean>",
+    "values": [
+     null,
+     "[true, null]"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "array<tinyint>",
+   "create": [
+    "CREATE TABLE one (\"c\" SMALLINT[] ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "smallint[]",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "array(1Y, null)",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{1,NULL}'"
+      }
+     ],
+     "stored": "{1,NULL}"
+    }
+   ],
+   "read": {
+    "type": "array<smallint>",
+    "values": [
+     null,
+     "[1, null]"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "array<smallint>",
+   "create": [
+    "CREATE TABLE one (\"c\" SMALLINT[] ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "smallint[]",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "array(1S, null)",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{1,NULL}'"
+      }
+     ],
+     "stored": "{1,NULL}"
+    }
+   ],
+   "read": {
+    "type": "array<smallint>",
+    "values": [
+     null,
+     "[1, null]"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "array<int>",
+   "create": [
+    "CREATE TABLE one (\"c\" INTEGER[] ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "integer[]",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "array(1, null)",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{1,NULL}'"
+      }
+     ],
+     "stored": "{1,NULL}"
+    },
+    {
+     "value": "array()",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{}'"
+      }
+     ],
+     "stored": "{}"
+    }
+   ],
+   "read": {
+    "type": "array<int>",
+    "values": [
+     null,
+     "[1, null]",
+     "[]"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "array<bigint>",
+   "create": [
+    "CREATE TABLE one (\"c\" BIGINT[] ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "bigint[]",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "array(1L, null)",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{1,NULL}'"
+      }
+     ],
+     "stored": "{1,NULL}"
+    }
+   ],
+   "read": {
+    "type": "array<bigint>",
+    "values": [
+     null,
+     "[1, null]"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "array<float>",
+   "create": [
+    "CREATE TABLE one (\"c\" FLOAT4[] ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "real[]",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "array(float('0.1'), float('NaN'), null)",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{0.1,NaN,NULL}'"
+      }
+     ],
+     "stored": "{0.1,NaN,NULL}"
+    }
+   ],
+   "read": {
+    "type": "array<float>",
+    "values": [
+     null,
+     "[0.1, NaN, null]"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "array<double>",
+   "create": [
+    "CREATE TABLE one (\"c\" FLOAT8[] ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "double precision[]",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "array(0.1D, double('Infinity'), null)",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{0.1,Infinity,NULL}'"
+      }
+     ],
+     "stored": "{0.1,Infinity,NULL}"
+    }
+   ],
+   "read": {
+    "type": "array<double>",
+    "values": [
+     null,
+     "[0.1, Infinity, null]"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "array<decimal(10,2)>",
+   "create": [
+    "CREATE TABLE one (\"c\" NUMERIC(10,2)[] ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "numeric(10,2)[]",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "array(1.50, null)",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{1.50,NULL}'"
+      }
+     ],
+     "stored": "{1.50,NULL}"
+    }
+   ],
+   "read": {
+    "type": "array<decimal(10,2)>",
+    "values": [
+     null,
+     "[1.50, null]"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "array<string>",
+   "create": [
+    "CREATE TABLE one (\"c\" TEXT[] ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "text[]",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "array('a\\\"b\\\\', 'NULL', '', ' x', null)",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{\"a\\\"b\\\\\",\"NULL\",\"\",\" x\",NULL}'"
+      }
+     ],
+     "stored": "{\"a\\\"b\\\\\",\"NULL\",\"\",\" x\",NULL}"
+    }
+   ],
+   "read": {
+    "type": "array<string>",
+    "values": [
+     null,
+     "[a\"b\\, NULL, ,  x, null]"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "array<binary>",
+   "create": [
+    "CREATE TABLE one (\"c\" BYTEA[] ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "bytea[]",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "array(X'00FF', null)",
+     "insert": [],
+     "error": {
+      "exception": "java.lang.UnsupportedOperationException",
+      "message": "byte[] nested inside Object[]"
+     }
+    }
+   ],
+   "read": {
+    "type": "array<binary>",
+    "values": [
+     null
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "array<date>",
+   "create": [
+    "CREATE TABLE one (\"c\" DATE[] ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "date[]",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "array(date'2024-02-29', null)",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{2024-02-29,NULL}'"
+      }
+     ],
+     "stored": "{2024-02-29,NULL}"
+    }
+   ],
+   "read": {
+    "type": "array<date>",
+    "values": [
+     null,
+     "[2024-02-29, null]"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "array<timestamp>",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP WITH TIME ZONE[] ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp with time zone[]",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "array(timestamp'2024-02-29 12:34:56.789012', null)",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{\"2024-02-29 12:34:56.789012+05:30\",NULL}'"
+      }
+     ],
+     "stored": "{\"2024-02-29 07:04:56.789012+00\",NULL}"
+    }
+   ],
+   "read": {
+    "type": "array<timestamp>",
+    "values": [
+     null,
+     "[2024-02-29 12:34:56.789012, null]"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "array<timestamp_ntz>",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP[] ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp without time zone[]",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "array(timestamp_ntz'2024-02-29 12:34:56.789012', null)",
+     "insert": [],
+     "error": {
+      "exception": "org.apache.spark.SparkException",
+      "message": "java.lang.NullPointerException: Cannot invoke \"java.time.LocalDateTime.getYear()\" because \"dateTime\" is null"
+     }
+    }
+   ],
+   "read": {
+    "type": "array<timestamp>",
+    "values": [
+     null
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "array<array<int>>",
+   "create": [
+    "CREATE TABLE one (\"c\" INTEGER[][] ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "integer[]",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "array(array(1, 2), array(3, null))",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{{1,2},{3,NULL}}'"
+      }
+     ],
+     "stored": "{{1,2},{3,NULL}}"
+    },
+    {
+     "value": "array(array(1), array(2, 3))",
+     "insert": [],
+     "error": {
+      "exception": "java.sql.BatchUpdateException",
+      "message": "Batch entry 0 INSERT INTO one (\"c\") VALUES (('{{\"1\"},{\"2\",\"3\"}}')) was aborted: ERROR: malformed array literal: \"{{\"1\"},{\"2\",\"3\"}}\""
+     }
+    }
+   ],
+   "read": {
+    "type": "array<array<int>>",
+    "values": [
+     null,
+     "[[1, 2], [3, null]]"
+    ]
+   }
+  },
+  {
+   "legacy": false,
+   "type": "map<string,int>",
+   "error": {
+    "class": "_LEGACY_ERROR_TEMP_2082",
+    "sqlstate": null
+   }
+  },
+  {
+   "legacy": false,
+   "type": "struct<a:int>",
+   "error": {
+    "class": "_LEGACY_ERROR_TEMP_2082",
+    "sqlstate": null
+   }
+  },
+  {
+   "legacy": false,
+   "type": "interval year to month",
+   "error": {
+    "class": "UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE",
+    "sqlstate": "0A000"
+   }
+  },
+  {
+   "legacy": false,
+   "type": "interval day to second",
+   "error": {
+    "class": "UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE",
+    "sqlstate": "0A000"
+   }
+  },
+  {
+   "legacy": false,
+   "type": "variant",
+   "error": {
+    "class": "UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE",
+    "sqlstate": "0A000"
+   }
+  },
+  {
+   "legacy": false,
+   "type": "void",
+   "error": {
+    "class": "_LEGACY_ERROR_TEMP_2082",
+    "sqlstate": null
+   }
+  },
+  {
+   "legacy": true,
+   "type": "timestamp",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp without time zone",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "timestamp'2024-02-29 12:34:56.789012'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.789012'"
+      }
+     ],
+     "stored": "2024-02-29 12:34:56.789012"
+    },
+    {
+     "value": "timestamp'2024-07-01 12:34:56.4'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-07-01 12:34:56.4'"
+      }
+     ],
+     "stored": "2024-07-01 12:34:56.4"
+    },
+    {
+     "value": "timestamp'1970-01-01 00:00:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1970-01-01 00:00:00'"
+      }
+     ],
+     "stored": "1970-01-01 00:00:00"
+    },
+    {
+     "value": "timestamp'2024-10-27 00:30:00Z'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-10-27 06:00:00'"
+      }
+     ],
+     "stored": "2024-10-27 06:00:00"
+    },
+    {
+     "value": "timestamp'2024-10-27 01:30:00Z'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-10-27 07:00:00'"
+      }
+     ],
+     "stored": "2024-10-27 07:00:00"
+    },
+    {
+     "value": "timestamp'1900-01-01 00:00:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1900-01-01 00:00:00'"
+      }
+     ],
+     "stored": "1900-01-01 00:00:00"
+    },
+    {
+     "value": "timestamp'0001-01-01 00:00:00Z'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '0001-01-01 05:53:28'"
+      }
+     ],
+     "stored": "0001-01-01 05:53:28"
+    }
+   ],
+   "read": {
+    "type": "timestamp",
+    "values": [
+     null,
+     "2024-02-29 12:34:56.789012",
+     "2024-07-01 12:34:56.4",
+     "1970-01-01 00:00:00",
+     "2024-10-27 06:00:00",
+     "2024-10-27 07:00:00",
+     "1900-01-01 00:00:00",
+     "0001-01-01 05:53:28"
+    ]
+   }
+  },
+  {
+   "legacy": true,
+   "type": "timestamp_ntz",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp without time zone",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "timestamp_ntz'2024-02-29 12:34:56.789012'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.789012'"
+      }
+     ],
+     "stored": "2024-02-29 12:34:56.789012"
+    },
+    {
+     "value": "timestamp_ntz'2024-03-31 02:30:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-03-31 02:30:00'"
+      }
+     ],
+     "stored": "2024-03-31 02:30:00"
+    },
+    {
+     "value": "timestamp_ntz'1582-10-10 01:02:03'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1582-10-20 01:02:03'"
+      }
+     ],
+     "stored": "1582-10-20 01:02:03"
+    },
+    {
+     "value": "timestamp_ntz'0001-01-01 00:00:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '0001-01-01 00:00:00'"
+      }
+     ],
+     "stored": "0001-01-01 00:00:00"
+    },
+    {
+     "value": "timestamp_ntz'9999-12-31 23:59:59'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '9999-12-31 23:59:59'"
+      }
+     ],
+     "stored": "9999-12-31 23:59:59"
+    }
+   ],
+   "read": {
+    "type": "timestamp",
+    "values": [
+     null,
+     "2024-02-29 12:34:56.789012",
+     "2024-03-31 02:30:00",
+     "1582-10-20 01:02:03",
+     "0001-01-01 00:00:00",
+     "9999-12-31 23:59:59"
+    ]
+   }
+  },
+  {
+   "legacy": true,
+   "type": "timestamp_ntz(9)",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP(9) ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp(6) without time zone",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "timestamp_ntz'2024-02-29 12:34:56.789012'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.789012'"
+      }
+     ],
+     "stored": "2024-02-29 12:34:56.789012"
+    },
+    {
+     "value": "timestamp_ntz'2024-02-29 12:34:56.123456789'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.123457'"
+      }
+     ],
+     "stored": "2024-02-29 12:34:56.123457"
+    },
+    {
+     "value": "timestamp_ntz'2024-02-29 12:34:56.123456400'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.123456'"
+      }
+     ],
+     "stored": "2024-02-29 12:34:56.123456"
+    },
+    {
+     "value": "timestamp_ntz'2024-12-31 23:59:59.999999999'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2025-01-01 00:00:00'"
+      }
+     ],
+     "stored": "2025-01-01 00:00:00"
+    },
+    {
+     "value": "timestamp_ntz'1969-12-31 23:59:59.999999999'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1970-01-01 00:00:00'"
+      }
+     ],
+     "stored": "1970-01-01 00:00:00"
+    },
+    {
+     "value": "timestamp_ntz'1900-01-01 00:00:00.000000001'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1900-01-01 00:00:00'"
+      }
+     ],
+     "stored": "1900-01-01 00:00:00"
+    },
+    {
+     "value": "timestamp_ntz'1960-01-01 00:00:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1960-01-01 00:00:00'"
+      }
+     ],
+     "stored": "1960-01-01 00:00:00"
+    },
+    {
+     "value": "timestamp_ntz'1970-01-01 00:00:00.120'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1970-01-01 00:00:00.12'"
+      }
+     ],
+     "stored": "1970-01-01 00:00:00.12"
+    }
+   ],
+   "read": {
+    "type": "timestamp",
+    "values": [
+     null,
+     "2024-02-29 12:34:56.789012",
+     "2024-02-29 12:34:56.123457",
+     "2024-02-29 12:34:56.123456",
+     "2025-01-01 00:00:00",
+     "1970-01-01 00:00:00",
+     "1900-01-01 00:00:00",
+     "1960-01-01 00:00:00",
+     "1970-01-01 00:00:00.12"
+    ]
+   }
+  },
+  {
+   "legacy": true,
+   "type": "timestamp_ltz(9)",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP(9) ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp(6) without time zone",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "timestamp_ltz'2024-02-29 12:34:56.789012'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.789012'"
+      }
+     ],
+     "stored": "2024-02-29 12:34:56.789012"
+    },
+    {
+     "value": "timestamp_ltz'2024-02-29 12:34:56.123456789'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.123457'"
+      }
+     ],
+     "stored": "2024-02-29 12:34:56.123457"
+    },
+    {
+     "value": "timestamp_ltz'2024-02-29 12:34:56.123456400'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.123456'"
+      }
+     ],
+     "stored": "2024-02-29 12:34:56.123456"
+    },
+    {
+     "value": "timestamp_ltz'2024-12-31 23:59:59.999999999'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2025-01-01 00:00:00'"
+      }
+     ],
+     "stored": "2025-01-01 00:00:00"
+    },
+    {
+     "value": "timestamp_ltz'1969-12-31 23:59:59.999999999'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1970-01-01 00:00:00'"
+      }
+     ],
+     "stored": "1970-01-01 00:00:00"
+    },
+    {
+     "value": "timestamp_ltz'1900-01-01 00:00:00.000000001'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1900-01-01 00:00:00'"
+      }
+     ],
+     "stored": "1900-01-01 00:00:00"
+    },
+    {
+     "value": "timestamp_ltz'1960-01-01 00:00:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1960-01-01 00:00:00'"
+      }
+     ],
+     "stored": "1960-01-01 00:00:00"
+    },
+    {
+     "value": "timestamp_ltz'1970-01-01 00:00:00.120'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1970-01-01 00:00:00.12'"
+      }
+     ],
+     "stored": "1970-01-01 00:00:00.12"
+    }
+   ],
+   "read": {
+    "type": "timestamp",
+    "values": [
+     null,
+     "2024-02-29 12:34:56.789012",
+     "2024-02-29 12:34:56.123457",
+     "2024-02-29 12:34:56.123456",
+     "2025-01-01 00:00:00",
+     "1970-01-01 00:00:00",
+     "1900-01-01 00:00:00",
+     "1960-01-01 00:00:00",
+     "1970-01-01 00:00:00.12"
+    ]
+   }
+  },
+  {
+   "legacy": true,
+   "type": "timestamp_ntz(7)",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP(7) ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp(6) without time zone",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "timestamp_ntz'2024-02-29 12:34:56.1234567'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.123457'"
+      }
+     ],
+     "stored": "2024-02-29 12:34:56.123457"
+    }
+   ],
+   "read": {
+    "type": "timestamp",
+    "values": [
+     null,
+     "2024-02-29 12:34:56.123457"
+    ]
+   }
+  },
+  {
+   "legacy": true,
+   "type": "array<timestamp_ntz(9)>",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP(9)[] ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp(6) without time zone[]",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "array(timestamp_ntz'2024-02-29 12:34:56.123456789', timestamp_ntz'2024-02-29 12:34:56', null)",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{\"2024-02-29 12:34:56.123457\",\"2024-02-29 12:34:56\",NULL}'"
+      }
+     ],
+     "stored": "{\"2024-02-29 12:34:56.123457\",\"2024-02-29 12:34:56\",NULL}"
+    },
+    {
+     "value": "array(timestamp_ntz'2024-12-31 23:59:59.999999999', timestamp_ntz'1900-01-01 00:00:00.120')",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{\"2025-01-01 00:00:00\",\"1900-01-01 00:00:00.12\"}'"
+      }
+     ],
+     "stored": "{\"2025-01-01 00:00:00\",\"1900-01-01 00:00:00.12\"}"
+    },
+    {
+     "value": "array(timestamp_ntz'2024-02-29 12:34:56.000000400', timestamp_ntz'2024-02-29 12:34:00')",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{\"2024-02-29 12:34:56\",\"2024-02-29 12:34:00\"}'"
+      }
+     ],
+     "stored": "{\"2024-02-29 12:34:56\",\"2024-02-29 12:34:00\"}"
+    }
+   ],
+   "read": {
+    "type": "array<timestamp>",
+    "values": [
+     null,
+     "[2024-02-29 12:34:56.123457, 2024-02-29 12:34:56, null]",
+     "[2025-01-01 00:00:00, 1900-01-01 00:00:00.12]",
+     "[2024-02-29 12:34:56, 2024-02-29 12:34:00]"
+    ]
+   }
+  },
+  {
+   "legacy": true,
+   "type": "array<timestamp_ltz(9)>",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP(9)[] ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp(6) without time zone[]",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "array(timestamp_ltz'2024-02-29 12:34:56.123456789', timestamp_ltz'2024-02-29 12:34:56', null)",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{\"2024-02-29 07:04:56.123457\",\"2024-02-29 07:04:56\",NULL}'"
+      }
+     ],
+     "stored": "{\"2024-02-29 07:04:56.123457\",\"2024-02-29 07:04:56\",NULL}"
+    },
+    {
+     "value": "array(timestamp_ltz'2024-12-31 23:59:59.999999999', timestamp_ltz'1900-01-01 00:00:00.120')",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{\"2024-12-31 18:30:00\",\"1899-12-31 18:38:50.12\"}'"
+      }
+     ],
+     "stored": "{\"2024-12-31 18:30:00\",\"1899-12-31 18:38:50.12\"}"
+    },
+    {
+     "value": "array(timestamp_ltz'2024-02-29 12:34:56.000000400', timestamp_ltz'2024-02-29 12:34:00')",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{\"2024-02-29 07:04:56\",\"2024-02-29 07:04:00\"}'"
+      }
+     ],
+     "stored": "{\"2024-02-29 07:04:56\",\"2024-02-29 07:04:00\"}"
+    }
+   ],
+   "read": {
+    "type": "array<timestamp>",
+    "values": [
+     null,
+     "[2024-02-29 07:04:56.123457, 2024-02-29 07:04:56, null]",
+     "[2024-12-31 18:30:00, 1899-12-31 18:38:50.12]",
+     "[2024-02-29 07:04:56, 2024-02-29 07:04:00]"
+    ]
+   }
+  },
+  {
+   "legacy": true,
+   "type": "array<timestamp>",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP[] ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp without time zone[]",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "array(timestamp'2024-02-29 12:34:56.789012', null)",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '{\"2024-02-29 12:34:56.789012\",NULL}'"
+      }
+     ],
+     "stored": "{\"2024-02-29 12:34:56.789012\",NULL}"
+    }
+   ],
+   "read": {
+    "type": "array<timestamp>",
+    "values": [
+     null,
+     "[2024-02-29 12:34:56.789012, null]"
+    ]
+   }
+  },
+  {
+   "legacy": true,
+   "type": "array<timestamp_ntz>",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP[] ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp without time zone[]",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "array(timestamp_ntz'2024-02-29 12:34:56.789012', null)",
+     "insert": [],
+     "error": {
+      "exception": "org.apache.spark.SparkException",
+      "message": "java.lang.NullPointerException: Cannot invoke \"java.time.LocalDateTime.getYear()\" because \"dateTime\" is null"
+     }
+    }
+   ],
+   "read": {
+    "type": "array<timestamp>",
+    "values": [
+     null
+    ]
+   }
+  }
+ ],
+ "zones": [
+  {
+   "zone": "UTC",
+   "type": "date",
+   "create": [
+    "CREATE TABLE one (\"c\" DATE ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "date",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "date'2024-02-29'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29'"
+      }
+     ],
+     "stored": "2024-02-29"
+    },
+    {
+     "value": "date'1582-10-04'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1582-10-04'"
+      }
+     ],
+     "stored": "1582-10-04"
+    },
+    {
+     "value": "date'1582-10-15'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1582-10-15'"
+      }
+     ],
+     "stored": "1582-10-15"
+    },
+    {
+     "value": "date'0001-01-01'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '0001-01-01'"
+      }
+     ],
+     "stored": "0001-01-01"
+    },
+    {
+     "value": "date'-0005-03-01'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '0006-03-01 BC'"
+      }
+     ],
+     "stored": "0006-03-01 BC"
+    },
+    {
+     "value": "date'9999-12-31'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '9999-12-31'"
+      }
+     ],
+     "stored": "9999-12-31"
+    }
+   ],
+   "read": {
+    "type": "date",
+    "values": [
+     null,
+     "2024-02-29",
+     "1582-10-04",
+     "1582-10-15",
+     "0001-01-01",
+     "-0005-03-01",
+     "9999-12-31"
+    ]
+   }
+  },
+  {
+   "zone": "UTC",
+   "type": "timestamp",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP WITH TIME ZONE ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp with time zone",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "timestamp'2024-02-29 12:34:56.789012'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.789012+00'"
+      }
+     ],
+     "stored": "2024-02-29 12:34:56.789012+00"
+    },
+    {
+     "value": "timestamp'2024-07-01 12:34:56.4'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-07-01 12:34:56.4+00'"
+      }
+     ],
+     "stored": "2024-07-01 12:34:56.4+00"
+    },
+    {
+     "value": "timestamp'1970-01-01 00:00:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1970-01-01 00:00:00+00'"
+      }
+     ],
+     "stored": "1970-01-01 00:00:00+00"
+    },
+    {
+     "value": "timestamp'2024-10-27 00:30:00Z'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-10-27 00:30:00+00'"
+      }
+     ],
+     "stored": "2024-10-27 00:30:00+00"
+    },
+    {
+     "value": "timestamp'2024-10-27 01:30:00Z'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-10-27 01:30:00+00'"
+      }
+     ],
+     "stored": "2024-10-27 01:30:00+00"
+    },
+    {
+     "value": "timestamp'1900-01-01 00:00:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1900-01-01 00:00:00+00'"
+      }
+     ],
+     "stored": "1900-01-01 00:00:00+00"
+    },
+    {
+     "value": "timestamp'0001-01-01 00:00:00Z'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '0001-01-01 00:00:00+00'"
+      }
+     ],
+     "stored": "0001-01-01 00:00:00+00"
+    }
+   ],
+   "read": {
+    "type": "timestamp",
+    "values": [
+     null,
+     "2024-02-29 12:34:56.789012",
+     "2024-07-01 12:34:56.4",
+     "1970-01-01 00:00:00",
+     "2024-10-27 00:30:00",
+     "2024-10-27 01:30:00",
+     "1900-01-01 00:00:00",
+     "0001-01-01 00:00:00"
+    ]
+   }
+  },
+  {
+   "zone": "UTC",
+   "type": "timestamp_ntz",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp without time zone",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "timestamp_ntz'2024-02-29 12:34:56.789012'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.789012'"
+      }
+     ],
+     "stored": "2024-02-29 12:34:56.789012"
+    },
+    {
+     "value": "timestamp_ntz'2024-03-31 02:30:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-03-31 02:30:00'"
+      }
+     ],
+     "stored": "2024-03-31 02:30:00"
+    },
+    {
+     "value": "timestamp_ntz'1582-10-10 01:02:03'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1582-10-20 01:02:03'"
+      }
+     ],
+     "stored": "1582-10-20 01:02:03"
+    },
+    {
+     "value": "timestamp_ntz'0001-01-01 00:00:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '0001-01-01 00:00:00'"
+      }
+     ],
+     "stored": "0001-01-01 00:00:00"
+    },
+    {
+     "value": "timestamp_ntz'9999-12-31 23:59:59'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '9999-12-31 23:59:59'"
+      }
+     ],
+     "stored": "9999-12-31 23:59:59"
+    }
+   ],
+   "read": {
+    "type": "timestamp",
+    "values": [
+     null,
+     "2024-02-29 12:34:56.789012",
+     "2024-03-31 02:30:00",
+     "1582-10-20 01:02:03",
+     "0001-01-01 00:00:00",
+     "9999-12-31 23:59:59"
+    ]
+   }
+  },
+  {
+   "zone": "Europe/Berlin",
+   "type": "date",
+   "create": [
+    "CREATE TABLE one (\"c\" DATE ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "date",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "date'2024-02-29'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29'"
+      }
+     ],
+     "stored": "2024-02-29"
+    },
+    {
+     "value": "date'1582-10-04'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1582-10-04'"
+      }
+     ],
+     "stored": "1582-10-04"
+    },
+    {
+     "value": "date'1582-10-15'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1582-10-15'"
+      }
+     ],
+     "stored": "1582-10-15"
+    },
+    {
+     "value": "date'0001-01-01'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '0001-01-01'"
+      }
+     ],
+     "stored": "0001-01-01"
+    },
+    {
+     "value": "date'-0005-03-01'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '0006-03-01 BC'"
+      }
+     ],
+     "stored": "0006-03-01 BC"
+    },
+    {
+     "value": "date'9999-12-31'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '9999-12-31'"
+      }
+     ],
+     "stored": "9999-12-31"
+    }
+   ],
+   "read": {
+    "type": "date",
+    "values": [
+     null,
+     "2024-02-29",
+     "1582-10-04",
+     "1582-10-15",
+     "0001-01-01",
+     "-0005-03-01",
+     "9999-12-31"
+    ]
+   }
+  },
+  {
+   "zone": "Europe/Berlin",
+   "type": "timestamp",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP WITH TIME ZONE ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp with time zone",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "timestamp'2024-02-29 12:34:56.789012'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.789012+01'"
+      }
+     ],
+     "stored": "2024-02-29 11:34:56.789012+00"
+    },
+    {
+     "value": "timestamp'2024-07-01 12:34:56.4'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-07-01 12:34:56.4+02'"
+      }
+     ],
+     "stored": "2024-07-01 10:34:56.4+00"
+    },
+    {
+     "value": "timestamp'1970-01-01 00:00:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1970-01-01 00:00:00+01'"
+      }
+     ],
+     "stored": "1969-12-31 23:00:00+00"
+    },
+    {
+     "value": "timestamp'2024-10-27 00:30:00Z'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-10-27 02:30:00+02'"
+      }
+     ],
+     "stored": "2024-10-27 00:30:00+00"
+    },
+    {
+     "value": "timestamp'2024-10-27 01:30:00Z'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-10-27 02:30:00+01'"
+      }
+     ],
+     "stored": "2024-10-27 01:30:00+00"
+    },
+    {
+     "value": "timestamp'1900-01-01 00:00:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1900-01-01 00:00:00+01'"
+      }
+     ],
+     "stored": "1899-12-31 23:00:00+00"
+    },
+    {
+     "value": "timestamp'0001-01-01 00:00:00Z'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '0001-01-01 00:46:56+00:53:28'"
+      }
+     ],
+     "stored": "0001-12-31 23:53:28+00 BC"
+    }
+   ],
+   "read": {
+    "type": "timestamp",
+    "values": [
+     null,
+     "2024-02-29 12:34:56.789012",
+     "2024-07-01 12:34:56.4",
+     "1970-01-01 00:00:00",
+     "2024-10-27 02:30:00",
+     "2024-10-27 02:30:00",
+     "1900-01-01 00:00:00",
+     "0001-01-01 00:53:28"
+    ]
+   }
+  },
+  {
+   "zone": "Europe/Berlin",
+   "type": "timestamp_ntz",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp without time zone",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "timestamp_ntz'2024-02-29 12:34:56.789012'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.789012'"
+      }
+     ],
+     "stored": "2024-02-29 12:34:56.789012"
+    },
+    {
+     "value": "timestamp_ntz'2024-03-31 02:30:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-03-31 03:30:00'"
+      }
+     ],
+     "stored": "2024-03-31 03:30:00"
+    },
+    {
+     "value": "timestamp_ntz'1582-10-10 01:02:03'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1582-10-20 01:02:03'"
+      }
+     ],
+     "stored": "1582-10-20 01:02:03"
+    },
+    {
+     "value": "timestamp_ntz'0001-01-01 00:00:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '0001-01-01 00:00:00'"
+      }
+     ],
+     "stored": "0001-01-01 00:00:00"
+    },
+    {
+     "value": "timestamp_ntz'9999-12-31 23:59:59'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '9999-12-31 23:59:59'"
+      }
+     ],
+     "stored": "9999-12-31 23:59:59"
+    }
+   ],
+   "read": {
+    "type": "timestamp",
+    "values": [
+     null,
+     "2024-02-29 12:34:56.789012",
+     "2024-03-31 03:30:00",
+     "1582-10-20 01:02:03",
+     "0001-01-01 00:00:00",
+     "9999-12-31 23:59:59"
+    ]
+   }
+  },
+  {
+   "zone": "America/New_York",
+   "type": "date",
+   "create": [
+    "CREATE TABLE one (\"c\" DATE ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "date",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "date'2024-02-29'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29'"
+      }
+     ],
+     "stored": "2024-02-29"
+    },
+    {
+     "value": "date'1582-10-04'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1582-10-04'"
+      }
+     ],
+     "stored": "1582-10-04"
+    },
+    {
+     "value": "date'1582-10-15'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1582-10-15'"
+      }
+     ],
+     "stored": "1582-10-15"
+    },
+    {
+     "value": "date'0001-01-01'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '0001-01-01'"
+      }
+     ],
+     "stored": "0001-01-01"
+    },
+    {
+     "value": "date'-0005-03-01'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '0006-03-01 BC'"
+      }
+     ],
+     "stored": "0006-03-01 BC"
+    },
+    {
+     "value": "date'9999-12-31'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '9999-12-31'"
+      }
+     ],
+     "stored": "9999-12-31"
+    }
+   ],
+   "read": {
+    "type": "date",
+    "values": [
+     null,
+     "2024-02-29",
+     "1582-10-04",
+     "1582-10-15",
+     "0001-01-01",
+     "-0005-03-01",
+     "9999-12-31"
+    ]
+   }
+  },
+  {
+   "zone": "America/New_York",
+   "type": "timestamp",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP WITH TIME ZONE ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp with time zone",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "timestamp'2024-02-29 12:34:56.789012'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.789012-05'"
+      }
+     ],
+     "stored": "2024-02-29 17:34:56.789012+00"
+    },
+    {
+     "value": "timestamp'2024-07-01 12:34:56.4'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-07-01 12:34:56.4-04'"
+      }
+     ],
+     "stored": "2024-07-01 16:34:56.4+00"
+    },
+    {
+     "value": "timestamp'1970-01-01 00:00:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1970-01-01 00:00:00-05'"
+      }
+     ],
+     "stored": "1970-01-01 05:00:00+00"
+    },
+    {
+     "value": "timestamp'2024-10-27 00:30:00Z'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-10-26 20:30:00-04'"
+      }
+     ],
+     "stored": "2024-10-27 00:30:00+00"
+    },
+    {
+     "value": "timestamp'2024-10-27 01:30:00Z'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-10-26 21:30:00-04'"
+      }
+     ],
+     "stored": "2024-10-27 01:30:00+00"
+    },
+    {
+     "value": "timestamp'1900-01-01 00:00:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1900-01-01 00:00:00-05'"
+      }
+     ],
+     "stored": "1900-01-01 05:00:00+00"
+    },
+    {
+     "value": "timestamp'0001-01-01 00:00:00Z'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '0001-12-31 19:07:56-04:56:02 BC'"
+      }
+     ],
+     "stored": "0001-01-01 00:03:58+00"
+    }
+   ],
+   "read": {
+    "type": "timestamp",
+    "values": [
+     null,
+     "2024-02-29 12:34:56.789012",
+     "2024-07-01 12:34:56.4",
+     "1970-01-01 00:00:00",
+     "2024-10-26 20:30:00",
+     "2024-10-26 21:30:00",
+     "1900-01-01 00:00:00",
+     "0000-12-31 19:03:58"
+    ]
+   }
+  },
+  {
+   "zone": "America/New_York",
+   "type": "timestamp_ntz",
+   "create": [
+    "CREATE TABLE one (\"c\" TIMESTAMP ) "
+   ],
+   "column": {
+    "name": "c",
+    "type": "timestamp without time zone",
+    "not_null": false
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = NULL"
+      }
+     ],
+     "stored": null
+    },
+    {
+     "value": "timestamp_ntz'2024-02-29 12:34:56.789012'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-02-29 12:34:56.789012'"
+      }
+     ],
+     "stored": "2024-02-29 12:34:56.789012"
+    },
+    {
+     "value": "timestamp_ntz'2024-03-31 02:30:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '2024-03-31 02:30:00'"
+      }
+     ],
+     "stored": "2024-03-31 02:30:00"
+    },
+    {
+     "value": "timestamp_ntz'1582-10-10 01:02:03'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '1582-10-20 01:02:03'"
+      }
+     ],
+     "stored": "1582-10-20 01:02:03"
+    },
+    {
+     "value": "timestamp_ntz'0001-01-01 00:00:00'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '0001-01-01 00:00:00'"
+      }
+     ],
+     "stored": "0001-01-01 00:00:00"
+    },
+    {
+     "value": "timestamp_ntz'9999-12-31 23:59:59'",
+     "insert": [
+      {
+       "text": "INSERT INTO one (\"c\") VALUES ($1)",
+       "parameters": "$1 = '9999-12-31 23:59:59'"
+      }
+     ],
+     "stored": "9999-12-31 23:59:59"
+    }
+   ],
+   "read": {
+    "type": "timestamp",
+    "values": [
+     null,
+     "2024-02-29 12:34:56.789012",
+     "2024-03-31 02:30:00",
+     "1582-10-20 01:02:03",
+     "0001-01-01 00:00:00",
+     "9999-12-31 23:59:59"
+    ]
+   }
+  }
+ ],
+ "modes": [
+  {
+   "name": "a quote in a name",
+   "mode": "error",
+   "table": "quoted",
+   "options": {},
+   "statements": [
+    {
+     "text": "CREATE TABLE quoted (\"id\" BIGINT NOT NULL, \"a\"\"b\" TEXT NOT NULL) "
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO quoted (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'v0'"
+    },
+    {
+     "text": "INSERT INTO quoted (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'v1'"
+    },
+    {
+     "text": "INSERT INTO quoted (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '2', $2 = 'v2'"
+    },
+    {
+     "text": "COMMIT"
+    },
+    {
+     "text": "SELECT * FROM quoted WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(1,v1)",
+    "(2,v2)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "no table",
+   "mode": "append",
+   "table": "steps",
+   "options": {},
+   "statements": [
+    {
+     "text": "CREATE TABLE steps (\"id\" BIGINT NOT NULL, \"a\"\"b\" TEXT NOT NULL) "
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'v0'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'v1'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '2', $2 = 'v2'"
+    },
+    {
+     "text": "COMMIT"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(1,v1)",
+    "(2,v2)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "a table that is there",
+   "mode": "append",
+   "table": "steps",
+   "options": {},
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'v0'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'v1'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '2', $2 = 'v2'"
+    },
+    {
+     "text": "COMMIT"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(0,v0)",
+    "(1,v1)",
+    "(1,v1)",
+    "(2,v2)",
+    "(2,v2)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "no table",
+   "mode": "overwrite",
+   "table": "steps",
+   "options": {},
+   "statements": [
+    {
+     "text": "CREATE TABLE steps (\"id\" BIGINT NOT NULL, \"a\"\"b\" TEXT NOT NULL) "
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'v0'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'v1'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '2', $2 = 'v2'"
+    },
+    {
+     "text": "COMMIT"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(1,v1)",
+    "(2,v2)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "a table that is there",
+   "mode": "overwrite",
+   "table": "steps",
+   "options": {},
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "DROP TABLE steps"
+    },
+    {
+     "text": "CREATE TABLE steps (\"id\" BIGINT NOT NULL, \"a\"\"b\" TEXT NOT NULL) "
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'v0'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'v1'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '2', $2 = 'v2'"
+    },
+    {
+     "text": "COMMIT"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(1,v1)",
+    "(2,v2)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "no table",
+   "mode": "error",
+   "table": "steps",
+   "options": {},
+   "statements": [
+    {
+     "text": "CREATE TABLE steps (\"id\" BIGINT NOT NULL, \"a\"\"b\" TEXT NOT NULL) "
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'v0'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'v1'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '2', $2 = 'v2'"
+    },
+    {
+     "text": "COMMIT"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(1,v1)",
+    "(2,v2)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "a table that is there",
+   "mode": "error",
+   "table": "steps",
+   "options": {},
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    }
+   ],
+   "error": {
+    "class": "_LEGACY_ERROR_TEMP_1288",
+    "sqlstate": null
+   },
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(1,v1)",
+    "(2,v2)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "no table",
+   "mode": "ignore",
+   "table": "steps",
+   "options": {},
+   "statements": [
+    {
+     "text": "CREATE TABLE steps (\"id\" BIGINT NOT NULL, \"a\"\"b\" TEXT NOT NULL) "
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'v0'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'v1'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '2', $2 = 'v2'"
+    },
+    {
+     "text": "COMMIT"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(1,v1)",
+    "(2,v2)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "a table that is there",
+   "mode": "ignore",
+   "table": "steps",
+   "options": {},
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(1,v1)",
+    "(2,v2)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "comment",
+   "mode": "error",
+   "table": "steps",
+   "options": {
+    "tableComment": "it's"
+   },
+   "statements": [
+    {
+     "text": "CREATE TABLE steps (\"id\" BIGINT NOT NULL, \"a\"\"b\" TEXT NOT NULL) "
+    },
+    {
+     "text": "COMMENT ON TABLE steps IS 'it''s'"
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'v0'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'v1'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '2', $2 = 'v2'"
+    },
+    {
+     "text": "COMMIT"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(1,v1)",
+    "(2,v2)"
+   ],
+   "comment": "it's"
+  },
+  {
+   "name": "batches of two",
+   "mode": "append",
+   "table": "steps",
+   "options": {
+    "batchsize": "2"
+   },
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'v0'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'v1'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '2', $2 = 'v2'"
+    },
+    {
+     "text": "COMMIT"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(0,v0)",
+    "(1,v1)",
+    "(1,v1)",
+    "(2,v2)",
+    "(2,v2)"
+   ],
+   "comment": "it's"
+  },
+  {
+   "name": "truncate",
+   "mode": "overwrite",
+   "table": "steps",
+   "options": {
+    "truncate": "true"
+   },
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "TRUNCATE TABLE ONLY steps"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'v0'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'v1'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '2', $2 = 'v2'"
+    },
+    {
+     "text": "COMMIT"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(1,v1)",
+    "(2,v2)"
+   ],
+   "comment": "it's"
+  },
+  {
+   "name": "truncate, no cascade",
+   "mode": "overwrite",
+   "table": "steps",
+   "options": {
+    "truncate": "true",
+    "cascadeTruncate": "false"
+   },
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "TRUNCATE TABLE ONLY steps"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'v0'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'v1'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '2', $2 = 'v2'"
+    },
+    {
+     "text": "COMMIT"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(1,v1)",
+    "(2,v2)"
+   ],
+   "comment": "it's"
+  },
+  {
+   "name": "truncate a referenced table",
+   "mode": "overwrite",
+   "table": "steps",
+   "options": {
+    "truncate": "true"
+   },
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "TRUNCATE TABLE ONLY steps"
+    }
+   ],
+   "error": {
+    "exception": "org.postgresql.util.PSQLException",
+    "message": "ERROR: cannot truncate a table referenced in a foreign key constraint"
+   },
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(1,v1)",
+    "(2,v2)"
+   ],
+   "comment": "it's"
+  },
+  {
+   "name": "drop a referenced table",
+   "mode": "overwrite",
+   "table": "steps",
+   "options": {},
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "DROP TABLE steps"
+    }
+   ],
+   "error": {
+    "exception": "org.postgresql.util.PSQLException",
+    "message": "ERROR: cannot drop table steps because other objects depend on it"
+   },
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(1,v1)",
+    "(2,v2)"
+   ],
+   "comment": "it's"
+  },
+  {
+   "name": "cascade",
+   "mode": "overwrite",
+   "table": "steps",
+   "options": {
+    "truncate": "true",
+    "cascadeTruncate": "true"
+   },
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "TRUNCATE TABLE ONLY steps CASCADE"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'v0'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'v1'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '2', $2 = 'v2'"
+    },
+    {
+     "text": "COMMIT"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(1,v1)",
+    "(2,v2)"
+   ],
+   "comment": "it's"
+  },
+  {
+   "name": "column types",
+   "mode": "overwrite",
+   "table": "steps",
+   "options": {
+    "createTableColumnTypes": "id INT, `a\"b` VARCHAR(9)"
+   },
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "DROP TABLE steps"
+    },
+    {
+     "text": "CREATE TABLE steps (\"id\" INTEGER NOT NULL, \"a\"\"b\" VARCHAR(9) NOT NULL) "
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'v0'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'v1'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '2', $2 = 'v2'"
+    },
+    {
+     "text": "COMMIT"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "integer",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "character varying(9)",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(1,v1)",
+    "(2,v2)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "column types in another case",
+   "mode": "overwrite",
+   "table": "steps",
+   "options": {
+    "createTableColumnTypes": "ID INT"
+   },
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "DROP TABLE steps"
+    },
+    {
+     "text": "CREATE TABLE steps (\"id\" INTEGER NOT NULL, \"a\"\"b\" TEXT NOT NULL) "
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'v0'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'v1'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '2', $2 = 'v2'"
+    },
+    {
+     "text": "COMMIT"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "integer",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(1,v1)",
+    "(2,v2)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "column types of an unknown column",
+   "mode": "overwrite",
+   "table": "steps",
+   "options": {
+    "createTableColumnTypes": "x INT"
+   },
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "DROP TABLE steps"
+    }
+   ],
+   "error": {
+    "class": "_LEGACY_ERROR_TEMP_1171",
+    "sqlstate": null
+   },
+   "columns": []
+  },
+  {
+   "name": "table options",
+   "mode": "overwrite",
+   "table": "steps",
+   "options": {
+    "createTableOptions": "WITH (fillfactor=70)"
+   },
+   "statements": [
+    {
+     "text": "CREATE TABLE steps (\"id\" BIGINT NOT NULL, \"a\"\"b\" TEXT NOT NULL) WITH (fillfactor=70)"
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'v0'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'v1'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '2', $2 = 'v2'"
+    },
+    {
+     "text": "COMMIT"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(1,v1)",
+    "(2,v2)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "a column the table lacks",
+   "mode": "append",
+   "table": "steps",
+   "options": {},
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "error": {
+    "class": "COLUMN_NOT_DEFINED_IN_TABLE",
+    "sqlstate": "42703"
+   },
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(1,v1)",
+    "(2,v2)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "a column in another case",
+   "mode": "append",
+   "table": "steps",
+   "options": {},
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'v0'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'v1'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '2', $2 = 'v2'"
+    },
+    {
+     "text": "COMMIT"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(0,v0)",
+    "(1,v1)",
+    "(1,v1)",
+    "(2,v2)",
+    "(2,v2)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "columns in another order",
+   "mode": "append",
+   "table": "steps",
+   "options": {},
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"a\"\"b\",\"id\") VALUES ($1,$2)",
+     "parameters": "$1 = 'v0', $2 = '0'"
+    },
+    {
+     "text": "INSERT INTO steps (\"a\"\"b\",\"id\") VALUES ($1,$2)",
+     "parameters": "$1 = 'v1', $2 = '1'"
+    },
+    {
+     "text": "INSERT INTO steps (\"a\"\"b\",\"id\") VALUES ($1,$2)",
+     "parameters": "$1 = 'v2', $2 = '2'"
+    },
+    {
+     "text": "COMMIT"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(0,v0)",
+    "(0,v0)",
+    "(1,v1)",
+    "(1,v1)",
+    "(1,v1)",
+    "(2,v2)",
+    "(2,v2)",
+    "(2,v2)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "fewer columns",
+   "mode": "append",
+   "table": "steps",
+   "options": {},
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\") VALUES ($1)",
+     "parameters": "$1 = '0'"
+    },
+    {
+     "text": "ROLLBACK"
+    }
+   ],
+   "error": {
+    "exception": "java.sql.BatchUpdateException",
+    "message": "Batch entry 0 INSERT INTO steps (\"id\") VALUES (('0'::int8)) was aborted: ERROR: null value in column \"a\"b\" of relation \"steps\" violates not-null constraint"
+   },
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(0,v0)",
+    "(0,v0)",
+    "(1,v1)",
+    "(1,v1)",
+    "(1,v1)",
+    "(2,v2)",
+    "(2,v2)",
+    "(2,v2)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "truncate, other columns",
+   "mode": "overwrite",
+   "table": "steps",
+   "options": {
+    "truncate": "true"
+   },
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "TRUNCATE TABLE ONLY steps"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "error": {
+    "class": "COLUMN_NOT_DEFINED_IN_TABLE",
+    "sqlstate": "42703"
+   },
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [],
+   "comment": null
+  },
+  {
+   "name": "no rows",
+   "mode": "append",
+   "table": "steps",
+   "options": {},
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [],
+   "comment": null
+  },
+  {
+   "name": "no rows, no table",
+   "mode": "append",
+   "table": "empty",
+   "options": {},
+   "statements": [
+    {
+     "text": "CREATE TABLE empty (\"id\" BIGINT NOT NULL, \"a\"\"b\" TEXT NOT NULL) "
+    },
+    {
+     "text": "SELECT * FROM empty WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [],
+   "comment": null
+  },
+  {
+   "name": "no partitions",
+   "mode": "append",
+   "table": "steps",
+   "options": {},
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [],
+   "comment": null
+  },
+  {
+   "name": "two partitions",
+   "mode": "append",
+   "table": "steps",
+   "options": {
+    "numPartitions": "1"
+   },
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'v0'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '2', $2 = 'v2'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'v1'"
+    },
+    {
+     "text": "COMMIT"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(1,v1)",
+    "(2,v2)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "nulls",
+   "mode": "append",
+   "table": "steps",
+   "options": {},
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = NULL, $2 = NULL"
+    },
+    {
+     "text": "ROLLBACK"
+    }
+   ],
+   "error": {
+    "exception": "java.sql.BatchUpdateException",
+    "message": "Batch entry 0 INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ((NULL),(NULL)) was aborted: ERROR: null value in column \"id\" of relation \"steps\" violates not-null constraint"
+   },
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(1,v1)",
+    "(2,v2)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "a refused row",
+   "mode": "append",
+   "table": "steps",
+   "options": {},
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'x'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'x'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = NULL, $2 = 'x'"
+    },
+    {
+     "text": "ROLLBACK"
+    }
+   ],
+   "error": {
+    "exception": "java.sql.BatchUpdateException",
+    "message": "Batch entry 2 INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ((NULL),('x')) was aborted: ERROR: null value in column \"id\" of relation \"steps\" violates not-null constraint"
+   },
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [],
+   "comment": null
+  },
+  {
+   "name": "a refused row, no transaction",
+   "mode": "append",
+   "table": "steps",
+   "options": {
+    "isolationLevel": "NONE",
+    "batchsize": "1"
+   },
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'x'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'x'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = NULL, $2 = 'x'"
+    }
+   ],
+   "error": {
+    "exception": "java.sql.BatchUpdateException",
+    "message": "Batch entry 0 INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ((NULL),('x')) was aborted: ERROR: null value in column \"id\" of relation \"steps\" violates not-null constraint"
+   },
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,x)",
+    "(1,x)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "isolation NONE",
+   "mode": "append",
+   "table": "steps",
+   "options": {
+    "isolationLevel": "NONE"
+   },
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'v0'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'v1'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '2', $2 = 'v2'"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(0,x)",
+    "(1,v1)",
+    "(1,x)",
+    "(2,v2)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "isolation READ_UNCOMMITTED",
+   "mode": "append",
+   "table": "steps",
+   "options": {
+    "isolationLevel": "READ_UNCOMMITTED"
+   },
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'v0'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'v1'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '2', $2 = 'v2'"
+    },
+    {
+     "text": "COMMIT"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(0,v0)",
+    "(0,x)",
+    "(1,v1)",
+    "(1,v1)",
+    "(1,x)",
+    "(2,v2)",
+    "(2,v2)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "isolation READ_COMMITTED",
+   "mode": "append",
+   "table": "steps",
+   "options": {
+    "isolationLevel": "READ_COMMITTED"
+   },
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'v0'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'v1'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '2', $2 = 'v2'"
+    },
+    {
+     "text": "COMMIT"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(0,v0)",
+    "(0,v0)",
+    "(0,x)",
+    "(1,v1)",
+    "(1,v1)",
+    "(1,v1)",
+    "(1,x)",
+    "(2,v2)",
+    "(2,v2)",
+    "(2,v2)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "isolation REPEATABLE_READ",
+   "mode": "append",
+   "table": "steps",
+   "options": {
+    "isolationLevel": "REPEATABLE_READ"
+   },
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'v0'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'v1'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '2', $2 = 'v2'"
+    },
+    {
+     "text": "COMMIT"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(0,v0)",
+    "(0,v0)",
+    "(0,v0)",
+    "(0,x)",
+    "(1,v1)",
+    "(1,v1)",
+    "(1,v1)",
+    "(1,v1)",
+    "(1,x)",
+    "(2,v2)",
+    "(2,v2)",
+    "(2,v2)",
+    "(2,v2)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "isolation SERIALIZABLE",
+   "mode": "append",
+   "table": "steps",
+   "options": {
+    "isolationLevel": "SERIALIZABLE"
+   },
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL SERIALIZABLE"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'v0'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'v1'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '2', $2 = 'v2'"
+    },
+    {
+     "text": "COMMIT"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(0,v0)",
+    "(0,v0)",
+    "(0,v0)",
+    "(0,v0)",
+    "(0,x)",
+    "(1,v1)",
+    "(1,v1)",
+    "(1,v1)",
+    "(1,v1)",
+    "(1,v1)",
+    "(1,x)",
+    "(2,v2)",
+    "(2,v2)",
+    "(2,v2)",
+    "(2,v2)",
+    "(2,v2)"
+   ],
+   "comment": null
+  },
+  {
+   "name": "session init",
+   "mode": "append",
+   "table": "steps",
+   "options": {
+    "sessionInitStatement": "SET search_path = public",
+    "queryTimeout": "7"
+   },
+   "statements": [
+    {
+     "text": "SELECT 1 FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    },
+    {
+     "text": "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"
+    },
+    {
+     "text": "BEGIN"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '0', $2 = 'v0'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '1', $2 = 'v1'"
+    },
+    {
+     "text": "INSERT INTO steps (\"id\",\"a\"\"b\") VALUES ($1,$2)",
+     "parameters": "$1 = '2', $2 = 'v2'"
+    },
+    {
+     "text": "COMMIT"
+    },
+    {
+     "text": "SELECT * FROM steps WHERE 1=0"
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "bigint",
+     "not_null": true
+    },
+    {
+     "name": "a\"b",
+     "type": "text",
+     "not_null": true
+    }
+   ],
+   "rows": [
+    "(0,v0)",
+    "(0,v0)",
+    "(0,v0)",
+    "(0,v0)",
+    "(0,v0)",
+    "(0,v0)",
+    "(0,x)",
+    "(1,v1)",
+    "(1,v1)",
+    "(1,v1)",
+    "(1,v1)",
+    "(1,v1)",
+    "(1,v1)",
+    "(1,x)",
+    "(2,v2)",
+    "(2,v2)",
+    "(2,v2)",
+    "(2,v2)",
+    "(2,v2)",
+    "(2,v2)"
+   ],
+   "comment": null
+  }
+ ]
+}

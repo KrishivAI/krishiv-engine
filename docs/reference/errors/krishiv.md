@@ -1228,6 +1228,14 @@ SQLSTATE `0A000`.
 The feature <feature> is not supported by Krishiv yet.
 ~~~
 
+## KRISHIV_WRITE_COMMIT_STATE_UNKNOWN
+
+SQLSTATE `40003`.
+
+~~~text
+The connection to the database was lost while a write to the table <tableName> was being committed, so it is not known whether the rows were stored. Krishiv does not retry the write, because a retry could store the rows twice. Check the table before you run the write again. Write id: <writeId>.
+~~~
+
 ## KRISHIV_XPATH_FAILED
 
 SQLSTATE `22018`.

@@ -1760,7 +1760,7 @@ impl Session {
     /// fails before it has one (closed session, refused admission, failed submit) with its
     /// error, and a run dropped during the setup with the reason it was dropped for (the action's
     /// cancellation, a panic, else the caller giving up: `OPERATION_CANCELED`).
-    async fn run_on_query_logged(
+    pub(crate) async fn run_on_query_logged(
         &self,
         physical: &PhysicalPlan,
         worker: WorkerContext,

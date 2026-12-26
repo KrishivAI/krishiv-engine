@@ -67,6 +67,8 @@ tracing-subscriber = { workspace = true, optional = true, features = ["registry"
 # Delta tables (`delta.rs`, feature `delta`).
 krishiv-connectors-delta = { path = "../krishiv-connectors-delta", version = "=0.3.0", optional = true }
 url = { workspace = true, optional = true }
+# Writes to a PostgreSQL server (`jdbc_write.rs`, feature `jdbc`).
+krishiv-connectors-jdbc = { path = "../krishiv-connectors-jdbc", version = "=0.3.0", optional = true }
 # The local file system as a store (`fs`); no other store features.
 object_store = { workspace = true, features = ["fs"] }
 # The persisted query history (`profile_history.rs`): Parquet segments of finished queries' profiles.
@@ -105,6 +107,8 @@ tls = ["dep:rustls"]
 oidc = ["dep:aws-lc-rs", "dep:reqwest"]
 # Delta tables in the session (`USING delta`, `delta.`path``, `format("delta")`): P3-T021.
 delta = ["dep:krishiv-connectors-delta", "dep:url"]
+# `df.write.format("jdbc")` into PostgreSQL: design/0.4-jdbc.md.
+jdbc = ["dep:krishiv-connectors-jdbc", "tokio/time"]
 # Access to the logical-plan IR (`Session::from_plan`, `DataFrame::plan`):
 # for the Python facade and tests; not covered by semver.
 unstable-ir = []
@@ -138,6 +142,10 @@ path = "tests/it.rs"
 [[test]]
 name = "otlp_collector"
 required-features = ["telemetry-otlp"]
+
+[[test]]
+name = "jdbc_write_live"
+required-features = ["jdbc"]
 
 [[test]]
 name = "log_records"

@@ -1117,6 +1117,18 @@ observed node has its own, so the count can exceed `n`.
 - **Result cache:** a plan that observes is never served from the result cache (every action runs it).
 - **`spark.sql.timestampType = TIMESTAMP_NTZ`:** a bare `TIMESTAMP` follows the setting everywhere Spark's type parser reads it (SQL, views as of their `CREATE`, Spark Connect type and schema strings, `from_json` / `from_csv` / `from_xml` schemas, `variant_get` types, the return type of a UDF registered on a session) except the return type of an unregistered Python `udf(...)`, which is built without a session and still means `TIMESTAMP_LTZ`.
 
+## JDBC writes
+
+A source build with the `jdbc` feature writes to PostgreSQL ([JDBC](../connectors/jdbc.md)). These parts differ from Spark:
+
+- **Partitions.** `numPartitions=1` is kept to; a higher number does not limit the connections (Spark coalesces to it). A number
+  below `1` is refused before the table is touched, where Spark finds it after emptying or creating the table.
+- **Checks first.** Options, column types, rights and egress rules are checked before the server is contacted, so a write that
+  cannot work leaves the old table in place.
+- **Commits.** Partitions are committed one after another when all rows have been sent; a commit whose outcome is unknown fails
+  with `KRISHIV_WRITE_COMMIT_STATE_UNKNOWN` and is not retried.
+- **Refused.** `partitionBy` (Spark ignores it), `sslrootcert`, databases other than PostgreSQL, `USING jdbc` and `saveAsTable`.
+
 ## Delta Lake writes
 
 Krishiv writes Delta tables through `delta_kernel` and its own writer (`krishiv-connectors-delta`,

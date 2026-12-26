@@ -213,6 +213,22 @@ impl DataFrameWriter {
                 .await
                 .map(|()| Vec::new());
         }
+        #[cfg(feature = "jdbc")]
+        if crate::jdbc_write::handles(&self.format) {
+            self.assert_not_bucketed("save")?;
+            // The table is in the options: a path means nothing here, as in Spark.
+            let df = self.df;
+            let session = df.session.clone();
+            let (mode, options, partition_by) = (self.mode, self.options, self.partition_by);
+            return session
+                .on_executor(async move {
+                    df.session
+                        .save_jdbc(&df, &mode, &options, &partition_by, admitted, dry)
+                        .await
+                })
+                .await
+                .map(|()| Vec::new());
+        }
         if !dry
             && self
                 .df
@@ -582,6 +598,42 @@ impl DataFrameWriter {
     /// As [`Self::save`].
     pub async fn xml(self, path: &str) -> Result<(), KrishivError> {
         self.format("xml").save(path).await
+    }
+
+    /// Writes the rows into `table` of the `PostgreSQL` server at `url` (PySpark's `write.jdbc`).
+    /// `properties` are options and connection properties such as `user` and `password`; `url` and
+    /// `table` win over a `url` or `dbtable` among them.
+    ///
+    /// Every partition is one transaction of its own, so a write that fails can leave the rows of some
+    /// partitions in the table.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// # let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new("a", arrow_schema::DataType::Int32, false)]));
+    /// # s.register_batches("t", schema, vec![])?;
+    /// // Only `jdbc:postgresql:` addresses are written to.
+    /// let written = s.table("t").write().jdbc("jdbc:other://host/db", "t", [("user", "me")]);
+    /// assert!(futures::executor::block_on(written).is_err());
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// A refused option, address, column type or right, before anything is written; the server's own
+    /// refusals; as [`Self::save`].
+    #[cfg(feature = "jdbc")]
+    pub async fn jdbc(
+        self,
+        url: &str,
+        table: &str,
+        properties: impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)>,
+    ) -> Result<(), KrishivError> {
+        // The table is in the options; the path is not read.
+        self.format(crate::jdbc_write::JDBC)
+            .options(properties)
+            .option("url", url)
+            .option("dbtable", table)
+            .save("")
+            .await
     }
 }
 
