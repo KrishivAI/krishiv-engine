@@ -1228,7 +1228,11 @@ class Catalog:
         like = f" LIKE {self._literal(pattern)}" if pattern is not None else ""
         names = {str(r["viewName"]) for r in self._session.sql(f"SHOW VIEWS{clause}{like}").collect()}
         # A table may share its name with a temporary view, so the type is checked as well.
-        return [t for t in self.listTables(dbName) if t.name in names and t.tableType in ("VIEW", "METRIC_VIEW", "TEMPORARY")]
+        return [
+            t
+            for t in self.listTables(dbName)
+            if t.name in names and t.tableType in ("VIEW", "METRIC_VIEW", "TEMPORARY")
+        ]
 
     def getTableProperties(self, tableName: str) -> dict[str, str]:
         """The properties of the table or view (``SHOW TBLPROPERTIES``)."""
