@@ -420,6 +420,29 @@ fn an_emptied_directory_with_an_old_cursor_starts_again_with_a_new_ring() {
 }
 
 #[test]
+fn a_replaced_ring_starts_at_its_earliest_segment() {
+    let env = Env::new();
+    Cursor {
+        ring: "oldring".to_owned(),
+        segment: 3,
+        offset: line("started", 0).len() as u64,
+        head: Some(line("started", 0)),
+    }
+    .save(&env.prefix)
+    .unwrap();
+    for n in 1..=4 {
+        env.segment(n, &lines("finished", 2));
+    }
+    let script = Script::default();
+    let mut sender = env.sender(&script);
+    step_until_idle(&mut sender);
+    let seen = script.seen();
+    let from: Vec<&str> = seen.iter().map(|s| s.from.as_str()).collect();
+    assert_eq!(from, ["1:0", "2:0", "3:0", "4:0"]);
+    assert_ne!(seen[0].ring, "oldring");
+}
+
+#[test]
 fn a_segment_cut_back_by_a_failed_write_is_followed() {
     let env = Env::new();
     let first = lines("finished", 2);

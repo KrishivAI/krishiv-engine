@@ -1257,6 +1257,10 @@ impl IoContext {
                 let started = std::time::Instant::now();
                 let mut extensions = ScheduledRequest.into_extensions();
                 extensions.insert(ObjectSize(file.size));
+                extensions.insert(block_cache::TransferSink {
+                    counters: Arc::clone(&self.locations),
+                    place: Arc::clone(&lane.place),
+                });
                 let mut opts = GetOptions {
                     range: Some(GetRange::Bounded(range.clone())),
                     extensions,
@@ -1272,16 +1276,15 @@ impl IoContext {
                 let request = async {
                     let r = store.get_opts(&file.path, opts).await?;
                     let size = r.meta.size;
-                    let cached = r.extensions.get::<block_cache::Transferred>();
-                    let transferred = cached.map(|t| t.0);
-                    r.bytes().await.map(|b| (size, transferred, b))
+                    let counted = r.extensions.get::<block_cache::CountedByCache>().is_some();
+                    r.bytes().await.map(|b| (size, counted, b))
                 };
                 let outcome = tokio::time::timeout(cfg.request_timeout, request).await;
                 self.read_latency(&file.store, started.elapsed());
                 outcome
             };
             let (retry_after, reason) = match outcome {
-                Ok(Ok((size, transferred, bytes))) => {
+                Ok(Ok((size, counted, bytes))) => {
                     if size != file.size {
                         return Err(changed(&file.display_path(), &file.version.to_string()));
                     }
@@ -1289,9 +1292,10 @@ impl IoContext {
                         return Err(read_failed(&file.display_path(), "short read"));
                     }
                     self.count(|c| &c.bytes_read, bytes.len() as u64);
-                    // The block cache says what it read from the store itself.
-                    let from_store = transferred.unwrap_or(bytes.len() as u64);
-                    self.locations.add(&lane.place, from_store, 0);
+                    // The block cache counts its own store reads as they end.
+                    if !counted {
+                        self.locations.add(&lane.place, bytes.len() as u64, 0);
+                    }
                     if let Some(budget) = &self.read_budget {
                         budget.charge(bytes.len() as u64);
                     }

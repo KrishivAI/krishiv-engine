@@ -40,6 +40,7 @@ use object_store::{
 };
 
 use super::fault::ScheduledRequest;
+use super::location::{LocationBytes, LocationCounters};
 
 /// Settings of the block cache (`krishiv.io.cache.*`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -665,9 +666,17 @@ fn write_block(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectSize(pub u64);
 
-/// The bytes a [`GetResult`] of the cache read from the store, in its extensions.
+/// Where the cache counts what it reads from the store for a request, in the request's extensions.
+/// The fetch task counts, so the bytes of a fetch that outlives its reader are not lost.
+#[derive(Debug, Clone)]
+pub(crate) struct TransferSink {
+    pub(crate) counters: Arc<LocationCounters>,
+    pub(crate) place: Arc<LocationBytes>,
+}
+
+/// Marks a [`GetResult`] the cache served: its transfer is already in the [`TransferSink`].
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Transferred(pub(crate) u64);
+pub(crate) struct CountedByCache;
 
 /// Bytes reserved from the pool for blocks a range read holds while it assembles its output
 /// (blocks read back from the disk tier); returned when the read ends, however it ends.
@@ -815,6 +824,7 @@ impl CachingStore {
             ..GetOptions::default()
         };
         let location = location.clone();
+        let sink = options.extensions.get::<TransferSink>().cloned();
         let task = tokio::spawn(async move {
             // At most a few runs in flight; the buffer of a run is reserved from the pool (a
             // refusal ends the fetch, and the reader falls back to the plain read).
@@ -844,6 +854,9 @@ impl CachingStore {
                     source: "a block fetch timed out".into(),
                 })
             });
+            if let (Some(sink), Ok(bytes)) = (&sink, &result) {
+                sink.counters.add(&sink.place, bytes.len() as u64, 0);
+            }
             let outcome: RunResult = match result {
                 Ok(bytes) if bytes.len() as u64 == end - start => {
                     bump(&cache.counters.misses, keys.len() as u64);
@@ -909,7 +922,6 @@ impl CachingStore {
             return Ok(None);
         }
         let bs = self.cache.cfg.block_bytes;
-        let mut transferred = 0_u64;
         let (first, last) = (range.start / bs, (range.end - 1) / bs);
         let mut parts: Vec<Option<Bytes>> = vec![None; at(last - first + 1)];
         let mut missing: Vec<u64> = Vec::new();
@@ -960,7 +972,6 @@ impl CachingStore {
                 while l + 1 < owned.len() && owned[l + 1] == owned[l] + 1 {
                     l += 1;
                 }
-                transferred += ((owned[l] + 1) * bs).min(meta.size) - owned[k] * bs;
                 let run = self.fetch_run(location, options, &meta, &version, owned[k], owned[l]);
                 for (index, b) in (owned[k]..=owned[l]).enumerate() {
                     let name = name_of(&self.block_key(location, &version, b));
@@ -993,7 +1004,7 @@ impl CachingStore {
         let payload =
             GetResultPayload::Stream(Box::pin(futures::stream::once(async move { Ok(bytes) })));
         let mut extensions = object_store::Extensions::new();
-        extensions.insert(Transferred(transferred));
+        extensions.insert(CountedByCache);
         Ok(Some(GetResult {
             payload,
             meta,

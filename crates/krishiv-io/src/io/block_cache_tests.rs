@@ -326,6 +326,40 @@ async fn a_forgotten_block_leaves_no_stale_recency_entry() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transfer_that_outlives_its_read_is_counted_once() {
+    let cache_dir = tempfile::tempdir().unwrap();
+    let local = Arc::new(InMemory::new());
+    let slow = ThrottledStore::new(
+        Arc::clone(&local),
+        ThrottleConfig {
+            wait_get_per_call: Duration::from_millis(300),
+            ..ThrottleConfig::default()
+        },
+    );
+    let sched = IoScheduler::new(IoConfig {
+        block_cache: Some(BlockCacheConfig {
+            dir: cache_dir.path().to_path_buf(),
+            disk_bytes: 1 << 30,
+            memory_bytes: 0,
+            block_bytes: BLOCK,
+        }),
+        request_timeout: Duration::from_millis(100),
+        max_retries: 20,
+        ..IoConfig::default()
+    });
+    let id = StoreId::new("s3://test-bucket");
+    sched.register_store(id.clone(), Arc::new(slow) as Arc<dyn ObjectStore>);
+    let path = Path::from("p");
+    let len = usize::try_from(BLOCK).unwrap();
+    local.put(&path, pattern(len, 1).into()).await.unwrap();
+    let f = FileRef::from_meta(id, &local.head(&path).await.unwrap());
+    let io = sched.context();
+    io.get_ranges(&f, &[0..BLOCK]).await.unwrap();
+    let read: u64 = io.bytes_by_location().iter().map(|l| l.bytes_read).sum();
+    assert_eq!(read, BLOCK);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn keys_and_files_hold_no_credential() {
     let cache_dir = tempfile::tempdir().unwrap();
     let local = Arc::new(InMemory::new());

@@ -323,19 +323,19 @@ pub(crate) fn next_batch(
             // The sink cut a failed write back: what was sent past the cut is not in the file any more.
             cursor.offset = len;
         }
-        cursor.offset = line_start(&mut file, cursor.offset)?;
         if cursor.offset > 0 {
             let now = segment_head(&mut file)?;
             match (&cursor.head, now) {
                 (Some(saved), Some(now)) if *saved != now => {
                     // The segment number was reused by new files: this is another life of the directory.
-                    *cursor = Cursor::fresh(cursor.segment);
+                    *cursor = Cursor::fresh(segments[0]);
                     continue;
                 }
                 (None, now) => cursor.head = now,
                 _ => {}
             }
         }
+        cursor.offset = line_start(&mut file, cursor.offset)?;
         file.seek(SeekFrom::Start(cursor.offset))?;
         let mut raw = Vec::new();
         (&mut file)
