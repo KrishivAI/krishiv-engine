@@ -1,11 +1,17 @@
-name: Publish JS (dry run)
+name: Publish JS
 
 # The npm packages of `@krishivai/krishiv` (design/node-engine-napi.md, design/engine-js-ts.md): `@krishivai/krishiv` itself (TypeScript,
 # remote + embedded mode) and one `@krishivai/engine-<platform>` package per addon binary (js/npm/<platform>), which
 # `@krishivai/krishiv` names as optionalDependencies so npm installs only the one that matches the machine. The packages are
 # built, packed and tested from the packed tarballs in a scratch project (Node 22 and 24 on every target; Bun and
-# Deno on Linux x64 glibc). NOTHING IS PUBLISHED: publishing to npm is the owner's step (a hard stop; the first
-# publish of each package is manual, then a trusted-publisher entry per package names this workflow).
+# Deno on Linux x64 glibc). On a pull request and in a call from another workflow NOTHING IS SENT TO npm. On a tag `v*`
+# and on a manual run, the `release` job sends the packed tarballs, unchanged, to the registry by npm trusted publishing
+# (OIDC, provenance, no token): it runs in the GitHub environment `npm`, whose required reviewers (the owner) approve each
+# run, and each package's trusted-publisher entry on npmjs.com names this file and that environment.
+#
+# A manual run takes `ref` (a tag such as `v0.3.2`, default: the ref the run is started on): every job checks that ref out,
+# so the workflow on `main` can send an older tag; trusted publishing checks this file's name, not the ref. `dry_run`
+# builds, packs, tests and lists what would be sent and what the registry has already, and sends nothing.
 #
 # Targets: linux-x64-gnu and linux-arm64-gnu built in the PyPA manylinux_2_28 images (glibc 2.28 floor, as the
 # Python wheels), linux-x64-musl in musllinux_1_2, darwin-arm64 on macos-15 (11.0+). Windows follows #1002.
@@ -17,7 +23,24 @@ name: Publish JS (dry run)
 on:
   workflow_call:
   workflow_dispatch:
+    inputs:
+      ref:
+        description: "Tag, branch or commit to build and send (default: the ref this run is started on), e.g. v0.3.2"
+        required: false
+        type: string
+        default: ""
+      dry_run:
+        description: "Build, pack, test and list what would be sent; send nothing"
+        required: false
+        type: boolean
+        default: false
+  push:
+    tags:
+      - "v*"
   pull_request:
+    # A draft runs no job here (owner 2026-12-24); marking it ready starts the run, and converting to
+    # draft cancels the one in progress.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - .github/workflows/publish-js.yml
       - .github/scripts/node-addon-build.sh
@@ -37,7 +60,8 @@ permissions:
 
 concurrency:
   group: publish-js-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # A newer push cancels a pull request's run, never a release that may be half sent.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -47,6 +71,7 @@ env:
 jobs:
   # `@krishivai/krishiv` itself: build the TypeScript, then pack it with the platform packages as optionalDependencies.
   main:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -56,9 +81,11 @@ jobs:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
+          package-manager-cache: false
           node-version: "22"
       - name: Build and pack @krishivai/krishiv
         working-directory: js
@@ -85,6 +112,7 @@ jobs:
   # One addon per platform, packed as `@krishivai/engine-<platform>`. One job per runner: workflow-lint bans
   # expression runner labels.
   addon-linux-x64:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -103,6 +131,7 @@ jobs:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - name: Build (in the PyPA image)
         env:
@@ -112,6 +141,7 @@ jobs:
             bash .github/scripts/node-addon-build.sh addon-out "$(id -u):$(id -g)"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
+          package-manager-cache: false
           node-version: "22"
       - name: Pack
         env:
@@ -124,6 +154,7 @@ jobs:
           if-no-files-found: error
 
   addon-linux-arm64-gnu:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     name: addon (linux-arm64-gnu)
@@ -134,6 +165,7 @@ jobs:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - name: Build (in the PyPA image)
         env:
@@ -143,6 +175,7 @@ jobs:
             bash .github/scripts/node-addon-build.sh addon-out "$(id -u):$(id -g)"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
+          package-manager-cache: false
           node-version: "22"
       - name: Pack
         env:
@@ -157,7 +190,7 @@ jobs:
   # On a pull request only with the `ci:macos` label (see macos-arm64 in wheels.yml); smoke-darwin-arm64 needs this
   # job and is skipped with it.
   addon-darwin-arm64:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')
+    if: github.event.pull_request.draft != true && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos'))
     runs-on: macos-15
     timeout-minutes: 90
     name: addon (darwin-arm64)
@@ -168,11 +201,13 @@ jobs:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - name: Build (on the runner)
         run: bash .github/scripts/node-addon-build.sh addon-out
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
+          package-manager-cache: false
           node-version: "22"
       - name: Pack
         env:
@@ -206,6 +241,7 @@ jobs:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -217,12 +253,14 @@ jobs:
           path: npm-in
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
+          package-manager-cache: false
           node-version: "${{ matrix.node }}"
       # Pinned releases of the other runtimes a user installs (Scorecard PinnedDependencies; Renovate moves them).
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         if: contains(matrix.runtimes, 'bun')
         with:
           bun-version: "1.4.5"
+          no-cache: true
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         if: contains(matrix.runtimes, 'deno')
         with:
@@ -244,6 +282,7 @@ jobs:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -273,6 +312,7 @@ jobs:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -284,6 +324,7 @@ jobs:
           path: npm-in
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
+          package-manager-cache: false
           node-version: "22"
       - name: Smoke
         run: bash .github/scripts/node-smoke.sh npm-in node
@@ -300,6 +341,7 @@ jobs:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -311,6 +353,92 @@ jobs:
           path: npm-in
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
+          package-manager-cache: false
           node-version: "22"
       - name: Smoke
         run: bash .github/scripts/node-smoke.sh npm-in node
+
+  # What would be sent, in order, and what the registry has already; sends nothing. Needs every platform, so on a pull
+  # request it runs with the `ci:macos` label (see addon-darwin-arm64).
+  plan:
+    needs: [main, addon-linux-x64, addon-linux-arm64-gnu, addon-darwin-arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    name: tarballs, in the order they are sent
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: npm-*
+          merge-multiple: true
+          path: npm-in
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          package-manager-cache: false
+          node-version: "22"
+      # `list` on a pull request (no registry call); `dry` otherwise: also asks the registry which versions it has.
+      - name: The five tarballs, in order
+        env:
+          MODE: ${{ github.event_name == 'pull_request' && 'list' || 'dry' }}
+        run: bash .github/scripts/npm-release.sh npm-in "$MODE"
+
+  # Sends the tarballs of `plan` to npm. Not on a pull request, not on a dry run, and only when this file is the
+  # workflow that was started (a call from another workflow runs under that workflow's name, which the trusted-publisher
+  # entries on npmjs.com do not name). The environment `npm` holds the run until the owner approves it.
+  release:
+    if: >-
+      github.event_name != 'pull_request' && !inputs.dry_run &&
+      contains(github.workflow_ref, '.github/workflows/publish-js.yml@')
+    needs: [plan, smoke-linux-x64-gnu, smoke-linux-x64-musl, smoke-linux-arm64-gnu, smoke-darwin-arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    name: send to npm
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: npm-*
+          merge-multiple: true
+          path: npm-in
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          package-manager-cache: false
+          node-version: "22"
+      # Trusted publishing needs npm 11.5.1 or newer; Node 22 ships an older npm.
+      - name: npm 11.5.1
+        run: | # zizmor: ignore[adhoc-packages] one pinned npm release; trusted publishing needs it and there is no lockfile
+          npm install -g npm@11.5.1
+          node -e 'const [a, b] = process.versions.node.split(".").map(Number); if (a < 22 || (a === 22 && b < 14)) throw new Error(`node ${process.versions.node} is older than 22.14`)'
+          npm --version
+      # The four platform packages, then @krishivai/krishiv; a version the registry has is skipped. No NPM_TOKEN: npm
+      # exchanges the job's OIDC token for a short-lived publish credential and signs the provenance.
+      - name: Send
+        run: bash .github/scripts/npm-release.sh npm-in send
+      - name: Version sent
+        id: version
+        run: |
+          tar -xzOf npm-in/krishivai-krishiv-[0-9]*.tgz package/package.json |
+            node -e 'process.stdout.write(`version=${JSON.parse(require("fs").readFileSync(0, "utf8")).version}\n`)' >> "$GITHUB_OUTPUT"
+      # From the registry, on the runner's own platform: npm picks the platform package, and the embedded query runs.
+      - name: Install from the registry and run the embedded query
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: bash .github/scripts/node-registry-smoke.sh "$VERSION"

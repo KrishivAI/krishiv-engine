@@ -21,6 +21,9 @@ on:
         default: ""
   workflow_dispatch:
   pull_request:
+    # A draft runs no job here (owner 2026-12-24); marking it ready starts the run, and converting to
+    # draft cancels the one in progress.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - .github/workflows/binaries.yml
       - pgo/**
@@ -78,7 +81,7 @@ jobs:
 
   cli-x86_64:
     needs: nightly-green
-    if: ${{ !cancelled() && (needs.nightly-green.result == 'success' || needs.nightly-green.result == 'skipped') }}
+    if: ${{ github.event.pull_request.draft != true && !cancelled() && (needs.nightly-green.result == 'success' || needs.nightly-green.result == 'skipped') }}
     name: cli (${{ matrix.artifact }})
     # Not ubuntu-latest: since 26.04 its system packages are built for x86-64-v3
     # (amd64v3). Its own ld.so faults under the QEMU step whatever we build, and a
@@ -202,7 +205,7 @@ jobs:
 
   cli-aarch64:
     needs: nightly-green
-    if: ${{ !cancelled() && (needs.nightly-green.result == 'success' || needs.nightly-green.result == 'skipped') }}
+    if: ${{ github.event.pull_request.draft != true && !cancelled() && (needs.nightly-green.result == 'success' || needs.nightly-green.result == 'skipped') }}
     name: cli (krishiv-linux-aarch64)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
@@ -255,7 +258,7 @@ jobs:
   # On a pull request only with the `ci:macos` label (see macos-arm64 in wheels.yml).
   cli-macos-arm64:
     needs: nightly-green
-    if: ${{ !cancelled() && (needs.nightly-green.result == 'success' || needs.nightly-green.result == 'skipped') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')) }}
+    if: ${{ github.event.pull_request.draft != true && !cancelled() && (needs.nightly-green.result == 'success' || needs.nightly-green.result == 'skipped') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')) }}
     name: cli (krishiv-macos-arm64)
     runs-on: macos-15
     timeout-minutes: 120
@@ -302,7 +305,7 @@ jobs:
 
   cli-windows-x86_64:
     needs: nightly-green
-    if: ${{ !cancelled() && (needs.nightly-green.result == 'success' || needs.nightly-green.result == 'skipped') }}
+    if: ${{ github.event.pull_request.draft != true && !cancelled() && (needs.nightly-green.result == 'success' || needs.nightly-green.result == 'skipped') }}
     name: cli (krishiv-windows-x86_64.exe)
     runs-on: windows-2025
     timeout-minutes: 90
