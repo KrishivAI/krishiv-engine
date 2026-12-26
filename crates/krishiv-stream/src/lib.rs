@@ -16,6 +16,7 @@ pub mod checkpoint_root;
 pub mod context;
 pub mod coordinator;
 pub mod generation;
+pub mod inbox;
 pub mod manifest;
 pub mod marker;
 pub mod operator;

@@ -226,6 +226,56 @@ async fn catalog_clients_follow_no_redirect() {
     assert_eq!(response.status(), 302);
 }
 
+/// The first TLS record (the ClientHello) `client` sends to a server that never answers.
+async fn client_hello(client: reqwest::Client) -> Vec<u8> {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("https://{}/", listener.local_addr().unwrap());
+    let call = tokio::spawn(client.get(url).send());
+    let hello = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut header = [0u8; 5];
+        socket.read_exact(&mut header).await.unwrap();
+        let mut hello = vec![0u8; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+        socket.read_exact(&mut hello).await.unwrap();
+        hello
+    })
+    .await
+    .expect("the client connects");
+    call.abort();
+    hello
+}
+
+#[tokio::test]
+async fn only_the_http2_client_offers_http2() {
+    let conn = connector(&["127.0.0.1"]);
+    let timeout = std::time::Duration::from_secs(5);
+    let offers = |hello: &[u8], list: &[u8]| hello.windows(list.len()).any(|w| w == list);
+    // Plain HTTP is allowed so that the clients also build on a machine without CA certificates.
+    let hello = client_hello(conn.http2_client(timeout, true, "ua").unwrap()).await;
+    assert!(offers(&hello, b"\x02h2\x08http/1.1"));
+    let hello = client_hello(conn.catalog_client(timeout, true, "ua").unwrap()).await;
+    assert!(offers(&hello, b"\x08http/1.1"));
+    assert!(!offers(&hello, b"\x02h2\x08http/1.1"));
+}
+
+#[tokio::test]
+async fn http2_client_follows_no_redirect() {
+    let (port, _) = server(
+        "HTTP/1.1 302 Found\r\nlocation: http://127.0.0.1:1/\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            .to_owned(),
+    )
+    .await;
+    let client = connector(&["127.0.0.1"])
+        .http2_client(std::time::Duration::from_secs(5), true, "ua")
+        .unwrap();
+    let response = client
+        .get(format!("http://127.0.0.1:{port}/"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 302);
+}
+
 #[tokio::test]
 async fn catalog_client_follows_no_redirect_and_checks_hosts() {
     let (port, seen) = server(

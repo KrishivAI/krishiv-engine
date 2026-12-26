@@ -453,6 +453,12 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_KINESIS_CLIENT_ERROR" : {
+    "message" : [
+      "The Kinesis client could not <operation>: <reason>. Check the options of the stream and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_LOOKUP_JOIN_UNSUPPORTED" : {
     "message" : [
       "The LOOKUP hint on the join with <relation> cannot be a lookup join:"
@@ -851,6 +857,18 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_STREAM_INBOX_DATA_LOSS" : {
+    "message" : [
+      "The inbox of the streaming source <source> lost data: segment <segment> <problem>. Its messages were already confirmed to the sender, which does not send them again. Restore the file from a backup of the checkpoint, or start the query with a new checkpoint to continue without them."
+    ],
+    "sqlState" : "22000"
+  },
+  "KRISHIV_STREAM_SOURCE_DATA_LOSS" : {
+    "message" : [
+      "Some data of the <format> split <split> may have been lost: the query needs <wanted>, but <available>. To continue with the data that is left, set the option `failOnDataLoss` to `false`."
+    ],
+    "sqlState" : "22000"
+  },
   "KRISHIV_STREAM_STATE_ANCESTRY_LIMIT" : {
     "message" : [
       "The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0)."
@@ -945,6 +963,18 @@
       "The feature <feature> is not supported by Krishiv yet."
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_WEBHOOK_ADDRESS_REFUSED" : {
+    "message" : [
+      "A webhook cannot be sent to <host>: <reason>"
+    ],
+    "sqlState" : "42501"
+  },
+  "KRISHIV_WEBHOOK_SIGNATURE_INVALID" : {
+    "message" : [
+      "The webhook signature is not valid: <reason>"
+    ],
+    "sqlState" : "28000"
   },
   "KRISHIV_XPATH_FAILED" : {
     "message" : [

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The file form of every checkpoint file (S0 §5.1): a one-line JSON header with the file's kind,
-//! format version, body length, the writer's id and a CRC32C, then the JSON body.
+//! format version, body length, the writer's id and a CRC32C, then the body: JSON ([`encode`],
+//! [`decode`]), or bytes in a format of the kind's own ([`encode_bytes`], [`decode_bytes`]; the
+//! inbox segments).
 //!
 //! ```text
 //! {"kind":"manifest","format_version":1,"length":1234,"writer":"<32 hex>","crc32c":"e3069283"}\n<body>
@@ -23,7 +25,7 @@
 //! own create, landed before a retried PUT; only identical bytes, `writer` included, are its own
 //! ([`is_own_create`]).
 
-use krishiv_common::checksum::crc32c;
+use krishiv_common::checksum::crc32c_of_parts;
 use krishiv_common::error::{
     ConcurrentStreamLogUpdate, InternalError, InvalidLogVersionMaxSupportedVersion, KrishivError,
 };
@@ -176,14 +178,14 @@ struct Header {
 /// CRC32C of the kind, a zero byte, the version and the length (little-endian), the writer's
 /// 16 bytes and the body.
 fn digest(kind: &str, format_version: u16, length: u64, writer: WriterId, body: &[u8]) -> u32 {
-    let mut bytes = Vec::with_capacity(kind.len() + 27 + body.len());
-    bytes.extend_from_slice(kind.as_bytes());
-    bytes.push(0);
-    bytes.extend_from_slice(&format_version.to_le_bytes());
-    bytes.extend_from_slice(&length.to_le_bytes());
-    bytes.extend_from_slice(&writer.0);
-    bytes.extend_from_slice(body);
-    crc32c(&bytes)
+    crc32c_of_parts(&[
+        kind.as_bytes(),
+        &[0],
+        &format_version.to_le_bytes(),
+        &length.to_le_bytes(),
+        &writer.0,
+        body,
+    ])
 }
 
 /// A decoded checkpoint file of the epoch log (records, cuts, markers).
@@ -240,21 +242,32 @@ pub fn encode<T: Serialize>(
         message: e.to_string(),
         written_by: None,
     })?;
+    encode_bytes(kind, format_version, writer, &body)
+}
+
+/// Encodes the raw `body` as a checkpoint file of `kind` at `format_version`, written by `writer`:
+/// the same header and checksum as [`encode`].
+///
+/// # Errors
+/// When the header cannot be serialized (a bug: it always does).
+pub fn encode_bytes(
+    kind: &'static str,
+    format_version: u16,
+    writer: WriterId,
+    body: &[u8],
+) -> Result<Vec<u8>, CheckpointFileError> {
     let length = body.len() as u64;
     let header = Header {
         kind: kind.to_owned(),
         format_version,
         length,
         writer: writer.hex(),
-        crc32c: format!(
-            "{:08x}",
-            digest(kind, format_version, length, writer, &body)
-        ),
+        crc32c: format!("{:08x}", digest(kind, format_version, length, writer, body)),
     };
     let mut out =
         serde_json::to_vec(&header).map_err(|e| CheckpointFileError::Header(e.to_string()))?;
     out.push(b'\n');
-    out.extend_from_slice(&body);
+    out.extend_from_slice(body);
     Ok(out)
 }
 
@@ -268,6 +281,25 @@ pub fn decode<T: DeserializeOwned>(
     versions: std::ops::RangeInclusive<u16>,
     bytes: &[u8],
 ) -> Result<(u16, T), CheckpointFileError> {
+    let (version, body) = decode_bytes(kind, versions, bytes)?;
+    let value = serde_json::from_slice(body).map_err(|e| CheckpointFileError::Body {
+        kind,
+        message: e.to_string(),
+        written_by: None,
+    })?;
+    Ok((version, value))
+}
+
+/// Checks the header and the checksum of a checkpoint file of `kind` whose version is in
+/// `versions`, in the order of [`decode`]; returns the version and the raw body.
+///
+/// # Errors
+/// [`CheckpointFileError`], never its `Body`: the caller decodes the body.
+pub fn decode_bytes<'a>(
+    kind: &'static str,
+    versions: std::ops::RangeInclusive<u16>,
+    bytes: &'a [u8],
+) -> Result<(u16, &'a [u8]), CheckpointFileError> {
     let newline = bytes
         .iter()
         .position(|&b| b == b'\n')
@@ -305,12 +337,7 @@ pub fn decode<T: DeserializeOwned>(
             max: *versions.end(),
         });
     }
-    let value = serde_json::from_slice(body).map_err(|e| CheckpointFileError::Body {
-        kind,
-        message: e.to_string(),
-        written_by: None,
-    })?;
-    Ok((header.format_version, value))
+    Ok((header.format_version, body))
 }
 
 #[cfg(test)]

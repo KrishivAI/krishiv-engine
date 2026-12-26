@@ -596,6 +596,14 @@ SQLSTATE `0A000`.
 The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>
 ~~~
 
+## KRISHIV_KINESIS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Kinesis client could not <operation>: <reason>. Check the options of the stream and that the service can be reached; the log has the details.
+~~~
+
 ## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.JOIN_TYPE
 
 SQLSTATE `0A000`.
@@ -1116,6 +1124,22 @@ SQLSTATE `54000`.
 The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count.
 ~~~
 
+## KRISHIV_STREAM_INBOX_DATA_LOSS
+
+SQLSTATE `22000`.
+
+~~~text
+The inbox of the streaming source <source> lost data: segment <segment> <problem>. Its messages were already confirmed to the sender, which does not send them again. Restore the file from a backup of the checkpoint, or start the query with a new checkpoint to continue without them.
+~~~
+
+## KRISHIV_STREAM_SOURCE_DATA_LOSS
+
+SQLSTATE `22000`.
+
+~~~text
+Some data of the <format> split <split> may have been lost: the query needs <wanted>, but <available>. To continue with the data that is left, set the option `failOnDataLoss` to `false`.
+~~~
+
 ## KRISHIV_STREAM_STATE_ANCESTRY_LIMIT
 
 SQLSTATE `54000`.
@@ -1226,6 +1250,22 @@ SQLSTATE `0A000`.
 
 ~~~text
 The feature <feature> is not supported by Krishiv yet.
+~~~
+
+## KRISHIV_WEBHOOK_ADDRESS_REFUSED
+
+SQLSTATE `42501`.
+
+~~~text
+A webhook cannot be sent to <host>: <reason>
+~~~
+
+## KRISHIV_WEBHOOK_SIGNATURE_INVALID
+
+SQLSTATE `28000`.
+
+~~~text
+The webhook signature is not valid: <reason>
 ~~~
 
 ## KRISHIV_XPATH_FAILED

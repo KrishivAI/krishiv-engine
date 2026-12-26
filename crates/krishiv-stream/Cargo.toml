@@ -14,7 +14,11 @@ workspace = true
 [dependencies]
 arrow-array.workspace = true
 arrow-cast.workspace = true
+# The inbox segments' bodies.
+arrow-ipc = { workspace = true, features = ["zstd"] }
 arrow-schema.workspace = true
+# One batch per inbox segment.
+arrow-select.workspace = true
 bytes.workspace = true
 futures = { workspace = true, features = ["alloc"] }
 krishiv-common = { path = "../krishiv-common" }

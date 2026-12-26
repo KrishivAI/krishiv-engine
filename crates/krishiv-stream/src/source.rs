@@ -32,6 +32,22 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         false
     }
 
+    /// Whether the source may give a row again under a new offset: the broker or the caller sends a
+    /// message again when its confirmation was lost (the inbox sources; design 0.4-queues §4). The
+    /// query's effective delivery then cannot be better than at-least-once for this source, also
+    /// into an idempotent or exactly-once sink. Default: no.
+    fn may_duplicate(&self) -> bool {
+        false
+    }
+
+    /// Whether the source refuses `Trigger.AvailableNow` and `Trigger.Once`. An inbox source does:
+    /// at the start of such a run its messages are still at the broker, so the query would succeed
+    /// and read nothing (design 0.4-queues §3). The query's start then fails with
+    /// `KRISHIV_UNSUPPORTED_FEATURE`. Default: no.
+    fn refuses_bounded_triggers(&self) -> bool {
+        false
+    }
+
     /// The current splits, re-listed for each epoch record.
     fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>>>;
 
@@ -219,6 +235,20 @@ mod tests {
             true
         }
     });
+
+    source!(Redelivering {
+        fn may_duplicate(&self) -> bool {
+            true
+        }
+    });
+
+    /// Design 0.4-queues §4: a source that does not say so gives each row once.
+    #[test]
+    fn a_source_may_repeat_rows_only_when_it_says_so() {
+        let sources: [&dyn StreamSource; 2] = [&Strict, &Redelivering];
+        assert_eq!(sources.map(StreamSource::may_duplicate), [false, true]);
+        assert!(!Redelivering.may_lose());
+    }
 
     /// Design 0.4-S9 §1: the built source says whether its options let it drop rows; a source
     /// that does not say does not.
