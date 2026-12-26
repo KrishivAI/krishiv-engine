@@ -559,7 +559,6 @@
       "Bash(*git commit* -oiSn*)",
       "Bash(*git commit* --no-veri*)",
       "Bash(*core.hooksPath*)",
-      "Bash(*SKIP_CLIPPY*)",
       "Bash(*hookspath*)",
       "Bash(*HOOKSPATH*)",
       "Bash(*Hookspath*)",
