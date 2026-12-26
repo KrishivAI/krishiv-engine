@@ -343,12 +343,17 @@ fn from_number<T: ArrowPrimitiveType>(
             Some(n) => out.append_value(n),
             None if null_on_overflow => out.append_null(),
             None => {
-                return Err(KernelError::cast_overflow(
-                    row,
-                    number_text(v, a),
-                    names.from,
-                    names.to,
-                ));
+                // Spark narrows a `BIGINT` to `INT` before it counts a year-month interval's months, so
+                // one that fits `INT` overflows as an `INT` (4.2.0).
+                let narrowed = matches!(T::DATA_TYPE, DataType::Interval(_))
+                    && *a.data_type() == DataType::Int64
+                    && i32::try_from(v).is_ok();
+                let (value, from) = if narrowed {
+                    (v.to_string(), "INT")
+                } else {
+                    (number_text(v, a), names.from)
+                };
+                return Err(KernelError::cast_overflow(row, value, from, names.to));
             }
         }
     }

@@ -60,7 +60,6 @@ value|ansi_off|array<binary>|varchar(5)|UTC|array(X'41', X'FF')
 value|ansi_off|array<int>|array<binary>|UTC|array(0, 1, -1)
 value|ansi_off|array<int>|array<binary>|UTC|array(128, 32768)
 value|ansi_off|array<int>|array<binary>|UTC|array(2147483647, -2147483648)
-value|ansi_off|bigint|interval year|UTC|2147483647
 value|ansi_off|binary|char(5)|UTC|X'80'
 value|ansi_off|binary|char(5)|UTC|X'C328'
 value|ansi_off|binary|char(5)|UTC|X'EDA080'
@@ -93,7 +92,6 @@ value|ansi_off|string|timestamp|UTC|'00:00:00'
 value|ansi_off|string|timestamp|UTC|'1:02:03.5'
 value|ansi_off|string|timestamp|UTC|'1:2:3'
 value|ansi_off|string|timestamp|UTC|'T00:00:00'
-value|ansi_on|bigint|interval year|UTC|2147483647
 value|ansi_on|decimal(38,0)|timestamp|America/Los_Angeles|-99999999999999999999999999999999999999
 value|ansi_on|decimal(38,0)|timestamp|America/Los_Angeles|99999999999999999999999999999999999999
 value|ansi_on|decimal(38,0)|timestamp|UTC|-99999999999999999999999999999999999999
