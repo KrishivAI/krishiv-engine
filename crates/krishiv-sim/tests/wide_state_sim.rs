@@ -460,7 +460,8 @@ impl Disk {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let manager = SpillManager::open(&SpillConfig {
-            dir: dir.path().to_owned(),
+            // Missing, so the manager creates it private whatever the umask is.
+            dir: dir.path().join("spill"),
             ..SpillConfig::default()
         })
         .unwrap();

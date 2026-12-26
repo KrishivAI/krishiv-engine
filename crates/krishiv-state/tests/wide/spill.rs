@@ -27,7 +27,8 @@ impl Disk {
     pub(super) fn new(limit: Option<usize>, max_bytes: u64) -> Self {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let manager = SpillManager::open(&SpillConfig {
-            dir: dir.path().to_owned(),
+            // Missing, so the manager creates it private whatever the umask is.
+            dir: dir.path().join("spill"),
             max_bytes,
             ..SpillConfig::default()
         })
@@ -139,7 +140,9 @@ async fn one_epoch_wide_key_in_bounded_memory() -> Result<()> {
     let mut s = WideKeyState::with_spill(
         open(&*be, "epoch", None).await,
         WideKeyLimits::default(),
-        Some(disk.overlay(budget / 2)),
+        // A write counts twice (the overlay and the handle's buffer) and the header and the runs'
+        // indexes count too, so at the budget the held writes are a little under half of it.
+        Some(disk.overlay(budget / 4)),
     );
     let k: &[u8] = b"hot";
     let value = Bytes::from(vec![5u8; 200]);
