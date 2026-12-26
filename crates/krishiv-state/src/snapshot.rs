@@ -127,6 +127,7 @@ impl StateSnapshot {
 }
 
 /// The part of `groups` that `owned` holds (empty when they do not meet).
+#[cfg(any(feature = "slatedb", test))]
 pub(crate) fn overlap(groups: &Range<u32>, owned: &Range<u32>) -> Range<u32> {
     let start = groups.start.max(owned.start);
     start..groups.end.min(owned.end).max(start)
