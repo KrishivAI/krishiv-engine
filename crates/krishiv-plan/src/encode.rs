@@ -1286,6 +1286,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                     self.time_travel(t);
                 }
             }
+            ReadSource::Connector { .. } => self.connector(s),
         }
     }
 

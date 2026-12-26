@@ -439,6 +439,9 @@ pub struct Select {
 pub struct FromClause {
     /// The relations.
     pub relations: Vec<Relation>,
+    /// Whether joins bind tighter than commas
+    /// ([`ParserOptions::ansi_relation_precedence`](crate::ParserOptions::ansi_relation_precedence)).
+    pub ansi_relation_precedence: bool,
     /// `LATERAL VIEW`s.
     pub lateral_views: Vec<LateralView>,
     /// `PIVOT` at the end of the clause.

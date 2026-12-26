@@ -6,15 +6,14 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use krishiv_common::error::{
-    AmbiguousReference, AssignmentArityMismatch, DatatypeMismatchFilterNotBoolean,
-    DatatypeMismatchInvalidOrderingType, FailedToParseTooComplex, GroupByAggregate,
-    GroupByPosAggregate, GroupByPosOutOfRange, InvalidLimitLikeExpressionDataType,
-    InvalidNonDeterministicExpressions, InvalidWhereCondition, JoinConditionIsNotBooleanType,
-    MissingAggregation, MissingGroupBy, NumTableValueAliasesMismatch, OrderByPosOutOfRange,
-    QualifyAggregateNotAllowed, QualifyRequiresWindowFunction, StarGroupByPos,
-    SumOfLimitAndOffsetExceedsMaxInt, TableOrViewNotFound, UdtfAliasNumberMismatch,
-    UnresolvedUsingColumnForJoin, UnsupportedExprForOperator,
-    UnsupportedFeatureLateralColumnAliasInAggregateFunc,
+    AssignmentArityMismatch, DatatypeMismatchFilterNotBoolean, DatatypeMismatchInvalidOrderingType,
+    FailedToParseTooComplex, GroupByAggregate, GroupByPosAggregate, GroupByPosOutOfRange,
+    InvalidLimitLikeExpressionDataType, InvalidNonDeterministicExpressions, InvalidWhereCondition,
+    JoinConditionIsNotBooleanType, MissingAggregation, MissingGroupBy,
+    NumTableValueAliasesMismatch, OrderByPosOutOfRange, QualifyAggregateNotAllowed,
+    QualifyRequiresWindowFunction, StarGroupByPos, SumOfLimitAndOffsetExceedsMaxInt,
+    TableOrViewNotFound, UdtfAliasNumberMismatch, UnresolvedUsingColumnForJoin,
+    UnsupportedExprForOperator, UnsupportedFeatureLateralColumnAliasInAggregateFunc,
     UnsupportedFeatureLateralColumnAliasInGroupBy, UnsupportedGeneratorNestedInExpressions,
     UnsupportedSubqueryExpressionCategoryAggregateFunctionMixedOuterLocalReferences,
     UnsupportedSubqueryExpressionCategoryLateralJoinConditionNonDeterministic,
@@ -30,7 +29,7 @@ use super::exprs::{
     Bound, Cx, WindowUse, arg_type, names, pretty, pretty_with, semantic_key, synth_call,
     synth_call_of, unresolved,
 };
-use super::resolve::{AggInfo, Attr, Env, Rel, Resolver, Widen};
+use super::resolve::{AggInfo, Attr, Carrier, Env, Rel, Resolver, Widen};
 use super::{AnalysisError, ArgType, FileMetadata, TableKind};
 use crate::{
     AsOfMatch, AttrId, BoundColumn, CteRef, Expr, ExprNode, FunctionCall, FunctionKind, Grouping,
@@ -273,6 +272,34 @@ impl Resolver<'_> {
         rel
     }
 
+    /// The columns of [`super::bind::Bindings::connectors`] entry `i`, read by `p`: a scan
+    /// without a qualifier, with fresh attributes. A connector has no file metadata column.
+    pub(super) fn connector(&mut self, p: &LogicalPlan, i: usize) -> Rel {
+        let bound = &self.b.connectors[i];
+        let out: Vec<Attr> = bound
+            .columns
+            .iter()
+            .map(|c| Attr {
+                col: BoundColumn {
+                    id: self.fresh(),
+                    name: c.name.clone(),
+                    data_type: c.data_type.clone(),
+                    nullable: c.nullable,
+                },
+                qual: no_qual(),
+                source: None,
+                duplicate: false,
+            })
+            .collect();
+        let node = PlanNode::Scan(Scan {
+            source: bound.source.clone(),
+            output: out.iter().map(|a| a.col.clone()).collect(),
+            version: None,
+            variant_requests: Vec::new(),
+        });
+        self.make(p.origin, node, out, &[])
+    }
+
     /// A read of a local relation: a scan without a qualifier over the
     /// columns of its Arrow schema, with fresh attributes.
     pub(super) fn local(
@@ -338,7 +365,7 @@ impl Resolver<'_> {
             .map(|(id, outs)| {
                 let outs = outs
                     .iter()
-                    .map(|o| super::resolve::Carrier {
+                    .map(|o| Carrier {
                         out: o.out.iter().map(sh).collect::<Vec<_>>().into(),
                         star_only: o.star_only,
                         ambiguous: o.ambiguous,
@@ -1657,6 +1684,22 @@ fn holds_in_or_exists(e: &Arc<Expr>) -> bool {
 /// The name of the hidden column of file sources.
 pub(super) const METADATA_COLUMN: &str = "_metadata";
 
+impl Carrier {
+    /// The output of `r` and its metadata columns.
+    pub(super) fn of(r: &Rel) -> Self {
+        Self {
+            metadata: r
+                .hidden
+                .iter()
+                .chain(r.out.iter())
+                .filter(|a| is_generated_metadata(a))
+                .cloned()
+                .collect(),
+            ..Self::own(Arc::clone(&r.out))
+        }
+    }
+}
+
 /// Whether `a` is the `_metadata` struct the analyzer generates for a file
 /// table, not a table column of that name (told by the provenance marker on
 /// its fields).
@@ -1674,7 +1717,7 @@ pub(super) fn is_generated_metadata(a: &Attr) -> bool {
 #[inline(never)]
 pub(super) fn refresh_carried_metadata(p: &LogicalPlan, r: &mut Rel) {
     let Some(id) = p.origin.plan_id else { return };
-    let metadata = super::resolve::Carrier::of(r).metadata;
+    let metadata = Carrier::of(r).metadata;
     if metadata.is_empty() {
         return;
     }

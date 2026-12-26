@@ -787,6 +787,19 @@ impl Display for SourceText<'_> {
                 }
                 options
             }
+            // Keys only: a connector's option values are its own business
+            // (hosts, tokens, queries) and never reach a plan printout.
+            ReadSource::Connector { name, options, .. } => {
+                write!(f, "Connector {name}")?;
+                if !options.is_empty() {
+                    f.write_str(" {")?;
+                    for (i, k) in options.keys().enumerate() {
+                        write!(f, "{}{k}", sep(i))?;
+                    }
+                    f.write_str("}")?;
+                }
+                return Ok(());
+            }
             // Printed by the node line, which has the columns.
             ReadSource::Local(l) => {
                 write!(f, "LocalRelation ({} rows)", l.rows())?;
