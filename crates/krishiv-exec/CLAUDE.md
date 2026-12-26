@@ -91,6 +91,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 ## Extension points
 - New operator: follow skill `krishiv-operator`; stateless ones go in `src/operators/`, stateful ones next to aggregate or join.
 - New plan node: a `PhysNode` variant in `src/physical/mod.rs` with its builder in `src/physical/instantiate.rs`; the planner validates it with the same builder.
+- `src/physical/order.rs` `PhysNode::order_insensitive`: may one lost task of a stage run again alone. Its matches name every operator, aggregate and window function, so a new one needs a decision; when in doubt, `false`.
 
 ## Invariants
 - All memory through krishiv-memory reservations; every spill path tested with tiny-memory tests.

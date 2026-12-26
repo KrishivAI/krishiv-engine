@@ -102,6 +102,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Over an aggregate, `ORDER BY`/`HAVING` expressions are matched to grouping and output expressions by
   `semantic_key` (Spark's `semanticEquals`: commutative operands sorted, `a > b` as `b < a`); a memo keyed by
   address must never see an expression that is dropped (`group_substitute` keys probes with a fresh memo).
+- `src/order.rs` `order_insensitive` (an expression gives the same value for every order of its input rows) and `Scan::repeatability` (`Pinned`, `IfUnchanged`, `NotRepeatable`): the inputs to re-running one lost task. Nothing reads them yet.
 - Security barrier (E14, design `P3-E14-security-barrier.md`): `PlanNode::SecurityBarrier { input, policy }` has its input's rows and attribute ids; `PolicyRef` (`barrier.rs`) is the securable, the `PrincipalKey` and the policy version, and two barriers are equal only with equal references and inputs. `leakproof(e, ansi)` (`raises.rs`) is `runs_on_any_row` and every call declared (`Builtin::leakproof`, the registry's `FunctionDef::leakproof`): a declaration is a security decision, separate from the never-raises list. Nothing places a barrier yet (`AllowWith` stays refused until P5-T045).
 - `#![forbid(unsafe_code)]`.
 - No `unwrap`/`expect`/`panic` in library code; errors carry a Spark error class + SQLSTATE.

@@ -42,6 +42,7 @@ mod map;
 mod math;
 mod misc;
 mod number;
+mod order;
 mod predicate;
 mod protobuf;
 mod r#struct;
@@ -65,10 +66,12 @@ pub use defs::{approx_percentile_result, exact_percentile_result};
 pub use describe::spark_function_description;
 pub use groups::{FunctionGroup, spark_function_groups};
 pub(crate) use json::parse_json_schema_in;
+pub use order::{OrderRule, equal_is_identical};
 pub use time_window::is_window_column_name;
 pub use variant::variant_castable;
 
 use crate::signature::{Arity, FunctionKind, Inputs, ResultType, SparkProfile};
+use krishiv_types::DataType;
 
 /// How a function is executed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -299,6 +302,11 @@ pub struct FunctionDef {
     /// Whether it is declared leakproof (`registry/leakproof.rs`): a security barrier may run a
     /// call of it on rows its policy rejects, when the call cannot raise for its arguments.
     pub leakproof: bool,
+    /// When a call gives the same rows for every order of its input rows (`registry/order.rs`):
+    /// whether a lost task that evaluates it may be run again on its own.
+    pub order: OrderRule,
+    /// Whether a call has an effect outside the query, so that running a task twice does it twice.
+    pub side_effects: bool,
 }
 
 impl fmt::Debug for FunctionDef {
@@ -313,6 +321,8 @@ impl fmt::Debug for FunctionDef {
             .field("inputs", &self.inputs)
             .field("execution", &self.execution)
             .field("leakproof", &self.leakproof)
+            .field("order", &self.order)
+            .field("side_effects", &self.side_effects)
             .finish_non_exhaustive()
     }
 }
@@ -481,6 +491,9 @@ impl Registry {
                     result: Arc::new(spec.result),
                     execution: spec.execution,
                     leakproof: leakproof::declared(spec.name),
+                    // No decision: order-sensitive (a test fails on such a name).
+                    order: order::decision(spec.name).unwrap_or(OrderRule::Never),
+                    side_effects: order::side_effects(spec.name),
                 },
             );
         }
@@ -512,6 +525,23 @@ impl Registry {
     #[must_use]
     pub fn leakproof(&self, name: &str) -> bool {
         self.defs.get(name).is_some_and(|d| d.leakproof)
+    }
+
+    /// Whether a call of the implemented function `name` (lower case) with arguments of the types
+    /// `args` (after the implicit casts) gives the same rows, bit for bit, for every order of its
+    /// input rows and every cut into batches and partial results. `false` for an unknown name.
+    #[must_use]
+    pub fn order_insensitive(&self, name: &str, args: &[DataType], ansi: bool) -> bool {
+        self.defs
+            .get(name)
+            .is_some_and(|d| d.order.holds(args, ansi))
+    }
+
+    /// Whether a call of the function `name` (lower case) has an effect outside the query. `true`
+    /// for an unknown name.
+    #[must_use]
+    pub fn side_effects(&self, name: &str) -> bool {
+        self.defs.get(name).is_none_or(|d| d.side_effects)
     }
 
     /// Every implemented function, sorted by name.
