@@ -1203,12 +1203,9 @@ fn an_append_accepts_every_spelling_of_the_tables_location() {
         ("t1", format!("{root}/t1")),
         ("t2", format!("file://{slash}{root}/./t2")),
     ] {
-        block_on(
-            s.table("people")
-                .write()
-                .option("path", &created)
-                .save_as_table(table),
-        )
+        block_on(s.sql(&format!(
+            "CREATE TABLE {table} USING parquet LOCATION '{created}' AS SELECT * FROM people"
+        )))
         .unwrap();
         let spellings = [
             format!("{root}/{table}"),
@@ -1241,12 +1238,9 @@ fn an_append_to_another_location_is_1160() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_str().unwrap().replace('\\', "/");
     let slash = if root.starts_with('/') { "" } else { "/" };
-    block_on(
-        s.table("people")
-            .write()
-            .option("path", &format!("{root}/t"))
-            .save_as_table("t"),
-    )
+    block_on(s.sql(&format!(
+        "CREATE TABLE t USING parquet LOCATION '{root}/t' AS SELECT * FROM people"
+    )))
     .unwrap();
     let refused = |path: &str| {
         let e = block_on(
