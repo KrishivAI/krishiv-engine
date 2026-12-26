@@ -40,3 +40,7 @@ impl History for IcebergHistory<'_> {
         }))
     }
 }
+
+#[cfg(test)]
+#[path = "iceberg_history_tests.rs"]
+mod tests;

@@ -61,4 +61,7 @@ thiserror = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["io-util", "macros", "sync", "time"], optional = true }
 
 [dev-dependencies]
+# Test tables on the local disk.
+krishiv-connectors-iceberg = { path = "../krishiv-connectors-iceberg", features = ["testing"] }
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "test-util", "time"] }
