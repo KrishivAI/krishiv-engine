@@ -112,6 +112,7 @@ impl Session {
             python_runtime: None,
             sql_functions: SqlFunctions::default(),
             relations: RelationStore::new(),
+            connectors: krishiv_exec::connector::ConnectorRegistry::new(),
             plan_ids: 0,
             sql_sources: 1,
             cwd: None,
@@ -200,6 +201,7 @@ impl Session {
                 python_udfs,
                 python_runtime: Mutex::new(seed.python_runtime),
                 persisted_functions: Mutex::new(None),
+                connectors: Arc::new(seed.connectors),
                 sql_functions: seed.sql_functions,
                 commit_log_probes: Mutex::new(HashMap::new()),
                 number: runtime.next_session(),
@@ -317,7 +319,7 @@ impl Session {
             grants: state.grants.clone(),
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
-            mode: SessionMode::ReadOnly,
+            mode: self.read_only_mode(),
             managed: None,
         };
         let config = runtime.current_config();
@@ -349,7 +351,7 @@ impl Session {
         profile: krishiv_plan::analyzer::SparkProfile,
     ) -> Self {
         match self.state.mode {
-            SessionMode::ReadOnly => {
+            SessionMode::ReadOnly | SessionMode::ReadOnlyBuiltins => {
                 self.new_read_only_session_as_with_profile(principal, policy, profile)
             }
             SessionMode::NoPaths => {
@@ -372,7 +374,40 @@ impl Session {
         profile: krishiv_plan::analyzer::SparkProfile,
     ) -> Self {
         let policy = Arc::new(crate::ReadOnlyPolicy::for_session(policy));
-        self.session_as(principal, policy, profile, SessionMode::ReadOnly, None)
+        self.session_as(principal, policy, profile, self.read_only_mode(), None)
+    }
+
+    /// [`Self::new_read_only_session_as_with_profile`] for a caller whose statements may run
+    /// built-in functions only (the MCP HTTP route): a statement that reaches a user function,
+    /// written by the caller or inside a view, a row filter or a mask, is refused with
+    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` before any of its code runs. `${...}` in a statement is
+    /// left as written, whatever `spark.sql.variable.substitute` and
+    /// `krishiv.server.sql.substituteEnvironment` say.
+    #[must_use]
+    pub fn new_built_ins_only_session_as_with_profile(
+        &self,
+        principal: krishiv_common::principal::Principal,
+        policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
+        profile: krishiv_plan::analyzer::SparkProfile,
+    ) -> Self {
+        let policy = Arc::new(crate::ReadOnlyPolicy::for_session(policy));
+        self.session_as(
+            principal,
+            policy,
+            profile,
+            SessionMode::ReadOnlyBuiltins,
+            None,
+        )
+    }
+
+    /// The mode of a read-only session made from this one: a session that runs built-in functions
+    /// only never makes one that runs more.
+    fn read_only_mode(&self) -> SessionMode {
+        if self.state.mode == SessionMode::ReadOnlyBuiltins {
+            SessionMode::ReadOnlyBuiltins
+        } else {
+            SessionMode::ReadOnly
+        }
     }
 
     /// Whether this session only reads (ON-E1): built by [`Self::new_read_only_session_as_with_profile`]
@@ -503,7 +538,7 @@ impl Session {
     ///
     /// The copy is not atomic against statements running concurrently on
     /// this session: each piece (configuration, temporary tables and views,
-    /// functions, variables) is copied consistently on its own, but a
+    /// functions, variables, registered connectors) is copied consistently on its own, but a
     /// concurrent DDL statement may land in some pieces and not others.
     /// Callers that need one snapshot serialise the session's statements
     /// around the call (the Connect server's `CloneSession` must do so).
@@ -555,6 +590,9 @@ impl Session {
             // its own (content-addressed and owner-counted, so sharing is
             // invisible otherwise).
             relations: Arc::clone(&state.relations),
+            // Copied: a copied view that reads through a connector reads in the clone too, and a
+            // connector registered on one session later is not seen by the other.
+            connectors: state.connectors.copy(),
             // Read after the copies: the ids the copied functions, views
             // and DataFrame plans carry are all below these, so the clone
             // never hands out one of them again.
@@ -1124,6 +1162,8 @@ struct Seed {
     python_runtime: Option<Arc<dyn krishiv_exec::python_eval::UdfRuntime>>,
     sql_functions: SqlFunctions,
     relations: Arc<RelationStore>,
+    /// The connectors written against `krishiv-connector-sdk` the session starts with.
+    connectors: krishiv_exec::connector::ConnectorRegistry,
     /// The first DataFrame plan id the session hands out.
     plan_ids: i64,
     /// The first SQL source id the session hands out.
