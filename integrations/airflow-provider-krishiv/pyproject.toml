@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: Apache-2.0
+[project]
+name = "airflow-provider-krishiv"
+version = "0.1.0a1"
+description = "Apache Airflow provider for Krishiv: a connection type, a SQL hook and a PySpark operator"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "The Krishiv Authors" }]
+keywords = ["airflow", "airflow-provider", "krishiv", "spark-sql", "arrow-flight-sql"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Framework :: Apache Airflow",
+    "Framework :: Apache Airflow :: Provider",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Database",
+]
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "adbc-driver-flightsql>=1.13",
+    "apache-airflow>=3.4,<4",
+    "apache-airflow-providers-common-sql>=3.2",
+    "pyarrow>=17",
+]
+
+[project.optional-dependencies]
+pyspark = ["pandas>=2.2,<3", "pyspark-client>=4.1,<4.3"]
+
+[project.urls]
+Homepage = "https://krishiv.ai"
+Documentation = "https://github.com/KrishivAI/krishiv-engine/blob/main/docs/guides/airflow.md"
+Repository = "https://github.com/KrishivAI/krishiv-engine"
+
+[project.entry-points.apache_airflow_provider]
+provider_info = "krishiv_airflow:get_provider_info"
+
+[dependency-groups]
+dev = [
+    "airflow-provider-krishiv[pyspark]",
+    "pytest>=8",
+    "ruff==0.17.1",
+    "ty==0.0.89",
+]
+
+[tool.uv.sources]
+airflow-provider-krishiv = { workspace = true }
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PT"]
+
+[tool.ty.environment]
+python-version = "3.11"

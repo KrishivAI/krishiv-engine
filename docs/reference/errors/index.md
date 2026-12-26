@@ -1827,7 +1827,9 @@ Krishiv raises.
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NOT_BUILT`](krishiv.md#krishiv_lookup_join_unsupportednot_built) | `0A000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NO_KEY_EQUALITY`](krishiv.md#krishiv_lookup_join_unsupportedno_key_equality) | `0A000` |
 | [`KRISHIV_MALFORMED_JSON`](krishiv.md#krishiv_malformed_json) | `22018` |
+| [`KRISHIV_MCP_COST_LIMIT`](krishiv.md#krishiv_mcp_cost_limit) | `54000` |
 | [`KRISHIV_MCP_QUEUE_FULL`](krishiv.md#krishiv_mcp_queue_full) | `53400` |
+| [`KRISHIV_MCP_RESULT_TOO_WIDE`](krishiv.md#krishiv_mcp_result_too_wide) | `54000` |
 | [`KRISHIV_MCP_STATEMENT_NOT_ALLOWED`](krishiv.md#krishiv_mcp_statement_not_allowed) | `42501` |
 | [`KRISHIV_METRIC_VIEW_ALTER_AS`](krishiv.md#krishiv_metric_view_alter_as) | `0A000` |
 | [`KRISHIV_METRIC_VIEW_TOO_LARGE`](krishiv.md#krishiv_metric_view_too_large) | `54000` |
