@@ -532,18 +532,36 @@ fn only_the_owner_or_an_admin_builds_an_index() {
     ok(&ana, "GRANT SELECT ON TABLE t TO user:bob");
     assert!(rows(&bob, "CREATE AI INDEX i ON t (v)").is_err());
     ok(&root, "GRANT MODIFY ON TABLE t TO user:bob");
-    assert!(rows(&bob, "CREATE AI INDEX i ON t (v)").is_err());
+    let not_owner = ErrorClass::KrishivAiIndexNotOwner;
+    refused(&bob, "CREATE AI INDEX i ON t (v)", not_owner);
     assert!(w.folders().is_empty());
 
     ok(&ana, "CREATE AI INDEX i ON t (v)");
     let folder = w.folder();
     let built = builds(&folder);
-    assert!(rows(&bob, "REFRESH AI INDEX i ON t").is_err());
-    assert!(rows(&bob, "DROP AI INDEX i ON t").is_err());
+    refused(&bob, "REFRESH AI INDEX i ON t", not_owner);
+    refused(&bob, "DROP AI INDEX i ON t", not_owner);
     assert_eq!(w.folder(), folder);
     assert_eq!(builds(&folder), built);
     ok(&root, "REFRESH AI INDEX i ON t");
     ok(&ana, "DROP AI INDEX i ON t");
+}
+
+#[test]
+fn a_folder_without_a_manifest_is_damaged() {
+    let w = World::new();
+    let s = w.open();
+    table(&s, "t", 4);
+    ok(&s, "CREATE AI INDEX i ON t (v)");
+    let log = w.folder().join("log");
+    for name in names(&log) {
+        std::fs::remove_file(log.join(name)).unwrap();
+    }
+    refused(
+        &s,
+        "REFRESH AI INDEX i ON t",
+        ErrorClass::KrishivAiIndexDamaged,
+    );
 }
 
 /// The files below `dir` as paths relative to it, sorted.
