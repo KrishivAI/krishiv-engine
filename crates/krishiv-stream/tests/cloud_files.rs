@@ -694,6 +694,11 @@ fn a_path_with_wildcards_selects_by_the_loose_rules() -> TestResult {
         ["s3://b/_in/a.json"]
     );
     assert_eq!(matched("/in/{a,b}*", &["/in/a1", "/in/c1"])?, ["/in/a1"]);
+    // An escaped wildcard is the character itself.
+    assert_eq!(
+        matched(r"in/a\*b", &["in/a*b/f", "in/axb/f", "in/other/f"])?,
+        ["in/a*b/f"]
+    );
     Ok(())
 }
 

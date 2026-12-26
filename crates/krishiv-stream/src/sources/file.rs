@@ -266,14 +266,17 @@ impl FileSourceOptions {
         Ok(())
     }
 
-    /// The pattern of `path`, or `None` when it has no wildcards. It is over the path below the
-    /// bucket or container, so that a file matches however its scheme is written.
+    /// The pattern of `path`, or `None` when it names one place as written: no wildcards and no
+    /// escapes. It is over the path below the bucket or container, so that a file matches however
+    /// its scheme is written.
     ///
     /// # Errors
     /// The reason a pattern cannot be read.
     pub(super) fn glob_of(path: &str) -> std::result::Result<Option<PathGlob>, String> {
-        let glob = PathGlob::parse(&path_key(path)).map_err(|e| e.to_string())?;
-        Ok(Some(glob).filter(PathGlob::has_wildcards))
+        let key = path_key(path);
+        let glob = PathGlob::parse(&key).map_err(|e| e.to_string())?;
+        // An escaped path keeps its matcher: the listed directory holds files outside it.
+        Ok((glob.has_wildcards() || key.contains('\\')).then_some(glob))
     }
 
     /// The hash of what decides **which files belong** to a source over `input_path`. Limits,
