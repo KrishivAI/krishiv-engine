@@ -153,7 +153,7 @@ impl Resolver<'_> {
                     }
                     JoinCondition::None
                 } else {
-                    let (cond, k) = self.using(&commons, &l, &r, env, p.origin, true)?;
+                    let (cond, k) = self.using(&commons, &l, &r, env, p.origin)?;
                     keys = Some(k);
                     JoinCondition::On(cond)
                 }
@@ -225,7 +225,7 @@ impl Resolver<'_> {
                 JoinCondition::On(b.expr)
             }
             JoinCondition::Using(cols) => {
-                let (cond, k) = self.using(cols, &l, &r, env, p.origin, false)?;
+                let (cond, k) = self.using(cols, &l, &r, env, p.origin)?;
                 keys = Some(k);
                 JoinCondition::On(cond)
             }
@@ -425,10 +425,9 @@ impl Resolver<'_> {
     }
 
     /// The condition of `USING (cols)`, and each column's two attributes.
-    /// A name resolves to the first match on each side when `lenient`
-    /// (a repeated `NATURAL JOIN` name pairs the first matches again, as
-    /// Spark's key resolution does); otherwise several matches are
-    /// ambiguous.
+    /// A name resolves to the first match on each side, as Spark's
+    /// `commonNaturalJoinProcessing` does (`output.find`): a name one side
+    /// repeats (`a, b JOIN c USING (x)`) is not ambiguous.
     pub(in crate::analyzer) fn using(
         &mut self,
         cols: &[String],
@@ -436,40 +435,23 @@ impl Resolver<'_> {
         r: &Rel,
         env: &Arc<Env>,
         origin: Origin,
-        lenient: bool,
     ) -> Result<(Arc<Expr>, Vec<Keys>), AnalysisError> {
         let cs = self.ctx.conf.case_sensitive;
         let side = |rel: &Rel, which: &str, name: &String| {
-            let mut hits: Vec<&Attr> = Vec::new();
-            for a in rel.out.iter() {
-                if same(&a.col.name, name, cs) && !hits.iter().any(|h| h.col.id == a.col.id) {
-                    hits.push(a);
-                }
-            }
-            // Spark resolves the key through `getCandidatesForResolution`:
-            // a union input's repeat of a column does not count.
-            if hits.len() > 1 {
-                hits.retain(|a| !a.duplicate);
-            }
-            match hits[..] {
-                [a] => Ok(a.clone()),
-                [a, ..] if lenient => Ok(a.clone()),
-                [] => Err(AnalysisError::new(
-                    UnresolvedUsingColumnForJoin {
-                        col_name: quoted(std::slice::from_ref(name)),
-                        side: which.to_owned(),
-                        suggestion: names(&rel.out, false),
-                    },
-                    Origin::UNKNOWN,
-                )),
-                _ => Err(AnalysisError::new(
-                    AmbiguousReference {
-                        name: quoted(std::slice::from_ref(name)),
-                        reference_names: format!("[{}]", names(&rel.out, false)),
-                    },
-                    Origin::UNKNOWN,
-                )),
-            }
+            rel.out
+                .iter()
+                .find(|a| same(&a.col.name, name, cs))
+                .cloned()
+                .ok_or_else(|| {
+                    AnalysisError::new(
+                        UnresolvedUsingColumnForJoin {
+                            col_name: quoted(std::slice::from_ref(name)),
+                            side: which.to_owned(),
+                            suggestion: names(&rel.out, false),
+                        },
+                        Origin::UNKNOWN,
+                    )
+                })
         };
         let mut keys = Vec::new();
         let mut cond: Option<Arc<Expr>> = None;
