@@ -104,7 +104,7 @@ collations-icu = ["krishiv-exec/collations-icu", "krishiv-plan/collations-icu", 
 tls = ["dep:rustls"]
 # OIDC access tokens (`auth::OidcConfig`): JWT signatures on aws-lc-rs, the JWK set fetched over
 # HTTPS (reqwest, rustls). Off by default; a server build turns it on.
-oidc = ["dep:aws-lc-rs", "dep:reqwest"]
+oidc = ["dep:aws-lc-rs", "dep:reqwest", "dep:thiserror"]
 # OpenLineage events over HTTP (`krishiv.openlineage.url`); the file transport is always there.
 openlineage = ["dep:reqwest"]
 # Delta tables in the session (`USING delta`, `delta.`path``, `format("delta")`): P3-T021.

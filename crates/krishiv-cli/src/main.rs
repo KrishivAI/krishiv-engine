@@ -20,6 +20,10 @@ mod format;
 mod health;
 mod highlight;
 mod history;
+#[cfg(feature = "mcp-http")]
+mod mcp_auth;
+#[cfg(feature = "mcp-http")]
+mod mcp_http;
 mod pipe;
 mod repl;
 #[cfg(feature = "server")]
@@ -115,6 +119,9 @@ enum Command {
     /// exit 0 when it answers 200, else 1.
     #[cfg(feature = "server")]
     Health(health::HealthArgs),
+    /// The key, tokens and revocations of a server's own MCP token issuer (`krishiv.mcp.issuer.*`).
+    #[cfg(feature = "mcp-http")]
+    Auth(mcp_auth::AuthArgs),
     /// Open stored query profiles in the web UI with no server and no engine (`krishiv.history.path` stores).
     #[cfg(feature = "ui")]
     Ui(ui::UiArgs),
@@ -223,6 +230,8 @@ fn run() {
         Command::Doctor(args) => std::process::exit(doctor::run(&args)),
         #[cfg(feature = "server")]
         Command::Health(args) => std::process::exit(health::run(&args)),
+        #[cfg(feature = "mcp-http")]
+        Command::Auth(args) => std::process::exit(mcp_auth::run(&args)),
         #[cfg(feature = "ui")]
         Command::Ui(args) => std::process::exit(ui::run(&args)),
     }

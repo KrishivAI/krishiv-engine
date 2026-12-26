@@ -10,6 +10,8 @@
 #![recursion_limit = "256"]
 
 pub mod gate;
+#[cfg(feature = "http")]
+pub mod http;
 pub(crate) mod pipelines;
 mod progress;
 pub mod protocol;
