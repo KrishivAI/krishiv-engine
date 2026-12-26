@@ -237,7 +237,6 @@ impl WasmUdfLibrary {
     #[cfg(not(feature = "extensions-wasm"))]
     #[expect(
         clippy::unused_async,
-        clippy::unused_self,
         reason = "the signature of the feature's version"
     )]
     async fn load(
@@ -329,12 +328,12 @@ impl Session {
         redacted: &RedactedSql,
         language: &str,
     ) -> Result<DataFrame, KrishivError> {
-        let language = language.to_ascii_uppercase();
-        let (feature, built) = match language.as_str() {
+        let (feature, built) = match language.to_ascii_uppercase().as_str() {
             "WASM" => ("extensions-wasm", cfg!(feature = "extensions-wasm")),
             "JAVASCRIPT" | "TYPESCRIPT" => ("extensions-js", cfg!(feature = "extensions-js")),
             _ => return Err(unsupported(&format!("LANGUAGE {language} functions"))),
         };
+        let language = language.to_ascii_uppercase();
         if !built {
             return Err(not_built(&language, feature));
         }

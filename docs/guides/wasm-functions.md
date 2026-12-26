@@ -56,7 +56,8 @@ SELECT is_blank(name) FROM people;
 
 The module is compiled and started once by `CREATE FUNCTION`, so a broken module is refused there. Write
 `NOT DETERMINISTIC` before `AS` when equal arguments can give different results. `CREATE OR REPLACE` replaces the
-function; a query that is already running keeps the version it started with. A built-in function of the same name wins.
+function; a query that is already running keeps the version it started with. A SQL function cannot replace a WASM
+function, as in Spark: drop it first. A built-in function of the same name wins.
 
 ## Limits and settings
 
