@@ -4017,6 +4017,8 @@ pub struct QueryRef {
     pub actor: Option<String>,
     pub compute_id: String,
     pub trace_id: Option<String>,
+    pub client_trace_id: Option<String>,
+    pub client_span_id: Option<String>,
     pub tags: Vec<(String, String)>,
     pub stage_id: Option<u32>,
     pub task_id: Option<u32>,
@@ -4036,6 +4038,8 @@ pub struct QueryRef {
 | `actor` | `Option<String>` | The agent or token that acted for the principal, as the platform named it, if any (MCP-E3). |
 | `compute_id` | `String` | `krishiv.compute.id`: what the usage is billed to. |
 | `trace_id` | `Option<String>` | The W3C trace id, if the request carried one. |
+| `client_trace_id` | `Option<String>` | The caller's own W3C trace id, from the `traceparent` of the request or the session; kept<br>beside `trace_id` so a client's spans can be joined to this query. |
+| `client_span_id` | `Option<String>` | The caller's span that issued the query, from the same `traceparent`. |
 | `tags` | `Vec<(String, String)>` | The session's tags and the request's. |
 | `stage_id` | `Option<u32>` | The stage the event is about; `None` for an event of the whole query (every event in-process). |
 | `task_id` | `Option<u32>` | The task (partition) of that stage; `None` as `stage_id`. |
@@ -4452,6 +4456,7 @@ pub struct FinishedEvent {
     pub error_class: Option<String>,
     pub statement_class: Option<String>,
     pub result_cache_hit: bool,
+    pub plan_shape: Option<String>,
 }
 ```
 
@@ -4464,6 +4469,7 @@ pub struct FinishedEvent {
 | `error_class` | `Option<String>` | The error class's name; never the message, which can hold literals. |
 | `statement_class` | `Option<String>` | The statement class, when known. |
 | `result_cache_hit` | `bool` | Answered from the result cache, with no execution. |
+| `plan_shape` | `Option<String>` | The fingerprint of the plan's shape, 32 hex digits: the same for runs of one statement with<br>other constants or newer data. `None` when the query ran no plan. |
 
 ##### Implementations
 
@@ -6663,6 +6669,275 @@ pub use store::GrantStore;
 
 ```rust
 pub use store::MemoryGrantStore;
+```
+
+## Module `log_levels`
+
+Log level of one session or tenant, raised while the server runs (OB8). The admin API writes
+this table and the JSON log layer (`logging`) reads it. A raise ends by itself after at most
+[`MAX_RAISE`].
+
+```rust
+pub mod log_levels { /* ... */ }
+```
+
+### Types
+
+#### Enum `LogScope`
+
+Whose events a raise covers.
+
+```rust
+pub enum LogScope {
+    Session(String),
+    Tenant(String),
+}
+```
+
+##### Variants
+
+###### `Session`
+
+One session, by its `system.queries` id.
+
+Fields:
+
+| Index | Type | Documentation |
+|-------|------|---------------|
+| 0 | `String` |  |
+
+###### `Tenant`
+
+Every session of one tenant.
+
+Fields:
+
+| Index | Type | Documentation |
+|-------|------|---------------|
+| 0 | `String` |  |
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> LogScope { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &LogScope) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Struct `LogLevels`
+
+The raises in force. One table per process: [`table`].
+
+```rust
+pub struct LogLevels {
+    // Some fields omitted
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| *private fields* | ... | *Some fields have been omitted* |
+
+##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn set(self: &Self, scope: LogScope, lasts: Duration, now: Instant) -> Duration { /* ... */ }
+  ```
+  Raises `scope` to `DEBUG` until `now + lasts`, cut to [`MAX_RAISE`]; a zero `lasts`
+  ends the raise. Returns how long it lasts.
+
+- ```rust
+  pub fn any(self: &Self) -> bool { /* ... */ }
+  ```
+  Whether any raise may be in force: the cheap check before [`Self::raised`].
+
+- ```rust
+  pub fn raised(self: &Self, session_id: Option<&str>, tenant: Option<&str>, now: Instant) -> bool { /* ... */ }
+  ```
+  Whether an event of this session or tenant is under a raise at `now`.
+
+- ```rust
+  pub fn mark_read(self: &Self) { /* ... */ }
+  ```
+  Records that this process writes the raised events somewhere.
+
+- ```rust
+  pub fn is_read(self: &Self) -> bool { /* ... */ }
+  ```
+  Whether a raise would write anything: the structured logs are installed.
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Default**
+  - ```rust
+    fn default() -> LogLevels { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Sync**
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+### Functions
+
+#### Function `table`
+
+The process's table.
+
+```rust
+pub fn table() -> &'static LogLevels { /* ... */ }
+```
+
+### Constants and Statics
+
+#### Constant `MAX_RAISE`
+
+The longest a raise lasts.
+
+```rust
+pub const MAX_RAISE: std::time::Duration = _;
 ```
 
 ## Module `pipelines`
@@ -11194,6 +11469,12 @@ pub use profile_history::StoredProfile;
 
 ```rust
 pub use profile_history::read_history as read_profile_history;
+```
+
+### Re-export `trace_id_of`
+
+```rust
+pub use trace_context::trace_id_of;
 ```
 
 ### Re-export `AnalysisStage`
