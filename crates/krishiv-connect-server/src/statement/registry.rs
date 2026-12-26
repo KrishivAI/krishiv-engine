@@ -21,6 +21,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::model::{ErrorBody, Format, Manifest, State};
+use super::remote::Stored;
 use crate::auth::SessionOwner;
 
 /// How long a finished statement's record is kept (ADR 0067 §2).
@@ -525,19 +526,7 @@ impl Registry {
                         inner.active.remove(&key);
                     }
                 }
-                let done = inner.finished.entry(key).or_default();
-                done.push_back(record.id.clone());
-                let mut out = Vec::new();
-                while done.len() > self.finished_kept {
-                    if let Some(id) = done.pop_front() {
-                        out.push(id);
-                    }
-                }
-                for id in out {
-                    if let Some(r) = inner.records.remove(&id) {
-                        forgotten.push(r);
-                    }
-                }
+                forgotten = self.count_finished(&mut inner, key, record.id.clone());
             }
             first
         };
@@ -550,6 +539,73 @@ impl Registry {
             true,
             forgotten.iter().filter_map(|r| r.close_result()).collect(),
         )
+    }
+
+    /// Counts `id` as `key`'s newest finished statement and forgets the oldest past the limit,
+    /// returning their records.
+    fn count_finished(&self, inner: &mut Inner, key: SessionOwner, id: String) -> Vec<Arc<Record>> {
+        let done = inner.finished.entry(key).or_default();
+        done.push_back(id);
+        let over = done.len().saturating_sub(self.finished_kept);
+        let out: Vec<String> = done.drain(..over).collect();
+        out.iter()
+            .filter_map(|id| inner.records.remove(id))
+            .collect()
+    }
+
+    /// Whether `id` is a statement of this process, whoever its owner.
+    #[must_use]
+    pub(crate) fn knows(&self, id: &str) -> bool {
+        lock(&self.inner).records.contains_key(id)
+    }
+
+    /// Puts back a succeeded statement an earlier process uploaded, `age` after it finished.
+    /// `None` at shutdown; the record already there when another request restored it first
+    /// (the flag says whether this call added it). A record added counts among its caller's
+    /// finished statements as the newest; the results it pushed out of
+    /// [`FINISHED_KEPT_PER_CALLER`] are the caller's to remove.
+    pub(crate) fn restore(
+        &self,
+        id: &str,
+        owner: SessionOwner,
+        stored: Stored,
+        age: Duration,
+    ) -> Option<(Arc<Record>, bool, Vec<Removal>)> {
+        let mut inner = lock(&self.inner);
+        if inner.closed {
+            return None;
+        }
+        if let Some(there) = inner.records.get(id) {
+            return Some((Arc::clone(there), false, Vec::new()));
+        }
+        let now = Instant::now();
+        let format = stored.manifest.format;
+        let (state, _) = watch::channel(Snapshot {
+            state: State::Succeeded,
+            finished_at: Some(stored.finished_at),
+            finished: Some(now.checked_sub(age).unwrap_or(now)),
+            error: None,
+            result_bytes: stored.manifest.total_bytes(),
+            manifest: Some(Arc::new(stored.manifest)),
+        });
+        let record = Arc::new(Record {
+            id: id.to_owned(),
+            owner,
+            format,
+            created_at: stored.created_at,
+            state,
+            cancel: watch::Sender::new(false),
+            session: Mutex::new(None),
+            // Not stored: the kept session ended with the process that ran the statement.
+            kept: OnceLock::new(),
+            kind: OnceLock::new(),
+        });
+        inner.records.insert(id.to_owned(), Arc::clone(&record));
+        let forgotten = self.count_finished(&mut inner, record.owner.cap_key(), id.to_owned());
+        drop(inner);
+        // Outside the map's lock (lock order: map, then record).
+        let removals = forgotten.iter().filter_map(|r| r.close_result()).collect();
+        Some((record, true, removals))
     }
 
     /// Admits nothing more (`KRISHIV_SERVER_DRAINING`), at shutdown: every statement admitted
@@ -984,6 +1040,41 @@ mod tests {
             r.get(&other.id, &owner("bob")).is_some(),
             "another caller's count"
         );
+    }
+
+    /// A result restored from the object store counts toward its caller's limit (#1388).
+    #[test]
+    fn a_restored_record_is_evicted_like_any_finished_one() {
+        let r = Registry::with_finished_kept(5, 1);
+        let a = r.admit(owner("alice"), Format::ArrowStream).unwrap();
+        assert!(r.finish(&a, State::Succeeded, None, None, 10).is_empty());
+        let stored = Stored {
+            owner: "o".to_owned(),
+            role: None,
+            policy_version: 0,
+            created_at: SystemTime::now(),
+            finished_at: SystemTime::now(),
+            manifest: Manifest {
+                format: Format::ArrowStream,
+                columns: Vec::new(),
+                chunks: Vec::new(),
+            },
+        };
+        let id = new_id().unwrap();
+        let (restored, added, removals) = r
+            .restore(&id, owner("alice"), stored, Duration::ZERO)
+            .unwrap();
+        assert!(added);
+        assert_eq!(removals, [(a.id.clone(), 10)]);
+        assert!(r.get(&a.id, &owner("alice")).is_none());
+
+        let b = r.admit(owner("alice"), Format::ArrowStream).unwrap();
+        assert_eq!(
+            r.finish(&b, State::Succeeded, None, None, 1),
+            [(id.clone(), 0)]
+        );
+        assert!(r.get(&id, &owner("alice")).is_none());
+        assert_eq!(restored.snapshot().state, State::Closed);
     }
 
     #[tokio::test]

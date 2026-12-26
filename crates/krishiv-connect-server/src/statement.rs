@@ -12,6 +12,7 @@
 //! - `model`: request parsing and the statement object;
 //! - `registry`: records, states, the per-caller limit, waiting, the age sweep;
 //! - `store`: the kept results on disk;
+//! - `remote`: kept results in object storage, read after a restart;
 //! - `reads`: the bound on result reads in progress per caller;
 //! - `run`: running a statement (kept or streamed);
 //! - `json`: JSON rows of a small result;
@@ -36,11 +37,13 @@ mod model;
 mod params;
 mod reads;
 mod registry;
+mod remote;
 mod routes;
 mod run;
 mod store;
 
 use registry::Registry;
+pub use remote::ResultObjectStore;
 pub use routes::PREFIX;
 use store::{ResultStore, StoreConfig};
 
@@ -50,6 +53,9 @@ pub const STATEMENT_V1_REVISION: i64 = 1;
 
 /// How often kept results are checked for their age.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How often the object store is listed for expired results.
+const REMOTE_SWEEP_INTERVAL: Duration = Duration::from_secs(600);
 
 /// The statement API's settings (`krishiv.statement.*`). Built with
 /// [`StatementConfig::from_config`]; later fields are added without a breaking change.
@@ -80,6 +86,9 @@ pub struct StatementConfig {
     pub loopback: bool,
     /// Host names (no port) served besides the loopback names: `krishiv.server.allowedHosts`.
     pub allowed_hosts: Vec<String>,
+    /// Where finished results are also uploaded, to be read after a restart (ADR 0067 §8).
+    /// `None` unless the host sets it ([`ResultObjectStore::from_config`]).
+    pub result_object_store: Option<ResultObjectStore>,
 }
 
 /// The default of [`StatementConfig::max_reads_per_caller`]: a client reads chunks a few at a
@@ -119,6 +128,7 @@ impl StatementConfig {
                 .unwrap_or(Duration::from_secs(300)),
             max_reads_per_caller: DEFAULT_MAX_READS_PER_CALLER,
             loopback: true,
+            result_object_store: None,
             allowed_hosts: match config.get(&SERVER_ALLOWED_HOSTS) {
                 Some(ConfigValue::String(s)) => s
                     .split(',')
@@ -202,6 +212,11 @@ impl StatementApi {
             .inner
             .registry
             .sweep(tokio::time::Instant::now(), self.inner.config.result_ttl);
+        if let Some(remote) = &self.inner.config.result_object_store {
+            for (id, _) in &expired {
+                remote.remove(id).await;
+            }
+        }
         let store = Arc::clone(&self.inner.store);
         let _ = tokio::task::spawn_blocking(move || {
             store.retry_removals();
@@ -217,9 +232,18 @@ impl StatementApi {
         let api = self.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(SWEEP_INTERVAL);
+            let mut listed: Option<tokio::time::Instant> = None;
             loop {
                 tick.tick().await;
                 api.sweep().await;
+                if let Some(remote) = &api.inner.config.result_object_store
+                    && listed.is_none_or(|at| at.elapsed() >= REMOTE_SWEEP_INTERVAL)
+                {
+                    listed = Some(tokio::time::Instant::now());
+                    remote
+                        .sweep(std::time::SystemTime::now(), api.inner.config.result_ttl)
+                        .await;
+                }
             }
         })
     }

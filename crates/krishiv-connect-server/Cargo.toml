@@ -31,16 +31,18 @@ krishiv-connect = { path = "../krishiv-connect", version = "=0.3.0" }
 krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
 krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0" }
+krishiv-store = { path = "../krishiv-store", version = "=0.3.0" }
 krishiv-session = { path = "../krishiv-session", version = "=0.3.0", features = ["unstable-ir", "tls"] }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 krishiv-udf-pool = { path = "../krishiv-udf-pool", version = "=0.3.0" }
 getrandom.workspace = true
 http-body.workspace = true
+object_store.workspace = true
 prost = { workspace = true, features = ["derive", "std"] }
 prost-types = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std"] }
 sha2.workspace = true
-tokio = { workspace = true, features = ["net", "rt", "sync", "time", "macros"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time", "macros", "fs"] }
 tokio-rustls.workspace = true
 tonic = { workspace = true, features = ["server", "router", "codegen"] }
 tower.workspace = true

@@ -118,6 +118,8 @@ createTempView(name: string): Promise<void>
 createOrReplaceTempView(name: string): Promise<void>
 createGlobalTempView(name: string): Promise<void>
 createOrReplaceGlobalTempView(name: string): Promise<void>
+write: DataFrameWriter
+writeTo(table: string): DataFrameWriterV2
 toArrow(): Promise<Table>
 collect(options?: ObjectOptions): Promise<Row[]>
 schema(): Promise<Schema>
@@ -148,11 +150,61 @@ show(n?: number): Promise<string>
 - `agg`: Aggregates the whole DataFrame into one row.
 - `join`: Join on a condition, or on shared column names (USING).
 - `createTempView`: A temporary view of this query; fails when the name is taken.
+- `write`: Writes the result to files or a table.
+- `writeTo`: Creates, replaces or appends to the table `table` from this query.
 - `columns`: The column names.
 - `take`: The first `n` rows.
 - `head`: The first row (`undefined` when there is none), or with `n` the first `n` rows.
 - `tail`: The last `n` rows. Reads every row, as Spark does, and holds `n` of them and one batch at a time.
 - `toLocalIterator`: The rows one at a time, a batch in memory at once.
+
+### `DataFrameWriter`
+
+`df.write`, Spark's `DataFrameWriter`. Each save renders one statement; a combination that statement cannot express fails with `KRISHIV_UNSUPPORTED_FEATURE` and writes nothing.
+
+```ts
+format(name: string): this
+option(key: string, value: OptionValue): this
+options(options: Record<string, OptionValue>): this
+mode(mode: SaveMode): this
+partitionBy(...names: string[]): this
+bucketBy(numBuckets: number, name: string, ...names: string[]): this
+sortBy(name: string, ...names: string[]): this
+clusterBy(name: string, ...names: string[]): this
+save(path: string): Promise<void>
+parquet(path: string): Promise<void>
+csv(path: string): Promise<void>
+json(path: string): Promise<void>
+orc(path: string): Promise<void>
+text(path: string): Promise<void>
+xml(path: string): Promise<void>
+saveAsTable(name: string): Promise<void>
+insertInto(name: string, overwrite?: boolean): Promise<void>
+```
+
+- `save`: Writes files under `path`. Only `mode("overwrite")`, which replaces what the directory holds.
+- `saveAsTable`: Creates the table from this query. Modes: error (the default) and ignore.
+- `insertInto`: Inserts into an existing table by position; `overwrite` defaults to `mode("overwrite")`.
+
+### `DataFrameWriterV2`
+
+`df.writeTo(table)`, Spark's `DataFrameWriterV2`.
+
+```ts
+using(provider: string): this
+option(key: string, value: OptionValue): this
+options(options: Record<string, OptionValue>): this
+tableProperty(property: string, value: string): this
+partitionedBy(column: Column | string, ...others: (Column | string)[]): this
+clusterBy(name: string, ...names: string[]): this
+create(): Promise<void>
+replace(): Promise<void>
+createOrReplace(): Promise<void>
+append(): Promise<void>
+```
+
+- `partitionedBy`: Columns, or transforms such as `years(col("ts"))`.
+- `append`: Appends to an existing table, matching columns by name.
 
 ### `GroupedData`
 
@@ -186,15 +238,25 @@ constructor(message: string, opts?: { errorClass?: string; sqlState?: string; me
 
 ### `Reader`
 
+`spark.read`, Spark's `DataFrameReader`: a file read is `SELECT * FROM <format>.`path``, which Spark SQL reads straight from files, with the options in `WITH (...)`.
+
 ```ts
+format(name: string): this
+option(key: string, value: OptionValue): this
+options(options: Record<string, OptionValue>): this
+schema(_schema: string): never
+load(path?: string | string[]): DataFrame
 parquet(path: string): DataFrame
 csv(path: string): DataFrame
 json(path: string): DataFrame
 orc(path: string): DataFrame
 text(path: string): DataFrame
+xml(path: string): DataFrame
 table(name: string): DataFrame
 ```
 
+- `schema`: Not supported yet: a file read takes the schema the files give.
+- `load`: Reads one path in the format `format(...)` set; the session's default source is not read here.
 - `table`: A table or view by name, as `SELECT * FROM <name>`: a dotted name is quoted part by part, and a part already in backticks keeps its dots.
 
 ### `RemoteBackend`
@@ -216,11 +278,13 @@ close(): Promise<void>
 
 ```ts
 readonly conf: Conf
-readonly read: Reader
+read: Reader
 sql(text: string): DataFrame
 close(): Promise<void>
 static builder(): SessionBuilder
 ```
+
+- `read`: A new reader, so the options of one read do not reach the next.
 
 ### `SessionBuilder`
 
@@ -309,6 +373,14 @@ Spark's `aes_encrypt`.
 
 ```ts
 aesEncrypt(input: ColumnOrName, key: ColumnOrName, mode?: ColumnOrName, padding?: ColumnOrName, iv?: ColumnOrName, aad?: ColumnOrName): Column
+```
+
+### `aggregate`
+
+Spark's `aggregate`: folds the array from `initialValue` with `merge(acc, element)`, then `finish(acc)` if given.
+
+```ts
+aggregate(column: ColumnOrName, initialValue: ColumnOrName, merge: (acc: Column, x: Column) => Column, finish?: (acc: Column) => Column): Column
 ```
 
 ### `anyValue`
@@ -469,6 +541,14 @@ Spark's `array_size`.
 
 ```ts
 arraySize(col: ColumnOrName): Column
+```
+
+### `arraySort`
+
+Spark's `array_sort`: ascending, nulls last, or by `comparator(left, right)` (a negative integer, 0 or a positive one).
+
+```ts
+arraySort(column: ColumnOrName, comparator?: (l: Column, r: Column) => Column): Column
 ```
 
 ### `arraysOverlap`
@@ -1251,6 +1331,14 @@ Spark's `every`.
 every(col: ColumnOrName): Column
 ```
 
+### `exists`
+
+Spark's `exists`: whether `f(element)` holds for at least one element.
+
+```ts
+exists(column: ColumnOrName, f: (x: Column) => Column): Column
+```
+
 ### `exp`
 
 Spark's `exp`.
@@ -1299,6 +1387,14 @@ Spark's `factorial`.
 factorial(col: ColumnOrName): Column
 ```
 
+### `filter`
+
+Spark's `filter`: the elements for which `f(element)` or `f(element, index)` holds; `indexed` as for `transform`.
+
+```ts
+filter(column: ColumnOrName, f: (x: Column, i: Column) => Column, indexed?: boolean): Column
+```
+
 ### `findInSet`
 
 Spark's `find_in_set`.
@@ -1337,6 +1433,14 @@ Spark's `floor`.
 
 ```ts
 floor(col: ColumnOrName, scale?: Column | number | bigint): Column
+```
+
+### `forall`
+
+Spark's `forall`: whether `f(element)` holds for every element.
+
+```ts
+forall(column: ColumnOrName, f: (x: Column) => Column): Column
 ```
 
 ### `formatNumber`
@@ -1987,6 +2091,14 @@ Spark's `locate`.
 locate(substr: string, str: ColumnOrName, pos?: number | bigint): Column
 ```
 
+### `log`
+
+Spark's `ln` for one argument; with two, `log(base, column)`. A number is a DOUBLE literal; a string names a column.
+
+```ts
+log(arg1: ColumnOrName | number, arg2?: ColumnOrName): Column
+```
+
 ### `log10`
 
 Spark's `log10`.
@@ -2131,6 +2243,14 @@ Spark's `map_entries`.
 mapEntries(col: ColumnOrName): Column
 ```
 
+### `mapFilter`
+
+Spark's `map_filter`: the entries for which `f(key, value)` holds.
+
+```ts
+mapFilter(column: ColumnOrName, f: (k: Column, v: Column) => Column): Column
+```
+
 ### `mapFromArrays`
 
 Spark's `map_from_arrays`.
@@ -2161,6 +2281,14 @@ Spark's `map_values`.
 
 ```ts
 mapValues(col: ColumnOrName): Column
+```
+
+### `mapZipWith`
+
+Spark's `map_zip_with`: the maps merged by key with `f(key, value1, value2)`.
+
+```ts
+mapZipWith(col1: ColumnOrName, col2: ColumnOrName, f: (k: Column, v1: Column, v2: Column) => Column): Column
 ```
 
 ### `mask`
@@ -2573,6 +2701,14 @@ Spark's `rank`.
 
 ```ts
 rank(): Column
+```
+
+### `reduce`
+
+Spark's `reduce`, an alias of `aggregate` (and rendered as it, as Python's is).
+
+```ts
+reduce(column: ColumnOrName, initialValue: ColumnOrName, merge: (acc: Column, x: Column) => Column, finish?: (acc: Column) => Column): Column
 ```
 
 ### `regexp`
@@ -3029,6 +3165,14 @@ Spark's `sqrt`.
 
 ```ts
 sqrt(col: ColumnOrName): Column
+```
+
+### `stack`
+
+Spark's `stack`: separates the columns after the first into that many rows (the first is a count).
+
+```ts
+stack(...cols: (ColumnOrName | number | bigint)[]): Column
 ```
 
 ### `startswith`
@@ -3515,6 +3659,30 @@ Spark's `to_xml`.
 
 ```ts
 toXml(col: ColumnOrName, options?: Record<string, string>): Column
+```
+
+### `transform`
+
+Spark's `transform`: the array with `f(element)` or `f(element, index)` of each element. The form follows `f.length`; pass `indexed` to choose it when `length` cannot say (`(x, i = lit(0)) => ...` has length 1).
+
+```ts
+transform(column: ColumnOrName, f: (x: Column, i: Column) => Column, indexed?: boolean): Column
+```
+
+### `transformKeys`
+
+Spark's `transform_keys`: the map with the keys `f(key, value)`.
+
+```ts
+transformKeys(column: ColumnOrName, f: (k: Column, v: Column) => Column): Column
+```
+
+### `transformValues`
+
+Spark's `transform_values`: the map with the values `f(key, value)`.
+
+```ts
+transformValues(column: ColumnOrName, f: (k: Column, v: Column) => Column): Column
 ```
 
 ### `translate`
@@ -4021,6 +4189,14 @@ Spark's `unix_seconds`.
 unixSeconds(col: ColumnOrName): Column
 ```
 
+### `unixTimestamp`
+
+Spark's `unix_timestamp`: the current time in seconds, or `timestamp` parsed with `format`.
+
+```ts
+unixTimestamp(timestamp?: ColumnOrName, format?: string): Column
+```
+
 ### `upper`
 
 Spark's `upper`.
@@ -4333,6 +4509,14 @@ Spark's `zeroifnull`.
 zeroifnull(col: ColumnOrName): Column
 ```
 
+### `zipWith`
+
+Spark's `zip_with`: the arrays merged element by element with `f(left, right)`.
+
+```ts
+zipWith(left: ColumnOrName, right: ColumnOrName, f: (l: Column, r: Column) => Column): Column
+```
+
 ## Interfaces
 
 ### `Backend`
@@ -4407,8 +4591,20 @@ What a comparison or arithmetic method takes: a column, or a value used as a lit
 type Operand = Column | string | number | boolean | bigint | null
 ```
 
+### `OptionValue`
+
+```ts
+type OptionValue = string | number | boolean
+```
+
 ### `Row`
 
 ```ts
 type Row = Record<string, unknown>
+```
+
+### `SaveMode`
+
+```ts
+type SaveMode = "error" | "errorifexists" | "default" | "ignore" | "overwrite" | "append"
 ```

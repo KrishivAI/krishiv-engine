@@ -7,7 +7,7 @@ def session() -> SparkSession
 ## _native.pyi
 AnonymousPythonUdf.@property def version(self) -> int
 AnonymousPythonUdf.def __new__(cls, name: str, eval_type: int, return_type: str, deterministic: bool, thread_safe: bool, wrapper: object) -> AnonymousPythonUdf
-AnonymousPythonUdf.def call(self, args: list[Column]) -> Column
+AnonymousPythonUdf.def call(self, args: list[Column], named: list[tuple[str, Column]]=...) -> Column
 ArrowStream.@property def consumed(self) -> bool
 ArrowStream.@staticmethod def from_arrow(data: object) -> ArrowStream
 ArrowStream.def __arrow_c_schema__(self) -> object
@@ -167,7 +167,7 @@ WindowSpec.def partition_by(self, cols: list[Column]) -> WindowSpec
 WindowSpec.def range_between(self, start: int, end: int) -> WindowSpec
 WindowSpec.def rows_between(self, start: int, end: int) -> WindowSpec
 __all__
-__all__ = ['AnonymousPythonUdf', 'ArrowStream', 'Column', 'Console', 'DataFrame', 'GroupedData', 'LocalConnectServer', 'Observation', 'Session', 'WindowSpec', '__allocator__', '__allocator_policy__', '__commit__', '__mcp__', '__ui__', '__version__', '_mcp_main', '_pressure_epoch', '_spatial_crs', '_spatial_srid', '_udf_pool_shutdown', '_udf_runner_conf', 'call_function', 'col', 'count_distinct', 'count_star', 'expr', 'lambda_function', 'lit', 'map_literal', 'typed_literal']
+__all__ = ['AnonymousPythonUdf', 'ArrowStream', 'Column', 'Console', 'DataFrame', 'GroupedData', 'LocalConnectServer', 'Observation', 'Session', 'WindowSpec', '__allocator__', '__allocator_policy__', '__commit__', '__mcp__', '__ui__', '__version__', '_mcp_main', '_pressure_epoch', '_spatial_crs', '_spatial_srid', '_udf_pool_shutdown', '_udf_runner_conf', 'call_distinct_function', 'call_function', 'col', 'count_distinct', 'count_star', 'expr', 'lambda_function', 'lit', 'map_literal', 'typed_literal']
 class AnonymousPythonUdf()
 class ArrowStream()
 class Column()
@@ -178,6 +178,7 @@ class LocalConnectServer()
 class Observation()
 class Session()
 class WindowSpec()
+def call_distinct_function(name: str, args: list[Column]) -> Column
 def call_function(name: str, args: list[Column]) -> Column
 def col(name: str) -> Column
 def count_distinct(cols: list[Column]) -> Column
@@ -1598,7 +1599,7 @@ def forall(col: ColumnOrName, f: Callable[[Column], Column]) -> Column
 def hours(col: ColumnOrName) -> Column
 def inline(col: ColumnOrName) -> Column
 def inline_outer(col: ColumnOrName) -> Column
-def listagg_distinct(col: ColumnOrName, delimiter: Any=None) -> Column
+def listagg_distinct(col: ColumnOrName, delimiter: Column | str | None=None) -> Column
 def lit(col: Any) -> Column
 def log(arg1: ColumnOrName | float, arg2: ColumnOrName | None=None) -> Column
 def make_dt_interval(days: ColumnOrName | None=None, hours: ColumnOrName | None=None, mins: ColumnOrName | None=None, secs: ColumnOrName | None=None) -> Column
@@ -1618,7 +1619,7 @@ def st_geomfromwkb(wkb: ColumnOrName, srid: Any=None) -> Column
 def st_setsrid(geo: ColumnOrName, srid: Any) -> Column
 def st_srid(geo: ColumnOrName) -> Column
 def stack(*cols: ColumnOrName) -> Column
-def string_agg_distinct(col: ColumnOrName, delimiter: Any=None) -> Column
+def string_agg_distinct(col: ColumnOrName, delimiter: Column | str | None=None) -> Column
 def sumDistinct(col: ColumnOrName) -> Column
 def sum_distinct(col: ColumnOrName) -> Column
 def time_diff(unit: ColumnOrName, start: ColumnOrName, end: ColumnOrName) -> Column
@@ -1938,6 +1939,10 @@ StructType.def fieldNames(self) -> list[str]
 StructType.def jsonValue(self) -> dict[str, Any]
 StructType.def simpleString(self) -> str
 StructType.def treeString(self, maxDepth: int=0) -> str
+TimeType.def __init__(self, precision: int=6) -> None
+TimeType.def __repr__(self) -> str
+TimeType.def jsonValue(self) -> str
+TimeType.def simpleString(self) -> str
 TimestampNTZType.@classmethod def typeName(cls) -> str
 VarcharType.def __init__(self, length: int) -> None
 VarcharType.def __repr__(self) -> str
@@ -1978,6 +1983,7 @@ class SpatialType(AtomicType)
 class StringType(AtomicType)
 class StructField(DataType)
 class StructType(DataType)
+class TimeType(AtomicType)
 class TimestampNTZType(AtomicType)
 class TimestampType(AtomicType)
 class VarcharType(AtomicType)
