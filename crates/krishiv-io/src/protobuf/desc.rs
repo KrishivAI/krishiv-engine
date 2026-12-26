@@ -74,6 +74,8 @@ struct EnumData {
     name: String,
     proto2: bool,
     values: Vec<(String, i32)>,
+    /// Found once: a schema may read one large enum from many fields.
+    longest_value_name: usize,
 }
 
 /// Every message and enum of a set, in set order.
@@ -84,6 +86,10 @@ pub(crate) struct Pool {
     message_names: HashMap<String, usize>,
     /// The top-level messages of each file, files in set order.
     top_level: Vec<usize>,
+    /// Bytes of the full names declared so far, each counted twice (the message and the name index).
+    name_bytes: usize,
+    /// Set when [`declare`] stopped because `name_bytes` passed the budget of [`parse`].
+    names_over: bool,
 }
 
 /// A message type.
@@ -142,7 +148,14 @@ pub(crate) enum Refused {
 
 /// Reads a `FileDescriptorSet`. `Err` for bytes that are not one or an unresolvable type name; `Ok(Err(..))` for a file this
 /// reader refuses (editions) or an import that is not in the set.
-pub(crate) fn parse(bytes: &[u8]) -> Result<Result<Arc<Pool>, Refused>, Malformed> {
+///
+/// `name_budget` bounds the bytes of all the messages' full names (a package or message name repeats in the name of every message
+/// below it, so a small descriptor can name gigabytes); past it the set is refused (`Refused::Unsupported`) before the names are
+/// built. `usize::MAX` for no bound.
+pub(crate) fn parse(
+    bytes: &[u8],
+    name_budget: usize,
+) -> Result<Result<Arc<Pool>, Refused>, Malformed> {
     let mut files: Vec<FileProto> = Vec::new();
     for (number, raw) in tagged_values(bytes)? {
         if let (1, Raw::Len(b)) = (number, raw) {
@@ -169,11 +182,27 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Result<Arc<Pool>, Refused>, Malforme
             format!("{}.", f.package)
         };
         for m in &f.messages {
-            let id = declare(&mut pool, &mut enum_ids, m, &prefix, proto2, &mut pending)?;
+            let declared = declare(
+                &mut pool,
+                &mut enum_ids,
+                m,
+                &prefix,
+                proto2,
+                &mut pending,
+                name_budget,
+            );
+            if pool.names_over {
+                return Ok(Err(names_refused(name_budget)));
+            }
+            let id = declared?;
             pool.top_level.push(id);
         }
         for e in &f.enums {
-            declare_enum(&mut pool, &mut enum_ids, e, &prefix, proto2);
+            let declared = declare_enum(&mut pool, &mut enum_ids, e, &prefix, proto2, name_budget);
+            if pool.names_over {
+                return Ok(Err(names_refused(name_budget)));
+            }
+            declared?;
         }
     }
     for (id, m) in &pending {
@@ -195,6 +224,14 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Result<Arc<Pool>, Refused>, Malforme
         data.by_number = by_number;
     }
     Ok(Ok(Arc::new(pool)))
+}
+
+/// The refusal of a set whose full names pass `name_budget` (each name is counted twice, so the names may total half of it).
+fn names_refused(name_budget: usize) -> Refused {
+    Refused::Unsupported(format!(
+        "a protobuf descriptor whose message and enum names, with the package and the enclosing names they repeat, total more than {} bytes",
+        name_budget / 2
+    ))
 }
 
 /// The first import the set does not hold, in the order Spark's `ProtobufUtils.buildFileDescriptor` meets it: files in set order,
@@ -242,6 +279,18 @@ fn is_map_entry_shape(fields: &[FieldData]) -> bool {
     fields.len() == 2 && singular(1) && singular(2)
 }
 
+/// Charges the full name `prefix` + `name` (kept twice, in the item and in a name index) to the budget of [`parse`]; `false`
+/// (and `names_over` set) when it passes.
+fn charge(pool: &mut Pool, prefix: &str, name: &str, name_budget: usize) -> bool {
+    pool.name_bytes = pool
+        .name_bytes
+        .saturating_add(prefix.len().saturating_add(name.len()).saturating_mul(2));
+    if pool.name_bytes > name_budget {
+        pool.names_over = true;
+    }
+    !pool.names_over
+}
+
 fn declare<'a>(
     pool: &mut Pool,
     enum_ids: &mut HashMap<String, usize>,
@@ -249,7 +298,11 @@ fn declare<'a>(
     prefix: &str,
     proto2: bool,
     pending: &mut Vec<(usize, &'a MessageProto)>,
+    name_budget: usize,
 ) -> Result<usize, Malformed> {
+    if !charge(pool, prefix, &m.name, name_budget) {
+        return Err(Malformed);
+    }
     let full_name = format!("{prefix}{}", m.name);
     let id = pool.messages.len();
     pool.messages.push(MessageData {
@@ -265,10 +318,18 @@ fn declare<'a>(
     pending.push((id, m));
     let nested_prefix = format!("{full_name}.");
     for n in &m.nested {
-        declare(pool, enum_ids, n, &nested_prefix, proto2, pending)?;
+        declare(
+            pool,
+            enum_ids,
+            n,
+            &nested_prefix,
+            proto2,
+            pending,
+            name_budget,
+        )?;
     }
     for e in &m.enums {
-        declare_enum(pool, enum_ids, e, &nested_prefix, proto2);
+        declare_enum(pool, enum_ids, e, &nested_prefix, proto2, name_budget)?;
     }
     Ok(id)
 }
@@ -279,14 +340,20 @@ fn declare_enum(
     e: &EnumProto,
     prefix: &str,
     proto2: bool,
-) {
+    name_budget: usize,
+) -> Result<(), Malformed> {
+    if !charge(pool, prefix, &e.name, name_budget) {
+        return Err(Malformed);
+    }
     let full_name = format!("{prefix}{}", e.name);
     enum_ids.insert(full_name, pool.enums.len());
     pool.enums.push(EnumData {
         name: e.name.clone(),
         proto2,
         values: e.values.clone(),
+        longest_value_name: e.values.iter().map(|(n, _)| n.len()).max().unwrap_or(0),
     });
+    Ok(())
 }
 
 type Fields = (Vec<FieldData>, Vec<OneofData>);
@@ -477,6 +544,11 @@ fn enum_proto(b: &[u8]) -> Result<EnumProto, Malformed> {
 // ---- the descriptors ----
 
 impl Pool {
+    /// The bytes of the full names the pool holds, each counted twice.
+    pub(crate) fn name_bytes(&self) -> usize {
+        self.name_bytes
+    }
+
     /// The top-level messages, files in set order.
     pub(crate) fn top_level(self: &Arc<Self>) -> Vec<MessageDescriptor> {
         self.top_level
@@ -750,6 +822,11 @@ impl EnumDescriptor {
 
     pub(crate) fn name(&self) -> &str {
         &self.data().name
+    }
+
+    /// The length of the longest declared value name.
+    pub(crate) fn longest_value_name(&self) -> usize {
+        self.data().longest_value_name
     }
 
     /// The first value declared with `number` (aliases name the first).

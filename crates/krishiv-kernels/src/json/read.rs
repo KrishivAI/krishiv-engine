@@ -1962,10 +1962,17 @@ impl Builder {
                     .zip(children)
                     .map(|(f, child)| child.finish(f.data_type()))
                     .collect::<Result<Vec<_>, _>>()?;
-                let array = arrow_array::StructArray::try_new(fields, arrays, nulls(valid))
-                    .map_err(|e| InternalError {
-                        message: e.to_string(),
-                    })?;
+                // A struct with no fields has no child to take its row count from.
+                let len = valid.len();
+                let array = arrow_array::StructArray::try_new_with_length(
+                    fields,
+                    arrays,
+                    nulls(valid),
+                    len,
+                )
+                .map_err(|e| InternalError {
+                    message: e.to_string(),
+                })?;
                 check_type(Arc::new(array), target)
             }
         }

@@ -985,3 +985,17 @@ fn a_duplicated_key_falls_back_to_the_last_value_that_reads() {
     let list = row.column(2).as_list::<i32>().value(0);
     assert_eq!(list.as_primitive::<Int32Type>().values(), &[5]);
 }
+
+/// A nested object schema with no properties is a struct with no fields.
+#[test]
+fn a_nested_struct_with_no_fields_keeps_its_rows() {
+    let empty = Field::new("e", struct_of(Vec::new()), true);
+    let out = read(
+        &[Some("{\"e\":{}}"), Some("{\"e\":{}}")],
+        &struct_of(vec![empty]),
+        &JsonOptions::default(),
+    );
+    assert_eq!(out.len(), 2);
+    let inner = out.as_struct().column(0);
+    assert_eq!((inner.len(), inner.null_count()), (2, 0));
+}

@@ -11,6 +11,14 @@ topic's messages under a `topics` filter. The same check runs over the whole ups
 `MCAP_CONFORMANCE_DIR=<checkout>/tests/conformance/data cargo test -p krishiv-io --lib upstream_conformance -- --ignored`;
 the files there are Git LFS objects, so fetch them first.
 
+## Typed samples
+
+`sample-protobuf.mcap` (protobuf `krishiv.sample.Pose` messages on `/pose` and `/pose_backup`, and JSON messages on
+`/diag`) and `sample-json.mcap` (JSON messages with a JSON Schema on `/status`) are written for this repository by
+`make-samples.py` beside them, with the MCAP project's Python writer (`mcap` 1.2.2, MIT), `protobuf` 5.29.5, `lz4` 4.4.5 and
+`zstandard` 0.26.0, the exact versions that reproduce them byte for byte. The script
+says what each message holds; `crates/krishiv-io/src/mcap/tests/typed.rs` reads them.
+
 ## LZ4 linked blocks
 
 `lz4-linked-blocks.lz4` is one LZ4 frame as liblz4 writes it by default: 64 KiB blocks, each linked to the history of

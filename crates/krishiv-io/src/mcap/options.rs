@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The options of the MCAP format and the parsed [`McapOptions`] the reader
 //! uses. Spark has no MCAP source, so every name here is a Krishiv extension
-//! (preview): `topics`, `startTime`, `endTime`, `table` and the internal
-//! `krishiv.mcap.maxChunkBytes`.
+//! (preview): `topics`, `startTime`, `endTime`, `decode`, `table`,
+//! `messageSchema` and the internal `krishiv.mcap.maxChunkBytes`. `timeZone`
+//! is the JSON reader's, for typed JSON channels, and `ignoreCorruptFiles`
+//! and `ignoreMissingFiles` Spark's file-source options, which typed
+//! inference honours too.
 //!
 //! The options that change what a file's metadata says (its schema, its row
 //! count under the filters) join the metadata cache key.
@@ -12,6 +15,9 @@ use std::sync::LazyLock;
 use crate::error::Result;
 use crate::options::{FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec};
 use crate::text::invalid_option;
+
+/// How message payloads are returned.
+const DECODES: &[&str] = &["envelope", "typed"];
 
 /// What a read returns.
 const TABLES: &[&str] = &["messages", "channels", "schemas", "attachments", "metadata"];
@@ -34,7 +40,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
     vec![
         spec(
             "topics",
-            "A comma-separated list of topics to read, each the exact topic name (spaces are not trimmed: `/a,/b` names `/a` and `/b`, while `/a, /b` names `/a` and a topic that starts with a space); unset reads every topic. Chunks without a listed topic are skipped. A topic whose name holds a comma, or the empty topic name, cannot be listed here: select it with `WHERE topic = ...`, which also skips the chunks without it.",
+            "A comma-separated list of topics to read, each the exact topic name (spaces are not trimmed: `/a,/b` names `/a` and `/b`, while `/a, /b` names `/a` and a topic that starts with a space); unset reads every topic. Chunks without a listed topic are skipped. A topic whose name holds a comma, or the empty topic name, cannot be listed here: in an envelope read, select it with `WHERE topic = ...`, which also skips the chunks without it. A typed read infers its message type from the channels `topics` selects (every channel when unset), before any `WHERE`, so `WHERE topic` does not narrow that choice.",
         ),
         spec(
             "startTime",
@@ -45,6 +51,14 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
             "The `log_time` to stop before, exclusive: nanoseconds since the epoch, or a timestamp: RFC 3339 with `Z` or a numeric offset, or `yyyy-MM-dd[ HH:mm:ss[.fff]]` read as UTC (named time zones are not accepted). Chunks that start at or after it are skipped.",
         ),
         OptionSpec {
+            name: "decode",
+            kind: OptionKind::Enum(DECODES),
+            default: OptionDefault::Str("envelope"),
+            conf_fallback: None,
+            metadata_key: true,
+            doc: "How message payloads are returned: envelope (the default) keeps the raw bytes in `payload`; typed decodes protobuf and JSON channels into a `message` struct.",
+        },
+        OptionSpec {
             name: "table",
             kind: OptionKind::Enum(TABLES),
             default: OptionDefault::Str("messages"),
@@ -52,6 +66,34 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
             metadata_key: true,
             doc: "What to read: messages (the default, one row per message), or the side tables channels, schemas, attachments or metadata.",
         },
+        OptionSpec {
+            name: "timeZone",
+            kind: OptionKind::String,
+            default: OptionDefault::Str("UTC"),
+            conf_fallback: Some("spark.sql.session.timeZone"),
+            metadata_key: false,
+            doc: "With decode=typed on JSON channels: the time zone of timestamps without an offset, as the JSON reader's timeZone.",
+        },
+        OptionSpec {
+            name: "ignoreCorruptFiles",
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(false),
+            conf_fallback: Some("spark.sql.files.ignoreCorruptFiles"),
+            metadata_key: false,
+            doc: "With decode=typed: inference skips a file whose footer or summary cannot be read, as the scan does (`spark.sql.files.ignoreCorruptFiles`).",
+        },
+        OptionSpec {
+            name: "ignoreMissingFiles",
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(false),
+            conf_fallback: Some("spark.sql.files.ignoreMissingFiles"),
+            metadata_key: false,
+            doc: "With decode=typed: inference skips a file deleted after it was listed, as the scan does (`spark.sql.files.ignoreMissingFiles`).",
+        },
+        spec(
+            "messageSchema",
+            "With decode=typed on JSON channels: the message struct as a DDL string (e.g. `x DOUBLE, label STRING`), instead of one derived from the channel's JSON Schema.",
+        ),
         OptionSpec {
             name: "includeSchema",
             kind: OptionKind::Bool,
@@ -94,6 +136,13 @@ pub(super) static OPTIONS: LazyLock<OptionSchema> = LazyLock::new(|| OptionSchem
     options: SPECS.as_slice(),
 });
 
+/// How message payloads are returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Decode {
+    Envelope,
+    Typed,
+}
+
 /// What a read returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Table {
@@ -113,11 +162,14 @@ pub(crate) struct McapOptions {
     pub start: Option<u64>,
     /// The `log_time` to stop before.
     pub end: Option<u64>,
+    pub decode: Decode,
     pub table: Table,
     /// Whether messages have `schema_encoding` and `schema_data`.
     pub include_schema: bool,
     /// The most bytes a chunk or record may hold.
     pub max_chunk: usize,
+    /// `messageSchema`: the struct of typed JSON messages, as DDL.
+    pub message_schema: Option<String>,
 }
 
 /// `value` as nanoseconds since the epoch: a non-negative integer, or a
@@ -197,6 +249,10 @@ impl McapOptions {
                 "endTime is before startTime",
             ));
         }
+        let decode = match o.str("decode") {
+            Some("typed") => Decode::Typed,
+            _ => Decode::Envelope,
+        };
         let table = match o.str("table") {
             Some("channels") => Table::Channels,
             Some("schemas") => Table::Schemas,
@@ -204,6 +260,24 @@ impl McapOptions {
             Some("metadata") => Table::Metadata,
             _ => Table::Messages,
         };
+        if decode == Decode::Typed && table != Table::Messages {
+            return Err(invalid_option(
+                "mcap",
+                "decode",
+                "typed",
+                "typed decoding applies to the messages table only",
+            ));
+        }
+        if let Some(s) = o.str("messageSchema")
+            && decode != Decode::Typed
+        {
+            return Err(invalid_option(
+                "mcap",
+                "messageSchema",
+                s,
+                "messageSchema applies with decode=typed only",
+            ));
+        }
         let max_chunk = o
             .int("krishiv.mcap.maxChunkBytes")
             .unwrap_or(DEFAULT_MAX_CHUNK);
@@ -211,9 +285,11 @@ impl McapOptions {
             topics,
             start,
             end,
+            decode,
             table,
             include_schema: o.bool("includeSchema").unwrap_or(false),
             max_chunk: usize::try_from(max_chunk).unwrap_or(usize::MAX),
+            message_schema: o.str("messageSchema").map(str::to_owned),
         })
     }
 

@@ -801,3 +801,137 @@ fn a_drive_loses_the_slashes_before_it() {
     );
     assert_eq!(super::without_slashes_before_drive("/ab:/x"), "/ab:/x");
 }
+
+/// `enum E { <long name>_0 = 0; ... }` of `values` values, each name `name_len` bytes.
+fn long_enum(values: u64, name_len: usize) -> Vec<u8> {
+    let mut e = build::len(1, b"E");
+    for i in 0..values {
+        let mut name = format!("V{i}_");
+        name.push_str(&"X".repeat(name_len - name.len()));
+        let mut v = build::len(1, name.as_bytes());
+        v.extend(build::int(2, i));
+        e.extend(build::len(2, &v));
+    }
+    e
+}
+
+#[test]
+fn the_memory_bound_counts_each_enum_name_a_packed_list_makes() {
+    // `message M { repeated E e = 1; }`, packed: one wire byte for each value, but each value is decoded as its name.
+    let m = build::message("M", &[build::field("e", 1, 3, 14, ".t.E")], &[], false);
+    let mut file = build::len(1, b"a.proto");
+    file.extend(build::len(2, b"t"));
+    file.extend(build::len(4, &m));
+    file.extend(build::len(5, &long_enum(2, 200)));
+    file.extend(build::len(12, b"proto3"));
+    let set = DescriptorSet::parse(&build::len(1, &file)).unwrap();
+    let d = super::Decoder::new(&set, "M", std::iter::empty()).unwrap();
+    let n = 5_000;
+    let payload = build::len(1, &vec![1u8; n]);
+    assert!(
+        d.decode_bytes(&payload) >= n * 200,
+        "{} for {n} names of 200 bytes",
+        d.decode_bytes(&payload)
+    );
+    // The names are what the decode makes.
+    let out = d.decode(&[Some(&payload)]).unwrap();
+    let list = out.as_struct().column(0).as_list::<i32>().value(0);
+    let names = list.as_string_view();
+    let want = format!("V1_{}", "X".repeat(197));
+    assert_eq!(names.len(), n);
+    assert!(names.iter().all(|v| v == Some(want.as_str())));
+}
+
+#[test]
+fn the_memory_bound_counts_each_piece_of_a_singular_message() {
+    // `message M { I i = 1; } message I { int32 v = 1; }`: the parser keeps every piece of `i` until it merges them, even
+    // empty ones.
+    let inner = build::message("I", &[build::field("v", 1, 1, 5, "")], &[], false);
+    let m = build::message("M", &[build::field("i", 1, 1, 11, ".t.I")], &[], false);
+    let set = DescriptorSet::parse(&build::file("a.proto", &[], &[m, inner])).unwrap();
+    let d = super::Decoder::new(&set, "M", std::iter::empty()).unwrap();
+    let n = 10_000;
+    let payload: Vec<u8> = std::iter::repeat_n([0x0a_u8, 0x00], n).flatten().collect();
+    let raw = size_of::<super::wire::Raw<'static>>();
+    assert!(
+        d.decode_bytes(&payload) >= n * raw,
+        "{} for {n} pieces of {raw} bytes",
+        d.decode_bytes(&payload)
+    );
+    let out = d.decode(&[Some(&payload)]).unwrap();
+    let root = out.as_struct();
+    assert_eq!((root.len(), root.null_count()), (1, 0));
+    let i = root.column(0).as_struct();
+    assert!(i.is_valid(0));
+    assert!(i.column(0).is_null(0));
+}
+
+#[test]
+fn the_memory_bound_counts_a_default_a_map_value_takes() {
+    // proto2 `message I { optional string s = 1 [default = "<5000 bytes>"]; } message M { map<string, I> m = 1; }`:
+    // an entry with no value reads a whole default `I`.
+    let default = "d".repeat(5_000);
+    let mut field = build::field("s", 1, 1, 9, "");
+    field.extend(build::len(7, default.as_bytes()));
+    let i = build::message("I", &[field], &[], false);
+    let key = build::field("key", 1, 1, 9, "");
+    let value = build::field("value", 2, 1, 11, ".t.I");
+    let entry = build::message("E", &[key, value], &[], true);
+    let map = build::field("m", 1, 3, 11, ".t.M.E");
+    let m = build::message("M", &[map], &[entry], false);
+    let mut file = build::len(1, b"a.proto");
+    file.extend(build::len(2, b"t"));
+    file.extend(build::len(4, &i));
+    file.extend(build::len(4, &m));
+    let set = DescriptorSet::parse(&build::len(1, &file)).unwrap();
+    let d = super::Decoder::new(&set, "M", std::iter::empty()).unwrap();
+    let payload: Vec<u8> = [b"a", b"b", b"c"]
+        .iter()
+        .flat_map(|k| build::len(1, &build::len(1, *k)))
+        .collect();
+    assert!(
+        d.decode_bytes(&payload) >= 3 * 5_000,
+        "{}",
+        d.decode_bytes(&payload)
+    );
+}
+
+#[test]
+fn the_memory_bound_counts_a_string_default_an_absent_field_takes() {
+    // proto2 `message M { optional string s = 1 [default = "<5000 bytes>"]; }`: an empty message reads the default.
+    let default = "d".repeat(5_000);
+    let mut field = build::field("s", 1, 1, 9, "");
+    field.extend(build::len(7, default.as_bytes()));
+    let m = build::message("M", &[field], &[], false);
+    let mut file = build::len(1, b"a.proto");
+    file.extend(build::len(2, b"t"));
+    file.extend(build::len(4, &m));
+    let set = DescriptorSet::parse(&build::len(1, &file)).unwrap();
+    let d = super::Decoder::new(&set, "M", std::iter::empty()).unwrap();
+    assert!(d.decode_bytes(&[]) >= 2 * 5_000, "{}", d.decode_bytes(&[]));
+    let out = d.decode(&[Some(&[])]).unwrap();
+    let root = out.as_struct();
+    assert_eq!((root.len(), root.null_count()), (1, 0));
+    let s = root.column(0).as_string_view();
+    assert_eq!(s.iter().collect::<Vec<_>>(), [Some(default.as_str())]);
+}
+
+#[test]
+fn the_memory_bound_counts_the_values_of_a_field_cut_from_the_schema() {
+    let next = build::field("next", 1, 1, 11, ".t.Node");
+    let v = build::field("v", 2, 3, 5, "");
+    let m = build::message("Node", &[next, v], &[], false);
+    let mut file = build::len(1, b"a.proto");
+    file.extend(build::len(2, b"t"));
+    file.extend(build::len(4, &m));
+    let set = DescriptorSet::parse(&build::len(1, &file)).unwrap();
+    let d = super::Decoder::new(&set, "Node", [("recursive.fields.max.depth", "2")]).unwrap();
+    // The `next` two levels down is cut, but the reader still keeps its values.
+    let n = 1_000;
+    let cut = build::len(1, &[]).repeat(n);
+    let payload = build::len(1, &cut);
+    let raw = size_of::<super::wire::Raw<'static>>();
+    let bytes = d.decode_bytes(&payload);
+    assert!(bytes >= n * raw, "{bytes}");
+    assert_eq!(d.decode(&[Some(&payload)]).unwrap().len(), 1);
+}

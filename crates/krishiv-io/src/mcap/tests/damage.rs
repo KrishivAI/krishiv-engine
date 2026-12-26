@@ -829,6 +829,17 @@ fn a_chunk_index_whose_message_indexes_pass_the_end_of_the_file_fails() {
     }
 }
 
+/// Removes the first summary record of `opcode` (it must be id 1's) from `b`.
+fn cut_summary_record(b: &mut Vec<u8>, mut at: usize, opcode: u8) {
+    while b[at] != opcode {
+        let len = u64::from_le_bytes(b[at + 1..at + 9].try_into().unwrap());
+        at += 9 + usize::try_from(len).unwrap();
+    }
+    assert_eq!(u16::from_le_bytes([b[at + 9], b[at + 10]]), 1);
+    let len = usize::try_from(u64::from_le_bytes(b[at + 1..at + 9].try_into().unwrap())).unwrap();
+    b.drain(at..at + 9 + len);
+}
+
 /// A file whose summary lists eight 1 MiB schemas no channel uses; schema `k` is filled with `fill(k)`.
 fn big_summary(fill: impl Fn(u8) -> u8) -> (super::build::Written, Vec<(i32, Vec<u8>)>) {
     let big_schemas: Vec<Vec<u8>> = (0..8_u8).map(|k| vec![fill(k); 1 << 20]).collect();
@@ -963,6 +974,77 @@ fn a_chunk_index_too_large_for_memory_is_read_linearly() {
         .collect();
     seqs.sort_unstable();
     assert_eq!(seqs, (0..20_000).collect::<Vec<i64>>());
+}
+
+#[test]
+fn a_typed_read_lists_missing_channels_without_reading_the_summary_twice() {
+    let env = Env::new();
+    // Eight 1 MiB schemas in the summary, which leaves out the /imu channel
+    // its statistics count (the data section has it): a typed read of /imu
+    // lists the channels with a linear read of the file, while the summary
+    // (16 MiB reserved: the records and the catalog copied from them) is
+    // held. That read keeps the schemas it meets and a window, but not the
+    // summary a second time, so 32 MiB is enough.
+    let (w, _) = big_summary(|_| b' ');
+    let mut b = w.bytes.clone();
+    // The summary's first channel record is /imu's (id 1): cut it out. The
+    // records after it in the summary move; nothing points into it.
+    cut_summary_record(&mut b, w.summary_start.unwrap(), 0x04);
+    let file = env.put("incomplete-summary.mcap", b);
+    let o = env.options(&[
+        ("decode", "typed"),
+        ("topics", "/imu"),
+        ("messageSchema", "i BIGINT"),
+    ]);
+    let meta = |limit: usize| env.metadata(&file, &o, limit);
+    let e = meta(16 << 20).expect_err("the summary alone takes 16 MiB");
+    assert!(out_of_memory(&e), "{e}");
+    let m = meta(32 << 20).unwrap();
+    // The listing found /imu in the data section.
+    assert!(crate::mcap::has_channel(m.as_ref()));
+    let schema = m.schema();
+    // /imu's messages typed by the schema given for them.
+    let message = schema.field_with_name("message").unwrap();
+    let arrow_schema::DataType::Struct(fields) = message.data_type() else {
+        panic!("{schema}");
+    };
+    assert_eq!(fields.len(), 1, "{schema}");
+    assert_eq!(fields[0].name(), "i");
+    assert_eq!(fields[0].data_type(), &arrow_schema::DataType::Int64);
+}
+
+#[test]
+fn a_summary_that_cannot_be_listed_releases_its_memory_before_the_channel_scan() {
+    let env = Env::new();
+    // Eight 1 MiB schemas, then a summary that leaves out the schema of
+    // /imu's channel: the `mcap` crate cannot list it, so the file is read
+    // as if it had no summary. The 16 MiB the summary took as it was read
+    // (its records and the catalog copied from them) are released before
+    // the typed read lists the channels with a linear read, which needs
+    // about 9 MiB.
+    let (w, _) = big_summary(|_| b' ');
+    let mut b = w.bytes.clone();
+    // The summary's first schema record is /imu's (id 1): cut it out.
+    cut_summary_record(&mut b, w.summary_start.unwrap(), 0x03);
+    let file = env.put("unlisted-summary.mcap", b);
+    let o = env.options(&[
+        ("decode", "typed"),
+        ("topics", "/imu"),
+        ("messageSchema", "i BIGINT"),
+    ]);
+    let meta = |limit: usize| env.metadata(&file, &o, limit);
+    let e = meta(4 << 20).expect_err("the channel scan holds 8 MiB of schemas");
+    assert!(out_of_memory(&e), "{e}");
+    let m = meta(20 << 20).unwrap();
+    assert!(crate::mcap::has_channel(m.as_ref()));
+    let schema = m.schema();
+    let message = schema.field_with_name("message").unwrap();
+    let arrow_schema::DataType::Struct(fields) = message.data_type() else {
+        panic!("{schema}");
+    };
+    assert_eq!(fields.len(), 1, "{schema}");
+    assert_eq!(fields[0].name(), "i");
+    assert_eq!(fields[0].data_type(), &arrow_schema::DataType::Int64);
 }
 
 #[test]

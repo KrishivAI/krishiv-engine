@@ -130,7 +130,7 @@ fn group_body<'a>(
 }
 
 /// The wire type a field's values have (packed repeated scalars arrive as length-delimited).
-fn wire_type(kind: &Kind, group: bool) -> u8 {
+pub(crate) fn wire_type(kind: &Kind, group: bool) -> u8 {
     match kind {
         Kind::Int32
         | Kind::Int64
@@ -153,7 +153,7 @@ fn wire_type(kind: &Kind, group: bool) -> u8 {
     }
 }
 
-fn packable(kind: &Kind) -> bool {
+pub(crate) fn packable(kind: &Kind) -> bool {
     !matches!(kind, Kind::String | Kind::Bytes | Kind::Message(_))
 }
 
@@ -168,6 +168,16 @@ fn closed_enum_lacks(fd: &FieldDescriptor, value: u64) -> bool {
 /// The `(field number, value)` pairs of a message, in wire order (a group's value is its body); no descriptor needed.
 pub(crate) fn tagged_values(buf: &[u8]) -> Result<Vec<(u32, Raw<'_>)>, Malformed> {
     let mut out = Vec::new();
+    each_value(buf, |number, _, raw| out.push((number, raw)))?;
+    Ok(out)
+}
+
+/// Calls `f` with the field number, wire type and value of each field of a message, in wire order (a group's value is its
+/// body, of wire type 3), allocating nothing; no descriptor needed. Stops at the first malformed field.
+pub(crate) fn each_value<'a>(
+    buf: &'a [u8],
+    mut f: impl FnMut(u32, u8, Raw<'a>),
+) -> Result<(), Malformed> {
     let mut pos = 0usize;
     while pos < buf.len() {
         let tag = varint(buf, &mut pos)?;
@@ -175,7 +185,8 @@ pub(crate) fn tagged_values(buf: &[u8]) -> Result<Vec<(u32, Raw<'_>)>, Malformed
         if number == 0 {
             return Err(Malformed);
         }
-        let raw = match tag & 7 {
+        let wt = (tag & 7) as u8;
+        let raw = match wt {
             0 => Raw::Varint(varint(buf, &mut pos)?),
             1 => Raw::Fixed64(le64(take(buf, &mut pos, 8)?)?),
             2 => {
@@ -186,9 +197,9 @@ pub(crate) fn tagged_values(buf: &[u8]) -> Result<Vec<(u32, Raw<'_>)>, Malformed
             5 => Raw::Fixed32(le32(take(buf, &mut pos, 4)?)?),
             _ => return Err(Malformed),
         };
-        out.push((number, raw));
+        f(number, wt, raw);
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Splits `buf`, a message of type `msg`, by field number (see the module docs).
@@ -254,8 +265,9 @@ pub(crate) fn collect<'a>(
             }
             if let (Kind::Message(_), Raw::Len(b)) = (fd.kind(), value) {
                 // Spark parses each embedded message whole before projecting it: one that is not a well-formed message
-                // fails the row even when merging its pieces, or leaving its fields out, would hide it.
-                tagged_values(b)?;
+                // fails the row even when merging its pieces, or leaving its fields out, would hide it. The check allocates
+                // nothing: the decode memory bound does not charge unknown fields.
+                each_value(b, |_, _, _| {})?;
             }
             store(&mut out, &fd, value);
         } else {

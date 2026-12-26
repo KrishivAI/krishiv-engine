@@ -67,6 +67,31 @@ definition must be the same, and a file that defines one id two ways fails with 
 `channels` and `schemas` tables list their rows in order of id, whatever order the file defines them in; the
 `attachments` and `metadata` tables list theirs in the order the file holds them.
 
+## Typed messages
+
+With `decode` set to `typed`, the `payload` column is replaced by `message`, a struct decoded from the payload:
+
+- **Protobuf channels** decode with the channel's schema, a serialized `FileDescriptorSet`, the way `from_protobuf` does.
+  As there, a proto3 scalar left at its default reads as NULL.
+- **JSON channels** decode the way `from_json` does, into the struct the channel's JSON Schema describes. Its fields
+  come in name order, as Spark's JSON schema inference orders them. A property without a type reads as its JSON text,
+  and an object without `properties` as `map<string, string>`. `messageSchema` gives the struct instead, as DDL; a
+  JSON channel without a schema needs it. A protobuf descriptor set or JSON Schema above 4 MiB is refused with decode=typed (read such a file with decode=envelope), as is a protobuf schema whose messages expand to more than 16,384 fields (a message reached by two paths counts twice) or whose full message and enum names total more than 2 MiB (a long package name repeats in each) or whose expanded field names total more than 1 MiB. Timestamps without an offset are read in `timeZone`, as `from_json` reads them.
+- A protobuf schema may name a nested message by its full name, such as `pkg.Outer.Inner`.
+
+Every selected channel must share one schema, so a file that mixes message types is read one type at a time, with
+`topics`. A malformed message, or one with text after its JSON document, fails a read of the `message` column
+(`FAILFAST`); read it with `decode` left at `envelope` to see the bytes. Payloads are decoded only for that column, so a
+typed read that leaves `message` out, such as `count(*)` or a read of `topic` alone, does not check them, as a
+Spark file source checks only the columns it reads.
+Other encodings, such as ROS 2 `cdr`, are not decoded yet, and neither is a recursive protobuf message (`from_protobuf`
+options cannot be given here). A typed read of a file without a summary section reads the file once to find its
+channels before it reads the messages.
+
+When a read covers several files, the type of `message` comes from the first file, in the order listed, that has a
+selected channel; a file with none adds no rows. A file whose messages have another type is read into that type the
+way Spark's file sources read an evolved schema: a field the file lacks is NULL.
+
 ## Writing
 
 A write takes message rows, the columns of the `messages` table, and copies each `payload` into the file unchanged:
@@ -169,7 +194,12 @@ paths each chunk is read and decompressed whole, and its CRC (when the chunk rec
 before any message is read from it, so memory follows the chunk's declared size (and, read through the chunk
 index, an index of its messages, reserved too). Room for the payloads and schema data a batch copies out of a chunk is
 reserved before they are copied. So is room for what is built from a record beyond its bytes: the key-value maps of
-Channel and Metadata records, before they are parsed. A Channel or Metadata record that a linear read meets past its window is fetched
+Channel and Metadata records, before they are parsed, and with `decode=typed` the `message` column, bounded from each
+payload (its list and map elements, each as wide as its type) before the batch is decoded. A batch also closes when
+that bound reaches its size, so a message with many wide elements makes a smaller batch. For a JSON payload the bound
+also counts its text twice: once for its strings, and once for the copy of a malformed message that fails the read.
+Before a typed read decodes a message, room for parsing the channels' schema is reserved too, tens of times the size of
+the descriptor set or JSON Schema. A Channel or Metadata record that a linear read meets past its window is fetched
 whole, so its map is measured before it is parsed rather than bounded from the record's length.
 
 ## Errors
@@ -195,12 +225,17 @@ warning that names the closest known one; with `krishiv.io.strictOptions=true` i
 | Option | Type | Default | Session setting used when the option is not given | Meaning |
 |---|---|---|---|---|
 | `compression` | `zstd`, `none` | `zstd` | — | The chunk compression of a write. A read takes each chunk's own. |
+| `decode` | `envelope`, `typed` | `envelope` | — | How message payloads are returned: envelope (the default) keeps the raw bytes in `payload`; typed decodes protobuf and JSON channels into a `message` struct. |
 | `endTime` | string | unset | — | The `log_time` to stop before, exclusive: nanoseconds since the epoch, or a timestamp: RFC 3339 with `Z` or a numeric offset, or `yyyy-MM-dd[ HH:mm:ss[.fff]]` read as UTC (named time zones are not accepted). Chunks that start at or after it are skipped. |
+| `ignoreCorruptFiles` | boolean | `false` | `spark.sql.files.ignoreCorruptFiles` | With decode=typed: inference skips a file whose footer or summary cannot be read, as the scan does (`spark.sql.files.ignoreCorruptFiles`). |
+| `ignoreMissingFiles` | boolean | `false` | `spark.sql.files.ignoreMissingFiles` | With decode=typed: inference skips a file deleted after it was listed, as the scan does (`spark.sql.files.ignoreMissingFiles`). |
 | `includeSchema` | boolean | `false` | — | Whether the messages table also has `schema_encoding` and `schema_data`, the channel's schema as stored. A write needs them for a channel with a schema. |
 | `krishiv.mcap.maxChunkBytes` | integer 1 to 1073741824 | `268435456` | — | The most bytes one chunk (its records, compressed and uncompressed) or record may hold; a larger one fails with KRISHIV_COMPRESSED_CHUNK_TOO_LARGE before it is inflated. |
+| `messageSchema` | string | unset | — | With decode=typed on JSON channels: the message struct as a DDL string (e.g. `x DOUBLE, label STRING`), instead of one derived from the channel's JSON Schema. |
 | `startTime` | string | unset | — | The earliest `log_time` to read, inclusive: nanoseconds since the epoch, or a timestamp: RFC 3339 with `Z` or a numeric offset, or `yyyy-MM-dd[ HH:mm:ss[.fff]]` read as UTC (named time zones are not accepted). Chunks that end before it are skipped. |
 | `table` | `messages`, `channels`, `schemas`, `attachments`, `metadata` | `messages` | — | What to read: messages (the default, one row per message), or the side tables channels, schemas, attachments or metadata. |
+| `timeZone` | string | `UTC` | `spark.sql.session.timeZone` | With decode=typed on JSON channels: the time zone of timestamps without an offset, as the JSON reader's timeZone. |
 | `topic` | string | unset | — | The topic of every message of a typed write (rows with a `message` struct and no `topic` column). |
-| `topics` | string | unset | — | A comma-separated list of topics to read, each the exact topic name (spaces are not trimmed: `/a,/b` names `/a` and `/b`, while `/a, /b` names `/a` and a topic that starts with a space); unset reads every topic. Chunks without a listed topic are skipped. A topic whose name holds a comma, or the empty topic name, cannot be listed here: select it with `WHERE topic = ...`, which also skips the chunks without it. |
+| `topics` | string | unset | — | A comma-separated list of topics to read, each the exact topic name (spaces are not trimmed: `/a,/b` names `/a` and `/b`, while `/a, /b` names `/a` and a topic that starts with a space); unset reads every topic. Chunks without a listed topic are skipped. A topic whose name holds a comma, or the empty topic name, cannot be listed here: in an envelope read, select it with `WHERE topic = ...`, which also skips the chunks without it. A typed read infers its message type from the channels `topics` selects (every channel when unset), before any `WHERE`, so `WHERE topic` does not narrow that choice. |
 
 <!-- docs-io:options:end -->

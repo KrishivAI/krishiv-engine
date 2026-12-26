@@ -4,6 +4,8 @@
 //! message (topic, channel, times, raw payload), or one of the
 //! side tables (`table` = channels, schemas, attachments or metadata). Spark
 //! has no MCAP source, so the format and its options are a Krishiv extension.
+//! With `decode` = typed, protobuf and JSON payloads decode into a `message`
+//! struct (the `typed` module).
 //!
 //! Files are read with the sans-IO readers of the `mcap` crate (pinned,
 //! without its default features), and chunks decompress through the
@@ -29,6 +31,7 @@ mod decode;
 mod encode;
 mod meta;
 mod options;
+mod typed;
 
 #[cfg(test)]
 mod tests;
@@ -39,11 +42,12 @@ use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
+use krishiv_common::error::ErrorClass;
 
 use self::decode::{McapDecoder, Plan, plan_of};
 use self::encode::McapEncoder;
 use self::meta::{McapMetadata, read_meta};
-use self::options::{McapOptions, OPTIONS, Table};
+use self::options::{Decode, McapOptions, OPTIONS, Table};
 use self::typed_write::TypedEncoder;
 use crate::error::{FormatError, FormatResult};
 use crate::format::{
@@ -65,6 +69,15 @@ fn mcap_meta(m: &dyn FileMetadata) -> FormatResult<&McapMetadata> {
     let any: &dyn std::any::Any = m;
     any.downcast_ref::<McapMetadata>()
         .ok_or_else(|| FormatError::Corrupt("not MCAP metadata".to_owned()))
+}
+
+/// Whether the typed decoder of `m` found a selected channel in its file.
+#[cfg(test)]
+fn has_channel(m: &dyn FileMetadata) -> bool {
+    mcap_meta(m)
+        .ok()
+        .and_then(|m| m.typed.as_ref())
+        .is_some_and(typed::Typed::has_channel)
 }
 
 /// The units of `split` under `req` (see [`FileFormat::plan_units`]).
@@ -204,14 +217,69 @@ impl FileFormat for McapFormat {
 
     fn infer_schema<'a>(
         &'a self,
-        _io: &'a IoContext,
-        _files: &'a [FileRef],
+        io: &'a IoContext,
+        files: &'a [FileRef],
         o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<SchemaRef>> {
         Box::pin(async move {
             let opts = McapOptions::new(o).map_err(FormatError::Other)?;
-            // The messages and side tables have one schema for every file.
-            Ok(meta::table_schema(opts.table, opts.include_schema))
+            if opts.decode == Decode::Envelope {
+                // The envelope and side tables have one schema for every file.
+                return Ok(meta::table_schema(opts.table, opts.include_schema));
+            }
+            if files.is_empty() {
+                return Err(FormatError::Other(crate::error::internal(
+                    "schema inference without files",
+                )));
+            }
+            // The message type comes from the first file with a selected
+            // channel: a file without one has no type to give (an empty
+            // struct, or messageSchema), so it decides only when no file
+            // has a selected channel.
+            // Under `ignoreCorruptFiles` (or `ignoreMissingFiles`) a file
+            // the scan would skip types nothing; its error stands when no
+            // file is left.
+            let skip = o.bool("ignoreCorruptFiles").unwrap_or(false);
+            let missing = o.bool("ignoreMissingFiles").unwrap_or(false);
+            let mut first = None;
+            let mut skipped = None;
+            for file in files {
+                let m = match io
+                    .read_metadata(self, file, MetadataNeeds::default(), o)
+                    .await
+                {
+                    Ok(m) => m,
+                    Err(e)
+                        if (skip
+                            && matches!(
+                                e.error_class(),
+                                ErrorClass::FailedReadFileNoHint
+                                    | ErrorClass::FailedReadFileCannotReadFileFooter
+                            ))
+                            || (missing
+                                && e.error_class() == ErrorClass::FailedReadFileFileNotExist) =>
+                    {
+                        skipped.get_or_insert(e);
+                        continue;
+                    }
+                    Err(e) => return Err(e.into()),
+                };
+                if mcap_meta(m.as_ref())?
+                    .typed
+                    .as_ref()
+                    .is_some_and(typed::Typed::has_channel)
+                {
+                    return Ok(m.schema());
+                }
+                first.get_or_insert_with(|| m.schema());
+            }
+            match (first, skipped) {
+                (Some(schema), _) => Ok(schema),
+                (None, Some(e)) => Err(e.into()),
+                (None, None) => Err(FormatError::Other(crate::error::internal(
+                    "schema inference without files",
+                ))),
+            }
         })
     }
 
@@ -244,14 +312,19 @@ impl FileFormat for McapFormat {
         m: Arc<dyn FileMetadata>,
         units: UnitPlan,
         req: &'a ScanRequest,
-        _o: &'a FormatOptions,
+        o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Box<dyn Decoder>>> {
         Box::pin(async move {
             let any: Arc<dyn std::any::Any + Send + Sync> = m;
             let meta = any
                 .downcast::<McapMetadata>()
                 .map_err(|_| FormatError::Corrupt("not MCAP metadata".to_owned()))?;
-            let d = McapDecoder::new(&meta, &units, req)?;
+            let mut d = McapDecoder::new(&meta, &units, req)?;
+            if meta.typed.is_some() {
+                // The zone typed JSON reads in, and the date a time without
+                // one takes, are the read's, not the cached metadata's.
+                d.set_read(o.str("timeZone").unwrap_or("UTC"), typed::read_start());
+            }
             Ok(Box::new(d) as Box<dyn Decoder>)
         })
     }
