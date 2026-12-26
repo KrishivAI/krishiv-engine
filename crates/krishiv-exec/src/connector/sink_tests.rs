@@ -145,8 +145,17 @@ impl Write for Job {
         let outcome = match self.1 {
             "commit" => Err(CommitError::Failed(ConnectorError::io("rejected"))),
             "unknown" => Err(CommitError::StateUnknown(ConnectorError::io("timed out"))),
-            // The request left and no answer comes back (the query is cancelled meanwhile).
-            "hang" => return Box::pin(std::future::pending()),
+            // The request left and no answer comes back until the test releases it (the query is
+            // cancelled meanwhile).
+            "hang" => {
+                let log = Arc::clone(&self.0);
+                return Box::pin(async move {
+                    while log.count("release") == 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                    }
+                    Err(CommitError::StateUnknown(ConnectorError::io("timed out")))
+                });
+            }
             // The answer comes after the query was cancelled.
             "late-ok" | "late-fail" => {
                 let (log, fail) = (Arc::clone(&self.0), self.1 == "late-fail");
@@ -155,6 +164,7 @@ impl Write for Job {
                     while log.count("cancelled") == 0 {
                         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
                     }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                     log.push("commit answered");
                     if fail {
                         Err(CommitError::Failed(ConnectorError::io("rejected late")))
@@ -347,6 +357,14 @@ fn run_keeping_executor(
                 }
                 query.cancel();
                 log.push("cancelled");
+                if seen == "commit" {
+                    // Time enough for the cancelled tasks to end: only the commit is left.
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    if !query.is_finished() {
+                        log.push("unfinished after the cancel");
+                    }
+                    log.push("release");
+                }
             }));
         }
         let mut stream = match runner.execute(node, Arc::clone(&query)).await {
@@ -562,33 +580,25 @@ fn a_cancel_during_the_commit_undoes_nothing() {
     assert_eq!(log.count("commit w-6"), 1);
     assert_eq!(log.count("abort_task"), 0);
     assert_eq!(log.count("abort w-6"), 0);
+    assert_eq!(
+        log.count("unfinished after the cancel"),
+        1,
+        "the query ended while its commit ran"
+    );
 }
 
-/// The commit is not dropped with the cancelled query: its answer is read, and a definite failure
-/// still aborts the write. (An answer of success leaves nothing to undo.)
+/// The commit is not dropped with the cancelled query: its answer is read before the query ends,
+/// and a definite failure still aborts the write. (An answer of success leaves nothing to undo.)
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a test drives the executor's runtime on its own thread"
-)]
 fn a_commit_outlives_a_cancel_and_a_late_failure_still_aborts() {
     for (mode, aborts) in [("late-ok", 0), ("late-fail", 1)] {
-        let (log, out, (rt, _executor)) = run_keeping_executor(false, mode, Some("w-9"));
+        let (log, out, _) = run_at(false, mode, Some("w-9"));
         assert!(out.is_err(), "{mode}: the cancelled query fails");
-        // The executor runs on this thread's runtime: drive it until the commit has been answered.
-        rt.block_on(async {
-            for _ in 0..300 {
-                if log.count("commit answered") == 1 && log.count("abort w-9") == aborts {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        });
         assert_eq!(log.count("commit w-9"), 1, "{mode}");
         assert_eq!(
             log.count("commit answered"),
             1,
-            "{mode}: the commit was dropped"
+            "{mode}: the query ended before the commit answered"
         );
         assert_eq!(log.count("abort w-9"), aborts, "{mode}");
         assert_eq!(log.count("abort_task"), 0, "{mode}");
