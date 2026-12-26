@@ -61,7 +61,7 @@ fn column(parent: &[&str], name: &str, position: Option<Position>) -> NewColumn 
 }
 
 fn add(fields: &mut Vec<Fld>, columns: &[NewColumn]) -> Result<Map<String, Value>, KrishivError> {
-    add_columns(fields, columns, &request(false), &[])
+    add_columns(fields, columns, &request(false), &[], false)
 }
 
 fn names(fields: &[Fld]) -> Vec<&str> {
@@ -252,6 +252,7 @@ fn a_column_that_needs_a_table_feature_the_table_lacks_is_refused() {
         std::slice::from_ref(&ntz),
         &request(false),
         &[],
+        false,
     )
     .unwrap_err();
     assert_eq!(
@@ -263,6 +264,7 @@ fn a_column_that_needs_a_table_feature_the_table_lacks_is_refused() {
         &[ntz],
         &request(false),
         &["timestampNtz".to_owned()],
+        false,
     )
     .unwrap();
 }

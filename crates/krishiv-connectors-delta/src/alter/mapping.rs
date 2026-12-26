@@ -319,20 +319,21 @@ fn protocol_for(
             .transpose()
     };
     match (version(MIN_READER)?, version(MIN_WRITER)?) {
-        // A table on table features is never moved back to a legacy version: the versions
-        // the statement names only ask for what the protocol already has.
-        (None, None) | (Some(_), Some(_)) if read.writer >= 7 => {
+        // A table on table features is never moved back to a legacy version. A legacy table
+        // asking for (2, 5), the column mapping versions, is upgraded to table features too: they
+        // carry its implied features, and writer version 5 is one this engine cannot write.
+        (requested_reader, requested_writer)
+            if (read.writer >= 7 && requested_reader.is_some() == requested_writer.is_some())
+                || (read.writer < 7
+                    && (requested_reader, requested_writer) == (Some(2), Some(5))) =>
+        {
             let closed = close(read, &["columnMapping".to_owned()], &[])
                 .map_err(|m| refused(request, &format!("ALTER TABLE: {m}")))?;
             Ok(closed.map(|p| p.to_action()["protocol"].clone()))
         }
-        (Some(r), Some(w)) if read.writer < 7 && r < 3 && w < 7 && r >= 2 && w >= 5 => {
-            let next = Protocol::new(read.reader.max(r), read.writer.max(w), None, None);
-            Ok((next != *read).then(|| next.to_action()["protocol"].clone()))
-        }
         _ => Err(refused(
             request,
-            "ALTER TABLE ... SET TBLPROPERTIES of protocol versions other than (2, 5) or higher legacy ones",
+            "ALTER TABLE ... SET TBLPROPERTIES of protocol versions other than (2, 5)",
         )),
     }
 }
