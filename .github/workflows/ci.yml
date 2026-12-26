@@ -6,7 +6,7 @@ on:
   merge_group:
     types: [checks_requested]
   # No push and no schedule trigger (owner 2026-11-08: run each gate once). A push to main only measures
-  # (main-measure.yml: budgets and wheel sizes; codspeed.yml). The nightly run is nightly.yml, which calls this
+  # (main-measure.yml, after approved growth: budgets and wheel sizes; codspeed.yml). The nightly run is nightly.yml, which calls this
   # workflow for every job below and adds the heavy ones; `github.event_name` is then `schedule`.
   workflow_call:
 
@@ -30,8 +30,8 @@ env:
 # P2 CI policy (P2-T145, ADR 0029 CI topology):
 # - PR gates run on ubuntu-latest with DEFAULT features only (plus
 #   `cargo hack --each-feature check`, check not test). `--all-features` test runs,
-#   coverage, mutation, fuzz and macro benchmarks run nightly on GitHub-hosted
-#   runners (nightly.yml).
+#   coverage, mutation and fuzz run nightly on GitHub-hosted runners (nightly.yml). No schedule runs the macro
+#   benchmarks: nightly-bench.yml is manual.
 # - Docs/plan-only PRs and bench PRs outside the test inputs (bench/queries/, bench/src/) skip the Rust jobs
 #   (`changes` job). `changes` and
 #   `policy` (pr-policy.yml) only build the small `xtask` crate; they always run
@@ -230,8 +230,8 @@ jobs:
             grep -qE '^(proto/|tools/|xtask/|crates/krishiv-(connect|connect-server|plan-codec|server|access-proto)/|tests/scripts/check_proto_manifest\.py$|tests/fixtures/spark-connect-[^/]*\.fds$|tests/connect/proto-manifest\.json$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || protos=false
             # fuzz/ and the crates it links (every krishiv-* name in fuzz/Cargo.lock, which also covers the session auth files two targets include by #[path]; state, stream and connector-sdk are listed too and only cost an extra run), plus the FFI file capsule_import includes. ci_policy_wiring checks this list against fuzz/Cargo.lock.
             grep -qE '^(fuzz/|crates/krishiv-(alloc|catalogs|common|types|memory|kernels|functions|io|sql|plan|optimizer|exec|plan-codec|state|stream|connect|connectors-delta|udf-pool|udf-sdk|connector-sdk|testkit|session|store|udf-sandbox)/|crates/krishiv-python/src/stream/ffi\.rs$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || fuzz=false
-            # The generated Rust API pages (`cargo xtask docs-rust`): public items and their docs, the page text, the generator.
-            grep -qE '^(crates/[^/]+/(src/|Cargo\.toml$)|docs/reference/rust/|xtask/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || docsref=false
+            # The generated Rust API pages (`cargo xtask docs-rust`) and public-api.txt: public items and their docs, the page text, the snapshots, the generator.
+            grep -qE '^(crates/[^/]+/(src/|Cargo\.toml$|public-api\.txt$)|docs/reference/rust/|xtask/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || docsref=false
           fi
           { echo "ui=$ui"; echo "protos=$protos"; echo "fuzz=$fuzz"; echo "docsref=$docsref"; } >> "$GITHUB_OUTPUT"
           echo "ui: $ui, protos: $protos, fuzz: $fuzz, docsref: $docsref"
@@ -741,6 +741,13 @@ jobs:
           if in_scope krishiv-catalogs; then
             cargo nextest run -p krishiv-catalogs --features hive,iceberg-rest,unity-session,hive-session,glue-session --locked
           fi
+          # The CLI as it is released: its tests with the release feature set of binaries.yml (the one place that lists
+          # it). Only with no crate scope (the merge queue, nightly): any crate below the CLI can break this build.
+          if [ -z "$PACKAGES" ]; then
+            features=$(sed -n 's/^  RELEASE_FEATURES: //p' .github/workflows/binaries.yml)
+            [ -n "$features" ] || { echo "::error::no RELEASE_FEATURES in binaries.yml"; exit 1; }
+            cargo nextest run -p krishiv-cli --features "$features" --locked
+          fi
       - name: Disk left
         if: always() && needs.changes.outputs.full == 'true'
         run: |
@@ -1040,8 +1047,9 @@ jobs:
         # linked libc"). Name the runner's target.
         run: cargo "+$NIGHTLY" fuzz build --target x86_64-unknown-linux-gnu
 
-  # The generated Rust API pages must match the code (`docs-rust --check`; the nightly docs-reference job also runs the SQL, Python and error generators, which stay nightly-only):
-  # a pull request and the merge queue run it when a crate's sources or the pages change. Nightly keeps its own job.
+  # The generated files that need a nightly toolchain must match the code: the Rust API pages (`docs-rust --check`) and
+  # `public-api.txt` of the crates the change touches (`regen --check --only public-api`). A pull request and the merge
+  # queue run it when a crate's sources, a snapshot or the pages change. Nightly checks both for every crate.
   docs-rust:
     needs: changes
     if: needs.changes.outputs.docsref == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
@@ -1055,6 +1063,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # `regen --only public-api` compares with the base commit to find the changed crates.
+          fetch-depth: 0
       - name: Nightly toolchain (rustdoc JSON)
         run: rustup toolchain install nightly-2026-08-12 --profile minimal
       - uses: $/.github/actions/setup-rust
@@ -1066,6 +1076,16 @@ jobs:
         run: cargo install rustdoc-md --version 0.2.0 --locked
       - name: Rust API pages match the generator
         run: cargo xtask docs-rust --check
+      - name: Install cargo-public-api
+        if: always()
+        uses: $/.github/actions/install-tool
+        with:
+          tool: cargo-public-api@0.52.0
+      - name: public-api.txt of the changed crates matches the code
+        if: always()
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+        run: cargo xtask regen --check --only public-api --base "$BASE_SHA"
 
   msrv:
     needs: changes
@@ -1322,7 +1342,7 @@ jobs:
           run=true
           if [ "$EVENT" = "pull_request" ]; then
             if ! git diff --name-only "$BASE_SHA...$HEAD_SHA" \
-              | grep -qE '^(crates/krishiv-kernels/|crates/krishiv-python/|crates/krishiv-arrow-bridge/|crates/krishiv-common/|\.github/workflows/ci\.yml$|Cargo\.(toml|lock)$|rust-toolchain\.toml$)'; then
+              | grep -qE '^(crates/krishiv-kernels/|crates/krishiv-python/|crates/krishiv-arrow-bridge/|crates/krishiv-alloc/|crates/krishiv-common/|\.github/workflows/ci\.yml$|Cargo\.(toml|lock)$|rust-toolchain\.toml$)'; then
               run=false
             fi
           fi
@@ -1348,6 +1368,12 @@ jobs:
         env:
           CARGO_PROFILE_DEV_OVERFLOW_CHECKS: "false"
         run: cargo +nightly-2026-08-12 miri test -p krishiv-python --test stream_ffi --locked
+      # ADR 0029: `krishiv_alloc::remap`, the global allocator's `mmap`/`mremap` paths (rustix takes its
+      # libc backend under Miri). The rest of the crate's `unsafe` calls mimalloc and glibc, which Miri
+      # cannot run (crates/krishiv-alloc/CLAUDE.md).
+      - name: Miri (krishiv-alloc remap)
+        if: steps.gate.outputs.run == 'true'
+        run: "cargo +nightly-2026-08-12 miri test -p krishiv-alloc --locked --lib remap::"
 
   # krishiv-udf-sandbox's suite inside a default Docker container (crate CLAUDE.md, "Tests owned
   # by later PRs"): Docker's default seccomp profile decides whether Landlock and seccomp are
@@ -1490,6 +1516,9 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.wheel-legs) }}
     name: wheels (${{ matrix.name }})
+    env:
+      # Read at build time: `krishiv.build_info()["commit"]`. The import test asserts it.
+      KRISHIV_GIT_SHA: ${{ github.sha }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -1531,6 +1560,7 @@ jobs:
         run: |
           uv venv --python "$PY" "$RUNNER_TEMP/venv"
           uv pip install --python "$RUNNER_TEMP/venv/bin/python" dist/*.whl pytest pytest-cov
+          "$RUNNER_TEMP/venv/bin/python" -c 'import os, krishiv; info = krishiv.build_info(); assert info["commit"] == os.environ["KRISHIV_GIT_SHA"], info'
           # P2-T130: python/tests/test_stubs.py runs `mypy --strict` over the examples and
           # `mypy.stubtest` against the built extension; both skip when mypy is absent. The pin is
           # the one python/README.md shows. Required on the coverage leg; elsewhere a missing

@@ -237,7 +237,8 @@ fn spark_field(f: &FieldRef) -> FormatResult<FieldRef> {
     let Some(attr) = metadata.remove(CATALYST_TYPE) else {
         return Ok(Arc::new(f.as_ref().clone().with_data_type(ty)));
     };
-    let spark = krishiv_types::parse_data_type(&attr).map_err(FormatError::Other)?;
+    let spark = krishiv_types::parse_data_type(&attr)
+        .map_err(|e| corrupt(format!("an unreadable {CATALYST_TYPE} attribute: {e}")))?;
     let tagged = spark.to_arrow_field(f.name(), f.is_nullable());
     let fits = tagged.data_type() == &ty
         || matches!(

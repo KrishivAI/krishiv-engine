@@ -4119,3 +4119,18 @@ fn a_change_feed_scan_lists_the_variant_and_dpp_features() {
         );
     }
 }
+
+#[test]
+fn an_unknown_binary_output_style_is_refused_at_encode() {
+    for style in ["hex", "HEX_DISCRETE", "nonsense", ""] {
+        let plan = plan_of_env(inventory::scan(), {
+            let mut env = inventory::env();
+            env.binary_output_style = Some(std::sync::Arc::from(style));
+            env
+        });
+        assert!(
+            matches!(to_message(&plan), Err(CodecError::Unsupported(_))),
+            "{style:?}"
+        );
+    }
+}

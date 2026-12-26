@@ -77,9 +77,10 @@ returns all rows, `teardown()`; optional `begin_measure()/end_measure()` bracket
   line protocol until the Python facade can execute queries. Tables are Parquet views registered at `setup()`; `timed_run` reports
   runner-side seconds, `run` dumps the result to Parquet (outside the timed region) and returns the rows for correctness checks.
   Build (always `dist` at the shipped x86-64-v3 level; the runner refuses to start on a CPU without it), with branch alignment on x86-64:
-  `cargo xtask pgo runner` on x86-64 Linux: `RUSTFLAGS='-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries'` plus the checked-in PGO profile of the shipped builds (`-Cprofile-use=... -C llvm-args=-pgso=false`, from `cargo xtask pgo use`), then `cargo build --profile dist --locked --target x86_64-unknown-linux-gnu -p krishiv-cli -p krishiv-bench-runner --features krishiv-cli/<the release features>` (the profile applies only to that invocation's crate ids; it checks them with `cargo xtask pgo check-ids`) and a copy to `target/dist/`. The same command line without the profile flags gives the unprofiled build (an A/B of PGO itself); on arm64: `-C target-cpu=neoverse-n1`, no alignment flag, no profile.
+  `cargo xtask pgo runner` on x86-64 Linux: `RUSTFLAGS='-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries'` plus the checked-in PGO profile of the shipped builds (`-Cprofile-use=... -C llvm-args=-pgso=false`, from `cargo xtask pgo use`), then `cargo build --profile dist --locked --target x86_64-unknown-linux-gnu -p krishiv-cli -p krishiv-bench-runner --features krishiv-cli/<the release features>` (the profile applies only to that invocation's crate ids; it checks them with `cargo xtask pgo check-ids`) and a copy to `target/dist/`. The same command line without the profile flags gives the unprofiled build (an A/B of PGO itself); on arm64: `-C target-cpu=neoverse-n1`, no alignment flag, no profile; on macOS arm64 a plain `cargo build --profile dist`, the level the Mac binaries and wheels ship at.
   The alignment flag keeps jumps off 32-byte boundaries: on Intel cores with the JCC erratum (the laptop) four plain builds of one commit spread 2.9% in user cycles on six scan-bound TPC-H queries from code placement alone, and two aligned builds agree to 0.01%; on Ice Lake and Zen 2 it was neutral (research `gap-ledger.md` §4 item 11). Shipped binaries do not use it yet.
   The result's engine `config` records `build_profile`, `target_cpu`, `branch_align` and `pgo` (`use`, `generate` or `off`; from `krishiv-bench-runner --build-info`). Override the path with `$KRISHIV_BENCH_RUNNER`.
+  A runner that reports another CPU level (for example `target-cpu=default`, a plain `cargo build`) is refused: `reproduce` exits before it takes the bench lock, and every other command at the runner's `setup()`. A `default` runner is about 1.14x slower over TPC-H (research study 28; q04 1.59x), so its timings are not the product's. `KRISHIV_BENCH_ANY_BUILD=1` lets one run anyway, for a run that compares build levels; `bisect` builds its runners at the shipped level. A host no binary ships for (Windows, FreeBSD, macOS x86_64, other CPUs) is not judged. The `krishiv-connect` server binary is not checked: build it at the same level by hand, or its timings carry the same 1.14x.
 - `polars` (lazy `scan_parquet` + `SQLContext`), `datafusion` (datafusion-python, fair spill pool), `spark-local` (Spark 4.2 `local[N]`, AQE on,
   `shuffle.partitions` = cores) and `sail` (pysail Spark Connect server on loopback, pinned pyspark client): used by `reproduce`, hosted by
   `worker.py` (one process session per engine). Versions are pinned in `pyproject.toml`/`uv.lock`; Java 21 must be on `PATH` for Spark.
@@ -203,6 +204,9 @@ on generated TPC-H-shaped data, is `crates/krishiv-bench-runner/tests/spill_oper
 RUSTFLAGS='-C target-cpu=x86-64-v3 -C force-frame-pointers=yes' CARGO_PROFILE_DIST_STRIP=none \
   CARGO_PROFILE_DIST_DEBUG=line-tables-only cargo build --profile dist -p krishiv-bench-runner
 uv run krishiv-bench ledger --suite tpch --sf 10 --dataset tpch-duckdb --runner ../target/dist/krishiv-bench-runner
+```
+For the PGO release runner of the gate, `cargo xtask pgo runner --keep-symbols` builds it with symbols, line tables and frame pointers (a plain `pgo runner` is stripped and `ledger` refuses it).
+```bash
 uv run krishiv-bench ledger --suite clickbench --queries q01,q02 --previous <earlier ledger>.json
 ```
 Needs `perf` and permission to use it: `perf record -g --call-graph fp -k CLOCK_MONOTONIC` requires `kernel.perf_event_paranoid` of 1 or lower (some distributions default to 3 or 4) or `CAP_PERFMON`/root. Without it the runner never prints `READY` and each query is reported as a Krishiv failure. Per query: Krishiv on a plain process (3 `PROFILE` runs, the 2nd is the wall
@@ -560,8 +564,13 @@ The harness test checks that every twin a case names is listed here and that eac
 
 ## Reference engines, two methods (`reproduce`, P2-T156)
 ```bash
+uv run krishiv-datasets tpch --sf 10      # once: the data
+RUSTFLAGS='-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries' \
+  cargo build --profile dist -p krishiv-bench-runner      # once: Krishiv's runner
 uv run krishiv-bench reproduce --suite tpch --sf 10 --reps 3        # tpch | tpcds | clickbench; --engines, --methods ours,theirs
 ```
+For TPC-H, `reproduce` reads `tpch-duckdb/sf<N>` when it exists, else `tpch/sf<N>`; `--dataset` names another one.
+
 Every engine runs in its own worker process (12 threads, 32 GiB where the engine has a knob; recorded per engine). Correctness first:
 each engine's rows are compared with DuckDB's (and Krishiv's); a mismatch, error or timeout is recorded for that query and never timed.
 * `ours`: `--reps` blocks, each engine in list order then reversed (`2 * reps` samples), medians, bootstrap CIs, geomean of ratios to DuckDB.

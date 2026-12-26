@@ -49,7 +49,7 @@ env:
   # with the UDF worker pool (connect), Arrow Flight SQL, cloud object stores, Delta and Iceberg tables, and declared
   # Iceberg REST catalogs. The crate's default features stay the embedded build the size and dependency budgets
   # measure; the release binary is larger (its size is printed by each build step).
-  RELEASE_FEATURES: server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity
+  RELEASE_FEATURES: server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs
 
 jobs:
   # Not for the pull-request run of this file. The merge queue skips Miri, the fuzz-target build and
@@ -140,6 +140,10 @@ jobs:
             RUSTFLAGS="$RUSTFLAGS ${PGO_FLAGS:?the PGO profile step did not set PGO_FLAGS}"
           fi
           export RUSTFLAGS
+          # No line tables on the x86-64 CLI: the fat-LTO link with them kept needs more memory than this runner
+          # has (the runner is lost 30 to 60 minutes into the build, with or without swap). Only the aarch64
+          # CLI ships a `.debug` asset. The image binary is stripped too (`--profile dist`); the `-debug` image
+          # adds a shell, not symbols.
           # --target as in training: it is part of every crate id the profile is keyed by.
           cargo build --profile dist --locked --target x86_64-unknown-linux-gnu -p krishiv-cli --features "$RELEASE_FEATURES"
           mkdir -p out
@@ -228,11 +232,15 @@ jobs:
           # The 0.3 feature set makes the fat-LTO link of krishiv-cli outgrow the 4-core, 16 GB arm runner:
           # the job was killed (exit 143) twice about 11 minutes into the link. Thin LTO here only.
           CARGO_PROFILE_DIST_LTO: thin
+          # Line tables are split off into the release's `<artifact>.debug` asset (.github/scripts/split-debug.sh).
+          CARGO_PROFILE_DIST_STRIP: none
+          CARGO_PROFILE_DIST_DEBUG: line-tables-only
         run: |
           free -m
           cargo build --profile dist --locked -p krishiv-cli --features "$RELEASE_FEATURES"
           mkdir -p out
           cp target/dist/krishiv "out/$ARTIFACT"
+          .github/scripts/split-debug.sh "out/$ARTIFACT"
           ls -l "out/$ARTIFACT"
           # The crates linked into this binary, with their license texts (shipped beside it).
           python3 -I .github/scripts/third_party_notices.py --package krishiv-cli --cargo-args "--features $RELEASE_FEATURES" \
@@ -249,6 +257,7 @@ jobs:
           name: krishiv-linux-aarch64
           path: |
             out/krishiv-linux-aarch64
+            out/krishiv-linux-aarch64.debug
             out/krishiv-linux-aarch64.THIRD-PARTY-NOTICES.txt
           if-no-files-found: error
 

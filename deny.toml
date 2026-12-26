@@ -178,16 +178,11 @@ deny = [
 
 # EXCEPTION (ADR 0029 update 2026-11-13, ADR 0028; design/P3-lakehouse.md §5.2):
 # Arrow 58, the major iceberg-rust 0.11 is on (`^58.4`), is allowed beside the
-# workspace's Arrow 60 for the bridge crate krishiv-arrow-bridge only, which
-# moves C Data Interface values 58 -> 60. Remove with that crate when
-# iceberg-rust is on the workspace major (apache/iceberg-rust#3257). The
-# iceberg dependency itself is covered by the skip-tree below.
-skip = [
-    { crate = "arrow-array@58.4.1", reason = "krishiv-arrow-bridge: iceberg-rust's Arrow 58 (ADR 0029 update 2026-11-13)" },
-    { crate = "arrow-buffer@58.4.1", reason = "krishiv-arrow-bridge: iceberg-rust's Arrow 58" },
-    { crate = "arrow-data@58.4.1", reason = "krishiv-arrow-bridge: iceberg-rust's Arrow 58" },
-    { crate = "arrow-schema@58.4.1", reason = "krishiv-arrow-bridge: iceberg-rust's Arrow 58" },
-]
+# workspace's Arrow 60 for the bridge crate krishiv-arrow-bridge, which moves
+# C Data Interface values 58 -> 60. Remove that crate when iceberg-rust is on
+# the workspace major (apache/iceberg-rust#3257). The iceberg skip-tree below
+# covers the duplicate versions.
+#
 # EXCEPTION (ADR 0028 update 2026-10-17 and 2026-11-06): the iceberg 0.11 subtree,
 # used only by krishiv-connectors-iceberg (metadata, manifests and catalogs; no data
 # path). It brings Arrow and parquet 58.4 beside the workspace's 60, reqwest 0.12

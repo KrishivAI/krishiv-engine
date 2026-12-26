@@ -480,6 +480,12 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
         }
     }
 
+    let expired = crate::patches::expired(root)?;
+    r.check(
+        expired.is_empty(),
+        format!("no [patch] entry is past its end date (ADR 0028; expired: {expired:?})"),
+    );
+
     let mut manifests = BTreeMap::new();
     let entries = std::fs::read_dir(root.join("crates")).map_err(|e| format!("crates: {e}"))?;
     for entry in entries.filter_map(Result::ok) {

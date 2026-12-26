@@ -806,6 +806,61 @@ pub fn dynamic_filter_pruning(fx: &dyn FormatFixture) -> SuiteResult {
 /// `file_format_conformance!(module_name, fixture_expression);`
 #[macro_export]
 macro_rules! file_format_conformance {
+    (read_only $name:ident, $fixture:expr) => {
+        mod $name {
+            #[allow(
+                unused_imports,
+                reason = "the fixture expression may name items of the caller"
+            )]
+            use super::*;
+            use $crate::file_format as suite;
+            fn run(check: fn(&dyn suite::ReadOnlyFixture) -> suite::SuiteResult) {
+                let fx = $fixture;
+                if let Err(e) = check(&fx) {
+                    panic!("{e}");
+                }
+            }
+            #[test]
+            fn read_all() {
+                run(suite::read_all)
+            }
+            #[test]
+            fn read_projection() {
+                run(suite::read_projection)
+            }
+            #[test]
+            fn read_selection() {
+                run(suite::read_selection)
+            }
+            #[test]
+            fn read_splits() {
+                run(suite::read_splits)
+            }
+            #[test]
+            fn read_corrupt() {
+                run(suite::read_corrupt)
+            }
+            #[test]
+            fn read_memory() {
+                run(suite::read_memory)
+            }
+            #[test]
+            fn read_cancellation() {
+                run(suite::read_cancellation)
+            }
+            #[test]
+            fn read_io() {
+                run(suite::read_io)
+            }
+            #[test]
+            fn options() {
+                let fx = $fixture;
+                if let Err(e) = suite::options(&fx) {
+                    panic!("{e}");
+                }
+            }
+        }
+    };
     ($name:ident, $fixture:expr) => {
         mod $name {
             #[allow(

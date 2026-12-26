@@ -1356,6 +1356,15 @@ fn python_wheel_tests_follow_python_and_the_bindings_crate() {
     assert_eq!(cmds[0].args[0], "-c");
     let script = &cmds[0].args[1];
     assert!(script.contains("mktemp -d"), "{script}");
+    assert!(
+        script.contains(r#"uv venv -q --python "${UV_PYTHON:-3.12}""#),
+        "{script}"
+    );
+    assert!(script.contains(" pandas numpy;"), "{script}");
+    assert!(
+        script.contains("--only-binary :all: --constraint python/ci-interop-constraints.txt"),
+        "{script}"
+    );
     assert!(script.contains("maturin develop"), "{script}");
     assert!(script.contains("/bin/pytest"), "{script}");
     let fast = make_plan(&detect(&["python/krishiv/a.py"]), &opts(&["--fast"]), true);

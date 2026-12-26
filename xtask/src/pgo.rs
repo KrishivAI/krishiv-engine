@@ -62,8 +62,7 @@ pub const KERNEL_TARGETS: [Option<&str>; 3] = [Some("baseline"), Some("x86_64v3"
 /// The `krishiv-cli` features of every profiled build: those of the release
 /// binaries (`RELEASE_FEATURES` in binaries.yml) and the image (docker/Dockerfile);
 /// a test keeps the three equal.
-pub const CLI_FEATURES: &str =
-    "server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity";
+pub const CLI_FEATURES: &str = "server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs";
 /// The suites trained. ClickBench brings the smallint columns, `length`,
 /// regular expressions and `LIKE` over long text that TPC-H and TPC-DS lack.
 pub const SUITES: [&str; 3] = ["tpch", "tpcds", "clickbench"];
@@ -84,8 +83,13 @@ pub enum PgoCommand {
     },
     /// Decompress [`PROFILE`] and print the `RUSTFLAGS` of a profiled build.
     Use,
-    /// Build the profiled dist `krishiv-bench-runner` the bench harness runs.
-    Runner,
+    /// Build the profiled dist `krishiv-bench-runner` the bench harness runs;
+    /// `keep_symbols` keeps symbols, line tables and frame pointers so
+    /// `krishiv-bench ledger` can attribute perf samples.
+    Runner {
+        /// Build for `ledger`: no stripping, line-tables-only debug info, frame pointers.
+        keep_symbols: bool,
+    },
     /// Check the krishiv crate ids of the build whose `deps` directory is `dir`
     /// against those [`PROVENANCE`] records.
     CheckIds {
@@ -101,7 +105,10 @@ pub enum PgoCommand {
 pub fn parse_args(flags: &[&str]) -> Result<PgoCommand, String> {
     match flags {
         ["use"] => Ok(PgoCommand::Use),
-        ["runner"] => Ok(PgoCommand::Runner),
+        ["runner"] => Ok(PgoCommand::Runner {
+            keep_symbols: false,
+        }),
+        ["runner", "--keep-symbols"] => Ok(PgoCommand::Runner { keep_symbols: true }),
         ["check-ids", dir] => Ok(PgoCommand::CheckIds {
             dir: PathBuf::from(dir),
         }),
@@ -471,9 +478,9 @@ fn run_with(exec: &mut dyn Exec, root: &Path, flags: &[&str]) -> Result<(), Stri
             Ok(())
         }
         PgoCommand::Train { sf } => run_train(exec, root, sf),
-        PgoCommand::Runner => {
+        PgoCommand::Runner { keep_symbols } => {
             let target = target_dir(root, std::env::var_os("CARGO_TARGET_DIR"));
-            run_runner(exec, root, &target)
+            run_runner(exec, root, &target, keep_symbols)
         }
         PgoCommand::CheckIds { dir } => {
             let n = check_ids(root, &dir)?;
@@ -495,22 +502,36 @@ fn target_dir(root: &Path, env: Option<std::ffi::OsString>) -> PathBuf {
     }
 }
 
+/// Appended to the runner's `RUSTFLAGS` for `--keep-symbols`. rustc takes the
+/// last `-C strip`, so this overrides the dist profile's. It must not go through
+/// `CARGO_PROFILE_DIST_*`: cargo hashes the profile into every crate id, and the
+/// profile data would then match none of them.
+const KEEP_SYMBOLS_RUSTFLAGS: &str =
+    " -C force-frame-pointers=yes -C strip=none -C debuginfo=line-tables-only";
+
 /// Builds the profiled runner into `target` and copies it to `target/dist/`,
 /// where the bench harness looks; the build's crate ids must be the profile's.
-fn run_runner(exec: &mut dyn Exec, root: &Path, target: &Path) -> Result<(), String> {
+fn run_runner(
+    exec: &mut dyn Exec,
+    root: &Path,
+    target: &Path,
+    keep_symbols: bool,
+) -> Result<(), String> {
     let profdata = run_use(exec, root)?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    exec.status(
-        Command::new(cargo)
-            .args(profiled_build_args())
-            .arg("--target-dir")
-            .arg(target)
-            .env("RUSTFLAGS", runner_rustflags(&profdata))
-            // Cargo reads this one first, so an inherited value would drop the profile.
-            .env_remove("CARGO_ENCODED_RUSTFLAGS")
-            .current_dir(root),
-        "profiled build of krishiv-bench-runner",
-    )?;
+    let mut rustflags = runner_rustflags(&profdata);
+    let mut cmd = Command::new(cargo);
+    cmd.args(profiled_build_args())
+        .arg("--target-dir")
+        .arg(target)
+        // Cargo reads this one first, so an inherited value would drop the profile.
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .current_dir(root);
+    if keep_symbols {
+        rustflags.push_str(KEEP_SYMBOLS_RUSTFLAGS);
+    }
+    cmd.env("RUSTFLAGS", rustflags);
+    exec.status(&mut cmd, "profiled build of krishiv-bench-runner")?;
     let out = profiled_out_dir(target);
     check_ids(root, &out.join("deps"))?;
     let dest = target.join("dist");
@@ -734,7 +755,16 @@ mod tests {
     #[test]
     fn args_parse() {
         assert_eq!(parse_args(&["use"]), Ok(PgoCommand::Use));
-        assert_eq!(parse_args(&["runner"]), Ok(PgoCommand::Runner));
+        assert_eq!(
+            parse_args(&["runner"]),
+            Ok(PgoCommand::Runner {
+                keep_symbols: false
+            })
+        );
+        assert_eq!(
+            parse_args(&["runner", "--keep-symbols"]),
+            Ok(PgoCommand::Runner { keep_symbols: true })
+        );
         assert_eq!(
             parse_args(&["check-ids", "t/deps"]),
             Ok(PgoCommand::CheckIds {
@@ -1232,7 +1262,7 @@ mod tests {
         write_rlibs(&out.join("deps"), "Ab1");
         std::fs::write(out.join("krishiv-bench-runner"), "bin").unwrap();
         let mut fake = Fake::new(root);
-        run_runner(&mut fake, root, &root.join("target")).unwrap();
+        run_runner(&mut fake, root, &root.join("target"), false).unwrap();
         let build = fake.log.last().unwrap();
         assert!(build.contains(&profiled_build_args().join(" ")), "{build}");
         assert!(
@@ -1247,9 +1277,24 @@ mod tests {
         // A build whose crates have other ids is refused, and nothing is copied.
         std::fs::remove_file(root.join("target/dist/krishiv-bench-runner")).unwrap();
         write_rlibs(&out.join("deps"), "Zz9");
-        let e = run_runner(&mut Fake::new(root), root, &root.join("target")).unwrap_err();
+        let e = run_runner(&mut Fake::new(root), root, &root.join("target"), false).unwrap_err();
         assert!(e.contains("2 krishiv crate(s)"), "{e}");
         assert!(!root.join("target/dist/krishiv-bench-runner").exists());
+    }
+
+    #[test]
+    fn runner_keep_symbols_builds_for_the_ledger() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_provenance(root, FAKE_SHA);
+        let out = profiled_out_dir(&root.join("target"));
+        write_rlibs(&out.join("deps"), "Ab1");
+        std::fs::write(out.join("krishiv-bench-runner"), "bin").unwrap();
+        let mut fake = Fake::new(root);
+        run_runner(&mut fake, root, &root.join("target"), true).unwrap();
+        let build = fake.log.last().unwrap();
+        assert!(build.contains(KEEP_SYMBOLS_RUSTFLAGS), "{build}");
+        assert!(build.contains("-Cprofile-use="), "{build}");
     }
 
     #[test]
@@ -1269,7 +1314,7 @@ mod tests {
         write_rlibs(&out.join("deps"), "Ab1");
         std::fs::write(out.join("krishiv-bench-runner"), "lane").unwrap();
         let mut fake = Fake::new(root);
-        run_runner(&mut fake, root, &lane).unwrap();
+        run_runner(&mut fake, root, &lane, false).unwrap();
         let build = fake.log.last().unwrap();
         assert!(
             build.contains(&format!("--target-dir {}", lane.display())),

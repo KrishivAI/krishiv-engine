@@ -31,6 +31,7 @@ The toolchain is pinned in `rust-toolchain.toml`.
 ```text
 cargo build --workspace
 cargo nextest run --workspace --locked --no-tests=pass
+cargo xtask test-changed                                                # only the crates you changed and their dependents
 cargo test --workspace --doc --locked
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -129,6 +130,24 @@ The default is the full gate. `--fast` is the quick loop (no coverage, budgets o
 The mapping from each required CI check to a precheck step is in `xtask/src/precheck.rs`; a policy test in
 `xtask/tests/precheck.rs` fails when a required check has no mapping. When branch protection gains a required check,
 add it to `REQUIRED_CI_CHECKS` and map it.
+
+## Generated files
+
+`cargo xtask regen` rewrites every committed file that a generator in this repository owns: the reference pages
+(configuration, metrics, errors, SQL, Python, Rust, I/O, Connect, packaging), the parity and compatibility pages, and
+`public-api.txt` for the crates your branch changed. Run it after a merge with `main` that conflicts in one of them,
+and never merge such a file by hand.
+
+```text
+cargo xtask regen                    # rewrite them all
+cargo xtask regen --check            # change nothing; fail on the files that differ, and name the command that fixes each
+cargo xtask regen --only config      # one generator (repeatable); --skip NAME leaves one out
+cargo xtask regen --list             # the generators and the files each one writes
+```
+
+`rust` and `public-api` need the pinned nightly toolchain, `rustdoc-md` and `cargo-public-api`; the error message names
+the install command. CI runs the check on a pull request (`docs-site.yml`, and `docs-rust` in `ci.yml` for those two)
+and every night.
 
 ## Profiling a query
 
@@ -247,7 +266,8 @@ CI runs in four tiers, so a pull request gets its answer in about 25 minutes:
   the merge queue, not on the pull request: there their required checks (`diff-coverage`, `test`, `budgets`) pass at
   once. To run them on the pull request, add the `run-full-ci` label and re-run CI. Wheel sizes are measured on
   `main` every night.
-- **Merge queue:** the whole workspace test suite with `test-extra`, diff coverage of the queued change, the
+- **Merge queue:** the whole workspace test suite with `test-extra` (which also tests the CLI with the release
+  features of `binaries.yml`), diff coverage of the queued change, the
   build-time and size budgets (the `budget-approved` and `unsafe-reviewed` labels apply as on the pull request), the
   two main wheels (abi3 and free-threaded 3.14t) when the wheels can change, clippy, docs and layering, so `main`
   stays green. A failing gate takes the pull request out of the queue.

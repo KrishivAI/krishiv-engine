@@ -62,6 +62,33 @@ jobs:
             echo "::warning::$msg"
             echo "$msg" >> "$GITHUB_STEP_SUMMARY"
           fi
+  # Its own job: as a step before the tests, a clippy failure left every all-features test unrun (audit F-05).
+  all-features-clippy:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/free-disk
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - name: Pinned tools (sccache)
+        uses: $/.github/actions/install-tool
+        with:
+          tool: sccache@0.18.0
+      - name: clippy (all features)
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats
+
   all-features:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     needs: guard
@@ -95,8 +122,6 @@ jobs:
         uses: $/.github/actions/install-tool
         with:
           tool: sccache@0.18.0,cargo-nextest@0.9.148
-      - name: clippy (all features)
-        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: nextest (all features)
         # The row-layout aggregate's tight-memory property at full size (64
         # cases per PR).
@@ -211,6 +236,129 @@ jobs:
           name: differential-${{ env.SEED }}
           path: ${{ runner.temp }}/diff
           retention-days: 30
+
+  # AUDIT-F17: TPC-DS SF1 through Spark Connect against DuckDB's stored answers, and the per-rule differential of
+  # design P2-T072b through the executor at TPC-H and TPC-DS SF1.
+  tpcds-sf1:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      KRISHIV_DATA: ${{ github.workspace }}/krishiv-data
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/free-disk
+      - uses: $/.github/actions/setup-rust
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: $/.github/actions/setup-mold
+      - uses: $/.github/actions/setup-uv
+      - name: Generate TPC-H and TPC-DS SF1 (DuckDB)
+        working-directory: bench
+        run: |
+          uv sync --frozen
+          uv run krishiv-datasets tpch-dbgen --sf 1
+          uv run krishiv-datasets tpcds --sf 1
+      - name: Build the server
+        run: cargo build --release -p krishiv-cli --features server --locked
+      - name: TPC-DS answers through Spark Connect
+        run: |
+          tests/connect-clients/run.sh --server-bin target/release/krishiv --clients tpcds \
+            --tpcds-data "$KRISHIV_DATA/tpcds/sf1" --tpcds-answers 1 --out target/tpcds-sf1
+      - name: Rules on and off return the same rows (SF1)
+        if: ${{ !cancelled() }}
+        run: |
+          KRISHIV_TPCH_SF1_DIR="$KRISHIV_DATA/tpch-dbgen/sf1" KRISHIV_TPCDS_SF1_DIR="$KRISHIV_DATA/tpcds/sf1" \
+            cargo test --release -p krishiv-exec --locked --test planner rule_differential -- --ignored
+      - name: TPC-H Q1 at SF1, SQL and DataFrame, against the answer set
+        if: ${{ !cancelled() }}
+        run: |
+          KRISHIV_TPCH_SF1="$KRISHIV_DATA/tpch-dbgen/sf1" \
+            cargo test --release -p krishiv-session --locked --test it q1_sql_and_dataframe_agree_at_sf1 -- --ignored
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: tpcds-sf1
+          path: target/tpcds-sf1
+          if-no-files-found: warn
+
+  # AUDIT-F11: tests that are `#[ignore]` in every PR run and that no job ran.
+  ignored-tests:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - name: protoc
+        run: sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+      - name: Python with pyspark-client
+        run: |
+          uv venv --python 3.12 "$RUNNER_TEMP/venv"
+          uv pip install --python "$RUNNER_TEMP/venv/bin/python" pyspark-client==4.3.0
+      - name: PySpark clients against `krishiv server`
+        run: |
+          # The server's Python workers default to `python3`.
+          export PATH="$RUNNER_TEMP/venv/bin:$PATH" KRISHIV_TEST_PYSPARK_PYTHON="$RUNNER_TEMP/venv/bin/python"
+          cargo test --release --locked -p krishiv-cli --features server --test server -- --ignored
+      - name: Skewed join, 10M rows
+        if: ${{ !cancelled() }}
+        env:
+          # The hot key does not fit the test's 256 MiB default (see its doc comment).
+          KRISHIV_SKEW_MIB: "1024"
+        run: cargo test --release --locked -p krishiv-exec --test hash_join zipf_full_size -- --ignored
+
+  # UAT-EM-6: the `krishiv` command line of main, with the release features (binaries.yml `RELEASE_FEATURES`), as an
+  # artifact the acceptance run downloads. Not a release binary: default CPU level, no PGO.
+  cli-main:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
+      KRISHIV_GIT_SHA: ${{ github.sha }}
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - name: protoc
+        run: sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
+      - name: Build
+        run: cargo build --release --locked -p krishiv-cli --features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity
+      - name: The binary names this commit
+        run: target/release/krishiv --version | tee /dev/stderr | grep -qx "commit=$GITHUB_SHA"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: krishiv-cli-main
+          path: target/release/krishiv
+          if-no-files-found: error
 
   # P2-T151: Rust code reached through the Python API. The extension is built
   # under cargo-llvm-cov instrumentation, the Python tests run against it, and the
@@ -744,11 +892,9 @@ jobs:
   # Spark's own PySpark Connect tests against `krishiv server` (P3-T030, PR-01/PR-01b). Downloaded
   # test code runs here, in the hosted-runner sandbox only. Each version runs the suite, then the
   # pass-list ratchet against `tests/pyspark/summary/<ver>.json`: a recorded pass that fails fails
-  # the job. `min_rate` is the blocking floor (percent); empty = report-only. 4.0.5 and 4.1.4 take
-  # 75 once the owner freezes the manifest, a first run is committed AND the denominator excludes the
-  # run's JVM-only conditional skips (this job passes no --oracle-junit; `ratchet` refuses --min-rate
-  # whenever `counts.skip > 0`, even with oracle exclusions: the run must have no remaining skips before
-  # the floor is enabled); 3.5.7 stays report-only.
+  # the job. `min_rate` is the blocking floor (percent) on the run's own rate, in which a skipped test
+  # counts as not passed; each is the rate of the nightly run of 12-21, so raise it with the rate.
+  # 3.5.10 stays report-only.
   pyspark-suite:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     needs: guard
@@ -761,11 +907,11 @@ jobs:
       matrix:
         include:
           # pyarrow<27: 27.0.0 rejects the positional schema that `test_nullability_narrow` passes to `from_arrays`.
-          - { version: "4.3.0", sha: "98bc0212c947", python: "3.12", deps: "pandas<3 numpy pyarrow<27", min_rate: "", pyspark: "pyspark[connect]" }
-          - { version: "4.2.1", sha: "617618396087", python: "3.12", deps: "pandas<3 numpy pyarrow<27", min_rate: "", pyspark: "pyspark[connect]" }
-          - { version: "4.1.4", sha: "45b9b176e6e2", python: "3.12", deps: "pandas<3 numpy pyarrow<27", min_rate: "", pyspark: "pyspark[connect]" }
-          - { version: "4.0.5", sha: "b472a3aa3c4b", python: "3.12", deps: "pandas<3 numpy pyarrow<27", min_rate: "", pyspark: "pyspark[connect]" }
-          - { version: "3.5.10", sha: "8ae0c67e04f0", python: "3.11", deps: "pandas<2.3 numpy<2 pyarrow<18", min_rate: "", pyspark: "pyspark[connect]", report_only: "1" }
+          - { version: "4.3.0", sha: "98bc0212c947", python: "3.12", deps: "pandas<3 numpy pyarrow<27", min_rate: "53.71", pyspark: "pyspark[connect]" }
+          - { version: "4.2.1", sha: "617618396087", python: "3.12", deps: "pandas<3 numpy pyarrow<27", min_rate: "53.72", pyspark: "pyspark[connect]" }
+          - { version: "4.1.4", sha: "45b9b176e6e2", python: "3.12", deps: "pandas<3 numpy pyarrow<27", min_rate: "51.78", pyspark: "pyspark[connect]" }
+          - { version: "4.0.5", sha: "b472a3aa3c4b", python: "3.12", deps: "pandas<3 numpy pyarrow<27", min_rate: "56.53", pyspark: "pyspark[connect]" }
+          - { version: "3.5.10", sha: "8ae0c67e04f0", python: "3.11", deps: "pandas<2.3 numpy<2 pyarrow<18", min_rate: "50.45", pyspark: "pyspark[connect]", report_only: "1" }
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -957,12 +1103,7 @@ jobs:
         with:
           tool: sccache@0.18.0,cargo-public-api@0.52.0
       - name: Diff against the snapshots
-        run: |
-          for crate in krishiv krishiv-session krishiv-udf-sdk; do
-            cargo +nightly-2026-08-12 public-api -ss -p "$crate" \
-              > "$RUNNER_TEMP/$crate.txt"
-            diff -u "crates/$crate/public-api.txt" "$RUNNER_TEMP/$crate.txt"
-          done
+        run: cargo xtask regen --check --only public-api --all-crates
 
   # Breaking changes against the last release tag (docs/concepts/stability.md). Blocking. Below 1.0 a
   # minor bump may break (0.2.0 -> 0.3.0), so the check runs as a major release then and the list of
@@ -1036,22 +1177,12 @@ jobs:
           tool: sccache@0.18.0
       - name: Install rustdoc-md
         run: cargo install rustdoc-md --version 0.2.0 --locked
-      - name: SQL, Python, Rust, error-class and configuration pages match the generators
-        run: |
-          cargo xtask docs-analyze --check --base origin/main
-          cargo xtask docs-sql --check
-          cargo xtask docs-io --check
-          cargo xtask docs-examples --check
-          cargo xtask docs-python --check
-          cargo xtask docs-errors --check
-          cargo xtask docs-mv-reasons --check
-          cargo xtask docs-rust --check
-          cargo xtask docs-config "$RUNNER_TEMP/configuration.md"
-          diff -u docs/reference/config/index.md "$RUNNER_TEMP/configuration.md"
+      - name: Every generated file matches its generator (public-api.txt has its own job)
+        run: cargo xtask regen --check --base origin/main --skip public-api
 
   # A lost hosted runner is re-run once by its own workflow (rerun-lost-runners.yml).
   rerun-lost-runners:
-    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, nightly-result]
+    needs: [guard, all-features, all-features-clippy, differential, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, nightly-result]
     if: failure() && github.run_attempt == 1 && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1069,7 +1200,7 @@ jobs:
   # A run in which every heavy job was skipped (a guard that said no, a job `if:` that never matched) is red,
   # never a green run that tested nothing.
   nightly-result:
-    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture]
+    needs: [guard, all-features, all-features-clippy, differential, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture]
     if: always() && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5

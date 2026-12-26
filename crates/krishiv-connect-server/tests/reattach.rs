@@ -272,6 +272,54 @@ async fn drain(mut s: Responses) -> Read {
     Read { responses, end }
 }
 
+/// Where a reattach loop that never ended stands. `last` is the client's
+/// cursor; its index in the server's buffer (0 without one) against the
+/// responses produced names the side, with no sender attached:
+/// - produced equals the index: everything produced reached the client, so
+///   in a `Running` operation the producer stopped (or, if the sample a
+///   second later is larger, is only slow);
+/// - produced is above the index: responses are waiting and the streams do
+///   not carry them. The sample a second later may stand still, since the
+///   producer pauses on unread responses.
+///
+/// A sender still attached would be a cause of its own.
+async fn progress(
+    run: &Running,
+    op: &str,
+    last: Option<&str>,
+    got: &[pb::ExecutePlanResponse],
+    empty: usize,
+) -> String {
+    let rows = got.iter().rev().find_map(|r| match &r.response_type {
+        Some(ResponseType::ArrowBatch(b)) => Some(b.start_offset.unwrap_or(0) + b.row_count),
+        _ => None,
+    });
+    let server = match run.entry().operations().get(op) {
+        None => "no live operation".to_owned(),
+        Some(o) => {
+            let replay = o.replay();
+            let cursor = match last.map(|id| replay.index_of(id)) {
+                None => "0".to_owned(),
+                Some(Ok(index)) => index.to_string(),
+                Some(Err(e)) => format!("unknown ({e})"),
+            };
+            let produced = replay.produced();
+            let attached = replay.is_attached();
+            let detached = replay.detached_since().map(|since| since.elapsed());
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            format!(
+                "state {:?}, client cursor at index {cursor}, {produced} responses produced \
+                 ({} one second later), sender attached: {attached}, detached for {detached:?}, \
+                 {} bytes buffered",
+                o.state(),
+                replay.produced(),
+                replay.bytes()
+            )
+        }
+    };
+    format!("reattached up to row {rows:?}, the last {empty} streams empty; {server}")
+}
+
 /// Reattaches after `last` until `ResultComplete`, as the stock client
 /// does; returns every response and how many streams it took.
 async fn reattach_to_end(
@@ -281,9 +329,14 @@ async fn reattach_to_end(
 ) -> (Vec<pb::ExecutePlanResponse>, usize) {
     let mut all = Vec::new();
     let mut streams = 0;
+    // The streams since the last one that gave a response.
+    let mut empty = 0;
     loop {
         streams += 1;
-        assert!(streams < 1000, "the client never got ResultComplete");
+        if streams >= 1000 {
+            let at = progress(run, op, last.as_deref(), &all, empty).await;
+            assert!(streams < 1000, "the client never got ResultComplete: {at}");
+        }
         let s = stream(
             &run.channel,
             "ReattachExecute",
@@ -296,6 +349,9 @@ async fn reattach_to_end(
         let done = read.responses.iter().any(is_complete);
         if let Some(r) = read.responses.last() {
             last = Some(r.response_id.clone());
+            empty = 0;
+        } else {
+            empty += 1;
         }
         all.extend(read.responses);
         if done {

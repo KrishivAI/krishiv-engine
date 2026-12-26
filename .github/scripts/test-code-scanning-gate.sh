@@ -21,7 +21,9 @@ JSON
 check() {
   local name=$1 expected=$2 pattern=$3 input=$4 got=0 out
   out=$(printf '%s' "$input" | bash "$script" --waivers "$tmp/waivers.json" --today 2026-12-07) || got=$?
-  if [ "$got" = "$expected" ] && printf '%s\n' "$out" | grep -qE "$pattern"; then
+  # A here-string, not `printf | grep -q`: grep -q exits at the first match and, under pipefail, the writer's SIGPIPE
+  # fails the check although the pattern matched.
+  if [ "$got" = "$expected" ] && grep -qE "$pattern" <<<"$out"; then
     echo "ok   $name"
   else
     echo "FAIL $name: status $got (expected $expected), output:"

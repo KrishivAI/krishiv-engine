@@ -2,7 +2,7 @@
 
 `docker/Dockerfile` builds `krishiv` with the server, Spark Connect, Arrow Flight SQL, the web console, Delta
 and Iceberg tables and the cloud object stores
-(`--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest`) on
+(`--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs`) on
 `gcr.io/distroless/cc-debian12`: glibc and CA certificates, with no shell and no package manager.
 It runs as uid/gid 10001 (never root), exposes two ports and has a `HEALTHCHECK` (`krishiv health`, which asks `/healthz`).
 
@@ -30,6 +30,14 @@ docker buildx build -f docker/Dockerfile -t krishiv:debug \
   --build-arg RUNTIME_BASE=base-debug .
 docker run --rm -it --entrypoint /busybox/sh krishiv:debug
 ```
+
+Every published tag also exists as a `-debug` tag (`ghcr.io/krishivai/krishiv:<version>-debug`, `:latest-debug`):
+the same image on that base.
+
+Release binaries for Linux are stripped. The line tables of `krishiv-linux-aarch64` are a separate release asset,
+`krishiv-linux-aarch64.debug`: put it beside the binary (gdb, lldb and perf find it through the binary's debuglink),
+or use `perf report --symfs`/`addr2line -e krishiv-linux-aarch64.debug <address>`. The x86-64 binaries
+(`krishiv-linux-x86_64`, `krishiv-compat-linux-x86_64`) have no `.debug` asset yet.
 
 ## Licenses
 

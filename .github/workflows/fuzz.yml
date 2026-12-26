@@ -41,6 +41,8 @@ jobs:
             args: -dict=sql.dict -max_len=262144
           - target: connect_decode
             args: -max_len=1048576
+          - target: plan_decode
+            args: -max_len=262144
           - target: parquet_read
             args: -max_len=1048576
           - target: connect_artifact_name
@@ -104,6 +106,12 @@ jobs:
               for f in tests/fixtures/delta-4.4.1/*/_delta_log/*.json \
                        tests/fixtures/delta-4.4.1/*/_delta_log/*.crc \
                        tests/fixtures/delta-4.4.1/*/_delta_log/_last_checkpoint; do
+                cp "$f" "fuzz/corpus/$TARGET/$(sha1sum "$f" | cut -c1-16)"
+              done ;;
+            plan_decode)
+              # The codec's golden plans.
+              mkdir -p "fuzz/corpus/$TARGET"
+              for f in crates/krishiv-plan-codec/tests/golden/*/*.bin; do
                 cp "$f" "fuzz/corpus/$TARGET/$(sha1sum "$f" | cut -c1-16)"
               done ;;
             iceberg_rest_response)

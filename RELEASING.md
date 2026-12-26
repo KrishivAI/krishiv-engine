@@ -329,7 +329,7 @@ smoke-tests the npm tarballs); dispatch `publish-release-assets.yml` on the rc t
 checked against `install.sh`; delete the draft afterwards); deploy the site to staging. Anything that fails is fixed before the day before the
 release (T-1). A later candidate takes the next number.
 
-4. Run "Release artifacts" (`release.yml`) on main; check `SHA256SUMS` and `gh attestation verify <file> --repo KrishivAI/krishiv-engine`. On the same commit, dispatch `docker.yml` (`gh workflow run docker.yml --ref main`): a dispatched run checks the PGO profile strictly, and its amd64 image must pass with no `is not the PGO profile's` line, since `publish-docker.yml` (also strict) runs only after the tag is pushed.
+4. Run "Release artifacts" (`release.yml`) on main; check `SHA256SUMS` and `gh attestation verify <file> --repo KrishivAI/krishiv-engine`. Before the tag, also dispatch "RC wheel check" with the id of the `ci.yml` run on the release candidate commit, whose `wheels-*` artifacts it installs on an arm64 machine and on an emulated x86-64 CPU without AVX2 (`gh workflow run rc-wheel-check.yml -f run_id=<id>`); it must be green. On the same commit, dispatch `docker.yml` (`gh workflow run docker.yml --ref main`): a dispatched run checks the PGO profile strictly, and its amd64 image must pass with no `is not the PGO profile's` line, since `publish-docker.yml` (also strict) runs only after the tag is pushed.
 5. Sign and push the tag (`git tag -s`, `git verify-tag`).
 6. PyPI, crates.io (TestPyPI was rehearsed on a candidate tag, step 3c), then the GitHub Release (see the step-by-step above).
 7. `cargo-semver-checks` (nightly job `semver-checks`) is blocking against the last release tag. For a minor release

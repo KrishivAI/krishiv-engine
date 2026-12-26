@@ -9,10 +9,9 @@
 # Scoped checks (merge pipeline; pr-flow "Merge speed" 4): `cargo xtask workflow-lint` when .github changed, then
 # `cargo fmt --check`, `cargo clippy --all-targets -D warnings` and `cargo nextest` for the CHANGED crates only:
 # those the branch changes since it left its base (origin/main or an origin/release/* branch, whichever is nearest),
-# without their dependents (`cargo xtask hook-scope`; the workspace for a root Cargo.toml, toolchain, .cargo/ or
-# proto/ change). Dependents are tested by CI and the merge queue. Documentation, scripts, workflows, tests/ and
-# .config/nextest.toml alone run no Rust checks; a Cargo.lock or deny.toml change runs `cargo build --workspace`
-# and `cargo deny check` (alone, or before the changed crates' checks).
+# without their dependents (`cargo xtask hook-scope`). Dependents are tested by CI and the merge queue. No workspace
+# build: documentation, scripts, workflows, tests/, the toolchain, .cargo/ and proto/ alone run no Rust checks, and a
+# change of the root Cargo.toml, Cargo.lock or deny.toml runs `cargo deny check` (before the changed crates' checks).
 # All hook builds share one folder, without debug info (hook_folder below):
 #   KRISHIV_HOOK_TARGET_DIR      the folder (default: see hook_folder)
 #   KRISHIV_HOOK_TARGET_MAX_GB   its build is deleted before a run when it is larger (default 70)
@@ -114,9 +113,8 @@ in_hook_folder() {
     "$@" </dev/null 9>&-
   )
 }
-# lock_checks: a changed Cargo.lock or deny.toml changes no source, so build and check the dependency gates.
+# lock_checks: a changed manifest, Cargo.lock or deny.toml gets the dependency gates; CI builds it.
 lock_checks() {
-  in_hook_folder cargo build --workspace --locked --quiet || return 1
   command -v cargo-deny >/dev/null 2>&1 || { echo "pre-push: cargo-deny not installed, skipping cargo deny check (CI still runs it)" >&2; return 0; }
   in_hook_folder cargo deny check || return 1
 }
@@ -137,7 +135,7 @@ scoped_checks() {
   if [ "${KRISHIV_HOOKS_FULL:-0}" = "1" ]; then
     scope=workspace
   elif ! printf '%s\n' "$changed" |
-    command grep -Eq '^(crates/|xtask/|\.cargo/|proto/|(Cargo\.toml|Cargo\.lock|deny\.toml|rust-toolchain(\.toml)?)$)'; then
+    command grep -Eq '^(crates/|xtask/|(Cargo\.toml|Cargo\.lock|deny\.toml)$)'; then
     return 0 # nothing hook-scope could select, so xtask is not even built
   else
     scope=$(in_hook_folder cargo xtask hook-scope --base "$1" --head "$2") || return 1

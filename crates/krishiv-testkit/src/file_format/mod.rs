@@ -39,6 +39,10 @@
 //! 14. [`take`]: rows by position equal a scan filtered by row index; a
 //!     changed file fails, and an empty take reads no bytes.
 //!
+//! A format with no writer (Excel, `binaryFile`, ORC) passes the read-only
+//! mode over stored sample files, `file_format_conformance!(read_only name,
+//! fixture)` with a [`ReadOnlyFixture`]: the `read_*` checks and [`options`].
+//!
 //! Split-planning parity with Spark is format-independent and checked in
 //! `krishiv-io` against Spark 4.2 goldens.
 
@@ -1317,3 +1321,5 @@ impl FormatFixture for MockFixture {
 
 mod behaviour;
 pub use behaviour::*;
+mod read_only;
+pub use read_only::*;

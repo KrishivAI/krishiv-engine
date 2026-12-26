@@ -183,7 +183,9 @@ fn collect(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         let name = entry.file_name();
         if path.is_dir() {
-            if name != "target" && name != ".venv" && name != "node_modules" {
+            // Virtualenvs (`.venv`, `.venv312`, ...) hold third-party code and are git-ignored.
+            let venv = name.to_str().is_some_and(|n| n.starts_with(".venv"));
+            if name != "target" && name != "node_modules" && !venv {
                 collect(&path, ext, out);
             }
         } else if path.extension().is_some_and(|e| e == ext) {
@@ -316,7 +318,8 @@ fn crates_without_readme(root: &Path) -> Result<Vec<String>, String> {
 /// a `// cluster-scope:` reason on every `Admin` statement-class arm, and bans
 /// blocking calls in `crates/krishiv-exec/src` production code (P2-T061 yield
 /// discipline; the compile-time backstop is the workspace `clippy.toml`
-/// `disallowed-methods` list denied at that crate's root).
+/// `disallowed-methods` list denied at that crate's root), and requires every
+/// `[patch]` entry to be listed with its upstream change and end date ([`crate::patches`]).
 ///
 /// # Errors
 /// Returns each banned use with its location.
@@ -388,6 +391,7 @@ pub fn run_source_guard(root: &Path) -> Result<(), String> {
     hits.extend(stale_package_pages(root));
     hits.extend(crate::package_pages::stale_pages(root)?);
     hits.extend(crate::packaging::stale(root)?);
+    hits.extend(crate::patches::unlisted(root)?);
     if hits.is_empty() {
         println!("source-guard: OK ({} files)", files.len());
         Ok(())

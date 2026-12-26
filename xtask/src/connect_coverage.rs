@@ -134,7 +134,7 @@ mod tests {
     #[test]
     // Under `cargo llvm-cov` (`--cfg coverage`) this test builds a second, uninstrumented
     // krishiv-connect tree in `target/debug`, which filled the diff-coverage runner's disk
-    // (#1135, 2026-12-06). The ordinary test tier and docs-site.yml's `connect-coverage --check`
+    // (#1135, 2026-12-06). The ordinary test tier and docs-site.yml's `regen --check`
     // still check freshness; the test adds no coverage of its own lines beyond the call.
     #[cfg_attr(
         coverage,

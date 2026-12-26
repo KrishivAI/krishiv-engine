@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What the pre-push hook checks and tests for a push (`cargo xtask hook-scope`): the crates the
 //! push changes, without their dependents (those run in CI and the merge queue; pr-flow "Merge
-//! speed" 4). Documentation, scripts and workflows run no Rust tests, and a lock file or
-//! `deny.toml` change is built and checked with `cargo deny`. CI runs more (its own scope is
-//! [`crate::coverage::test_scope`]).
+//! speed" 4). The hook never builds the whole workspace: CI is that run. A change of the root
+//! `Cargo.toml`, `Cargo.lock` or `deny.toml` runs `cargo deny check`; documentation, scripts,
+//! workflows, the toolchain, `.cargo/` and `proto/` select nothing by themselves. CI runs more
+//! (its own scope is [`crate::coverage::test_scope`]).
 #![expect(clippy::print_stdout, reason = "command output is the interface")]
 
 use std::collections::BTreeSet;
@@ -16,27 +17,16 @@ use crate::precheck::Pkg;
 pub enum HookScope {
     /// No Rust input changed.
     None,
-    /// Only `Cargo.lock` or `deny.toml`: build the workspace and run `cargo deny check`.
+    /// Only the root `Cargo.toml`, `Cargo.lock` or `deny.toml`: run `cargo deny check`.
     Lock,
-    /// A change that can affect every crate.
-    Workspace,
-    /// Check and test these packages: the changed ones only. `lock` is set when `Cargo.lock` or
-    /// `deny.toml` changed too, so the lock checks run as well.
+    /// Check and test these packages: the changed ones only. `lock` is set when a file of
+    /// [`HookScope::Lock`] changed too, so the lock checks run as well.
     Packages {
         /// The changed packages, sorted.
         names: Vec<String>,
-        /// Whether `Cargo.lock` or `deny.toml` changed too.
+        /// Whether the lock checks run too.
         lock: bool,
     },
-}
-
-/// Whether a change to `path` can change what every crate compiles to.
-fn affects_every_crate(path: &str) -> bool {
-    matches!(
-        path,
-        "Cargo.toml" | "rust-toolchain.toml" | "rust-toolchain"
-    ) || path.starts_with(".cargo/")
-        || path.starts_with("proto/")
 }
 
 /// Decides the scope from the changed `paths` and the workspace `pkgs`.
@@ -45,10 +35,7 @@ pub fn hook_scope(paths: &[String], pkgs: &[Pkg]) -> HookScope {
     let mut touched = BTreeSet::new();
     let mut lock = false;
     for path in paths.iter().map(String::as_str) {
-        if affects_every_crate(path) {
-            return HookScope::Workspace;
-        }
-        if matches!(path, "Cargo.lock" | "deny.toml") {
+        if matches!(path, "Cargo.toml" | "Cargo.lock" | "deny.toml") {
             lock = true;
             continue;
         }
@@ -81,14 +68,13 @@ pub fn hook_scope(paths: &[String], pkgs: &[Pkg]) -> HookScope {
     }
 }
 
-/// The one line the hook reads: `none`, `lock`, `workspace`, `packages -p a -p b`, or
+/// The one line the hook reads: `none`, `lock`, `packages -p a -p b`, or
 /// `lock packages -p a` when the lock checks run too.
 #[must_use]
 pub fn render(scope: &HookScope) -> String {
     match scope {
         HookScope::None => "none".to_owned(),
         HookScope::Lock => "lock".to_owned(),
-        HookScope::Workspace => "workspace".to_owned(),
         HookScope::Packages { names, lock } => names.iter().fold(
             if *lock { "lock packages" } else { "packages" }.to_owned(),
             |line, name| line + " -p " + name,
@@ -108,7 +94,8 @@ pub fn run(root: &Path, flags: &[&str]) -> Result<(), String> {
         .canonicalize()
         .map_err(|e| format!("cannot resolve --repo {}: {e}", args.repo().display()))?;
     let pkgs = crate::precheck::workspace_packages(&repo)?;
-    println!("{}", render(&hook_scope(&args.changed_paths()?, &pkgs)));
+    let paths = args.changed_paths()?;
+    println!("{}", render(&hook_scope(&paths, &pkgs)));
     Ok(())
 }
 
@@ -181,24 +168,29 @@ mod tests {
     }
 
     #[test]
-    fn a_lock_or_deny_change_alone_is_built_not_tested() {
+    fn a_manifest_lock_or_deny_change_alone_is_checked_not_built() {
         assert_eq!(line(&["Cargo.lock", "docs/a.md"]), "lock");
+        assert_eq!(line(&["Cargo.toml", "Cargo.lock"]), "lock");
         assert_eq!(line(&["deny.toml"]), "lock");
     }
 
     #[test]
-    fn a_root_manifest_toolchain_cargo_config_or_proto_change_is_the_workspace() {
+    fn a_change_that_affects_every_crate_still_selects_only_the_touched_ones() {
         for path in [
-            "Cargo.toml",
             "rust-toolchain.toml",
             ".cargo/config.toml",
             "proto/plan.proto",
         ] {
+            assert_eq!(line(&[path]), "none", "{path}");
             assert_eq!(
                 line(&["crates/top/src/lib.rs", path]),
-                "workspace",
+                "packages -p top",
                 "{path}"
             );
         }
+        assert_eq!(
+            line(&["crates/top/src/lib.rs", "Cargo.toml"]),
+            "lock packages -p top"
+        );
     }
 }

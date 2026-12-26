@@ -40,6 +40,6 @@ No Docker on the lane hosts, so the metastore is the standalone one inside Spark
 
 `tests/scripts/iceberg_hms_interop.py ... create` (Spark makes `interop.k` with two rows), then
 `KRISHIV_HMS_INTEROP_URI=thrift://127.0.0.1:19083 KRISHIV_HMS_INTEROP_WAREHOUSE=<warehouse dir> cargo nextest run -p
-krishiv-catalogs --features hive-session -E 'test(a_real_metastore_takes_an_append)'` (Krishiv appends `(7, krishiv)`
+krishiv-catalogs --features hive-session --run-ignored only -E 'test(a_real_metastore_takes_an_append)'` (Krishiv appends `(7, krishiv)`
 under the metastore's lock), then `... read`. Run 2026-12-10 against the standalone Hive 2.3.10 metastore above: Spark
 read `[(1, a), (2, b), (7, krishiv)]`, 3 snapshots, and its own append after it landed.

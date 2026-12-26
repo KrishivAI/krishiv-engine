@@ -169,6 +169,13 @@ fn env(env: &ExprEnv, formats_offsets: bool) -> Result<pb::ExprEnv> {
             "the Spark version {line:?} in the expression environment"
         )));
     }
+    if let Some(style) = env.binary_output_style.as_deref()
+        && !crate::is_wire_binary_style(style)
+    {
+        return Err(CodecError::Unsupported(format!(
+            "the binary output style `{style}` has no wire name"
+        )));
+    }
     Ok(pb::ExprEnv {
         ansi: env.ansi,
         zone: env.zone,

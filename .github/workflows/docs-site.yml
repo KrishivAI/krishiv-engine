@@ -9,6 +9,7 @@ on:
     paths:
       - "docs/**"
       - "xtask/src/docs_*.rs"
+      - "xtask/src/regen.rs"
       - "crates/krishiv-io/**"
       - "tests/scripts/gen_python_docs.py"
       - "tests/scripts/gen_compat_matrix.py"
@@ -104,18 +105,8 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          set -euo pipefail
-          cargo xtask docs-analyze --check --base "${BASE:-origin/main}"
-          cargo xtask docs-sql --check
-          cargo xtask docs-io --check
-          cargo xtask connect-coverage --check
-          python3 tests/scripts/gen_compat_matrix.py --check
-          cargo xtask docs-examples --check
-          cargo xtask docs-python --check
-          cargo xtask docs-errors --check
-          cargo xtask docs-mv-reasons --check
-          cargo xtask docs-config "$RUNNER_TEMP/configuration.md"
-          diff -u docs/reference/config/index.md "$RUNNER_TEMP/configuration.md"
+          # Every generated file but the two that need a nightly toolchain (ci.yml, job docs-rust, checks those).
+          cargo xtask regen --check --base "${BASE:-origin/main}" --skip rust --skip public-api
       - name: Disk left
         if: always()
         run: df -h /
