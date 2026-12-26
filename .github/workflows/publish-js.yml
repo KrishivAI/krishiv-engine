@@ -425,7 +425,7 @@ jobs:
           node-version: "22"
       # Trusted publishing needs npm 11.5.1 or newer; Node 22 ships an older npm.
       - name: npm 11.5.1
-        run: |
+        run: | # zizmor: ignore[adhoc-packages] one pinned npm release; trusted publishing needs it and there is no lockfile
           npm install -g npm@11.5.1
           node -e 'const [a, b] = process.versions.node.split(".").map(Number); if (a < 22 || (a === 22 && b < 14)) throw new Error(`node ${process.versions.node} is older than 22.14`)'
           npm --version
