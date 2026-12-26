@@ -48,6 +48,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `propagate.rs` each stateful operator's input watermark
 - `output_mode.rs` Spark's streaming plan checks
 - `late.rs` the late-row filter
+- `key_load.rs` hot and wide keys per stateful operator and epoch
 - `late_rows.rs` the late-row policy and counts; `late_rows/side.rs` the side table's writer and the sinks it needs
 - `data_loss.rs` `failOnDataLoss` for every source, and the count of what was lost
 - `bad_records.rs` the dead-letter table's writer (`onBadRecord=dead_letter`) and the sinks it needs

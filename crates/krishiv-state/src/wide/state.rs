@@ -65,6 +65,8 @@ pub struct WideKey {
 /// What a barrier found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BarrierReport {
+    /// Writes counted in the epoch.
+    pub rows: u64,
     /// Keys written this epoch that are at or over a report limit.
     pub wide: Vec<WideKey>,
     /// The most written keys since the last barrier.
@@ -638,6 +640,7 @@ impl WideKeyState {
             }
         }
         let mut report = BarrierReport {
+            rows: self.topk.total(),
             hot: self.topk.top(),
             ..BarrierReport::default()
         };

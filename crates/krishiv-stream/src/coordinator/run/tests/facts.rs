@@ -331,3 +331,60 @@ async fn available_now_reaches_the_time_its_targets_were_asked_at() {
     ran(&mut run, 200, 1).await;
     assert_eq!(times(&io), [Some(50)]);
 }
+
+fn load(rows: u64) -> crate::key_load::KeyLoad {
+    crate::key_load::KeyLoad {
+        operator: 7,
+        rows,
+        hot: vec![krishiv_state::wide::HotKey {
+            key: bytes::Bytes::from_static(b"k"),
+            count: rows,
+            error: 1,
+        }],
+        wide: vec![krishiv_state::wide::WideKey {
+            prefix: bytes::Bytes::from_static(b"k"),
+            rows,
+            bytes: rows * 10,
+        }],
+    }
+}
+
+/// What two tasks that each report `load(rows)` add up to.
+fn twice(rows: u64) -> crate::key_load::KeyLoad {
+    let mut l = load(rows);
+    l.rows *= 2;
+    for h in &mut l.hot {
+        h.count *= 2;
+        h.error *= 2;
+    }
+    for w in &mut l.wide {
+        w.rows *= 2;
+        w.bytes *= 2;
+    }
+    l
+}
+
+#[tokio::test]
+async fn hot_and_wide_keys_are_those_of_their_epoch() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+    *io.key_load.lock().unwrap() = vec![load(100)];
+    ran(&mut run, 10, 0).await;
+    io.end.store(6, Ordering::SeqCst);
+    *io.key_load.lock().unwrap() = vec![load(3)];
+    ran(&mut run, 20, 1).await;
+    io.end.store(7, Ordering::SeqCst);
+    io.key_load.lock().unwrap().clear();
+    ran(&mut run, 30, 2).await;
+
+    let facts = io.facts.lock().unwrap();
+    let got: Vec<_> = facts
+        .iter()
+        .map(|(e, f)| (*e, f.key_load.clone()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![(0, vec![twice(100)]), (1, vec![twice(3)]), (2, vec![])]
+    );
+}

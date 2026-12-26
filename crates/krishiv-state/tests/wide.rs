@@ -547,11 +547,13 @@ async fn barrier_reports_wide_and_hot_keys() {
         error: 0,
     };
     assert_eq!(r.hot, [count(hot, 12), count(cold, 1)]);
+    assert_eq!(r.rows, 13);
     let r = s.barrier().await.unwrap_or_else(|e| panic!("{e}"));
     assert!(
         r.hot.is_empty() && r.wide.is_empty(),
         "counters reset per barrier"
     );
+    assert_eq!(r.rows, 0);
 }
 
 /// Design D5: taking what is due from the expiry index removes it, in steps, with entries renewed

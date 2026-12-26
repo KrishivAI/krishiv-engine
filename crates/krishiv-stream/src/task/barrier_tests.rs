@@ -29,6 +29,7 @@ use krishiv_types::stream::{SourceId, SourceOffset, SourceSplit, SplitId};
 
 mod bad;
 mod future;
+mod key_load;
 mod kill;
 mod late;
 

@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use krishiv_types::stream::{SourceSplit, WatermarkId};
 
 use crate::data_loss::SourceLoss;
+use crate::key_load::KeyLoad;
 use crate::propagate::StatefulOpId;
 
 /// Facts of one aligned epoch, for its manifest
@@ -25,4 +26,6 @@ pub struct EpochFacts {
     /// The data time, in microseconds since the epoch, once this epoch is committed; `None`
     /// while a source's newest position is not known.
     pub data_time_us: Option<i64>,
+    /// The hot and wide keys of this epoch alone, one entry per stateful operator by id.
+    pub key_load: Vec<KeyLoad>,
 }

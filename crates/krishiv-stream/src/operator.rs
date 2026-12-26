@@ -13,6 +13,7 @@ use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochContext, NoDataEpoch, WatermarkView};
 
 use crate::context::StreamTaskContext;
+use crate::key_load::KeyLoad;
 use crate::late_rows::LateRows;
 
 /// A stateful streaming operator. Only the owning driver touches its `LocalState` (ADR 0007).
@@ -67,6 +68,12 @@ pub trait StreamStateOp: Send + Sync {
     /// Counted are input rows, before any partial aggregation; Spark's
     /// `numRowsDroppedByWatermark` is a separate count.
     fn take_late(&self, _local: &mut LocalState) -> Vec<LateRows> {
+        Vec::new()
+    }
+
+    /// Takes the hot and wide keys of the epoch, one [`KeyLoad`] per stateful operator in the
+    /// chain. The task calls it once per barrier, after the last `emit` step.
+    fn take_key_load(&self, _local: &mut LocalState) -> Vec<KeyLoad> {
         Vec::new()
     }
 }

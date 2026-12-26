@@ -484,6 +484,7 @@ impl<'a> LoopCore<'a> {
             data_time_us: self
                 .data_time
                 .once_committed(epoch, &|s, at, head| io.reached(s, at, head)),
+            key_load: crate::key_load::fold(acks.iter().flat_map(|a| &a.key_load)),
         };
         io.epoch_facts(epoch, &facts);
         self.io.writer().manifest(epoch, &acks, &self.ended_splits)

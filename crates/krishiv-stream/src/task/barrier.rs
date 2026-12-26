@@ -61,6 +61,7 @@ use crate::bad_records::BadRecordsWriter;
 use crate::context::StreamTaskContext;
 use crate::data_loss::SourceGap;
 use crate::future_rows::{EventTimeGuard, FutureRowsAction, FutureRowsWriter};
+use crate::key_load::KeyLoad;
 use crate::late_rows::LateRowsWriter;
 use crate::operator::{EmitStep, EmitTrigger, StreamStateOp};
 use crate::propagate::StatefulOpId;
@@ -200,6 +201,8 @@ pub struct BarrierStep {
     ack: Option<BarrierAck>,
     /// Late input rows per operator since the last ack.
     late_rows: BTreeMap<StatefulOpId, u64>,
+    /// Hot and wide keys per operator, taken at the barrier.
+    key_load: Vec<KeyLoad>,
     /// Where the late rows go; `None` drops them.
     side: Option<LateRowsWriter>,
     /// The watermark this chain defines, if any.
@@ -285,6 +288,7 @@ impl BarrierStep {
             rows_out: 0,
             ack: None,
             late_rows: BTreeMap::new(),
+            key_load: Vec::new(),
             side: None,
             event_time: None,
             rows_of: None,
@@ -686,6 +690,9 @@ impl BarrierStep {
                     }
                     EmitStep::Done(snapshots) => {
                         let snapshots = snapshots.unwrap_or_default();
+                        if matches!(trigger, EmitTrigger::Barrier(_)) {
+                            self.key_load.extend(op.take_key_load(local));
+                        }
                         match trigger {
                             EmitTrigger::Barrier(BarrierFrame {
                                 kind: BarrierKind::Checkpoint,
@@ -798,6 +805,7 @@ impl BarrierStep {
             rows_in: std::mem::take(&mut self.rows_in),
             rows_out: std::mem::take(&mut self.rows_out),
             late_rows: std::mem::take(&mut self.late_rows).into_iter().collect(),
+            key_load: std::mem::take(&mut self.key_load),
             future_rows,
             bad_records: std::mem::take(&mut self.bad_records),
             source_gaps: std::mem::take(&mut self.source_gaps),

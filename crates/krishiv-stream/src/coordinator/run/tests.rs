@@ -72,6 +72,7 @@ fn ack(epoch: EpochId, task: TaskId) -> BarrierAck {
         rows_in: 0,
         rows_out: 0,
         late_rows: Vec::new(),
+        key_load: Vec::new(),
         future_rows: Vec::new(),
         bad_records: 0,
         source_gaps: Vec::new(),
@@ -136,6 +137,8 @@ struct FakeIo {
     prepared: AtomicUsize,
     /// The late rows every ack reports.
     late: Mutex<Vec<(u32, u64)>>,
+    /// The hot and wide keys every ack reports.
+    key_load: Mutex<Vec<crate::key_load::KeyLoad>>,
     /// The future rows every ack reports.
     future: Mutex<Vec<(WatermarkId, u64)>>,
     /// Every `future_rows` call: the epoch, its rows and the totals.
@@ -276,6 +279,7 @@ impl FakeIo {
             limits: Mutex::new(Vec::new()),
             prepared: AtomicUsize::new(0),
             late: Mutex::new(Vec::new()),
+            key_load: Mutex::new(Vec::new()),
             future: Mutex::new(Vec::new()),
             future_calls: Mutex::new(Vec::new()),
             bad: AtomicU64::new(0),
@@ -316,6 +320,7 @@ impl CoordinatorIo for FakeIo {
                 CoordinatorEvent::Ack(BarrierAck {
                     generation: self.generation.load(Ordering::SeqCst),
                     late_rows: self.late.lock().map(|l| l.clone()).unwrap_or_default(),
+                    key_load: self.key_load.lock().map(|l| l.clone()).unwrap_or_default(),
                     future_rows: self.future.lock().map(|l| l.clone()).unwrap_or_default(),
                     bad_records: self.bad.load(Ordering::SeqCst),
                     source_gaps: self.read_gaps.lock().map(|l| l.clone()).unwrap_or_default(),
