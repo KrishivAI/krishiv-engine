@@ -15,6 +15,7 @@
 //! recorded `-- !query schema` (`struct<name:type,...>`) only differed by
 //! names. The test re-analyzes the statement and compares the analyzer's
 //! output names with the recorded ones.
+#![cfg(feature = "lower")]
 #![expect(clippy::unwrap_used, reason = "test helpers sit outside #[test] fns")]
 
 use std::path::Path;

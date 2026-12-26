@@ -7,6 +7,7 @@
 //!   by `tests/scripts/gen_analyzer_goldens.py` from a real Spark run), and
 //!   output types (Spark's type coercion, P2-T071b). The resolved TPC-H
 //!   plans are insta snapshots.
+#![cfg(feature = "lower")]
 #![expect(clippy::unwrap_used, reason = "test helpers sit outside #[test] fns")]
 #![expect(clippy::unwrap_in_result, reason = "a malformed fixture is a test bug")]
 

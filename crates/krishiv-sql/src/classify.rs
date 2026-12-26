@@ -16,7 +16,7 @@
 
 use std::fmt;
 
-use krishiv_plan::analyzer::Privilege;
+use krishiv_common::access_control::Privilege;
 
 use crate::ParserOptions;
 

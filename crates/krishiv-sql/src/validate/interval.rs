@@ -14,6 +14,7 @@ use krishiv_common::error::{
     LegacyErrorTemp0026, LegacyErrorTemp0027, LegacyErrorTemp0029, LegacyErrorTemp0063,
 };
 
+#[cfg(feature = "lower")]
 use krishiv_plan::Literal as IrLiteral;
 use krishiv_types::interval_parse::{Calendar, Named, parse_string, trim_all};
 
@@ -35,6 +36,7 @@ fn duration(c: Calendar) -> Result<i64, KrishivError> {
 }
 
 /// The plan literal of a value of the fields `named`.
+#[cfg(feature = "lower")]
 fn plan_literal(c: Calendar, named: Named) -> Result<IrLiteral, KrishivError> {
     match (named.year_month, named.day_time) {
         (Some((start, end)), None) => Ok(IrLiteral::YearMonthInterval {
@@ -70,6 +72,7 @@ fn evaluate(iv: &Interval) -> Result<(Calendar, Named), KrishivError> {
 ///
 /// # Errors
 /// As for [`literal`].
+#[cfg(feature = "lower")]
 pub(crate) fn lowered(iv: &Interval) -> Result<IrLiteral, KrishivError> {
     let (c, named) = evaluate(iv)?;
     plan_literal(c, named)
@@ -79,6 +82,7 @@ pub(crate) fn lowered(iv: &Interval) -> Result<IrLiteral, KrishivError> {
 ///
 /// # Errors
 /// As for [`typed`].
+#[cfg(feature = "lower")]
 pub(crate) fn lowered_typed(value: &str) -> Result<IrLiteral, KrishivError> {
     let (c, named) = parse_string(value).map_err(|_| TypedKind::Interval.invalid(value))?;
     plan_literal(c, named)

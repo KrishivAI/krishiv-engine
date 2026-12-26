@@ -29,9 +29,11 @@
 #![forbid(unsafe_code)]
 
 pub mod ast;
+mod check;
 mod classify;
 mod error;
 pub mod explain_incremental;
+#[cfg(feature = "lower")]
 mod frontend;
 mod generated {
     pub(crate) mod letters;
@@ -39,6 +41,7 @@ mod generated {
 mod keywords;
 pub use keywords::{SQL_KEYWORDS, sql_keywords};
 pub mod lexer;
+#[cfg(feature = "lower")]
 mod lower;
 mod params;
 mod parser;
@@ -48,13 +51,16 @@ mod summary;
 mod types;
 mod validate;
 
+pub use check::{TextError, check_text, deepest_nesting, statement_ranges};
 pub use classify::{
     ExplainKind, StatementClass, Target, TargetObject, classify, classify_with, explain_kind,
     immediate_statement, immediate_text, needs_cluster_manage, statement_queries,
     statement_targets,
 };
 pub use error::{ParseError, parse_exception_suffix};
+#[cfg(feature = "lower")]
 pub use frontend::Frontend;
+#[cfg(feature = "lower")]
 pub use lower::{
     lower, lower_expression, lower_identified, lower_select_item, lower_with, parse_and_lower,
     parse_and_lower_named_expression,
@@ -198,6 +204,21 @@ impl Default for ParserOptions {
 }
 
 impl ParserOptions {
+    /// These options with the grammar of a Spark release, given as its code (`42` for Spark 4.2; a
+    /// session profile's `code()`). The four fields that follow the release and no Spark config:
+    /// [`Self::spark_4_3`], [`Self::spark_4_3_grammar`], [`Self::spark_3_5_grammar`] and
+    /// [`Self::qualified_temp_functions`].
+    #[must_use]
+    pub const fn for_release(self, code: u8) -> Self {
+        Self {
+            spark_4_3: code >= 43,
+            spark_4_3_grammar: code >= 43,
+            spark_3_5_grammar: code < 40,
+            qualified_temp_functions: code >= 42,
+            ..self
+        }
+    }
+
     /// Options from Spark session configs; `conf` returns a config's value
     /// if it is set. Unset configs take Spark's defaults; the grammar is the default profile's
     /// (Spark 4.3: [`Self::spark_4_3`] is on; a session of an older profile turns it off).
@@ -432,4 +453,5 @@ pub fn parse_ddl_type(sql: &str, options: &ParserOptions) -> Result<ast::DataTyp
 }
 
 #[cfg(test)]
+#[cfg(feature = "lower")]
 mod tests;

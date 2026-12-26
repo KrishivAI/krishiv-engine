@@ -4051,6 +4051,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "krishiv-sql-wasm"
+version = "0.3.0"
+dependencies = [
+ "krishiv-sql",
+ "serde_json",
+]
+
+[[package]]
 name = "krishiv-state"
 version = "0.3.0"
 dependencies = [

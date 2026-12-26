@@ -3,6 +3,7 @@
 //! and semantic plan hashes (`cache.rs`), the canonical encoding and structural hash (`encode.rs`), the plan display
 //! (`display.rs`) and column lineage. Each is a pure function of the plan, so for every statement two independent
 //! lowerings (and two analyses) must give the same value.
+#![cfg(feature = "lower")]
 #![expect(
     clippy::unwrap_used,
     clippy::panic,

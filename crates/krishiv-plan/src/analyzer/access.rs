@@ -2,14 +2,14 @@
 //! The one authorization path every privilege check takes: reads in
 //! analysis, writes and DDL in the session's command execution.
 
+use krishiv_common::access_control::Privilege;
 use krishiv_common::error::{
     KrishivError, KrishivInsufficientPermissions, KrishivUnsupportedFeature,
 };
 use krishiv_common::secret::{OptionValue, SecretValue};
 
 use super::catalog::{
-    AccessDecision, AccessPolicy, CatalogResolver, Principal, Privilege, Securable, TableIdent,
-    quoted,
+    AccessDecision, AccessPolicy, CatalogResolver, Principal, Securable, TableIdent, quoted,
 };
 
 /// `KRISHIV_INSUFFICIENT_PERMISSIONS` (42501) for `principal` lacking

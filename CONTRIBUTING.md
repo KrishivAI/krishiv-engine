@@ -236,13 +236,14 @@ CI runs in four tiers, so a pull request gets its answer in about 25 minutes:
   own change too, and a change under `bench/src/` runs the `krishiv-cli` tests (`check_compat` reads the harness);
   other `bench/` paths run no Rust job. The Miri jobs run on a change under `crates/krishiv-kernels/`,
   `crates/krishiv-python/`, `crates/krishiv-arrow-bridge/` or `crates/krishiv-common/`, or to the root `Cargo.toml`,
-  `Cargo.lock`, `rust-toolchain.toml` or `ci.yml` (path gates in `ci.yml`); the AVX2 UTF-8 job runs for
-  `crates/krishiv-kernels/` and those four root files only. No other crate has a Miri job, so a pull request elsewhere
-  gets no Miri run even if it changes `unsafe` code; a change to the Python package or bindings (or any file under
-  `bench/queries/`, which the Python tests read) builds one smoke wheel (abi3, CPython 3.11) and runs the Python
-  tests; a pull request labelled `perf` runs CodSpeed on the benchmarked paths. The UI job runs only for `ui/` and
+  `Cargo.lock`, `rust-toolchain.toml` or `ci.yml` (path gates in `ci.yml`), and `miri-bridges` also on one under
+  `crates/krishiv-sql-wasm/`; the AVX2 UTF-8 job runs for `crates/krishiv-kernels/` and those four root files only. No
+  other crate has a Miri job, so a pull request elsewhere gets no Miri run even if it changes `unsafe` code; a change
+  to the Python package or bindings (or any file under `bench/queries/`, which the Python tests read) builds one
+  smoke wheel (abi3, CPython 3.11) and runs the Python tests; a pull request labelled `perf` runs CodSpeed on the benchmarked paths. The UI job runs only for `ui/` and
   the committed UI assets, the proto checks only for the protos, their generators and the crates holding the
-  generated code, and the npm package's job only for `js/` or a Rust change that reaches `crates/krishiv-node`.
+  generated code, the npm package's job only for `js/` or a Rust change that reaches `crates/krishiv-node`,
+  and the WebAssembly parser's job (`sql-wasm`) only for a Rust change that reaches `crates/krishiv-sql-wasm`.
   Diff coverage, the feature-gated test runs and doctests (`test-extra`) and the build-time and size budgets run in
   the merge queue, not on the pull request: there their required checks (`diff-coverage`, `test`, `budgets`) pass at
   once. To run them on the pull request, add the `run-full-ci` label and re-run CI. Wheel sizes are measured on
