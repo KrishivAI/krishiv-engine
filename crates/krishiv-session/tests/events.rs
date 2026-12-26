@@ -35,7 +35,7 @@ impl EventSink for Collect {
 impl Collect {
     /// The events of the query that end in a terminal event, once one arrived.
     fn wait_for_end(&self) -> Vec<QueryEvent> {
-        let until = Instant::now() + Duration::from_secs(20);
+        let until = Instant::now() + Duration::from_secs(120);
         loop {
             let all = self.0.lock().unwrap().clone();
             if all

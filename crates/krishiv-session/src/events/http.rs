@@ -658,12 +658,15 @@ impl<T: Transport> Sender<T> {
         self.cursor.offset = to.1;
         // The head of a segment with sent lines is saved with the offset, so a restart can tell a
         // replaced file from the one the offset counts in.
-        if self.cursor.offset > 0
-            && self.cursor.head.is_none()
-            && let Ok(mut f) =
-                std::fs::File::open(segment_file(&self.settings.prefix, self.cursor.segment))
-        {
-            self.cursor.head = segment_head(&mut f).ok().flatten();
+        if self.cursor.offset > 0 && self.cursor.head.is_none() {
+            // The held file, not the path: rotation may remove or replace it during the request.
+            let file = match &self.held {
+                Some((n, file)) if *n == self.cursor.segment => file.try_clone(),
+                _ => std::fs::File::open(segment_file(&self.settings.prefix, self.cursor.segment)),
+            };
+            if let Ok(mut file) = file {
+                self.cursor.head = segment_head(&mut file).ok().flatten();
+            }
         }
         if let Err(e) = self.cursor.save(&self.settings.prefix) {
             // A batch may be sent twice after a restart; that is safe.

@@ -366,6 +366,40 @@ fn a_segment_rotated_away_before_it_was_sent_is_counted_as_lost() {
 }
 
 #[test]
+fn a_sent_segment_removed_before_a_restart_is_counted_as_lost() {
+    let env = Env::new();
+    env.segment(1, &lines("finished", 1));
+    let script = Script::default();
+    let mut sender = env.sender(&script);
+    step_until_idle(&mut sender);
+    drop(sender);
+    std::fs::remove_file(segment_file(&env.prefix, 1)).unwrap();
+    env.segment(2, &lines("finished", 1));
+    let mut sender = env.sender(&script);
+    step_until_idle(&mut sender);
+    // The sender cannot know whether more was appended to segment 1 after it was read.
+    assert_eq!(sender.counters.lost_segments.load(Ordering::Relaxed), 1);
+    assert_eq!(sender.counters.sent.load(Ordering::Relaxed), 1);
+    assert_eq!(sender.cursor().segment, 2);
+}
+
+#[test]
+fn a_segment_removed_during_the_request_still_saves_its_head() {
+    let env = Env::new();
+    env.segment(1, &lines("finished", 1));
+    let script = Script::default();
+    let path = segment_file(&env.prefix, 1);
+    script.rule(move |_| {
+        let _ = std::fs::remove_file(&path);
+        None
+    });
+    let mut sender = env.sender(&script);
+    sender.step();
+    assert!(sender.cursor().offset > 0);
+    assert!(sender.cursor().head.is_some());
+}
+
+#[test]
 fn an_emptied_directory_with_an_old_cursor_starts_again_with_a_new_ring() {
     let env = Env::new();
     Cursor {
