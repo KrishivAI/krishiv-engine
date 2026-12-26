@@ -222,6 +222,7 @@ impl AggregateFunction {
             | Self::VarPop
             | Self::Skewness
             | Self::Kurtosis
+            | Self::Product
             | Self::Corr
             | Self::CovarSamp
             | Self::CovarPop
