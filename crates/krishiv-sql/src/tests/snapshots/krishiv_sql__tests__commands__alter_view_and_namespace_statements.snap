@@ -67,6 +67,7 @@ AlterView(
                                             span: 30..31,
                                         },
                                     ],
+                                    ansi_relation_precedence: false,
                                     lateral_views: [],
                                     pivot: None,
                                     unpivot: None,
