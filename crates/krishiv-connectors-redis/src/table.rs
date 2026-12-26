@@ -26,7 +26,7 @@ use krishiv_types::batch::Batch;
 use krishiv_types::stream::SplitId;
 
 use crate::client::RedisClient;
-use crate::offset::unit;
+use crate::offset::{Position, unit};
 use crate::options::{RedisOptions, Start, internal};
 use crate::reader::RedisReader;
 use crate::source::{Shared, schema};
@@ -201,7 +201,7 @@ impl Source for RedisScanSource {
                 let batch = match reader.next().await? {
                     SplitEvent::Data(batch) => batch.into_parts().0,
                     SplitEvent::Idle | SplitEvent::Watermark(_) => continue,
-                    SplitEvent::End => {
+                    SplitEvent::End | SplitEvent::SplitEnd => {
                         local.reader = None;
                         continue;
                     }

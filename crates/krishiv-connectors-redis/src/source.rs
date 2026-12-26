@@ -19,7 +19,8 @@ use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
 use krishiv_types::{ArrayType, DataType, StructField, StructType};
 use redis::Value;
 
-use crate::client::{RedisClient, RedisFailure};
+use crate::client::RedisClient;
+use crate::error::RedisFailure;
 use crate::offset::{Position, unit};
 use crate::options::{FORMAT, RedisOptions, Start, client_error, internal, invalid};
 use crate::reader::RedisReader;
