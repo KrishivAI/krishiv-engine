@@ -42,6 +42,18 @@ jobs:
       - uses: $/.github/actions/setup-mold
       - run: .github/scripts/publish-dry-run.sh
 
+  # Off pull requests and the merge queue unless build files changed (their own path filter); nightly.yml runs both too.
+  binaries:
+    permissions:
+      contents: read
+      actions: read
+    uses: $/.github/workflows/binaries.yml
+    with:
+      skip_nightly_gate: true
+
+  docker:
+    uses: $/.github/workflows/docker.yml
+
   wheels:
     permissions:
       contents: read

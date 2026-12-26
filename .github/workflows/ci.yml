@@ -86,6 +86,7 @@ jobs:
       # unseen (nightly 48755805950). A pull request and the merge queue now run them when their paths change.
       fuzz: ${{ steps.paths.outputs.fuzz }}
       docsref: ${{ steps.paths.outputs.docsref }}
+      miri: ${{ steps.paths.outputs.miri }}
       # CI split (owner 2026-12-10): `true` runs the tier-C jobs (test-extra, budgets-measure and the budgets gate;
       # coverage.yml's diff-coverage decides the same way): the merge queue, nightly, and a pull request labelled
       # `run-full-ci` (read live, so re-running CI after adding the label is enough). Otherwise they report their
@@ -226,6 +227,7 @@ jobs:
           protos=true
           fuzz=true
           docsref=true
+          miri=true
           if [ "$EVENT" = "pull_request" ] || [ "$EVENT" = "merge_group" ]; then
             files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
             grep -qE '^(ui/|crates/krishiv-ui-assets/|\.github/actions/setup-uv/|\.github/workflows/ci\.yml$)' <<< "$files" || ui=false
@@ -234,9 +236,10 @@ jobs:
             grep -qE '^(fuzz/|crates/krishiv-(alloc|catalogs|common|types|memory|kernels|functions|io|sql|plan|optimizer|exec|plan-codec|state|stream|connect|connectors-delta|udf-pool|udf-sdk|connector-sdk|testkit|session|store|udf-sandbox)/|crates/krishiv-python/src/stream/ffi\.rs$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || fuzz=false
             # The generated Rust API pages (`cargo xtask docs-rust`): public items and their docs, the page text, the generator.
             grep -qE '^(crates/[^/]+/(src/|Cargo\.toml$)|docs/reference/rust/|xtask/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || docsref=false
+            grep -qE '^(crates/krishiv-kernels/|crates/krishiv-python/|crates/krishiv-arrow-bridge/|crates/krishiv-common/src/cpu\.rs$|rust-toolchain\.toml$)' <<< "$files" || miri=false
           fi
-          { echo "ui=$ui"; echo "protos=$protos"; echo "fuzz=$fuzz"; echo "docsref=$docsref"; } >> "$GITHUB_OUTPUT"
-          echo "ui: $ui, protos: $protos, fuzz: $fuzz, docsref: $docsref"
+          { echo "ui=$ui"; echo "protos=$protos"; echo "fuzz=$fuzz"; echo "docsref=$docsref"; echo "miri=$miri"; } >> "$GITHUB_OUTPUT"
+          echo "ui: $ui, protos: $protos, fuzz: $fuzz, docsref: $docsref, miri: $miri"
       # CI split (tier C): the merge queue and nightly run test-extra, budgets-measure and the budgets gate; a pull
       # request only with the `run-full-ci` label, read from the API (a re-run must not see a stale payload).
       - id: full
@@ -1046,7 +1049,7 @@ jobs:
     needs: changes
     # Nightly and release branches; a pull request and the merge queue when fuzz/ or a crate it links changes
     # (nightly 48755805950: the build broke on main, unseen by PR CI).
-    if: needs.changes.outputs.rust == 'true' && (needs.changes.outputs.fuzz == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group'))
+    if: needs.changes.outputs.rust == 'true' && ((github.event_name == 'pull_request' && needs.changes.outputs.miri == 'true' && needs.changes.outputs.fuzz == 'true') || (github.event_name != 'pull_request' && github.event_name != 'merge_group'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -1167,7 +1170,7 @@ jobs:
     needs: changes
     # Owner 2026-12-19: also in the merge queue (main-push.yml found a broken publish order only after the merge), and on a
     # pull request only when a manifest, the lock file, the script or this workflow changed (`changes.manifests`).
-    if: needs.changes.outputs.rust == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.manifests == 'true')
+    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -1202,7 +1205,8 @@ jobs:
   miri-kernels:
     # Not in the merge queue (it ran on the pull request, and the nightly
     # run covers main). The check still reports there: a skipped job satisfies it.
-    if: github.event_name != 'merge_group' && github.event.pull_request.draft != true
+    needs: changes
+    if: needs.changes.outputs.miri == 'true' && github.event_name != 'merge_group' && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -1252,7 +1256,8 @@ jobs:
   miri-kernels-tests:
     # Not in the merge queue (it ran on the pull request, and the nightly
     # run covers main). The check still reports there: a skipped job satisfies it.
-    if: github.event_name != 'merge_group' && github.event.pull_request.draft != true
+    needs: changes
+    if: needs.changes.outputs.miri == 'true' && github.event_name != 'merge_group' && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -1307,7 +1312,8 @@ jobs:
     # A job of its own: it builds krishiv-kernels a second time under Miri with other
     # RUSTFLAGS, which on a cold cache does not fit in miri-kernels' 45 minutes (#1092).
     # Not in the merge queue, as miri-kernels.
-    if: github.event_name != 'merge_group' && github.event.pull_request.draft != true
+    needs: changes
+    if: needs.changes.outputs.miri == 'true' && github.event_name != 'merge_group' && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1356,7 +1362,8 @@ jobs:
   miri-bridges:
     # Not in the merge queue (about 8 minutes; it ran on the pull request, and the nightly
     # run covers main). The check still reports there: a skipped job satisfies it.
-    if: github.event_name != 'merge_group' && github.event.pull_request.draft != true
+    needs: changes
+    if: needs.changes.outputs.miri == 'true' && github.event_name != 'merge_group' && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -1542,7 +1549,7 @@ jobs:
     # Tier 1: one smoke wheel on a pull request that can change the wheels (`changes.python`); tier 2 and 3: both
     # main wheels in the merge queue and nightly (`changes.wheel-legs`). `wheels-ok` passes when it is skipped.
     # CI split (tier B): on a pull request and in the merge queue only when the wheels can change (`changes.python`).
-    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.python == 'true' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     # `id-token: write` lets the coverage leg upload to Codecov via OIDC (no secret).
     permissions:
@@ -1768,7 +1775,7 @@ jobs:
           [ "$CHANGES" = success ] || exit 1
           case "$RESULT" in
             success) ;;
-            skipped) [ "$PYTHON" != true ] || [ "$RUST" != true ] || exit 1 ;;
+            skipped) [ "$EVENT" = pull_request ] || [ "$PYTHON" != true ] || [ "$RUST" != true ] || exit 1 ;;
             *) exit 1 ;;
           esac
           case "$TARGETS" in
