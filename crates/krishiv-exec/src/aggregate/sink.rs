@@ -1777,7 +1777,9 @@ impl Sink for HashAggregate {
                 mine.merge(&r);
             }
             lock(&g.inner).runs.extend(runs);
-            l.signal.set_spillable_bytes(0);
+            // What the next step holds again stays on offer: arbitration fails at
+            // once when a full pool shows nothing to ask (#1150).
+            self.publish_spillable(l)?;
             Ok(pre + freed_own + freed_combined)
         })
     }
