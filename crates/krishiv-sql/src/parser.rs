@@ -16,6 +16,7 @@
 //! stack fits that depth.
 
 mod access;
+mod ai_index;
 mod case;
 mod ddl;
 mod expr;

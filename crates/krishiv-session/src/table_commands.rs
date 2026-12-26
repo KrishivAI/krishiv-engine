@@ -1985,12 +1985,12 @@ mod lance_index;
 #[cfg(feature = "lance")]
 mod lance_writes;
 #[cfg(feature = "delta")]
-pub(crate) use delta_writes::{DeltaTarget, delta_source};
+pub(crate) use delta_writes::{DeltaTarget, delta_source, is_delta_path};
 
 pub(crate) mod ingest;
 mod merge;
 mod merge_checks;
 mod merge_source;
 mod pipeline;
-mod row_level;
+pub(crate) mod row_level;
 pub(crate) use row_level::rewrite_files::RewriteArgs;

@@ -1409,6 +1409,9 @@ impl FileScanSource {
             let mut r = request.clone();
             if let Some(s) = &self.selection {
                 r.selection = s.selection(&f);
+                if r.selection.as_ref().is_some_and(|s| s.ranges().is_empty()) {
+                    return Ok(());
+                }
             }
             r.row_filter_start = row_filter_start;
             selected = r;

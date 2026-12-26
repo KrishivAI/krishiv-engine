@@ -21,10 +21,10 @@ use krishiv_plan::analyzer::Privilege;
 use crate::ParserOptions;
 
 use crate::ast::{
-    AlterNamespaceAction, AlterTableAction, AlterViewAction, CacheKind, Compound, DdlName,
-    DescribeKind, DroppedKind, ExecuteImmediate, ExplainMode, ExprKind, HandlerBody, Literal,
-    MergeSource, ObjectName, Query, RefreshKind, ScriptStatement, SetVariableKind, ShowKind,
-    Statement,
+    AiIndexCommand, AlterNamespaceAction, AlterTableAction, AlterViewAction, CacheKind, Compound,
+    DdlName, DescribeKind, DroppedKind, ExecuteImmediate, ExplainMode, ExprKind, HandlerBody,
+    Literal, MergeSource, ObjectName, Query, RefreshKind, ScriptStatement, SetVariableKind,
+    ShowKind, Statement,
 };
 
 /// What kind of effect a statement has.
@@ -263,6 +263,12 @@ fn class_of(
             // cluster-scope: CLEAR CACHE drops the cached data of every session.
             CacheKind::Clear => StatementClass::Admin,
         },
+        Statement::AiIndex(a) => match a.command {
+            AiIndexCommand::Show { .. } => StatementClass::Read,
+            AiIndexCommand::Create { .. }
+            | AiIndexCommand::Refresh { .. }
+            | AiIndexCommand::Drop { .. } => StatementClass::Ddl,
+        },
         // `SHOW GRANTS` lists the caller's own grants (another principal's need `Monitor`,
         // checked when it runs): it changes nothing.
         Statement::AccessControl(a) if a.command.is_read() => StatementClass::Read,
@@ -444,6 +450,7 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
         | Statement::ListResource(_)
         | Statement::Undrop(_)
         | Statement::ShowDropped(_)
+        | Statement::AiIndex(_)
         | Statement::ShowIndexes(_)
         | Statement::AccessControl(_) => Vec::new(),
         // A metric view's source and expressions are YAML text, read only when the session creates
@@ -671,6 +678,17 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
             (DroppedKind::Table, None) => t(O::CurrentNamespace, Create),
             (DroppedKind::Schema, None) => t(O::CurrentCatalog, Create),
         }],
+        // An index is part of its table: what `ALTER TABLE` needs, and the rows it copies.
+        Statement::AiIndex(a) => match &a.command {
+            AiIndexCommand::Create { table, .. } | AiIndexCommand::Refresh { table, .. } => {
+                let mut out = alter(O::Table(table), O::ParentOf(table));
+                out.push(t(O::Table(table), Select));
+                out
+            }
+            AiIndexCommand::Drop { table, .. } => alter(O::Table(table), O::ParentOf(table)),
+            AiIndexCommand::Show { table: Some(table) } => vec![t(O::Table(table), Browse)],
+            AiIndexCommand::Show { table: None } => vec![t(O::CurrentNamespace, Browse)],
+        },
         // A browse of the scope: the namespace (tables; the current one without `IN`), the catalog
         // (schemas) or the current catalog.
         Statement::ShowDropped(s) => vec![match (s.kind, &s.scope) {

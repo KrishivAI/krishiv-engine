@@ -507,7 +507,9 @@ pub(super) fn first_free_id(root: &LogicalPlan) -> Result<u64, AnalysisError> {
         match node {
             Node::Plan(p) => match &p.node {
                 PlanNode::Scan(s) => s.output.iter().for_each(&mut bump),
-                PlanNode::Range { output, .. } => bump(output),
+                PlanNode::Range { output, .. } | PlanNode::VectorSearch { output, .. } => {
+                    bump(output);
+                }
                 PlanNode::MapPartitions { output, .. }
                 | PlanNode::GroupMap { output, .. }
                 | PlanNode::CoGroupMap { output, .. }
@@ -1254,6 +1256,7 @@ impl Resolver<'_> {
             | PlanNode::Shift { .. }
             | PlanNode::ReplicateRows { .. }
             | PlanNode::Sample { .. }
+            | PlanNode::VectorSearch { .. }
             | PlanNode::Expand { .. }
             | PlanNode::Range { .. }
             | PlanNode::PythonTableFunction { .. }
@@ -1400,6 +1403,28 @@ impl Resolver<'_> {
                 projections,
                 output,
             } => self.expand_node(o, input, projections, output, env),
+            // Bound where `vector_search` was resolved.
+            PlanNode::VectorSearch {
+                input,
+                column,
+                query,
+                top_k,
+                exact,
+                output,
+            } => {
+                let c = self.child(input, env)?;
+                let node = PlanNode::VectorSearch {
+                    input: Arc::clone(&c.plan),
+                    column: Arc::clone(column),
+                    query: query.clone(),
+                    top_k: *top_k,
+                    exact: *exact,
+                    output: output.clone(),
+                };
+                let mut out = c.out.to_vec();
+                out.push(super::vector_search::score_attr(output));
+                Ok(self.make(o, node, out, &[&c]))
+            }
             // Spark's `Sample`: the input's output, columns pass through.
             PlanNode::Sample {
                 input,

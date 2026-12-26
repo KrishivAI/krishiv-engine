@@ -100,6 +100,10 @@ fn rows_bound_of(
         | PlanNode::Sample { input, .. }
         | PlanNode::CollectMetrics { input, .. }
         | PlanNode::Repartition { input, .. } => rows_bound(input, memo),
+        PlanNode::VectorSearch { input, top_k, .. } => {
+            let n = u64::from(*top_k);
+            Some(rows_bound(input, memo).map_or(n, |m| m.min(n)))
+        }
         PlanNode::Union { inputs, .. } => inputs
             .iter()
             .try_fold(0_u64, |n, i| n.checked_add(rows_bound(i, memo)?)),

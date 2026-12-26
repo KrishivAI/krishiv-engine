@@ -37,14 +37,15 @@ use std::sync::Arc;
 use arrow_schema::{DataType as ArrowType, Field, FieldRef, Schema, SchemaRef};
 use delta_kernel::expressions::Scalar;
 use delta_kernel::scan::state::{DvInfo, ScanFile};
-use delta_kernel::schema::{DataType, StructField};
+use delta_kernel::schema::{ColumnMetadataKey, DataType, StructField};
 use delta_kernel::table_features::ColumnMappingMode;
 use delta_kernel::{KernelError, Snapshot, SnapshotRef};
 use krishiv_common::config::{Config, ConfigValue, METADATA_ANSWERS};
 use krishiv_common::error::{DeltaTableNotFound, InternalError, KrishivError, PathNotFound};
 use krishiv_exec::ScanPushdown;
 use krishiv_exec::planner::{
-    AnswerMode, MetadataAggregate, MetadataAnswer, MetadataQuestion, PartitionFold, TableProvider,
+    AnswerMode, DataFileIdentity, DataFiles, MetadataAggregate, MetadataAnswer, MetadataQuestion,
+    PartitionFold, TableProvider,
 };
 use krishiv_io::{FieldMapping, ScanOptions};
 use krishiv_optimizer::TableStats;
@@ -604,6 +605,24 @@ impl DeltaTable {
             .table_configuration()
             .is_feature_enabled(&delta_kernel::table_features::TableFeature::DeletionVectors)
     }
+
+    /// The table's id: the `id` of the log's `metaData` action, which a clone does not share.
+    #[must_use]
+    pub fn table_id(&self) -> &str {
+        self.inner.snapshot.table_configuration().metadata().id()
+    }
+
+    /// The table property `key` of this version, as the log's `configuration` has it.
+    #[must_use]
+    pub fn property(&self, key: &str) -> Option<&str> {
+        self.inner
+            .snapshot
+            .table_configuration()
+            .metadata()
+            .configuration()
+            .get(key)
+            .map(String::as_str)
+    }
 }
 
 impl TableProvider for DeltaTable {
@@ -623,6 +642,51 @@ impl TableProvider for DeltaTable {
             rows,
             ..TableStats::default()
         })
+    }
+
+    /// The deletes of a file are its deletion vector's row count and descriptor. The kernel gives no
+    /// accessor for the descriptor, so its `Debug` text stands for it: a kernel upgrade that prints
+    /// it differently makes files look changed, never unchanged.
+    fn data_files(&self) -> krishiv_exec::Result<Option<DataFiles>> {
+        let engine = self.engine();
+        let mut files = Vec::with_capacity(self.inner.units.len());
+        for unit in self.inner.units.iter() {
+            let deletes = if unit.dv.has_vector() {
+                let rows = unit
+                    .dv
+                    .cardinality()
+                    .map_err(|e| from_kernel(&e, &self.inner.name))?
+                    .unwrap_or(0);
+                format!("{rows}:{:?}", unit.dv)
+            } else {
+                String::new()
+            };
+            files.push(DataFileIdentity {
+                file: scan::unit_file(engine, unit)?,
+                row_file: unit.path.as_bytes().to_vec(),
+                deletes,
+            });
+        }
+        // Without column mapping a column has no id, and Delta refuses to rename or drop it.
+        let mapped = matches!(self.inner.mapping, FieldMapping::DeltaColumnMapping { .. });
+        let schema = self.inner.snapshot.schema();
+        let columns = schema
+            .fields()
+            .map(|f| {
+                let id = f
+                    .get_config_value(&ColumnMetadataKey::ColumnMappingId)
+                    .filter(|_| mapped);
+                (
+                    f.name().clone(),
+                    id.map_or_else(|| f.name().clone(), ToString::to_string),
+                )
+            })
+            .collect();
+        Ok(Some(DataFiles {
+            version: self.version().to_string(),
+            files,
+            columns,
+        }))
     }
 
     /// The log's record counts, deletion vectors' cardinalities, partition values and statistics.

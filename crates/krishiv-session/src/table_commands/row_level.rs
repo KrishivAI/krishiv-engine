@@ -116,10 +116,10 @@ pub(crate) struct Assignment {
 
 /// The target as a provider: the one row-level table, read whole or restricted to `files`.
 #[derive(Debug)]
-pub(super) struct Target {
-    pub(super) table: Arc<dyn RowLevelTable>,
-    pub(super) op: RowLevelOperation,
-    pub(super) files: Option<Vec<Vec<u8>>>,
+pub(crate) struct Target {
+    pub(crate) table: Arc<dyn RowLevelTable>,
+    pub(crate) op: RowLevelOperation,
+    pub(crate) files: Option<Vec<Vec<u8>>>,
 }
 
 impl TableProvider for Target {
@@ -136,12 +136,12 @@ impl TableProvider for Target {
 }
 
 /// `name` as SQL text: a backquoted identifier.
-pub(super) fn ident(name: &str) -> String {
+pub(crate) fn ident(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 
 /// The first scan of `node`, depth first.
-pub(super) fn first_scan(node: &PhysNode) -> Option<krishiv_plan::Scan> {
+pub(crate) fn first_scan(node: &PhysNode) -> Option<krishiv_plan::Scan> {
     match node {
         PhysNode::Scan(s) => Some(s.scan.clone()),
         _ => node.children().into_iter().find_map(first_scan),
@@ -886,7 +886,7 @@ impl Session {
 
     /// A frame reading the hidden table `name` (`columns`), which owns `entry`: a resolved
     /// scan, as a script result's frame reads its table, since no SQL text names it.
-    pub(super) fn hidden_frame(
+    pub(crate) fn hidden_frame(
         &self,
         name: &str,
         entry: Arc<crate::catalog::TempTable>,
@@ -924,13 +924,13 @@ impl Session {
 /// tables nothing holds any more go from `catalog`: a row-level statement's target scans and
 /// its source copy (a spill file) do not wait for the catalog's next change. The future is
 /// dropped before the sweep, so the entries it held are free by then.
-pub(super) struct Swept<F> {
+pub(crate) struct Swept<F> {
     fut: Option<std::pin::Pin<Box<F>>>,
     catalog: Arc<crate::catalog::SessionCatalog>,
 }
 
 impl<F: Future> Swept<F> {
-    pub(super) fn new(catalog: Arc<crate::catalog::SessionCatalog>, fut: F) -> Self {
+    pub(crate) fn new(catalog: Arc<crate::catalog::SessionCatalog>, fut: F) -> Self {
         Self {
             fut: Some(Box::pin(fut)),
             catalog,

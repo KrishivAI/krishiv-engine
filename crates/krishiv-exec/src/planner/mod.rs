@@ -30,6 +30,7 @@ pub(crate) use aggregate::finalize_expr;
 mod barrier;
 mod build;
 mod build_project;
+mod data_files;
 mod decide;
 pub(crate) mod eval;
 mod explain;
@@ -39,6 +40,7 @@ mod footer_summary;
 mod join;
 mod key_count;
 mod late_fetch;
+mod mapped_scan;
 mod metadata_answer;
 mod ndv_sample;
 pub(crate) mod nodes;
@@ -58,6 +60,7 @@ mod source_filter;
 pub(crate) mod subquery;
 mod table;
 mod table_base;
+mod vector_search;
 mod vector_topk;
 mod window;
 mod write;
@@ -70,10 +73,12 @@ use krishiv_plan::Plan;
 use krishiv_udf_sdk::UdfLibrary;
 
 pub use build::DefaultPlanner;
-pub(crate) use build::concat_schemas;
+pub(crate) use build::{concat_schemas, source_name};
+pub use data_files::{DataFileIdentity, DataFiles};
 pub use explain::{ExplainNode, FilterGap, FilterGapReason, InputFacts, NodeFacts};
 pub use file_table::FileTable;
 pub use key_count::{KeyOptions, KeyOutcome, KeyResult, KeyUnknown};
+pub use mapped_scan::{BatchMap, MappedScan};
 pub use metadata_answer::{
     AnswerMode, MetadataAggregate, MetadataAnswer, MetadataQuestion, PartitionFilter, PartitionFold,
 };
@@ -92,6 +97,7 @@ pub use table_base::{
     Isolation, ReadContext, ReadFiles, SkipReason, TableBase, TableVersion, TableWriteOutcome,
     WRITE_OUTCOME_METRIC, WriteRows,
 };
+pub use vector_search::searched_column;
 pub use write::{
     IDEMPOTENCY_KEY_OPTION, TableCapabilities, WriteMode, WriteRequest, idempotency_key_option,
 };

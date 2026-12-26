@@ -540,6 +540,20 @@ impl Display for NodeLine<'_> {
             PlanNode::ReplicateRows { count, .. } => {
                 write!(f, "Generate replicaterows({})", Text(count))
             }
+            // The query vector is left out: it can have thousands of elements.
+            PlanNode::VectorSearch {
+                column,
+                top_k,
+                exact,
+                output,
+                ..
+            } => write!(
+                f,
+                "VectorSearch {}, top_k={top_k}, exact={exact}, {}#{}",
+                Text(column),
+                output.name,
+                output.id.0
+            ),
             // Spark's `Sample 0.0, 0.1, false, 7` (no seed when unseeded).
             PlanNode::Sample { bounds, seed, .. } => {
                 write!(f, "Sample {:?}, {:?}, false", bounds.lower, bounds.upper)?;

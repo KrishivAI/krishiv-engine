@@ -29,7 +29,7 @@ use std::sync::Arc;
 use krishiv_common::error::KrishivError;
 use krishiv_plan::{
     Builtin, Expr, ExprNode, Literal, LogicalPlan, NullOrdering, PlanNode, ReadSource,
-    SortDirection, SortOrder, Star,
+    SortDirection, SortOrder, Star, SubqueryKind,
 };
 use krishiv_sql::ParserOptions;
 use krishiv_types::{ArrayType, DataType};
@@ -83,7 +83,7 @@ pub(crate) fn rewrite_calls(
 
 /// Whether `plan`, or a subquery in it, calls one of the functions.
 fn has_call(plan: &Arc<LogicalPlan>, catalogs: &[String]) -> bool {
-    if matches!(&plan.node, PlanNode::TableFunction { name, .. } if is_call(name)) {
+    if matches!(&plan.node, PlanNode::TableFunction { name, args } if is_call(name, args)) {
         return true;
     }
     let found = Cell::new(false);
@@ -120,8 +120,22 @@ fn calls_in_expr(e: &Arc<Expr>, catalogs: &[String]) -> bool {
 
 /// Only the bare names: the functions are an extension's, not Spark built-ins, so `builtin.` does
 /// not reach them.
-fn is_call(name: &str) -> bool {
-    name.eq_ignore_ascii_case(VECTOR_SEARCH.name) || text_search::is_call(name)
+fn is_call(name: &str, args: &[Arc<Expr>]) -> bool {
+    is_vector_search(name, args) || text_search::is_call(name)
+}
+
+/// Whether the call is lance-spark's `VECTOR_SEARCH`, which names its table in a string. Krishiv's own
+/// `vector_search` takes `TABLE(t)` and is resolved by the analyzer.
+fn is_vector_search(name: &str, args: &[Arc<Expr>]) -> bool {
+    name.eq_ignore_ascii_case(VECTOR_SEARCH.name) && !args.iter().any(|a| is_table_argument(a))
+}
+
+fn is_table_argument(e: &Expr) -> bool {
+    match &e.node {
+        ExprNode::Alias { expr, .. } => is_table_argument(expr),
+        ExprNode::Subquery { kind, .. } => matches!(kind, SubqueryKind::Table(_)),
+        _ => false,
+    }
 }
 
 fn rewrite_in(
@@ -131,9 +145,7 @@ fn rewrite_in(
 ) -> Result<Arc<LogicalPlan>, KrishivError> {
     plan.transform_down(&mut |p: Arc<LogicalPlan>| {
         let p = match &p.node {
-            PlanNode::TableFunction { name, args }
-                if name.eq_ignore_ascii_case(VECTOR_SEARCH.name) =>
-            {
+            PlanNode::TableFunction { name, args } if is_vector_search(name, args) => {
                 Search::from_args(args, parser)?.plan(&p)
             }
             PlanNode::TableFunction { name, args } if text_search::is_call(name) => {

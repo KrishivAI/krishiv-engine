@@ -643,6 +643,7 @@ impl Session {
                 self.exec_alter_view(&a, query, ids).await
             }
             Statement::AlterTable(a) => Box::pin(self.exec_alter_table(&a, query)).await,
+            Statement::AiIndex(a) => Box::pin(self.exec_ai_index(&a)).await,
             Statement::Insert(i) => Box::pin(self.exec_insert(&i, query, &env.identifier_spans))
                 .await
                 .map_err(|e| {
@@ -1720,6 +1721,8 @@ impl Session {
     }
 }
 
+#[cfg(all(test, feature = "delta"))]
+mod ai_index_requests_tests;
 #[cfg(test)]
 mod store_requests_tests;
 #[cfg(test)]

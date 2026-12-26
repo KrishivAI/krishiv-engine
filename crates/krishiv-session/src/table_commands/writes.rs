@@ -1236,7 +1236,7 @@ impl Session {
                     // From the drop on, a cancel waits for the write's query
                     // instead of dropping the statement half-way (`action.rs`).
                     crate::action::commit_point();
-                    self.drop_named_table(&name, &env, true).await?;
+                    self.drop_named_table(&name, &env, true, false).await?;
                     self.exec_write_v2(df, spec, V2Mode::Create, &mut pre).await
                 })
                 .await;

@@ -123,6 +123,20 @@ ANALYZE TABLES IN default COMPUTE STATISTICS NOSCAN;
 `ANALYZE TABLES` checks that the schema exists. Krishiv stores no table size or row count, so it records
 nothing for the schema's tables.
 
+## Vector indexes
+
+<!-- no-run: needs docs as an Iceberg or Delta table -->
+```sql
+CREATE AI INDEX docs_ix ON docs (embedding);
+REFRESH AI INDEX docs_ix ON docs;
+SHOW AI INDEXES ON docs;
+DROP AI INDEX docs_ix ON docs;
+```
+
+These are Krishiv statements, not Spark's. The options and rules are in
+[Build an index over a vector column](../../guides/ai-indexes.md#build-an-index-over-a-vector-column). The
+[`vector_search`](../../guides/ai-indexes.md#vector_search) table function reads the index.
+
 ## Not supported yet
 
 - `CREATE FUNCTION ... AS 'class'` (a function implemented by a JVM class): `KRISHIV_JVM_FUNCTION_UNSUPPORTED`. Register

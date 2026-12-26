@@ -514,6 +514,7 @@ fn instantiate_with_schemas(
             stages: HashMap::new(),
             partition_ordered: HashSet::new(),
             sorted_scans: HashMap::new(),
+            selections: HashMap::new(),
         };
         for root in plan.roots() {
             cx.declare_filters(root)?;
@@ -603,6 +604,8 @@ struct Instantiation<'a> {
     partition_ordered: HashSet<ScanId>,
     /// Key-bounds cells sorted-runs aggregates hand the scans below them.
     sorted_scans: HashMap<ScanId, crate::operators::SortedBoundsTarget>,
+    /// The rows a round of a vector search reads of a scan.
+    selections: HashMap<ScanId, Arc<dyn crate::operators::FileSelections>>,
 }
 
 /// A shared plan's body and the sink that keeps its rows; every reader's pipeline depends on this one.
@@ -1072,6 +1075,45 @@ impl Instantiation<'_> {
                     node: Arc::new(SourceNode(source)),
                 })
             }
+            PhysNode::VectorSearchLoop(p) => {
+                // Built for its schema only: every round is instantiated again (`detached.rs`).
+                let input = self.node(&p.input)?;
+                let mut fields = Vec::with_capacity(p.score + 1);
+                for (i, f) in input.schema.fields().iter().take(p.score + 1).enumerate() {
+                    fields.push(if i == p.score {
+                        Arc::new(f.as_ref().clone().with_nullable(false))
+                    } else {
+                        Arc::clone(f)
+                    });
+                }
+                let schema = Arc::new(arrow_schema::Schema::new(fields));
+                let detached = Arc::new(Detached {
+                    worker: self.worker.clone(),
+                    task: self.task.clone(),
+                    spill: self.spill.clone(),
+                    env: self.env.clone(),
+                    shared_plans: Arc::clone(&self.shared_plans),
+                    loops: self.loops.clone(),
+                    salts: self.salts.clone(),
+                });
+                let index = self
+                    .worker
+                    .tables
+                    .vector_index(&p.table, &p.column)
+                    .ok_or_else(|| {
+                        internal("the index of a vector search is not open".to_owned())
+                    })?;
+                let source = crate::vector_search::VectorSearchSource::new(
+                    Arc::clone(&schema),
+                    p.as_ref().clone(),
+                    index,
+                    detached,
+                );
+                Ok(Built {
+                    schema,
+                    node: Arc::new(SourceNode(Arc::new(source))),
+                })
+            }
             PhysNode::UnionLoop {
                 id,
                 anchor,
@@ -1427,7 +1469,7 @@ impl Instantiation<'_> {
     fn scan(&mut self, s: &ScanNode) -> Result<Built> {
         let factory = self.scan_factory(s)?;
         let factory = self.splits(s.id, factory)?;
-        if s.row_id && !factory.supports_take() {
+        if s.row_id && !factory.supports_row_id() {
             return Err(internal(format!(
                 "scan {} has a row id its table can't read back",
                 s.id.0
@@ -1471,6 +1513,7 @@ impl Instantiation<'_> {
             sorted_bounds: self.sorted_scans.remove(&s.id),
             variant_requests: s.scan.variant_requests.clone(),
             vector_top_k: s.vector_top_k.as_deref().cloned(),
+            selection: self.selections.get(&s.id).cloned(),
             ..ScanPushdowns::default()
         })?;
         Ok(Built {

@@ -250,6 +250,10 @@ impl TableProvider for ReadOnly {
         self.0.statistics()
     }
 
+    fn data_files(&self) -> krishiv_exec::Result<Option<krishiv_exec::planner::DataFiles>> {
+        self.0.data_files()
+    }
+
     fn scan_units(&self) -> Option<u64> {
         self.0.scan_units()
     }

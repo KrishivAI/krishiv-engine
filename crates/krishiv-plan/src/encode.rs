@@ -83,6 +83,7 @@ use crate::{
 mod approx_nearest;
 mod time_travel;
 mod variant;
+mod vector_search;
 
 /// The version of the canonical encoding layout.
 pub const ENCODING_VERSION: u16 = 17;
@@ -139,6 +140,7 @@ pub(crate) fn plan_tag(node: &PlanNode) -> u8 {
         PlanNode::AsOfJoin { .. } => 45,
         PlanNode::SecurityBarrier { .. } => 46,
         PlanNode::Zip { .. } => 47,
+        PlanNode::VectorSearch { .. } => 48,
     }
 }
 
@@ -1153,9 +1155,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                     Some(true) => 2,
                 });
             }
-            PlanNode::JoinHint { strategy, .. } => {
-                self.str(strategy.name());
-            }
+            PlanNode::JoinHint { strategy, .. } => self.str(strategy.name()),
             PlanNode::SecurityBarrier { policy, .. } => self.policy(policy),
             PlanNode::Union {
                 inputs,
@@ -1173,18 +1173,15 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 });
                 self.u8(u8::from(*all));
             }
-            PlanNode::ReplicateRows { count, .. } => {
-                self.expr(count);
-            }
+            PlanNode::ReplicateRows { count, .. } => self.expr(count),
             PlanNode::Sample { bounds, seed, .. } => {
                 self.i64(bounds.lower.to_bits().cast_signed());
                 self.i64(bounds.upper.to_bits().cast_signed());
                 self.bool(seed.is_some());
                 self.i64(seed.unwrap_or(0));
             }
-            PlanNode::Offset { offset, .. } => {
-                self.expr(offset);
-            }
+            PlanNode::Offset { offset, .. } => self.expr(offset),
+            search @ PlanNode::VectorSearch { .. } => self.vector_search(search),
             PlanNode::Window {
                 exprs,
                 partition_by,

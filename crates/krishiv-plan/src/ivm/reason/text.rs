@@ -10,8 +10,9 @@ use super::{NonIncrementalOp, RecomputeCause, RefreshReason};
 
 /// The operators with no [`NonIncrementalOp`] variant of their own that the classifier names:
 /// `(name, text, what to do instead)`.
-pub const OTHER_OPERATORS: [(&str, &str, &str); 8] = [
+pub const OTHER_OPERATORS: [(&str, &str, &str); 9] = [
     ("sample", "TABLESAMPLE", ACCEPT),
+    ("vector_search", "a search for the nearest vectors", ACCEPT),
     ("table_function", "a table function", ACCEPT),
     ("collect_metrics", "a metrics collector (observe)", ACCEPT),
     ("metric_view", "a read of a metric view", ACCEPT),

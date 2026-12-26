@@ -467,7 +467,7 @@ impl Gen<'_> {
 
     fn plan(&mut self, depth: u8) -> LogicalPlan {
         let origin = self.origin();
-        let kinds = if depth == 0 { 4 } else { 39 };
+        let kinds = if depth == 0 { 4 } else { 40 };
         let d = depth.saturating_sub(1);
         let node = match self.pick(kinds) {
             0 => PlanNode::Read(self.source()),
@@ -607,6 +607,14 @@ impl Gen<'_> {
             },
             29 => PlanNode::PipeOperator {
                 input: self.input(d),
+            },
+            39 => PlanNode::VectorSearch {
+                input: self.input(d),
+                column: Arc::new(self.expr(1)),
+                query: crate::QueryVector(self.many(1, 3, |g| f32::from(g.pick(9)) / 2.0).into()),
+                top_k: 1 + u32::from(self.pick(9)),
+                exact: self.flag(),
+                output: self.bound(),
             },
             38 => PlanNode::Zip {
                 left: self.input(d),
@@ -1564,6 +1572,21 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
         | PlanNode::Offset { input, offset: e }
         | PlanNode::Tail { input, limit: e }
         | PlanNode::ReplicateRows { input, count: e } => m_expr(e, w) || m_plan(input, w),
+        PlanNode::VectorSearch {
+            input,
+            column,
+            query,
+            top_k,
+            exact,
+            output,
+        } => {
+            site!(w, *top_k += 1);
+            site!(w, *exact = !*exact);
+            site!(w, {
+                *query = crate::QueryVector(query.0.iter().map(|v| v + 1.0).collect());
+            });
+            m_expr(column, w) || m_bound(output, w) || m_plan(input, w)
+        }
         PlanNode::Sample {
             input,
             bounds,

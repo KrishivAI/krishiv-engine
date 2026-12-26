@@ -23,6 +23,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.io.maxRetries", &IO_MAX_RETRIES),
     ("spark.network.timeout", &NETWORK_TIMEOUT),
     ("spark.sql.defaultPath", &SQL_DEFAULT_PATH),
+    ("krishiv.aiIndex.nprobe", &AI_INDEX_NPROBE),
     ("krishiv.cache.maxBytes", &CACHE_MAX_BYTES),
     ("krishiv.checkpoint.dir", &CHECKPOINT_DIR),
     ("krishiv.exec.batchSize", &EXEC_BATCH_SIZE),

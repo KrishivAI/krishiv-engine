@@ -16,8 +16,16 @@ use crate::physical::ScanId;
 impl Planner<'_> {
     /// The planned input of a barrier over `input`.
     pub(super) fn barrier(&mut self, input: &Arc<LogicalPlan>) -> Result<Planned> {
+        self.barrier_over(|planner| planner.plan(input))
+    }
+
+    /// [`Self::barrier`] over an input that `plan` plans.
+    pub(super) fn barrier_over(
+        &mut self,
+        plan: impl FnOnce(&mut Self) -> Result<Planned>,
+    ) -> Result<Planned> {
         self.barriers += 1;
-        let (planned, scans) = self.planned_with_scans(input);
+        let (planned, scans) = self.with_scans(plan);
         self.barriers -= 1;
         let mut planned = planned?;
         // Every scan the input reads: those numbered while planning it (a shared definition
@@ -35,9 +43,16 @@ impl Planner<'_> {
         &mut self,
         input: &Arc<LogicalPlan>,
     ) -> (Result<Planned>, Vec<ScanId>) {
+        self.with_scans(|planner| planner.plan(input))
+    }
+
+    fn with_scans(
+        &mut self,
+        plan: impl FnOnce(&mut Self) -> Result<Planned>,
+    ) -> (Result<Planned>, Vec<ScanId>) {
         let first = self.next_scan;
         self.scan_reads.push(Vec::new());
-        let planned = self.plan(input);
+        let planned = plan(self);
         let mut scans = self.scan_reads.pop().unwrap_or_default();
         scans.extend((first..self.next_scan).map(ScanId));
         // A set: a shared plan read twice (and so on up a chain of shared plans) would otherwise

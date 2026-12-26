@@ -732,6 +732,21 @@ pub fn time_parse(text: &str) -> Option<i64> {
     Some(((hour * 60 + minute) * 60 + second) * 1_000_000_000 + nanos)
 }
 
+/// The squared L2 distance of a row to every centroid, in `f64`: what
+/// [`crate::kmeans::assign`] picks a smallest one of.
+#[must_use]
+pub fn centroid_distances(row: &[f32], centroids: &[f32]) -> Vec<f64> {
+    centroids
+        .chunks_exact(row.len().max(1))
+        .map(|c| {
+            row.iter()
+                .zip(c)
+                .map(|(&x, &y)| (f64::from(x) - f64::from(y)).powi(2))
+                .sum()
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use arrow_array::{Float32Array, Int64Array};

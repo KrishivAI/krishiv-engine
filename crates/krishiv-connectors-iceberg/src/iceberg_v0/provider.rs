@@ -39,8 +39,8 @@ use krishiv_common::config::{
 };
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::planner::{
-    MetadataAnswer, MetadataQuestion, RowLevelOperation, RowLevelTable, TableCapabilities,
-    TableProvider, WriteMode, WriteRequest,
+    DataFileIdentity, DataFiles, MetadataAnswer, MetadataQuestion, RowLevelOperation,
+    RowLevelTable, TableCapabilities, TableProvider, WriteMode, WriteRequest,
 };
 use krishiv_exec::{
     FileScan, FilterPushdown, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ScanPushdown,
@@ -66,7 +66,7 @@ use super::write::DEFAULT_MAX_OPEN_FILES;
 use crate::plan::deletes::DeleteIndex;
 use crate::plan::{
     DataFileEntry, FileFormatKind, PartitionValue, PruneOptions, Pruner, ScanPlan, TableSnapshot,
-    Transform, VersionSpec, WriterMetrics, decode,
+    TaskDeletes, Transform, VersionSpec, WriterMetrics, decode,
 };
 use futures::future::BoxFuture;
 
@@ -515,6 +515,28 @@ impl IcebergTableProvider {
     }
 }
 
+/// The deletes of one data file as text, in an order of their own: a manifest rewrite may list the
+/// same delete files in another one.
+fn deletes_text(deletes: &TaskDeletes) -> String {
+    let mut names: Vec<String> = deletes
+        .deletion_vector
+        .iter()
+        .chain(&deletes.position_deletes)
+        .chain(&deletes.equality_deletes)
+        .map(|d| {
+            let e = &d.entry;
+            format!(
+                "{:?}@{}+{}",
+                e.file.path,
+                e.data_sequence_number.unwrap_or(0),
+                e.file.content_offset.unwrap_or(0)
+            )
+        })
+        .collect();
+    names.sort_unstable();
+    names.join(",")
+}
+
 impl TableProvider for IcebergTableProvider {
     fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         Ok(Arc::clone(&self.scan) as Arc<dyn ScanPushdown>)
@@ -536,6 +558,29 @@ impl TableProvider for IcebergTableProvider {
                 })
                 .clone(),
         )
+    }
+
+    /// Each delete file is named with its data sequence number, and a deletion vector with its
+    /// place in its Puffin file.
+    fn data_files(&self) -> krishiv_exec::Result<Option<DataFiles>> {
+        let s = &self.scan;
+        let mut files = Vec::with_capacity(s.entries.len());
+        for (file, entry) in s.files.iter().zip(s.entries.iter()) {
+            let deletes = s.index.for_data_file(entry)?;
+            files.push(DataFileIdentity {
+                file: file.clone(),
+                row_file: RowFile::encode(file),
+                deletes: deletes_text(&deletes),
+            });
+        }
+        Ok(Some(DataFiles {
+            version: s
+                .snapshot
+                .snapshot_id
+                .map_or_else(String::new, |id| id.to_string()),
+            files,
+            columns: s.columns.to_vec(),
+        }))
     }
 
     fn scan_units(&self) -> Option<u64> {
@@ -620,6 +665,8 @@ impl TableProvider for IcebergTableProvider {
 #[derive(Clone)]
 struct IcebergScan {
     snapshot: Arc<TableSnapshot>,
+    /// The top-level columns' names and field ids.
+    columns: Arc<[(String, String)]>,
     /// The files, aligned with `entries`.
     files: Arc<[FileRef]>,
     entries: Arc<[Arc<DataFileEntry>]>,
@@ -701,6 +748,14 @@ impl IcebergScan {
         ndv: HashMap<i32, u64>,
     ) -> Result<Self, KrishivError> {
         let any_equality = index.has_equality_deletes();
+        let columns = table
+            .fields()
+            .iter()
+            .map(|f| {
+                let id = f.metadata().get(krishiv_io::FIELD_ID_KEY);
+                (f.name().clone(), id.unwrap_or_else(|| f.name()).clone())
+            })
+            .collect();
         let entries: Vec<Arc<DataFileEntry>> = plan.tasks.into_iter().map(|t| t.file).collect();
         let mut files = Vec::with_capacity(entries.len());
         let mut ordinals = HashMap::with_capacity(entries.len());
@@ -769,6 +824,7 @@ impl IcebergScan {
         };
         Ok(Self {
             snapshot,
+            columns,
             base: parts.file_scan(files.clone()),
             files: files.into(),
             entries: entries.into(),
@@ -1245,7 +1301,10 @@ impl IcebergScan {
             planned.tasks.clone(),
         ));
         if state.has_positions() {
-            p.selection = Some(Arc::new(LazySelections(Arc::clone(&state))));
+            p.selection = Some(Arc::new(LazySelections {
+                chosen: p.selection.take(),
+                deletes: Arc::clone(&state),
+            }));
         }
         if self.parts.ordinal.is_none() {
             let source = scan.build(p)?;

@@ -25,6 +25,7 @@ use krishiv_common::error::{
     InternalError, KrishivCatalogFailure, KrishivError, KrishivReservedTempViewName,
     KrishivUnsupportedFeature, RecursiveView, TableOrViewNotFound,
 };
+use krishiv_exec::VectorIndex;
 use krishiv_exec::files::FileReads;
 use krishiv_exec::physical::{
     PhysNode, PhysicalPlan, ScanId, SplitFileRef, TaskSpec, assign_batch_splits,
@@ -63,6 +64,7 @@ mod temp_binding;
 pub(crate) use temp_binding::ViewBinding;
 mod temp_reads;
 pub(crate) use temp_reads::{TempRead, reads_temporary};
+mod vector_indexes;
 mod view_checks;
 pub(crate) use self::view_checks::{check_view_cycle, session_view_name};
 
@@ -379,6 +381,8 @@ pub(crate) struct QueryCatalog {
     opened: Mutex<Vec<(FilesKey, Arc<FileTable>)>>,
     /// The connector tables of the query's scans, opened before planning (IE-11d).
     connector_tables: Mutex<Vec<(ReadSource, Arc<krishiv_exec::connector::ConnectorTable>)>>,
+    /// The AI indexes of the query's `vector_search` calls, opened before planning.
+    vector_indexes: vector_indexes::VectorIndexes,
     epoch: u64,
     /// The current namespace (`USE`) as this query sees it.
     namespace: Vec<String>,
@@ -455,6 +459,7 @@ impl QueryCatalog {
             bound_scans: Mutex::new(Vec::new()),
             opened: Mutex::new(Vec::new()),
             connector_tables: Mutex::new(Vec::new()),
+            vector_indexes: vector_indexes::VectorIndexes::default(),
             epoch,
             namespace,
             catalog,
@@ -976,6 +981,7 @@ fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical::ScanNode>,
             | PhysNode::StreamIncAggregate(_)
             | PhysNode::StreamDistinct(_)
             | PhysNode::StreamRecomputeGroups(_) => {}
+            PhysNode::VectorSearchLoop(p) => go(&p.input, out),
             PhysNode::UnionLoop {
                 anchor, recursive, ..
             } => {
@@ -1428,6 +1434,10 @@ impl CatalogResolver for QueryCatalogs {
 }
 
 impl TableProviderResolver for QueryCatalog {
+    fn vector_index(&self, scan: &Scan, column: &str) -> Option<Arc<dyn VectorIndex>> {
+        self.vector_indexes.get(scan, column)
+    }
+
     fn bind_scan(
         &self,
         bound: Arc<dyn krishiv_exec::BoundScan>,

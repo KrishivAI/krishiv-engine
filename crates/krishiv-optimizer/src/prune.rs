@@ -145,6 +145,18 @@ impl Graph {
                 p.for_each_expr(&mut |e| references_into(e, &mut need));
                 child(input, Some(need));
             }
+            // The score is made here; the vector column is read whatever is read above.
+            PlanNode::VectorSearch {
+                input,
+                column,
+                output,
+                ..
+            } => {
+                let mut need = req.clone();
+                need.remove(&output.id);
+                references_into(column, &mut need);
+                child(input, Some(need));
+            }
             PlanNode::Join { left, right, .. } => {
                 let need = join_need(p, req);
                 child(left, Some(need.clone()));

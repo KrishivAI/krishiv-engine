@@ -214,6 +214,8 @@ pub enum Statement {
     Undrop(Undrop),
     /// `SHOW TABLES|SCHEMAS|CATALOGS DROPPED [IN name]` (a Krishiv extension).
     ShowDropped(ShowDropped),
+    /// `CREATE | REFRESH | DROP AI INDEX`, `SHOW AI INDEXES` (ADR 0083; a Krishiv extension).
+    AiIndex(Box<AiIndex>),
     /// `SHOW INDEXES FROM|IN table` (a Krishiv extension, as the Lance connector for Spark has it).
     ShowIndexes(ShowIndexes),
 }
@@ -271,6 +273,7 @@ impl Statement {
             Self::AccessControl(a) => a.span,
             Self::Undrop(u) => u.span,
             Self::ShowDropped(s) => s.span,
+            Self::AiIndex(a) => a.span,
             Self::ShowIndexes(s) => s.span,
         }
     }
@@ -857,6 +860,9 @@ pub struct LabelJump {
 
 mod query_nodes;
 pub use query_nodes::*;
+
+mod ai_index_nodes;
+pub use ai_index_nodes::*;
 
 mod ddl_nodes;
 pub use ddl_nodes::*;

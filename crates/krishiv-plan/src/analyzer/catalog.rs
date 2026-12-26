@@ -304,6 +304,9 @@ pub enum TableFunctionKind {
     Range,
     /// `sql_keywords()`.
     SqlKeywords,
+    /// `vector_search(TABLE(t), 'c', q)`, Krishiv's own: a session's function
+    /// of the same name is called instead.
+    VectorSearch,
     /// A Spark generator TVF (`explode`, `inline`, `stack`, ...) the
     /// engine does not implement yet: lowering used to reject it with
     /// `KRISHIV_UNSUPPORTED_FEATURE` and the analyzer keeps doing so.
@@ -399,6 +402,7 @@ impl TableFunctionRegistry for BuiltinTableFunctions {
         match lower.as_str() {
             "range" => TableFunctionLookup::Found(TableFunctionKind::Range),
             "sql_keywords" => TableFunctionLookup::Found(TableFunctionKind::SqlKeywords),
+            "vector_search" => TableFunctionLookup::Found(TableFunctionKind::VectorSearch),
             n if Self::is_generator(n) => {
                 TableFunctionLookup::Found(TableFunctionKind::UnsupportedGenerator)
             }

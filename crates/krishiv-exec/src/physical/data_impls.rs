@@ -149,6 +149,10 @@ plan_data!(enum PhysNode {
     SharedRead { id, layout },
     UnionLoop { id, anchor, recursive, layout, nullable, limits },
     LoopRef { id, layout },
+    VectorSearchLoop(plan),
+});
+plan_data!(struct VectorSearchPlan {
+    id, input, scan, table, column, index, query, top_k, probe, score, quiet, layout
 });
 plan_data!(struct PythonCallPlan { call, output });
 plan_data!(struct PythonRelationPlan { udf, sides, output });
