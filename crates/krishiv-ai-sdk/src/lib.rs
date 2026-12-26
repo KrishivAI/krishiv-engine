@@ -15,4 +15,4 @@ mod request;
 pub use answer::{Completion, Embedding, Outcome, TokenUsage, check_embeddings, check_rows};
 pub use error::{MAX_MESSAGE_CHARS, ProviderError, ProviderErrorKind};
 pub use provider::{CallContext, Capabilities, ModelProvider, ModelRef};
-pub use request::{CompleteBatch, CompleteParams, EmbedBatch, TokenBatch};
+pub use request::{CompleteBatch, CompleteParams, EmbedBatch, FileKind, InputFile, TokenBatch};

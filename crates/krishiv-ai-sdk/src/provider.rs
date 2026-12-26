@@ -50,6 +50,9 @@ pub struct Capabilities {
     pub count_tokens: bool,
     /// The provider itself holds an answer to a JSON schema.
     pub json_schema: bool,
+    /// [`ModelProvider::complete`] takes images with a prompt
+    /// ([`CompleteBatch::files`](crate::CompleteBatch::files)).
+    pub images: bool,
     /// The most rows of one batch; `None` for no limit.
     pub max_rows: Option<usize>,
 }

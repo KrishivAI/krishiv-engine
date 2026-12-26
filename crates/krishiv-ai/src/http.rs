@@ -11,15 +11,18 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use async_trait::async_trait;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use krishiv_ai_sdk::{
     CallContext, Capabilities, CompleteBatch, CompleteParams, Completion, EmbedBatch, Embedding,
-    ModelProvider, ModelRef, Outcome, ProviderError, ProviderErrorKind, TokenBatch, TokenUsage,
-    check_embeddings, check_rows,
+    InputFile, ModelProvider, ModelRef, Outcome, ProviderError, ProviderErrorKind, TokenBatch,
+    TokenUsage, check_embeddings, check_rows,
 };
 use krishiv_common::secret::SecretString;
 use sarathi_provider::types::{ChatResponse, FinishReason, Usage};
 use sarathi_provider::{
-    ChatRequest, Client, EmbeddingsRequest, Error, ErrorKind, ResponseFormat, Target,
+    ChatRequest, Client, EmbeddingsRequest, Error, ErrorKind, ImageSource, Part, ResponseFormat,
+    Target,
 };
 
 use crate::config::{PROVIDER_PREFIX, ProviderDecl};
@@ -170,6 +173,7 @@ impl ModelProvider for HttpProvider {
         can.complete = true;
         can.embed = true;
         can.json_schema = true;
+        can.images = true;
         can.max_rows = Some(MAX_INPUTS);
         can
     }
@@ -182,8 +186,18 @@ impl ModelProvider for HttpProvider {
         let schema = response_format(&batch.params)?;
         let call = self.call(cx)?;
         let mut answers = Vec::with_capacity(batch.prompts.len());
+        if !batch.files.is_empty() && batch.files.len() != batch.prompts.len() {
+            return Err(ProviderError::new(
+                ProviderErrorKind::InvalidRequest,
+                "the batch does not have one list of files for each prompt",
+                &[],
+            ));
+        }
+        let mut files = batch.files.into_iter();
         for prompt in batch.prompts {
-            let request = chat_request(&batch.model, &batch.params, schema.as_ref(), prompt);
+            let files = files.next().unwrap_or_default();
+            let request =
+                chat_request(&batch.model, &batch.params, schema.as_ref(), prompt, &files);
             answers.push(call.complete(request, cx).await);
         }
         Ok(answers)
@@ -260,12 +274,23 @@ fn chat_request(
     params: &CompleteParams,
     schema: Option<&ResponseFormat>,
     prompt: String,
+    files: &[InputFile],
 ) -> ChatRequest {
     let mut request = ChatRequest::new(model.model.as_str());
     if let Some(system) = &params.system {
         request = request.system(system.as_str());
     }
-    request = request.user(prompt);
+    request = if files.is_empty() {
+        request.user(prompt)
+    } else {
+        let images = files.iter().map(|file| {
+            Part::Image(ImageSource::Base64 {
+                media_type: file.kind().media_type().to_owned(),
+                data: STANDARD.encode(file.data()),
+            })
+        });
+        request.user_parts(std::iter::once(Part::Text(prompt)).chain(images).collect())
+    };
     if let Some(most) = params.max_tokens {
         request = request.max_tokens(most);
     }

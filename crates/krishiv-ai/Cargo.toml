@@ -13,6 +13,7 @@ publish = true
 
 [dependencies]
 async-trait = { workspace = true }
+base64 = { workspace = true }
 krishiv-ai-sdk = { path = "../krishiv-ai-sdk", version = "=0.3.0" }
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
 sarathi-provider = { workspace = true }

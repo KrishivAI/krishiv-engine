@@ -91,6 +91,27 @@ async fn each_prompt_is_one_request_in_order() {
 }
 
 #[tokio::test]
+async fn files_are_content_parts_after_the_text() {
+    let server = FakeModelServer::start().unwrap();
+    let png = InputFile::new(b"\x89PNG\r\n\x1a\n".to_vec()).unwrap();
+    let batch = prompts(&["look", "plain"]).with_files(vec![vec![png], Vec::new()]);
+    provider(&server.url(), None)
+        .complete(batch, &cx())
+        .await
+        .unwrap();
+    let requests = server.requests();
+    assert_eq!(
+        requests[0].json()["messages"][0]["content"],
+        json!([
+            {"type": "text", "text": "look"},
+            {"type": "image_url",
+             "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+        ])
+    );
+    assert_eq!(requests[1].json()["messages"][0]["content"], "plain");
+}
+
+#[tokio::test]
 async fn one_failed_prompt_leaves_the_others() {
     let server = FakeModelServer::with_script(|_, request| {
         if request.texts() == ["bad"] {
