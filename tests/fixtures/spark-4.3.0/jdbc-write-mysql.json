@@ -607,11 +607,117 @@
    ]
   },
   {
+   "type": "timestamp_ntz(7)",
+   "legacy": false,
+   "error": {
+    "exception": "java.sql.SQLSyntaxErrorException",
+    "message": "Too-big precision 7 specified for 'c'. Maximum is 6."
+   }
+  },
+  {
+   "type": "timestamp_ntz(9)",
+   "legacy": false,
+   "error": {
+    "exception": "java.sql.SQLSyntaxErrorException",
+    "message": "Too-big precision 9 specified for 'c'. Maximum is 6."
+   }
+  },
+  {
+   "type": "timestamp_ltz(9)",
+   "legacy": false,
+   "error": {
+    "exception": "java.sql.SQLSyntaxErrorException",
+    "message": "Too-big precision 9 specified for 'c'. Maximum is 6."
+   }
+  },
+  {
+   "type": "time(0)",
+   "legacy": false,
+   "create": [
+    "CREATE TABLE one (`c` TIME(0) )"
+   ],
+   "column": {
+    "t": "time",
+    "n": "YES"
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (null)"
+     ],
+     "stored": null
+    },
+    {
+     "value": "time'12:34:56'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('12:34:56')"
+     ],
+     "stored": "12:34:56"
+    },
+    {
+     "value": "time'23:59:59'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('23:59:59')"
+     ],
+     "stored": "23:59:59"
+    }
+   ]
+  },
+  {
    "type": "time(6)",
    "legacy": false,
-   "analysis": {
-    "class": "UNSUPPORTED_TIME_TYPE",
-    "sqlstate": "0A000"
+   "create": [
+    "CREATE TABLE one (`c` TIME(6) )"
+   ],
+   "column": {
+    "t": "time(6)",
+    "n": "YES"
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (null)"
+     ],
+     "stored": null
+    },
+    {
+     "value": "time'12:34:56.789012'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('12:34:56.789012')"
+     ],
+     "stored": "12:34:56.789012"
+    },
+    {
+     "value": "time'00:00:00'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('00:00:00')"
+     ],
+     "stored": "00:00:00.000000"
+    },
+    {
+     "value": "time'23:59:59.999999'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('23:59:59.999999')"
+     ],
+     "stored": "23:59:59.999999"
+    },
+    {
+     "value": "time'01:02:03.120'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('01:02:03.12')"
+     ],
+     "stored": "01:02:03.120000"
+    }
+   ]
+  },
+  {
+   "type": "time(9)",
+   "legacy": false,
+   "error": {
+    "exception": "java.sql.SQLSyntaxErrorException",
+    "message": "Too-big precision 9 specified for 'c'. Maximum is 6."
    }
   },
   {
@@ -772,6 +878,30 @@
      }
     }
    ]
+  },
+  {
+   "type": "timestamp_ntz(7)",
+   "legacy": true,
+   "error": {
+    "exception": "java.sql.SQLSyntaxErrorException",
+    "message": "Too-big precision 7 specified for 'c'. Maximum is 6."
+   }
+  },
+  {
+   "type": "timestamp_ntz(9)",
+   "legacy": true,
+   "error": {
+    "exception": "java.sql.SQLSyntaxErrorException",
+    "message": "Too-big precision 9 specified for 'c'. Maximum is 6."
+   }
+  },
+  {
+   "type": "timestamp_ltz(9)",
+   "legacy": true,
+   "error": {
+    "exception": "java.sql.SQLSyntaxErrorException",
+    "message": "Too-big precision 9 specified for 'c'. Maximum is 6."
+   }
   }
  ],
  "modes": [
