@@ -1614,6 +1614,8 @@ pub(crate) struct StoredViews<'a> {
     /// function's frozen path or namespace as [`Self::qualify`] qualifies them for a body, never
     /// through the reader's session (review r7 R7-1; Spark v4.2.0 `Analyzer.scala` lines 260-270).
     pub(crate) stored_body: bool,
+    /// The views of declared catalogs loaded so far (`None`: they are not read here).
+    pub(crate) catalog_views: Option<&'a CatalogViewSource<'a>>,
 }
 
 /// See [`StoredViews::qualify`]: the expression, the namespace it was written in, the path frozen with it and
@@ -1692,8 +1694,8 @@ pub(crate) struct DefinerRead {
 pub(crate) struct ReadCandidate {
     /// The name parts as the plan spells them.
     pub(crate) written: Vec<String>,
-    /// The namespace and name the catalog stores, when the name is a permanent view.
-    pub(crate) view: Option<(String, String)>,
+    /// The view's full name, catalog first, when the name is a permanent view.
+    pub(crate) view: Option<Vec<String>>,
 }
 
 /// What [`expand_views`] found besides the expanded plan.
@@ -1722,6 +1724,11 @@ pub(crate) struct Expansion {
     /// The inlined query of each temporary view read that has a default collation of its own,
     /// with it (beside the stored views', [`crate::view_schema::StoredRead::collation`]).
     pub(crate) temp_collations: Vec<(krishiv_types::Collation, Arc<LogicalPlan>)>,
+    /// The names that may be views of a declared catalog and were not loaded yet: the caller loads them and
+    /// expands the original plan again.
+    pub(crate) missing_views: Vec<krishiv_plan::analyzer::TableIdent>,
+    /// The catalog views inlined, inner views before the views that read them.
+    pub(crate) catalog_reads: Vec<CatalogViewRead>,
 }
 
 /// The pinned plan, the hidden names it reads (the new view owns them,
@@ -1960,5 +1967,5 @@ pub(crate) fn reserved_temp_view_name(name: &str) -> KrishivError {
 mod tests;
 
 mod expand;
-pub(crate) use expand::ReachedView;
 use expand::*;
+pub(crate) use expand::{CatalogViewRead, CatalogViewSource, ReachedView};

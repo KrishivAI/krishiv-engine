@@ -24,6 +24,7 @@ use crate::store::{CatalogPartition, CatalogStore, CatalogTable, NamespaceMeta};
 use crate::table_commands::TableName;
 use describe_json::describe_json;
 
+mod catalog_views;
 mod describe_json;
 mod show_json;
 
@@ -442,6 +443,9 @@ impl Session {
     ) -> Result<DataFrame, KrishivError> {
         if let Some(kind) = show_json::json_form(&show.kind) {
             return self.show_as_json(show, kind, original).await;
+        }
+        if let Some(done) = self.declared_view_show(&show.kind).await? {
+            return Ok(done);
         }
         let store = &self.state.catalog.store;
         match &show.kind {
@@ -1226,8 +1230,22 @@ impl Session {
                         )
                         .await;
                 }
+                let partitioned = partition.is_some();
+                if let Some(done) = self
+                    .declared_view_describe(
+                        table,
+                        mode.as_ref(),
+                        partitioned,
+                        column,
+                        *as_json,
+                        &env,
+                    )
+                    .await?
+                {
+                    return Ok(done);
+                }
                 let name = self.table_or_session_view(table, &env)?;
-                let privilege = if mode.is_some() || partition.is_some() {
+                let privilege = if mode.is_some() || partitioned {
                     Privilege::Select
                 } else {
                     Privilege::Browse

@@ -25,6 +25,8 @@
 //!   `SET`/`RESET` of one, or a session builder's, is `CANNOT_MODIFY_STATIC_CONFIG` for every
 //!   role (`conf.rs`, `runtime.rs`). Embedded sessions are unchanged.
 
+mod views;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -45,7 +47,7 @@ use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, CatalogCapabilities, CatalogSoftDelete, CatalogWrite, CreateMode,
     DroppedKind, DroppedObject, NameForm, NamespaceChange, NamespaceInfo, Securable, TableChange,
-    TableIdent, TableInfo, TableMeta,
+    TableIdent, TableInfo, TableMeta, ViewCatalog,
 };
 
 use crate::auth::{InboundCredential, Method};
@@ -53,6 +55,8 @@ use crate::catalog_decl::{
     CATALOG_PREFIX, CatalogAuth, CatalogDecl, CatalogDeclarations, CatalogStorage, CatalogType,
     DeclMode, Delegation,
 };
+
+pub use views::CallerViews;
 
 /// Who a declared catalog answers: for a `delegated` catalog, and for an `auth = token` catalog with
 /// `option.actAsUser` (which gets the principal's key and name, never a user token), the catalog,
@@ -397,6 +401,17 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
         None
     }
 
+    /// The views half, when the catalog stores views. The default stores none.
+    fn as_views(&self) -> Option<&dyn CallerViews> {
+        None
+    }
+
+    /// Whether statements may change the catalog's views (a declared catalog's `option.write`). Apart from
+    /// [`Self::as_write`]: a catalog can store views and still not create tables. The default follows `as_write`.
+    fn writes_views(&self) -> bool {
+        self.as_write().is_some()
+    }
+
     /// As `Catalog::epoch`.
     fn epoch(&self) -> u64 {
         0
@@ -579,6 +594,14 @@ impl CallerSoftDelete for ServerIdentity {
 }
 
 impl CallerCatalog for ServerIdentity {
+    fn as_views(&self) -> Option<&dyn CallerViews> {
+        self.0.as_views().map(|_| self as &dyn CallerViews)
+    }
+
+    fn writes_views(&self) -> bool {
+        self.0.as_write().is_some()
+    }
+
     fn epoch(&self) -> u64 {
         self.0.epoch()
     }
@@ -1001,15 +1024,7 @@ impl Catalog for DeclaredCatalog {
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
             let catalog = self.0.catalog()?;
-            let inputs = match self.2.inputs() {
-                Some(query) => {
-                    let mut name = vec![self.0.decl.name.clone()];
-                    name.extend(id.namespace.iter().cloned());
-                    name.push(id.name.clone());
-                    Some(query.scan_inputs(&name)?)
-                }
-                None => None,
-            };
+            let inputs = self.inputs_of(id)?;
             let Some(loaded) = catalog
                 .load_declared_with(&self.1, id, version, form, inputs)
                 .await?
@@ -1047,9 +1062,28 @@ impl Catalog for DeclaredCatalog {
         // lookup must not do: the calls below refuse when it does not.
         Some(self)
     }
+
+    fn as_views(&self) -> Option<&dyn ViewCatalog> {
+        // As `as_write`: the forwarding call raises a build's real failure.
+        match self.0.catalog() {
+            Ok(c) => c.as_views().is_some().then_some(self),
+            Err(_) => Some(self),
+        }
+    }
 }
 
 impl DeclaredCatalog {
+    /// What the current query reads the relation `id` with; `None` outside a query.
+    fn inputs_of(&self, id: &TableIdent) -> Result<Option<ScanInputs>, KrishivError> {
+        let Some(query) = self.2.inputs() else {
+            return Ok(None);
+        };
+        let mut name = vec![self.0.decl.name.clone()];
+        name.extend(id.namespace.iter().cloned());
+        name.push(id.name.clone());
+        query.scan_inputs(&name).map(Some)
+    }
+
     /// The built catalog when it has a write half. Building connects to nothing; a build that fails
     /// is no write half here, and the call that follows raises the failure.
     fn writer(&self) -> Option<Arc<dyn CallerCatalog>> {

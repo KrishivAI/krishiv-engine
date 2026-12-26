@@ -663,6 +663,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &FLIGHT_SQL_MAX_HANDLES_PER_SESSION,
     ),
     (
+        "krishiv.iceberg.view.schemaBindingMode",
+        &ICEBERG_VIEW_SCHEMA_BINDING_MODE,
+    ),
+    (
         "krishiv.io.objectStore.allowedPrefixes",
         &IO_OBJECT_STORE_ALLOWED_PREFIXES,
     ),
@@ -933,6 +937,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "spark.sql.execution.arrow.useLargeVarTypes",
         &ARROW_USE_LARGE_VAR_TYPES,
+    ),
+    (
+        "spark.sql.iceberg.view.schema-binding-mode",
+        &ICEBERG_VIEW_SCHEMA_BINDING_MODE,
     ),
     (
         "spark.sql.variant.shredding.maxSchemaDepth",

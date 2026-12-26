@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::{Catalog, CreateMode, NamespaceInfo, TableColumn, TableIdent};
-use krishiv_sql::ast::{CreateNamespace, CreateTable, DropBehavior, DropNamespace, DropTable};
+use krishiv_sql::ast::{
+    CreateNamespace, CreateTable, DdlName, DropBehavior, DropNamespace, DropTable,
+};
 
 use super::{options_of, unsupported};
 use crate::catalog::CATALOG;
@@ -224,10 +226,48 @@ impl Session {
         }
         Ok(Some(self.empty_frame().await?))
     }
+
+    /// `DROP VIEW [IF EXISTS]` in a declared catalog; `None` when the name is no declared catalog's.
+    /// A table of that name is left alone and reads as a missing view.
+    pub(crate) async fn declared_drop_view(
+        &self,
+        name: &DdlName,
+        if_exists: bool,
+        env: &crate::session::QueryEnv,
+    ) -> Result<Option<DataFrame>, KrishivError> {
+        let Some(id) = self
+            .declared_write_parts(name, env)?
+            .and_then(|parts| ident(&parts))
+        else {
+            return Ok(None);
+        };
+        let Some(catalog) = self.declared_catalogs().catalog(&id.catalog) else {
+            return Ok(None);
+        };
+        let Some(views) = catalog.as_views() else {
+            return Err(unsupported(&format!(
+                "DROP VIEW in the catalog `{}` (it stores no views)",
+                id.catalog
+            )));
+        };
+        if !views.writes_views() {
+            return Err(refused(&id.catalog, "DROP VIEW"));
+        }
+        if !views.drop_view(&id).await? && !if_exists {
+            // Spark names it without its catalog.
+            let mut parts = id.namespace;
+            parts.push(id.name);
+            return Err(krishiv_common::error::ViewNotFound {
+                relation_name: krishiv_common::names::quote_parts(&parts),
+            }
+            .into());
+        }
+        Ok(Some(self.empty_frame().await?))
+    }
 }
 
 /// The table `parts` (catalog first); `None` for a name with no namespace.
-fn ident(parts: &[String]) -> Option<TableIdent> {
+pub(super) fn ident(parts: &[String]) -> Option<TableIdent> {
     match parts {
         [catalog, namespace @ .., name] if !namespace.is_empty() => Some(TableIdent {
             catalog: catalog.clone(),
@@ -239,7 +279,7 @@ fn ident(parts: &[String]) -> Option<TableIdent> {
 }
 
 /// A catalog without a write half refuses the statement by name.
-fn refused(catalog: &str, operation: &str) -> KrishivError {
+pub(super) fn refused(catalog: &str, operation: &str) -> KrishivError {
     unsupported(&format!(
         "{operation} in the catalog `{catalog}` (it has no `option.write`)"
     ))

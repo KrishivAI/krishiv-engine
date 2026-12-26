@@ -349,8 +349,11 @@ mod hive_commit_tests;
 mod hive_write_tests;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore;
+mod rest_views;
 #[cfg(feature = "sqlite")]
 mod sql;
+#[cfg(feature = "sqlite")]
+mod sql_views;
 mod table;
 #[cfg(feature = "unity-session")]
 mod unity;
@@ -413,5 +416,16 @@ mod unity_write_tests;
 mod vended_read_tests;
 #[cfg(test)]
 mod vended_write_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod view_session_tests;
+#[cfg(test)]
+mod view_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod view_write_session_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod view_write_tests;
 #[cfg(test)]
 mod write_tests;

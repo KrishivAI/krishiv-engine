@@ -18,6 +18,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/hive/` the Hive metastore: `types.rs` the structs of `hive_metastore.thrift` by field id, `limits.rs` the budget of one call
 - `src/iceberg_rest/` the Iceberg REST read client, wire forms from the spec and the Java client at `apache-iceberg-1.12.0`
 - `src/http/` and `src/auth/` the layer the REST catalogs share
+- `src/iceberg_rest/client/views.rs` the REST client's view calls: list, load, create, commit, rename, drop
+- `src/declared/rest_views.rs`, `src/declared/sql_views.rs` creating and changing the views of a declared REST or SQL catalog
 - `src/iceberg_sql/` Iceberg's JDBC catalog on a SQLite file, the one PyIceberg's `SqlCatalog` and Java's `JdbcCatalog` read
 - `src/sqlite/` the embedded catalog: `mod.rs` `SqliteCatalog`, `store.rs` the schema, rows and their JSON columns
 - `src/unity/` the Unity Catalog read-only client for the OSS UC REST API

@@ -409,33 +409,49 @@ impl Session {
         crate::access::audit_read(self, env, Err(e))
     }
 
-    /// The schema binding of each stored view `reads` inlined (`view_schema`): its query analyzed alone, inner
+    /// The schema binding of each stored view `reads` and each catalog view `catalog_reads` inlined (`view_schema`): its query analyzed alone, inner
     /// views first. Returns the evolved entries to store once the whole query analyzed, and the renames of reads.
     ///
     /// # Errors
-    /// What [`crate::view_schema::check_read`] raises, with whether the failing view is a definer view or lies
+    /// What [`crate::view_schema::check_read`] and [`crate::view_schema::check_catalog_read`] raise, with whether the failing view is a definer view or lies
     /// inside one's text ([`crate::view_schema::StoredRead::in_definer`], review r2 R1).
     pub(super) async fn check_stored_views(
         &self,
         reads: &[crate::view_schema::StoredRead],
+        catalog_reads: &[crate::catalog::CatalogViewRead],
         env: &QueryEnv,
         analysis: &AnalysisContext,
     ) -> Result<crate::view_schema::StoredViewChecks, (KrishivError, bool)> {
         let compensation = crate::view_schema::compensation(&env.config);
         let mut synced = Vec::new();
         let mut renames = Vec::new();
-        for read in reads {
+        // In the order they were inlined, so a view comes after the views its text reads.
+        let mut catalog_reads = catalog_reads.iter().peekable();
+        let mut stored_reads = reads.iter().enumerate().peekable();
+        loop {
+            let next = stored_reads.peek().map_or(usize::MAX, |(i, _)| *i);
+            let read = if let Some(read) = catalog_reads.next_if(|r| r.after <= next) {
+                ViewRead::Catalog(read)
+            } else if let Some((_, read)) = stored_reads.next() {
+                ViewRead::Stored(read)
+            } else {
+                break;
+            };
             // A view whose query does not analyze alone is left to the outer query.
             let mut sets = vec![&analysis.definer_texts, &analysis.stored_view_texts];
             sets.extend(analysis.view_collations.iter().map(|(_, t)| t));
             let (query, mut kept) =
-                crate::view_schema::apply_renames_keeping(&read.query, &renames, &sets);
+                crate::view_schema::apply_renames_keeping(read.query(), &renames, &sets);
             let Ok(plan) = Plan::try_new(query) else {
                 continue;
             };
             let renamed;
             // The view's own text analyses under its own default collation.
-            let own = read.collation != analysis.conf.default_collation;
+            let collation = match read {
+                ViewRead::Stored(read) => read.collation,
+                ViewRead::Catalog(_) => analysis.conf.default_collation,
+            };
+            let own = collation != analysis.conf.default_collation;
             let analysis = if renames.is_empty() && !own {
                 analysis
             } else {
@@ -448,7 +464,7 @@ impl Session {
                     ctx.stored_view_texts = kept.pop().unwrap_or_default();
                     ctx.definer_texts = kept.pop().unwrap_or_default();
                 }
-                ctx.conf.default_collation = read.collation;
+                ctx.conf.default_collation = collation;
                 renamed = ctx;
                 &renamed
             };
@@ -457,6 +473,16 @@ impl Session {
                 continue;
             };
             let case_sensitive = env.analysis.conf.case_sensitive;
+            let read = match read {
+                ViewRead::Stored(read) => read,
+                ViewRead::Catalog(read) => {
+                    renames.push(
+                        crate::view_schema::check_catalog_read(read, &analyzed, &env.config)
+                            .map_err(|e| (e, read.in_definer))?,
+                    );
+                    continue;
+                }
+            };
             let check =
                 crate::view_schema::check_read(read, &analyzed, case_sensitive, compensation)
                     .map_err(|e| (e, read.in_definer))?;
@@ -466,6 +492,25 @@ impl Session {
             renames.extend(check.rename);
         }
         Ok((synced, renames))
+    }
+}
+
+/// A view that a query inlined, as [`Session::check_stored_views`] takes them.
+#[derive(Clone, Copy)]
+enum ViewRead<'a> {
+    /// A view of the session catalog.
+    Stored(&'a crate::view_schema::StoredRead),
+    /// A view of another catalog.
+    Catalog(&'a crate::catalog::CatalogViewRead),
+}
+
+impl<'a> ViewRead<'a> {
+    /// The view's query as it was put into the plan.
+    fn query(self) -> &'a Arc<krishiv_plan::LogicalPlan> {
+        match self {
+            Self::Stored(read) => &read.query,
+            Self::Catalog(read) => &read.query,
+        }
     }
 }
 

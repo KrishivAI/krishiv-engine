@@ -37,7 +37,7 @@ const DEFAULT_MANIFEST_CACHE_BYTES: u64 = 64 << 20;
 use krishiv_io::PushdownExpr;
 
 /// `krishiv.catalog.maxMetadataBytes` of `config`, else its default.
-fn max_metadata_bytes(config: &Config) -> u64 {
+pub(super) fn max_metadata_bytes(config: &Config) -> u64 {
     config
         .get(&CATALOG_MAX_METADATA_BYTES)
         .and_then(ConfigValue::as_size)

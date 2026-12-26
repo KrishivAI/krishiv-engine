@@ -23,9 +23,13 @@
 
 mod schema;
 mod uri;
+mod views;
 
 pub use schema::SchemaVersion;
 pub use uri::sqlite_path;
+pub use views::ViewSwap;
+#[cfg(feature = "session")]
+pub(crate) use views::already_exists as view_already_exists;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -402,15 +406,7 @@ impl IcebergSqlCatalog {
             if !self.namespace_exists_in(c, &text)? {
                 return Err(self.namespace_not_found(namespace).into());
             }
-            let mut stmt = c.prepare(&format!(
-                "SELECT table_name FROM iceberg_tables \
-                 WHERE catalog_name = ?1 AND table_namespace = ?2{} ORDER BY table_name",
-                Self::tables_only(c)?
-            ))?;
-            let names = stmt
-                .query_map(params![self.catalog_name, text], |row| row.get(0))?
-                .collect::<Result<Vec<String>, _>>()?;
-            Ok(names)
+            self.names(c, &text, Self::tables_only(c)?)
         })
     }
 
@@ -422,7 +418,7 @@ impl IcebergSqlCatalog {
         let text = self.namespace_text(namespace)?;
         let relation = self.relation(namespace, name);
         self.read(&relation, |c| {
-            self.entry(c, &text, name)?
+            self.entry(c, &text, name, Self::tables_only(c)?)?
                 .ok_or_else(|| self.table_not_found(namespace, name).into())
         })
     }
@@ -524,7 +520,10 @@ impl IcebergSqlCatalog {
         check_name(to)?;
         let relation = self.relation(from_namespace, from);
         self.change(&relation, |c| {
-            if self.entry(c, &from_text, from)?.is_none() {
+            if self
+                .entry(c, &from_text, from, Self::tables_only(c)?)?
+                .is_none()
+            {
                 return Err(self.table_not_found(from_namespace, from).into());
             }
             if !self.namespace_exists_in(c, &to_text)? {
@@ -583,7 +582,7 @@ impl IcebergSqlCatalog {
             if moved == 1 {
                 return Ok(());
             }
-            if self.entry(c, &text, name)?.is_none() {
+            if self.entry(c, &text, name, Self::tables_only(c)?)?.is_none() {
                 return Err(self.table_not_found(namespace, name).into());
             }
             Err(KrishivIcebergCommitConflict {
@@ -610,16 +609,34 @@ impl IcebergSqlCatalog {
         })
     }
 
+    /// The names of the rows of `namespace` that `kind`, a row filter as of `tables_only`, keeps; sorted.
+    fn names(
+        &self,
+        c: &Connection,
+        namespace: &str,
+        kind: &'static str,
+    ) -> Result<Vec<String>, Failure> {
+        let mut stmt = c.prepare(&format!(
+            "SELECT table_name FROM iceberg_tables \
+             WHERE catalog_name = ?1 AND table_namespace = ?2{kind} ORDER BY table_name"
+        ))?;
+        let names = stmt
+            .query_map(params![self.catalog_name, namespace], |row| row.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        Ok(names)
+    }
+
+    /// The row of `name` when `kind`, a row filter as of `tables_only`, keeps it.
     fn entry(
         &self,
         c: &Connection,
         namespace: &str,
         name: &str,
+        kind: &'static str,
     ) -> Result<Option<TableEntry>, Failure> {
         let sql = format!(
             "SELECT metadata_location, previous_metadata_location FROM iceberg_tables \
-             WHERE catalog_name = ?1 AND table_namespace = ?2 AND table_name = ?3{}",
-            Self::tables_only(c)?
+             WHERE catalog_name = ?1 AND table_namespace = ?2 AND table_name = ?3{kind}"
         );
         Ok(
             c.query_row(&sql, params![self.catalog_name, namespace, name], |row| {

@@ -154,6 +154,7 @@ mod unpivot;
 mod up_cast;
 mod variables;
 mod variant;
+mod view_catalog;
 mod view_ctes;
 pub mod views;
 mod windows;
@@ -200,6 +201,7 @@ pub use table_change::{
 pub use time_travel::timestamp_micros;
 pub use up_cast::can_up_cast;
 pub use variables::{LocalFrame, SessionVariable, VariableSnapshot, VariableValue, variable_name};
+pub use view_catalog::{StoredView, ViewCatalog, ViewDraft, ViewText};
 pub use view_ctes::{inline_view_ctes, unscoped_read};
 
 use crate::{BoundColumn, LogicalPlan, Origin, Plan, PlanNode, StructuralHash, TableVersion};
