@@ -91,13 +91,14 @@ async fn json_and_wkb_go_from_lance_to_the_engine_and_back() {
         .unwrap();
     let after = latest(dir.path()).await;
     let after = values(&run(&after, None, &query()).await.unwrap());
-    assert_eq!(after.len(), 4);
-    let json: BTreeSet<_> = after.iter().filter_map(|r| r.0.as_deref()).collect();
-    assert_eq!(json, BTreeSet::from([object, "[true]", "1.50"]));
-    assert_eq!(
-        after.iter().filter(|r| r.1 == Some(first.clone())).count(),
-        2
-    );
+    let text = |t: &str| Some(t.to_owned());
+    let whole = [
+        (None, None),
+        (text("1.50"), None),
+        (text("[true]"), Some(first.clone())),
+        (text(object), Some(first.clone())),
+    ];
+    assert_eq!(after, whole);
 
     // Lance still accepts the table's columns after our append.
     write(dir.path(), stored(&[Some("{}")], &[Some(&second)])).await;
@@ -149,5 +150,8 @@ async fn an_overwrite_keeps_a_json_column_json() {
     // Only a JSON column refuses text that is not JSON.
     let target = after.writable(Handle::current());
     let refused = store(&target, WriteMode::Append, &schema, vec![text("not json")]).await;
-    refused.unwrap_err();
+    assert_eq!(
+        refused.unwrap_err().error_class(),
+        ErrorClass::KrishivInvalidArrowData
+    );
 }

@@ -1156,15 +1156,15 @@ fn a_lance_catalog_needs_a_uri_it_can_open() {
     assert!(missing.contains("krishiv.catalog.lake.uri"), "{missing}");
     let plain = lance("http://lance.example.com", &[]);
     assert!(err(&plain, DeclMode::Server).contains("allowInsecure"));
-    assert!(
-        parse(
-            &lance(
-                "http://lance.example.com",
-                &[("krishiv.catalog.lake.allowInsecure", "true")]
-            ),
-            DeclMode::Server
-        )
-        .is_ok()
+    let allowed = lance(
+        "http://lance.example.com",
+        &[("krishiv.catalog.lake.allowInsecure", "true")],
+    );
+    let decls = parse(&allowed, DeclMode::Server).unwrap();
+    assert!(decls.catalogs[0].allow_insecure);
+    assert_eq!(
+        decls.catalogs[0].uri.as_deref(),
+        Some("http://lance.example.com")
     );
     let e = checked(&lance("https://169.254.169.254", &[]))
         .unwrap_err()

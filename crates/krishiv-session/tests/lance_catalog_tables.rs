@@ -381,7 +381,11 @@ fn dataframe_writes_of_a_lance_table_are_refused() {
         ),
     ];
     for (what, result) in results {
-        assert!(result.is_err(), "{what}");
+        assert_eq!(
+            result.unwrap_err().error_class(),
+            ErrorClass::UnsupportedFeatureTableOperation,
+            "{what}"
+        );
     }
     assert_eq!(ok(&s, "SHOW TABLES").len(), 1);
     assert_eq!(ok(&s, "SELECT * FROM t"), [["2"]]);

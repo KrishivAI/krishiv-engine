@@ -108,6 +108,14 @@ fn comments_and_properties_change() {
     sql(&s, "ALTER TABLE t ALTER COLUMN id COMMENT 'the key'").unwrap();
     assert_eq!(comment(&s, "id").as_deref(), Some("the key"));
     sql(&s, "COMMENT ON TABLE t IS 'people'").unwrap();
+    let described = sql(&s, "DESCRIBE TABLE EXTENDED t").unwrap();
+    let comment = described.iter().find_map(|b| {
+        let at = strings(b, 0)
+            .iter()
+            .position(|k| k.as_deref() == Some("Comment"))?;
+        strings(b, 1).swap_remove(at)
+    });
+    assert_eq!(comment.as_deref(), Some("people"));
     sql(&s, "ALTER TABLE t SET TBLPROPERTIES ('a' = '1', 'b' = '2')").unwrap();
     sql(&s, "ALTER TABLE t UNSET TBLPROPERTIES ('a')").unwrap();
     let shown: Vec<(String, String)> = sql(&s, "SHOW TBLPROPERTIES t")
@@ -143,13 +151,26 @@ fn what_a_lance_table_does_not_take_is_refused_and_changes_nothing() {
             "{statement}: {e}"
         );
     }
-    for statement in [
-        "ALTER TABLE t ADD COLUMNS (n INT, n INT)",
-        "ALTER TABLE t ADD COLUMNS (id INT)",
-        "ALTER TABLE t DROP COLUMN absent",
-        "ALTER TABLE t RENAME COLUMN absent TO other",
+    for (statement, class) in [
+        (
+            "ALTER TABLE t ADD COLUMNS (n INT, n INT)",
+            ErrorClass::ColumnAlreadyExists,
+        ),
+        (
+            "ALTER TABLE t ADD COLUMNS (id INT)",
+            ErrorClass::FieldAlreadyExists,
+        ),
+        (
+            "ALTER TABLE t DROP COLUMN absent",
+            ErrorClass::UnresolvedColumnWithSuggestion,
+        ),
+        (
+            "ALTER TABLE t RENAME COLUMN absent TO other",
+            ErrorClass::UnresolvedColumnWithSuggestion,
+        ),
     ] {
-        assert!(sql(&s, statement).is_err(), "{statement}");
+        let refused = sql(&s, statement).unwrap_err();
+        assert_eq!(refused.error_class(), class, "{statement}");
     }
     assert_eq!(columns(&path), ["id", "name"]);
 }

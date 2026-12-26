@@ -468,7 +468,10 @@ fn a_lance_table_has_its_own_hidden_columns() {
         Some(ErrorClass::UnresolvedColumnWithSuggestion)
     );
     // A file source has none of them.
-    assert!(class(read("/a").project(vec![c("_rowid")])).is_some());
+    assert_eq!(
+        class(read("/a").project(vec![c("_rowid")])),
+        Some(ErrorClass::UnresolvedColumnWithSuggestion)
+    );
 
     // Every clause reads them, by the bare name and by an alias, and `*` still leaves them out.
     let first = |name: &str| eq(c(name), int(0));

@@ -306,12 +306,22 @@ fn what_an_insert_refuses_leaves_no_new_version() {
     let folder = tempfile::tempdir().unwrap();
     let path = table(folder.path());
     let s = declared(&path);
-    for statement in [
-        "INSERT INTO t PARTITION (id = 2) SELECT 'b'",
-        "INSERT INTO t VALUES (3000000000, 'b')",
-        "INSERT INTO t VALUES (2, 'b', 3)",
+    for (statement, class) in [
+        (
+            "INSERT INTO t PARTITION (id = 2) SELECT 'b'",
+            ErrorClass::PartitionsNotFound,
+        ),
+        (
+            "INSERT INTO t VALUES (3000000000, 'b')",
+            ErrorClass::CastOverflowInTableInsert,
+        ),
+        (
+            "INSERT INTO t VALUES (2, 'b', 3)",
+            ErrorClass::InsertColumnArityMismatchTooManyDataColumns,
+        ),
     ] {
-        assert!(run(&s, statement).is_err(), "{statement}");
+        let error = run(&s, statement).unwrap_err();
+        assert_eq!(error.error_class(), class, "{statement}");
     }
     let two = || block_on(s.sql(TWO)).unwrap().write();
     let e = block_on(two().option("branch", "b").insert_into("t")).unwrap_err();

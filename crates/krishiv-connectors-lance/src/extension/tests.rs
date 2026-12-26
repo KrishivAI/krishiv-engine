@@ -142,10 +142,18 @@ fn a_value_below_a_null_is_not_looked_at() {
         Arc::new(StructArray::try_new(vec![own].into(), vec![values], nulls).unwrap())
     };
     let broken: ArrayRef = Arc::new(LargeBinaryArray::from(vec![&b"xx"[..]]));
-    assert!(decode(&below(Arc::clone(&broken), false), &outer).is_ok());
+    assert!(
+        decode(&below(Arc::clone(&broken), false), &outer)
+            .unwrap()
+            .is_null(0)
+    );
     assert!(decode(&below(broken, true), &outer).is_err());
     let text: ArrayRef = Arc::new(StringArray::from(vec!["{"]));
-    assert!(encode(&below(Arc::clone(&text), false), &outer).is_ok());
+    assert!(
+        encode(&below(Arc::clone(&text), false), &outer)
+            .unwrap()
+            .is_null(0)
+    );
     assert!(encode(&below(text, true), &outer).is_err());
 }
 

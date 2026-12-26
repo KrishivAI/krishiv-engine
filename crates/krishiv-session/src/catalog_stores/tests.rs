@@ -62,7 +62,11 @@ fn a_server_opens_only_its_allowed_roots() {
         DeclMode::Server,
         &[("krishiv.io.local.allowedRoots", &path)],
     );
-    assert!(stores.open(KEY, &format!("{path}/lake")).is_ok());
+    let root = stores.open(KEY, &format!("{path}/lake")).unwrap();
+    assert_eq!(
+        root.path.as_ref(),
+        format!("{}/lake", path.trim_start_matches('/'))
+    );
     let shown = refusal(&stores, &outside);
     assert!(shown.contains("krishiv.io.local.allowedRoots"), "{shown}");
 }
