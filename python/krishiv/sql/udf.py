@@ -348,12 +348,10 @@ class UserDefinedFunction:
 
     # --- pyspark/sql/udf.py:428-510 (no profilers) ---
     def __call__(self, *args: Any, **kwargs: Any) -> Column:
-        if kwargs:
-            raise PySparkNotImplementedError(
-                errorClass="NOT_IMPLEMENTED",
-                messageParameters={"feature": "keyword arguments of Python UDFs"},
-            )
-        call = self._handle_for_call().call([_named(arg, "col") for arg in args])
+        call = self._handle_for_call().call(
+            [_named(arg, "col") for arg in args],
+            [(name, _named(arg, "col")) for name, arg in kwargs.items()],
+        )
         return Column(call)
 
     def _handle_for_call(self) -> Any:

@@ -46,8 +46,8 @@ use krishiv_connect_server::cors::STATEMENT_PREFIX as STATEMENT_CORS_PREFIX;
 use krishiv_connect_server::statement::PREFIX as STATEMENT_PREFIX;
 use krishiv_connect_server::{
     AllowedOrigins, ConnectAuth, ConnectServer, ConnectServerConfig, CorsLayer, ExtraProvider,
-    ProfileChoice, SessionFactory, SessionLimits, SessionManager, StatementApi, StatementConfig,
-    host, provider_sessions,
+    ProfileChoice, ResultObjectStore, SessionFactory, SessionLimits, SessionManager, StatementApi,
+    StatementConfig, host, provider_sessions,
 };
 use krishiv_server::guard::{Guard, TokenGuard};
 use krishiv_server::session_guard::SessionGuard;
@@ -710,6 +710,8 @@ fn statement_api(
         .join(format!("statement-results-{}", bound.port()));
     let mut statement = StatementConfig::from_config(config, default_dir);
     statement.loopback = bound.ip().is_loopback();
+    statement.result_object_store = ResultObjectStore::from_config(config)
+        .map_err(|e| format!("krishiv.statement.resultUrl: {e}"))?;
     let api = StatementApi::new(
         Arc::clone(manager),
         Arc::new(auth),
