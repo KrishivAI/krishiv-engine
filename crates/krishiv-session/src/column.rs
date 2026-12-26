@@ -8,8 +8,8 @@ use std::ops;
 use std::sync::Arc;
 
 use krishiv_plan::{
-    Builtin, CastMode, ColumnRef, Expr, ExprNode, FieldOp, FunctionCall, Literal, NullOrdering,
-    PlanId, SortDirection, SortOrder, Star, SubqueryKind,
+    Builtin, CastMode, ColumnRef, Expr, ExprNode, FunctionCall, Literal, NullOrdering, PlanId,
+    SortDirection, SortOrder, Star, SubqueryKind,
 };
 use krishiv_types::DataType;
 

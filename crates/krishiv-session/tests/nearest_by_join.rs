@@ -256,7 +256,6 @@ mod dataframe {
                 .nearest_by_join(&s.table("p"), col("name"), k, mode, direction, how)
                 .unwrap_err()
                 .error_class()
-                .to_owned()
         };
         for (got, want) in [
             (

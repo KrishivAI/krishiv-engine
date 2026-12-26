@@ -96,7 +96,7 @@ impl DataFrameReader {
         let versions = (get("startingVersion"), get("endingVersion"));
         let timestamps = (get("startingTimestamp"), get("endingTimestamp"));
         match (versions, timestamps) {
-            ((None, None), (None, None)) | ((Some(_), _), (None, None)) => Ok(()),
+            ((None, None) | (Some(_), _), (None, None)) => Ok(()),
             ((None, Some(_)), (None, None)) => {
                 Err(InvalidCdcOptionMissingStartingVersion {}.into())
             }

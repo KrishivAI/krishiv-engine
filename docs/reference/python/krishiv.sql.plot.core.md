@@ -108,7 +108,7 @@ y : str or list of str
 .. plotly::
 
 ```python
-    >>> from pyspark.sql import SparkSession
+    >>> from krishiv.sql import SparkSession
     >>> spark = SparkSession.builder.getOrCreate()
     >>> from datetime import datetime
     >>> data = [
@@ -154,7 +154,7 @@ y : str or list of str
 .. plotly::
 
 ```python
-    >>> from pyspark.sql import SparkSession
+    >>> from krishiv.sql import SparkSession
     >>> spark = SparkSession.builder.getOrCreate()
     >>> data = [("A", 10, 1.5), ("B", 30, 2.5), ("C", 20, 3.5)]
     >>> columns = ["category", "int_val", "float_val"]
@@ -203,7 +203,7 @@ Ensure correct axis labeling based on the backend used.
 .. plotly::
 
 ```python
-    >>> from pyspark.sql import SparkSession
+    >>> from krishiv.sql import SparkSession
     >>> spark = SparkSession.builder.getOrCreate()
     >>> data = [("A", 10, 1.5), ("B", 30, 2.5), ("C", 20, 3.5)]
     >>> columns = ["category", "int_val", "float_val"]
@@ -247,7 +247,7 @@ column: str or list of str, optional
 .. plotly::
 
 ```python
-    >>> from pyspark.sql import SparkSession
+    >>> from krishiv.sql import SparkSession
     >>> spark = SparkSession.builder.getOrCreate()
     >>> data = [
     ...     ("A", 50, 55),
@@ -296,7 +296,7 @@ bins : integer, default 10
 .. plotly::
 
 ```python
-    >>> from pyspark.sql import SparkSession
+    >>> from krishiv.sql import SparkSession
     >>> spark = SparkSession.builder.getOrCreate()
     >>> data = [(5.1, 3.5, 0), (4.9, 3.0, 0), (7.0, 3.2, 1), (6.4, 3.2, 1), (5.9, 3.0, 2)]
     >>> columns = ["length", "width", "species"]
@@ -342,7 +342,7 @@ ind : List of float, NumPy array or integer, optional
 .. plotly::
 
 ```python
-    >>> from pyspark.sql import SparkSession
+    >>> from krishiv.sql import SparkSession
     >>> spark = SparkSession.builder.getOrCreate()
     >>> data = [(5.1, 3.5, 0), (4.9, 3.0, 0), (7.0, 3.2, 1), (6.4, 3.2, 1), (5.9, 3.0, 2)]
     >>> columns = ["length", "width", "species"]
@@ -376,7 +376,7 @@ y : str or list of str
 .. plotly::
 
 ```python
-    >>> from pyspark.sql import SparkSession
+    >>> from krishiv.sql import SparkSession
     >>> spark = SparkSession.builder.getOrCreate()
     >>> data = [("A", 10, 1.5), ("B", 30, 2.5), ("C", 20, 3.5)]
     >>> columns = ["category", "int_val", "float_val"]
@@ -415,7 +415,7 @@ subplots : bool, default False, optional (passed via `kwargs`)
 .. plotly::
 
 ```python
-    >>> from pyspark.sql import SparkSession
+    >>> from krishiv.sql import SparkSession
     >>> spark = SparkSession.builder.getOrCreate()
     >>> from datetime import datetime
     >>> data = [
@@ -462,7 +462,7 @@ y : str or list of str
 .. plotly::
 
 ```python
-    >>> from pyspark.sql import SparkSession
+    >>> from krishiv.sql import SparkSession
     >>> spark = SparkSession.builder.getOrCreate()
     >>> data = [(5.1, 3.5, 0), (4.9, 3.0, 0), (7.0, 3.2, 1), (6.4, 3.2, 1), (5.9, 3.0, 2)]
     >>> columns = ['length', 'width', 'species']
