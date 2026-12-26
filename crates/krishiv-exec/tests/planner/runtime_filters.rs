@@ -791,7 +791,9 @@ fn predicate_transfer_drops_more_rows_and_changes_no_result() {
     for (file, rows, domain) in [
         ("big.parquet", 30_000, 4_000),
         ("mid.parquet", 3_000, 4_000),
-        ("small.parquet", 2_000, 8_000),
+        // The keys of the others: a sorted table's first rows (`v < 400`) must
+        // still join.
+        ("small.parquet", 2_000, 4_000),
     ] {
         write(dir.path(), file, &table(&mut rng, rows, domain, 5));
     }
@@ -824,8 +826,8 @@ fn predicate_transfer_drops_more_rows_and_changes_no_result() {
         ),
         // A filter below the LIMIT would let other rows into it.
         (
-            "SELECT b.v, m.v FROM (SELECT v, k64 FROM big ORDER BY v LIMIT 500) b \
-             JOIN mid m ON b.k64 = m.k64 WHERE m.v < 400",
+            "SELECT b.v, m.v FROM (SELECT v, k64 FROM big WHERE k64 IS NOT NULL \
+             ORDER BY v LIMIT 500) b JOIN mid m ON b.k64 = m.k64 WHERE m.v < 400",
             false,
         ),
     ];

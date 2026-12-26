@@ -116,9 +116,10 @@ impl Detached {
                 sorted_scans: std::collections::HashMap::new(),
                 range_ordered: super::range_ordered_evals([node], None),
             };
-            cx.declare_filters(node)?;
+            let mut declared = HashSet::new();
+            cx.declare_filters(node, &mut declared, false)?;
             for sp in cx.shared_plans.iter() {
-                cx.declare_filters(&sp.plan)?;
+                cx.declare_filters(&sp.plan, &mut declared, false)?;
             }
             cx.build_shared()?;
             let built = cx.node(node)?;

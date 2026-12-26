@@ -515,11 +515,14 @@ fn instantiate_with_schemas(
             partition_ordered: HashSet::new(),
             sorted_scans: HashMap::new(),
         };
+        let mut declared = HashSet::new();
         for root in plan.roots() {
-            cx.declare_filters(root)?;
+            cx.declare_filters(root, &mut declared, false)?;
         }
+        // A transfer step reads its table under the filters that apply to it, so
+        // a step's scan names filters that the plan's own scan declared.
         for step in plan.transfers() {
-            cx.declare_filters(&step.plan)?;
+            cx.declare_filters(&step.plan, &mut declared, true)?;
         }
         cx.take_filters()?;
         cx.build_shared()?;
@@ -988,12 +991,22 @@ impl Instantiation<'_> {
         Ok(())
     }
 
-    /// Declares every runtime filter a scan declares to the value service.
-    fn declare_filters(&self, n: &PhysNode) -> Result<()> {
+    /// Declares every runtime filter a scan declares to the value service and
+    /// records its id in `declared`. With `rereads` (a transfer step), an id
+    /// already there is skipped; without it, a second declaration is an error.
+    fn declare_filters(
+        &self,
+        n: &PhysNode,
+        declared: &mut HashSet<FilterId>,
+        rereads: bool,
+    ) -> Result<()> {
         let mut stack = vec![n];
         while let Some(n) = stack.pop() {
             if let PhysNode::Scan(s) = n {
                 for f in &s.runtime_filters {
+                    if !declared.insert(f.id) && rereads {
+                        continue;
+                    }
                     self.values
                         .declare_filter(f.id, f.column.clone(), f.key_type.clone())?;
                 }
