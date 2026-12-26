@@ -84,6 +84,8 @@ def cmd_causes(a: argparse.Namespace) -> None:
 def cmd_ratchet(a: argparse.Namespace) -> None:
     """Fail when a fresh run lost a pass the committed summary had, or fell under `--min-rate` when it is given.
 
+    The rate counts skipped tests in the denominator, so a floor is a like-for-like bound measured the same way.
+
     A version with no committed summary (3.5.10 before its first commit) has an empty pass list.
     """
 
