@@ -506,6 +506,18 @@
     ],
     "sqlState" : "42501"
   },
+  "KRISHIV_METRIC_VIEW_ALTER_AS" : {
+    "message" : [
+      "<viewName> is a metric view, and ALTER VIEW ... AS cannot change its definition. Use CREATE OR REPLACE VIEW ... WITH METRICS."
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_METRIC_VIEW_TOO_LARGE" : {
+    "message" : [
+      "The metric view <viewName> has <columnCount> dimensions and measures; its catalog keeps at most <limit> for one metric view. Split it into several metric views."
+    ],
+    "sqlState" : "54000"
+  },
   "KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR" : {
     "message" : [
       "The Delta table of the materialized view <mvName> at <tableRoot> (table id <tableId>, version <version>) no longer has the schema or properties the view's refresh puts on it: <reason>. Krishiv does not rewrite the metadata of a path-only Delta table (a rewrite cannot check the table's identity atomically with its commit, so it could write into a table that replaced this one). Restore the table's schema and properties by hand (ALTER TABLE), or drop the view's table and refresh again."

@@ -794,6 +794,10 @@ impl Session {
                 securables.push(Securable::View(view.clone()));
                 views.push(view);
             }
+            if let Some(view) = &read.declared {
+                securables.push(Securable::View(view.clone()));
+                views.push(view.clone());
+            }
             for securable in securables {
                 if checked.contains(&securable) {
                     continue;

@@ -811,6 +811,10 @@ impl Session {
                 .forget_view(&view.name, env.analysis.conf.case_sensitive);
             return self.empty_frame().await;
         }
+        if let Some(name) = self.declared_parts(parts, &env) {
+            self.drop_declared_view(&name, d.if_exists, &env).await?;
+            return self.empty_frame().await;
+        }
         let name = self.table_name(&d.name, &env)?;
         self.drop_stored_view(&name, d.if_exists)?;
         self.empty_frame().await
@@ -1143,6 +1147,7 @@ impl Session {
             .first()
             .cloned()
             .unwrap_or_else(|| self.state.catalog.current_namespace());
+        self.refuse_declared_alter_view(a, &env).await?;
         let name = self.table_name(&a.name, &env)?;
         if matches!(a.action, AlterViewAction::SetSchemaBinding(_))
             && self.temp_entry_of(&name, &env)
@@ -1948,6 +1953,7 @@ mod connector_writes;
 mod declared_refs;
 pub(crate) use bucket::bucket_spec;
 mod declared_ddl;
+mod declared_views;
 mod declared_writes;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;

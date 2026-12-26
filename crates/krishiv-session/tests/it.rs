@@ -206,6 +206,8 @@ mod decimal_carrier;
 mod decimal_rounding_goldens;
 #[path = "declared_catalogs.rs"]
 mod declared_catalogs;
+#[path = "declared_metric_views.rs"]
+mod declared_metric_views;
 #[path = "decode_case.rs"]
 mod decode_case;
 #[path = "delta_disabled.rs"]

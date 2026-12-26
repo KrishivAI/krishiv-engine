@@ -1634,6 +1634,8 @@ pub(crate) struct StoredViews<'a> {
     /// function's frozen path or namespace as [`Self::qualify`] qualifies them for a body, never
     /// through the reader's session (review r7 R7-1; Spark v4.2.0 `Analyzer.scala` lines 260-270).
     pub(crate) stored_body: bool,
+    /// The metric views of declared catalogs the query found (`None` in a SQL function's body).
+    pub(crate) declared: Option<DeclaredViews>,
 }
 
 /// See [`StoredViews::qualify`]: the expression, the namespace it was written in, the path frozen with it and
@@ -1714,6 +1716,8 @@ pub(crate) struct ReadCandidate {
     pub(crate) written: Vec<String>,
     /// The namespace and name the catalog stores, when the name is a permanent view.
     pub(crate) view: Option<(String, String)>,
+    /// The metric view of a declared catalog the name is.
+    pub(crate) declared: Option<TableIdent>,
 }
 
 /// What [`expand_views`] found besides the expanded plan.
@@ -1985,5 +1989,5 @@ pub(crate) fn reserved_temp_view_name(name: &str) -> KrishivError {
 mod tests;
 
 mod expand;
-pub(crate) use expand::ReachedView;
 use expand::*;
+pub(crate) use expand::{DeclaredViews, ReachedView};

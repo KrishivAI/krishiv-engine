@@ -169,6 +169,11 @@ pub trait Catalog: Send + Sync {
     fn as_soft_delete(&self) -> Option<&dyn super::CatalogSoftDelete> {
         None
     }
+
+    /// The catalog's metric views, when it keeps them ([`super::CatalogViews`]).
+    fn as_views(&self) -> Option<&dyn super::CatalogViews> {
+        None
+    }
     /// The table `id` (as written; the catalog applies `form`, as Spark's
     /// catalogs do) at `version`, or the current one; `None` when it does
     /// not exist.

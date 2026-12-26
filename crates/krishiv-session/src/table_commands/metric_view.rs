@@ -25,14 +25,14 @@ use krishiv_plan::analyzer::SparkProfile;
 use krishiv_sql::ast::{ColumnName, CreateMetricView, ExprKind};
 
 use super::{check_new_name, now_ms, options_of, unsupported};
-use crate::dataframe::DataFrame;
+use crate::dataframe::{Analysis, DataFrame};
 use crate::metric_view::{
-    MetricViewSource, MetricViewSpec, bare_expressions, parse_metric_view_yaml,
+    MetricViewColumn, MetricViewSource, MetricViewSpec, bare_expressions, parse_metric_view_yaml,
 };
-use crate::session::Session;
+use crate::session::{QueryEnv, Session};
 use crate::store::{
     CatalogStore, CatalogTable, CreateMode, MetricColumn, MetricColumnKind, MetricViewDef,
-    TableLayout, ViewDef, ViewKind,
+    StoreColumn, TableLayout, ViewDef, ViewKind,
 };
 
 /// Spark keeps at most this many UTF-16 units of `metric_view.from.sql` and `metric_view.where`
@@ -116,7 +116,7 @@ impl Aggregate {
 }
 
 /// `e` with the whole statement as its context, as Spark gives errors of a metric view's plan.
-fn whole_statement(e: KrishivError, statement: &str) -> KrishivError {
+pub(super) fn whole_statement(e: KrishivError, statement: &str) -> KrishivError {
     let shown = krishiv_sql::redact_sql(statement);
     e.with_query_context(ErrorQueryContext::sql(
         shown.fragment(0..statement.len()),
@@ -221,73 +221,20 @@ impl Session {
         })
     }
 
-    /// `CREATE VIEW ... WITH METRICS LANGUAGE YAML AS $$...$$` in the session catalog.
+    /// `CREATE VIEW ... WITH METRICS LANGUAGE YAML AS $$...$$` in the session catalog or a declared one.
     pub(crate) async fn exec_create_metric_view(
         &self,
         v: &CreateMetricView,
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
         let statement = original.get(v.span.start..v.span.end).unwrap_or(original);
-        // `SparkSqlParser.visitCreateMetricView` asks for `WITH METRICS` first, then `LANGUAGE`.
-        let missing = match (&v.with_metrics, &v.language) {
-            (None, _) => Some("WITH METRICS"),
-            (Some(_), None) => Some("LANGUAGE"),
-            (Some(_), Some(_)) => None,
-        };
-        if let Some(clause) = missing {
-            // Spark 4.2 raises `MISSING_CLAUSES_FOR_OPERATION` without registering it, so the
-            // client sees the failure to build it (4.2.1 golden). 4.3 registers it: a parse error
-            // over the whole statement (4.3.0 golden).
-            return Err(if self.state.profile >= SparkProfile::V4_3 {
-                whole_statement(
-                    MissingClausesForOperation {
-                        clauses: clause.to_owned(),
-                        operation: "CREATE METRIC VIEW".to_owned(),
-                    }
-                    .into(),
-                    statement,
-                )
-            } else {
-                KrishivError::from(InternalError {
-                    message: "Cannot find main error class 'MISSING_CLAUSES_FOR_OPERATION'"
-                        .to_owned(),
-                })
-                .reproducing_spark_internal()
-            });
-        }
         let env = self.query_env();
-        let mut spec = parse_metric_view_yaml(&v.body, &env.parser)?;
-        let at_statement = |e: KrishivError| whole_statement(e, statement);
-        // Spark parses each expression alone (`MetricViewPlanner.buildInputColumns`) before
-        // anything resolves; a syntax error there is told against the whole statement.
-        let mut constant = None;
-        for c in spec.dimensions.iter().chain(&spec.measures) {
-            // `MetricViewCanonical` 127-131: a plain JVM exception, outside Spark's error classes.
-            let length = c.expr.encode_utf16().count();
-            if length > PROPERTY_LIMIT {
-                return Err(KrishivError::from(InternalError {
-                    message: format!(
-                        "Expression length {length} exceeds maximum allowed size {PROPERTY_LIMIT} for column '{}'",
-                        c.name
-                    ),
-                })
-                .reproducing_spark_internal());
-            }
-            let item = krishiv_sql::parse_named_expression(&c.expr, &env.parser)
-                .map_err(|e| at_statement(e.error))?;
-            if constant.is_none()
-                && matches!(item.expr.kind, ExprKind::Literal(_))
-                && spec.dimensions.iter().any(|d| std::ptr::eq(d, c))
-            {
-                constant = Some(c);
-            }
+        let parts = self.metric_view_parts(v, statement, &env)?;
+        if let Some(name) = self.declared_write_parts(&v.name, &env)? {
+            return self
+                .create_declared_metric_view(v, original, &name, parts, &env)
+                .await;
         }
-        if let Some(filter) = &spec.filter {
-            krishiv_sql::parse_named_expression(filter, &env.parser)
-                .map_err(|e| at_statement(e.error))?;
-        }
-        let constant = constant.cloned();
-        bare_expressions(&mut spec, &env.parser);
         let name = self.table_name(&v.name, &env)?;
         self.refuse_collated_namespace(&name)?;
         check_new_name(&name.namespace)?;
@@ -301,135 +248,13 @@ impl Session {
         if !self.state.catalog.store.has_namespace(&name.namespace) {
             return Err(crate::catalog::schema_not_found(&name.namespace));
         }
-
-        // The create aggregate groups by ordinals, whatever `spark.sql.groupByOrdinal` says.
-        let mut grouping = env.clone();
-        grouping.analysis.conf.group_by_ordinal = true;
-        let mut ungrouped = Vec::new();
-        let (plan, analysis) = loop {
-            let aggregate = Aggregate::build(&spec, &ungrouped);
-            let query = krishiv_sql::parse_query(&aggregate.text, &env.parser)
-                .map_err(|e| at_statement(e.error))?;
-            let plan = krishiv_sql::lower_identified(
-                &query,
-                self.next_source_id(),
-                self.parser_options().case_sensitive,
-                &[],
-            )
-            .map_err(|e| aggregate.located(e.error, statement))?;
-            let df = DataFrame::new(self.clone(), Arc::clone(plan.root()));
-            let redacted = krishiv_sql::redact_sql(&aggregate.text);
-            match df
-                .analyzed_in_with_text(grouping.clone(), Some(&redacted))
-                .await
-            {
-                Ok(analysis) => break (plan, analysis),
-                Err(e) => match aggregate_ordinal(&e, spec.dimensions.len(), &ungrouped) {
-                    // At most one more analysis per dimension: `aggregate_ordinal` never names
-                    // an ordinal twice.
-                    Some(n) => {
-                        ungrouped.push(n);
-                        debug_assert!(ungrouped.len() <= spec.dimensions.len());
-                    }
-                    None => return Err(aggregate.located(e, statement)),
-                },
-            }
-        };
-        if let Some(c) = constant {
-            // Spark groups by the dimensions' attributes, and a literal's never reaches the
-            // aggregate's input (a Spark bug, reproduced by class, design note "Golden results" 5).
-            return Err(at_statement(
-                self.constant_dimension(&spec, &c.name, &env).await?,
-            ));
-        }
-        // Then the temporary objects (`ViewHelper.verifyTemporaryObjectsNotExists`).
-        if let Some(temp) = crate::catalog::reads_temporary(
-            &self.state.catalog,
-            plan.root(),
-            env.analysis.conf.case_sensitive,
-            self.session_qualifier(),
-        ) {
-            return Err(crate::view_session_refs::refusal(
-                &shown,
-                temp.in_view(),
-                "VIEW",
-            ));
-        }
-        // A temporary function or session UDF is no refusal here: Spark 4.2.0 and 4.3.0 create a
-        // metric view over one and read it (`measure(m)`); the read refuses it until session
-        // functions bind at read. Only a session variable is refused.
-        self.refuse_session_variable_refs(&shown, plan.root(), &env)
+        let PreparedMetricView {
+            columns,
+            properties,
+            ..
+        } = self
+            .prepare_metric_view(v, original, &shown, &parts, &env)
             .await?;
-
-        let kinds = spec
-            .dimensions
-            .iter()
-            .map(|d| (MetricColumnKind::Dimension, d))
-            .chain(spec.measures.iter().map(|m| (MetricColumnKind::Measure, m)));
-        let mut columns = crate::char_write::output_columns(&analysis.analyzed, None);
-        if spec.dimensions.is_empty() && spec.measures.is_empty() {
-            // `Aggregate::build`'s placeholder column.
-            columns.clear();
-        }
-        for (column, (kind, c)) in columns.iter_mut().zip(kinds) {
-            column.metric = Some(MetricColumn {
-                kind,
-                expr: c.expr.clone(),
-            });
-        }
-        if !v.columns.is_empty() {
-            let mut declared = Vec::with_capacity(v.columns.len());
-            for alias in &v.columns {
-                let ColumnName::Ident(ident) = &alias.name else {
-                    return Err(unsupported("IDENTIFIER() column names"));
-                };
-                declared.push(ident.value.clone());
-            }
-            let quote = |n: &str| format!("`{}`", n.replace('`', "``"));
-            let list = |names: &mut dyn Iterator<Item = &String>| {
-                names.map(|n| quote(n)).collect::<Vec<_>>().join(", ")
-            };
-            let data: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
-            match declared.len().cmp(&columns.len()) {
-                std::cmp::Ordering::Greater => {
-                    return Err(CreateViewColumnArityMismatchNotEnoughDataColumns {
-                        view_name: shown.clone(),
-                        view_columns: list(&mut declared.iter()),
-                        data_columns: list(&mut data.iter()),
-                    }
-                    .into());
-                }
-                std::cmp::Ordering::Less => {
-                    return Err(CreateViewColumnArityMismatchTooManyDataColumns {
-                        view_name: shown.clone(),
-                        view_columns: list(&mut declared.iter()),
-                        data_columns: list(&mut data.iter()),
-                    }
-                    .into());
-                }
-                std::cmp::Ordering::Equal => {}
-            }
-            for (column, (alias, n)) in columns.iter_mut().zip(v.columns.iter().zip(declared)) {
-                column.name = n;
-                if alias.comment.is_some() {
-                    column.comment.clone_from(&alias.comment);
-                }
-            }
-        }
-        check_column_name_duplication(
-            columns.iter().map(|c| c.name.as_str()),
-            env.analysis.conf.case_sensitive,
-        )?;
-
-        // `properties ++ metricView.getProperties`: the view's own keys win.
-        let mut properties = options_of(&v.tblproperties, original);
-        properties.extend(view_properties(&spec));
-        if let Some(filter) = &spec.filter {
-            properties.insert(
-                "metric_view.where".to_owned(),
-                take_utf16(filter, PROPERTY_LIMIT),
-            );
-        }
         let namespace = env
             .catalog
             .namespace()
@@ -500,6 +325,238 @@ impl Session {
         self.state.catalog.store.create_table(view, mode)?;
         self.empty_frame().await
     }
+
+    /// The YAML of the statement, each expression parsed alone, as Spark does before anything
+    /// resolves.
+    fn metric_view_parts(
+        &self,
+        v: &CreateMetricView,
+        statement: &str,
+        env: &QueryEnv,
+    ) -> Result<MetricViewParts, KrishivError> {
+        // `SparkSqlParser.visitCreateMetricView` asks for `WITH METRICS` first, then `LANGUAGE`.
+        let missing = match (&v.with_metrics, &v.language) {
+            (None, _) => Some("WITH METRICS"),
+            (Some(_), None) => Some("LANGUAGE"),
+            (Some(_), Some(_)) => None,
+        };
+        if let Some(clause) = missing {
+            // Spark 4.2 raises `MISSING_CLAUSES_FOR_OPERATION` without registering it, so the
+            // client sees the failure to build it (4.2.1 golden). 4.3 registers it: a parse error
+            // over the whole statement (4.3.0 golden).
+            return Err(if self.state.profile >= SparkProfile::V4_3 {
+                whole_statement(
+                    MissingClausesForOperation {
+                        clauses: clause.to_owned(),
+                        operation: "CREATE METRIC VIEW".to_owned(),
+                    }
+                    .into(),
+                    statement,
+                )
+            } else {
+                KrishivError::from(InternalError {
+                    message: "Cannot find main error class 'MISSING_CLAUSES_FOR_OPERATION'"
+                        .to_owned(),
+                })
+                .reproducing_spark_internal()
+            });
+        }
+        let mut spec = parse_metric_view_yaml(&v.body, &env.parser)?;
+        let at_statement = |e: KrishivError| whole_statement(e, statement);
+        // Spark parses each expression alone (`MetricViewPlanner.buildInputColumns`) before
+        // anything resolves; a syntax error there is told against the whole statement.
+        let mut constant = None;
+        for c in spec.dimensions.iter().chain(&spec.measures) {
+            // `MetricViewCanonical` 127-131: a plain JVM exception, outside Spark's error classes.
+            let length = c.expr.encode_utf16().count();
+            if length > PROPERTY_LIMIT {
+                return Err(KrishivError::from(InternalError {
+                    message: format!(
+                        "Expression length {length} exceeds maximum allowed size {PROPERTY_LIMIT} for column '{}'",
+                        c.name
+                    ),
+                })
+                .reproducing_spark_internal());
+            }
+            let item = krishiv_sql::parse_named_expression(&c.expr, &env.parser)
+                .map_err(|e| at_statement(e.error))?;
+            if constant.is_none()
+                && matches!(item.expr.kind, ExprKind::Literal(_))
+                && spec.dimensions.iter().any(|d| std::ptr::eq(d, c))
+            {
+                constant = Some(c);
+            }
+        }
+        if let Some(filter) = &spec.filter {
+            krishiv_sql::parse_named_expression(filter, &env.parser)
+                .map_err(|e| at_statement(e.error))?;
+        }
+        let constant = constant.cloned();
+        bare_expressions(&mut spec, &env.parser);
+        Ok(MetricViewParts { spec, constant })
+    }
+
+    /// Analyzes the view's create aggregate and gives what is stored: columns and properties.
+    /// `shown` is the view's name as Spark's errors print it. Nothing is written.
+    pub(super) async fn prepare_metric_view(
+        &self,
+        v: &CreateMetricView,
+        original: &str,
+        shown: &str,
+        parts: &MetricViewParts,
+        env: &QueryEnv,
+    ) -> Result<PreparedMetricView, KrishivError> {
+        let statement = original.get(v.span.start..v.span.end).unwrap_or(original);
+        let at_statement = |e: KrishivError| whole_statement(e, statement);
+        let MetricViewParts { spec, constant } = parts;
+        // The create aggregate groups by ordinals, whatever `spark.sql.groupByOrdinal` says.
+        let mut grouping = env.clone();
+        grouping.analysis.conf.group_by_ordinal = true;
+        let mut ungrouped = Vec::new();
+        let (plan, analysis) = loop {
+            let aggregate = Aggregate::build(spec, &ungrouped);
+            let query = krishiv_sql::parse_query(&aggregate.text, &env.parser)
+                .map_err(|e| at_statement(e.error))?;
+            let plan = krishiv_sql::lower_identified(
+                &query,
+                self.next_source_id(),
+                self.parser_options().case_sensitive,
+                &[],
+            )
+            .map_err(|e| aggregate.located(e.error, statement))?;
+            let df = DataFrame::new(self.clone(), Arc::clone(plan.root()));
+            let redacted = krishiv_sql::redact_sql(&aggregate.text);
+            match df
+                .analyzed_in_with_text(grouping.clone(), Some(&redacted))
+                .await
+            {
+                Ok(analysis) => break (plan, analysis),
+                Err(e) => match aggregate_ordinal(&e, spec.dimensions.len(), &ungrouped) {
+                    // At most one more analysis per dimension: `aggregate_ordinal` never names
+                    // an ordinal twice.
+                    Some(n) => {
+                        ungrouped.push(n);
+                        debug_assert!(ungrouped.len() <= spec.dimensions.len());
+                    }
+                    None => return Err(aggregate.located(e, statement)),
+                },
+            }
+        };
+        if let Some(c) = constant {
+            // Spark groups by the dimensions' attributes, and a literal's never reaches the
+            // aggregate's input (a Spark bug, reproduced by class, design note "Golden results" 5).
+            return Err(at_statement(
+                self.constant_dimension(spec, &c.name, env).await?,
+            ));
+        }
+        // Then the temporary objects (`ViewHelper.verifyTemporaryObjectsNotExists`).
+        if let Some(temp) = crate::catalog::reads_temporary(
+            &self.state.catalog,
+            plan.root(),
+            env.analysis.conf.case_sensitive,
+            self.session_qualifier(),
+        ) {
+            return Err(crate::view_session_refs::refusal(
+                shown,
+                temp.in_view(),
+                "VIEW",
+            ));
+        }
+        // A temporary function or session UDF is no refusal here: Spark 4.2.0 and 4.3.0 create a
+        // metric view over one and read it (`measure(m)`); the read refuses it until session
+        // functions bind at read. Only a session variable is refused.
+        self.refuse_session_variable_refs(shown, plan.root(), env)
+            .await?;
+
+        let kinds = spec
+            .dimensions
+            .iter()
+            .map(|d| (MetricColumnKind::Dimension, d))
+            .chain(spec.measures.iter().map(|m| (MetricColumnKind::Measure, m)));
+        let mut columns = crate::char_write::output_columns(&analysis.analyzed, None);
+        if spec.dimensions.is_empty() && spec.measures.is_empty() {
+            // `Aggregate::build`'s placeholder column.
+            columns.clear();
+        }
+        for (column, (kind, c)) in columns.iter_mut().zip(kinds) {
+            column.metric = Some(MetricColumn {
+                kind,
+                expr: c.expr.clone(),
+            });
+        }
+        if !v.columns.is_empty() {
+            let mut declared = Vec::with_capacity(v.columns.len());
+            for alias in &v.columns {
+                let ColumnName::Ident(ident) = &alias.name else {
+                    return Err(unsupported("IDENTIFIER() column names"));
+                };
+                declared.push(ident.value.clone());
+            }
+            let quote = |n: &str| format!("`{}`", n.replace('`', "``"));
+            let list = |names: &mut dyn Iterator<Item = &String>| {
+                names.map(|n| quote(n)).collect::<Vec<_>>().join(", ")
+            };
+            let data: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+            match declared.len().cmp(&columns.len()) {
+                std::cmp::Ordering::Greater => {
+                    return Err(CreateViewColumnArityMismatchNotEnoughDataColumns {
+                        view_name: shown.to_owned(),
+                        view_columns: list(&mut declared.iter()),
+                        data_columns: list(&mut data.iter()),
+                    }
+                    .into());
+                }
+                std::cmp::Ordering::Less => {
+                    return Err(CreateViewColumnArityMismatchTooManyDataColumns {
+                        view_name: shown.to_owned(),
+                        view_columns: list(&mut declared.iter()),
+                        data_columns: list(&mut data.iter()),
+                    }
+                    .into());
+                }
+                std::cmp::Ordering::Equal => {}
+            }
+            for (column, (alias, n)) in columns.iter_mut().zip(v.columns.iter().zip(declared)) {
+                column.name = n;
+                if alias.comment.is_some() {
+                    column.comment.clone_from(&alias.comment);
+                }
+            }
+        }
+        check_column_name_duplication(
+            columns.iter().map(|c| c.name.as_str()),
+            env.analysis.conf.case_sensitive,
+        )?;
+
+        // `properties ++ metricView.getProperties`: the view's own keys win.
+        let mut properties = options_of(&v.tblproperties, original);
+        properties.extend(view_properties(spec));
+        if let Some(filter) = &spec.filter {
+            properties.insert(
+                "metric_view.where".to_owned(),
+                take_utf16(filter, PROPERTY_LIMIT),
+            );
+        }
+        Ok(PreparedMetricView {
+            columns,
+            properties,
+            analysis,
+        })
+    }
+}
+
+/// A `CREATE METRIC VIEW` whose YAML and expressions parsed.
+pub(super) struct MetricViewParts {
+    pub(super) spec: MetricViewSpec,
+    /// The first dimension that is a literal, which Spark's create fails on after its analysis.
+    constant: Option<MetricViewColumn>,
+}
+
+/// What an analyzed metric view stores.
+pub(super) struct PreparedMetricView {
+    pub(super) columns: Vec<StoreColumn>,
+    pub(super) properties: BTreeMap<String, String>,
+    pub(super) analysis: Arc<Analysis>,
 }
 
 #[cfg(test)]

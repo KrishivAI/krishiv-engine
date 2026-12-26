@@ -6,6 +6,9 @@ use crate::sql_functions::CallRule;
 use krishiv_plan::analyzer::views::{ViewExpansion, ViewSecurity};
 use krishiv_plan::{CastMode, Expr, ExprNode};
 
+mod declared_views;
+pub(crate) use declared_views::DeclaredViews;
+
 /// [`expand_temp_views`]: the views on the current expansion path, by
 /// lower-case name, for cycle detection.
 pub(super) struct Expander<'a> {
@@ -55,6 +58,10 @@ pub(super) struct Expander<'a> {
     temp_collations: Vec<(krishiv_types::Collation, Arc<LogicalPlan>)>,
     /// The stored views whose text the expansion is inside (indexes of [`Self::reached`]).
     open_views: Vec<usize>,
+    /// Inside a declared metric view's source: where its names resolve.
+    declared_source: Option<declared_views::SourceScope>,
+    /// How many reads of a declared metric view the walk has met.
+    inlined_declared: usize,
 }
 
 /// A stored view an expansion inlined (review r10 M10): inside a definer view's trusted text it is
@@ -107,6 +114,8 @@ impl<'a> Expander<'a> {
             temp_texts: Vec::new(),
             temp_collations: Vec::new(),
             open_views: Vec::new(),
+            declared_source: None,
+            inlined_declared: 0,
         }
     }
 
@@ -244,6 +253,7 @@ impl Expander<'_> {
         plan: Arc<LogicalPlan>,
         scope: &mut Vec<String>,
     ) -> Result<Arc<LogicalPlan>, KrishivError> {
+        let plan = self.source_read(plan, scope);
         // Snapshot pins and cached snapshots are unreachable from user
         // input however a read spells them: a read of one behaves exactly
         // as a missing table, with or without read options. (The pins
@@ -299,8 +309,14 @@ impl Expander<'_> {
                 self.view_namespace.clone(),
                 self.view_path.clone(),
             );
+            trial.declared_source.clone_from(&self.declared_source);
             trial.go(Arc::clone(lowered.root()), &mut scope.clone())?;
-            if trial.inlined_temp > 0 || !trial.reached.is_empty() {
+            // (The names in a declared view's source are replaced even when none is a view.)
+            if trial.inlined_temp > 0
+                || trial.inlined_declared > 0
+                || trial.declared_source.is_some()
+                || !trial.reached.is_empty()
+            {
                 let expanded = self.go(Arc::clone(lowered.root()), scope)?;
                 // The `SQL` relation is gone: its `plan_id` goes to the plan that replaces it.
                 return Ok(match plan.origin.plan_id {
@@ -650,6 +666,32 @@ impl Expander<'_> {
         }
     }
 
+    /// Records the catalog lookup `candidate` for everyone who must be allowed it.
+    fn record_read(&mut self, candidate: ReadCandidate) {
+        // A lookup in a stored view's text is its owner's too (review r10 M10): recorded for each
+        // view whose text holds it, up to the innermost definer view's text.
+        let innermost = self.in_definer.last().copied();
+        for &open in &self.open_views {
+            if let Some((definer, view)) = self.reached.get_mut(open)
+                && *definer == innermost
+                && !view.reads.contains(&candidate)
+            {
+                view.reads.push(candidate.clone());
+            }
+        }
+        // Inside a definer view's text a lookup is the definer's to be allowed, not the reader's.
+        let reads = match self.in_definer.last() {
+            Some(&i) => match self.definers.get_mut(i) {
+                Some(d) => &mut d.reads,
+                None => &mut self.reads,
+            },
+            None => &mut self.reads,
+        };
+        if !reads.contains(&candidate) {
+            reads.push(candidate);
+        }
+    }
+
     /// `plan`, or when it reads a stored view, that view's query as a subquery named for the view.
     pub(super) fn expand_stored(
         &mut self,
@@ -680,6 +722,9 @@ impl Expander<'_> {
             && self.catalog.exists(&name[0], self.case_sensitive)
         {
             return Ok(plan);
+        }
+        if let Some(done) = self.expand_declared(&plan, stored)? {
+            return Ok(done);
         }
         let (namespace, table) = match name.as_slice() {
             [table] => {
@@ -715,29 +760,9 @@ impl Expander<'_> {
                 .as_ref()
                 .filter(|e| e.view.is_some())
                 .map(|e| (e.namespace.clone(), e.name.clone())),
+            declared: None,
         };
-        // A lookup in a stored view's text is its owner's too (review r10 M10): recorded for each
-        // view whose text holds it, up to the innermost definer view's text.
-        let innermost = self.in_definer.last().copied();
-        for &open in &self.open_views {
-            if let Some((definer, view)) = self.reached.get_mut(open)
-                && *definer == innermost
-                && !view.reads.contains(&candidate)
-            {
-                view.reads.push(candidate.clone());
-            }
-        }
-        // Inside a definer view's text a lookup is the definer's to be allowed, not the reader's.
-        let reads = match self.in_definer.last() {
-            Some(&i) => match self.definers.get_mut(i) {
-                Some(d) => &mut d.reads,
-                None => &mut self.reads,
-            },
-            None => &mut self.reads,
-        };
-        if !reads.contains(&candidate) {
-            reads.push(candidate);
-        }
+        self.record_read(candidate);
         let Some((entry, view)) = entry.as_ref().and_then(|e| Some((e, e.view.as_ref()?))) else {
             return Ok(plan);
         };
@@ -888,6 +913,7 @@ impl Expander<'_> {
         self.path.push(key);
         let previous = self.view_namespace.replace(view.namespace.clone());
         let previous_path = self.view_path.replace(view.path.clone());
+        let previous_declared = self.declared_source.take();
         // A definer view calls what it bound when created; an invoker view resolves at each read.
         let previous_functions = std::mem::replace(
             &mut self.view_functions,
@@ -901,6 +927,7 @@ impl Expander<'_> {
         self.open_views.pop();
         self.view_namespace = previous;
         self.view_path = previous_path;
+        self.declared_source = previous_declared;
         self.view_functions = previous_functions;
         self.path.pop();
         if definer.is_some() {
@@ -1001,24 +1028,8 @@ impl Expander<'_> {
             }
             .into());
         }
-        let mut spec = crate::metric_view::parse_metric_view_yaml(&view.sql, &def.parser)?;
-        crate::metric_view::bare_expressions(&mut spec, &def.parser);
-        let mut text = String::from("SELECT *");
-        spec.push_from(&mut text);
-        let query = krishiv_sql::parse_query(&text, &def.parser).map_err(|e| e.error)?;
-        let lowered = krishiv_sql::lower_identified(
-            &query,
-            (stored.next_source)(),
-            def.parser.case_sensitive,
-            &[],
-        )
-        .map_err(|e| e.error)?;
-        // The source with its filter: below the `SELECT *`.
-        let source = match &lowered.root().node {
-            PlanNode::Project { input, .. } => Arc::clone(input),
-            _ => Arc::clone(lowered.root()),
-        };
-        let source = with_cast_modes(&source, def.ansi);
+        let (spec, source) =
+            declared_views::metric_source(&view.sql, &def.parser, def.ansi, stored)?;
         // Its version and its own lookups, for the definer view whose text holds it (review r10 M10),
         // as a SQL view's; the side table of `analyzer/views.rs` keys by a `SubqueryAlias` this read
         // has none of, so lineage shows its source as opaque instead (`lineage/walk.rs`).
@@ -1035,54 +1046,34 @@ impl Expander<'_> {
         let reached = self.reached.len() - 1;
         self.open_views.push(reached);
         self.path.push(key);
+        let outer_source = self.declared_source.take();
         let source = self.go(source, &mut Vec::new());
+        self.declared_source = outer_source;
         self.path.pop();
         self.open_views.pop();
         let source = source?;
         if let Some((_, r)) = self.reached.get_mut(reached) {
             r.query = Some(Arc::clone(&source));
         }
-        let mut columns = entry.columns.iter();
-        let mut parsed = |c: &crate::metric_view::MetricViewColumn| {
-            let item =
-                krishiv_sql::parse_named_expression(&c.expr, &def.parser).map_err(|e| e.error)?;
-            let expr = krishiv_sql::lower_expression(&item.expr, (stored.next_source)())
-                .map_err(|e| e.error)?;
-            let expr = cast_modes(Arc::new(expr), def.ansi);
-            let stored_column = columns.next();
-            Ok::<_, KrishivError>(krishiv_plan::MetricColumn {
-                name: stored_column.map_or_else(|| c.name.clone(), |s| s.name.clone()),
-                expr,
-                data_type: stored_column
-                    .map_or(krishiv_types::DataType::Null, |s| s.data_type.clone()),
-                nullable: stored_column.is_none_or(|s| s.nullable),
-            })
-        };
-        let dimensions = spec
-            .dimensions
+        let columns = entry
+            .columns
             .iter()
-            .map(&mut parsed)
-            .collect::<Result<Vec<_>, _>>()?;
-        let measures = spec
-            .measures
-            .iter()
-            .map(&mut parsed)
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Arc::new(
-            LogicalPlan::new(PlanNode::MetricViewRead {
-                input: source,
-                name: vec![
-                    CATALOG.to_owned(),
-                    namespace.to_owned(),
-                    table_key.to_owned(),
-                ],
-                dimensions,
-                measures,
-                output: Vec::new(),
-                ansi: Some(def.ansi),
-            })
-            .with_origin(plan.origin),
-        ))
+            .map(|c| (c.name.clone(), c.data_type.clone(), c.nullable));
+        let name = vec![
+            CATALOG.to_owned(),
+            namespace.to_owned(),
+            table_key.to_owned(),
+        ];
+        declared_views::metric_read(
+            &spec,
+            source,
+            columns,
+            name,
+            &def.parser,
+            def.ansi,
+            stored,
+            plan,
+        )
     }
 
     /// `WITH` query parts (of `origin`) with their views inlined: each

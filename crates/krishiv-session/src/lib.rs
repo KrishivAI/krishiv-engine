@@ -184,6 +184,9 @@ pub use krishiv_udf_sdk::{
     UdfProperties,
 };
 pub use memory_table::{BatchSource, PlannedRead, SourcePlanner};
+pub use metric_view::{
+    MetricViewOutline, MetricViewOutlineColumn, MetricViewOutlineSource, metric_view_outline,
+};
 pub use observation::Observation;
 pub use profile::{ExplainVerbose, OptimizerStep, VERBOSE_FORMAT, VERBOSE_VERSION};
 pub use python_sources::{PythonSourceIdentity, SourceGuard, SourceLoad};

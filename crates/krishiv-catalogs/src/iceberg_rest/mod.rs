@@ -26,6 +26,11 @@ pub(crate) use crate::http_test_server as test_server;
 mod tests;
 pub(crate) use crate::http::transport;
 pub mod types;
+
+#[cfg(feature = "session")]
+pub(crate) mod metric_views;
+#[cfg(all(test, feature = "session"))]
+mod metric_views_tests;
 // The vended-credential parsers serve only the declared tables' reads (`declared::vended`), so they build with them.
 #[cfg(feature = "session")]
 pub(crate) mod vended;

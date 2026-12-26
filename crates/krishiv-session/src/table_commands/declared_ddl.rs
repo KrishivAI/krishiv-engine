@@ -212,9 +212,13 @@ impl Session {
             return Ok(None);
         };
         let Some(write) = catalog.as_write() else {
+            super::declared_views::refuse_drop_table_of_view(&*catalog, &id, &parts).await?;
             return Err(refused(&id.catalog, "DROP TABLE"));
         };
         let dropped = write.drop_table(&id, d.purge).await?;
+        if !dropped {
+            super::declared_views::refuse_drop_table_of_view(&*catalog, &id, &parts).await?;
+        }
         if !dropped && !d.if_exists {
             return Err(krishiv_common::error::TableOrViewNotFound {
                 relation_name: krishiv_common::names::quote_parts(&parts),
@@ -227,7 +231,7 @@ impl Session {
 }
 
 /// The table `parts` (catalog first); `None` for a name with no namespace.
-fn ident(parts: &[String]) -> Option<TableIdent> {
+pub(super) fn ident(parts: &[String]) -> Option<TableIdent> {
     match parts {
         [catalog, namespace @ .., name] if !namespace.is_empty() => Some(TableIdent {
             catalog: catalog.clone(),
