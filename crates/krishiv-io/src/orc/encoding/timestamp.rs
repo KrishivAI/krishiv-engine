@@ -28,34 +28,29 @@ use crate::orc::{
     encoding::PrimitiveValueDecoder,
     error::{DecodeTimestampSnafu, OptionExt, OutOfSpecSnafu, Result},
 };
-#[cfg(test)]
 use crate::orc::{
     encoding::PrimitiveValueEncoder,
     error::{EncodeTimestampSnafu, ensure},
     memory::EstimateMemory,
 };
 use arrow_schema::TimeUnit;
-#[cfg(test)]
 use bytes::Bytes;
 
 const NANOSECONDS_IN_SECOND: i64 = 1_000_000_000;
 
 /// Encodes Arrow timestamps into the two integer streams used by ORC timestamps.
-/// Krishiv: test-only (the reader's round-trip tests); the fork has no writer.
-#[cfg(test)]
 pub(crate) struct TimestampEncoder<T: ArrowTimestampType> {
     base_from_epoch: i64,
-    data: Box<dyn PrimitiveValueEncoder<i64>>,
-    secondary: Box<dyn PrimitiveValueEncoder<i64>>,
+    data: Box<dyn PrimitiveValueEncoder<i64> + Send>,
+    secondary: Box<dyn PrimitiveValueEncoder<i64> + Send>,
     _marker: PhantomData<T>,
 }
 
-#[cfg(test)]
 impl<T: ArrowTimestampType> TimestampEncoder<T> {
     pub(crate) fn new(
         base_from_epoch: i64,
-        data: Box<dyn PrimitiveValueEncoder<i64>>,
-        secondary: Box<dyn PrimitiveValueEncoder<i64>>,
+        data: Box<dyn PrimitiveValueEncoder<i64> + Send>,
+        secondary: Box<dyn PrimitiveValueEncoder<i64> + Send>,
     ) -> Self {
         Self {
             base_from_epoch,
@@ -128,7 +123,6 @@ impl<T: ArrowTimestampType> TimestampEncoder<T> {
     }
 }
 
-#[cfg(test)]
 impl<T: ArrowTimestampType> EstimateMemory for TimestampEncoder<T> {
     fn estimate_memory_size(&self) -> usize {
         self.data.estimate_memory_size() + self.secondary.estimate_memory_size()

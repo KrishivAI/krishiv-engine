@@ -26,6 +26,7 @@ brotli-decompressor.workspace = true
 bytes.workspace = true
 # The Excel reader (`src/excel/`).
 calamine.workspace = true
+rust_xlsxwriter.workspace = true
 cfb.workspace = true
 zip.workspace = true
 bzip2.workspace = true

@@ -415,8 +415,8 @@ pub(super) fn compile(src: &str) -> Result<Compiled, String> {
     Ok(Compiled { expr, namespaces })
 }
 
-/// Xalan folds `descendant-or-self::node()/child::name` (`//name`) into a descendant walk that compares the
-/// whole name.
+/// Marks the name tests Xalan compares whole, then folds `descendant-or-self::node()/child::name` into one
+/// descendant step.
 fn fold_descendants(e: &mut Expr) {
     match e {
         Expr::Num(_) | Expr::Str(_) => {}
@@ -430,9 +430,15 @@ fn fold_descendants(e: &mut Expr) {
             fold_descendants(a);
             preds.iter_mut().for_each(fold_descendants);
         }
-        Expr::Path { base, steps, .. } => {
+        Expr::Path {
+            base,
+            absolute,
+            steps,
+        } => {
             if let Some(b) = base {
                 fold_descendants(b);
+            } else {
+                compare_whole_name(*absolute, steps);
             }
             for s in steps.iter_mut() {
                 s.preds.iter_mut().for_each(fold_descendants);
@@ -442,32 +448,80 @@ fn fold_descendants(e: &mut Expr) {
             let mut folded: Vec<Step> = Vec::with_capacity(old.len());
             let mut it = old.into_iter().peekable();
             while let Some(s) = it.next() {
-                let fold = s.axis == Axis::DescendantOrSelf
-                    && s.test == Test::Node
-                    && s.preds.is_empty()
+                let fold = is_any_descendant_or_self(&s)
                     && it.peek().is_some_and(|n| {
                         n.axis == Axis::Child
                             && n.preds.is_empty()
-                            && matches!(n.test, Test::Name(_))
+                            && matches!(n.test, Test::Name(_) | Test::Exact(_))
                     });
                 match it.next_if(|_| fold) {
                     Some(mut n) => {
                         n.axis = Axis::Descendant;
-                        if let Test::Name(name) = n.test.clone() {
-                            n.test = Test::Exact(name);
-                        }
                         folded.push(n);
                     }
                     None => folded.push(s),
                 }
             }
             *steps = folded;
-            for s in steps.iter_mut() {
-                if let (Axis::Descendant, Test::Name(n)) = (s.axis, s.test.clone()) {
-                    s.test = Test::Exact(n);
-                }
-            }
         }
+    }
+}
+
+/// `descendant-or-self::node()` without predicates, what `//` stands for.
+fn is_any_descendant_or_self(s: &Step) -> bool {
+    s.axis == Axis::DescendantOrSelf && s.test == Test::Node && s.preds.is_empty()
+}
+
+/// Xalan reads a path that is one descendant walk (`//x`, `/descendant::x`, `.//x`, `./descendant::x`) with a
+/// descendant iterator, which compares the whole name. Any other shape, a positional predicate, or a relative
+/// `descendant::x` on its own compares the local part. Spark 4.2.0 runs.
+fn compare_whole_name(absolute: bool, steps: &mut [Step]) {
+    let descends = |s: &Step| matches!(s.axis, Axis::Descendant | Axis::DescendantOrSelf);
+    let is_self = |s: &Step| s.axis == Axis::This && s.test == Test::Node && s.preds.is_empty();
+    let child = |s: &Step| s.axis == Axis::Child;
+    let one_walk = match &*steps {
+        [only] => absolute && descends(only),
+        [first, last] => {
+            (is_any_descendant_or_self(first) && child(last))
+                || (!absolute && is_self(first) && descends(last))
+        }
+        [first, second, last] => {
+            !absolute
+                && (is_self(first) || is_any_descendant_or_self(first))
+                && is_any_descendant_or_self(second)
+                && child(last)
+        }
+        _ => false,
+    };
+    let Some(last) = steps.last_mut() else { return };
+    if !one_walk || last.preds.iter().any(is_positional) {
+        return;
+    }
+    if let Test::Name(name) = &last.test {
+        last.test = Test::Exact(name.clone());
+    }
+}
+
+/// Whether a predicate selects by position: a number written as one or computed by an operator, or a use of
+/// `position()` or `last()` outside a nested predicate.
+fn is_positional(e: &Expr) -> bool {
+    matches!(
+        e,
+        Expr::Num(_)
+            | Expr::Neg(_)
+            | Expr::Bin(Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod, _, _)
+    ) || reads_position(e)
+}
+
+fn reads_position(e: &Expr) -> bool {
+    match e {
+        Expr::Num(_) | Expr::Str(_) => false,
+        Expr::Bin(_, a, b) | Expr::Union(a, b) => reads_position(a) || reads_position(b),
+        Expr::Neg(a) | Expr::Filter(a, _) => reads_position(a),
+        Expr::Call(f, args) => {
+            matches!(f, Func::Position | Func::Last) || args.iter().any(reads_position)
+        }
+        Expr::Path { base, .. } => base.as_deref().is_some_and(reads_position),
     }
 }
 

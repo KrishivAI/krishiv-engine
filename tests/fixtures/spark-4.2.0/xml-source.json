@@ -568,7 +568,9 @@
   {
    "error": {
     "error_class": "FAILED_READ_FILE.NO_HINT",
-    "refused": true
+    "parameters": {},
+    "refused": true,
+    "sqlstate": "KD001"
    },
    "input": "<r><row><n>1</n></row><row><n>oops</n></row><row><n>3</n></row></r>",
    "kind": "read",
@@ -653,7 +655,11 @@
   {
    "error": {
     "error_class": "XML_ROW_TAG_MISSING",
-    "refused": true
+    "parameters": {
+     "rowTag": "`rowTag`"
+    },
+    "refused": true,
+    "sqlstate": "42KDF"
    },
    "input": "<?xml version=\"1.0\"?>\n<books>\n  <book id=\"1\" lang=\"en\"><title>A</title><price>10.5</price><tags><t>x</t><t>y</t></tags></book>\n  <book id=\"2\"><title>B</title><price>7</price></book>\n  <book id=\"3\" lang=\"fr\"><title>C &amp; D</title><price>n/a</price><!-- c --></book>\n</books>\n",
    "kind": "read",
@@ -675,7 +681,9 @@
   {
    "error": {
     "error_class": null,
-    "refused": true
+    "parameters": {},
+    "refused": true,
+    "sqlstate": null
    },
    "input": "<?xml version=\"1.0\"?>\n<books>\n  <book id=\"1\" lang=\"en\"><title>A</title><price>10.5</price><tags><t>x</t><t>y</t></tags></book>\n  <book id=\"2\"><title>B</title><price>7</price></book>\n  <book id=\"3\" lang=\"fr\"><title>C &amp; D</title><price>n/a</price><!-- c --></book>\n</books>\n",
    "kind": "read",
@@ -689,7 +697,9 @@
   {
    "error": {
     "error_class": "UNSUPPORTED_FEATURE.QUERY_ONLY_CORRUPT_RECORD_COLUMN",
-    "refused": true
+    "parameters": {},
+    "refused": true,
+    "sqlstate": "0A000"
    },
    "input": "<!DOCTYPE r [<!ENTITY a \"aaaa\"><!ENTITY b \"&a;&a;&a;&a;\">]><r><row><v>&b;</v></row></r>",
    "kind": "read",
@@ -719,6 +729,810 @@
     ]
    ],
    "schema_ddl": null
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "int",
+     true
+    ],
+    [
+     "_corrupt_record",
+     "string",
+     true
+    ]
+   ],
+   "input": "<r><row><a>1</a></row></r>&amp;",
+   "kind": "read",
+   "name": "ref_after_root",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1",
+     null
+    ],
+    [
+     null,
+     "<r><row><a>1</a></row></r>&amp;"
+    ]
+   ],
+   "schema_ddl": "a INT, _corrupt_record STRING"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "int",
+     true
+    ],
+    [
+     "_corrupt_record",
+     "string",
+     true
+    ]
+   ],
+   "input": "<r><row><a>1</a></row></r><![CDATA[x]]>",
+   "kind": "read",
+   "name": "cdata_after_root",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1",
+     null
+    ],
+    [
+     null,
+     "<r><row><a>1</a></row></r><![CDATA[x]]>"
+    ]
+   ],
+   "schema_ddl": "a INT, _corrupt_record STRING"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "int",
+     true
+    ],
+    [
+     "_corrupt_record",
+     "string",
+     true
+    ]
+   ],
+   "input": "&#32;<r><row><a>1</a></row></r>",
+   "kind": "read",
+   "name": "ref_before_root",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     null,
+     "&#32;<r><row><a>1</a></row></r>"
+    ]
+   ],
+   "schema_ddl": "a INT, _corrupt_record STRING"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "int",
+     true
+    ],
+    [
+     "_corrupt_record",
+     "string",
+     true
+    ]
+   ],
+   "input": "<r><row><a>1</a></row></r><!-- c -->",
+   "kind": "read",
+   "name": "comment_after_root",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1",
+     null
+    ]
+   ],
+   "schema_ddl": "a INT, _corrupt_record STRING"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "int",
+     true
+    ],
+    [
+     "_corrupt_record",
+     "string",
+     true
+    ]
+   ],
+   "input": "<r x=1><row><a>1</a></row></r>",
+   "kind": "read",
+   "name": "unquoted_wrapper_attribute",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     null,
+     "<r x=1><row><a>1</a></row></r>"
+    ]
+   ],
+   "schema_ddl": "a INT, _corrupt_record STRING"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "int",
+     true
+    ],
+    [
+     "_corrupt_record",
+     "string",
+     true
+    ]
+   ],
+   "input": "<r><row><a>1</a></row><y b></y></r>",
+   "kind": "read",
+   "name": "bare_attribute_between_rows",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1",
+     null
+    ],
+    [
+     null,
+     "<r><row><a>1</a></row><y b></y></r>"
+    ]
+   ],
+   "schema_ddl": "a INT, _corrupt_record STRING"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "int",
+     true
+    ],
+    [
+     "_corrupt_record",
+     "string",
+     true
+    ]
+   ],
+   "input": "<r><row><a>1</a></row><y b='1' b='2'/></r>",
+   "kind": "read",
+   "name": "repeated_attribute_between_rows",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1",
+     null
+    ],
+    [
+     null,
+     "<r><row><a>1</a></row><y b='1' b='2'/></r>"
+    ]
+   ],
+   "schema_ddl": "a INT, _corrupt_record STRING"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "int",
+     true
+    ],
+    [
+     "_corrupt_record",
+     "string",
+     true
+    ]
+   ],
+   "input": "<r><row><a>1</a></row><y b='&zz;'/></r>",
+   "kind": "read",
+   "name": "undefined_entity_in_wrapper_attribute",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1",
+     null
+    ],
+    [
+     null,
+     "<r><row><a>1</a></row><y b='&zz;'/></r>"
+    ]
+   ],
+   "schema_ddl": "a INT, _corrupt_record STRING"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "int",
+     true
+    ],
+    [
+     "_corrupt_record",
+     "string",
+     true
+    ]
+   ],
+   "input": "<r><row><a>1</a></row>",
+   "kind": "read",
+   "name": "unclosed_wrapper",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1",
+     null
+    ]
+   ],
+   "schema_ddl": "a INT, _corrupt_record STRING"
+  },
+  {
+   "columns": [
+    [
+     "m",
+     "map<string,string>",
+     true
+    ]
+   ],
+   "input": "<r xmlns:p=\"urn:p\"><row><m><p:k>1</p:k><j p:z=\"3\">2</j></m></row></r>",
+   "kind": "read",
+   "name": "ns_map_keys_ignored",
+   "options": {
+    "ignoreNamespace": "true",
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     {
+      "j": "2",
+      "k": "1"
+     }
+    ]
+   ],
+   "schema_ddl": "m MAP<STRING,STRING>"
+  },
+  {
+   "columns": [
+    [
+     "m",
+     "map<string,string>",
+     true
+    ]
+   ],
+   "input": "<r xmlns:p=\"urn:p\"><row><m><p:k>1</p:k><j p:z=\"3\">2</j></m></row></r>",
+   "kind": "read",
+   "name": "ns_map_keys_kept",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     {
+      "j": "2",
+      "p:k": "1"
+     }
+    ]
+   ],
+   "schema_ddl": "m MAP<STRING,STRING>"
+  },
+  {
+   "error": {
+    "error_class": "INVALID_CORRUPT_RECORD_TYPE",
+    "parameters": {
+     "actualType": "\"BIGINT\"",
+     "columnName": "`_corrupt_record`"
+    },
+    "refused": true,
+    "sqlstate": "42804"
+   },
+   "input": "<r><row><_corrupt_record>1</_corrupt_record></row></r>",
+   "kind": "read",
+   "name": "corrupt_name_is_a_field",
+   "options": {
+    "rowTag": "row"
+   },
+   "schema_ddl": null
+  },
+  {
+   "columns": [
+    [
+     "price",
+     "string",
+     true
+    ],
+    [
+     "tags",
+     "struct<t:array<string>>",
+     true
+    ],
+    [
+     "title",
+     "string",
+     true
+    ]
+   ],
+   "input": "<?xml version=\"1.0\"?>\n<books>\n  <book id=\"1\" lang=\"en\"><title>A</title><price>10.5</price><tags><t>x</t><t>y</t></tags></book>\n  <book id=\"2\"><title>B</title><price>7</price></book>\n  <book id=\"3\" lang=\"fr\"><title>C &amp; D</title><price>n/a</price><!-- c --></book>\n</books>\n",
+   "kind": "read",
+   "name": "exclude_attribute_infer",
+   "options": {
+    "excludeAttribute": "true",
+    "rowTag": "book"
+   },
+   "rows": [
+    [
+     "10.5",
+     {
+      "t": [
+       "x",
+       "y"
+      ]
+     },
+     "A"
+    ],
+    [
+     "7",
+     null,
+     "B"
+    ],
+    [
+     "n/a",
+     null,
+     "C & D"
+    ]
+   ],
+   "schema_ddl": null
+  },
+  {
+   "columns": [
+    [
+     "_id",
+     "int",
+     true
+    ],
+    [
+     "_VALUE",
+     "string",
+     true
+    ],
+    [
+     "c",
+     "int",
+     true
+    ]
+   ],
+   "input": "<r><row id=\"1\">text<c>2</c></row><row id=\"2\">only</row></r>",
+   "kind": "read",
+   "name": "exclude_attribute_schema",
+   "options": {
+    "excludeAttribute": "true",
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     null,
+     "text",
+     "2"
+    ],
+    [
+     null,
+     "only",
+     null
+    ]
+   ],
+   "schema_ddl": "_id INT, _VALUE STRING, c INT"
+  },
+  {
+   "columns": [
+    [
+     "m",
+     "map<string,string>",
+     true
+    ]
+   ],
+   "input": "<r xmlns:p=\"urn:p\"><row><m><p:k>1</p:k><j p:z=\"3\">2</j></m></row></r>",
+   "kind": "read",
+   "name": "exclude_attribute_map",
+   "options": {
+    "excludeAttribute": "true",
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     {
+      "j": "2",
+      "p:k": "1"
+     }
+    ]
+   ],
+   "schema_ddl": "m MAP<STRING,STRING>"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "string",
+     true
+    ],
+    [
+     "xs_any",
+     "string",
+     true
+    ]
+   ],
+   "input": "<r><row><a>1</a><u>x &amp; &lt;y</u><n><b>2</b><v q=\"2\">2</v><v>3</v></n><z/></row><row><a>2</a></row><row><A>3</A><deep><p>  s  </p></deep></row></r>",
+   "kind": "read",
+   "name": "wildcard_string",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1",
+     ""
+    ],
+    [
+     "2",
+     null
+    ],
+    [
+     "3",
+     "<p>  s  </p>"
+    ]
+   ],
+   "schema_ddl": "a STRING, xs_any STRING"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "string",
+     true
+    ],
+    [
+     "xs_any",
+     "array<string>",
+     true
+    ]
+   ],
+   "input": "<r><row><a>1</a><u>x &amp; &lt;y</u><n><b>2</b><v q=\"2\">2</v><v>3</v></n><z/></row><row><a>2</a></row><row><A>3</A><deep><p>  s  </p></deep></row></r>",
+   "kind": "read",
+   "name": "wildcard_array",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1",
+     [
+      "x & <y",
+      "<b>2</b><v q=\"2\">2</v><v>3</v>",
+      ""
+     ]
+    ],
+    [
+     "2",
+     null
+    ],
+    [
+     "3",
+     [
+      "<p>  s  </p>"
+     ]
+    ]
+   ],
+   "schema_ddl": "a STRING, xs_any ARRAY<STRING>"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "string",
+     true
+    ],
+    [
+     "n",
+     "struct<b:string,xs_any:array<string>>",
+     true
+    ]
+   ],
+   "input": "<r><row><a>1</a><u>x &amp; &lt;y</u><n><b>2</b><v q=\"2\">2</v><v>3</v></n><z/></row><row><a>2</a></row><row><A>3</A><deep><p>  s  </p></deep></row></r>",
+   "kind": "read",
+   "name": "wildcard_nested",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1",
+     {
+      "b": "2",
+      "xs_any": [
+       "2",
+       "3"
+      ]
+     }
+    ],
+    [
+     "2",
+     null
+    ],
+    [
+     "3",
+     null
+    ]
+   ],
+   "schema_ddl": "a STRING, n STRUCT<b: STRING, xs_any: ARRAY<STRING>>"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "string",
+     true
+    ],
+    [
+     "w",
+     "array<string>",
+     true
+    ],
+    [
+     "xs_any",
+     "string",
+     true
+    ]
+   ],
+   "input": "<r><row><a>1</a><u>x &amp; &lt;y</u><n><b>2</b><v q=\"2\">2</v><v>3</v></n><z/></row><row><a>2</a></row><row><A>3</A><deep><p>  s  </p></deep></row></r>",
+   "kind": "read",
+   "name": "wildcard_named",
+   "options": {
+    "rowTag": "row",
+    "wildcardColName": "w"
+   },
+   "rows": [
+    [
+     "1",
+     [
+      "x & <y",
+      "<b>2</b><v q=\"2\">2</v><v>3</v>",
+      ""
+     ],
+     null
+    ],
+    [
+     "2",
+     null,
+     null
+    ],
+    [
+     "3",
+     [
+      "<p>  s  </p>"
+     ],
+     null
+    ]
+   ],
+   "schema_ddl": "a STRING, w ARRAY<STRING>, xs_any STRING"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "string",
+     true
+    ],
+    [
+     "XS_ANY",
+     "string",
+     true
+    ]
+   ],
+   "input": "<r><row><a>1</a><u>x &amp; &lt;y</u><n><b>2</b><v q=\"2\">2</v><v>3</v></n><z/></row><row><a>2</a></row><row><A>3</A><deep><p>  s  </p></deep></row></r>",
+   "kind": "read",
+   "name": "wildcard_name_case",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1",
+     null
+    ],
+    [
+     "2",
+     null
+    ],
+    [
+     "3",
+     null
+    ]
+   ],
+   "schema_ddl": "a STRING, XS_ANY STRING"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "string",
+     true
+    ],
+    [
+     "xs_any",
+     "int",
+     true
+    ]
+   ],
+   "input": "<r><row><a>1</a><u>x &amp; &lt;y</u><n><b>2</b><v q=\"2\">2</v><v>3</v></n><z/></row><row><a>2</a></row><row><A>3</A><deep><p>  s  </p></deep></row></r>",
+   "kind": "read",
+   "name": "wildcard_int",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1",
+     null
+    ],
+    [
+     "2",
+     null
+    ],
+    [
+     "3",
+     null
+    ]
+   ],
+   "schema_ddl": "a STRING, xs_any INT"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "string",
+     true
+    ],
+    [
+     "xs_any",
+     "array<string>",
+     true
+    ]
+   ],
+   "input": "<r><row><a>1</a><u>x &amp; &lt;y</u><n><b>2</b><v q=\"2\">2</v><v>3</v></n><z/></row><row><a>2</a></row><row><A>3</A><deep><p>  s  </p></deep></row></r>",
+   "kind": "read",
+   "name": "wildcard_spaces_kept",
+   "options": {
+    "ignoreSurroundingSpaces": "false",
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1",
+     [
+      "x & <y",
+      "<b>2</b><v q=\"2\">2</v><v>3</v>",
+      ""
+     ]
+    ],
+    [
+     "2",
+     null
+    ],
+    [
+     "3",
+     [
+      "<p>  s  </p>"
+     ]
+    ]
+   ],
+   "schema_ddl": "a STRING, xs_any ARRAY<STRING>"
+  },
+  {
+   "columns": [
+    [
+     "d",
+     "double",
+     true
+    ]
+   ],
+   "input": "<r><row><d>NaN</d></row><row><d>Infinity</d></row><row><d>-Infinity</d></row><row><d>Inf</d></row></r>",
+   "kind": "read",
+   "name": "special_values_ignored",
+   "options": {
+    "nanValue": "Inf",
+    "positiveInf": "Inf",
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "nan"
+    ],
+    [
+     "inf"
+    ],
+    [
+     "-inf"
+    ],
+    [
+     null
+    ]
+   ],
+   "schema_ddl": "d DOUBLE"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "string",
+     true
+    ],
+    [
+     "b",
+     "string",
+     true
+    ]
+   ],
+   "input": "<r><row><a></a><b/></row></r>",
+   "kind": "read",
+   "name": "treat_empty_ignored",
+   "options": {
+    "rowTag": "row",
+    "treatEmptyValuesAsNulls": "true"
+   },
+   "rows": [
+    [
+     "",
+     ""
+    ]
+   ],
+   "schema_ddl": "a STRING, b STRING"
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "int",
+     true
+    ]
+   ],
+   "input": "<r><row><a>1</a></row></r>",
+   "kind": "read",
+   "name": "root_tag_ignored_on_read",
+   "options": {
+    "rootTag": "r a",
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1"
+    ]
+   ],
+   "schema_ddl": "a INT"
   },
   {
    "kind": "write",
@@ -817,14 +1631,281 @@
    "query": "select 1 id"
   },
   {
+   "kind": "write",
+   "name": "write_array_element_name",
+   "options": {
+    "arrayElementName": "el",
+    "rowTag": "row"
+   },
+   "output": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<ROWS>\n    <row>\n        <aa>\n            <el>1</el>\n            <el>2</el>\n        </aa>\n        <aa>\n            <el>3</el>\n        </aa>\n        <m>\n            <k>\n                <el>1</el>\n            </k>\n        </m>\n        <a>1</a>\n    </row>\n</ROWS>",
+   "query": "select array(array(1,2), array(3)) aa, map('k', array(array(1))) m, array(1) a"
+  },
+  {
+   "kind": "write",
+   "name": "write_special_values",
+   "options": {
+    "nanValue": "n",
+    "negativeInf": "m",
+    "positiveInf": "p",
+    "rowTag": "row"
+   },
+   "output": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<ROWS>\n    <row>\n        <a>NaN</a>\n        <b>Infinity</b>\n        <c>-Infinity</c>\n    </row>\n</ROWS>",
+   "query": "select cast('NaN' as double) a, cast('Infinity' as double) b, cast('-Infinity' as double) c"
+  },
+  {
    "error": {
     "error_class": "XML_ROW_TAG_MISSING",
-    "refused": true
+    "parameters": {
+     "rowTag": "`rowTag`"
+    },
+    "refused": true,
+    "sqlstate": "42KDF"
    },
    "kind": "write",
    "name": "write_no_rowtag",
    "options": {},
    "query": "select 1 id"
+  },
+  {
+   "error": {
+    "error_class": "TASK_WRITE_FAILED",
+    "parameters": {},
+    "refused": true,
+    "sqlstate": "58030"
+   },
+   "kind": "write",
+   "name": "write_root_empty_tail",
+   "options": {
+    "rootTag": "r a=",
+    "rowTag": "row"
+   },
+   "query": "select 1 id"
+  },
+  {
+   "error": {
+    "error_class": "TASK_WRITE_FAILED",
+    "parameters": {},
+    "refused": true,
+    "sqlstate": "58030"
+   },
+   "kind": "write",
+   "name": "write_root_spaced",
+   "options": {
+    "rootTag": "r  a=1",
+    "rowTag": "row"
+   },
+   "query": "select 1 id"
+  },
+  {
+   "error": {
+    "error_class": "TASK_WRITE_FAILED",
+    "parameters": {},
+    "refused": true,
+    "sqlstate": "58030"
+   },
+   "kind": "write",
+   "name": "write_root_two_equals",
+   "options": {
+    "rootTag": "r a=1=2",
+    "rowTag": "row"
+   },
+   "query": "select 1 id"
+  },
+  {
+   "error": {
+    "error_class": "TASK_WRITE_FAILED",
+    "parameters": {},
+    "refused": true,
+    "sqlstate": "58030"
+   },
+   "kind": "write",
+   "name": "write_root_leading_space",
+   "options": {
+    "rootTag": " r",
+    "rowTag": "row"
+   },
+   "query": "select 1 id"
+  },
+  {
+   "kind": "write",
+   "name": "write_root_trailing_space",
+   "options": {
+    "rootTag": "r a=1 ",
+    "rowTag": "row"
+   },
+   "output": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<r a=\"1\">\n    <row>\n        <id>1</id>\n    </row>\n</r>",
+   "query": "select 1 id"
+  },
+  {
+   "kind": "write",
+   "name": "write_root_quotes_stripped",
+   "options": {
+    "rootTag": "r a=x'y\"z",
+    "rowTag": "row"
+   },
+   "output": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<r a=\"xyz\">\n    <row>\n        <id>1</id>\n    </row>\n</r>",
+   "query": "select 1 id"
+  },
+  {
+   "kind": "write",
+   "name": "write_root_repeated",
+   "options": {
+    "rootTag": "r a='1' a='2'",
+    "rowTag": "row"
+   },
+   "output": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<r a=\"2\">\n    <row>\n        <id>1</id>\n    </row>\n</r>",
+   "query": "select 1 id"
+  },
+  {
+   "kind": "write",
+   "name": "write_root_empty_value",
+   "options": {
+    "rootTag": "r a=\"\"",
+    "rowTag": "row"
+   },
+   "output": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<r a=\"\">\n    <row>\n        <id>1</id>\n    </row>\n</r>",
+   "query": "select 1 id"
+  },
+  {
+   "kind": "write",
+   "name": "write_root_two_attributes",
+   "options": {
+    "rootTag": "books foo=\"x\" bar='y'",
+    "rowTag": "row"
+   },
+   "output": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<books foo=\"x\" bar=\"y\">\n    <row>\n        <id>1</id>\n    </row>\n</books>",
+   "query": "select 1 id"
+  },
+  {
+   "error": {
+    "error_class": "TASK_WRITE_FAILED",
+    "parameters": {},
+    "refused": true,
+    "sqlstate": "58030"
+   },
+   "kind": "write",
+   "name": "write_root_name_with_space",
+   "options": {
+    "rootTag": "a<b",
+    "rowTag": "row"
+   },
+   "query": "select 1 id"
+  },
+  {
+   "error": {
+    "error_class": "TASK_WRITE_FAILED",
+    "parameters": {},
+    "refused": true,
+    "sqlstate": "58030"
+   },
+   "kind": "write",
+   "name": "write_root_name_digit",
+   "options": {
+    "rootTag": "1a",
+    "rowTag": "row"
+   },
+   "query": "select 1 id"
+  },
+  {
+   "error": {
+    "error_class": "TASK_WRITE_FAILED",
+    "parameters": {},
+    "refused": true,
+    "sqlstate": "58030"
+   },
+   "kind": "write",
+   "name": "write_root_name_prefixed",
+   "options": {
+    "rootTag": "p:r",
+    "rowTag": "row"
+   },
+   "query": "select 1 id"
+  },
+  {
+   "error": {
+    "error_class": "TASK_WRITE_FAILED",
+    "parameters": {},
+    "refused": true,
+    "sqlstate": "58030"
+   },
+   "kind": "write",
+   "name": "write_root_name_empty",
+   "options": {
+    "rootTag": "",
+    "rowTag": "row"
+   },
+   "query": "select 1 id"
+  },
+  {
+   "error": {
+    "error_class": "TASK_WRITE_FAILED",
+    "parameters": {},
+    "refused": true,
+    "sqlstate": "58030"
+   },
+   "kind": "write",
+   "name": "write_row_tag_invalid",
+   "options": {
+    "rowTag": "a b"
+   },
+   "query": "select 1 id"
+  },
+  {
+   "error": {
+    "error_class": "TASK_WRITE_FAILED",
+    "parameters": {},
+    "refused": true,
+    "sqlstate": "58030"
+   },
+   "kind": "write",
+   "name": "write_column_name_invalid",
+   "options": {
+    "rowTag": "row"
+   },
+   "query": "select 1 `a b`"
+  },
+  {
+   "error": {
+    "error_class": "TASK_WRITE_FAILED",
+    "parameters": {},
+    "refused": true,
+    "sqlstate": "58030"
+   },
+   "kind": "write",
+   "name": "write_control_character",
+   "options": {
+    "rowTag": "row"
+   },
+   "query": "select concat('a', char(1)) s"
+  },
+  {
+   "kind": "write",
+   "name": "write_carriage_return",
+   "options": {
+    "rowTag": "row"
+   },
+   "output": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<ROWS>\n    <row at=\"a&#xd;&#x9;&#xa;b\">\n        <e>a&#xd;b</e>\n    </row>\n</ROWS>",
+   "query": "select concat('a', char(13), char(9), char(10), 'b') `_at`, concat('a', char(13), 'b') e"
+  },
+  {
+   "kind": "write",
+   "name": "write_ascii_references",
+   "options": {
+    "encoding": "US-ASCII",
+    "rowTag": "row"
+   },
+   "output": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<ROWS>\n    <row at=\"&#xe9;&#x20ac;\">\n        <e>&#xe9;&#x20ac;&#xd83d;&#xde00;</e>\n    </row>\n</ROWS>",
+   "query": "select '\u00e9\u20ac' `_at`, '\u00e9\u20ac\ud83d\ude00' e"
+  },
+  {
+   "kind": "write",
+   "name": "write_ascii_name_replaced",
+   "options": {
+    "encoding": "US-ASCII",
+    "rowTag": "row"
+   },
+   "output": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<ROWS>\n    <row>\n        <?>1</?>\n    </row>\n</ROWS>",
+   "query": "select 1 `\u00e9`"
   }
  ],
  "format_version": 1,

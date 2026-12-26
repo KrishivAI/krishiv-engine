@@ -26,13 +26,9 @@ use bytes::BytesMut;
 use crate::orc::error::{IoSnafu, Result};
 
 use super::PrimitiveValueDecoder;
-#[cfg(test)]
 use super::PrimitiveValueEncoder;
-#[cfg(test)]
 use crate::orc::memory::EstimateMemory;
-#[cfg(test)]
 use bytes::Bytes;
-#[cfg(test)]
 use std::marker::PhantomData;
 
 /// A float ORC stores as its little-endian IEEE 754 bytes. Krishiv: explicit byte conversion in
@@ -115,20 +111,17 @@ impl<F: Float, R: std::io::Read> PrimitiveValueDecoder<F> for FloatDecoder<F, R>
 /// No special run encoding for floats/doubles, they are stored as their IEEE 754 floating
 /// point bit layout. This encoder simply copies incoming floats/doubles to its internal
 /// byte buffer.
-#[cfg(test)]
 pub(crate) struct FloatEncoder<F: Float> {
     data: BytesMut,
     _phantom: PhantomData<F>,
 }
 
-#[cfg(test)]
 impl<F: Float> EstimateMemory for FloatEncoder<F> {
     fn estimate_memory_size(&self) -> usize {
         self.data.len()
     }
 }
 
-#[cfg(test)]
 impl<F: Float> PrimitiveValueEncoder<F> for FloatEncoder<F> {
     fn new() -> Self {
         Self {

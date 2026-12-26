@@ -23,8 +23,9 @@ books.write.format("xml").option("rowTag", "book").option("rootTag", "catalog").
 - Files are not split: each file is read whole into memory, with no memory reservation. A batch is bounded to 256 MiB of records and of corrupt-record copies, so a file of bad records is read in small batches.
 - A read follows a byte order mark, else the `encoding` of the file's XML declaration, else the `encoding` (`charset`) option, else UTF-8; bytes that are not valid in the charset are an error (never U+FFFD). A write takes `encoding` (UTF-8, ISO-8859-1 or US-ASCII; UTF-16 and UTF-32 are refused) and names it in the declaration. A file is decompressed by its suffix (`.gz`, `.bz2`, ...) on a read and, without a schema, in inference; `compression` compresses a write.
 - A write with no rows is an empty file, as Spark's part file is. A row's element sits one level below the root, indented by `indent` (default four spaces, `""` for none); line breaks inside a value are written as they are.
-- The session settings `spark.sql.session.timeZone`, `spark.sql.columnNameOfCorruptRecord`, `spark.sql.legacy.timeParserPolicy` and `spark.sql.binaryOutputStyle` apply, as for CSV and JSON.
-- `excludeAttribute=true` on a read is refused. `samplingRatio` other than 1, `singleVariantColumn`, `locale` other than `en-US`, `wildcardColName` and `rowValidationXSDPath` are refused. `multiLine` and `useLegacyXMLParser` are accepted without effect.
+- The session settings `spark.sql.session.timeZone`, `spark.sql.columnNameOfCorruptRecord`, `spark.sql.legacy.timeParserPolicy`, `spark.sql.binaryOutputStyle` and `spark.sql.caseSensitive` apply, as for CSV and JSON.
+- A child element that no field read names goes to the `wildcardColName` field. A column the query does not select or filter on is not read, so its element goes there too, as in Spark: selecting only `xs_any` gives every child.
+- `samplingRatio` other than 1, `singleVariantColumn`, `locale` other than `en-US` and `rowValidationXSDPath` are refused. `multiLine`, `useLegacyXMLParser`, `nanValue`, `positiveInf`, `negativeInf` and `treatEmptyValuesAsNulls` are accepted without effect.
 
 ## On purpose, different from Spark
 
@@ -39,7 +40,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 
 | Option | Type | Default | Session setting used when the option is not given | Meaning |
 |---|---|---|---|---|
-| `arrayElementName` | string | unset | — | Accepted by Spark's XML source; not implemented. |
+| `arrayElementName` | string | unset | — | Write: the element of an array directly inside an array (default `item`). |
 | `attributePrefix` | string | unset | — | Prefix of attribute names (default `_`). |
 | `binaryOutputStyle` | string | `HEX_DISCRETE` | `spark.sql.binaryOutputStyle` | How a BINARY value prints (UTF-8, BASIC, BASE64, HEX or HEX_DISCRETE). |
 | `charset` | string | unset | — | Alias of `encoding`. |
@@ -49,7 +50,8 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `dateFormat` | string | unset | — | The pattern of DATE values. |
 | `declaration` | string | unset | — | Write: the text of the XML declaration (`version="1.0" encoding="UTF-8" standalone="yes"` by default); empty writes none. |
 | `encoding` | string | unset | — | The charset of a write (UTF-8, ISO-8859-1, US-ASCII); a read follows the file's XML declaration (or a byte order mark), else this option, else UTF-8. |
-| `excludeAttribute` | string | unset | — | Spark's switch to read no attributes; `true` is refused on a read. |
+| `excludeAttribute` | string | unset | — | Read no attributes, on a read and in schema inference (default false). |
+| `ignoreCorruptFiles` | boolean | `false` | `spark.sql.files.ignoreCorruptFiles` | Inference: skip a file that cannot be decompressed, as the scan does. |
 | `ignoreNamespace` | string | unset | — | Drop namespace prefixes of names. |
 | `ignoreSurroundingSpaces` | string | unset | — | Trim the values read (default true). |
 | `indent` | string | unset | — | The indent of written elements. |
@@ -62,10 +64,10 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `locale` | string | unset | — | The locale of numbers; only en-US is implemented. |
 | `mode` | string | unset | — | PERMISSIVE (default), DROPMALFORMED or FAILFAST. |
 | `multiLine` | string | unset | — | Accepted and without effect: a file is always read whole, record by record. |
-| `nanValue` | string | unset | — | Accepted by Spark's XML source; not implemented. |
-| `negativeInf` | string | unset | — | Accepted by Spark's XML source; not implemented. |
+| `nanValue` | string | unset | — | Accepted and without effect, as in Spark. |
+| `negativeInf` | string | unset | — | Accepted and without effect, as in Spark. |
 | `nullValue` | string | unset | — | Text read as NULL, and written for a NULL field. |
-| `positiveInf` | string | unset | — | Accepted by Spark's XML source; not implemented. |
+| `positiveInf` | string | unset | — | Accepted and without effect, as in Spark. |
 | `preferDate` | string | unset | — | Accepted and without effect. |
 | `prefersDecimal` | string | unset | — | Infer decimals for numbers with a fraction. |
 | `rootTag` | string | unset | — | The element that holds the rows of a written file (default ROWS). |
@@ -80,10 +82,11 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `timestampFormat` | string | unset | — | The pattern of TIMESTAMP values. |
 | `timestampNTZFormat` | string | unset | — | The pattern of TIMESTAMP_NTZ values. |
 | `timeZone` | string | `UTC` | `spark.sql.session.timeZone` | The time zone of timestamps without an offset. |
-| `treatEmptyValuesAsNulls` | string | unset | — | Accepted by Spark's XML source; not implemented. |
+| `treatEmptyValuesAsNulls` | string | unset | — | Accepted and without effect, as in Spark. |
 | `useLegacyXMLParser` | string | unset | — | Accepted and without effect. |
 | `validateName` | string | unset | — | Refuse element names that are not XML names when writing (default true). |
 | `valueTag` | string | unset | — | The field that holds an element's text next to attributes or children (default `_VALUE`). |
-| `wildcardColName` | string | unset | — | Accepted by Spark's XML source; not implemented. |
+| `krishiv.io.xml.caseSensitive` | boolean | `false` | `spark.sql.caseSensitive` | The session's `spark.sql.caseSensitive`: a read and schema inference keep names that differ only in case apart. |
+| `wildcardColName` | string | unset | — | The field, a STRING (the last match) or ARRAY<STRING> (all), that receives the child elements no field read names (default `xs_any`, matched exactly). |
 
 <!-- docs-io:options:end -->

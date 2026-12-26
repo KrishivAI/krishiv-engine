@@ -182,6 +182,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("spark.sql.files.minPartitionNum", &FILES_MIN_PARTITION_NUM),
     ("spark.sql.files.openCostInBytes", &FILES_OPEN_COST_IN_BYTES),
     ("spark.sql.join.asofJoin.enabled", &SQL_ASOF_JOIN_ENABLED),
+    ("spark.sql.orc.compression.codec", &ORC_COMPRESSION_CODEC),
     ("spark.sql.storeAssignmentPolicy", &STORE_ASSIGNMENT_POLICY),
     (
         "krishiv.access.external.endpoint",
@@ -346,6 +347,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &FILES_OPEN_COST_IN_BYTES,
     ),
     ("krishiv.sql.join.asofJoin.enabled", &SQL_ASOF_JOIN_ENABLED),
+    ("krishiv.sql.orc.compression.codec", &ORC_COMPRESSION_CODEC),
     (
         "krishiv.sql.storeAssignmentPolicy",
         &STORE_ASSIGNMENT_POLICY,

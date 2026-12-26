@@ -365,11 +365,16 @@ fn many_declarations_and_defaults_do_not_take_quadratic_time() {
     let attlist: String = (0..200_000).map(|i| format!(" a{i} CDATA \"\"")).collect();
     let doc = format!("<!DOCTYPE r [<!ATTLIST r{attlist}>]><r/>");
     assert_eq!(text_of(&doc, "count(/r/@*)").unwrap(), "200000");
-    // Declarations that undeclare (`xmlns:p=""`) hold no entry, so the scope code is not quadratic either:
-    // the `namespace` axis builds a scope per element.
-    let empties: String = (0..100_000).map(|i| format!(" xmlns:p{i}=\"\"")).collect();
-    let doc = format!("<r{empties}>{}</r>", "<a xmlns:q=\"\"/>".repeat(100_000));
-    assert_eq!(text_of(&doc, "count(//a/namespace::*)").unwrap(), "100000");
+    // An empty declaration (`xmlns:p=""`) is a namespace node in Spark, so every child holds each one of its
+    // parent: the budget refuses the large form early.
+    let doc = |n: usize| {
+        let empties: String = (0..n).map(|i| format!(" xmlns:p{i}=\"\"")).collect();
+        format!("<r{empties}>{}</r>", "<a xmlns:q=\"\"/>".repeat(n))
+    };
+    // `xml`, `q` and the hundred of `r`, on each of a hundred elements.
+    let count = "count(//a/namespace::*)";
+    assert_eq!(text_of(&doc(100), count).unwrap(), "10200");
+    assert!(text_of(&doc(100_000), count).is_err());
 }
 
 #[test]

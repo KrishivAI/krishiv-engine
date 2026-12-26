@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! LZO1X block decompression for ORC's `LZO` codec (the format `lzo1x_decompress_safe` reads, as
-//! Hadoop's `LzoCodec` writes it inside ORC blocks). Krishiv's own, in place of the `lzokay-native`
+//! LZO1X block decompression for the `LZO` codec of ORC and Parquet (the format
+//! `lzo1x_decompress_safe` reads, as Hadoop's `LzoCodec` writes it inside ORC blocks and Parquet
+//! pages). Krishiv's own, in place of the `lzokay-native`
 //! crate: every read of the input and every back-reference is checked, and the output stops at the
-//! ORC block size, so a corrupt block is an error, never a panic or an unbounded allocation.
+//! block size the caller gives, so a corrupt block is an error, never a panic or an unbounded allocation.
 
 /// Why an LZO block did not decompress.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -11,7 +12,7 @@ pub(crate) enum LzoError {
     /// The block ended inside an instruction.
     #[error("LZO input ended inside an instruction")]
     InputOverrun,
-    /// The block decompresses past the ORC block size.
+    /// The block decompresses past the block size given.
     #[error("LZO output exceeds the block size {0}")]
     OutputOverrun(usize),
     /// A back-reference points before the start of the output.

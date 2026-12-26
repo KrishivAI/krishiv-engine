@@ -15,11 +15,12 @@
 //! pool without room fails the read (`decode.rs`). What opening a workbook
 //! takes is measured on the file first, so a crafted one cannot build more
 //! than was reserved (`zip_guard.rs`, `markup.rs`, `xls_cost.rs`).
-//! Read only: writing Excel is `KRISHIV_UNSUPPORTED_FEATURE`.
+//! A write (`encode.rs`) makes `.xlsx` only; `.xls` is read only.
 
 mod address;
 mod convert;
 mod decode;
+mod encode;
 mod infer;
 mod markup;
 mod options;
@@ -38,7 +39,7 @@ use futures::future::BoxFuture;
 use self::infer::Columns;
 use self::options::{ExcelOptions, OPTIONS};
 use self::workbook::{Outcome, Prepared, read_sheet};
-use crate::error::{FormatError, FormatResult, unsupported};
+use crate::error::{FormatError, FormatResult};
 use crate::format::{
     Capabilities, Decoder, Encoder, FileFormat, FileMetadata, MetadataNeeds, ScanUnit, Splittable,
     UnitPlan,
@@ -157,7 +158,9 @@ impl FileFormat for ExcelFormat {
     }
 
     fn capabilities(&self, _o: &FormatOptions) -> Capabilities {
-        Capabilities::new(Splittable::No)
+        let mut capabilities = Capabilities::new(Splittable::No);
+        capabilities.write = true;
+        capabilities
     }
 
     fn file_suffix(&self, _o: &FormatOptions) -> String {
@@ -247,15 +250,15 @@ impl FileFormat for ExcelFormat {
     fn writer<'a>(
         &'a self,
         _io: &'a IoContext,
-        _schema: SchemaRef,
-        _o: &'a FormatOptions,
+        schema: SchemaRef,
+        o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Box<dyn Encoder>>> {
-        Box::pin(std::future::ready(Err(FormatError::Other(unsupported(
-            "writing the excel format",
-        )))))
+        let encoder = encode::ExcelEncoder::new(&schema, o)
+            .map(|encoder| Box::new(encoder) as Box<dyn Encoder>);
+        Box::pin(std::future::ready(encoder))
     }
 
-    fn check_write(&self, _schema: &SchemaRef, _o: &FormatOptions) -> FormatResult<()> {
-        Err(FormatError::Other(unsupported("writing the excel format")))
+    fn check_write(&self, schema: &SchemaRef, o: &FormatOptions) -> FormatResult<()> {
+        encode::check(schema, o)
     }
 }

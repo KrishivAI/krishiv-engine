@@ -10,7 +10,35 @@ use krishiv_common::error::ErrorClass;
 
 use super::options::CsvOptions;
 use super::tests::{ddl, infer, options, read, rows_of};
+use crate::format::Encoder as _;
 use crate::request::ScanRequest;
+
+/// The bytes a CSV write of one string column `a` gives.
+fn written(extra: &serde_json::Value, rows: &[&str]) -> Vec<u8> {
+    let o = options(extra);
+    let mut enc = super::encode::CsvEncoder::new(&ddl("a string"), &o).expect("encoder");
+    let column = std::sync::Arc::new(arrow_array::StringViewArray::from(rows.to_vec()));
+    let batch = arrow_array::RecordBatch::try_new(ddl("a string"), vec![column]).expect("batch");
+    enc.write(&batch).expect("write");
+    let mut out = enc.take_bytes().map(|b| b.to_vec()).unwrap_or_default();
+    enc.write(&batch).expect("write");
+    out.extend_from_slice(&Box::new(enc).finish().expect("finish").tail);
+    out
+}
+
+#[test]
+fn utf16_write_has_one_mark_and_an_encoded_line_separator() {
+    let got = written(
+        &serde_json::json!({"encoding": "UTF-16", "header": "true"}),
+        &["é😀"],
+    );
+    assert_eq!(got, utf16("a\né😀\né😀\n", false, true));
+    let got = written(
+        &serde_json::json!({"encoding": "UTF-16LE", "lineSep": "|"}),
+        &["x"],
+    );
+    assert_eq!(got, utf16("x|x|", true, false));
+}
 
 /// The probe's file: a quoted newline and a character outside the BMP.
 const TEXT: &str = "a,b\n1,\"x\ny\"\n2,é€😀\n";
@@ -109,15 +137,9 @@ fn wrong_byte_order_is_one_column_and_no_rows() {
 }
 
 #[test]
-fn utf16_needs_multi_line_and_is_not_written() {
+fn utf16_read_needs_multi_line() {
     for encoding in ["UTF-16", "UTF-16LE", "UTF-16BE", "UTF-32"] {
         let e = CsvOptions::new(&opts(encoding, false), false).expect_err("line mode");
-        assert_eq!(
-            e.error_class(),
-            ErrorClass::KrishivUnsupportedFeature,
-            "{encoding}"
-        );
-        let e = CsvOptions::new(&opts(encoding, true), true).expect_err("write");
         assert_eq!(
             e.error_class(),
             ErrorClass::KrishivUnsupportedFeature,

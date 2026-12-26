@@ -1,12 +1,12 @@
 ---
-description: "Read Excel workbooks (.xlsx, .xlsm, .xls): sheets, cell ranges, header rows, schema inference and the options Krishiv accepts."
+description: "Read Excel workbooks (.xlsx, .xlsm, .xls) and write .xlsx: sheets, cell ranges, header rows, schema inference and the options Krishiv accepts."
 ---
 
 # Excel
 
-**Source (read): yes. Sink (write): no.** Batch only. Every wheel, binary and image.
+**Source (read): yes. Sink (write): yes (`.xlsx`).** Batch only. Every wheel, binary and image.
 
-Reading Excel is a **Krishiv extension**: Apache Spark has no Excel source. The reader accepts the option names of
+Excel is a **Krishiv extension**: Apache Spark has no Excel source. The reader accepts the option names of
 `spark.read.excel` in Databricks Runtime 17.1, so code written for it runs unchanged; the differences are listed below.
 Databricks is a trademark of Databricks, Inc.; Krishiv is not affiliated with or endorsed by it.
 
@@ -23,7 +23,9 @@ sheets = spark.read.format("excel").option("operation", "listSheets").load("sale
 
 <!-- no-run: needs the reader's own sales.xlsx -->
 ```sql
-SELECT * FROM excel.`/data/sales.xlsx`
+SELECT * FROM excel.`/data/sales.xlsx`;
+
+SELECT * FROM read_files('/data/sales.xlsx', format => 'excel', headerRows => 1)
 ```
 
 ## Which cells are read
@@ -56,6 +58,26 @@ SELECT * FROM excel.`/data/sales.xlsx`
   as text. Every column reads into `STRING` as its displayed text. A value that does not convert reads NULL, as in Spark's
   default `PERMISSIVE` mode. Binary, nested and interval columns are refused.
 
+## Writing
+
+<!-- no-run: writes a workbook next to the reader's data -->
+```python
+df.write.format("excel").option("headerRows", 1).mode("overwrite").save("report")
+```
+
+The output is a directory of `.xlsx` files, one per write task, as for the other file formats. There is no `.xls` or
+`.xlsm` write.
+
+- `headerRows` is `0` (the default: no header row) or `1`. `dataAddress` is a sheet name only, without a range;
+  `sheetIndex` and `operation=listSheets` are refused. `timeZone` gives the wall time a `TIMESTAMP` is written as.
+- Numbers, booleans, dates and date-times are written as Excel values. A value Excel cannot hold exactly is written as
+  text: integers past 2^53, decimals of more than 15 digits, NaN and Infinity, dates before 1900-03-01 and date-times
+  finer than a millisecond.
+- NULL and the empty string have no cell, so both read back as NULL.
+- Rows past a sheet's 1,048,576 go on to further sheets, each with its own header. Text longer than 32,767 characters,
+  and binary, nested and interval columns, are refused.
+- A workbook is held in memory until it is finished.
+
 ## Limits
 
 - A workbook is read whole by one task. What opening it takes is measured on the file first, and that memory, the file's
@@ -71,8 +93,9 @@ SELECT * FROM excel.`/data/sales.xlsx`
   crafted file cannot inflate past it, and an archive whose directory can be read in two ways is refused. Encrypted
   (password-protected) workbooks are refused with `KRISHIV_UNSUPPORTED_FEATURE`; a corrupt one fails with
   `FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER`.
-- Not available yet: `read_files(path, format => 'excel')` in SQL, streaming a folder of new workbooks, writing Excel
-  (`KRISHIV_UNSUPPORTED_FEATURE`), `includePhoneticRuns=true`, `.xlsb` and `.ods`.
+- `read_files` in SQL reads Excel files only (`format => 'excel'`); other formats are refused.
+- Not available yet: streaming a folder of new workbooks,
+  `includePhoneticRuns=true`, `.xlsb` and `.ods`.
 
 ## Options
 

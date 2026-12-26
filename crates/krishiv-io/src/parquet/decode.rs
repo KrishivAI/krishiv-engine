@@ -291,6 +291,22 @@ pub(super) fn projection_mask(
     )
 }
 
+/// Every leaf a scan of `req` may read, sorted: the projection and the
+/// columns of the filters it may evaluate.
+pub(super) fn read_leaves(meta: &ParquetMetadata, req: &ScanRequest) -> Vec<usize> {
+    let mut paths = req.projection.clone();
+    for p in req.predicate.iter().chain(req.row_level.predicate(None)) {
+        paths.extend(p.columns().into_iter().cloned());
+    }
+    paths.extend(
+        req.dynamic
+            .iter()
+            .filter_map(|d| d.column())
+            .map(|(c, _)| c.clone()),
+    );
+    projection_mask(meta, &paths, &[]).1
+}
+
 /// A column chunk with an attached offset index.
 struct SparseChunk {
     range: Range<u64>,
@@ -1327,7 +1343,10 @@ impl Decoder for ParquetDecoder {
 
 /// The byte range of leaf `l`'s column chunk in `rg` (as the planned
 /// units' chunks).
-fn chunk(rg: &parquet::file::metadata::RowGroupMetaData, l: usize) -> Option<Range<u64>> {
+pub(super) fn chunk(
+    rg: &parquet::file::metadata::RowGroupMetaData,
+    l: usize,
+) -> Option<Range<u64>> {
     let c = rg.columns().get(l)?;
     let start = u64::try_from(c.dictionary_page_offset().unwrap_or(c.data_page_offset())).ok()?;
     let len = u64::try_from(c.compressed_size()).ok()?;

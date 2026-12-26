@@ -14,7 +14,7 @@ use crate::format::{Encoder, WrittenFile};
 use crate::options::FormatOptions;
 use crate::stats::{FileStatistics, Precision};
 use crate::text::Charset;
-use crate::xml::XmlWriter;
+use crate::xml::{XmlWriter, escape};
 
 pub(crate) struct XmlEncoder {
     writer: XmlWriter,
@@ -30,13 +30,6 @@ pub(crate) struct XmlEncoder {
     started: bool,
 }
 
-/// `text` with the characters XML escapes in an attribute value.
-fn attribute(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('"', "&quot;")
-}
-
 impl XmlEncoder {
     pub(crate) fn new(o: &FormatOptions) -> FormatResult<Self> {
         let opts = XmlOptions::new(o, true)?;
@@ -46,22 +39,28 @@ impl XmlEncoder {
                 "writing an XML file in a UTF-16 or UTF-32 charset",
             )));
         }
-        let writer =
-            XmlWriter::new("to_xml", &opts.write_pairs(), &env(o)?).map_err(FormatError::Other)?;
-        let name = o
-            .str("encoding")
-            .or_else(|| o.str("charset"))
-            .unwrap_or("UTF-8");
+        let max = match charset {
+            Charset::Latin1 => '\u{FF}',
+            Charset::Ascii => '\u{7F}',
+            _ => char::MAX,
+        };
+        let writer = XmlWriter::new("to_xml", &opts.write_pairs(), &env(o)?)
+            .map_err(FormatError::Other)?
+            .up_to(max);
+        // Spark's declaration names UTF-8 whatever the file's charset is.
         let declaration = match o.str("declaration") {
-            None => Some(format!(
-                "<?xml version=\"1.0\" encoding=\"{name}\" standalone=\"yes\"?>"
-            )),
+            None => Some(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#.to_owned()),
             Some("") => None,
             Some(d) => Some(format!("<?xml {d}?>")),
         };
         let mut root_start = format!("<{}", opts.root_tag);
+        writer
+            .check_name(&opts.root_tag)
+            .map_err(FormatError::Other)?;
         for (k, v) in &opts.root_attributes {
-            root_start.push_str(&format!(" {k}=\"{}\"", attribute(v)));
+            writer.check_name(k).map_err(FormatError::Other)?;
+            let v = escape(v, true, max).map_err(FormatError::Other)?;
+            root_start.push_str(&format!(" {k}=\"{v}\""));
         }
         root_start.push('>');
         Ok(Self {

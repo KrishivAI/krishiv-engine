@@ -365,10 +365,11 @@ fn a_corrupt_stripe_is_an_error_not_a_panic() {
 }
 
 #[test]
-fn writes_are_refused() {
-    let schema = Arc::new(arrow_schema::Schema::empty());
+fn a_write_of_a_type_spark_refuses_is_refused() {
+    let field = arrow_schema::Field::new("nothing", DataType::Null, true);
+    let schema = Arc::new(arrow_schema::Schema::new(vec![field]));
     let e = OrcFormat.check_write(&schema, &Env::options()).unwrap_err();
-    assert!(e.to_string().contains("writing the orc format"), "{e}");
+    assert!(e.to_string().contains("nothing"), "{e}");
 }
 
 /// `next_decode_bytes`, `working_bytes` and `buffered_bytes` before the first push, then after

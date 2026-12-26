@@ -32,6 +32,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `decode.rs` the sans-IO decoder
 - `write.rs` the encoder: `ArrowWriter` over a drained buffer, Spark codec names and file suffixes
 - nanosecond timestamps: written `INT64 TIMESTAMP(NANOS)` with the precision in the footer's Spark schema (`tests/fixtures/parquet/nanos/`, `intervals.rs`, `schema_map.rs`)
+- `write/int96.rs` INT96 timestamps: marked 12-byte columns, the footer rewritten to INT96
+- `parquet/lzo.rs` reads LZO chunks, which arrow-rs refuses (no LZO write)
 - `geo.rs` top-level GEOMETRY/GEOGRAPHY columns
 - `tests.rs`
 - `protobuf/` Spark's `from_protobuf`/`to_protobuf` outside a file
@@ -61,8 +63,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/parquet/thrift_guard.rs` structural check of a footer before arrow-rs decodes it
 - `src/json/` JSON format: `utf8.rs` malformed UTF-8 of a line or whole file without an `encoding` as Jackson decodes it
 - Nanosecond timestamps in JSON/CSV: `csv/convert.rs` `Kind::TimestampNanos(p)`/`TimestampNtzNanos(p)`
-- `src/orc/` ORC read, forked from orc-rust 0.9.0
-- `src/excel/` the Excel reader, a Krishiv extension with Databricks Runtime 17.1's option names
+- `src/orc/` ORC read, forked from orc-rust 0.9.0; `write/` the ORC writer
+- `src/excel/` the Excel reader and `.xlsx` writer, a Krishiv extension with Databricks Runtime 17.1's option names
 - `src/csv/mod.rs` CSV format; `src/text/codec.rs` the Hadoop codecs of CSV/JSON/text files and which suffixes name them per Spark line
 - `src/xml_format/` the Spark `xml` data source
 

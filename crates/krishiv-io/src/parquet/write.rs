@@ -22,19 +22,22 @@
 //! - **Strings are UTF-8.** A `string` column stored as binary (non-UTF-8
 //!   bytes, tagged `krishiv.spark_type`) is refused: it can be written
 //!   neither as a valid `STRING` nor as `binary` without changing its type.
-//! - **Timestamps** are `INT64` microseconds by default (Spark writes
-//!   `INT96`, which arrow-rs cannot write: `outputTimestampType=INT96` is
-//!   refused when the data has timestamps); `TIMESTAMP_MILLIS` rounds down
-//!   as Spark does. `timestamp_ntz` is always microseconds.
+//! - **Timestamps** are `INT64` microseconds by default. Spark's
+//!   default is `INT96`, which has no statistics to skip data by; it is
+//!   written when `outputTimestampType=INT96` asks for it ([`int96`]).
+//!   `TIMESTAMP_MILLIS` rounds down as Spark does. `timestamp_ntz` is always
+//!   microseconds.
 //! - **Calendars.** Values are proleptic Gregorian, and the footer says so
 //!   the way Spark's readers understand (`org.apache.spark.version`), so
 //!   any Spark 3.x/4.x reader takes them as stored.
 //!   `datetimeRebaseModeInWrite=EXCEPTION` fails on a date before
 //!   1582-10-15 or a timestamp before 1900 (Spark wraps the same error in
-//!   `TASK_WRITE_FAILED`; there is no cause chain yet); `LEGACY` marks
+//!   `TASK_WRITE_FAILED`; there is no cause chain yet); timestamps
+//!   stored as `INT96` follow `int96RebaseModeInWrite` instead. `LEGACY` marks
 //!   the file as Spark does and refuses such values (the rebase itself is
 //!   not implemented), so no value is ever shifted silently.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
@@ -60,6 +63,7 @@ use parquet::file::properties::{
 use super::ParquetFormat;
 use super::{calendar, intervals};
 
+mod int96;
 pub(crate) mod shred;
 use crate::error::{FormatError, FormatResult};
 use crate::format::FileMetadata;
@@ -121,17 +125,68 @@ enum Rebase {
     Legacy,
 }
 
+impl Rebase {
+    fn of(o: &FormatOptions, name: &str) -> Self {
+        match o.str(name).unwrap_or("CORRECTED") {
+            "EXCEPTION" => Self::Exception,
+            "LEGACY" => Self::Legacy,
+            _ => Self::Corrected,
+        }
+    }
+
+    /// Checks the values of `batch` that `which` names, written to `format`
+    /// under this mode, set by `conf`.
+    fn check(
+        self,
+        batch: &RecordBatch,
+        which: calendar::Checked,
+        format: &str,
+        conf: &str,
+    ) -> FormatResult<()> {
+        if self == Self::Corrected || !batch.columns().iter().any(|c| calendar::ancient(c, which)) {
+            return Ok(());
+        }
+        if self == Self::Legacy {
+            return Err(unsupported(&format!(
+                "rebasing {format} dates before 1582-10-15 or timestamps before 1900-01-01 to \
+                 the legacy hybrid calendar ({conf}=LEGACY)"
+            )));
+        }
+        Err(FormatError::Other(
+            InconsistentBehaviorCrossVersionWriteAncientDatetime {
+                format: format.to_owned(),
+                config: format!("\"{conf}\""),
+            }
+            .into(),
+        ))
+    }
+}
+
+/// How timestamps with a time zone are stored (`outputTimestampType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoredTimestamp {
+    Micros,
+    Millis,
+    Int96,
+}
+
 /// The settings of a write, from its options.
 #[derive(Debug, Clone)]
 pub(crate) struct Settings {
     extension: &'static str,
     compression: Compression,
-    millis: bool,
+    /// `Micros` when the data has no timestamps.
+    timestamps: StoredTimestamp,
     /// Whether the data has year-month intervals ([`to_stored`]).
     year_month: bool,
     /// The footer's Spark schema.
     row_metadata: Option<String>,
+    /// `datetimeRebaseModeInWrite`.
     rebase: Rebase,
+    /// `int96RebaseModeInWrite`.
+    int96_rebase: Rebase,
+    /// The session's time zone, for the footer of a legacy file.
+    time_zone: String,
     /// Whether the data has dates or timestamps (values to check).
     datetimes: bool,
     block_size: usize,
@@ -149,6 +204,10 @@ pub(crate) struct Settings {
 /// that does). Spark takes it as a write option too.
 pub(crate) const ANNOTATE_VARIANT: &str = "spark.sql.parquet.variant.annotateLogicalType.enabled";
 
+/// The write option, named by its session conf, of the time zone in a
+/// `LEGACY` file's footer (Spark has no option for it).
+pub(crate) const SESSION_TIME_ZONE: &str = "spark.sql.session.timeZone";
+
 fn int(o: &FormatOptions, name: &str, default: usize) -> usize {
     o.int(name)
         .and_then(|v| usize::try_from(v).ok())
@@ -161,8 +220,8 @@ impl Settings {
     ///
     /// # Errors
     /// `CODEC_NOT_AVAILABLE.WITH_AVAILABLE_CODECS_SUGGESTION` for an unknown
-    /// codec; `KRISHIV_UNSUPPORTED_FEATURE` for `lzo`, and for `INT96` output
-    /// or `LEGACY` rebasing when `schema` has values they would apply to.
+    /// codec; `KRISHIV_UNSUPPORTED_FEATURE` for `lzo`, and for a type
+    /// that has no Parquet form.
     pub(crate) fn new(schema: &Schema, o: &FormatOptions) -> FormatResult<Self> {
         let name = o
             .str("compression")
@@ -183,20 +242,11 @@ impl Settings {
             compression(codec).ok_or_else(|| unsupported(&format!("the {codec} Parquet codec")))?;
         let has =
             |f: fn(&DataType) -> bool| schema.fields().iter().any(|x| any_type(x.data_type(), f));
-        let millis = match o.str("outputTimestampType").unwrap_or("TIMESTAMP_MICROS") {
-            "INT96" if has(is_timestamp) => {
-                return Err(unsupported(
-                    "writing INT96 Parquet timestamps (spark.sql.parquet.outputTimestampType); \
-                     use TIMESTAMP_MICROS",
-                ));
-            }
-            "TIMESTAMP_MILLIS" => true,
-            _ => false,
-        };
-        let rebase = match o.str("datetimeRebaseModeInWrite").unwrap_or("CORRECTED") {
-            "EXCEPTION" => Rebase::Exception,
-            "LEGACY" => Rebase::Legacy,
-            _ => Rebase::Corrected,
+        let timestamps = match o.str("outputTimestampType").unwrap_or("TIMESTAMP_MICROS") {
+            _ if !has(is_timestamp) => StoredTimestamp::Micros,
+            "INT96" => StoredTimestamp::Int96,
+            "TIMESTAMP_MILLIS" => StoredTimestamp::Millis,
+            _ => StoredTimestamp::Micros,
         };
         let version = match o.str("parquet.writer.version").unwrap_or("v1") {
             "v2" | "PARQUET_2_0" => WriterVersion::PARQUET_2_0,
@@ -211,10 +261,12 @@ impl Settings {
         Ok(Self {
             extension,
             compression,
-            millis: millis && has(is_timestamp),
+            timestamps,
             year_month: has(is_year_month),
             row_metadata: intervals::row_metadata(schema),
-            rebase,
+            rebase: Rebase::of(o, "datetimeRebaseModeInWrite"),
+            int96_rebase: Rebase::of(o, "int96RebaseModeInWrite"),
+            time_zone: o.str(SESSION_TIME_ZONE).unwrap_or("UTC").to_owned(),
             datetimes: has(is_datetime),
             block_size: int(o, "parquet.block.size", 128 << 20),
             page_size: int(o, "parquet.page.size", 1 << 20),
@@ -229,17 +281,47 @@ impl Settings {
         self.extension
     }
 
+    /// Whether batches go through [`to_stored`].
+    fn converts(&self) -> bool {
+        self.timestamps != StoredTimestamp::Micros || self.year_month
+    }
+
+    /// Checks `batch` for values of another calendar than the file's.
+    fn check_calendar(&self, batch: &RecordBatch) -> FormatResult<()> {
+        const CONF: &str = "spark.sql.parquet.datetimeRebaseModeInWrite";
+        const INT96_CONF: &str = "spark.sql.parquet.int96RebaseModeInWrite";
+        if !self.datetimes {
+            return Ok(());
+        }
+        if self.timestamps != StoredTimestamp::Int96 {
+            return self
+                .rebase
+                .check(batch, calendar::Checked::All, "Parquet", CONF);
+        }
+        self.int96_rebase
+            .check(batch, calendar::Checked::Int96, "Parquet INT96", INT96_CONF)?;
+        self.rebase
+            .check(batch, calendar::Checked::NotInt96, "Parquet", CONF)
+    }
+
     /// arrow-rs's properties for these settings.
     fn properties(&self) -> WriterPropertiesBuilder {
         let mut kv = vec![KeyValue::new(
             "org.apache.spark.version".to_owned(),
             SPARK_FILE_VERSION.to_owned(),
         )];
+        // As Spark marks its files, whether or not they have such values.
+        let mut mark = |key: &str, value: &str| {
+            kv.push(KeyValue::new(key.to_owned(), value.to_owned()));
+        };
         if self.rebase == Rebase::Legacy {
-            kv.push(KeyValue::new(
-                "org.apache.spark.legacyDateTime".to_owned(),
-                String::new(),
-            ));
+            mark("org.apache.spark.legacyDateTime", "");
+        }
+        if self.int96_rebase == Rebase::Legacy {
+            mark("org.apache.spark.legacyINT96", "");
+        }
+        if [self.rebase, self.int96_rebase].contains(&Rebase::Legacy) {
+            mark("org.apache.spark.timeZone", &self.time_zone);
         }
         if let Some(json) = &self.row_metadata {
             kv.push(KeyValue::new(
@@ -318,27 +400,33 @@ fn any_type(t: &DataType, f: fn(&DataType) -> bool) -> bool {
 }
 
 /// `a` as it is stored, at any depth: year-month intervals as their `int`s
-/// and, with `millis`, timestamps (with a time zone) in milliseconds, rounded
-/// down as Spark does (`floorDiv`).
-fn to_stored(a: &ArrayRef, millis: bool) -> FormatResult<ArrayRef> {
+/// and timestamps (with a time zone) as `timestamps` says: in milliseconds,
+/// rounded down as Spark does (`floorDiv`), or as `INT96` values.
+fn to_stored(a: &ArrayRef, timestamps: StoredTimestamp) -> FormatResult<ArrayRef> {
     let bad = |e: arrow_schema::ArrowError| FormatError::WriteFailed(e.to_string());
-    let retyped = |f: &Field, t: &DataType| Arc::new(f.clone().with_data_type(t.clone()));
+    let retyped = |f: &Field, t: &DataType| Arc::new(int96::stored_field(f, t));
     Ok(match a.data_type() {
         DataType::Interval(IntervalUnit::YearMonth) => Arc::new(
             a.as_primitive::<IntervalYearMonthType>()
                 .reinterpret_cast::<Int32Type>(),
         ),
-        DataType::Timestamp(TimeUnit::Microsecond, Some(tz)) if millis => {
+        DataType::Timestamp(TimeUnit::Microsecond, Some(tz)) => {
             let micros = a.as_primitive::<TimestampMicrosecondType>();
-            let millis: TimestampMillisecondArray = micros.unary(|v| v.div_euclid(1000));
-            Arc::new(millis.with_timezone(Arc::clone(tz)))
+            match timestamps {
+                StoredTimestamp::Micros => Arc::clone(a),
+                StoredTimestamp::Millis => {
+                    let millis: TimestampMillisecondArray = micros.unary(|v| v.div_euclid(1000));
+                    Arc::new(millis.with_timezone(Arc::clone(tz)))
+                }
+                StoredTimestamp::Int96 => int96::to_int96(micros)?,
+            }
         }
         DataType::Struct(fields) => {
             let s = a.as_struct();
             let columns = s
                 .columns()
                 .iter()
-                .map(|c| to_stored(c, millis))
+                .map(|c| to_stored(c, timestamps))
                 .collect::<FormatResult<Vec<_>>>()?;
             let fields: Fields = fields
                 .iter()
@@ -349,7 +437,7 @@ fn to_stored(a: &ArrayRef, millis: bool) -> FormatResult<ArrayRef> {
         }
         DataType::List(f) => {
             let l = a.as_list::<i32>();
-            let values = to_stored(l.values(), millis)?;
+            let values = to_stored(l.values(), timestamps)?;
             let f = retyped(f, values.data_type());
             Arc::new(
                 ListArray::try_new(f, l.offsets().clone(), values, l.nulls().cloned())
@@ -358,7 +446,7 @@ fn to_stored(a: &ArrayRef, millis: bool) -> FormatResult<ArrayRef> {
         }
         DataType::LargeList(f) => {
             let l = a.as_list::<i64>();
-            let values = to_stored(l.values(), millis)?;
+            let values = to_stored(l.values(), timestamps)?;
             let f = retyped(f, values.data_type());
             Arc::new(
                 LargeListArray::try_new(f, l.offsets().clone(), values, l.nulls().cloned())
@@ -368,7 +456,7 @@ fn to_stored(a: &ArrayRef, millis: bool) -> FormatResult<ArrayRef> {
         DataType::Map(f, sorted) => {
             let m = a.as_map();
             let entries: ArrayRef = Arc::new(m.entries().clone());
-            let entries = to_stored(&entries, millis)?;
+            let entries = to_stored(&entries, timestamps)?;
             let f = retyped(f, entries.data_type());
             Arc::new(
                 MapArray::try_new(
@@ -395,6 +483,8 @@ pub(crate) struct ParquetEncoder {
     settings: Settings,
     options: FormatOptions,
     properties: WriterProperties,
+    /// The Parquet leaves the footer turns into `INT96` ([`int96`]).
+    int96: BTreeSet<usize>,
     /// The shredding of the file's VARIANT columns, if it has any. Until
     /// its sample is complete, `writer` is a placeholder with no rows.
     shredding: Option<shred::Shredding>,
@@ -409,16 +499,15 @@ impl ParquetEncoder {
         tweak: impl FnOnce(WriterPropertiesBuilder) -> WriterPropertiesBuilder,
     ) -> FormatResult<Self> {
         let settings = Settings::new(schema, o)?;
-        let schema = if settings.millis || settings.year_month {
+        let schema = if settings.converts() {
             let empty = RecordBatch::new_empty(Arc::clone(schema));
             let fields: Vec<Field> = schema
                 .fields()
                 .iter()
                 .zip(empty.columns())
                 .map(|(f, c)| {
-                    Ok(f.as_ref()
-                        .clone()
-                        .with_data_type(to_stored(c, settings.millis)?.data_type().clone()))
+                    let stored = to_stored(c, settings.timestamps)?;
+                    Ok(int96::stored_field(f, stored.data_type()))
                 })
                 .collect::<FormatResult<_>>()?;
             Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()))
@@ -428,7 +517,7 @@ impl ParquetEncoder {
         let spatial = super::geo::spatial_columns(&schema)?;
         let schema = super::geo::stored_schema(&schema, &spatial);
         let properties = tweak(settings.properties()).build();
-        let writer = writer(&schema, &schema, &settings, &spatial, &properties)?;
+        let (writer, int96) = writer(&schema, &schema, &settings, &spatial, &properties)?;
         Ok(Self {
             writer,
             shredding: shred::Shredding::new(&schema, o)?,
@@ -437,13 +526,14 @@ impl ParquetEncoder {
             settings,
             options: o.clone(),
             properties,
+            int96,
         })
     }
 
     /// Starts the file with `schema`, its variants shredded, and writes the
     /// rows held back for the inference.
     fn start(&mut self, schema: &SchemaRef, held: &[RecordBatch]) -> FormatResult<()> {
-        self.writer = writer(
+        (self.writer, self.int96) = writer(
             schema,
             &self.schema,
             &self.settings,
@@ -488,14 +578,14 @@ impl ParquetEncoder {
 
 /// The arrow-rs writer of a file whose batches have `schema`; `logical` is
 /// the same schema with its variants unshredded, which says what to
-/// annotate.
+/// annotate. Also returns the leaves that hold `INT96` values.
 fn writer(
     schema: &SchemaRef,
     logical: &SchemaRef,
     settings: &Settings,
     spatial: &[(usize, super::geo::Spatial)],
     properties: &WriterProperties,
-) -> FormatResult<ArrowWriter<Vec<u8>>> {
+) -> FormatResult<(ArrowWriter<Vec<u8>>, BTreeSet<usize>)> {
     // The footer keeps arrow-rs's Arrow schema next to the Parquet
     // types: other engines read the Parquet types, Krishiv's reader
     // also gets back what Parquet cannot say (extension tags).
@@ -509,7 +599,10 @@ fn writer(
             .fields()
             .iter()
             .any(|f| super::variant::holds_variant(f.data_type()));
-    if !spatial.is_empty() || annotate_variant {
+    let int96 = settings.timestamps == StoredTimestamp::Int96;
+    let mut marked = BTreeSet::new();
+    let mut properties = properties.clone();
+    if !spatial.is_empty() || annotate_variant || int96 {
         let descr = parquet::arrow::ArrowSchemaConverter::new()
             .with_coerce_types(properties.coerce_types())
             .convert(schema)
@@ -519,39 +612,22 @@ fn writer(
         } else {
             descr
         };
+        if int96 {
+            marked = int96::marked_leaves(schema, logical, &descr)?;
+            properties = int96::properties(&properties, schema, &descr, &marked);
+            options = options.with_skip_arrow_metadata(true);
+        }
         options = options.with_parquet_schema(super::geo::annotate(descr, spatial)?);
     }
-    let options = options.with_properties(properties.clone());
+    let options = options.with_properties(properties);
     ArrowWriter::try_new_with_options(Vec::new(), Arc::clone(schema), options)
+        .map(|w| (w, marked))
         .map_err(|e| FormatError::WriteFailed(e.to_string()))
 }
 
 impl Encoder for ParquetEncoder {
     fn write(&mut self, batch: &RecordBatch) -> FormatResult<()> {
-        match self.settings.rebase {
-            _ if !self.settings.datetimes => {}
-            Rebase::Corrected => {}
-            Rebase::Exception => {
-                if batch.columns().iter().any(calendar::ancient) {
-                    return Err(FormatError::Other(
-                        InconsistentBehaviorCrossVersionWriteAncientDatetime {
-                            format: "Parquet".to_owned(),
-                            config: "\"spark.sql.parquet.datetimeRebaseModeInWrite\"".to_owned(),
-                        }
-                        .into(),
-                    ));
-                }
-            }
-            Rebase::Legacy => {
-                if batch.columns().iter().any(calendar::ancient) {
-                    return Err(unsupported(
-                        "rebasing Parquet dates before 1582-10-15 or timestamps before \
-                         1900-01-01 to the legacy hybrid calendar \
-                         (spark.sql.parquet.datetimeRebaseModeInWrite=LEGACY)",
-                    ));
-                }
-            }
-        }
+        self.settings.check_calendar(batch)?;
         let stored;
         let batch = if self.spatial.is_empty() {
             batch
@@ -560,11 +636,11 @@ impl Encoder for ParquetEncoder {
             &stored
         };
         let converted;
-        let batch = if self.settings.millis || self.settings.year_month {
+        let batch = if self.settings.converts() {
             let columns = batch
                 .columns()
                 .iter()
-                .map(|c| to_stored(c, self.settings.millis))
+                .map(|c| to_stored(c, self.settings.timestamps))
                 .collect::<FormatResult<_>>()?;
             converted = RecordBatch::try_new(Arc::clone(&self.schema), columns)
                 .map_err(|e| FormatError::WriteFailed(e.to_string()))?;
@@ -605,16 +681,21 @@ impl Encoder for ParquetEncoder {
 
     fn finish(mut self: Box<Self>) -> FormatResult<WrittenFile> {
         self.end_sample()?;
-        let meta = self
+        let mut meta = self
             .writer
             .finish()
             .map_err(|e| FormatError::WriteFailed(e.to_string()))?;
-        let size = self.writer.bytes_written() as u64;
-        let tail = Bytes::from(std::mem::take(self.writer.inner_mut()));
+        let mut size = self.writer.bytes_written();
+        let mut tail = std::mem::take(self.writer.inner_mut());
+        if !self.int96.is_empty() {
+            let drained = size.saturating_sub(tail.len());
+            meta = int96::finish(&mut tail, &meta, &self.int96)?;
+            size = drained + tail.len();
+        }
         // Our own footer: a failure to describe it is a write failure.
-        let described = ParquetFormat::describe(&Arc::new(meta), size, &self.options)
+        let described = ParquetFormat::describe(&Arc::new(meta), size as u64, &self.options)
             .map_err(|e| FormatError::WriteFailed(e.to_string()))?;
-        Ok(WrittenFile::new(tail, described.statistics()))
+        Ok(WrittenFile::new(Bytes::from(tail), described.statistics()))
     }
 
     fn buffered_bytes(&self) -> usize {

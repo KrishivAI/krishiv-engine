@@ -87,11 +87,7 @@ fn every_file_format_counts_with_no_column() {
         } else {
             s.table("t")
         };
-        if let Err(e) = block_on(frame.write().format(format).save(&path)) {
-            // The engine does not write ORC; nothing else may fail.
-            assert_eq!(format, "orc", "{e:?}");
-            continue;
-        }
+        block_on(frame.write().format(format).save(&path)).unwrap();
         let n = block_on(s.read().format(format).load([path.as_str()]).count());
         assert_eq!(n.unwrap(), 4, "{format}");
     }

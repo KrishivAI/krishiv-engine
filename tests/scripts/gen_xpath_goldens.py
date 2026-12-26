@@ -95,12 +95,73 @@ DOCUMENT_PATHS = [
 ]  # fmt: skip
 
 
+# DTD attribute types, IDs, entity line endings, namespace declarations, the XML declaration and which name
+# tests compare the whole name: each document with the paths that tell them apart.
+TYPES = (
+    "<!DOCTYPE a [<!ATTLIST b t NMTOKENS #IMPLIED c CDATA #IMPLIED e (u|v) #IMPLIED f NMTOKEN ' d  e '>]>"
+    '<a><b t="  x   y  " c="  x   y  " e=" u " /><b t="&#9;p &#32;&#32;q"/></a>'
+)
+FIRST_DECLARATION = (
+    "<!DOCTYPE a [<!ATTLIST a p CDATA #IMPLIED q NMTOKENS #IMPLIED r CDATA ' f  g '>"
+    "<!ATTLIST a p NMTOKENS ' d  e ' q CDATA ' d  e ' r NMTOKENS ' d  e '>]><a/>"
+)
+IDS = (
+    "<!DOCTYPE a [<!ATTLIST b k ID #IMPLIED><!ATTLIST c k CDATA #IMPLIED><!ATTLIST c k ID #IMPLIED>"
+    "<!ATTLIST d k ID 'dflt'>]>"
+    '<a><b k=" x ">A</b><b k="x">B</b><b k="">C</b><b k="y z">D</b><c k="w">E</c><d>F</d>'
+    "<r>x dflt x</r><r>w</r></a>"
+)
+NAMESPACED = '<r><p:x xmlns:p="u" p:k="1"><y/></p:x></r>'
+FOLLOW_UPS = [
+    (TYPES, ["a/b[1]/@t", "a/b[1]/@c", "a/b[1]/@e", "a/b[1]/@f", "a/b[2]/@t"]),
+    (FIRST_DECLARATION, ["concat('[', a/@p, '][', a/@q, '][', a/@r, ']')"]),
+    ("<!DOCTYPE a [<!ATTLIST a p BOGUS #IMPLIED>]><a/>", ["a"]),
+    ("<!DOCTYPE a [<!ATTLIST a p cdata #IMPLIED>]><a/>", ["a"]),
+    ("<!DOCTYPE a [<!ATTLIST a p (u|v #IMPLIED>]><a/>", ["a"]),
+    ("<!DOCTYPE a [<!ATTLIST a p NOTATION u #IMPLIED>]><a/>", ["a"]),
+    (IDS, [
+        "id('x')", "count(id('x x'))", "count(id(''))", "count(id('y'))", "count(id('z'))",
+        "name(id('dflt'))", "count(id('w'))", "id(a/r)", "id(a/r[1])", "name(id('x')/..)", "count(id(1))",
+    ]),
+    ("<a><b k='x'/></a>", ["count(id('x'))"]),
+    ('<!DOCTYPE a [<!ENTITY e "p\r\nq\rr">]><a b="&e;">&e;</a>', ["a", "a/@b"]),
+    ('<!DOCTYPE a [<!ENTITY e "p&#13;&#10;q">]><a b="&e;">&e;</a>', ["a", "a/@b"]),
+    ('<a xmlns:xml="u"/>', ["count(a/namespace::*)"]),
+    ('<a xmlns:xmlns="u"/>', ["count(a/namespace::*)"]),
+    ('<a xmlns=""/>', ["count(a/namespace::*)", "count(a/@*)"]),
+    ('<a xmlns="u"><b xmlns=""/></a>', ["count(a/b/namespace::*)"]),
+    ('<a xmlns:p="u"><b xmlns:p=""/></a>', ["count(a/b/namespace::*)", "string(a/b/namespace::p)"]),
+    ("<?xml version='1.1' encoding=\"a b\" standalone = 'no' ?><a>t</a>", ["a"]),
+    ('<?xml version="2.0"?><a/>', ["a"]),
+    ('<?xml version="1.0" standalone="maybe"?><a/>', ["a"]),
+    ('<?xml version="1.0" standalone="yes" encoding="UTF-8"?><a/>', ["a"]),
+    ('<?xml encoding="UTF-8" version="1.0"?><a/>', ["a"]),
+    ('<?xml version="1.0"encoding="UTF-8"?><a/>', ["a"]),
+    ('<?xml version="1.0" other="1"?><a/>', ["a"]),
+    ("<?xml?><a/>", ["a"]),
+    ('<?XML version="1.0"?><a/>', ["a"]),
+    (NAMESPACED, [
+        "count(//x)", "count(/descendant::x)", "count(/descendant-or-self::x)",
+        "count(/descendant-or-self::node()/x)", "count(.//x)", "count(./descendant::x)",
+        "count(self::node()/descendant::x)", "count(descendant-or-self::node()/x)",
+        "count(descendant-or-self::node()/descendant-or-self::node()/x)", "count(descendant::x)",
+        "count(descendant-or-self::x)", "count(/.//x)", "count(//r//x)", "count(r//x)", "count(//*/x)",
+        "count(.//.//x)", "count(//descendant::x)", "count(/descendant-or-self::node()/descendant::x)",
+        "count(//x/y)", "count(//x/..)", "sum(//x/@k)", "count(//x[@k])", "count(//x[y])",
+        "count(//x[true()])", "count(//x[string-length('a')])", "count(//x[count(y)])", "count(//x[y[1]])",
+        "count(//x[1])", "count(//x[1+0])", "count(//x[last()])", "count(//x[position()>0])",
+        "count(//x[y][1])", "count(r[.//x])", "count((//x))", "count((//x)[1])",
+    ]),
+]  # fmt: skip
+
+
 def cases() -> list[tuple[str | None, str]]:
     out: list[tuple[str | None, str]] = [(BOOKS, p) for p in BOOK_PATHS]
     for text in NUMBERS:
         xml = f"<a>{text}</a>"
         out += [(xml, "a"), (xml, "number(a)"), (xml, "string(number(a))")]
     out += [(d, p) for d in DOCUMENTS for p in DOCUMENT_PATHS]
+    out += [(d, p) for d, paths in FOLLOW_UPS for p in paths]
     out += [(None, "a"), ("<a/>", ""), ("", ""), ("<a>", ""), ("", "r[")]
     return out
 

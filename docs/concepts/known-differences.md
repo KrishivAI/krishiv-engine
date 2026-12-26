@@ -235,7 +235,6 @@ Flight SQL clients, and servers log them as a user's error.
 
 - `spark.jars`, `spark.jars.packages`, `spark.jars.excludes`, `spark.jars.ivy` and `spark.archives` set on a session
   warn "has no effect: Krishiv loads no JARs, packages or archives."; Spark loads them.
-- `read.orc` and `write.orc` raise `KRISHIV_UNSUPPORTED_FEATURE` before the path is read; Spark reads and writes ORC.
 - `krishiv.connect.sparkProfile` in `start_local` pins the Spark version profile of the local server's base session
   (and so the `spark.sql.ansi.enabled` default); Spark has no such key.
 
@@ -776,10 +775,9 @@ matched to the entry: queries over it read the files (same rows, no cache), wher
 
 `INSERT INTO` and `INSERT OVERWRITE` write into a temporary view over files, as in Spark: one made with
 `CREATE TEMPORARY VIEW v USING parquet OPTIONS (path '..')`, or `spark.read.parquet(p).createOrReplaceTempView("v")`.
-Parquet, CSV, JSON and text are written. The view must read exactly one folder, and a view over a query, a table or
+Parquet, ORC, CSV, JSON and text are written. The view must read exactly one folder, and a view over a query, a table or
 any other DataFrame is refused as in Spark. The differences:
 
-- **ORC.** Krishiv writes no ORC, so an insert into a view over ORC files is refused.
 - **`DELETE` on a view that is not one whole table.** For a view of files, or one with a filter, a join or other
   columns than the table's, Spark 4.2 fails with an internal error; Krishiv refuses it with
   `EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE`.

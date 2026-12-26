@@ -146,37 +146,52 @@ pub(super) fn holds_interval(t: &DataType) -> bool {
 /// the counts differ (not expected), only top-level `INT64` columns are
 /// retyped.
 pub(super) fn nanos_as_long(fields: Vec<FieldRef>, descr: &SchemaDescriptor) -> Vec<FieldRef> {
-    let leaves: usize = fields.iter().map(|f| leaf_count(f.data_type())).sum();
-    if leaves != descr.num_columns() {
-        return fields
-            .into_iter()
-            .map(|f| {
-                let top_int64 = descr.columns().iter().any(|c| {
-                    c.path().parts().len() == 1
-                        && c.path().parts()[0] == *f.name()
-                        && c.physical_type() == PhysicalType::INT64
-                });
-                match f.data_type() {
-                    DataType::Timestamp(TimeUnit::Nanosecond, _) if top_int64 => {
-                        Arc::new(f.as_ref().clone().with_data_type(DataType::Int64))
-                    }
-                    _ => f,
-                }
-            })
-            .collect();
+    let retyped = retype_leaves(&fields, descr, |t, physical| match t {
+        DataType::Timestamp(TimeUnit::Nanosecond, _) if physical == PhysicalType::INT64 => {
+            Some(DataType::Int64)
+        }
+        _ => None,
+    });
+    if let Some(retyped) = retyped {
+        return retyped;
     }
-    let mut next = 0;
     fields
         .into_iter()
         .map(|f| {
-            let t = longs(f.data_type(), descr, &mut next);
-            if t == *f.data_type() {
-                f
-            } else {
-                Arc::new(f.as_ref().clone().with_data_type(t))
+            let top_int64 = descr.columns().iter().any(|c| {
+                c.path().parts().len() == 1
+                    && c.path().parts()[0] == *f.name()
+                    && c.physical_type() == PhysicalType::INT64
+            });
+            match f.data_type() {
+                DataType::Timestamp(TimeUnit::Nanosecond, _) if top_int64 => {
+                    Arc::new(f.as_ref().clone().with_data_type(DataType::Int64))
+                }
+                _ => f,
             }
         })
         .collect()
+}
+
+/// `fields` with each leaf type replaced by what `retype` returns for it and
+/// its own Parquet column's physical type: the Arrow leaves are the file's
+/// columns in the same depth-first order. `None` when the counts differ.
+pub(super) fn retype_leaves(
+    fields: &[FieldRef],
+    descr: &SchemaDescriptor,
+    retype: impl Fn(&DataType, PhysicalType) -> Option<DataType>,
+) -> Option<Vec<FieldRef>> {
+    let leaves: usize = fields.iter().map(|f| leaf_count(f.data_type())).sum();
+    if leaves != descr.num_columns() {
+        return None;
+    }
+    let mut next = 0;
+    Some(
+        fields
+            .iter()
+            .map(|f| retype_field(f, descr, &mut next, &retype))
+            .collect(),
+    )
 }
 
 /// The number of leaf columns of `t` (a struct of no fields has none).
@@ -190,31 +205,34 @@ fn leaf_count(t: &DataType) -> usize {
     }
 }
 
-/// `t` with its `INT64` nanosecond leaves `bigint`; `next` is the index of
-/// `t`'s first leaf column in `descr`, advanced past `t`.
-fn longs(t: &DataType, descr: &SchemaDescriptor, next: &mut usize) -> DataType {
-    let mut field = |f: &FieldRef| {
-        Arc::new(
-            f.as_ref()
-                .clone()
-                .with_data_type(longs(f.data_type(), descr, next)),
-        )
-    };
-    match t {
-        DataType::Struct(c) => DataType::Struct(c.iter().map(&mut field).collect()),
-        DataType::List(e) => DataType::List(field(e)),
-        DataType::LargeList(e) => DataType::LargeList(field(e)),
-        DataType::Map(e, sorted) => DataType::Map(field(e), *sorted),
+/// `field` with its leaves retyped; `next` is the index of its first leaf
+/// column in `descr`, advanced past the field.
+fn retype_field(
+    field: &FieldRef,
+    descr: &SchemaDescriptor,
+    next: &mut usize,
+    retype: &impl Fn(&DataType, PhysicalType) -> Option<DataType>,
+) -> FieldRef {
+    let mut child = |f: &FieldRef| retype_field(f, descr, next, retype);
+    let dt = match field.data_type() {
+        DataType::Struct(c) => DataType::Struct(c.iter().map(&mut child).collect()),
+        DataType::List(e) => DataType::List(child(e)),
+        DataType::LargeList(e) => DataType::LargeList(child(e)),
+        DataType::Map(e, sorted) => DataType::Map(child(e), *sorted),
         t => {
-            let int64 = *next < descr.num_columns()
-                && descr.column(*next).physical_type() == PhysicalType::INT64;
+            let physical =
+                (*next < descr.num_columns()).then(|| descr.column(*next).physical_type());
             *next = next.saturating_add(1);
-            match t {
-                DataType::Timestamp(TimeUnit::Nanosecond, _) if int64 => DataType::Int64,
-                t => t.clone(),
+            match physical.and_then(|p| retype(t, p)) {
+                Some(t) => t,
+                None => return Arc::clone(field),
             }
         }
+    };
+    if dt == *field.data_type() {
+        return Arc::clone(field);
     }
+    Arc::new(field.as_ref().clone().with_data_type(dt))
 }
 
 /// Whether `t` is or holds a nanosecond timestamp.

@@ -334,11 +334,9 @@ def test_reader_table_and_text(spark: SparkSession, df, tmp_path) -> None:
     assert spark.read.text(str(path), wholetext=True).collect() == [Row(value="one\ntwo\n")]
 
 
-def test_orc_reads_and_unsupported_writers(spark: SparkSession, df, tmp_path) -> None:
-    # S2-3: a named refusal (whatever the path), not an AttributeError.
-    refused = r"KRISHIV_UNSUPPORTED_FEATURE.*orc"
-    with pytest.raises(errors.UnsupportedOperationException, match=refused):
-        df.write.orc(str(tmp_path / "o"))
+def test_orc_reads_and_writes_and_unsupported_writers(spark: SparkSession, df, tmp_path) -> None:
+    df.write.orc(str(tmp_path / "o"))
+    assert spark.read.orc(str(tmp_path / "o")).count() == df.count()
     # ORC reads (F7): the Spark 4.2.0 fixture file has 64 rows.
     orc = Path(__file__).resolve().parents[2] / "tests/fixtures/orc/spark-4.2.0/zstd.orc"
     assert spark.read.orc(str(orc)).count() == 64

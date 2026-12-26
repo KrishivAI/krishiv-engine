@@ -17,7 +17,6 @@ use serde_json::Value;
 
 /// Cases that must still differ, as (Spark versions, case or `*` and its ending, why).
 const KNOWN_GAPS: &[(&[&str], &str, &str)] = &[
-    (ALL, "into_orc", "Krishiv does not write ORC"),
     (
         ALL,
         "*_replace_on",

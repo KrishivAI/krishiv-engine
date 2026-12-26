@@ -391,12 +391,15 @@ fn unknown_format_fails_with_unsupported_feature() {
     let dir = tempfile::tempdir().unwrap();
     let s = session();
     // A Spark built-in source without an implementation, through `format`.
-    let path = out(&dir, "orc");
-    let err = block_on(s.table("people").write().format("orc").save(&path)).unwrap_err();
+    let path = out(&dir, "libsvm");
+    let err = block_on(s.table("people").write().format("libsvm").save(&path)).unwrap_err();
     assert_eq!(err.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
-    assert!(err.to_string().contains("writing the orc format"), "{err}");
+    assert!(
+        err.to_string().contains("writing the libsvm format"),
+        "{err}"
+    );
     // The failed write leaves nothing behind.
-    assert!(!dir.path().join("orc").exists());
+    assert!(!dir.path().join("libsvm").exists());
 }
 
 #[test]

@@ -441,6 +441,7 @@ impl Expander<'_> {
                 };
                 #[cfg(not(feature = "delta"))]
                 let definition = Arc::clone(definition);
+                let definition = crate::read_files_call::rewrite_calls(&definition)?;
                 self.path.push(key);
                 // A view's definitions are its own: outer `WITH` names do not
                 // reach into it.
@@ -851,6 +852,7 @@ impl Expander<'_> {
         // Its `table_changes` calls are the reads they stand for before they are qualified.
         #[cfg(feature = "delta")]
         let text = crate::delta::rewrite_table_changes(&text, &parser)?;
+        let text = crate::read_files_call::rewrite_calls(&text)?;
         let name = vec![
             CATALOG.to_owned(),
             namespace.to_owned(),

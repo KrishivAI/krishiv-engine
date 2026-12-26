@@ -94,6 +94,16 @@ const VARIANTS: &[(&str, &[(&str, &str)])] = &[
         &[("outputTimestampType", "TIMESTAMP_MILLIS")],
     ),
     ("nested_small_groups", &[("parquet.block.size", "4096")]),
+    ("int96", &[("outputTimestampType", "INT96")]),
+    (
+        "int96_v2",
+        &[
+            ("outputTimestampType", "INT96"),
+            ("parquet.writer.version", "v2"),
+            ("parquet.enable.dictionary", "false"),
+        ],
+    ),
+    ("nested_int96", &[("outputTimestampType", "INT96")]),
 ];
 
 /// The source rows `variant` is written from.
@@ -922,7 +932,7 @@ fn json_file(name: &str) -> Value {
 /// Files DuckDB 1.4 cannot read, as it cannot read Spark 4.2's with the same
 /// settings: the Hadoop-framed LZ4 codec, and `DELTA_BYTE_ARRAY` (data page
 /// v2 without dictionary) on fixed-length decimals.
-const DUCKDB_UNREADABLE: &[&str] = &["lz4", "v2", "nested_v2"];
+const DUCKDB_UNREADABLE: &[&str] = &["lz4", "v2", "nested_v2", "int96_v2"];
 
 /// The Spark 4.2 types of the columns (what `reads.json` must report).
 const NESTED_SPARK_TYPES: &str = "struct<id:int,li:array<int>,ls:array<struct<a:int,b:string>>,\

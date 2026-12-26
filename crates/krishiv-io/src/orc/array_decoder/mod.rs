@@ -74,9 +74,10 @@ mod list;
 mod map;
 mod string;
 mod struct_decoder;
-mod timestamp;
+pub(crate) mod timestamp;
 mod union;
 
+use budget::Ceiling;
 pub(crate) use budget::{BatchBytes, next_rows};
 
 pub(crate) trait ArrayBatchDecoder: Send {
@@ -377,9 +378,8 @@ pub(crate) struct NaiveStripeDecoder {
     /// the last batch took ([`budget::next_rows`]).
     rows: usize,
     /// Krishiv: the most rows a batch of this stripe asks for: `batch_size`, lowered to the
-    /// rows a batch was cut to, so a stripe is read again at most log2(`batch_size`) times
-    /// (review of d53ccab35, finding 2).
-    ceiling: usize,
+    /// rows a batch was cut to and raised again as batches fit ([`budget::Ceiling`]).
+    ceiling: Ceiling,
     /// Krishiv: how many times a batch of this stripe was read again in fewer rows.
     rereads: usize,
     number_of_rows: usize,
@@ -637,7 +637,7 @@ impl NaiveStripeDecoder {
             }
         }
         if rows > 0 {
-            self.rows = bytes.next_rows(bytes.batch().div_ceil(rows), self.ceiling);
+            self.rows = bytes.next_rows(bytes.batch().div_ceil(rows), self.ceiling.rows());
         }
 
         Ok(fields)
@@ -703,7 +703,7 @@ impl NaiveStripeDecoder {
             index: 0,
             batch_size,
             rows: batch_size,
-            ceiling: batch_size,
+            ceiling: Ceiling::new(batch_size),
             rereads: 0,
             number_of_rows,
             row_selection,
@@ -715,8 +715,12 @@ impl NaiveStripeDecoder {
 
     /// Krishiv: read the first batch as `rows` rows (at most the batch size), as a caller that
     /// expects large rows estimates; later batches follow the bytes per row they measure.
+    /// Fewer when the entries of the stripe's dictionaries, already read, are large: a dictionary
+    /// stores a value once however many rows repeat it, so the file's size does not show it.
     pub(crate) fn with_first_rows(mut self, rows: usize) -> Self {
-        self.rows = rows.clamp(1, self.batch_size.max(1));
+        let bytes = self.stripe.bytes();
+        let fit = bytes.next_rows(bytes.entry_bytes(), self.batch_size);
+        self.rows = rows.clamp(1, fit);
         self
     }
 
@@ -737,9 +741,9 @@ impl NaiveStripeDecoder {
     /// again at its first row (the failed one left the column streams out of step), until it
     /// fits or is one row: the rows are picked from the bytes the last batch took, and well
     /// compressed or skewed rows can take far more (review of 2b3592bf9, finding 1). The rows
-    /// a batch was cut to are the most any later batch of the stripe asks for, so the stripe is
-    /// read again at most log2(`batch_size`) times however its rows turn (review of d53ccab35,
-    /// finding 2).
+    /// a batch was cut to bound the next batches, and the bound rises slowly while they fit
+    /// ([`budget::Ceiling`]), so a stripe whose rows keep turning is not read again at each turn
+    /// (review of d53ccab35, finding 2).
     fn decode_fitting(&mut self, rows: usize) -> Result<(usize, Option<RecordBatch>)> {
         let mut rows = rows;
         loop {
@@ -747,13 +751,17 @@ impl NaiveStripeDecoder {
                 Err(error::OrcError::BatchTooLarge { .. }) if rows > 1 => {
                     self.rebuild_at(self.index)?;
                     rows /= 2;
-                    self.ceiling = self.ceiling.min(rows);
+                    self.ceiling.cut(rows);
                     self.rereads += 1;
                 }
                 Err(error::OrcError::BatchTooLarge { bytes, limit }) => {
                     return error::RowTooLargeSnafu { bytes, limit }.fail();
                 }
-                other => return other.map(|record| (rows, record)),
+                Ok(record) => {
+                    self.ceiling.fit();
+                    return Ok((rows, record));
+                }
+                Err(e) => return Err(e),
             }
         }
     }
@@ -925,10 +933,10 @@ mod stripe_tests {
         assert!(d.next().is_none());
     }
 
-    /// A stripe whose rows turn long four times is cut at most log2(batch rows) times: the rows
-    /// a batch was cut to hold for the rest of the stripe (review of d53ccab35, finding 2).
+    /// A stripe whose rows turn long four times returns every row, and is read again at most
+    /// log2(batch rows) times per turn (review of d53ccab35, finding 2).
     #[test]
-    fn a_cut_holds_for_the_rest_of_the_stripe() {
+    fn a_stripe_whose_rows_turn_is_read_again_a_few_times() {
         let want = rows(decoder(TURNS, 1, None));
         let mut d = limited(TURNS, 1024, 256 << 10);
         let mut got = 0;
@@ -936,7 +944,7 @@ mod stripe_tests {
             got += batch.unwrap().num_rows();
         }
         assert_eq!(got, want.len());
-        assert!((1..=10).contains(&d.rereads()), "{} re-reads", d.rereads());
+        assert!((1..=40).contains(&d.rereads()), "{} re-reads", d.rereads());
     }
 
     /// A dictionary is held at its bytes, not its buffers' capacity: one just over half the

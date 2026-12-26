@@ -28,11 +28,8 @@ use crate::orc::{
 };
 
 use super::{NInt, SHORT_REPEAT_MIN_LENGTH};
-#[cfg(test)]
 use crate::orc::encoding::integer::rle_v2::EncodingType;
-#[cfg(test)]
 use bytes::BufMut;
-#[cfg(test)]
 use bytes::BytesMut;
 
 pub(crate) fn read_short_repeat_values<N: NInt, R: Read, S: EncodingSign>(
@@ -71,10 +68,9 @@ pub(crate) fn read_short_repeat_values<N: NInt, R: Read, S: EncodingSign>(
     Ok(())
 }
 
-#[cfg(test)]
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+    reason = "ORC encoder forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
 )]
 pub(crate) fn write_short_repeat<N: NInt, S: EncodingSign>(
     writer: &mut BytesMut,

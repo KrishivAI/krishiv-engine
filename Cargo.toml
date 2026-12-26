@@ -123,6 +123,8 @@ apache-avro = { version = "=0.22.0", default-features = false, features = ["bzip
 # Excel workbooks (IO-XL): .xlsx/.xlsm/.xls cell values in pure Rust (MIT), no
 # Office or LibreOffice; macros are never run (calamine does not execute them).
 calamine = { version = "=0.40.0", default-features = false }
+# Writes `.xlsx` workbooks (IO-XL); adds nothing but `zip`, pinned below.
+rust_xlsxwriter = { version = "=0.107.0", default-features = false }
 # The container of .xls files (MIT), already in the tree through calamine, which opens them with it: the reader counts a
 # workbook's cells before calamine parses them (`krishiv-io` `excel/xls_cost.rs`). Keep calamine's version.
 cfb = { version = "=0.17.0", default-features = false }

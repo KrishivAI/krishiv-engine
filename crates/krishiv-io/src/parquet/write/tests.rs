@@ -10,8 +10,8 @@ use arrow_array::builder::{ListBuilder, TimestampMicrosecondBuilder};
 use arrow_array::cast::AsArray;
 use arrow_array::types::{TimestampMicrosecondType, TimestampMillisecondType};
 use arrow_array::{
-    Array, ArrayRef, Date32Array, Int32Array, Int64Array, MapArray, RecordBatch, StringArray,
-    StructArray, TimestampMicrosecondArray,
+    Array, ArrayRef, Date32Array, FixedSizeBinaryArray, FixedSizeListArray, Int32Array, Int64Array,
+    ListArray, MapArray, RecordBatch, StringArray, StructArray, TimestampMicrosecondArray,
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef, TimeUnit};
@@ -300,14 +300,438 @@ fn millisecond_timestamps_round_down_at_any_depth() {
     );
 }
 
+/// What Spark writes for `INT96`, by version
+/// (`tests/scripts/gen_parquet_int96_write.py`).
+fn int96_golden(version: &str) -> serde_json::Value {
+    let path = format!(
+        "{}/../../tests/fixtures/spark-{version}/parquet-int96-write.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// The 12 stored bytes of each `INT96` value of leaf `column`, in hex.
+fn int96_hex(file: &Bytes, column: usize) -> Vec<String> {
+    use parquet::column::reader::ColumnReader;
+    let reader = SerializedFileReader::new(file.clone()).unwrap();
+    let mut out = Vec::new();
+    for g in 0..reader.num_row_groups() {
+        let group = reader.get_row_group(g).unwrap();
+        let ColumnReader::Int96ColumnReader(mut r) = group.get_column_reader(column).unwrap()
+        else {
+            panic!("leaf {column} is not INT96");
+        };
+        let (mut def, mut rep, mut values) = (Vec::new(), Vec::new(), Vec::new());
+        r.read_records(usize::MAX, Some(&mut def), Some(&mut rep), &mut values)
+            .unwrap();
+        for v in values {
+            let bytes = v.data().iter().flat_map(|w| w.to_le_bytes());
+            out.push(bytes.map(|b| format!("{b:02x}")).collect());
+        }
+    }
+    out
+}
+
+/// The footer's value for `key`.
+fn footer_value(file: &Bytes, key: &str) -> Option<String> {
+    let reader = SerializedFileReader::new(file.clone()).unwrap();
+    let kv = reader.metadata().file_metadata().key_value_metadata()?;
+    kv.iter().find(|e| e.key == key)?.value.clone()
+}
+
+/// The timestamp column of [`temporal`] alone.
+fn instants(values: &[Option<i64>]) -> RecordBatch {
+    temporal(values).project(&[0]).unwrap()
+}
+
 #[test]
-fn int96_output_is_refused_only_for_timestamps() {
-    let o = options(&[("outputTimestampType", "int96")]);
-    let e = encoder(&temporal(&[Some(1)]).schema(), &o).err().unwrap();
-    assert_eq!(class(&e), ErrorClass::KrishivUnsupportedFeature);
-    assert!(e.to_string().contains("INT96"), "{e}");
-    // Without timestamps the setting does not matter (as in Spark).
-    assert!(write(&[ids(3)], &o).is_ok());
+fn int96_values_are_the_bytes_spark_writes() {
+    for version in ["3.5.9", "4.2.0"] {
+        let golden = int96_golden(version);
+        let rows = golden["values"].as_array().unwrap();
+        let (mut written, mut refused) = (0, 0);
+        for row in rows {
+            let mode = row["mode"].as_str().unwrap();
+            let micros = row["micros"].as_i64().unwrap();
+            let zone = row["zone"].as_str().unwrap();
+            let o = options(&[
+                ("outputTimestampType", "INT96"),
+                ("int96RebaseModeInWrite", mode),
+                // INT96 columns do not follow the other mode.
+                ("datetimeRebaseModeInWrite", "EXCEPTION"),
+            ]);
+            let result = write(&[instants(&[Some(micros)])], &o);
+            if mode == "LEGACY" && micros < SWITCH {
+                // Not rebased yet: refused, never written wrong.
+                let e = result.unwrap_err();
+                assert_eq!(class(&e), ErrorClass::KrishivUnsupportedFeature, "{row}");
+                refused += 1;
+            } else if let Some(hex) = row["hex"].as_str() {
+                assert_eq!(
+                    int96_hex(&result.unwrap(), 0),
+                    [hex],
+                    "{version} {zone} {row}"
+                );
+                written += 1;
+            } else {
+                let e = result.unwrap_err();
+                assert_eq!(
+                    class(&e),
+                    ErrorClass::InconsistentBehaviorCrossVersionWriteAncientDatetime,
+                    "{row}"
+                );
+                assert!(e.to_string().contains("int96RebaseModeInWrite"), "{e}");
+                assert!(e.to_string().contains("Parquet INT96"), "{e}");
+                refused += 1;
+            }
+        }
+        assert!(
+            written > 30 && refused > 10,
+            "{version}: {written} {refused}"
+        );
+    }
+}
+
+#[test]
+fn int96_columns_at_any_depth_read_back() {
+    let values = [Some(1), None, Some(SWITCH), Some(-1), Some(1), Some(1)];
+    let batch = temporal(&values);
+    for kv in [
+        vec![],
+        vec![("parquet.writer.version", "v2"), ("compression", "zstd")],
+        vec![("parquet.enable.dictionary", "false")],
+        // Several row groups: the encoder drains between them.
+        vec![("parquet.block.size", "1")],
+    ] {
+        let mut kv = kv;
+        kv.push(("outputTimestampType", "INT96"));
+        let file = write(&[batch.clone(), batch.clone()], &options(&kv)).unwrap();
+        let reader = SerializedFileReader::new(file.clone()).unwrap();
+        let descr = reader.metadata().file_metadata().schema_descr_ptr();
+        let mut int96 = 0;
+        for i in 0..descr.num_columns() {
+            let c = descr.column(i);
+            if c.physical_type() != parquet::basic::Type::INT96 {
+                continue;
+            }
+            int96 += 1;
+            assert_eq!(c.logical_type_ref(), None, "{}", c.path());
+            let expected: Vec<String> = int96_hex(
+                &write(
+                    &[instants(&values)],
+                    &options(&[("outputTimestampType", "INT96")]),
+                )
+                .unwrap(),
+                0,
+            );
+            assert_eq!(
+                int96_hex(&file, i),
+                [expected.clone(), expected].concat(),
+                "{}",
+                c.path()
+            );
+            for g in reader.metadata().row_groups() {
+                let chunk = g.column(i);
+                assert_eq!(chunk.column_type(), parquet::basic::Type::INT96);
+                let stats = chunk.statistics().unwrap();
+                assert!(stats.null_count_opt().is_some());
+                assert!(stats.min_bytes_opt().is_none() && stats.max_bytes_opt().is_none());
+                assert!(chunk.column_index_offset().is_none(), "{}", c.path());
+                assert!(chunk.offset_index_offset().is_some(), "{}", c.path());
+            }
+        }
+        // The column, the struct child, the list element and the map value;
+        // timestamp_ntz stays INT64.
+        assert_eq!(int96, 4, "{kv:?}");
+        // The Arrow schema of the footer has the timestamps' own type and no
+        // trace of the detour.
+        let back = read(&file);
+        assert_eq!(back[0].schema().fields(), batch.schema().fields(), "{kv:?}");
+        let back = arrow_select::concat::concat_batches(&back[0].schema(), &back).unwrap();
+        for (i, c) in batch.columns().iter().enumerate() {
+            assert_eq!(&back.column(i).slice(0, batch.num_rows()), c, "{kv:?} {i}");
+        }
+    }
+}
+
+/// Only this writer's own marks make a column `INT96`: field metadata that came
+/// with the data under the same key does not, at any depth, whether or not
+/// the values are as wide as an `INT96`.
+#[test]
+fn a_mark_that_came_with_the_data_is_ignored() {
+    use parquet::basic::Type::{FIXED_LEN_BYTE_ARRAY, INT32, INT96};
+    let ints: ArrayRef = Arc::new(Int32Array::from(vec![Some(7), None]));
+    let value = [7_u8; 12];
+    let bytes = [Some(value.as_slice()), None].into_iter();
+    let bytes = FixedSizeBinaryArray::try_from_sparse_iter_with_size(bytes, 12);
+    let bytes: ArrayRef = Arc::new(bytes.unwrap());
+    let marked = |name: &str, t: &DataType| {
+        let mark = [("krishiv.int96".to_owned(), UTC.to_owned())];
+        Field::new(name, t.clone(), true).with_metadata(mark)
+    };
+    for (values, physical) in [(ints, INT32), (bytes, FIXED_LEN_BYTE_ARRAY)] {
+        let child = Arc::new(marked("item", values.data_type()));
+        let st = StructArray::new(
+            Fields::from(vec![marked("i", values.data_type())]),
+            vec![Arc::clone(&values)],
+            None,
+        );
+        let offsets = OffsetBuffer::from_lengths([1, 1]);
+        let list = ListArray::new(Arc::clone(&child), offsets, Arc::clone(&values), None);
+        let fixed = FixedSizeListArray::new(child, 1, Arc::clone(&values), None);
+        let ts = Arc::clone(instants(&[Some(1), None]).column(0));
+        let columns: Vec<ArrayRef> = vec![
+            Arc::clone(&values),
+            Arc::new(st),
+            Arc::new(list),
+            Arc::new(fixed),
+            ts,
+        ];
+        let fields: Vec<Field> = ["i", "st", "list", "fixed", "ts"]
+            .iter()
+            .zip(&columns)
+            .map(|(n, c)| marked(n, c.data_type()))
+            .collect();
+        let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
+        let file = write(&[batch], &options(&[("outputTimestampType", "INT96")])).unwrap();
+
+        let reader = SerializedFileReader::new(file.clone()).unwrap();
+        let descr = reader.metadata().file_metadata().schema_descr_ptr();
+        let stored: Vec<_> = descr.columns().iter().map(|c| c.physical_type()).collect();
+        assert_eq!(stored, [physical, physical, physical, physical, INT96]);
+        let back = read(&file).remove(0);
+        let leaves = [
+            back.column(0),
+            back.column(1).as_struct().column(0),
+            back.column(2).as_list::<i32>().values(),
+            back.column(3).as_fixed_size_list().values(),
+        ];
+        for leaf in leaves {
+            assert_eq!(leaf, &values);
+        }
+    }
+}
+
+/// A timestamp shredded out of a variant stays `INT64` microseconds, as in
+/// Spark (`inShredded` in its `ParquetSchemaConverter` and
+/// `ParquetWriteSupport`), and the leaves shredding adds do not shift the
+/// mark of the column after them.
+#[test]
+fn a_shredded_timestamp_is_not_int96() {
+    use parquet::basic::Type::{BYTE_ARRAY, INT64, INT96};
+    let micros = 1_700_000_000_123_456_i64;
+    // `{a: <micros>}`: one field, its offsets 0 and 9, then a timestamp.
+    let mut value = vec![0x02, 0x01, 0x00, 0x00, 0x09, 0x30];
+    value.extend_from_slice(&micros.to_le_bytes());
+    let mut v = krishiv_kernels::variant::VariantColumnBuilder::with_capacity(2);
+    for _ in 0..2 {
+        v.append(&[0x01, 0x01, 0x00, 0x01, b'a'], &value);
+    }
+    let v = v.finish().unwrap();
+    let ts = Arc::clone(instants(&[Some(micros), None]).column(0));
+    let fields = vec![
+        Field::new("v", v.data_type().clone(), true),
+        Field::new("ts", ts.data_type().clone(), true),
+    ];
+    let schema = Arc::new(Schema::new(fields));
+    let batch = RecordBatch::try_new(schema, vec![v, Arc::clone(&ts)]).unwrap();
+    let file = write(&[batch], &options(&[("outputTimestampType", "INT96")])).unwrap();
+
+    let reader = SerializedFileReader::new(file.clone()).unwrap();
+    let descr = reader.metadata().file_metadata().schema_descr_ptr();
+    let mut stored: Vec<_> = descr
+        .columns()
+        .iter()
+        .map(|c| (c.path().string(), c.physical_type()))
+        .collect();
+    stored.sort_by(|a, b| a.0.cmp(&b.0));
+    let expected = [
+        ("ts", INT96),
+        ("v.metadata", BYTE_ARRAY),
+        ("v.typed_value.a.typed_value", INT64),
+        ("v.typed_value.a.value", BYTE_ARRAY),
+        ("v.value", BYTE_ARRAY),
+    ]
+    .map(|(path, t)| (path.to_owned(), t));
+    assert_eq!(stored, expected);
+
+    let back = read(&file).remove(0);
+    assert_eq!(back.column(1), &ts);
+    let mut leaf = Arc::clone(back.column(0));
+    for name in ["typed_value", "a", "typed_value"] {
+        leaf = Arc::clone(leaf.as_struct().column_by_name(name).unwrap());
+    }
+    let leaf = leaf.as_primitive::<TimestampMicrosecondType>();
+    assert_eq!(leaf.values(), &[micros, micros]);
+}
+
+/// `file` with a footer key renamed to another of the same length, which no reader looks up.
+fn without_key(file: &Bytes, key: &str) -> Vec<u8> {
+    let mut out = file.to_vec();
+    let at: Vec<usize> = (0..=out.len() - key.len())
+        .filter(|&i| out[i..].starts_with(key.as_bytes()))
+        .collect();
+    assert_eq!(at.len(), 1, "{key}");
+    out[at[0]] = b'x';
+    out
+}
+
+/// A Spark file has no Arrow schema, and arrow-rs then types INT96 as nanoseconds, which hold only the
+/// years 1677 to 2262: the reader asks for microseconds at every depth, and the calendar check looks at
+/// the nested columns too.
+#[test]
+fn int96_at_any_depth_reads_as_timestamps_without_an_arrow_schema() {
+    use crate::parquet::tests::Env;
+    use crate::request::ScanRequest;
+    // 1000-01-01 and 3000-01-01.
+    let values = [
+        Some(-30_610_224_000_000_000),
+        None,
+        Some(32_503_680_000_000_000),
+    ];
+    let batch = temporal(&values);
+    let file = write(
+        std::slice::from_ref(&batch),
+        &options(&[("outputTimestampType", "INT96")]),
+    )
+    .unwrap();
+    let env = Env::new();
+    let schema_of = |f| {
+        let needs = crate::format::MetadataNeeds::default();
+        let o = env.options(&[]);
+        env.rt
+            .block_on(env.io.read_metadata(&ParquetFormat, f, needs, &o))
+            .unwrap()
+            .schema()
+    };
+
+    let bare = without_key(&file, "ARROW:schema");
+    let spark = env.put("spark.parquet", bare.clone());
+    let schema = schema_of(&spark);
+    let ts = DataType::Timestamp(TimeUnit::Microsecond, Some(UTC.into()));
+    let nested = |t: &DataType| match t {
+        DataType::Struct(f) => f[0].data_type().clone(),
+        DataType::List(f) => f.data_type().clone(),
+        DataType::Map(entries, _) => match entries.data_type() {
+            DataType::Struct(kv) => kv[1].data_type().clone(),
+            t => panic!("{t}"),
+        },
+        t => t.clone(),
+    };
+    for i in 0..4 {
+        assert_eq!(
+            nested(schema.field(i).data_type()),
+            ts,
+            "{}",
+            schema.field(i)
+        );
+    }
+    let out = env
+        .scan(
+            &spark,
+            &ScanRequest::all(Arc::clone(&schema)),
+            &env.options(&[]),
+        )
+        .unwrap();
+    assert_eq!(out.len(), 1);
+    let stored = |c: &ArrayRef| -> Vec<Option<i64>> {
+        let leaf = match c.data_type() {
+            DataType::Struct(_) => Arc::clone(c.as_struct().column(0)),
+            DataType::List(_) => Arc::clone(c.as_list::<i32>().values()),
+            DataType::Map(..) => Arc::clone(c.as_map().values()),
+            _ => Arc::clone(c),
+        };
+        leaf.as_primitive::<TimestampMicrosecondType>()
+            .iter()
+            .collect()
+    };
+    for i in 0..4 {
+        assert_eq!(stored(out[0].column(i)), values, "{}", schema.field(i));
+    }
+
+    // Not known to be Spark's file: the mode of the read decides, for each column on its own.
+    let other = env.put(
+        "other.parquet",
+        without_key(&Bytes::from(bare), "org.apache.spark.version"),
+    );
+    let schema = schema_of(&other);
+    for i in 0..4 {
+        let one = Arc::new(Schema::new(vec![schema.field(i).clone()]));
+        let read = |mode| {
+            let o = env.options(&[("int96RebaseMode", mode)]);
+            env.scan(&other, &ScanRequest::all(Arc::clone(&one)), &o)
+                .map_err(|e| class(&e))
+        };
+        assert_eq!(
+            stored(read("CORRECTED").unwrap()[0].column(0)),
+            values,
+            "{one}"
+        );
+        assert_eq!(
+            read("EXCEPTION").unwrap_err(),
+            ErrorClass::InconsistentBehaviorCrossVersionReadAncientDatetime,
+            "{one}"
+        );
+        assert_eq!(
+            read("LEGACY").unwrap_err(),
+            ErrorClass::KrishivUnsupportedFeature,
+            "{one}"
+        );
+    }
+}
+
+#[test]
+fn int96_files_have_the_footer_marks_of_spark() {
+    const KEYS: [&str; 3] = [
+        "org.apache.spark.legacyDateTime",
+        "org.apache.spark.legacyINT96",
+        "org.apache.spark.timeZone",
+    ];
+    let mut session = krishiv_common::config::Config::new();
+    session
+        .set("spark.sql.session.timeZone", "America/Los_Angeles")
+        .unwrap();
+    let marks = |kv: &[(&str, &str)]| {
+        let file = write(&[ids(2)], &options_with(kv, &session)).unwrap();
+        KEYS.map(|k| footer_value(&file, k))
+    };
+    let (mark, zone) = (Some(String::new()), Some("America/Los_Angeles".to_owned()));
+    assert_eq!(marks(&[]), [None, None, None]);
+    // Whether or not the file has INT96 columns, as Spark.
+    assert_eq!(
+        marks(&[("int96RebaseModeInWrite", "LEGACY")]),
+        [None, mark.clone(), zone.clone()]
+    );
+    assert_eq!(
+        marks(&[("datetimeRebaseModeInWrite", "LEGACY")]),
+        [mark, None, zone]
+    );
+}
+
+#[test]
+fn other_columns_of_an_int96_file_follow_the_datetime_mode() {
+    let schema = Arc::new(Schema::new(vec![Field::new("d", DataType::Date32, true)]));
+    let d: ArrayRef = Arc::new(Date32Array::from(vec![-141_428]));
+    let old = RecordBatch::try_new(schema, vec![d]).unwrap();
+    let ts = instants(&[Some(0)]);
+    let both = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            old.schema().field(0).clone(),
+            ts.schema().field(0).clone(),
+        ])),
+        vec![Arc::clone(old.column(0)), Arc::clone(ts.column(0))],
+    )
+    .unwrap();
+    let o = |int96, datetime| {
+        options(&[
+            ("outputTimestampType", "INT96"),
+            ("int96RebaseModeInWrite", int96),
+            ("datetimeRebaseModeInWrite", datetime),
+        ])
+    };
+    assert!(write(std::slice::from_ref(&both), &o("EXCEPTION", "CORRECTED")).is_ok());
+    let e = write(&[both], &o("CORRECTED", "EXCEPTION")).unwrap_err();
+    assert!(e.to_string().contains("datetimeRebaseModeInWrite"), "{e}");
 }
 
 /// Just before 1900-01-01T00:00:00Z, and that instant.

@@ -1025,10 +1025,6 @@ fn writes_follow_spark_save_modes() {
         class(block_on(people.write().mode("sometimes").parquet(&out))),
         ErrorClass::InvalidSaveMode
     );
-    assert_eq!(
-        class(block_on(people.write().format("orc").save(&out))),
-        ErrorClass::KrishivUnsupportedFeature
-    );
     assert_eq!(count(), 1);
     // Spark 4.2.0: a repeated column name fails with COLUMN_ALREADY_EXISTS,
     // ignoring case unless `spark.sql.caseSensitive`.

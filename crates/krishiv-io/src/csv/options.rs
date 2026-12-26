@@ -135,7 +135,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         conf("timeZone", OptionKind::String, OptionDefault::Str("UTC"), "spark.sql.session.timeZone", "The time zone of timestamps without an offset.");
         conf(crate::text::PARSER_POLICY_CONF, OptionKind::String, OptionDefault::Str("CORRECTED"), crate::text::PARSER_POLICY_CONF, "The session's `spark.sql.legacy.timeParserPolicy`: `LEGACY` reads dates and timestamps with `FastDateFormat` patterns and the lenient fallback, and inference never gives a DATE.");
         conf("binaryOutputStyle", OptionKind::String, OptionDefault::Str("HEX_DISCRETE"), "spark.sql.binaryOutputStyle", "Write: how a BINARY value prints (UTF-8, BASIC, BASE64, HEX or HEX_DISCRETE).");
-        string("encoding", "The charset: UTF-8, ISO-8859-1, US-ASCII; reads with multiLine also take UTF-16, UTF-16LE, UTF-16BE, UTF-32 (writes in those are refused).");
+        string("encoding", "The charset: UTF-8, ISO-8859-1, US-ASCII; reads with multiLine also take UTF-16, UTF-16LE, UTF-16BE, UTF-32 (and so do writes).");
         string("charset", "Alias of `encoding`.");
         flag("inferSchema", Some(false), "Infer column types from the data.");
         string("samplingRatio", "The fraction of lines inference reads (default 1.0).");
@@ -206,6 +206,9 @@ pub(crate) struct CsvOptions {
     pub neg_inf: String,
     pub charset: Charset,
     pub line_sep: LineSep,
+    /// `lineSep` as text: a write encodes it with the row (`line_sep` holds
+    /// the file's bytes, with a byte order mark in `UTF-16`).
+    pub line_sep_text: Option<String>,
     pub enforce_schema: bool,
     /// `preferDate` (default true): inference tries a `TIME`, then a `DATE`,
     /// after a number; when false it goes straight to a `TIMESTAMP`. Always
@@ -364,6 +367,7 @@ impl CsvOptions {
             neg_inf: o.str("negativeInf").unwrap_or("-Inf").to_owned(),
             charset,
             line_sep,
+            line_sep_text: o.str("lineSep").map(str::to_owned),
             enforce_schema: o.bool("enforceSchema").unwrap_or(true),
             prefer_date: crate::text::prefer_date(o)?,
             time_type: crate::text::infers_time(o),

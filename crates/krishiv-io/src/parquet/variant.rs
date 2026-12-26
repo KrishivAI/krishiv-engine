@@ -84,7 +84,7 @@ fn spark_schema(footer: Option<&Vec<KeyValue>>) -> Option<SparkType> {
 
 /// The file's variants: what the decoder needs to turn decoded groups into
 /// the in-memory form.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Variants {
     /// The top-level columns that hold a variant at any depth (read whole:
     /// their shredded leaves are not in the engine schema).
@@ -769,7 +769,7 @@ fn annotate_type(t: &TypePtr, arrow: &DataType) -> FormatResult<TypePtr> {
 
 /// The group `t` with `fields`, its repetition, id and annotation kept
 /// (or `logical` instead).
-fn rebuild_group(
+pub(super) fn rebuild_group(
     t: &TypePtr,
     fields: Vec<TypePtr>,
     logical: Option<LogicalType>,

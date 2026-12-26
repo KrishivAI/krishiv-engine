@@ -16,6 +16,7 @@
 //! 2^31 costs seconds of CPU per header).
 
 use std::io::Read as _;
+use std::ops::Range;
 
 use parquet::basic::Compression;
 
@@ -182,6 +183,8 @@ struct Walked {
     len: usize,
     field_2: Option<u64>,
     field_3: Option<u64>,
+    /// Where the varint of field 3 is, from the start of the struct.
+    field_3_at: Range<usize>,
     /// The raw `definition_levels_byte_length` and
     /// `repetition_levels_byte_length` of a `DataPageHeaderV2`.
     v2_levels: Option<(Option<u64>, Option<u64>)>,
@@ -209,6 +212,7 @@ fn walk_struct(
     let mut field_3 = None;
     let mut v2_levels: Option<(Option<u64>, Option<u64>)> = None;
     let mut v2_compressed = None;
+    let mut field_3_at = 0..0;
     while let Some(top) = stack.last().copied() {
         let (ty, in_list) = match top {
             Frame::Struct { schema, last } => {
@@ -241,8 +245,10 @@ fn walk_struct(
                 match known(schema, id) {
                     Known::Varint => {
                         walk.budget()?;
+                        let at = walk.pos;
                         let raw = walk.varint()?;
                         if schema == Schema::Page && id == 3 {
+                            field_3_at = at..walk.pos;
                             field_3 = Some(raw);
                         }
                         if schema == Schema::Page && id == 2 {
@@ -338,6 +344,7 @@ fn walk_struct(
         len: walk.pos,
         field_2,
         field_3,
+        field_3_at,
         v2_levels,
         v2_compressed,
     })
@@ -548,6 +555,56 @@ pub(super) fn check_pages(chunk: &[u8], codec: Compression) -> Result<(), &'stat
         pos = next;
     }
     Ok(())
+}
+
+/// The header of one page, for a caller that rewrites the page.
+pub(super) struct PageHeader {
+    /// Bytes of the header.
+    pub(super) len: usize,
+    /// `uncompressed_page_size`.
+    pub(super) uncompressed: usize,
+    /// `compressed_page_size`: the bytes of the body.
+    pub(super) compressed: usize,
+    /// Where the varint of `compressed_page_size` is in the header.
+    pub(super) compressed_at: Range<usize>,
+    /// Bytes of levels in front of the values, never compressed (a v2 page).
+    pub(super) levels: usize,
+    /// The body is not compressed (a v2 page says so).
+    pub(super) plain: bool,
+}
+
+/// The header at the start of `page`; `work` and `limit` as for [`walk_struct`].
+///
+/// # Errors
+/// The header is cut off, malformed, or has no usable sizes.
+pub(super) fn page_header(
+    page: &[u8],
+    work: &mut usize,
+    limit: usize,
+) -> Result<PageHeader, &'static str> {
+    let walked = walk_struct(page, Schema::Page, work, limit).map_err(|e| match e {
+        "truncated" => HEADER_PAST_END,
+        e => e,
+    })?;
+    let size = |field: Option<u64>| {
+        field
+            .and_then(|raw| usize::try_from(low32(unzigzag(raw))).ok())
+            .ok_or("a page header without its sizes")
+    };
+    let levels = match walked.v2_levels {
+        Some((definition, repetition)) => size(definition)?
+            .checked_add(size(repetition)?)
+            .ok_or("page levels too large")?,
+        None => 0,
+    };
+    Ok(PageHeader {
+        len: walked.len,
+        uncompressed: size(walked.field_2)?,
+        compressed: size(walked.field_3)?,
+        compressed_at: walked.field_3_at,
+        levels,
+        plain: walked.v2_compressed == Some(false),
+    })
 }
 
 /// The signed value of a zigzag varint.
