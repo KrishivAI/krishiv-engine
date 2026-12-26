@@ -1,0 +1,2525 @@
+{
+ "HYBRID_SEARCH": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.h (id INT, body STRING, v ARRAY<FLOAT>) USING lance TBLPROPERTIES ('v.arrow.fixed-size-list.size'='2')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.h SELECT * FROM VALUES (1,'red fox',array(3f,3f)),(2,'fox fox',array(9f,9f)),(3,'dog',array(3f,4f)),(4,null,array(4f,4f)),(5,'fox',null)"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 0.0,
+     "_relevance_score": 0.03279569745063782,
+     "_score": 0.3138739764690399,
+     "body": "red fox",
+     "id": 1,
+     "v": [
+      3.0,
+      3.0
+     ]
+    },
+    {
+     "_distance": 72.0,
+     "_relevance_score": 0.03253968432545662,
+     "_score": 0.4483914077281952,
+     "body": "fox fox",
+     "id": 2,
+     "v": [
+      9.0,
+      9.0
+     ]
+    },
+    {
+     "_distance": 1.0,
+     "_relevance_score": 0.016393441706895828,
+     "_score": null,
+     "body": "dog",
+     "id": 3,
+     "v": [
+      3.0,
+      4.0
+     ]
+    },
+    {
+     "_distance": null,
+     "_relevance_score": 0.016393441706895828,
+     "_score": 0.41299206018447876,
+     "body": "fox",
+     "id": 5,
+     "v": null
+    },
+    {
+     "_distance": 2.0,
+     "_relevance_score": 0.016129031777381897,
+     "_score": null,
+     "body": null,
+     "id": 4,
+     "v": [
+      4.0,
+      4.0
+     ]
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "arrow.fixed-size-list.size": 2
+     },
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "float",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    },
+    {
+     "metadata": {},
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    },
+    {
+     "metadata": {},
+     "name": "_relevance_score",
+     "nullable": false,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM HYBRID_SEARCH(table => 'lance.db.h', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', query => 'fox', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "fragments_indexed": 2,
+     "index_name": "hb"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "fragments_indexed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_name",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 2,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "ALTER TABLE lance.db.h CREATE INDEX hb USING fts (body)"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 0.0,
+     "_relevance_score": 0.03279569745063782,
+     "_score": 0.3138739764690399,
+     "body": "red fox",
+     "id": 1,
+     "v": [
+      3.0,
+      3.0
+     ]
+    },
+    {
+     "_distance": 72.0,
+     "_relevance_score": 0.03253968432545662,
+     "_score": 0.4483914077281952,
+     "body": "fox fox",
+     "id": 2,
+     "v": [
+      9.0,
+      9.0
+     ]
+    },
+    {
+     "_distance": 1.0,
+     "_relevance_score": 0.016393441706895828,
+     "_score": null,
+     "body": "dog",
+     "id": 3,
+     "v": [
+      3.0,
+      4.0
+     ]
+    },
+    {
+     "_distance": null,
+     "_relevance_score": 0.016393441706895828,
+     "_score": 0.41299206018447876,
+     "body": "fox",
+     "id": 5,
+     "v": null
+    },
+    {
+     "_distance": 2.0,
+     "_relevance_score": 0.016129031777381897,
+     "_score": null,
+     "body": null,
+     "id": 4,
+     "v": [
+      4.0,
+      4.0
+     ]
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "arrow.fixed-size-list.size": 2
+     },
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "float",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    },
+    {
+     "metadata": {},
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    },
+    {
+     "metadata": {},
+     "name": "_relevance_score",
+     "nullable": false,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM HYBRID_SEARCH(table => 'lance.db.h', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', query => 'fox', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 0.0,
+     "_relevance_score": 0.01666666753590107,
+     "_score": null,
+     "body": "red fox",
+     "id": 1,
+     "v": [
+      3.0,
+      3.0
+     ]
+    },
+    {
+     "_distance": null,
+     "_relevance_score": 0.01666666753590107,
+     "_score": 0.4483914077281952,
+     "body": "fox fox",
+     "id": 2,
+     "v": [
+      9.0,
+      9.0
+     ]
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "arrow.fixed-size-list.size": 2
+     },
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "float",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    },
+    {
+     "metadata": {},
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    },
+    {
+     "metadata": {},
+     "name": "_relevance_score",
+     "nullable": false,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM HYBRID_SEARCH(table => 'lance.db.h', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', query => 'fox', search_columns => array('body'), num_results => 2)"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 0.0,
+     "_relevance_score": 0.01666666753590107,
+     "_score": null,
+     "body": "red fox",
+     "id": 1,
+     "v": [
+      3.0,
+      3.0
+     ]
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "arrow.fixed-size-list.size": 2
+     },
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "float",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    },
+    {
+     "metadata": {},
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    },
+    {
+     "metadata": {},
+     "name": "_relevance_score",
+     "nullable": false,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM HYBRID_SEARCH(table => 'lance.db.h', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', query => 'fox', search_columns => array('body'), num_results => 1)"
+  },
+  {
+   "rows": [
+    {
+     "_relevance_score": 1.3333333730697632,
+     "id": 1
+    },
+    {
+     "_relevance_score": 1.25,
+     "id": 2
+    },
+    {
+     "_relevance_score": 0.5,
+     "id": 3
+    },
+    {
+     "_relevance_score": 0.3333333432674408,
+     "id": 4
+    },
+    {
+     "_relevance_score": 0.5,
+     "id": 5
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_relevance_score",
+     "nullable": false,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _relevance_score FROM HYBRID_SEARCH(table => 'lance.db.h', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', query => 'fox', search_columns => array('body'), rrf_k => 1) ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "rrf_k must be positive",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id, _relevance_score FROM HYBRID_SEARCH(table => 'lance.db.h', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', query => 'fox', search_columns => array('body'), rrf_k => 0) ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "rrf_k must be positive",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id, _relevance_score FROM HYBRID_SEARCH(table => 'lance.db.h', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', query => 'fox', search_columns => array('body'), rrf_k => -1) ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "_relevance_score": 0.9523809552192688,
+     "id": 1
+    },
+    {
+     "_relevance_score": 0.8888888955116272,
+     "id": 2
+    },
+    {
+     "_relevance_score": 0.4000000059604645,
+     "id": 3
+    },
+    {
+     "_relevance_score": 0.2857142984867096,
+     "id": 4
+    },
+    {
+     "_relevance_score": 0.4000000059604645,
+     "id": 5
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_relevance_score",
+     "nullable": false,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _relevance_score FROM HYBRID_SEARCH(table => 'lance.db.h', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', query => 'fox', search_columns => array('body'), rrf_k => 1.5) ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 0.0,
+     "_relevance_score": 0.03279569745063782,
+     "_score": 0.3138739764690399,
+     "body": "red fox",
+     "id": 1,
+     "v": [
+      3.0,
+      3.0
+     ]
+    },
+    {
+     "_distance": 72.0,
+     "_relevance_score": 0.03253968432545662,
+     "_score": 0.4483914077281952,
+     "body": "fox fox",
+     "id": 2,
+     "v": [
+      9.0,
+      9.0
+     ]
+    },
+    {
+     "_distance": 1.0,
+     "_relevance_score": 0.016393441706895828,
+     "_score": null,
+     "body": "dog",
+     "id": 3,
+     "v": [
+      3.0,
+      4.0
+     ]
+    },
+    {
+     "_distance": null,
+     "_relevance_score": 0.016393441706895828,
+     "_score": 0.41299206018447876,
+     "body": "fox",
+     "id": 5,
+     "v": null
+    },
+    {
+     "_distance": 2.0,
+     "_relevance_score": 0.016129031777381897,
+     "_score": null,
+     "body": null,
+     "id": 4,
+     "v": [
+      4.0,
+      4.0
+     ]
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "arrow.fixed-size-list.size": 2
+     },
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "float",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    },
+    {
+     "metadata": {},
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    },
+    {
+     "metadata": {},
+     "name": "_relevance_score",
+     "nullable": false,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM HYBRID_SEARCH(table => 'lance.db.h', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', query => 'fox', search_columns => array('body'), nosuch => 1)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "HYBRID_SEARCH requires query",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM HYBRID_SEARCH(table => 'lance.db.h', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v')"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "query_vector is required",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM HYBRID_SEARCH(table => 'lance.db.h', query => 'fox', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 0.0,
+     "_relevance_score": 0.01666666753590107,
+     "_score": null,
+     "body": "red fox",
+     "id": 1,
+     "v": [
+      3.0,
+      3.0
+     ]
+    },
+    {
+     "_distance": 1.0,
+     "_relevance_score": 0.016393441706895828,
+     "_score": null,
+     "body": "dog",
+     "id": 3,
+     "v": [
+      3.0,
+      4.0
+     ]
+    },
+    {
+     "_distance": 2.0,
+     "_relevance_score": 0.016129031777381897,
+     "_score": null,
+     "body": null,
+     "id": 4,
+     "v": [
+      4.0,
+      4.0
+     ]
+    },
+    {
+     "_distance": 72.0,
+     "_relevance_score": 0.01587301678955555,
+     "_score": null,
+     "body": "fox fox",
+     "id": 2,
+     "v": [
+      9.0,
+      9.0
+     ]
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "arrow.fixed-size-list.size": 2
+     },
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "float",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    },
+    {
+     "metadata": {},
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    },
+    {
+     "metadata": {},
+     "name": "_relevance_score",
+     "nullable": false,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM HYBRID_SEARCH(table => 'lance.db.h', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', query => 'nosuch', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "_relevance_score": 0.03253968432545662,
+     "id": 2
+    },
+    {
+     "_relevance_score": 0.016393441706895828,
+     "id": 3
+    },
+    {
+     "_relevance_score": 0.016129031777381897,
+     "id": 4
+    },
+    {
+     "_relevance_score": 0.016393441706895828,
+     "id": 5
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_relevance_score",
+     "nullable": false,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _relevance_score FROM HYBRID_SEARCH(table => 'lance.db.h', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', query => 'fox', search_columns => array('body')) WHERE id > 1 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "table is required",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM HYBRID_SEARCH()"
+  }
+ ],
+ "VECTOR_SEARCH": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.v (id INT, s STRING, v ARRAY<FLOAT>) USING lance TBLPROPERTIES ('v.arrow.fixed-size-list.size'='2')"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.v SELECT cast(id as int), concat('w', id % 5), array(cast(id as float), cast(id * id % 7 as float)) FROM range(0, 40, 1, 1)"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3
+    },
+    {
+     "_distance": 2.0,
+     "id": 2
+    },
+    {
+     "_distance": 2.0,
+     "id": 4
+    },
+    {
+     "_distance": 5.0,
+     "id": 5
+    },
+    {
+     "_distance": 8.0,
+     "id": 1
+    },
+    {
+     "_distance": 13.0,
+     "id": 6
+    },
+    {
+     "_distance": 18.0,
+     "id": 0
+    },
+    {
+     "_distance": 25.0,
+     "id": 7
+    },
+    {
+     "_distance": 29.0,
+     "id": 8
+    },
+    {
+     "_distance": 37.0,
+     "id": 9
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v') ORDER BY _distance, id"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3,
+     "s": "w3",
+     "v": [
+      3.0,
+      2.0
+     ]
+    },
+    {
+     "_distance": 2.0,
+     "id": 2,
+     "s": "w2",
+     "v": [
+      2.0,
+      4.0
+     ]
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "arrow.fixed-size-list.size": 2
+     },
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "float",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2)"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3,
+     "s": "w3",
+     "v": [
+      3.0,
+      2.0
+     ]
+    },
+    {
+     "_distance": 2.0,
+     "id": 2,
+     "s": "w2",
+     "v": [
+      2.0,
+      4.0
+     ]
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "arrow.fixed-size-list.size": 2
+     },
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "float",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, bypass_vector_index => true)"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3,
+     "s": "w3",
+     "v": [
+      3.0,
+      2.0
+     ]
+    },
+    {
+     "_distance": 2.0,
+     "id": 2,
+     "s": "w2",
+     "v": [
+      2.0,
+      4.0
+     ]
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "arrow.fixed-size-list.size": 2
+     },
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "float",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, nosuch => 1)"
+  },
+  {
+   "error": {
+    "cause": "InvalidInputException{code=13, message='Invalid input: Invalid vector search: Index { message: \"column vector does not exist in schema Field(id=0, name=id, type=int32)\\nField(id=1, name=s, type=string)\\nField(id=2, name=v, type=fixed_size_list:float:2)\\n\", location: Location { file: \"/workspace/rust",
+    "class": null,
+    "message": "calling collectToPython: org.apache.spark.SparkException: Job aborted due to stage failure",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "SELECT * FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), num_results => 2)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "query_vector is required",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM VECTOR_SEARCH(table => 'lance.db.v', vector_column => 'v', num_results => 2)"
+  },
+  {
+   "error": {
+    "cause": "InvalidInputException{code=13, message='Invalid input: Invalid vector search: Index { message: \"column nosuch does not exist in schema Field(id=0, name=id, type=int32)\\nField(id=1, name=s, type=string)\\nField(id=2, name=v, type=fixed_size_list:float:2)\\n\", location: Location { file: \"/workspace/rust",
+    "class": null,
+    "message": "calling collectToPython: org.apache.spark.SparkException: Job aborted due to stage failure",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "SELECT * FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'nosuch', num_results => 2)"
+  },
+  {
+   "error": {
+    "cause": "InvalidInputException{code=13, message='Invalid input: Invalid vector search: InvalidInput { source: \"Data type is not a vector (FixedSizeListArray or List<FixedSizeListArray>), but Utf8\", location: Location { file: \"/workspace/rust/lance/src/index/vector/utils.rs\", line: 287, column: 18 }, backtrac",
+    "class": null,
+    "message": "calling collectToPython: org.apache.spark.SparkException: Job aborted due to stage failure",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "SELECT * FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 's', num_results => 2)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "k must be positive",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 0)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "k must be positive",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => -1)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Expected numeric literal, got 2",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => '2')"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Expected numeric literal, got null",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => null)"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3
+    },
+    {
+     "_distance": 2.0,
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 1 + 1)"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3
+    },
+    {
+     "_distance": 2.0,
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(3, 3), vector_column => 'v', num_results => 2)"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3
+    },
+    {
+     "_distance": 2.0,
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(3.0, 3.0), vector_column => 'v', num_results => 2)"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3
+    },
+    {
+     "_distance": 2.0,
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(3.0D, 3.0D), vector_column => 'v', num_results => 2)"
+  },
+  {
+   "error": {
+    "cause": "InvalidInputException{code=13, message='Invalid input: Invalid vector search: InvalidInput { source: \"query dim(1) doesn't match the column v vector dim(2)\", location: Location { file: \"/workspace/rust/lance/src/dataset/scanner.rs\", line: 2390, column: 32 }, backtrace: MaybeBacktrace }'}",
+    "class": null,
+    "message": "calling collectToPython: org.apache.spark.SparkException: Job aborted due to stage failure",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float)), vector_column => 'v', num_results => 2)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "query_vector is required",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(), vector_column => 'v', num_results => 2)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "query_vector is required",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => null, vector_column => 'v', num_results => 2)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Expected numeric literal, got null",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), null), vector_column => 'v', num_results => 2)"
+  },
+  {
+   "error": {
+    "cause": "java.lang.IllegalArgumentException: Failed to parse request JSON: invalid type: string \"NaN\", expected f32 at line 1 column 332",
+    "class": null,
+    "message": "calling collectToPython: org.apache.spark.SparkException: Job aborted due to stage failure",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast('NaN' as float), cast(3 as float)), vector_column => 'v', num_results => 2)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Expected array literal, got [3, 3]",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => '[3, 3]', vector_column => 'v', num_results => 2)"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3
+    },
+    {
+     "_distance": 2.0,
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, metric => 'l2')"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3
+    },
+    {
+     "_distance": 2.0,
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, metric => 'cosine')"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3
+    },
+    {
+     "_distance": 2.0,
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, metric => 'dot')"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3
+    },
+    {
+     "_distance": 2.0,
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, metric => 'hamming')"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3
+    },
+    {
+     "_distance": 2.0,
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, metric => 'nosuch')"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3
+    },
+    {
+     "_distance": 2.0,
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, distance_type => 'l2')"
+  },
+  {
+   "rows": [
+    {
+     "_distance": -1.1920928955078125e-07,
+     "id": 1
+    },
+    {
+     "_distance": 0.006116271018981934,
+     "id": 5
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, distance_type => 'cosine')"
+  },
+  {
+   "rows": [
+    {
+     "_distance": -122.0,
+     "id": 37
+    },
+    {
+     "_distance": -122.0,
+     "id": 39
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, distance_type => 'dot')"
+  },
+  {
+   "error": {
+    "cause": "InternalException{code=18, message='Internal error: Failed to execute query: InvalidInput { source: \"Distance type hamming does not support Float32 vectors\", location: Location { file: \"/workspace/rust/lance/src/index/vector/utils.rs\", line: 249, column: 13 }, backtrace: MaybeBacktrace }'}",
+    "class": null,
+    "message": "calling collectToPython: org.apache.spark.SparkException: Job aborted due to stage failure",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, distance_type => 'hamming')"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported distance_type: nosuch",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, distance_type => 'nosuch')"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3
+    },
+    {
+     "_distance": 2.0,
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, metric_type => 'l2')"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3
+    },
+    {
+     "_distance": 2.0,
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, metric_type => 'cosine')"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3
+    },
+    {
+     "_distance": 2.0,
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, metric_type => 'dot')"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3
+    },
+    {
+     "_distance": 2.0,
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, metric_type => 'hamming')"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3
+    },
+    {
+     "_distance": 2.0,
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, metric_type => 'nosuch')"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3
+    },
+    {
+     "_distance": 2.0,
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, distance_metric => 'l2')"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3
+    },
+    {
+     "_distance": 2.0,
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, distance_metric => 'cosine')"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3
+    },
+    {
+     "_distance": 2.0,
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, distance_metric => 'dot')"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3
+    },
+    {
+     "_distance": 2.0,
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, distance_metric => 'hamming')"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3
+    },
+    {
+     "_distance": 2.0,
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, distance_metric => 'nosuch')"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3,
+     "s": "w3",
+     "v": [
+      3.0,
+      2.0
+     ]
+    },
+    {
+     "_distance": 2.0,
+     "id": 2,
+     "s": "w2",
+     "v": [
+      2.0,
+      4.0
+     ]
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "arrow.fixed-size-list.size": 2
+     },
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "float",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, nprobes => 1)"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3,
+     "s": "w3",
+     "v": [
+      3.0,
+      2.0
+     ]
+    },
+    {
+     "_distance": 2.0,
+     "id": 2,
+     "s": "w2",
+     "v": [
+      2.0,
+      4.0
+     ]
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "arrow.fixed-size-list.size": 2
+     },
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "float",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, refine_factor => 1)"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3,
+     "s": "w3",
+     "v": [
+      3.0,
+      2.0
+     ]
+    },
+    {
+     "_distance": 2.0,
+     "id": 2,
+     "s": "w2",
+     "v": [
+      2.0,
+      4.0
+     ]
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "arrow.fixed-size-list.size": 2
+     },
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "float",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, ef => 1)"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3,
+     "s": "w3",
+     "v": [
+      3.0,
+      2.0
+     ]
+    },
+    {
+     "_distance": 2.0,
+     "id": 2,
+     "s": "w2",
+     "v": [
+      2.0,
+      4.0
+     ]
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "arrow.fixed-size-list.size": 2
+     },
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "float",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, k => 1)"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "arrow.fixed-size-list.size": 2
+     },
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "float",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, filter => 'id > 9')"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 1.0,
+     "id": 3,
+     "s": "w3",
+     "v": [
+      3.0,
+      2.0
+     ]
+    },
+    {
+     "_distance": 2.0,
+     "id": 2,
+     "s": "w2",
+     "v": [
+      2.0,
+      4.0
+     ]
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "arrow.fixed-size-list.size": 2
+     },
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "float",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2, where => 'id > 9')"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "table is required",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM VECTOR_SEARCH()"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "VECTOR_SEARCH received too many positional arguments",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM VECTOR_SEARCH('lance.db.v', array(cast(3 as float), cast(3 as float)), 'v', 3)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view db.nosuch cannot be found. Verify the spelling and correctness of the schema and catalog.",
+    "sqlstate": "42P01",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT * FROM VECTOR_SEARCH(table => 'lance.db.nosuch', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v')"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM VECTOR_SEARCH(table => 'lance.db.v', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v', num_results => 2) WHERE id > 3"
+  }
+ ],
+ "vector index": [
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported index method: ivf_flat",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.v CREATE INDEX vi USING ivf_flat (v)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported index method: ivf_pq",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.v CREATE INDEX vi USING ivf_pq (v)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported index method: ivf_sq",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.v CREATE INDEX vi USING ivf_sq (v)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported index method: ivf_hnsw_pq",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.v CREATE INDEX vi USING ivf_hnsw_pq (v)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported index method: ivf_hnsw_sq",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.v CREATE INDEX vi USING ivf_hnsw_sq (v)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported index method: ivf_rq",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.v CREATE INDEX vi USING ivf_rq (v)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported index method: hnsw",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.v CREATE INDEX vi USING hnsw (v)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported index method: vector",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.v CREATE INDEX vi USING vector (v)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported index method: nosuch",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.v CREATE INDEX vi USING nosuch (v)"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "fields",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "string",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "index_type",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "num_indexed_fragments",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "num_indexed_rows",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "num_unindexed_fragments",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "num_unindexed_rows",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "indexed_percent",
+     "nullable": true,
+     "type": "double"
+    },
+    {
+     "metadata": {},
+     "name": "num_segments",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "size_bytes",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SHOW INDEXES FROM lance.db.v"
+  }
+ ],
+ "vectors of other shapes": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.w (id INT, v ARRAY<FLOAT>) USING lance TBLPROPERTIES ('v.arrow.fixed-size-list.size'='2')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.w SELECT * FROM VALUES (1, array(1f, 1f)), (2, null), (3, array(5f, 5f))"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 8.0,
+     "id": 1
+    },
+    {
+     "_distance": 8.0,
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.w', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v') ORDER BY id"
+  },
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.dbl (id INT, v ARRAY<DOUBLE>) USING lance TBLPROPERTIES ('v.arrow.fixed-size-list.size'='2')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.dbl SELECT * FROM VALUES (1, array(1d, 1d)), (2, array(5d, 5d))"
+  },
+  {
+   "rows": [
+    {
+     "_distance": 8.0,
+     "id": 1
+    },
+    {
+     "_distance": 8.0,
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.dbl', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v') ORDER BY id"
+  },
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.var (id INT, v ARRAY<FLOAT>) USING lance"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.var SELECT * FROM VALUES (1, array(1f, 1f)), (2, array(5f, 5f))"
+  },
+  {
+   "error": {
+    "cause": "InvalidInputException{code=13, message='Invalid input: Invalid vector search: InvalidInput { source: \"Data type is not a vector (FixedSizeListArray or List<FixedSizeListArray>), but Float32\", location: Location { file: \"/workspace/rust/lance/src/index/vector/utils.rs\", line: 287, column: 18 }, backt",
+    "class": null,
+    "message": "calling collectToPython: org.apache.spark.SparkException: Job aborted due to stage failure",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "SELECT id, _distance FROM VECTOR_SEARCH(table => 'lance.db.var', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v') ORDER BY id"
+  },
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.e (id INT, v ARRAY<FLOAT>) USING lance TBLPROPERTIES ('v.arrow.fixed-size-list.size'='2')"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "arrow.fixed-size-list.size": 2
+     },
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "float",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "_distance",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM VECTOR_SEARCH(table => 'lance.db.e', query_vector => array(cast(3 as float), cast(3 as float)), vector_column => 'v')"
+  }
+ ]
+}

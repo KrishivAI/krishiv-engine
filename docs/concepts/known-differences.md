@@ -216,7 +216,6 @@ column with an alias to read it by name.
 
 ## Errors without Spark's position or class
 
-- `SCALAR_SUBQUERY_TOO_MANY_ROWS` carries no `== SQL` position.
 - A file the process may not read fails with `KRISHIV_OBJECT_STORE_REQUEST_FAILED` (a `SparkException` over Spark
   Connect). Spark 4.3.0 reports `FAILED_READ_FILE`, saying the file does not exist.
 - Over a stored relation whose timestamps are all NULL, `from_utc_timestamp` and `to_utc_timestamp` with a literal
@@ -451,10 +450,13 @@ that keeps state across its iterator (a running total, a call count) sees other 
 operator also reads all its input and keeps all its output before the next operator reads any, so a `LIMIT` above
 it does not stop it early.
 
-## Python UDF calls over Spark Connect
+## Named arguments of a Python UDF under the Spark 3.5 profile
 
-A Python UDF called with keyword arguments (`f(b=df.x, a=df.y)`) fails with `KRISHIV_UNSUPPORTED_FEATURE`; Spark passes
-them by name. Pass the arguments by position. A Python table function takes keyword arguments as in Spark.
+`SELECT f(a => k)` on a registered Python UDF fails with `NAMED_PARAMETERS_NOT_SUPPORTED` when the query is analyzed.
+Spark 3.5.9 accepts the query and then fails every such call at run time with `INTERNAL_ERROR` ("Cannot evaluate
+expression"). From Spark 4.0 on, both engines pass the arguments by name.
+
+## Python UDF calls over Spark Connect
 
 A grouped-aggregate UDF with `Iterator` hints over a window fails with `KRISHIV_UNSUPPORTED_FEATURE`. Spark 4.2.0 cannot
 run it either and fails with `INTERNAL_ERROR`.
@@ -665,6 +667,8 @@ setting was on is refused at the call, as in Spark. Pinned by `crates/krishiv-se
   With `relativeError` above 0 the result may differ from Spark's Greenwald-Khanna summary in the last rank;
   `relativeError=0` is exact. An empty `probabilities` raises `CANNOT_BE_EMPTY` (Spark fails with a
   `NullPointerException`).
+- Over Spark Connect, `randomSplit` and `sample` with replacement are not supported yet and fail with
+  `KRISHIV_UNSUPPORTED_FEATURE`. The rest of this list about `randomSplit` is the embedded Python API.
 - `sample`, `randomSplit` and `sampleBy` draw one number per row from Spark's `XORShiftRandom` (`rand(seed)`, seeded
   with `seed + partition`) and keep the rows Spark keeps only when the partitions and the order of the rows inside
   them are Spark's. Krishiv ignores `numSlices` (`spark.range(0, 20, 1, 4)` is one partition), reads a `union` as one
@@ -973,6 +977,10 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   not know. `get_all` lists a registered key under its Spark name when it has one, else under its `krishiv.*` name.
   Setting a key the registry marks admin-only answers `KRISHIV_INSUFFICIENT_PERMISSIONS` (42501, gRPC
   `PERMISSION_DENIED`) for a non-admin role (no role exists before authentication, so the local user is the admin).
+- **Column names of a URL with a password.** A column named after a URL literal shows the password as
+  `*********(redacted)` (`parse_url(http://bob:*********(redacted)@h.example/p, HOST)`), where Spark 4.2.0 puts the
+  password itself in the name. The values the query returns are the same as Spark's, so `parse_url(..., 'USERINFO')`
+  still returns it. Give the column an alias to choose its name.
 - **Interrupt by tag** fails with `UNSUPPORTED_FEATURE.INTERRUPT_TYPE` until operation tags can be interrupted.
 - **AddArtifacts.** Names are checked before anything is written and more strictly than Spark: one of the prefixes
   `cache/`, `pyfiles/`, `archives/` or `files/`, `/`-separated, without empty, `.` or `..` segments, `\`, control or
@@ -1010,9 +1018,8 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   cases has not been checked against Spark yet: Krishiv reports `CANCELLED` for an `ExecutePlan` whose client went
   away during analysis, `FAILED` for one that failed there, and `TERMINATING` for an interrupted operation that has
   not stopped yet.
-- **`ml_command.clean_cache` answers with no result.** PySpark sends it when its process exits; Krishiv has no ML
-  cache, so the operation succeeds with no response (only `result_complete` when reattachable). Spark sends an
-  `ml_command_result`, whose content for this command is not verified; PySpark ignores it. Its operation id is not
+- **`ml_command.clean_cache` has nothing to clean.** PySpark sends it when its process exits; Krishiv has no ML
+  cache and answers with the integer 0, as Spark does when it removed nothing. Its operation id is not
   remembered after it ends, so the same id may be reused (Spark refuses a reused id with `OPERATION_ABANDONED`;
   clients send fresh ids). Every other `ml_command` fails with SQLSTATE 56K00.
 - **A raw-proto `lateral_join` with a right, full, semi or anti join type** fails with `INVALID_LATERAL_JOIN_TYPE`
@@ -1472,15 +1479,17 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
   with a clear error, so `dropDuplicates(subset)` on a DataFrame with a nested column fails. `select` the nested column out
   before the `dropDuplicates`; the result then has no nested column, unlike Spark, which keeps every column of each
   retained row.
-- **`mode(col)` when several values are equally frequent.** For numbers, strings, booleans, dates and timestamps
-  Krishiv picks as Spark does in window frames, and in a `GROUP BY` of fewer than 128 groups that Spark runs in two
-  phases over one input partition. The pick can differ from Spark's in these cases:
+- **`mode(col)` when several values are equally frequent.** For numbers (decimals included), strings, booleans,
+  dates and timestamps Krishiv picks as Spark does in window frames, and in a `GROUP BY` of fewer than 128 groups that
+  Spark runs in two phases over one input partition. The pick can differ from Spark's in these cases:
   - the input has several partitions: Spark's own pick depends on which partition arrives first;
   - the input has one partition and the profile is Spark 4.3, which then aggregates in one phase if the plan needs no
     shuffle;
   - a Spark task aggregates 128 groups or more (`spark.sql.objectHashAggregate.sortBased.fallbackThreshold`): Spark
     then falls back to sorting, and the picks of some groups change with the order of the input;
-  - the values are decimals, structs or arrays (Krishiv keeps the first struct or array it read);
+  - the values are structs or arrays (Krishiv keeps the first one it read);
+  - the values are decimals and Spark runs on Java 18 or older, which hashes a few decimals of 16 or 17 digits in
+    another way;
   - the values are binaries on Spark 4.2 and earlier, where Spark's own pick differs from run to run.
 
   `mode(col, true)` and `mode() WITHIN GROUP (ORDER BY col)` pick by value and have no such case.
