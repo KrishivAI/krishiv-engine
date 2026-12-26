@@ -2,6 +2,7 @@
 //! The REST side of `krishiv.admin.v1`: axum routes built from the route table, bodies mapped
 //! to and from the proto3 JSON of the descriptor, and the error envelope (design §6.2, §6.4).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
@@ -29,25 +30,52 @@ struct Rest {
     guard: Arc<dyn Guard>,
 }
 
+/// One RPC behind an axum path, and the `:verb` its last path segment ends with (empty for none).
+struct Target {
+    rpc: String,
+    privilege: Privilege,
+    suffix: String,
+}
+
 pub(super) fn router(core: Arc<Core>, guard: Arc<dyn Guard>) -> Router {
     let state = Arc::new(Rest { core, guard });
-    let mut router = Router::new();
+    // Custom methods of one resource (`{id}:run`, `{id}:stop`) share an axum path, which takes one
+    // handler per HTTP method: a second one panics.
+    let mut paths: BTreeMap<(&str, String), Vec<Target>> = BTreeMap::new();
     for route in routes() {
-        let rpc = route.rpc.clone();
-        let privilege = route.privilege;
         let (axum_path, suffix) = axum_path(&route.path);
+        paths
+            .entry((route.method.as_str(), axum_path))
+            .or_default()
+            .push(Target {
+                rpc: route.rpc.clone(),
+                privilege: route.privilege,
+                suffix,
+            });
+    }
+    let mut router = Router::new();
+    for ((method, axum_path), targets) in paths {
         let state = Arc::clone(&state);
+        let targets: Arc<[Target]> = targets.into();
         let handler = move |params: RawPathParams, req: Request| {
             let state = Arc::clone(&state);
-            let rpc = rpc.clone();
-            let suffix = suffix.clone();
+            let targets = Arc::clone(&targets);
             let params: Vec<(String, String)> = params
                 .iter()
                 .map(|(k, v)| (k.to_owned(), v.to_owned()))
                 .collect();
-            async move { state.call(&rpc, privilege, &suffix, params, req).await }
+            async move {
+                match target_of(&targets, &params) {
+                    Some(t) => {
+                        state
+                            .call(&t.rpc, t.privilege, &t.suffix, params, req)
+                            .await
+                    }
+                    None => StatusCode::NOT_FOUND.into_response(),
+                }
+            }
         };
-        let method: Option<MethodRouter> = match route.method.as_str() {
+        let method: Option<MethodRouter> = match method {
             "GET" => Some(get(handler)),
             "POST" => Some(post(handler)),
             "PUT" => Some(put(handler)),
@@ -60,6 +88,18 @@ pub(super) fn router(core: Arc<Core>, guard: Arc<dyn Guard>) -> Router {
         }
     }
     router
+}
+
+/// The RPC a request names: the one whose `:verb` ends the last path parameter, else the one
+/// without a verb. With neither, the first: its call authenticates the caller, then answers that
+/// there is no such route.
+fn target_of<'a>(targets: &'a [Target], params: &[(String, String)]) -> Option<&'a Target> {
+    let last = params.last().map_or("", |(_, value)| value.as_str());
+    targets
+        .iter()
+        .find(|t| !t.suffix.is_empty() && last.ends_with(&t.suffix))
+        .or_else(|| targets.iter().find(|t| t.suffix.is_empty()))
+        .or_else(|| targets.first())
 }
 
 /// The axum path of a documented path and the `:verb` suffix its last parameter carries: a custom

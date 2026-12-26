@@ -27,10 +27,11 @@ use krishiv_common::error::{
     KrishivPipelineStorageNotEmpty,
 };
 use krishiv_common::secret::OptionValue;
+use krishiv_exec::WorkloadClass;
 use krishiv_exec::files::PathLocator as _;
 use krishiv_io::PutIfAbsent;
 use krishiv_plan::analyzer::{Privilege, Securable};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::analysis::{self, Graph, folded};
 use super::diff::{OnChange, quoted};
@@ -76,7 +77,11 @@ impl RunLocks {
 /// How a member's data is brought up to its definition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RefreshKind {
-    /// The member has no data yet.
+    /// The pipeline has not written the member yet. A table that existed before the pipeline is
+    /// adopted, as in Spark: a streaming table is emptied and its columns are merged in, a
+    /// materialized view is overwritten with its own schema. The table keeps its other properties
+    /// and its format. The refresher checks that the owner may modify it, since it may have been
+    /// created after the deploy, and marks it as the pipeline's.
     Initial,
     /// Its data is kept and brought forward.
     Incremental,
@@ -121,6 +126,38 @@ pub(super) async fn run(
     run_with(session, request, events, Arc::new(NoRefresher)).await
 }
 
+/// Queues a run and returns its id; the run goes on in a task of its own, which holds the session.
+pub(super) async fn start(session: &Session, request: RunRequest) -> Result<String, KrishivError> {
+    let (queued, id) = oneshot::channel();
+    let (failed, error) = oneshot::channel();
+    let driver = session.clone();
+    let work = async move {
+        let this = driver.clone();
+        let run = driver.on_executor(async move {
+            // Nobody listens for the progress: the run record holds the outcome.
+            let (events, _) = mpsc::unbounded_channel();
+            execute(&this, request, &Events(events), Some(queued), &NoRefresher).await
+        });
+        if let Err(error) = run.await {
+            // After the run was queued nobody waits here, and the record has the error.
+            let _ = failed.send(error);
+        }
+    };
+    let runtime = &session.state.runtime;
+    // Dropping the handle detaches the task.
+    drop(
+        runtime
+            .executor
+            .spawn(WorkloadClass::Interactive, Box::pin(work)),
+    );
+    match id.await {
+        Ok(id) => Ok(id),
+        Err(_) => Err(error.await.unwrap_or_else(|_| {
+            crate::partitions::internal("a pipeline run ended before it was queued".to_owned())
+        })),
+    }
+}
+
 /// Runs on the session's executor and hands the events to the caller as they come.
 pub(super) async fn run_with(
     session: &Session,
@@ -131,7 +168,7 @@ pub(super) async fn run_with(
     let (send, mut receive) = mpsc::channel(EVENT_QUEUE);
     let this = session.clone();
     let mut work = pin!(session.on_executor(async move {
-        execute(&this, request, &Events(send), refresher.as_ref()).await
+        execute(&this, request, &Events(send), None, refresher.as_ref()).await
     }));
     let result = loop {
         let next = pin!(receive.recv());
@@ -221,6 +258,7 @@ async fn execute(
     session: &Session,
     request: RunRequest,
     events: &Events,
+    queued_id: Option<oneshot::Sender<String>>,
     refresher: &dyn Refresher,
 ) -> Result<PipelineRun, KrishivError> {
     lifecycle::writable(session)?;
@@ -274,6 +312,10 @@ async fn execute(
         run: run_id.clone(),
         driving: false,
     };
+    if let Some(queued_id) = queued_id {
+        // The caller may have stopped waiting for the id; the run goes on.
+        let _ = queued_id.send(run_id.clone());
+    }
     let _held = locks.of(&target.id).lock_owned().await;
     // Declared after the lock, so an abandoned run is closed before the next one starts.
     let mut waiter = queued;
@@ -606,6 +648,8 @@ async fn plan(
         .iter()
         .filter(|member| is_dataset(member.kind) && !snapshot.refreshed.contains_key(&member.ident))
         .map(|member| fold_name(&member.ident, sensitive))
+        // An adopted table still has its old rows, and the grants on them.
+        .filter(|name| !deploy::is_unowned_table(owner, name))
         .collect();
     let principal = deploy::owner_principal(&snapshot.run.run_as);
     let found = analysis::analyse_graph(owner, &request, &graph, &principal, &added, sensitive)

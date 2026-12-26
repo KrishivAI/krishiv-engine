@@ -1045,6 +1045,53 @@ fn udf_workers_of(pool: krishiv_udf_pool::PoolMonitor) -> UdfWorkersProvider {
 type LateMetrics =
     Arc<std::sync::OnceLock<Box<dyn Fn() -> krishiv_session::MetricsSnapshot + Send + Sync>>>;
 
+/// How the admin listener opens an authenticated caller's session, for the SQL editor and the admin API's
+/// pipeline calls, and the id of the session they are built from, which no client runs in.
+fn ui_sessions(
+    runtime: &Arc<EngineRuntime>,
+    config: &Config,
+    denials: Arc<krishiv_session::auth::DeniedCounts>,
+) -> Result<(Arc<krishiv_server::session_source::CallerSessions>, String), String> {
+    let base = profiled(
+        Session::builder().runtime(Arc::clone(runtime)),
+        profile_choice(config)?,
+    )
+    .build()
+    .map_err(|e| e.to_string())?;
+    let template = base.id().to_owned();
+    // These are UI sessions: their denials count under the `ui` surface, where the call arrived (P3-T101 §2 H3).
+    let factory = caller_sessions(base, config, denials)?;
+    let open = Arc::new(move |caller: &Authenticated| {
+        let session = factory(caller, Transport::Ui, None)?;
+        // `system.sessions` shows the transport the denials count under.
+        session.set_client_info(Transport::Ui, None, None, None);
+        Ok(session)
+    });
+    Ok((open, template))
+}
+
+/// The platform's session-open check for those sessions, `None` on a compute the platform does not run.
+fn session_admission(
+    config: &Config,
+) -> Result<Option<Arc<krishiv_server::session_source::SessionAdmission>>, String> {
+    let Some(gate) = open_gate(config)? else {
+        return Ok(None);
+    };
+    Ok(Some(Arc::new(move |caller, session_id| {
+        let gate = Arc::clone(&gate);
+        let caller = caller.clone();
+        let session_id = session_id.to_owned();
+        Box::pin(async move {
+            // The session is built from the caller, not from the answer, so a confirmed program (whose
+            // identity is the answer) gets none here.
+            if caller.program.is_some() {
+                return Err(gate.refuse_program(&caller, &session_id));
+            }
+            gate.admit(&caller, &session_id).await.map(|_| ())
+        })
+    })))
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "the admin listener's parts, each built by `run`"
@@ -1103,13 +1150,21 @@ fn admin_router(
         })
         .unwrap_or_default();
     let alias_guard = Arc::clone(&guard);
+    let mut templates = vec![template];
+    let mut admin_api = krishiv_server::admin_v1::SessionAdmin::new(Arc::clone(runtime))
+        .with_denials(admin_denials)
+        .with_startup_auth(startup_auth)
+        .with_ops(Arc::clone(ops));
+    if let Some(denials) = &denials {
+        let (open, template) = ui_sessions(runtime, config, Arc::clone(denials))?;
+        templates.push(template);
+        admin_api = admin_api.with_sessions(open);
+    }
+    if let Some(admit) = session_admission(config)? {
+        admin_api = admin_api.with_session_admission(admit);
+    }
     let admin_v1 = krishiv_server::admin_v1::router(
-        Arc::new(
-            krishiv_server::admin_v1::SessionAdmin::new(Arc::clone(runtime))
-                .with_denials(admin_denials)
-                .with_startup_auth(startup_auth)
-                .with_ops(Arc::clone(ops)),
-        ),
+        Arc::new(admin_api),
         Arc::clone(&guard),
         krishiv_server::admin_v1::AdminConfig::for_listener(bound.ip(), allowed_hosts),
     );
@@ -1120,43 +1175,17 @@ fn admin_router(
         if let Some(read) = udf_workers {
             source = source.with_udf_workers(read);
         }
-        let mut templates = vec![template];
         if let Some(denials) = denials {
             // The editor runs a statement as the authenticated caller, in the session a Spark Connect session of
             // that caller gets: the same role matrix and path confinement.
-            let base = profiled(
-                Session::builder().runtime(Arc::clone(runtime)),
-                profile_choice(config)?,
-            )
-            .build()
-            .map_err(|e| e.to_string())?;
-            templates.push(base.id().to_owned());
-            // The editor's sessions are UI sessions: their denials count under the `ui` surface, where the
-            // statement arrived (P3-T101 §2 H3).
-            let factory = caller_sessions(base, config, denials)?;
-            source = source.with_caller_sessions(Arc::new(move |caller: &Authenticated| {
-                let session = factory(caller, Transport::Ui, None)?;
-                // `system.sessions` shows the transport the denials count under.
-                session.set_client_info(Transport::Ui, None, None, None);
-                Ok(session)
-            }));
+            let (open, template) = ui_sessions(runtime, config, denials)?;
+            templates.push(template);
+            source = source.with_caller_sessions(open);
         }
         let mut source = source.with_template_sessions(templates);
         // MCP-E3: the editor's sessions ask the platform as Connect's do (a gate of its own: its own 30 s cache).
-        if let Some(gate) = open_gate(config)? {
-            source = source.with_session_admission(Arc::new(move |caller, session_id| {
-                let gate = Arc::clone(&gate);
-                let caller = caller.clone();
-                let session_id = session_id.to_owned();
-                Box::pin(async move {
-                    // The editor builds its session from the caller, not from the answer, so a
-                    // confirmed program (whose identity is the answer) gets none here.
-                    if caller.program.is_some() {
-                        return Err(gate.refuse_program(&caller, &session_id));
-                    }
-                    gate.admit(&caller, &session_id).await.map(|_| ())
-                })
-            }));
+        if let Some(admit) = session_admission(config)? {
+            source = source.with_session_admission(admit);
         }
         // The `Host` allowlist (DNS rebinding, T-W5): on a loopback address the loopback names and
         // `krishiv.ui.allowedHosts`; on another address only when names are configured. The environment variable

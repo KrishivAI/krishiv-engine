@@ -34,6 +34,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `append.rs` an append's metadata, as Java's `SnapshotProducer`/`MergeAppend`
 - `rolling.rs` the new manifests' layout as Java's `writeDataManifests`
 - `merge.rs` manifest merging as Java's `MergeAppend`
+- `merge_schema.rs` `mergeSchema` on an append: the new columns' schema in the append's own commit
 - `commit.rs` the append commit loop `commit_append` over the crate-private `CommitTable` and `CommitClock`
 - `validate.rs` commit validation as Java's `MergingSnapshotProducer`
 - `write.rs` `DataFileWriter`, one task's data files for an append

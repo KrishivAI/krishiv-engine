@@ -1,5 +1,5 @@
 ---
-description: "The krishiv.admin.v1 control API of krishiv server: inspect and end sessions and queries, drain the server, and manage resource groups over gRPC or REST."
+description: "The krishiv.admin.v1 control API of krishiv server: inspect and end sessions and queries, drain the server, and manage resource groups and pipelines over gRPC or REST."
 ---
 
 # Admin API (`krishiv.admin.v1`)
@@ -26,6 +26,10 @@ fields); a breaking change ships as `krishiv.admin.v2` next to it.
 | `ListResourceGroups` | `GET /resourceGroups` | the resource groups and their current load |
 | `GetResourceGroupConfig`, `ValidateResourceGroupConfig`, `ReplaceResourceGroupConfig`, `ReloadResourceGroupConfig` | `GET`, `PUT /resourceGroups/config`, `POST /resourceGroups/config:validate`, `POST /resourceGroups/config:reload` | read, check, replace or reload the resource-group file ([Resource groups](../guides/resource-groups.md)) |
 | `GetConfig`, `SetConfigDefaults` | `GET /config`, `PATCH /config/defaults` | read the server's settings and change session defaults |
+| `ListPipelines`, `GetPipeline` | `GET /pipelines`, `GET /pipelines/{pipeline_id}` | the deployed [pipelines](../guides/pipelines.md) that the caller owns, or all with `Manage` |
+| `ListPipelineRuns`, `GetPipelineRun` | `GET /pipelines/{pipeline_id}/runs`, `GET /pipelines/{pipeline_id}/runs/{run_id}` | the recorded runs of a pipeline, newest first |
+| `RunPipeline` | `POST /pipelines/{pipeline_id}:run` | queue a run and return its id |
+| `StopPipeline`, `PausePipeline`, `ResumePipeline` | `POST /pipelines/{pipeline_id}:stop`, `:pause`, `:resume` | end the current run and start no more, only start no more, allow runs again |
 
 The machine-readable definitions are `descriptor.json` (the gRPC service), `openapi.json` and `routes.json` in
 `crates/krishiv-server/admin-v1/` of the repository. The API revision that a server speaks is in its

@@ -17,15 +17,18 @@ use super::{
     AdminError, AdminService, AdminServiceServer, Call, CancelQueriesByTagRequest,
     CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse, DrainRequest,
     DrainResponse, ErrorKind, GetCapabilitiesRequest, GetCapabilitiesResponse, GetConfigRequest,
-    GetConfigResponse, GetDrainStatusRequest, GetDrainStatusResponse, GetReadinessRequest,
+    GetConfigResponse, GetDrainStatusRequest, GetDrainStatusResponse, GetPipelineRequest,
+    GetPipelineResponse, GetPipelineRunRequest, GetPipelineRunResponse, GetReadinessRequest,
     GetReadinessResponse, GetResourceGroupConfigRequest, GetResourceGroupConfigResponse,
     GetVersionRequest, GetVersionResponse, KillSessionRequest, KillSessionResponse,
+    ListPipelineRunsRequest, ListPipelineRunsResponse, ListPipelinesRequest, ListPipelinesResponse,
     ListQueriesRequest, ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
-    ListSessionsRequest, ListSessionsResponse, ReloadResourceGroupConfigRequest,
-    ReloadResourceGroupConfigResponse, ReplaceResourceGroupConfigRequest,
-    ReplaceResourceGroupConfigResponse, ResumeServingRequest, ResumeServingResponse,
-    SetConfigDefaultsRequest, SetConfigDefaultsResponse, ValidateResourceGroupConfigRequest,
-    ValidateResourceGroupConfigResponse,
+    ListSessionsRequest, ListSessionsResponse, PausePipelineRequest, PausePipelineResponse,
+    ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
+    ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResumePipelineRequest,
+    ResumePipelineResponse, ResumeServingRequest, ResumeServingResponse, RunPipelineRequest,
+    RunPipelineResponse, SetConfigDefaultsRequest, SetConfigDefaultsResponse, StopPipelineRequest,
+    StopPipelineResponse, ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
 };
 use super::{GRPC_PREFIX, Privilege, routes};
 use crate::guard::{Access, Caller, Guard, GuardRequest, GuardSurface, peer_leaf_of, peer_of};
@@ -195,6 +198,62 @@ impl AdminService for Service {
         request: tonic::Request<SetConfigDefaultsRequest>,
     ) -> Result<tonic::Response<SetConfigDefaultsResponse>, Status> {
         self.run("SetConfigDefaults", request).await
+    }
+
+    async fn list_pipelines(
+        &self,
+        request: tonic::Request<ListPipelinesRequest>,
+    ) -> Result<tonic::Response<ListPipelinesResponse>, Status> {
+        self.run("ListPipelines", request).await
+    }
+
+    async fn get_pipeline(
+        &self,
+        request: tonic::Request<GetPipelineRequest>,
+    ) -> Result<tonic::Response<GetPipelineResponse>, Status> {
+        self.run("GetPipeline", request).await
+    }
+
+    async fn list_pipeline_runs(
+        &self,
+        request: tonic::Request<ListPipelineRunsRequest>,
+    ) -> Result<tonic::Response<ListPipelineRunsResponse>, Status> {
+        self.run("ListPipelineRuns", request).await
+    }
+
+    async fn get_pipeline_run(
+        &self,
+        request: tonic::Request<GetPipelineRunRequest>,
+    ) -> Result<tonic::Response<GetPipelineRunResponse>, Status> {
+        self.run("GetPipelineRun", request).await
+    }
+
+    async fn run_pipeline(
+        &self,
+        request: tonic::Request<RunPipelineRequest>,
+    ) -> Result<tonic::Response<RunPipelineResponse>, Status> {
+        self.run("RunPipeline", request).await
+    }
+
+    async fn stop_pipeline(
+        &self,
+        request: tonic::Request<StopPipelineRequest>,
+    ) -> Result<tonic::Response<StopPipelineResponse>, Status> {
+        self.run("StopPipeline", request).await
+    }
+
+    async fn pause_pipeline(
+        &self,
+        request: tonic::Request<PausePipelineRequest>,
+    ) -> Result<tonic::Response<PausePipelineResponse>, Status> {
+        self.run("PausePipeline", request).await
+    }
+
+    async fn resume_pipeline(
+        &self,
+        request: tonic::Request<ResumePipelineRequest>,
+    ) -> Result<tonic::Response<ResumePipelineResponse>, Status> {
+        self.run("ResumePipeline", request).await
     }
 }
 

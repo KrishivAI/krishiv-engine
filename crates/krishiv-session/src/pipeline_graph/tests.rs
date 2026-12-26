@@ -36,7 +36,7 @@ fn refusal(text: &str) -> KrishivError {
 fn sql(flow: &GraphFlow) -> &str {
     match &flow.query {
         FlowQuery::Sql(text) => text,
-        FlowQuery::Connect { .. } => panic!("not SQL"),
+        FlowQuery::Connect { .. } | FlowQuery::AutoCdc(_) => panic!("not SQL"),
     }
 }
 
@@ -512,4 +512,152 @@ fn a_refusal_names_the_plan_as_spark_does() {
         let expected = format!("Unsupported plan {plan} parsed from SQL query\n");
         assert!(message.starts_with(&expected), "{statement}: {message}");
     }
+}
+
+/// The message of a refused Auto CDC definition, up to the statement it quotes.
+fn auto_cdc_refusal(text: &str) -> String {
+    let message = refusal(text).message().to_owned();
+    message
+        .split_once("\n\nOffending query:")
+        .map_or(message.clone(), |(first, _)| first.to_owned())
+}
+
+#[test]
+fn auto_cdc_definitions_get_the_refusals_of_spark() {
+    for (statement, expected) in [
+        (
+            "CREATE STREAMING TABLE t (id INT) FLOW AUTO CDC FROM STREAM s KEYS (id) SEQUENCE BY n",
+            "Explicit column lists are not supported for AUTO CDC streaming tables; omit the column list and let schema be inferred from the flow.",
+        ),
+        (
+            "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM s KEYS (id) SEQUENCE BY n TRACK HISTORY ON (a)",
+            "AUTO CDC TRACK HISTORY requires STORED AS SCD TYPE 2.",
+        ),
+        (
+            "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM s KEYS (id) SEQUENCE BY n STORED AS SCD TYPE 1 TRACK HISTORY ON * EXCEPT (a)",
+            "AUTO CDC TRACK HISTORY requires STORED AS SCD TYPE 2.",
+        ),
+    ] {
+        assert_eq!(auto_cdc_refusal(statement), expected, "{statement}");
+    }
+    assert_eq!(
+        refusal("CREATE FLOW a.f AS AUTO CDC INTO t FROM STREAM s KEYS (id) SEQUENCE BY n")
+            .error_class()
+            .name(),
+        "MULTIPART_FLOW_NAME_NOT_SUPPORTED"
+    );
+}
+
+/// The refusal of a file whose statements all register.
+fn finish_refusal(text: &str) -> KrishivError {
+    let (builder, result) = register(text);
+    result.unwrap();
+    builder.finish().unwrap_err()
+}
+
+#[test]
+fn auto_cdc_is_refused_until_something_applies_the_changes() {
+    for text in [
+        "CREATE STREAMING TABLE t FLOW AUTO CDC FROM STREAM s KEYS (id) SEQUENCE BY n",
+        "CREATE STREAMING TABLE t; CREATE FLOW f AS AUTO CDC INTO t FROM STREAM s KEYS (id) SEQUENCE BY n STORED AS SCD TYPE 2 TRACK HISTORY ON (a)",
+        // The same key: another order, another case.
+        "CREATE STREAMING TABLE t (a INT, b INT, PRIMARY KEY (a, b)); CREATE FLOW f AS AUTO CDC INTO t FROM STREAM s KEYS (B, a) SEQUENCE BY n",
+    ] {
+        let error = finish_refusal(text);
+        assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+        assert!(
+            error.message().contains("The feature AUTO CDC flows is"),
+            "{text}: {}",
+            error.message()
+        );
+    }
+}
+
+#[test]
+fn auto_cdc_keys_must_be_the_primary_key_of_the_target() {
+    let flow = "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM s KEYS (id) SEQUENCE BY n";
+    for (table, declared) in [
+        (
+            "CREATE STREAMING TABLE t (id INT, day DATE, PRIMARY KEY (id, day))",
+            "`id`, `day`",
+        ),
+        (
+            "CREATE STREAMING TABLE t (id INT, day DATE PRIMARY KEY)",
+            "`day`",
+        ),
+    ] {
+        // The target may be declared after the flow.
+        for text in [format!("{table}; {flow}"), format!("{flow}; {table}")] {
+            let error = finish_refusal(&text);
+            assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+            let message = error.message();
+            assert!(
+                message.contains("AUTO CDC with KEYS (`id`) into")
+                    && message.contains(&format!("PRIMARY KEY ({declared})")),
+                "{text}: {message}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_auto_cdc_target_takes_one_flow_and_is_no_temporary_view() {
+    let flow = "AUTO CDC INTO t FROM STREAM s KEYS (id) SEQUENCE BY n";
+    for (text, class) in [
+        (
+            format!("CREATE STREAMING TABLE t; CREATE FLOW f AS {flow}; CREATE FLOW g AS {flow}"),
+            "AUTOCDC_MULTIPLE_FLOWS_TO_TARGET",
+        ),
+        (
+            format!(
+                "CREATE STREAMING TABLE t; CREATE FLOW f AS {flow}; CREATE FLOW g AS INSERT INTO t BY NAME SELECT 1 AS id"
+            ),
+            "AUTOCDC_MULTIPLE_FLOWS_TO_TARGET",
+        ),
+    ] {
+        assert_eq!(finish_refusal(&text).error_class().name(), class, "{text}");
+    }
+
+    // SQL qualifies the target of a flow, so only the API can name a temporary view.
+    let (mut builder, result) = register(
+        "CREATE STREAMING TABLE t FLOW AUTO CDC FROM STREAM s KEYS (id) SEQUENCE BY n; CREATE TEMPORARY VIEW v AS SELECT 1",
+    );
+    result.unwrap();
+    let mut into_view = builder.flows[0].clone();
+    into_view.name = GraphName::unqualified(vec!["f".to_owned()]);
+    into_view.target = GraphName::unqualified(vec!["v".to_owned()]);
+    builder.flows.remove(0);
+    builder.flows.push(into_view);
+    assert_eq!(
+        builder.finish().unwrap_err().error_class().name(),
+        "INVALID_FLOW_QUERY_TYPE.AUTOCDC_RELATION_FOR_TEMPORARY_VIEW"
+    );
+}
+
+#[test]
+fn an_auto_cdc_statement_becomes_its_spec() {
+    let (builder, result) = register(
+        "CREATE STREAMING TABLE t; CREATE FLOW f AS AUTO CDC INTO t FROM STREAM db.s KEYS (id, `a b`) APPLY AS DELETE WHEN op = 'D' SEQUENCE BY struct(n, m) COLUMNS * EXCEPT (op) STORED AS SCD TYPE 2 TRACK HISTORY ON (x)",
+    );
+    result.unwrap();
+    let FlowQuery::AutoCdc(spec) = &builder.flows[0].query else {
+        panic!("not an Auto CDC flow");
+    };
+    let list = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        **spec,
+        AutoCdcSpec {
+            source: "STREAM db.s".to_owned(),
+            keys: list(&["id", "a b"]),
+            sequence_by: CdcExpr::Sql("struct(n, m)".to_owned()),
+            delete_when: Some(CdcExpr::Sql("op = 'D'".to_owned())),
+            columns: Some(CdcColumns::Except(list(&["op"]))),
+            scd_type: ScdType::Type2,
+            track_history: Some(CdcColumns::Only(list(&["x"]))),
+            case_sensitive: false,
+        }
+    );
+    // No text of the definition is shown.
+    let shown = format!("{spec:?}");
+    assert!(!shown.contains("'D'") && !shown.contains("db.s"), "{shown}");
 }

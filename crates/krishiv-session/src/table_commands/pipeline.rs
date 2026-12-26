@@ -9,8 +9,8 @@ use krishiv_common::error::{
     UnsupportedFeatureCreatePipelineDatasetQueryExecution,
 };
 use krishiv_sql::ast::{
-    CreateFlow, CreatePipelineDataset, DirectoryFormat, ExprKind, InsertDirectory, Literal,
-    LoadData,
+    CreateFlow, CreatePipelineDataset, DirectoryFormat, ExprKind, FlowBody, InsertDirectory,
+    Literal, LoadData,
 };
 
 use super::*;
@@ -40,8 +40,13 @@ impl Session {
     /// (`TABLE_OR_VIEW_NOT_FOUND` for a missing one).
     pub(crate) fn exec_create_flow(&self, f: &CreateFlow) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
-        for clause in &f.insert.clauses {
-            let name = self.table_name(&clause.name, &env)?;
+        let targets: Vec<_> = match &f.body {
+            FlowBody::Insert(insert) => insert.clauses.iter().map(|c| &c.name).collect(),
+            FlowBody::AutoCdc(cdc) => vec![&cdc.target],
+            _ => Vec::new(),
+        };
+        for target in targets {
+            let name = self.table_name(target, &env)?;
             self.table_for_write(&name, "INSERT", &env)?;
         }
         Err(UnsupportedFeatureCreateFlowQueryExecution {}.into())

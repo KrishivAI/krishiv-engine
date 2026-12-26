@@ -33,6 +33,19 @@ pub fn lower_identified(
     Plan::try_new(plan).map_err(|e| err(e, query.span))
 }
 
+/// [`lower`](crate::lower) for the query of a pipeline's dataset or flow, where `STREAM t` is a read
+/// of `t`: the plan names what the definition reads and has the schema it produces. Whether a read
+/// is streaming stays in the definition's own text.
+///
+/// # Errors
+/// As for [`lower`](crate::lower), and `KRISHIV_UNSUPPORTED_FEATURE` for a `WATERMARK` on a stream.
+pub fn lower_definition(query: &Query, source: SourceId) -> R<Plan> {
+    let mut l = Lowerer::new(source, query.span, false, Vec::new());
+    l.streams = true;
+    let plan = l.query(query)?;
+    Plan::try_new(plan).map_err(|e| err(e, query.span))
+}
+
 impl Lowerer {
     pub(super) fn new(
         source: SourceId,
@@ -48,6 +61,7 @@ impl Lowerer {
             recursive: 0,
             case_sensitive,
             identifier_spans,
+            streams: false,
         }
     }
 

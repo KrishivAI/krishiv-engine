@@ -22,9 +22,9 @@ use crate::ParserOptions;
 
 use crate::ast::{
     AlterNamespaceAction, AlterTableAction, AlterViewAction, CacheKind, Compound, DdlName,
-    DescribeKind, DroppedKind, ExecuteImmediate, ExplainMode, ExprKind, HandlerBody, Literal,
-    MergeSource, ObjectName, Query, RefreshKind, ScriptStatement, SetVariableKind, ShowKind,
-    Statement,
+    DescribeKind, DroppedKind, ExecuteImmediate, ExplainMode, ExprKind, FlowBody, HandlerBody,
+    Literal, MergeSource, ObjectName, Query, RefreshKind, ScriptStatement, SetVariableKind,
+    ShowKind, Statement,
 };
 
 /// What kind of effect a statement has.
@@ -348,8 +348,14 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
         Statement::Explain(e) => return statement_queries(&e.statement),
         Statement::CreateView(v) => vec![&*v.query],
         Statement::CreateTable(t) => t.as_query.iter().map(|q| &**q).collect(),
+        // An Auto CDC flow has a source relation and expressions, no query: `statement_reads`
+        // builds one.
+        Statement::CreatePipelineDataset(c) if c.auto_cdc.is_some() => return None,
         Statement::CreatePipelineDataset(c) => c.table.as_query.iter().map(|q| &**q).collect(),
-        Statement::CreateFlow(f) => f.insert.clauses.iter().map(|c| &*c.query).collect(),
+        Statement::CreateFlow(f) => match &f.body {
+            FlowBody::Insert(i) => i.clauses.iter().map(|c| &*c.query).collect(),
+            FlowBody::AutoCdc(_) => return None,
+        },
         Statement::InsertDirectory(d) => vec![&*d.query],
         Statement::CreatePermanentView(v) => v.query.iter().map(|q| &**q).collect(),
         Statement::SetVariable(v) => match &v.kind {
@@ -619,7 +625,7 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
             if c.table.or_replace {
                 out.push(t(O::Table(&c.table.name), Drop));
             }
-            if c.table.as_query.is_some() {
+            if c.table.as_query.is_some() || c.auto_cdc.is_some() {
                 out.push(t(O::Table(&c.table.name), Modify));
             }
             out.extend(location(&c.table.location));
@@ -627,12 +633,12 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
         }
         Statement::CreateFlow(f) => {
             let mut out = vec![t(O::ParentOf(&f.name), Create)];
-            out.extend(
-                f.insert
-                    .clauses
-                    .iter()
-                    .map(|c| t(O::Table(&c.name), Modify)),
-            );
+            match &f.body {
+                FlowBody::Insert(i) => {
+                    out.extend(i.clauses.iter().map(|c| t(O::Table(&c.name), Modify)));
+                }
+                FlowBody::AutoCdc(cdc) => out.push(t(O::Table(&cdc.target), Modify)),
+            }
             out
         }
         Statement::LoadData(l) => {

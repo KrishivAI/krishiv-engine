@@ -182,7 +182,7 @@ fn lower_text(
             "a pipeline definition that is not a query",
         ));
     }
-    let plan = krishiv_sql::lower(query, SourceId(0)).map_err(context)?;
+    let plan = krishiv_sql::lower_definition(query, SourceId(0)).map_err(context)?;
     Ok((Arc::clone(plan.root()), redacted))
 }
 

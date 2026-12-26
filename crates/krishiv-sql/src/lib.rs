@@ -56,8 +56,8 @@ pub use classify::{
 pub use error::{ParseError, parse_exception_suffix};
 pub use frontend::Frontend;
 pub use lower::{
-    lower, lower_expression, lower_identified, lower_select_item, lower_with, parse_and_lower,
-    parse_and_lower_named_expression,
+    lower, lower_definition, lower_expression, lower_identified, lower_select_item, lower_with,
+    parse_and_lower, parse_and_lower_named_expression,
 };
 pub use params::{ParameterMarker, parameter_markers};
 pub use reads::{is_bare_default, shared_from_query, statement_reads};
@@ -177,7 +177,8 @@ pub struct ParserOptions {
     /// `INSERT INTO t (columns) REPLACE ...` takes a column list before `REPLACE`; the as-of branch of
     /// `joinRelation` is there whatever `asof_join` says, so `t ASOF JOIN q MATCH_CONDITION (t.a >= q.a)` is an
     /// as-of join (refused while `asof_join` is off) where Spark 4.2 reads `ASOF` as `t`'s alias, and `| ASOF`
-    /// starts a pipe operator.
+    /// starts a pipe operator. `CREATE STREAMING TABLE ... FLOW AUTO CDC` and `CREATE FLOW ... AS AUTO CDC INTO`
+    /// parse only with it.
     /// Off (Spark 4.2), the list is the insert's own and the statement fails at `REPLACE` with
     /// `PARSE_SYNTAX_ERROR`. Not a Spark config: the session sets it from its profile.
     pub spark_4_3_grammar: bool,
@@ -188,6 +189,9 @@ pub struct ParserOptions {
     /// [`Function::builtin`](ast::Function) (a generator so named lowers as one). Not a Spark config: the session sets it from its
     /// profile.
     pub qualified_temp_functions: bool,
+    /// Spark 4.1 grammar: `STREAM t` and `STREAM(t)` read a relation as a stream. Before, `STREAM` is a name like any
+    /// other.
+    pub stream_relations: bool,
 }
 
 impl Default for ParserOptions {
@@ -247,6 +251,7 @@ impl ParserOptions {
             cross_join: on("spark.sql.crossJoin.enabled", true),
             spark_4_3_grammar: false,
             qualified_temp_functions: true,
+            stream_relations: true,
         }
     }
 }

@@ -631,10 +631,85 @@ async fn dataset_owned_by_other_pipeline_refused() {
 }
 
 #[tokio::test]
-async fn a_table_no_pipeline_made_is_not_taken_over() {
+async fn a_table_no_pipeline_made_is_adopted_with_its_rows_untouched() {
     let f = Fixture::new().await;
-    let request = f.request("p", vec![mv("src", "SELECT 1 AS k")]);
-    refused(&f.session, request, "KRISHIV_PIPELINE_TARGET_EXISTS").await;
+    let lint = "a table with this name exists; the first run replaces its rows";
+    let before = f.files();
+    let first = f.request("p", vec![mv("src", "SELECT 1 AS other")]);
+    let mut dry = first.clone();
+    dry.dry_run = true;
+    let plan = deploy(&f.session, dry).await;
+    assert_eq!(member(&plan, "src").lints, [lint]);
+    let plan = deploy(&f.session, first.clone()).await;
+    assert_eq!(plan.version, Some(1));
+    assert_eq!(member(&plan, "src").lints, [lint]);
+    assert_eq!(f.files(), before);
+
+    // Still so before the first run: nothing has replaced the rows.
+    let plan = deploy(&f.session, first).await;
+    assert_eq!(plan.version, Some(1));
+    assert_eq!(member(&plan, "src").lints, [lint]);
+    // The table belongs to the pipeline now.
+    let other = f.request("two", vec![mv("src", "SELECT 1 AS other")]);
+    refused(&f.session, other, "KRISHIV_PIPELINE_DATASET_OWNED").await;
+}
+
+#[tokio::test]
+async fn a_reader_of_an_adopted_table_sees_the_definition() {
+    let f = Fixture::new().await;
+    let members = |column: &str| {
+        vec![
+            mv("src", "SELECT 1 AS other"),
+            mv("reader", &format!("SELECT {column} FROM src")),
+        ]
+    };
+    deploy(&f.session, f.request("p", members("other"))).await;
+    refused(
+        &f.session,
+        f.request("p", members("v")),
+        "UNRESOLVED_COLUMN",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn adopting_a_table_needs_modify_and_gives_no_read_of_it() {
+    let f = Fixture::new().await;
+    f.sql("CREATE TABLE secret_rows (k INT) USING parquet")
+        .await;
+    let adopt = || mv("secret_rows", "SELECT 1 AS k");
+    let user = f.as_user("ann", &[("secret_rows", Privilege::Modify)]);
+    refused(
+        &user,
+        f.request("p", vec![adopt()]),
+        "KRISHIV_INSUFFICIENT_PERMISSIONS",
+    )
+    .await;
+    // Reading the table through another member needs the grant its old rows need.
+    let user = f.as_user("ann", &[("secret_rows", Privilege::Select)]);
+    let reader = mv("reader", "SELECT k FROM secret_rows");
+    refused(
+        &user,
+        f.request("p", vec![adopt(), reader]),
+        "KRISHIV_INSUFFICIENT_PERMISSIONS",
+    )
+    .await;
+    deploy(&user, f.request("p", vec![adopt()])).await;
+}
+
+#[tokio::test]
+async fn a_view_or_a_table_of_an_unknown_pipeline_is_not_adopted() {
+    let f = Fixture::new().await;
+    f.sql("CREATE VIEW shown AS SELECT 1 AS k").await;
+    f.sql(
+        "CREATE TABLE theirs (k INT) USING parquet \
+         TBLPROPERTIES ('krishiv.pipeline.id' = 'another')",
+    )
+    .await;
+    for name in ["shown", "theirs"] {
+        let request = f.request("p", vec![mv(name, "SELECT 1 AS k")]);
+        refused(&f.session, request, "KRISHIV_PIPELINE_TARGET_EXISTS").await;
+    }
 }
 
 #[tokio::test]
@@ -702,6 +777,32 @@ async fn members_reading_each_other_in_a_circle_are_refused() {
     refused(
         &f.session,
         f.request("p", graph),
+        "KRISHIV_PIPELINE_GRAPH_INVALID",
+    )
+    .await;
+}
+
+/// `STREAM t` is a read of `t`: the member that streams from another one has its columns, and
+/// comes after it.
+#[tokio::test]
+async fn a_stream_of_a_member_is_a_read_of_it() {
+    let f = Fixture::new().await;
+    let graph = vec![
+        table("st", "SELECT * FROM STREAM a"),
+        mv("a", "SELECT 1 AS k"),
+    ];
+    let plan = deploy(&f.session, f.request("p", graph)).await;
+    let schema = member(&plan, "st").schema.clone().unwrap();
+    let names = schema.fields().iter().map(krishiv_types::StructField::name);
+    assert_eq!(names.collect::<Vec<_>>(), ["k"]);
+
+    let circle = vec![
+        table("c", "SELECT k FROM STREAM d"),
+        mv("d", "SELECT k FROM c"),
+    ];
+    refused(
+        &f.session,
+        f.request("q", circle),
         "KRISHIV_PIPELINE_GRAPH_INVALID",
     )
     .await;

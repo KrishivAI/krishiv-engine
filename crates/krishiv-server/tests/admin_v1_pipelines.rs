@@ -1,0 +1,373 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The pipeline calls of `krishiv.admin.v1` over REST: who sees a pipeline, what the lifecycle
+//! calls change, and what a run records.
+#![cfg(all(feature = "admin-api", feature = "session"))]
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "integration-test helpers are outside #[test] fns"
+)]
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use futures::future::BoxFuture;
+use krishiv_common::error::{KrishivComputeAccessCheckUnavailable, KrishivComputeRunRequired};
+use krishiv_server::admin_v1::{AdminConfig, SessionAdmin, router};
+use krishiv_server::guard::{Caller, Guard, GuardRequest, Refusal};
+use krishiv_session::auth::{Authenticated, Method, Role};
+use krishiv_session::pipelines::{
+    Definition, DeployRequest, MemberKind, MemberSpec, PipelineGraph, PipelineKey, Surface,
+};
+use krishiv_session::{EngineRuntime, Principal, PrincipalKind, Session};
+use serde_json::Value;
+use tower::ServiceExt;
+
+/// A guard whose token is `<name>:<role>`; `anonymous` is a caller without an identity.
+struct Roles;
+
+impl Guard for Roles {
+    fn check<'a>(&'a self, request: GuardRequest<'a>) -> BoxFuture<'a, Result<(), Refusal>> {
+        Box::pin(async move { self.authenticate(request).await.map(|_| ()) })
+    }
+
+    fn authenticate<'a>(
+        &'a self,
+        request: GuardRequest<'a>,
+    ) -> BoxFuture<'a, Result<Caller, Refusal>> {
+        let token = request.token.unwrap_or("anonymous").to_owned();
+        Box::pin(async move {
+            let mut caller = Caller::anonymous();
+            let Some((name, role)) = token.split_once(':') else {
+                return Ok(caller);
+            };
+            let role = match role {
+                "viewer" => Role::Viewer,
+                "operator" => Role::Operator,
+                _ => Role::Admin,
+            };
+            name.clone_into(&mut caller.principal);
+            caller.role = Some(role.as_str().to_owned());
+            "token".clone_into(&mut caller.method);
+            caller.identity = Some(Arc::new(Authenticated::new(
+                Principal::new(name, PrincipalKind::User),
+                Some(role),
+                Method::Token,
+            )));
+            Ok(caller)
+        })
+    }
+}
+
+/// A server over a runtime in which `owner` deployed one pipeline.
+struct Server {
+    app: Router,
+    id: String,
+    _owner: Session,
+    _dir: tempfile::TempDir,
+}
+
+impl Server {
+    async fn new() -> Self {
+        Self::with(|admin, _| admin).await
+    }
+
+    async fn with(
+        configure: impl FnOnce(SessionAdmin, Arc<EngineRuntime>) -> SessionAdmin,
+    ) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap().to_owned();
+        let runtime = EngineRuntime::builder().build().unwrap();
+        let owner = Session::builder()
+            .runtime(Arc::clone(&runtime))
+            .config("spark.sql.warehouse.dir", format!("{path}/warehouse"))
+            .principal(Principal::new("owner", PrincipalKind::User))
+            .build()
+            .unwrap();
+        for sql in [
+            "CREATE TABLE src (k INT, v STRING) USING parquet",
+            "INSERT INTO src VALUES (1, 'a'), (2, 'b')",
+        ] {
+            owner.sql(sql).await.unwrap().collect().await.unwrap();
+        }
+        let name = ["spark_catalog", "default", "totals"].map(str::to_owned);
+        let mut member = MemberSpec::new(name.to_vec(), MemberKind::MaterializedView);
+        member.source = Some(Definition::Sql("SELECT k FROM src".to_owned()));
+        let mut graph = PipelineGraph::default();
+        graph.members.push(member);
+        let key = PipelineKey::Storage(format!("file://{path}/pipeline"));
+        let plan = owner
+            .pipelines()
+            .deploy(DeployRequest::new(key, Surface::Sdp, graph))
+            .await
+            .unwrap();
+        let config = AdminConfig {
+            loopback: true,
+            allowed_hosts: Vec::new(),
+            idempotency_ttl: Duration::from_secs(60),
+        };
+        let admin = configure(SessionAdmin::new(Arc::clone(&runtime)), runtime);
+        Self {
+            app: router(Arc::new(admin), Arc::new(Roles), config),
+            id: plan.pipeline_id.unwrap(),
+            _owner: owner,
+            _dir: dir,
+        }
+    }
+
+    async fn call(&self, who: &str, method: &str, path: &str, body: &str) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("/api/admin/v1{path}"))
+            .header(header::HOST, "localhost:7700")
+            .header(header::AUTHORIZATION, format!("Bearer {who}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    async fn get(&self, who: &str, path: &str) -> (StatusCode, Value) {
+        self.call(who, "GET", path, "").await
+    }
+
+    /// `POST /pipelines/{id}:{verb}`.
+    async fn post(&self, who: &str, verb: &str, body: &str) -> (StatusCode, Value) {
+        let path = format!("/pipelines/{}:{verb}", self.id);
+        self.call(who, "POST", &path, body).await
+    }
+
+    /// The run `run_id` once it has ended.
+    async fn ended(&self, who: &str, run_id: &str) -> Value {
+        let path = format!("/pipelines/{}/runs/{run_id}", self.id);
+        for _ in 0..3000 {
+            let (status, body) = self.get(who, &path).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            if !body["run"]["ended"].is_null() {
+                return body["run"].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the run did not end")
+    }
+}
+
+const OWNER: &str = "owner:viewer";
+const ADMIN: &str = "root:admin";
+const OTHER: &str = "other:viewer";
+
+#[tokio::test]
+async fn the_owner_and_an_admin_see_a_pipeline() {
+    let server = Server::new().await;
+    for who in [OWNER, ADMIN] {
+        let (status, body) = server.get(who, "/pipelines").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let listed = body["pipelines"].as_array().unwrap();
+        assert_eq!(listed.len(), 1, "{who}: {body}");
+        assert_eq!(listed[0]["pipelineId"], server.id.as_str());
+
+        let (status, body) = server.get(who, &format!("/pipelines/{}", server.id)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["pipeline"]["owner"], "owner");
+        assert_eq!(body["pipeline"]["state"], "active");
+        assert_eq!(body["pipeline"]["memberCount"], 1);
+    }
+}
+
+/// A caller who may not see the pipeline is told what they are told of one that does not exist.
+#[tokio::test]
+async fn a_hidden_pipeline_is_not_found() {
+    let server = Server::new().await;
+    let (status, body) = server.get(OTHER, "/pipelines").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["pipelines"].as_array().is_none_or(Vec::is_empty));
+
+    let missing = "00000000-0000-0000-0000-000000000000";
+    for (method, suffix) in [
+        ("GET", ""),
+        ("GET", "/runs"),
+        ("POST", ":run"),
+        ("POST", ":stop"),
+        ("POST", ":pause"),
+        ("POST", ":resume"),
+    ] {
+        let body = if method == "GET" { "" } else { "{}" };
+        let mut answers = Vec::new();
+        for id in [server.id.as_str(), missing] {
+            let path = format!("/pipelines/{id}{suffix}");
+            let (status, answer) = server.call(OTHER, method, &path, body).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {suffix}: {answer}");
+            let answer = answer.to_string();
+            assert!(answer.contains("KRISHIV_PIPELINE_NOT_FOUND"), "{answer}");
+            answers.push(answer.replace(id, "<id>"));
+        }
+        assert_eq!(answers[0], answers[1], "{method} {suffix}");
+    }
+    // Nothing the refused calls asked for happened.
+    let (_, body) = server
+        .get(OWNER, &format!("/pipelines/{}", server.id))
+        .await;
+    assert_eq!(body["pipeline"]["state"], "active");
+}
+
+/// The lifecycle calls share one path, told apart by their verb; any other verb is no route.
+#[tokio::test]
+async fn an_unknown_verb_is_no_route_and_changes_nothing() {
+    let server = Server::new().await;
+    for verb in ["", ":", ":start", ":run:"] {
+        let path = format!("/pipelines/{}{verb}", server.id);
+        let (status, body) = server.call(OWNER, "POST", &path, "{}").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{verb}: {body}");
+        assert!(body.to_string().contains("no such route"), "{verb}: {body}");
+    }
+    let (_, body) = server
+        .get(OWNER, &format!("/pipelines/{}", server.id))
+        .await;
+    assert_eq!(body["pipeline"]["state"], "active");
+    let (_, runs) = server
+        .get(OWNER, &format!("/pipelines/{}/runs", server.id))
+        .await;
+    assert!(runs["runs"].as_array().is_none_or(Vec::is_empty), "{runs}");
+}
+
+#[tokio::test]
+async fn a_run_is_recorded_with_who_started_it() {
+    let server = Server::new().await;
+    for (who, trigger, by) in [(OWNER, "manual", "owner"), (ADMIN, "admin", "root")] {
+        let (status, body) = server.post(who, "run", "{}").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let run_id = body["runId"].as_str().unwrap().to_owned();
+        let run = server.ended(who, &run_id).await;
+        assert_eq!(run["trigger"], trigger, "{run}");
+        assert_eq!(run["triggeredBy"], by, "{run}");
+        assert_eq!(run["runAs"], "owner", "{run}");
+
+        let path = format!("/pipelines/{}/runs", server.id);
+        let (status, body) = server.get(who, &path).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["runs"][0]["runId"], run_id.as_str(), "{body}");
+    }
+    let (status, body) = server
+        .get(OWNER, &format!("/pipelines/{}/runs/none", server.id))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+#[tokio::test]
+async fn a_selection_that_names_nothing_is_refused() {
+    let server = Server::new().await;
+    let (status, body) = server
+        .post(OWNER, "run", r#"{"refresh": ["nothing"]}"#)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let body = body.to_string();
+    assert!(
+        body.contains("KRISHIV_PIPELINE_SELECTION_INVALID"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn a_stopped_or_paused_pipeline_runs_again_after_resume() {
+    let server = Server::new().await;
+    for (verb, state) in [("stop", "stopped"), ("pause", "paused")] {
+        let (status, body) = server.post(OWNER, verb, "{}").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["pipeline"]["state"], state, "{body}");
+
+        let (status, body) = server.post(OWNER, "run", "{}").await;
+        assert!(status.is_client_error(), "{status}: {body}");
+        let refused = body.to_string();
+        assert!(refused.contains("KRISHIV_PIPELINE_PAUSED"), "{refused}");
+
+        let (status, body) = server.post(ADMIN, "resume", "{}").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["pipeline"]["state"], "active", "{body}");
+        let (status, body) = server.post(OWNER, "run", "{}").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        server.ended(OWNER, body["runId"].as_str().unwrap()).await;
+    }
+}
+
+/// A repeated call with the same `requestId` answers the first call's run and starts none.
+#[tokio::test]
+async fn a_repeated_run_call_starts_one_run() {
+    let server = Server::new().await;
+    let body = r#"{"requestId": "3f0c2a52-6a0e-4b0e-9a53-0d6d3c1f7a10"}"#;
+    let (status, first) = server.post(OWNER, "run", body).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let (status, again) = server.post(OWNER, "run", body).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(first["runId"], again["runId"]);
+    server.ended(OWNER, first["runId"].as_str().unwrap()).await;
+    let (_, runs) = server
+        .get(OWNER, &format!("/pipelines/{}/runs", server.id))
+        .await;
+    assert_eq!(runs["runs"].as_array().unwrap().len(), 1, "{runs}");
+}
+
+/// With the platform's session check set, a caller it refuses gets its error and changes nothing, and a caller
+/// without an identity never gets a session.
+#[tokio::test]
+async fn a_caller_the_session_check_refuses_changes_nothing() {
+    let server = Server::with(|admin, runtime| {
+        admin
+            .with_sessions(Arc::new(move |who: &Authenticated| {
+                Session::builder()
+                    .runtime(Arc::clone(&runtime))
+                    .principal(who.principal.clone())
+                    .build()
+            }))
+            .with_session_admission(Arc::new(|who, _| {
+                let refusal = match who.principal.name.as_str() {
+                    "root" => Some(
+                        KrishivComputeRunRequired {
+                            compute_id: "cmp-1".to_owned(),
+                        }
+                        .into(),
+                    ),
+                    "other" => Some(
+                        KrishivComputeAccessCheckUnavailable {
+                            compute_id: "cmp-1".to_owned(),
+                        }
+                        .into(),
+                    ),
+                    _ => None,
+                };
+                Box::pin(async move { refusal.map_or(Ok(()), Err) })
+            }))
+    })
+    .await;
+    for (who, status, class) in [
+        (ADMIN, StatusCode::FORBIDDEN, "KRISHIV_COMPUTE_RUN_REQUIRED"),
+        (
+            "other:admin",
+            StatusCode::SERVICE_UNAVAILABLE,
+            "KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE",
+        ),
+        (
+            "anonymous",
+            StatusCode::FORBIDDEN,
+            "INSUFFICIENT_PERMISSIONS",
+        ),
+    ] {
+        let (got, body) = server.post(who, "stop", "{}").await;
+        assert_eq!(got, status, "{who}: {body}");
+        assert!(body.to_string().contains(class), "{who}: {body}");
+    }
+    let path = format!("/pipelines/{}", server.id);
+    let (status, body) = server.get(OWNER, &path).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pipeline"]["state"], "active", "{body}");
+}

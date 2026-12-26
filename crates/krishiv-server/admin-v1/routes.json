@@ -16,5 +16,13 @@
   {"rpc": "ReplaceResourceGroupConfig", "method": "PUT", "path": "/resourceGroups/config", "privilege": "authenticated"},
   {"rpc": "ReloadResourceGroupConfig", "method": "POST", "path": "/resourceGroups/config:reload", "privilege": "authenticated"},
   {"rpc": "GetConfig", "method": "GET", "path": "/config", "privilege": "authenticated"},
-  {"rpc": "SetConfigDefaults", "method": "PATCH", "path": "/config/defaults", "privilege": "authenticated"}
+  {"rpc": "SetConfigDefaults", "method": "PATCH", "path": "/config/defaults", "privilege": "authenticated"},
+  {"rpc": "ListPipelines", "method": "GET", "path": "/pipelines", "privilege": "authenticated"},
+  {"rpc": "GetPipeline", "method": "GET", "path": "/pipelines/{pipeline_id}", "privilege": "authenticated"},
+  {"rpc": "ListPipelineRuns", "method": "GET", "path": "/pipelines/{pipeline_id}/runs", "privilege": "authenticated"},
+  {"rpc": "GetPipelineRun", "method": "GET", "path": "/pipelines/{pipeline_id}/runs/{run_id}", "privilege": "authenticated"},
+  {"rpc": "RunPipeline", "method": "POST", "path": "/pipelines/{pipeline_id}:run", "privilege": "authenticated"},
+  {"rpc": "StopPipeline", "method": "POST", "path": "/pipelines/{pipeline_id}:stop", "privilege": "authenticated"},
+  {"rpc": "PausePipeline", "method": "POST", "path": "/pipelines/{pipeline_id}:pause", "privilege": "authenticated"},
+  {"rpc": "ResumePipeline", "method": "POST", "path": "/pipelines/{pipeline_id}:resume", "privilege": "authenticated"}
 ]

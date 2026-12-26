@@ -766,6 +766,8 @@ pub enum TableFactorKind {
     },
     /// `JSON_TABLE(input, 'path' COLUMNS (...) [NULL | ERROR ON ERROR])` (Spark 4.3, the flat form: no `NESTED PATH`).
     JsonTable(Box<JsonTable>),
+    /// `STREAM t`, `STREAM(t)` or `STREAM f(..)`: the relation read as a stream.
+    Stream(Box<StreamRelation>),
 }
 
 /// The call of [`TableFactorKind::JsonTable`].

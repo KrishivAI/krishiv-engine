@@ -2,7 +2,7 @@
 import { readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { RecordBatchReader, type RecordBatch } from "apache-arrow";
-import type { Backend, ResultStream } from "./backend.js";
+import type { Backend, PipelineBackend, ResultStream } from "./backend.js";
 import { KrishivError } from "./errors.js";
 
 /** The addon's surface (`crates/krishiv-node`): what the platform package's `.node` file exports. */
@@ -11,10 +11,19 @@ export interface NativeQuery {
   next(): Promise<Uint8Array | null>;
   cancel(): void;
 }
+export interface NativePipelineRun {
+  /** The next message as JSON: events, then the result; then `null`. */
+  next(): Promise<string | null>;
+  cancel(): void;
+}
+
 export interface NativeSession {
   execute(sql: string): NativeQuery;
   setConf(key: string, value: string): void;
   getConf(key: string): string | null | undefined;
+  pipelineSpec(request: string): Promise<string>;
+  pipelineStart(request: string): NativePipelineRun;
+  pipelineCall(verb: string, by: string, value: string, limit: number): Promise<string>;
   close(): void;
 }
 export interface NativeAddon {
@@ -170,11 +179,14 @@ function native<T>(f: () => T): T {
 }
 
 /**
- * The IPC chunks of `query`; a break or an abort before the end cancels it. Arrow JS stops reading at the
- * end-of-stream marker and returns the source without asking for the `null` after it, so the marker itself ends
- * the query (a cancel after the end would be a no-op anyway).
+ * The answers of `query.next()` until its `null`; a break or an abort before the end cancels it. `isLast` tells an
+ * answer that is known to be the last one, after which nothing is left to cancel.
  */
-async function* chunks(query: NativeQuery, signal?: AbortSignal): AsyncGenerator<Uint8Array> {
+async function* steps<T>(
+  query: { next(): Promise<T | null>; cancel(): void },
+  signal?: AbortSignal,
+  isLast: (step: T) => boolean = () => false,
+): AsyncGenerator<T> {
   // Runs in an event listener, where a throw (only a panic in the addon) would be uncaught.
   // A failing cancel is swallowed: the query ends on its next step anyway.
   const cancelQuietly = () => {
@@ -185,14 +197,14 @@ async function* chunks(query: NativeQuery, signal?: AbortSignal): AsyncGenerator
     }
   };
   signal?.addEventListener("abort", cancelQuietly, { once: true });
-  // An abort between `execute` and here fired no event.
+  // An abort between the start of the query and here fired no event.
   if (signal?.aborted) cancelQuietly();
   let done = false;
   try {
     for (;;) {
-      let c: Uint8Array | null;
+      let step: T | null;
       try {
-        c = await query.next();
+        step = await query.next();
       } catch (e) {
         done = true;
         const err = fromNative(e);
@@ -202,17 +214,45 @@ async function* chunks(query: NativeQuery, signal?: AbortSignal): AsyncGenerator
         }
         throw err;
       }
-      if (c === null) {
+      if (step === null) {
         done = true;
         return;
       }
-      if (isEndOfStream(c)) done = true;
-      yield c;
+      if (isLast(step)) done = true;
+      yield step;
     }
   } finally {
     signal?.removeEventListener("abort", cancelQuietly);
     if (!done) cancelQuietly();
   }
+}
+
+/**
+ * The IPC chunks of `query`. Arrow JS stops reading at the end-of-stream marker and returns the source without asking
+ * for the `null` after it, so the marker itself ends the query (a cancel after the end would be a no-op anyway).
+ */
+function chunks(query: NativeQuery, signal?: AbortSignal): AsyncGenerator<Uint8Array> {
+  return steps(query, signal, isEndOfStream);
+}
+
+async function nativeAsync<T>(f: () => Promise<T>): Promise<T> {
+  try {
+    return await f();
+  } catch (e) {
+    throw fromNative(e);
+  }
+}
+
+/** The addon's pipeline calls. */
+function pipelinesOf(session: NativeSession): PipelineBackend {
+  return {
+    spec: (request) => nativeAsync(() => session.pipelineSpec(request)),
+    async *start(request, signal) {
+      if (signal?.aborted) throw cancelled(signal);
+      yield* steps(native(() => session.pipelineStart(request)), signal);
+    },
+    call: (verb, by, value, limit) => nativeAsync(() => session.pipelineCall(verb, by, value, limit)),
+  };
 }
 
 /**
@@ -222,7 +262,11 @@ async function* chunks(query: NativeQuery, signal?: AbortSignal): AsyncGenerator
  */
 export class EmbeddedBackend implements Backend {
   private closed = false;
-  constructor(private readonly session: NativeSession) {}
+  readonly pipelines: PipelineBackend;
+
+  constructor(private readonly session: NativeSession) {
+    this.pipelines = pipelinesOf(session);
+  }
 
   async execute(sql: string, opts: { signal?: AbortSignal } = {}): Promise<ResultStream> {
     if (opts.signal?.aborted) throw cancelled(opts.signal);

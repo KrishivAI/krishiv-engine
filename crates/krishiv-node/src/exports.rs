@@ -20,11 +20,16 @@ use napi::bindgen_prelude::Buffer;
 use napi_derive::napi;
 
 use crate::error::{guarded, guarded_async, to_json};
-use crate::{NativeQuery, NativeSession};
+use crate::{NativePipelineRun, NativeQuery, NativeSession};
 
 /// The napi error for `error`.
 fn to_napi(error: &KrishivError) -> napi::Error {
     napi::Error::new(napi::Status::GenericFailure, to_json(error))
+}
+
+/// The napi error for an error that already is JSON.
+fn from_json(error: String) -> napi::Error {
+    napi::Error::new(napi::Status::GenericFailure, error)
 }
 
 /// [`guarded`], then the error as the JSON a JavaScript `Error` carries.
@@ -59,6 +64,37 @@ impl NativeSession {
         napi_guarded(|| self.conf_value(&key))
     }
 
+    /// Reads a pipeline's definitions and answers `{name, storage}` as JSON; writes nothing.
+    #[napi]
+    pub async fn pipeline_spec(&self, request: String) -> napi::Result<String> {
+        guarded_async(async { self.spec_of(&request) })
+            .await
+            .map_err(|e| to_napi(&e))?
+            .map_err(from_json)
+    }
+
+    /// Prepares a dry run or a run; it starts with the first `NativePipelineRun.next()`.
+    #[napi]
+    pub fn pipeline_start(&self, request: String) -> napi::Result<NativePipelineRun> {
+        napi_guarded(|| Ok(NativePipelineRun::new(self.session()?, request)))
+    }
+
+    /// `list`, `status`, `runs`, `stop`, `pause` or `resume` of the pipeline that `by`
+    /// (`storage`, `name` or `id`) `value` names; the answer is JSON.
+    #[napi]
+    pub async fn pipeline_call(
+        &self,
+        verb: String,
+        by: String,
+        value: String,
+        limit: u32,
+    ) -> napi::Result<String> {
+        guarded_async(self.call(&verb, &by, value, limit))
+            .await
+            .map_err(|e| to_napi(&e))?
+            .map_err(from_json)
+    }
+
     /// Closes the session: its running queries end and its state is freed. Idempotent.
     #[napi]
     pub fn close(&self) -> napi::Result<()> {
@@ -83,6 +119,28 @@ impl NativeQuery {
 
     /// Cancels the query, before or while it streams: the next `next()` rejects with
     /// `OPERATION_CANCELED` unless the stream had already ended.
+    #[napi]
+    pub fn cancel(&self) -> napi::Result<()> {
+        napi_guarded(|| {
+            self.stop();
+            Ok(())
+        })
+    }
+}
+
+#[napi]
+impl NativePipelineRun {
+    /// The next message as JSON: `{event}` per progress event, then `{plan, run}`, then `null`.
+    #[napi]
+    pub async fn next(&self) -> napi::Result<Option<String>> {
+        guarded_async(self.step())
+            .await
+            .map_err(|e| to_napi(&e))?
+            .map_err(from_json)
+    }
+
+    /// Cancels the run: the next `next()` rejects with `OPERATION_CANCELED` unless the run had
+    /// already ended.
     #[napi]
     pub fn cancel(&self) -> napi::Result<()> {
         napi_guarded(|| {

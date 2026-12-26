@@ -389,7 +389,7 @@ impl Parser<'_> {
     ) -> PR<Statement> {
         self.nested(|p| {
             p.expect_kw("TABLE")?;
-            p.create_table_after_keyword(start, or_replace, temporary, external, None)
+            p.create_table_after_keyword(start, or_replace, temporary, external, None, None)
         })
     }
 
@@ -414,7 +414,9 @@ impl Parser<'_> {
             }
             let mut maintenance = ViewMaintenance::default();
             let view = (kind == PipelineDatasetKind::MaterializedView).then_some(&mut maintenance);
-            match p.create_table_after_keyword(start, or_replace, false, false, view)? {
+            let mut auto_cdc = None;
+            let flow = Some(&mut auto_cdc);
+            match p.create_table_after_keyword(start, or_replace, false, false, view, flow)? {
                 Statement::CreateTable(table) => {
                     let span = table.span;
                     Ok(Statement::CreatePipelineDataset(Box::new(
@@ -423,6 +425,7 @@ impl Parser<'_> {
                             table: *table,
                             maintenance: (maintenance != ViewMaintenance::default())
                                 .then_some(maintenance),
+                            auto_cdc,
                             span,
                         },
                     )))
@@ -432,7 +435,7 @@ impl Parser<'_> {
         })
     }
 
-    /// `CREATE FLOW name [COMMENT '...'] AS INSERT ...`, after the `CREATE` at `start`.
+    /// `CREATE FLOW name [COMMENT '...'] AS INSERT ...|AUTO CDC INTO ...`, after the `CREATE` at `start`.
     pub(super) fn create_flow_command(&mut self, start: usize) -> PR<Statement> {
         self.nested(|p| {
             p.expect_kw("FLOW")?;
@@ -443,20 +446,24 @@ impl Parser<'_> {
                 None
             };
             p.expect_kw("AS")?;
-            let clause_start = p.start();
-            p.expect_kw("INSERT")?;
-            let clause = p.insert_clause(clause_start, false)?;
-            let insert_span = p.span_from(clause_start);
+            let body = if p.opts.spark_4_3_grammar && p.kw_at(0, "AUTO") && p.kw_at(1, "CDC") {
+                FlowBody::AutoCdc(Box::new(p.auto_cdc_into()?))
+            } else {
+                let clause_start = p.start();
+                p.expect_kw("INSERT")?;
+                let clause = p.insert_clause(clause_start, false)?;
+                FlowBody::Insert(Insert {
+                    source: None,
+                    clauses: vec![clause],
+                    span: p.span_from(clause_start),
+                })
+            };
             let span = p.span_from(start);
             p.command_end()?;
             Ok(Statement::CreateFlow(Box::new(CreateFlow {
                 name,
                 comment,
-                insert: Insert {
-                    source: None,
-                    clauses: vec![clause],
-                    span: insert_span,
-                },
+                body,
                 span,
             })))
         })
@@ -521,6 +528,7 @@ impl Parser<'_> {
         temporary: bool,
         external: bool,
         mut view: Option<&mut ViewMaintenance>,
+        mut flow: Option<&mut Option<AutoCdc>>,
     ) -> PR<Statement> {
         let p = self;
         {
@@ -707,6 +715,13 @@ impl Parser<'_> {
                 None
             })
             .map(Box::new);
+            if as_query.is_none()
+                && p.opts.spark_4_3_grammar
+                && p.kw_at(0, "FLOW")
+                && let Some(flow) = flow.as_deref_mut()
+            {
+                *flow = Some(p.auto_cdc_tail()?);
+            }
             let duplicate_clause = CREATE_TABLE_CLAUSES
                 .iter()
                 .zip(seen)

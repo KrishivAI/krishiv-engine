@@ -1150,6 +1150,9 @@ impl Parser<'_> {
     }
 
     pub(super) fn table_alias(&mut self) -> PR<Option<TableAlias>> {
+        if self.cdc_source && self.kw_at(0, "KEYS") {
+            return Ok(None);
+        }
         let start = self.start();
         // `AS (columns)`: a column list without a table name, as in
         // `VALUES (1) AS (c)`.
@@ -1240,29 +1243,13 @@ impl Parser<'_> {
                 false
             };
             TableFactorKind::Unnest { args, ordinality }
+        } else if let Some(kind) = self.stream_relation()? {
+            kind
         } else {
             let name_start = self.tok(0).map_or(0, |t| t.span.start);
             let name = self.ddl_name()?;
             if self.sym_at(0, Sym::LParen) {
-                self.bump();
-                let args = self.function_args(true)?;
-                self.expect_sym(Sym::RParen)?;
-                let (name, dynamic_name) = match name {
-                    DdlName::Parts(name) => (name, None),
-                    DdlName::Dynamic(d) => {
-                        let word = Span::new(d.span.start, d.span.start + "IDENTIFIER".len());
-                        (self.identifier_word(word), Some(d))
-                    }
-                };
-                let builtin = dynamic_name.is_none()
-                    && self.opts.qualified_temp_functions
-                    && name.names_builtin();
-                TableFactorKind::TableFunction {
-                    name,
-                    dynamic_name,
-                    args,
-                    builtin,
-                }
+                self.table_function_call(name)?
             } else {
                 let at_suffix = self.at_suffix_clause(name_start)?;
                 let temporal = match (at_suffix, self.temporal_clause()?) {
@@ -1306,8 +1293,10 @@ impl Parser<'_> {
         // as its alias, so `range(3) TABLESAMPLE (10 PERCENT)` fails at `10`.
         let alias = if self.kw_at(0, "TABLESAMPLE")
             && self.sym_at(1, Sym::LParen)
-            && matches!(kind, TableFactorKind::TableFunction { .. })
-        {
+            && matches!(
+                kind,
+                TableFactorKind::TableFunction { .. } | TableFactorKind::Stream(_)
+            ) {
             let alias_start = self.start();
             let name = self.any_ident()?;
             let columns = self.ident_list()?;

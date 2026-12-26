@@ -3,6 +3,7 @@ import type { Backend } from "./backend.js";
 import { DataFrame, nameParts, q } from "./dataframe.js";
 import { embeddedBackend } from "./embedded.js";
 import { KrishivError } from "./errors.js";
+import { Pipelines } from "./pipelines.js";
 import { parseRemoteUrl, RemoteBackend } from "./remote/flight.js";
 
 export class Reader {
@@ -36,10 +37,13 @@ export class Conf {
 export class Session {
   readonly conf: Conf;
   readonly read: Reader;
+  /** Declarative pipelines: define, run and follow them. */
+  readonly pipelines: Pipelines;
   /** @internal use `Session.builder()` */
   constructor(private readonly backend: Backend) {
     this.conf = new Conf(backend);
     this.read = new Reader(backend);
+    this.pipelines = new Pipelines(backend);
   }
 
   static builder(): SessionBuilder { return new SessionBuilder(); }

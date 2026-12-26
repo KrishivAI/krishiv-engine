@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use krishiv_plan::analyzer::Privilege;
 
 use super::deploy::tests::Fixture;
-use super::{DeployPlan, Effect, PipelineKey};
+use super::{DeployPlan, Effect, PipelineKey, RunRequest, RunTrigger};
 use crate::pipeline_graph::{NameScope, PipelineSpec, PipelineStart, RunSelection};
 
 /// Copies the shared pipeline next to the test's tables, with a storage of its own.
@@ -215,6 +215,69 @@ async fn a_stopped_pipeline_runs_again_only_after_resume() {
 }
 
 #[tokio::test]
+async fn a_started_run_is_recorded_under_the_id_the_call_returns() {
+    let f = Fixture::new().await;
+    let (folder, storage) = shared(&f).await;
+    let _ended = start(&f, &folder, false).run(&f.session, &mut |_| {}).await;
+    let pipelines = f.session.pipelines();
+    let key = PipelineKey::Storage(storage);
+    let request = || RunRequest::new(key.clone(), RunTrigger::Manual);
+
+    let id = pipelines.start(request()).await.unwrap();
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        loop {
+            let runs = pipelines.runs(&key, 10).await.unwrap();
+            let run = runs.into_iter().find(|run| run.run_id == id).unwrap();
+            if run.ended_at.is_some() {
+                break run;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(ended.trigger, RunTrigger::Manual);
+
+    pipelines.stop(&key).await.unwrap();
+    let refused = pipelines.start(request()).await.unwrap_err().to_string();
+    assert!(refused.contains("KRISHIV_PIPELINE_PAUSED"), "{refused}");
+    let unknown = RunRequest::new(PipelineKey::Name("nothing".to_owned()), RunTrigger::Manual);
+    let refused = pipelines.start(unknown).await.unwrap_err().to_string();
+    assert!(refused.contains("KRISHIV_PIPELINE_NOT_FOUND"), "{refused}");
+}
+
+#[tokio::test]
+async fn the_datasets_a_client_names_are_checked_and_kept_as_written() {
+    let f = Fixture::new().await;
+    let pipelines = f.session.pipelines();
+    let request = || RunRequest::new(PipelineKey::Name("shared".into()), RunTrigger::Manual);
+    let own = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+
+    let run = pipelines
+        .select(request(), false, &own(&["events"]), &own(&["`a.b`.c"]))
+        .unwrap();
+    assert_eq!(run.refresh_selection, [own(&["events"])]);
+    assert_eq!(run.full_refresh_selection, [own(&["a.b", "c"])]);
+    assert!(!run.full_refresh_all);
+
+    for (all, refresh, full) in [
+        (true, own(&["events"]), own(&[])),
+        (true, own(&[]), own(&["events"])),
+        (false, own(&["events"]), own(&["events"])),
+    ] {
+        let e = pipelines
+            .select(request(), all, &refresh, &full)
+            .unwrap_err();
+        assert_eq!(e.error_class().name(), "KRISHIV_PIPELINE_SELECTION_INVALID");
+    }
+    assert!(
+        pipelines
+            .select(request(), false, &own(&["a..b"]), &[])
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn a_pipeline_of_someone_else_is_not_found() {
     let f = Fixture::new().await;
     let (folder, storage) = shared(&f).await;
@@ -233,4 +296,86 @@ async fn a_pipeline_of_someone_else_is_not_found() {
         let hidden = pipelines.status(&key).await.unwrap_err().to_string();
         assert!(hidden.contains("KRISHIV_PIPELINE_NOT_FOUND"), "{hidden}");
     }
+}
+
+fn keys(value: &serde_json::Value) -> Vec<&str> {
+    let object = value.as_object().unwrap();
+    let mut keys: Vec<_> = object.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    keys
+}
+
+/// The CLI, the Node.js addon and the admin API answer this JSON, so a renamed field breaks all three.
+#[tokio::test]
+async fn the_json_of_a_plan_and_a_status_keeps_its_field_names() {
+    let f = Fixture::new().await;
+    let (folder, storage) = shared(&f).await;
+    let (plan, _) = start(&f, &folder, true)
+        .run(&f.session, &mut |_| {})
+        .await
+        .unwrap();
+    let plan = plan.to_json();
+    assert_eq!(keys(&plan), ["members", "pipeline_id", "version"]);
+    let member = [
+        "change",
+        "decision",
+        "downstream",
+        "effect",
+        "lints",
+        "name",
+        "refresh_reasons",
+        "schema",
+    ];
+    assert_eq!(keys(&plan["members"][0]), member);
+
+    // Recorded before the run starts, whatever the run ends with.
+    let _ended = start(&f, &folder, false).run(&f.session, &mut |_| {}).await;
+    let key = PipelineKey::Storage(storage);
+    let status = f.session.pipelines().status(&key).await.unwrap();
+    let json = status.to_json();
+    let fields = [
+        "awaiting_owner",
+        "graph_fingerprint",
+        "last_epoch",
+        "last_run",
+        "members",
+        "name",
+        "owner",
+        "pipeline_id",
+        "stale_members",
+        "state",
+        "storage",
+        "updated_at",
+        "version",
+    ];
+    assert_eq!(keys(&json), fields);
+    assert_eq!(json["state"], status.state.as_str());
+    assert_eq!(json["pipeline_id"], status.pipeline_id.as_str());
+
+    let runs = f.session.pipelines().runs(&key, 1).await.unwrap();
+    let run = runs.first().expect("the run was recorded").to_json();
+    let fields = [
+        "ended_at",
+        "epoch",
+        "error_class",
+        "members",
+        "pipeline_id",
+        "run_as",
+        "run_id",
+        "sqlstate",
+        "started_at",
+        "status",
+        "trigger",
+        "triggered_by",
+        "version",
+    ];
+    assert_eq!(keys(&run), fields);
+    let fields = [
+        "downstream",
+        "error_class",
+        "member",
+        "refresh_id",
+        "status",
+    ];
+    assert_eq!(keys(&run["members"][0]), fields);
 }

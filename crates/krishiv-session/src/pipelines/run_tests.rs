@@ -448,6 +448,33 @@ async fn run_as_owner_when_admin_triggers() {
 }
 
 #[tokio::test]
+async fn an_adopted_table_starts_with_its_first_refresh() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("src", "SELECT 1 AS other")]).await;
+    let recorder = Arc::new(Recorder::default());
+    start(&f.session, everything(&key), &recorder)
+        .await
+        .unwrap();
+    assert_eq!(recorder.take(), [first("src")]);
+}
+
+#[tokio::test]
+async fn a_run_reads_an_adopted_table_only_with_the_grant_on_it() {
+    let f = Fixture::new().await;
+    let members = vec![
+        mv("src", "SELECT 1 AS k"),
+        mv("reader", "SELECT k FROM src"),
+    ];
+    let (key, _) = deployed(&f, members).await;
+    // The grant went away after the deploy; the table still holds the rows it had before.
+    let session = f.as_user("owner", &[("src", Privilege::Select)]);
+    let recorder = Arc::new(Recorder::default());
+    let run = start(&session, everything(&key), &recorder).await;
+    fails_with(run, "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    assert!(recorder.take().is_empty());
+}
+
+#[tokio::test]
 async fn a_pipeline_of_another_user_looks_like_a_missing_one() {
     let f = Fixture::new().await;
     let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;

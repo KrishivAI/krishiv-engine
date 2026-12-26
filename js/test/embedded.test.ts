@@ -67,6 +67,9 @@ function fake(
             log.conf.set(k, v);
           },
           getConf: (k) => log.conf.get(k) ?? null,
+          pipelineSpec: () => Promise.reject(new Error("no pipelines in this fake")),
+          pipelineStart: () => { throw new Error("no pipelines in this fake"); },
+          pipelineCall: () => Promise.reject(new Error("no pipelines in this fake")),
           close() {
             log.closes++;
             if (opts.closeFails) throw opts.closeFails;

@@ -7082,6 +7082,7 @@ pub enum FlowQuery {
         relation: Vec<u8>,
         spark_version: String,
     },
+    AutoCdc(Box<AutoCdcSpec>),
 }
 ```
 
@@ -7107,6 +7108,16 @@ Fields:
 |------|------|---------------|
 | `relation` | `Vec<u8>` | The `spark.connect.Relation` message. |
 | `spark_version` | `String` | The Spark version of the protocol it is encoded in. |
+
+###### `AutoCdc`
+
+An Auto CDC flow: the changes of a feed, applied to the target by key.
+
+Fields:
+
+| Index | Type | Documentation |
+|-------|------|---------------|
+| 0 | `Box<AutoCdcSpec>` |  |
 
 ##### Implementations
 
@@ -7334,6 +7345,7 @@ pub struct GraphTable {
     pub clustering_columns: Vec<String>,
     pub properties: std::collections::BTreeMap<String, String>,
     pub comment: Option<String>,
+    pub primary_key: Option<Vec<String>>,
     pub location: SourceLocation,
 }
 ```
@@ -7350,6 +7362,7 @@ pub struct GraphTable {
 | `clustering_columns` | `Vec<String>` | The clustering columns. |
 | `properties` | `std::collections::BTreeMap<String, String>` | The table properties. |
 | `comment` | `Option<String>` | The comment. |
+| `primary_key` | `Option<Vec<String>>` | The columns of the declared `PRIMARY KEY`; only SQL can declare one. |
 | `location` | `SourceLocation` | Where it was defined. |
 
 ##### Implementations
@@ -7864,7 +7877,8 @@ pub struct PipelineGraphBuilder {
 - ```rust
   pub fn finish(self: &Self) -> Result<RegisteredGraph, KrishivError> { /* ... */ }
   ```
-  The finished graph, checked in Spark's order: something to run, then outputs, then flows.
+  The finished graph, checked in Spark's order: something to run, then outputs, then flows,
+  and last the Auto CDC flows.
 
 ###### Trait Implementations
 
@@ -8069,6 +8083,30 @@ pub fn parse_schema(ddl: &str, parser: &krishiv_sql::ParserOptions) -> Result<kr
 ```
 
 ### Re-exports
+
+#### Re-export `AutoCdcSpec`
+
+```rust
+pub use auto_cdc::AutoCdcSpec;
+```
+
+#### Re-export `CdcColumns`
+
+```rust
+pub use auto_cdc::CdcColumns;
+```
+
+#### Re-export `CdcExpr`
+
+```rust
+pub use auto_cdc::CdcExpr;
+```
+
+#### Re-export `ScdType`
+
+```rust
+pub use auto_cdc::ScdType;
+```
 
 #### Re-export `PipelineStart`
 
@@ -10042,6 +10080,14 @@ pub struct DeployPlan {
 
 ##### Implementations
 
+###### Methods
+
+- ```rust
+  pub fn to_json(self: &Self) -> Value { /* ... */ }
+  ```
+  The plan as JSON, with the field names of the Python API. Names are dotted and quoted as Spark
+  quotes them; a schema is Spark's schema JSON.
+
 ###### Trait Implementations
 
 - **Allocation**
@@ -10785,6 +10831,12 @@ pub struct Pipelines<'s> {
 ###### Methods
 
 - ```rust
+  pub fn select(self: &Self, request: RunRequest, full_refresh_all: bool, refresh: &[String], full_refresh: &[String]) -> Result<RunRequest, KrishivError> { /* ... */ }
+  ```
+  The request with the datasets a client named as text. A name may leave out its catalog and schema when
+  one member has it; the run refuses a name that is no member or fits more than one.
+
+- ```rust
   pub async fn deploy(self: &Self, request: DeployRequest) -> Result<DeployPlan, KrishivError> { /* ... */ }
   ```
   Deploys a pipeline, or plans it when `dry_run` is set.
@@ -10793,6 +10845,11 @@ pub struct Pipelines<'s> {
   pub async fn run(self: &Self, request: RunRequest, events: &mut dyn FnMut(RunEvent) + Send) -> Result<PipelineRun, KrishivError> { /* ... */ }
   ```
   Runs a deployed pipeline to its end as its owner, reporting progress to `events`.
+
+- ```rust
+  pub async fn start(self: &Self, request: RunRequest) -> Result<String, KrishivError> { /* ... */ }
+  ```
+  Queues a run and returns its id at once; [`Self::runs`] tells how it goes.
 
 - ```rust
   pub async fn stop(self: &Self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> { /* ... */ }
