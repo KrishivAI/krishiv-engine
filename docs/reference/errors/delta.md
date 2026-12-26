@@ -383,6 +383,14 @@ SQLSTATE `0AKDC`.
 Non-deterministic functions are not supported in the <operation> <expression>
 ~~~
 
+## DELTA_NON_PARTITION_COLUMN_ABSENT
+
+SQLSTATE `KD005`.
+
+~~~text
+Data written into Delta needs to contain at least one non-partitioned column.<details>
+~~~
+
 ## DELTA_NOT_A_DELTA_TABLE
 
 SQLSTATE `0AKDD`.
@@ -413,6 +421,14 @@ SQLSTATE `0AKDC`.
 
 ~~~text
 Operation not allowed: `<operation>` is not supported for Delta tables
+~~~
+
+## DELTA_PARTITION_COLUMN_NOT_FOUND
+
+SQLSTATE `42703`.
+
+~~~text
+Partition column <columnName> not found in schema [<schemaMap>]
 ~~~
 
 ## DELTA_PATH_EXISTS

@@ -169,6 +169,25 @@ def test_error_stability_flags():
     assert (err["stability"], err["phase"], err["sqlstate"]) == ("unstable", "execution", None)
 
 
+def test_class_in_a_3x_message():
+    states = {"DIVIDE_BY_ZERO": "22012", "DATATYPE_MISMATCH": "42K09", "NO_STATE": None}
+    assert g.class_in_message("[DIVIDE_BY_ZERO] Division by zero.", states) == ("DIVIDE_BY_ZERO", "22012")
+    sub = "[DATATYPE_MISMATCH.WRONG_NUM_ARGS] Cannot resolve"
+    assert g.class_in_message(sub, states) == ("DATATYPE_MISMATCH.WRONG_NUM_ARGS", "42K09")
+    generic = "(org.apache.spark.SparkArithmeticException) [DIVIDE_BY_ZERO] Division by zero."
+    assert g.class_in_message(generic, states) == ("DIVIDE_BY_ZERO", "22012")
+    assert g.class_in_message("[NO_STATE] x", states) == ("NO_STATE", None)
+    # Not a class of this Spark, not at the start, or no class at all.
+    for msg in ("[OTHER] x", "failed: [DIVIDE_BY_ZERO] x", "The second argument should be a literal"):
+        assert g.class_in_message(msg, states) == (None, None)
+
+
+def test_an_error_of_a_3x_client_gets_its_class_from_the_message(monkeypatch):
+    monkeypatch.setattr(g, "ERROR_STATES", {"DIVIDE_BY_ZERO": "22012"})
+    err = g.error_of(Exception("[DIVIDE_BY_ZERO] Division by zero."))
+    assert (err["error_class"], err["sqlstate"], "stability" in err) == ("DIVIDE_BY_ZERO", "22012", False)
+
+
 def test_self_check_rejects_local_paths(tmp_path):
     err = {"error": {"error_class": "X", "message": "called from /home/someone/x.py:1"}}
     leak = {"f": [{"id": "x#1", "ansi_on": err, "ansi_off": {"same_as": "ansi_on"}}]}

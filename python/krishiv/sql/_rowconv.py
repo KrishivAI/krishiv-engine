@@ -42,6 +42,7 @@ from krishiv.sql.types import (
     StructType,
     TimestampNTZType,
     TimestampType,
+    TimeType,
 )
 
 _INT_BOUNDS: dict[Any, tuple[int, int]] = {
@@ -84,23 +85,34 @@ def pa_type(data_type: DataType, pa: Any) -> Any:
         return pa.timestamp("us", tz="UTC")
     if isinstance(data_type, TimestampNTZType):
         return pa.timestamp("us")
+    if isinstance(data_type, TimeType):
+        return pa.time64("ns")
     if isinstance(data_type, DayTimeIntervalType):
         return pa.duration("us")
     if isinstance(data_type, ArrayType):
-        return pa.list_(pa.field("element", pa_type(data_type.elementType, pa), nullable=data_type.containsNull))
+        return pa.list_(_field("element", data_type.elementType, data_type.containsNull, pa))
     if isinstance(data_type, MapType):
         return pa.map_(
-            pa.field("key", pa_type(data_type.keyType, pa), nullable=False),
-            pa.field("value", pa_type(data_type.valueType, pa), nullable=data_type.valueContainsNull),
+            _field("key", data_type.keyType, False, pa),
+            _field("value", data_type.valueType, data_type.valueContainsNull, pa),
         )
     if isinstance(data_type, StructType):
-        return pa.struct([pa.field(f.name, pa_type(f.dataType, pa), nullable=f.nullable) for f in data_type.fields])
+        return pa.struct([_field(f.name, f.dataType, f.nullable, pa) for f in data_type.fields])
     raise unsupported_feature(f"createDataFrame with {data_type.simpleString()} columns")
+
+
+def _field(name: str, data_type: DataType, nullable: bool, pa: Any) -> Any:
+    """The Arrow field of a value of ``data_type``. A ``time(p)`` other than the default ``time(6)`` is named in
+    the field's metadata, since the Arrow type does not carry the precision."""
+    metadata = None
+    if isinstance(data_type, TimeType) and data_type.precision != 6:
+        metadata = {"krishiv.spark_type": data_type.simpleString()}
+    return pa.field(name, pa_type(data_type, pa), nullable=nullable, metadata=metadata)
 
 
 def pa_schema(struct: StructType, pa: Any) -> Any:
     """The Arrow schema of ``struct``."""
-    return pa.schema([pa.field(f.name, pa_type(f.dataType, pa), nullable=f.nullable) for f in struct.fields])
+    return pa.schema([_field(f.name, f.dataType, f.nullable, pa) for f in struct.fields])
 
 
 def converts_by_value(data_type: DataType) -> bool:
@@ -176,6 +188,8 @@ def verify(value: Any, data_type: DataType, nullable: bool = True, name: str | N
         ok = isinstance(value, datetime.date)
     elif isinstance(data_type, TimestampType | TimestampNTZType):
         ok = isinstance(value, datetime.datetime)
+    elif isinstance(data_type, TimeType):
+        ok = isinstance(value, datetime.time)
     elif isinstance(data_type, DayTimeIntervalType):
         ok = isinstance(value, datetime.timedelta)
     elif isinstance(data_type, ArrayType):
@@ -276,6 +290,10 @@ def convert(value: Any, data_type: DataType, zone: Any) -> Any:
         if isinstance(value, datetime.datetime):
             return value.date()
         return value
+    if isinstance(data_type, TimeType) and isinstance(value, datetime.time):
+        # Digits past the precision are dropped, as Spark drops them.
+        step = 10 ** (6 - data_type.precision)
+        return value.replace(microsecond=value.microsecond // step * step)
     if isinstance(value, datetime.datetime):
         if isinstance(data_type, TimestampType):
             if value.tzinfo is None:
@@ -372,8 +390,8 @@ def _truncating_cast(pc: Any, pa: Any, column: Any, target: Any) -> Any:
 def normalize_arrow_type(t: Any, pa: Any) -> Any:
     """The Arrow type the engine holds for the Arrow type ``t`` of a pyarrow or pandas column:
     large and fixed-size lists, large strings and binaries, dictionaries, 256-bit decimals and
-    nanosecond timestamps map to their plain forms; types Spark has no counterpart for
-    (unsigned integers, ``date64``, ``float16``, ``time``) are refused as PySpark does."""
+    nanosecond timestamps map to their plain forms, and ``time64`` to the engine's ``time``; types Spark has no
+    counterpart for (unsigned integers, ``date64``, ``float16``, ``time32``) are refused as PySpark does."""
     types = pa.types
     if types.is_large_string(t):
         return pa.string()
@@ -397,9 +415,9 @@ def normalize_arrow_type(t: Any, pa: Any) -> Any:
         return pa.timestamp("us", tz="UTC" if t.tz else None)
     if types.is_duration(t):
         return pa.duration("us")
-    if types.is_time(t):
-        raise PySparkValueError(errorClass="UNSUPPORTED_TIME_TYPE", sqlState="0A000")
-    if types.is_date64(t) or types.is_unsigned_integer(t) or types.is_float16(t):
+    if types.is_time64(t):
+        return pa.time64("ns")
+    if types.is_time32(t) or types.is_date64(t) or types.is_unsigned_integer(t) or types.is_float16(t):
         raise _arrow_unsupported(t)
     return t
 
@@ -537,6 +555,34 @@ def _localized(array: Any, target: DataType | None, zone: str, pa: Any, pc: Any,
             values = pa.StructArray.from_arrays([keys, items], fields=[new_type.key_field, new_type.item_field])
         return pa.Array.from_buffers(new_type, len(array), [validity, offsets], array.null_count, children=[values])
     return array.cast(_as_utc(t, pa)) if target is None else array
+
+
+def truncate_times(array: Any, data_type: DataType, pa: Any, pc: Any) -> Any:
+    """``array`` with the digits of its times past the precision of ``data_type`` dropped, as Spark drops them,
+    at the top level and inside structs, lists and maps."""
+    t = array.type
+    if isinstance(array, pa.ChunkedArray):
+        chunks = [truncate_times(c, data_type, pa, pc) for c in array.chunks]
+        return pa.chunked_array(chunks, type=t)
+    if isinstance(data_type, TimeType) and pa.types.is_time64(t) and t.unit == "ns":
+        step = pa.scalar(10 ** (9 - data_type.precision), pa.int64())
+        return pc.multiply(pc.divide(array.cast(pa.int64()), step), step).cast(t)
+    validity = array.is_valid().buffers()[1] if array.null_count else None
+    if isinstance(data_type, StructType) and pa.types.is_struct(t) and len(data_type.fields) == t.num_fields:
+        children = [truncate_times(array.field(i), f.dataType, pa, pc) for i, f in enumerate(data_type.fields)]
+        return pa.Array.from_buffers(t, len(array), [validity], array.null_count, children=children)
+    if isinstance(data_type, ArrayType) and pa.types.is_list(t):
+        values = truncate_times(array.values, data_type.elementType, pa, pc)
+    elif isinstance(data_type, MapType) and pa.types.is_map(t):
+        keys = truncate_times(array.keys, data_type.keyType, pa, pc)
+        items = truncate_times(array.items, data_type.valueType, pa, pc)
+        _ = keys.null_count  # stored before the map is built: see _localized
+        values = pa.StructArray.from_arrays([keys, items], fields=[t.key_field, t.item_field])
+    else:
+        return array
+    offsets = pc.subtract(array.offsets, pa.scalar(0, pa.int32())).buffers()[1]
+    # ``offsets`` keep their positions in the whole child, so a slice stays one.
+    return pa.Array.from_buffers(t, len(array), [validity, offsets], array.null_count, children=[values])
 
 
 def normalize_arrow_table(

@@ -186,7 +186,7 @@ plan_data!(
         Exists,
     }
 );
-plan_data!(struct SubqueryPlan { id, kind, data_type, plan });
+plan_data!(struct SubqueryPlan { id, kind, data_type, plan, site });
 plan_data!(struct AggregatePlan {
     group_by, aggregates, distinct, output, unique_keys, unsorted_map_keys_from, sorted_key
 });
