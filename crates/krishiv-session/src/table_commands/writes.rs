@@ -1013,19 +1013,22 @@ impl Session {
                     .into());
                 }
                 // `_LEGACY_ERROR_TEMP_1160`: a `path` that is not the table's own location.
-                if let Some(asked) = spec
+                if let Some((_, asked)) = spec
                     .options
                     .iter()
                     .find(|(k, _)| k.eq_ignore_ascii_case("path"))
-                    .and_then(|(_, v)| v.as_plain())
                 {
                     // Both in the qualified form, so spellings of one location are equal.
                     let have = self.qualify_path(&table.location.display().to_string())?;
-                    // A path no store here can place is another location. Its text may
-                    // hold credentials, which is one reason to refuse it.
-                    let asked = self
-                        .qualify_path(asked)
-                        .unwrap_or_else(|_| krishiv_common::redact::redact(asked).into_owned());
+                    // A path no store here can place is another location, and so is one
+                    // with credentials in it: no table has such a location. Neither
+                    // shows its credentials.
+                    let asked = match asked.as_plain() {
+                        Some(text) => self
+                            .qualify_path(text)
+                            .unwrap_or_else(|_| krishiv_common::redact::redact(text).into_owned()),
+                        None => asked.to_string(),
+                    };
                     if asked != have {
                         return Err(krishiv_common::error::LegacyErrorTemp1160 {
                             identifier: spark_name(&name),
