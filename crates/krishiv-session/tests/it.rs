@@ -136,6 +136,8 @@ mod collation_edge_cases;
 mod collation_keys;
 #[path = "collect_union_forms.rs"]
 mod collect_union_forms;
+#[path = "comma_join_grouping.rs"]
+mod comma_join_grouping;
 #[path = "commit_log.rs"]
 mod commit_log;
 #[path = "compressed_text_suffixes.rs"]
