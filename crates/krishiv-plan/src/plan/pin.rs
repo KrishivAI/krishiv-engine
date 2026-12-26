@@ -123,7 +123,7 @@ impl TableRead {
     pub fn without_reference_options(self) -> Self {
         match self {
             Self::Spec(TableVersionSpec::ReaderOptions { clause, .. }) => {
-                clause.map_or(Self::Current, |c| Self::Spec(*c))
+                clause.map_or(Self::Current, |c| Self::Spec(c.into()))
             }
             other => other,
         }

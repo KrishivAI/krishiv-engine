@@ -1750,6 +1750,12 @@ fn a_corrupt_table_write_is_refused() {
         }
         m
     };
+    corrupt(
+        &edit("table_write_branch", &|t| {
+            t.table.as_mut().unwrap().branch = Some(String::new());
+        }),
+        "a write branch without its name",
+    );
     corrupt(&edit("table_write", &|t| t.table = None), "a written table");
     corrupt(
         &edit("table_write", &|t| t.request = None),

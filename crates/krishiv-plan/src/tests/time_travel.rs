@@ -257,10 +257,23 @@ fn a_selector_in_the_name_qualifies_the_columns() {
             assert_eq!(class, Some(unresolved), "{name:?} {column}");
         }
     }
+    // What resolves is the scan's own `a`, name, type and nullability.
     let real = ["default", "t", "branch_real"];
-    assert!(select(&real, None, "t.branch_real.a").is_ok());
+    let version_read: &[&str] = &["t"];
+    for (name, travel, column) in [
+        (&["default", "t", "branch_b"][..], None, "branch_b.a"),
+        (&real[..], None, "t.branch_real.a"),
+        (version_read, version("b"), "t.a"),
+    ] {
+        let attribute = |p: AnalyzedPlan| {
+            let a = &p.output[0];
+            (a.name.clone(), a.data_type.clone(), a.nullable)
+        };
+        let scanned = select(name, travel.clone(), "a").map(attribute);
+        assert!(scanned.is_ok(), "{name:?}: {scanned:?}");
+        assert_eq!(select(name, travel, column).map(attribute), scanned);
+    }
     assert_eq!(select(&real, None, "t.a").err(), Some(unresolved));
-    assert!(select(&["t"], version("b"), "t.a").is_ok());
     let class = select(&["t"], version("b"), "branch_b.a").err();
     assert_eq!(class, Some(unresolved));
 }

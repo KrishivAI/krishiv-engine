@@ -703,14 +703,18 @@ impl Session {
         })?;
         let mode = match insert {
             DeclaredMode::Append => WriteMode::Append,
-            DeclaredMode::Replace(condition) => {
-                WriteMode::OverwriteByFilter(self.overwrite_filter(&written, condition).await?)
-            }
+            DeclaredMode::Replace(condition) => WriteMode::OverwriteByFilter(
+                self.overwrite_filter(&written, condition, &analysis.env)
+                    .await?,
+            ),
             _ if !dynamic && statics.is_empty() => WriteMode::Truncate,
             _ if !dynamic => {
-                let escaped = self.query_env().parser.escaped_string_literals;
+                let escaped = analysis.env.parser.escaped_string_literals;
                 let condition = static_condition(&loaded.meta.columns, statics, escaped)?;
-                WriteMode::OverwriteByFilter(self.overwrite_filter(&written, &condition).await?)
+                WriteMode::OverwriteByFilter(
+                    self.overwrite_filter(&written, &condition, &analysis.env)
+                        .await?,
+                )
             }
             _ => match provider.partitioning() {
                 // A truncate would drop the partitions the rows do not reach.
@@ -761,17 +765,19 @@ impl Session {
         Ok(())
     }
 
-    /// `condition` (SQL text) over the columns of the table `quoted`, resolved.
+    /// `condition` (SQL text) over the columns of the table `quoted`, resolved in `env`: the
+    /// write's own snapshot, so the text is read as it was written (`escapedStringLiterals`).
     async fn overwrite_filter(
         &self,
         quoted: &str,
         condition: &str,
+        env: &QueryEnv,
     ) -> Result<Arc<krishiv_plan::Expr>, KrishivError> {
         // The line break ends a `--` comment the condition may close with.
         let sql = format!("SELECT * FROM {quoted} WHERE ({condition}\n) LIMIT 0");
         let analysis = self
             .with_locals(Vec::new())
-            .analyze_variable_query(&sql)
+            .analyze_variable_query_in(&sql, env.clone())
             .await?;
         super::row_level::target_filter(analysis.analyzed.plan.root())
             .filter(|p| !super::row_level::has_subquery(p))

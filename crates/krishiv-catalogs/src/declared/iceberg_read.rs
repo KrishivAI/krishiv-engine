@@ -159,7 +159,7 @@ pub(super) fn describe(
                 branch: option("branch"),
                 tag: option("tag"),
             };
-            (clause.as_deref().cloned(), options)
+            (clause.clone().map(TableVersionSpec::from), options)
         }
         TableRead::Spec(spec) => (Some(spec.clone()), RefOptions::default()),
         _ => {

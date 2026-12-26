@@ -2,7 +2,7 @@
 //! The canonical encoding of a read's time-travel clause (`VERSION AS OF`, `TIMESTAMP AS OF`) and of its pin.
 
 use super::Encoder;
-use crate::{Canonical, Pin, ReadSource, TableVersionSpec, TimeTravel};
+use crate::{Canonical, Pin, ReadSource, TableVersionSpec, TimeTravel, VersionClause};
 
 impl<'a> Encoder<'_, 'a> {
     /// Tag 1 a version string, 2 a timestamp in micros, 3 an unfolded `TIMESTAMP AS OF`
@@ -58,7 +58,14 @@ impl<'a> Encoder<'_, 'a> {
                 self.u8(6);
                 match clause {
                     None => self.u8(0),
-                    Some(c) => self.version_spec(c),
+                    Some(VersionClause::Version(v)) => {
+                        self.u8(1);
+                        self.str(v);
+                    }
+                    Some(VersionClause::TimestampMicros(m)) => {
+                        self.u8(2);
+                        self.put(&m.to_le_bytes());
+                    }
                 }
                 self.len(options.len());
                 for (k, v) in options {

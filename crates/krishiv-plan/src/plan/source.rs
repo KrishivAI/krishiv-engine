@@ -252,6 +252,25 @@ impl TimeTravel {
     }
 }
 
+/// A read's `VERSION AS OF` or `TIMESTAMP AS OF` clause, as [`TableVersionSpec`] spells them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum VersionClause {
+    /// `VERSION AS OF`.
+    Version(String),
+    /// `TIMESTAMP AS OF`: microseconds since the epoch, UTC.
+    TimestampMicros(i64),
+}
+
+impl From<VersionClause> for TableVersionSpec {
+    fn from(clause: VersionClause) -> Self {
+        match clause {
+            VersionClause::Version(v) => Self::Version(v),
+            VersionClause::TimestampMicros(m) => Self::TimestampMicros(m),
+        }
+    }
+}
+
 /// The version a read travels to (Spark's DSv2 `loadTable(ident, version)` and
 /// `loadTable(ident, timestamp)`; design `0.4-iceberg-branches-tags` §2.1).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -265,14 +284,24 @@ pub enum TableVersionSpec {
     /// A read with some of [`Self::REFERENCE_OPTIONS`], beside its clause if it has one. The
     /// table's format decides: Iceberg reads them, a source that does not know them ignores them.
     ReaderOptions {
-        /// The read's own clause.
-        clause: Option<Box<TableVersionSpec>>,
+        /// The read's own clause. Not a [`TableVersionSpec`], so reader options never nest.
+        clause: Option<VersionClause>,
         /// The options set, keys in lower case.
         options: BTreeMap<String, String>,
     },
 }
 
 impl TableVersionSpec {
+    /// The `VERSION AS OF` or `TIMESTAMP AS OF` clause alone, without reader options.
+    #[must_use]
+    pub fn clause(&self) -> Option<VersionClause> {
+        match self {
+            Self::Version(v) => Some(VersionClause::Version(v.clone())),
+            Self::TimestampMicros(m) => Some(VersionClause::TimestampMicros(*m)),
+            Self::ReaderOptions { clause, .. } => clause.clone(),
+        }
+    }
+
     /// Iceberg's read options that choose a snapshot or a ref (its `SparkReadOptions`).
     pub const REFERENCE_OPTIONS: [&str; 4] = ["snapshot-id", "as-of-timestamp", "branch", "tag"];
 
@@ -304,7 +333,7 @@ impl TableVersionSpec {
                 options.extend(set);
                 (clause, options)
             }
-            other => (other.map(Box::new), set),
+            other => (other.and_then(|c| c.clause()), set),
         };
         Some(Self::ReaderOptions { clause, options })
     }

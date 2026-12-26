@@ -1644,7 +1644,7 @@ fn version_spec(f: &mut fmt::Formatter<'_>, spec: &crate::TableVersionSpec) -> f
         crate::TableVersionSpec::TimestampMicros(m) => write!(f, " TIMESTAMP AS OF {m}us"),
         crate::TableVersionSpec::ReaderOptions { clause, .. } => match clause {
             None => Ok(()),
-            Some(c) => version_spec(f, c),
+            Some(c) => version_spec(f, &c.clone().into()),
         },
     }
 }

@@ -145,21 +145,28 @@ def case(spark: SparkSession, layout: str, mode: str, name: str) -> dict[str, ob
 def main() -> None:
     out = Path(sys.argv[1])
     extensions = "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions"
-    spark = (
-        SparkSession.builder.config("spark.sql.extensions", extensions)
-        .config("spark.sql.catalog.cat", "org.apache.iceberg.spark.SparkCatalog")
-        .config("spark.sql.catalog.cat.type", "hadoop")
-        .config("spark.sql.catalog.cat.warehouse", tempfile.mkdtemp(prefix="wh-", dir=out))
-        .config("spark.ui.enabled", "false")
-        .getOrCreate()
-    )
-    spark.sparkContext.setLogLevel("OFF")
-    cases = [
-        case(spark, layout, mode, name) for layout in LAYOUTS for mode in ("STATIC", "DYNAMIC") for name in (*SQL, *API)
-    ]
-    lines = ",\n".join(json.dumps(c) for c in cases)
-    text = f'{{"spark": "{spark.version}", "cases": [\n{lines}\n]}}\n'
-    (out / f"overwrite-spark-{spark.version}.json").write_text(text)
+    with tempfile.TemporaryDirectory(prefix="wh-", dir=out) as warehouse:
+        spark = (
+            SparkSession.builder.config("spark.sql.extensions", extensions)
+            .config("spark.sql.catalog.cat", "org.apache.iceberg.spark.SparkCatalog")
+            .config("spark.sql.catalog.cat.type", "hadoop")
+            .config("spark.sql.catalog.cat.warehouse", warehouse)
+            .config("spark.ui.enabled", "false")
+            .getOrCreate()
+        )
+        try:
+            spark.sparkContext.setLogLevel("OFF")
+            cases = [
+                case(spark, layout, mode, name)
+                for layout in LAYOUTS
+                for mode in ("STATIC", "DYNAMIC")
+                for name in (*SQL, *API)
+            ]
+            lines = ",\n".join(json.dumps(c) for c in cases)
+            text = f'{{"spark": "{spark.version}", "cases": [\n{lines}\n]}}\n'
+            (out / f"overwrite-spark-{spark.version}.json").write_text(text)
+        finally:
+            spark.stop()
 
 
 if __name__ == "__main__":

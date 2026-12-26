@@ -900,19 +900,46 @@ fn reader_options_reach_a_declared_table_read_by_name() {
     assert_eq!(count(s.table("lake.db.t")).unwrap(), 3);
 }
 
+/// Makes the current schema add an `extra` column that the first snapshot's schema lacks.
+fn add_column_after_first_snapshot(table: &mut WrittenTable) {
+    let metadata = &mut table.metadata;
+    let mut schema = metadata["schemas"][0].clone();
+    schema["schema-id"] = 1.into();
+    schema["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!(
+            {"id": 3, "name": "extra", "required": false, "type": "long"}
+        ));
+    metadata["schemas"].as_array_mut().unwrap().push(schema);
+    metadata["current-schema-id"] = 1.into();
+    metadata["last-column-id"] = 3.into();
+    let second = table.snapshots[1];
+    for snapshot in metadata["snapshots"].as_array_mut().unwrap() {
+        if snapshot["snapshot-id"] == second {
+            snapshot["schema-id"] = 1.into();
+        }
+    }
+}
+
 /// An analysis-only call (`schema`, as Connect's `AnalyzePlan` on a `NamedTable` with options)
 /// takes the options too, and a self-join with the option on one side reads two snapshots.
 #[test]
 fn schema_calls_and_one_sided_self_joins_read_the_snapshot() {
     let dir = tempfile::tempdir().unwrap();
-    let table = write_table(dir.path()).unwrap();
+    let mut table = write_table(dir.path()).unwrap();
+    add_column_after_first_snapshot(&mut table);
     let server = catalog(body(&table, "{}", ""));
     let s = session(&server, None);
     let first = table.snapshots[0];
-    let q = format!("SELECT id, name FROM lake.db.t WITH ('versionAsOf' = '{first}')");
-    let schema = block_on(async { s.sql(&q).await?.schema().await }).unwrap();
-    assert_eq!(schema.fields().len(), 2);
-    // The snapshots share a schema, so an unknown version is what shows the option was read.
+    let names = |q: &str| -> Vec<String> {
+        let schema = block_on(async { s.sql(q).await?.schema().await }).unwrap();
+        schema.fields().iter().map(|f| f.name().clone()).collect()
+    };
+    let q = format!("SELECT * FROM lake.db.t WITH ('versionAsOf' = '{first}')");
+    assert_eq!(names(&q), ["id", "name"]);
+    assert_eq!(names("SELECT * FROM lake.db.t"), ["id", "name", "extra"]);
+    // An unknown version is refused at analysis.
     let unknown = "SELECT id FROM lake.db.t WITH ('versionAsOf' = '1')";
     assert!(block_on(async { s.sql(unknown).await?.schema().await }).is_err());
     let q = format!(

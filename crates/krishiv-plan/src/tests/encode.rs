@@ -462,7 +462,7 @@ fn time_travel_enters_the_key_of_a_read() {
     let version = |v: &str| TableVersionSpec::Version(v.to_owned());
     let options = |clause: Option<TableVersionSpec>, pairs: &[(&str, &str)]| {
         TimeTravel::Spec(TableVersionSpec::ReaderOptions {
-            clause: clause.map(Box::new),
+            clause: clause.and_then(|c| c.clause()),
             options: pairs
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))

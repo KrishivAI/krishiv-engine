@@ -263,7 +263,7 @@ pub use plan::{
     Grouping, IR_VERSION, JoinCondition, JoinKind, JoinStrategy, LogicalPlan, MetricColumn, Pin,
     PivotValue, Plan, PlanNode, ReadSource, SampleBounds, Scan, SetOperation, SqlArgs,
     TABLE_FUNCTION_NAME_SEP, TableArg, TableRead, TableVersion, TableVersionSpec, TimeTravel,
-    TimeTravelOption, UnpivotColumnSet, WriteBranchRequest, generator_arg,
+    TimeTravelOption, UnpivotColumnSet, VersionClause, WriteBranchRequest, generator_arg,
     without_generated_marker,
 };
 pub use python::{

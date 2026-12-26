@@ -70,7 +70,11 @@ def case(spark: SparkSession, sql: str) -> dict[str, object]:
     try:
         df = spark.sql(sql)
         schema = [[f.name, f.dataType.simpleString(), f.nullable] for f in df.schema.fields]
-        return {"sql": sql, "schema": schema, "rows": [[str(v) for v in row] for row in df.collect()]}
+        return {
+            "sql": sql,
+            "schema": schema,
+            "rows": [[None if v is None else str(v) for v in row] for row in df.collect()],
+        }
     except Exception as e:
         return {"sql": sql, "error": str(e).split("\n")[0][:300], **failure(e)}
 
@@ -78,23 +82,27 @@ def case(spark: SparkSession, sql: str) -> dict[str, object]:
 def main() -> None:
     out = Path(sys.argv[1])
     extensions = "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions"
-    spark = (
-        SparkSession.builder.config("spark.sql.extensions", extensions)
-        .config("spark.sql.catalog.cat", "org.apache.iceberg.spark.SparkCatalog")
-        .config("spark.sql.catalog.cat.type", "hadoop")
-        .config("spark.sql.catalog.cat.warehouse", tempfile.mkdtemp(prefix="wh-", dir=out))
-        .config("spark.ui.enabled", "false")
-        .getOrCreate()
-    )
-    spark.sparkContext.setLogLevel("OFF")
-    spark.sql(f"CREATE TABLE {TABLE} (id BIGINT, data STRING) USING iceberg")
-    spark.sql(f"INSERT INTO {TABLE} VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d')")
-    spark.sql(f"ALTER TABLE {TABLE} CREATE BRANCH b")
-    spark.sql(f"ALTER TABLE {TABLE} CREATE TAG x")
-    reads = [f"SELECT {c} FROM {r} WHERE id = 1" for r in RELATIONS for c in COLUMNS]
-    cases = [case(spark, sql) for sql in (*reads, *WRITES)]
-    text = json.dumps({"spark": spark.version, "cases": cases}, indent=1)
-    (out / f"ref-columns-spark-{spark.version}.json").write_text(text + "\n")
+    with tempfile.TemporaryDirectory(prefix="wh-", dir=out) as warehouse:
+        spark = (
+            SparkSession.builder.config("spark.sql.extensions", extensions)
+            .config("spark.sql.catalog.cat", "org.apache.iceberg.spark.SparkCatalog")
+            .config("spark.sql.catalog.cat.type", "hadoop")
+            .config("spark.sql.catalog.cat.warehouse", warehouse)
+            .config("spark.ui.enabled", "false")
+            .getOrCreate()
+        )
+        try:
+            spark.sparkContext.setLogLevel("OFF")
+            spark.sql(f"CREATE TABLE {TABLE} (id BIGINT, data STRING) USING iceberg")
+            spark.sql(f"INSERT INTO {TABLE} VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d')")
+            spark.sql(f"ALTER TABLE {TABLE} CREATE BRANCH b")
+            spark.sql(f"ALTER TABLE {TABLE} CREATE TAG x")
+            reads = [f"SELECT {c} FROM {r} WHERE id = 1" for r in RELATIONS for c in COLUMNS]
+            cases = [case(spark, sql) for sql in (*reads, *WRITES)]
+            text = json.dumps({"spark": spark.version, "cases": cases}, indent=1)
+            (out / f"ref-columns-spark-{spark.version}.json").write_text(text + "\n")
+        finally:
+            spark.stop()
 
 
 if __name__ == "__main__":
