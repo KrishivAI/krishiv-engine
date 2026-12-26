@@ -1825,6 +1825,7 @@ Krishiv raises.
 | [`KRISHIV_IVM_STATE_CORRUPT`](krishiv.md#krishiv_ivm_state_corrupt) | `XX001` |
 | [`KRISHIV_IVM_STATE_KEY_TOO_LARGE`](krishiv.md#krishiv_ivm_state_key_too_large) | `54000` |
 | [`KRISHIV_IVM_WEIGHT_OVERFLOW`](krishiv.md#krishiv_ivm_weight_overflow) | `22003` |
+| [`KRISHIV_JDBC_MESSAGE_TOO_LARGE`](krishiv.md#krishiv_jdbc_message_too_large) | `54000` |
 | [`KRISHIV_JOIN_PARTITION_TOO_LARGE`](krishiv.md#krishiv_join_partition_too_large) | `53200` |
 | [`KRISHIV_JSON_NUMBER_NOT_DECIMAL`](krishiv.md#krishiv_json_number_not_decimal) | `22018` |
 | [`KRISHIV_JVM_FUNCTION_UNSUPPORTED`](krishiv.md#krishiv_jvm_function_unsupported) | `0A000` |

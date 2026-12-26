@@ -1683,6 +1683,10 @@ async fn bind_files(
         let path = Securable::Path(path.clone());
         authorize_as(ctx, b, checked, path, Privilege::Select, origin).await?;
     }
+    for reached in files.also_reads(format, options).map_err(fail)? {
+        let reached = Securable::Path(reached);
+        authorize_as(ctx, b, checked, reached, Privilege::Select, origin).await?;
+    }
     // A `secret('scope', 'key')` reference in the options (or a path) is
     // resolved for the principal only with USAGE on its scope (E12), checked
     // before anything is listed or inferred.

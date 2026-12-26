@@ -143,6 +143,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`nullif`'s first argument and short circuits](../concepts/known-differences.md#nullifs-first-argument-and-short-circuits) |
 | [Features that the 3.5 and 4.0 profiles accept but Spark 3.5 and 4.0 refuse](../concepts/known-differences.md#features-that-the-35-and-40-profiles-accept-but-spark-35-and-40-refuse) |
 | [Plain Python UDFs with a loose return type](../concepts/known-differences.md#plain-python-udfs-with-a-loose-return-type) |
+| [The native Postgres reader (not reachable yet)](../concepts/known-differences.md#the-native-postgres-reader-not-reachable-yet) |
 
 ## Where it runs
 

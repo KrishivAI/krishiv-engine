@@ -572,6 +572,14 @@ SQLSTATE `22003`.
 An incremental refresh computed a row weight past the 64-bit range in the state <stateName> of operator <operatorId>: the multiplicity of equal rows, or of their join pairs, is too large to maintain incrementally. Refresh the materialized view with REFRESH MATERIALIZED VIEW ... FULL, or remove the duplicate rows from its query.
 ~~~
 
+## KRISHIV_JDBC_MESSAGE_TOO_LARGE
+
+SQLSTATE `54000`.
+
+~~~text
+The Postgres server sent a message of <length> bytes, over the limit of <limit> bytes. One row is one message, so a row this large cannot be read.
+~~~
+
 ## KRISHIV_JOIN_PARTITION_TOO_LARGE
 
 SQLSTATE `53200`.

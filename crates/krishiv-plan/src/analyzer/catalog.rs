@@ -792,6 +792,20 @@ pub trait FileSchemaResolver: Send + Sync {
         let _ = format;
         false
     }
+
+    /// What reading `format` with `options` reaches besides its paths (design 0.3.3-postgres-reader
+    /// 6.5): the analyzer asks for `SELECT` on each before the schema is asked for.
+    ///
+    /// # Errors
+    ///
+    /// The options do not say what would be reached.
+    fn also_reads(
+        &self,
+        _format: &str,
+        _options: &BTreeMap<String, OptionValue>,
+    ) -> Result<Vec<OptionValue>, KrishivError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Names the columns of a read through a registered connector (IE-11d). The session implements
