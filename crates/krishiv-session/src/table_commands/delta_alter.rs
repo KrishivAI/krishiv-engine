@@ -307,12 +307,35 @@ impl Session {
                     .column_defaults(&source, label.clone())
                     .await?;
                 let logged = fresh.catalog.delta.columns(&source, label).await?;
+                // A renamed top-level column keeps what the entry holds of it (its comment, its
+                // `char`/`varchar` type) and its place in the partitioning.
+                let case_sensitive = env.analysis.conf.case_sensitive;
+                let renamed = match &ask {
+                    Ask::Rename { path, to } => match path.as_slice() {
+                        [from] => Some((from, to)),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some((from, to)) = renamed {
+                    for column in &mut changed.layout.partition_columns {
+                        if names_match(column, from, case_sensitive) {
+                            column.clone_from(to);
+                        }
+                    }
+                }
                 changed.columns = logged
                     .iter()
                     .map(|l| {
                         let known = |c: &&StoreColumn| c.name == l.name;
+                        let before = |c: &&StoreColumn| match renamed {
+                            Some((from, to)) if l.name == *to => {
+                                names_match(&c.name, from, case_sensitive)
+                            }
+                            _ => known(c),
+                        };
                         let mut column = match (
-                            table.columns.iter().find(known),
+                            table.columns.iter().find(before),
                             match &ask {
                                 Ask::Add(added) => added
                                     .iter()
@@ -328,6 +351,7 @@ impl Session {
                                 StoreColumn::plain(l.name.clone(), l.data_type.clone(), l.nullable)
                             }
                         };
+                        column.name.clone_from(&l.name);
                         column.data_type = l.data_type.clone();
                         column.nullable = l.nullable;
                         // An `INSERT` reads the default from the entry.
@@ -346,7 +370,7 @@ impl Session {
                     && let Some(c) = changed
                         .columns
                         .iter_mut()
-                        .find(|c| names_match(&c.name, column, env.analysis.conf.case_sensitive))
+                        .find(|c| names_match(&c.name, column, case_sensitive))
                 {
                     c.comment = Some(text.clone());
                 }

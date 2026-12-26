@@ -540,3 +540,27 @@ fn overwrite_schema_keeps_the_table() {
         assert_eq!(log(&dir).len(), before, "{name}");
     }
 }
+
+#[test]
+fn a_renamed_column_keeps_its_comment_type_and_partitioning() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    for sql in [
+        "CREATE TABLE t (id INT, c CHAR(3) COMMENT 'code', p STRING) USING delta PARTITIONED BY (p)",
+        "ALTER TABLE t SET TBLPROPERTIES ('delta.columnMapping.mode' = 'name')",
+        "ALTER TABLE t RENAME COLUMN c TO code",
+        "ALTER TABLE t RENAME COLUMN p TO part",
+        "INSERT INTO t VALUES (1, 'a', 'x')",
+    ] {
+        run(&s, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    let rows = rows_of(&run(&s, "SELECT code, length(code), part FROM t").unwrap());
+    assert_eq!(rows, vec![serde_json::json!(["a  ", 3, "x"])]);
+    let columns = rows_of(&run(&s, "DESCRIBE TABLE t").unwrap());
+    let text = serde_json::to_string(&columns).unwrap();
+    assert!(text.contains(r#"["code","char(3)","code"]"#), "{text}");
+    assert!(text.contains(r#"["part","string",null]"#), "{text}");
+}

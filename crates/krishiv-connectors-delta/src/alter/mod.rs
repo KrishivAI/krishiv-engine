@@ -11,8 +11,7 @@
 //! change (`CHANGE COLUMN`) and of the comment (`SET TBLPROPERTIES`, `UNSET TBLPROPERTIES`).
 //! The names a statement writes are resolved as Spark's analyzer resolves them, with its errors.
 //!
-//! Not here: a column-mapped table's `ADD COLUMNS` (the new column needs a physical name and
-//! an id), a new column whose type needs a table feature the table does not have, in-commit
+//! Not here: a new column whose type needs a table feature the table does not have, in-commit
 //! timestamps, and every other `ALTER`: all refused by name.
 
 mod mapping;
@@ -334,6 +333,7 @@ fn plan(
                 columns,
                 request,
                 writer_features.as_deref().unwrap_or_default(),
+                column_mapped,
             )?;
             let mut plan = finish("ADD COLUMNS", parameters, &fields, &request.table)?;
             if column_mapped && let Some(schema) = plan.schema.take() {
@@ -478,6 +478,7 @@ fn add_columns(
     columns: &[NewColumn],
     request: &AlterRequest,
     writer_features: &[String],
+    column_mapped: bool,
 ) -> Result<Map<String, Value>, KrishivError> {
     let cs = request.case_sensitive;
     let table = request.table.as_str();
@@ -523,9 +524,11 @@ fn add_columns(
             .into());
         }
     }
-    // delta-spark checks the characters of every name of the schema it commits.
+    // delta-spark checks the characters of every name of the schema it commits, unless the
+    // table is column mapped (the files then hold physical names).
     let invalid: Vec<String> = columns
         .iter()
+        .filter(|_| !column_mapped)
         .flat_map(|c| invalid_names(&full(c), &c.field))
         .collect();
     if !invalid.is_empty() {
