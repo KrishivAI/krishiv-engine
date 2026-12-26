@@ -1007,7 +1007,9 @@ impl Resolver<'_> {
         // resolved base, as the SQL path reads it), then the appended ones.
         let mut out: Vec<(String, Arc<Expr>, DataType, bool)> = Vec::new();
         for (ordinal, field) in struct_type.fields().iter().enumerate() {
-            let nullable = field.nullable() || base.ty.nullable;
+            // The new struct keeps each field's declared nullability (Spark's `UpdateFields`): a NULL
+            // base is the NULL branch below, not a NULL field.
+            let nullable = field.nullable();
             let value = Arc::new(
                 Expr::new(ExprNode::Resolved(ResolvedExpr::Field {
                     base: Arc::clone(&base.expr),
@@ -1115,7 +1117,7 @@ impl Resolver<'_> {
         // expression, an outer or lateral reference): carry them over.
         b.carry_markers(kids);
         // Shown as written (`update_fields(...)`), not the rewrite.
-        b.shown = Some(with_children(e, kids.iter().map(Bound::shown).collect()));
+        b.shown = Some(shown_update(e, ops, kids, cs));
         Ok(b)
     }
 
@@ -1341,6 +1343,38 @@ impl Resolver<'_> {
         );
         Ok((expr, ty))
     }
+}
+
+/// The update `e` as its column is named: over its resolved children, and, when every op adds a field
+/// and names repeat, with one `WithField` per name (first position, last name and value), as Spark's
+/// `OptimizeUpdateFields` does before naming.
+fn shown_update(e: &Arc<Expr>, ops: &[FieldOp], kids: &[Bound], cs: bool) -> Arc<Expr> {
+    let all_with = ops.iter().all(|op| matches!(op, FieldOp::With { .. }));
+    let mut values = kids[1..].iter();
+    let mut named: Vec<FieldOp> = Vec::with_capacity(ops.len());
+    for op in ops {
+        match op {
+            FieldOp::With { name, value } => {
+                let value = values
+                    .next()
+                    .map_or_else(|| Arc::clone(value), Bound::shown);
+                let next = FieldOp::With {
+                    name: name.clone(),
+                    value,
+                };
+                let repeated = named.iter_mut().find(
+                    |seen| matches!(seen, FieldOp::With { name: n, .. } if same(n, name, cs)),
+                );
+                match repeated {
+                    Some(seen) if all_with => *seen = next,
+                    _ => named.push(next),
+                }
+            }
+            FieldOp::Drop { name } => named.push(FieldOp::Drop { name: name.clone() }),
+        }
+    }
+    let base = kids[0].shown();
+    Arc::new(Expr::new(ExprNode::UpdateFields { base, ops: named }).with_origin(e.origin))
 }
 
 /// The outer reference `b` to `a`, a column of a lateral join's left side,

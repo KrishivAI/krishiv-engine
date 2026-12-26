@@ -8,8 +8,8 @@
 //!
 //! Starting a thread costs more than planning a small query's operator, and passes nest (the planner
 //! asks for estimates, which recurse on their own). So a call made on a big-stack thread that still
-//! has the whole guaranteed stack ([`GUARANTEED`]) left runs in place: a thread's stack is
-//! [`IN_PLACE`] larger than what is guaranteed, and only a call deeper than that starts another.
+//! has the whole guaranteed stack (`GUARANTEED`) left runs in place: a thread's stack is
+//! `IN_PLACE` larger than what is guaranteed, and only a call deeper than that starts another.
 
 /// Levels a recursive pass may take on one stack segment. Windows debug frames are several times
 /// larger than Linux's (32 levels overflowed a 1 MiB stack in the `krishiv-plan`, `krishiv-sql` and

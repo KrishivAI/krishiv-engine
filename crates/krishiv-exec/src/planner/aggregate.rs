@@ -879,6 +879,7 @@ pub(super) fn lower(f: &ResolvedFunction) -> Option<Lowered> {
         "var_pop" if f.args.len() == 1 => (AggregateFunction::VarPop, f.args.clone()),
         "skewness" if f.args.len() == 1 => (AggregateFunction::Skewness, f.args.clone()),
         "kurtosis" if f.args.len() == 1 => (AggregateFunction::Kurtosis, f.args.clone()),
+        "__product" if f.args.len() == 1 => (AggregateFunction::Product, f.args.clone()),
         "corr" if f.args.len() == 2 => (AggregateFunction::Corr, f.args.clone()),
         "covar_samp" if f.args.len() == 2 => (AggregateFunction::CovarSamp, f.args.clone()),
         "covar_pop" if f.args.len() == 2 => (AggregateFunction::CovarPop, f.args.clone()),

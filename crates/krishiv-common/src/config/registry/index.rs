@@ -109,6 +109,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.session.memoryLimit", &SESSION_MEMORY_LIMIT),
     ("krishiv.statement.resultDir", &STATEMENT_RESULT_DIR),
     ("krishiv.statement.resultTtl", &STATEMENT_RESULT_TTL),
+    ("krishiv.statement.resultUrl", &STATEMENT_RESULT_URL),
     ("spark.sql.binaryOutputStyle", &BINARY_OUTPUT_STYLE),
     ("spark.sql.mapKeyDedupPolicy", &MAP_KEY_DEDUP_POLICY),
     ("krishiv.advisor.skew.minRows", &ADVISOR_SKEW_MIN_ROWS),
@@ -971,6 +972,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &PARTITION_OVERWRITE_MODE,
     ),
     (
+        "spark.sql.connect.serverStacktrace.enabled",
+        &CONNECT_SERVER_STACKTRACE_ENABLED,
+    ),
+    (
         "spark.sql.execution.arrow.useLargeVarTypes",
         &ARROW_USE_LARGE_VAR_TYPES,
     ),
@@ -1029,6 +1034,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.optimizer.groupKeyCodeMultiDimension",
         &GROUP_KEY_CODE_MULTI_DIMENSION,
+    ),
+    (
+        "krishiv.sql.connect.serverStacktrace.enabled",
+        &CONNECT_SERVER_STACKTRACE_ENABLED,
     ),
     (
         "krishiv.sql.execution.arrow.useLargeVarTypes",
@@ -1123,6 +1132,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &LOCAL_RELATION_CHUNK_SIZE_BYTES,
     ),
     (
+        "spark.connect.session.planCompression.threshold",
+        &CONNECT_PLAN_COMPRESSION_THRESHOLD,
+    ),
+    (
         "spark.sql.execution.pandas.inferPandasDictAsMap",
         &PANDAS_INFER_DICT_AS_MAP,
     ),
@@ -1133,6 +1146,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.catalog.delegation.maxExchangesPerMinute",
         &CATALOG_DELEGATION_MAX_EXCHANGES_PER_MINUTE,
+    ),
+    (
+        "krishiv.connect.session.planCompression.threshold",
+        &CONNECT_PLAN_COMPRESSION_THRESHOLD,
     ),
     (
         "krishiv.experimental.streaming.lookupJoin.enabled",
@@ -1227,6 +1244,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &CONNECT_EXECUTE_SENDER_MAX_STREAM_SIZE,
     ),
     (
+        "spark.connect.session.planCompression.defaultAlgorithm",
+        &CONNECT_PLAN_COMPRESSION_ALGORITHM,
+    ),
+    (
         "spark.sql.execution.arrow.pyspark.selfDestruct.enabled",
         &ARROW_PYSPARK_SELF_DESTRUCT_ENABLED,
     ),
@@ -1237,6 +1258,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.catalog.delegation.maxDistinctExchangesPerMinute",
         &CATALOG_DELEGATION_MAX_DISTINCT_EXCHANGES_PER_MINUTE,
+    ),
+    (
+        "krishiv.connect.session.planCompression.defaultAlgorithm",
+        &CONNECT_PLAN_COMPRESSION_ALGORITHM,
     ),
     (
         "krishiv.sql.execution.arrow.pyspark.selfDestruct.enabled",
