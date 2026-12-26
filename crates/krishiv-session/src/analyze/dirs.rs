@@ -133,7 +133,7 @@ impl Session {
                     let delta = crate::table_commands::is_delta_table(table);
                     #[cfg(not(feature = "delta"))]
                     let delta = false;
-                    if !refused && !delta {
+                    if !refused && !delta && !crate::lance::handles(&table.provider) {
                         self.push_location(table, env, &mut out);
                     }
                 }

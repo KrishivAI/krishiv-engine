@@ -388,7 +388,7 @@ impl EngineRuntime {
         // Startup validation of the declared catalogs (R14): a refusal stops the build.
         let catalogs = Arc::new(match catalogs {
             Some(setup) => {
-                crate::catalog_registry::CatalogRegistry::build(setup, &config, &egress)?
+                crate::catalog_registry::CatalogRegistry::build(setup, &config, &egress, &io)?
             }
             None => crate::catalog_registry::CatalogRegistry::empty(
                 crate::catalog_decl::DeclMode::Embedded,

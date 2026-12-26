@@ -89,6 +89,26 @@ fn a_delta_table_has_ordered_columns_partitions_location_properties_and_a_bearer
     assert!(seen[0].body.is_empty(), "a read sends no body");
 }
 
+/// UC has no Lance format: lance-spark registers a table as `TEXT` with the property
+/// `table_type=lance`, which decides in any case and over the format, a readable one included.
+#[test]
+fn a_table_marked_as_lance_exposes_its_location() {
+    for (format, marker) in [
+        ("TEXT", r#""table_type": "lance""#),
+        ("TEXT", r#""TABLE_TYPE": "Lance""#),
+        ("DELTA", r#""table_type": "LANCE""#),
+        ("ICEBERG", r#""table_type": "lance""#),
+    ] {
+        let body = table(format, "s3://b/t.lance")
+            .replace(r#""delta.minReaderVersion": "1""#, marker)
+            .replace(r#""type_text": "string""#, r#""type_text": "no such type""#);
+        let server = serve(move |_| Reply::Json(200, body.clone()));
+        let t = load(&catalog_of(&server)).unwrap().unwrap();
+        assert_eq!(t.format, UnityFormat::Lance, "{format} {marker}");
+        assert_eq!(t.location, "s3://b/t.lance", "{format} {marker}");
+    }
+}
+
 #[test]
 fn parquet_and_csv_expose_format_and_location() {
     for (declared, want) in [("parquet", UnityFormat::Parquet), ("CSV", UnityFormat::Csv)] {

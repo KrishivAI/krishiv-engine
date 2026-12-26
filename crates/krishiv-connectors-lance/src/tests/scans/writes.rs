@@ -15,6 +15,7 @@ use tokio::runtime::Handle;
 use super::*;
 use crate::{LanceLocation, LanceRef, LanceTable, NewLanceTable};
 
+mod extensions;
 mod maintenance;
 mod row_level;
 

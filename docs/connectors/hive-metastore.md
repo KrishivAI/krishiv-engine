@@ -26,6 +26,7 @@ What a query reads, by what the metastore says of the table:
 | `table_type=ICEBERG` | through the Iceberg connector from its `metadata_location`, at the current snapshot; the columns are the metadata file's current schema (names as written, Iceberg types), as Spark reads them, not the metastore's lower-cased copy |
 | Spark `delta` table | through the Delta connector at the table's `path`; the columns come from the transaction log (Spark registers a Delta table without them) |
 | Parquet (Spark `parquet`, or the Hive Parquet input format) | unpartitioned only |
+| `table_type=lance` (any case) | from the Lance dataset at the table's location, with the dataset's columns, in a build with the Lance reader; refused by name in one without it. Read only: `INSERT` and the other row changes are refused |
 | CSV, partitioned Parquet, ORC, views, anything else | refused, naming the table |
 
 An Iceberg table's metadata file and a Delta table's log are read when a query loads the table; a catalog lookup outside a query shows the

@@ -123,6 +123,33 @@ fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivE
     block_on(async { s.sql(sql).await?.collect().await })
 }
 
+/// A table marked `table_type=lance` is handed to the session as a Lance table, whatever format Unity Catalog
+/// declares for it, and the Iceberg endpoint is not asked. Asserted on the catalog, so that it holds with and without
+/// the session's Lance reader.
+#[test]
+fn a_table_marked_as_lance_is_loaded_as_a_lance_table() {
+    for format in ["ICEBERG", "TEXT"] {
+        let body = uc_table("EXTERNAL").replace("ICEBERG", format).replace(
+            r#""columns": []"#,
+            r#""columns": [], "properties": {"table_type": "lance"}"#,
+        );
+        assert!(body.contains(format) && body.contains("lance"), "{body}");
+        let server = serve(move |r| match path(r) {
+            UC_TABLE => Reply::Json(200, body.clone()),
+            _ => Reply::Json(500, "{}".into()),
+        });
+        let catalog = built(&server, &[PREFIXES]);
+        let caller = CatalogCaller::server("lake");
+        let t = ident(&["db"], "t");
+        let loaded = block_on(catalog.load_declared(&caller, &t, None, FORM))
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.lance.as_deref(), Some("s3://bucket/t"), "{format}");
+        assert!(loaded.table.is_none(), "{format}");
+        assert!(sent(&server, CONFIG).is_empty());
+    }
+}
+
 #[test]
 fn an_iceberg_table_is_read_through_the_iceberg_rest_endpoint() {
     let dir = tempfile::tempdir().unwrap();

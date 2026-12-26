@@ -22,6 +22,7 @@ use krishiv_types::arrow::{
 use serde_json::{Map, Value};
 
 use crate::error::internal;
+use crate::extension;
 
 /// Prefixes of the metadata keys that a read derives from the stored type
 /// (`crate::types`), so that storing them could contradict it, or that would make the column an
@@ -116,7 +117,8 @@ pub(crate) fn existing_schema(engine: &Schema, stored: &Schema) -> Result<Schema
 ///
 /// # Errors
 /// `NOT_NULL_ASSERT_VIOLATION` for such a null, `CAST_OVERFLOW_IN_TABLE_INSERT` for a value the
-/// table's type cannot hold, `KRISHIV_INVALID_ARROW_DATA` for a vector of another length.
+/// table's type cannot hold, `KRISHIV_INVALID_ARROW_DATA` for a vector of another length, text that
+/// is not JSON in a JSON column, or a geometry of another SRID.
 pub(crate) fn to_stored(
     batch: &RecordBatch,
     stored: &SchemaRef,
@@ -144,10 +146,11 @@ pub(crate) fn to_stored(
                 }
                 .into());
             }
-            if column.data_type() == field.data_type() {
-                return Ok(Arc::clone(column));
+            let encoded = extension::encode(column, field)?;
+            if encoded.data_type() == field.data_type() {
+                return Ok(encoded);
             }
-            arrow_cast::cast_with_options(column, field.data_type(), &options)
+            arrow_cast::cast_with_options(&encoded, field.data_type(), &options)
                 .map_err(|_| does_not_fit(column, field))
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -296,7 +299,7 @@ fn null_in_required(
 }
 
 /// Where the items of `row` start and end.
-fn ends<O: Copy + TryInto<usize>>(offsets: &[O], row: usize) -> (usize, usize) {
+pub(crate) fn ends<O: Copy + TryInto<usize>>(offsets: &[O], row: usize) -> (usize, usize) {
     let at = |i: usize| {
         offsets
             .get(i)
@@ -307,7 +310,7 @@ fn ends<O: Copy + TryInto<usize>>(offsets: &[O], row: usize) -> (usize, usize) {
 }
 
 /// Marks, of `count` items, those that belong to a live one of `rows` rows.
-fn items(
+pub(crate) fn items(
     rows: usize,
     count: usize,
     live: impl Fn(usize) -> bool,

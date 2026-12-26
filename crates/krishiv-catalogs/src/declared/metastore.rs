@@ -52,6 +52,8 @@ pub(super) enum MetastoreFormat {
     Parquet,
     /// CSV files at the location.
     Csv,
+    /// A Lance dataset at the location, read by the session.
+    Lance,
 }
 
 /// One table as the metastore describes it, read and checked by the client.
@@ -321,6 +323,12 @@ impl<M: Metastore> CallerCatalog for MetastoreDeclared<M> {
             let Some(table) = self.table(database.clone(), name.clone()).await? else {
                 return Ok(None);
             };
+            if table.format == MetastoreFormat::Lance {
+                return Ok(Some(LoadedDeclared::lance(
+                    table.meta.clone(),
+                    table.location.clone(),
+                )));
+            }
             let committer = (table.format == MetastoreFormat::Iceberg)
                 .then(|| {
                     let (cache, epoch) = (Arc::clone(&self.cache), Arc::clone(&self.epoch));
@@ -583,7 +591,7 @@ impl<M: Metastore> MetastoreDeclared<M> {
                     .retain(|k, _| meta.columns.iter().any(|c| c.name == *k));
                 Preloaded::Provider(provider)
             }
-            MetastoreFormat::Parquet | MetastoreFormat::Csv => {
+            MetastoreFormat::Parquet | MetastoreFormat::Csv | MetastoreFormat::Lance => {
                 return Ok((meta, None, registrations));
             }
         };
@@ -674,6 +682,10 @@ impl<M: Metastore> DeclaredTable for MetastoreScan<M> {
                 MetastoreFormat::Csv => Err(refused(
                     &self.relation,
                     &format!("reading a CSV table of {}", M::SOURCE),
+                )),
+                MetastoreFormat::Lance => Err(refused(
+                    &self.relation,
+                    &format!("reading a Lance table of {} outside a query", M::SOURCE),
                 )),
             }
         })

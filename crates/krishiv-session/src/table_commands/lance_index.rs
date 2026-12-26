@@ -96,7 +96,7 @@ mod lance {
     use krishiv_connectors_lance::index::{IndexListing, IndexRequest};
     use krishiv_types::DataType;
 
-    use super::super::lance_alter::is_lance_table;
+    use super::super::is_lance_table;
     use super::*;
     use crate::analyze::command_schema::CommandColumn;
     use crate::functions::{col, from_json, lit};

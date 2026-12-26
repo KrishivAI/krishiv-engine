@@ -231,3 +231,152 @@ fn a_repeated_save_with_the_same_key_writes_once() {
     assert_eq!(versions(&s, &path), 5);
     assert_eq!(ints(&s, &path, None, 0), [Some(2), Some(9)]);
 }
+
+/// A row-level statement finds rows by the hidden columns, and writes none of them.
+#[test]
+fn rows_are_changed_and_deleted_by_their_hidden_columns() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = table(folder.path());
+    let s = Session::new().unwrap();
+    save(&s, ONE, "errorifexists", &[], &path).unwrap();
+    save(&s, TWO, "append", &[], &path).unwrap();
+    let run = |statement: &str| block_on(async { s.sql(statement).await?.collect().await });
+
+    // The second save's fragment is 1, and its first row is at 1 << 32.
+    run(&format!(
+        "UPDATE lance.`{path}` SET id = 19 + _fragid WHERE _rowaddr = 4294967296"
+    ))
+    .unwrap();
+    assert_eq!(ints(&s, &path, None, 0), [Some(1), Some(20)]);
+
+    run(&format!("DELETE FROM lance.`{path}` WHERE _fragid = 0")).unwrap();
+    assert_eq!(ints(&s, &path, None, 0), [Some(20)]);
+    let left = load(&s, &path, None).unwrap();
+    assert!(left.iter().all(|b| b.num_columns() == 2));
+}
+
+/// A session with the table at `path` declared as `t`, holding the row of [`ONE`].
+fn declared(path: &str) -> Session {
+    let s = Session::new().unwrap();
+    save(&s, ONE, "errorifexists", &[], path).unwrap();
+    run(&s, &format!("CREATE TABLE t USING lance LOCATION '{path}'")).unwrap();
+    s
+}
+
+fn run(s: &Session, statement: &str) -> Result<Vec<RecordBatch>, KrishivError> {
+    block_on(async { s.sql(statement).await?.collect().await })
+}
+
+#[test]
+fn insert_statements_write_a_declared_table() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = table(folder.path());
+    let s = declared(&path);
+    run(&s, "INSERT INTO t VALUES (2, 'b')").unwrap();
+    run(&s, "INSERT INTO t (name, id) VALUES ('c', 3)").unwrap();
+    assert_eq!(ints(&s, &path, None, 0), [Some(1), Some(2), Some(3)]);
+    assert_eq!(versions(&s, &path), 3);
+    run(&s, "INSERT OVERWRITE t SELECT 9, 'z'").unwrap();
+    assert_eq!(ints(&s, &path, None, 0), [Some(9)]);
+    // An overwrite may read the table it replaces: it reads the version before.
+    run(&s, "INSERT OVERWRITE t SELECT id + 1, name FROM t").unwrap();
+    assert_eq!(ints(&s, &path, None, 0), [Some(10)]);
+    assert_eq!(versions(&s, &path), 5);
+}
+
+/// The columns are the table's now, not those it had at `CREATE TABLE`.
+#[test]
+fn an_insert_fills_a_column_added_later() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = table(folder.path());
+    let s = declared(&path);
+    run(&s, "ALTER TABLE t ADD COLUMNS (more INT)").unwrap();
+    run(&s, "INSERT INTO t VALUES (2, 'b', 20)").unwrap();
+    run(&s, "INSERT INTO t (id) VALUES (3)").unwrap();
+    assert_eq!(ints(&s, &path, None, 2), [None, None, Some(20)]);
+    let e = run(&s, "INSERT INTO t VALUES (4, 'd')").unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::InsertColumnArityMismatchNotEnoughDataColumns
+    );
+}
+
+#[test]
+fn what_an_insert_refuses_leaves_no_new_version() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = table(folder.path());
+    let s = declared(&path);
+    for (statement, class) in [
+        (
+            "INSERT INTO t PARTITION (id = 2) SELECT 'b'",
+            ErrorClass::PartitionsNotFound,
+        ),
+        (
+            "INSERT INTO t VALUES (3000000000, 'b')",
+            ErrorClass::CastOverflowInTableInsert,
+        ),
+        (
+            "INSERT INTO t VALUES (2, 'b', 3)",
+            ErrorClass::InsertColumnArityMismatchTooManyDataColumns,
+        ),
+    ] {
+        let error = run(&s, statement).unwrap_err();
+        assert_eq!(error.error_class(), class, "{statement}");
+    }
+    let two = || block_on(s.sql(TWO)).unwrap().write();
+    let e = block_on(two().option("branch", "b").insert_into("t")).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivInvalidFormatOptionValue);
+    let e = block_on(two().format("lance").mode("append").save_as_table("t")).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::UnsupportedFeatureTableOperation
+    );
+    assert_eq!(versions(&s, &path), 1);
+}
+
+#[test]
+fn the_dataframe_inserts_write_a_declared_table() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = table(folder.path());
+    let s = declared(&path);
+    let rows = |query: &str| block_on(s.sql(query)).unwrap();
+    block_on(rows(TWO).write().insert_into("t")).unwrap();
+    // `writeTo(..).append()` matches the columns by name.
+    block_on(
+        rows("SELECT 'c' AS name, 3 AS id")
+            .write_to_table("t")
+            .append(),
+    )
+    .unwrap();
+    assert_eq!(ints(&s, &path, None, 0), [Some(1), Some(2), Some(3)]);
+    block_on(rows(TWO).write().mode("overwrite").insert_into("t")).unwrap();
+    assert_eq!(ints(&s, &path, None, 0), [Some(2)]);
+}
+
+#[test]
+fn a_repeated_insert_with_the_same_key_writes_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = table(folder.path());
+    let s = declared(&path);
+    let keyed = || {
+        let rows = block_on(s.sql(TWO)).unwrap().write();
+        block_on(
+            rows.option("krishiv.write.idempotencyKey", "add")
+                .insert_into("t"),
+        )
+        .unwrap();
+    };
+    keyed();
+    run(&s, "INSERT INTO t VALUES (3, 'c')").unwrap();
+    keyed();
+    assert_eq!(ints(&s, &path, None, 0), [Some(1), Some(2), Some(3)]);
+    s.conf().set("krishiv.write.idempotencyKey", "job").unwrap();
+    for _ in 0..2 {
+        run(&s, "INSERT INTO t VALUES (4, 'd')").unwrap();
+    }
+    assert_eq!(versions(&s, &path), 4);
+    assert_eq!(
+        ints(&s, &path, None, 0),
+        [Some(1), Some(2), Some(3), Some(4)]
+    );
+}

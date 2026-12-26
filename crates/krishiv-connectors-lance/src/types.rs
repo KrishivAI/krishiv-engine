@@ -4,8 +4,9 @@
 //! The input has already crossed the Arrow bridge. Types map as in lance-spark: `float16` widens
 //! to `float`, a dictionary reads as its values, a timestamp of any unit reads in microseconds,
 //! and a fixed-size list of floats (a vector) is `array<float|double>` with its length in the
-//! column's metadata. JSON, `bfloat16`, geometry and unsigned columns are refused by name: they
-//! have no mapping yet.
+//! column's metadata. JSON reads as `string` and WKB as `geometry` or `geography`
+//! (`crate::extension`). `bfloat16` and unsigned columns are refused by name: they have no mapping
+//! yet.
 
 use std::sync::Arc;
 
@@ -20,9 +21,7 @@ use krishiv_types::{DataType, Metadata, StructField, StructType};
 use serde_json::{Map, Value};
 
 use crate::error::internal;
-
-const EXTENSION_NAME: &str = "ARROW:extension:name";
-const EXTENSION_METADATA: &str = "ARROW:extension:metadata";
+use crate::extension::{self, EXTENSION_METADATA, EXTENSION_NAME, Kind};
 
 /// The schema the engine sees for `lance`, the Arrow schema of the Lance table `table`.
 pub(crate) fn engine_schema(lance: &Schema, table: &str) -> Result<SchemaRef, KrishivError> {
@@ -34,12 +33,15 @@ pub(crate) fn engine_schema(lance: &Schema, table: &str) -> Result<SchemaRef, Kr
     Ok(Arc::new(Schema::new(fields)))
 }
 
-/// `batch`, whose columns are those of `schema` in Lance's types, in `schema`.
+/// `batch`, whose columns are those of the table's `stored` schema, in `schema`, which
+/// [`engine_schema`] made of it.
 pub(crate) fn to_engine(
     batch: &RecordBatch,
+    stored: &Schema,
     schema: &SchemaRef,
 ) -> Result<RecordBatch, KrishivError> {
-    if batch.num_columns() != schema.fields().len() {
+    let count = batch.num_columns();
+    if count != schema.fields().len() || count != stored.fields().len() {
         return Err(internal(
             "a Lance batch does not have the columns asked for",
         ));
@@ -52,8 +54,9 @@ pub(crate) fn to_engine(
     let columns = batch
         .columns()
         .iter()
-        .zip(schema.fields())
-        .map(|(column, field)| {
+        .zip(stored.fields().iter().zip(schema.fields()))
+        .map(|(column, (stored, field))| {
+            let column = &extension::decode(column, stored)?;
             if column.data_type() == field.data_type() {
                 return Ok(Arc::clone(column));
             }
@@ -127,9 +130,9 @@ fn engine_field(field: &FieldRef, table: &str) -> Result<Field, KrishivError> {
     if let Some(what) = refused_type(field) {
         return Err(refused(&what));
     }
-    let storage = widen(field.data_type());
-    let spark =
-        DataType::from_arrow(&storage).map_err(|_| refused(&field.data_type().to_string()))?;
+    let storage = widened(field);
+    let spark = DataType::from_arrow_field(&storage)
+        .map_err(|_| refused(&field.data_type().to_string()))?;
     let field_of = StructField::new(field.name(), spark, field.is_nullable())
         .with_metadata(Metadata::from_map(spark_metadata(field)));
     // A struct's Arrow type is what carries the Spark metadata of its fields.
@@ -140,8 +143,8 @@ fn engine_field(field: &FieldRef, table: &str) -> Result<Field, KrishivError> {
         return Err(internal("a struct type lost its field"));
     };
     let engine = engine.as_ref().clone();
-    Ok(if is_vector_carrier(&storage) {
-        engine.with_data_type(storage)
+    Ok(if is_vector_carrier(storage.data_type()) {
+        engine.with_data_type(storage.data_type().clone())
     } else {
         engine
     })
@@ -149,13 +152,10 @@ fn engine_field(field: &FieldRef, table: &str) -> Result<Field, KrishivError> {
 
 /// The type of `field`, or of a field inside it, that has no mapping yet.
 fn refused_type(field: &Field) -> Option<String> {
-    if let Some(name) = field.metadata().get(EXTENSION_NAME)
-        && (matches!(
-            name.as_str(),
-            "lance.json" | "arrow.json" | "lance.bfloat16"
-        ) || name.starts_with("geoarrow."))
-    {
-        return Some(name.clone());
+    match Kind::of(field) {
+        Err(what) => return Some(what),
+        Ok(Some(_)) => return None,
+        Ok(None) => {}
     }
     match field.data_type() {
         // lance-spark has no year-month interval either.
@@ -169,11 +169,19 @@ fn refused_type(field: &Field) -> Option<String> {
     }
 }
 
+/// `field` with the type its values are read as, without its metadata.
+fn widened(field: &Field) -> Field {
+    match Kind::of(field) {
+        Ok(Some(kind)) => kind
+            .spark()
+            .to_arrow_field(field.name(), field.is_nullable()),
+        _ => Field::new(field.name(), widen(field.data_type()), field.is_nullable()),
+    }
+}
+
 /// `arrow` with the types Spark lacks replaced by the ones their values are read as.
 fn widen(arrow: &ArrowType) -> ArrowType {
-    let inner = |f: &FieldRef| -> FieldRef {
-        Arc::new(Field::new(f.name(), widen(f.data_type()), f.is_nullable()))
-    };
+    let inner = |f: &FieldRef| -> FieldRef { Arc::new(widened(f)) };
     match arrow {
         ArrowType::Float16 => ArrowType::Float32,
         ArrowType::Dictionary(_, values) => widen(values),
@@ -318,13 +326,12 @@ mod tests {
 
     #[test]
     fn a_column_without_a_mapping_is_refused_by_name_at_any_depth() {
-        let json = Field::new("j", ArrowType::Utf8, true).with_metadata(HashMap::from([(
-            EXTENSION_NAME.to_owned(),
-            "arrow.json".to_owned(),
-        )]));
+        let half = Field::new("j", ArrowType::FixedSizeBinary(2), true).with_metadata(
+            HashMap::from([(EXTENSION_NAME.to_owned(), "lance.bfloat16".to_owned())]),
+        );
         for field in [
-            json.clone(),
-            Field::new("j", ArrowType::Struct(vec![json].into()), true),
+            half.clone(),
+            Field::new("j", ArrowType::Struct(vec![half].into()), true),
             Field::new("j", ArrowType::UInt64, true),
         ] {
             let error = one(field).unwrap_err();
@@ -361,7 +368,7 @@ mod tests {
         )
         .unwrap();
         let schema = engine_schema(&batch.schema(), "t").unwrap();
-        let read = to_engine(&batch, &schema).unwrap();
+        let read = to_engine(&batch, &batch.schema(), &schema).unwrap();
         assert_eq!(read.schema(), schema);
         let words = arrow_cast::cast(read.column(0), &ArrowType::Utf8).unwrap();
         assert_eq!(words.as_string::<i32>(), &StringArray::from(vec!["a", "b"]));
@@ -386,7 +393,7 @@ mod tests {
             RecordBatch::try_from_iter_with_nullable([("t", times, true), ("s", nested, true)])
                 .unwrap();
         let schema = engine_schema(&batch.schema(), "t").unwrap();
-        let read = to_engine(&batch, &schema).unwrap();
+        let read = to_engine(&batch, &batch.schema(), &schema).unwrap();
         for column in [read.column(0), read.column(1).as_struct().column(0)] {
             let micros: Vec<_> = column
                 .as_primitive::<TimestampMicrosecondType>()
@@ -401,7 +408,7 @@ mod tests {
         let times: ArrayRef = Arc::new(TimestampSecondArray::from(vec![i64::MAX]));
         let batch = RecordBatch::try_from_iter([("t", times)]).unwrap();
         let schema = engine_schema(&batch.schema(), "t").unwrap();
-        assert!(to_engine(&batch, &schema).is_err());
+        assert!(to_engine(&batch, &batch.schema(), &schema).is_err());
     }
 
     #[test]
@@ -410,6 +417,11 @@ mod tests {
         let options = RecordBatchOptions::new().with_row_count(Some(3));
         let batch =
             RecordBatch::try_new_with_options(Arc::clone(&schema), vec![], &options).unwrap();
-        assert_eq!(to_engine(&batch, &schema).unwrap().num_rows(), 3);
+        assert_eq!(
+            to_engine(&batch, &batch.schema(), &schema)
+                .unwrap()
+                .num_rows(),
+            3
+        );
     }
 }

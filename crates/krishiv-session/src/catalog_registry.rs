@@ -316,13 +316,31 @@ pub struct LoadedDeclared {
     pub meta: TableMeta,
     /// What a scan opens; `None` for a catalog that resolves names only.
     pub table: Option<Arc<dyn DeclaredTable>>,
+    /// The location of a Lance table: the session reads its columns and rows from there, since the
+    /// catalog has no Lance reader. `table` is `None` then.
+    pub lance: Option<String>,
 }
 
 impl LoadedDeclared {
     /// `meta`, read through `table`.
     #[must_use]
     pub fn new(meta: TableMeta, table: Option<Arc<dyn DeclaredTable>>) -> Self {
-        Self { meta, table }
+        Self {
+            meta,
+            table,
+            lance: None,
+        }
+    }
+
+    /// The Lance table at `location`, which the session reads. The location already passed the
+    /// catalog's own location rules; `meta`'s columns are replaced by the dataset's.
+    #[must_use]
+    pub fn lance(meta: TableMeta, location: String) -> Self {
+        Self {
+            meta,
+            table: None,
+            lance: Some(location),
+        }
     }
 }
 
@@ -670,6 +688,8 @@ pub struct CatalogDeps {
     /// Empty in embedded mode, when unset, or when a root is invalid (the runtime refuses that
     /// at startup): a remote catalog's `file://` location is then refused.
     pub local_roots: Vec<std::path::PathBuf>,
+    /// The storage a catalog that is a directory opens its root in; `None` without a runtime.
+    pub stores: Option<Arc<crate::catalog_stores::CatalogStores>>,
 }
 
 impl fmt::Debug for CatalogDeps {
@@ -686,6 +706,7 @@ impl fmt::Debug for CatalogDeps {
                 &self.max_distinct_exchanges_per_minute,
             )
             .field("local_roots", &self.local_roots.len())
+            .field("stores", &self.stores)
             .finish()
     }
 }
@@ -706,6 +727,7 @@ impl CatalogDeps {
             max_exchanges_per_minute: 60,
             max_distinct_exchanges_per_minute: 20,
             local_roots: Vec::new(),
+            stores: None,
         }
     }
 
@@ -713,6 +735,13 @@ impl CatalogDeps {
     #[must_use]
     pub fn with_local_roots(mut self, roots: Vec<std::path::PathBuf>) -> Self {
         self.local_roots = roots;
+        self
+    }
+
+    /// The same with `stores` for the catalogs that are directories ([`Self::stores`]).
+    #[must_use]
+    pub fn with_stores(mut self, stores: Arc<crate::catalog_stores::CatalogStores>) -> Self {
+        self.stores = Some(stores);
         self
     }
 
@@ -897,6 +926,8 @@ pub(crate) struct DeclaredLoads {
 #[derive(Clone)]
 pub(crate) struct QueryInputs {
     pub(crate) inputs: ScanInputs,
+    /// The query's Lance tables, for a table a catalog marks as Lance ([`LoadedDeclared::lance`]).
+    pub(crate) lance: Arc<crate::lance::LanceReads>,
     /// Server mode: catalog-supplied locations are confined (ADR 0046 §3a).
     pub(crate) confine: bool,
     /// The query's tables are opened as write targets ([`DeclaredTable::open_for_write`]).
@@ -1010,12 +1041,20 @@ impl Catalog for DeclaredCatalog {
                 }
                 None => None,
             };
-            let Some(loaded) = catalog
+            let paths = inputs.as_ref().map(|i| Arc::clone(&i.paths));
+            let Some(mut loaded) = catalog
                 .load_declared_with(&self.1, id, version, form, inputs)
                 .await?
             else {
                 return Ok(None);
             };
+            // Without a query (a listing) nothing is read, so the catalog's own columns stay.
+            if let (Some(location), Some(query), Some(paths)) =
+                (loaded.lance.take(), self.2.inputs(), paths)
+            {
+                loaded = crate::lance::load_declared(&query.lance, &*paths, loaded.meta, &location)
+                    .await?;
+            }
             if let Some(table) = loaded.table {
                 self.2
                     .record((loaded.meta.ident.parts(), loaded.meta.version), table);
@@ -1254,6 +1293,7 @@ impl CatalogRegistry {
         setup: CatalogSetup,
         config: &Config,
         egress: &Arc<EgressPolicy>,
+        io: &Arc<krishiv_io::IoScheduler>,
     ) -> Result<Self, KrishivError> {
         let factories: BTreeMap<CatalogType, Arc<dyn CatalogFactory>> =
             setup.factories.into_iter().map(|f| (f.kind(), f)).collect();
@@ -1264,7 +1304,9 @@ impl CatalogRegistry {
             &compiled,
             Some(egress),
         )?;
-        let deps = Arc::new(CatalogDeps::of(setup.mode, egress, config));
+        let stores = crate::catalog_stores::CatalogStores::new(setup.mode, config, io)?;
+        let deps = CatalogDeps::of(setup.mode, egress, config).with_stores(Arc::new(stores));
+        let deps = Arc::new(deps);
         let mut catalogs = BTreeMap::new();
         for decl in declarations.catalogs {
             // `parse` refused every type without a factory.
@@ -1506,10 +1548,16 @@ impl DeclaredView {
     }
 
     /// This view for one query reading with `inputs`.
-    pub(crate) fn for_query(mut self, inputs: ScanInputs, write: bool) -> Self {
+    pub(crate) fn for_query(
+        mut self,
+        inputs: ScanInputs,
+        lance: Arc<crate::lance::LanceReads>,
+        write: bool,
+    ) -> Self {
         let confine = self.registry.mode() == DeclMode::Server;
         self.loads = Arc::new(DeclaredLoads::new(QueryInputs {
             inputs,
+            lance,
             confine,
             write,
         }));

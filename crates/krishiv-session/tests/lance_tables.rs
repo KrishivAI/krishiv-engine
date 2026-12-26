@@ -293,6 +293,40 @@ fn a_server_reads_a_table_only_under_its_allowed_folders() {
     }
 }
 
+/// lance-spark's `_rowid`, `_rowaddr` and so on are read by name and left out of `*`. The row of `refs`
+/// is the first of its second fragment.
+#[test]
+fn hidden_columns_are_read_by_name_only() {
+    let s = Session::new().unwrap();
+    let rows = |query: &str| block_on(async { s.sql(query).await?.collect().await }).unwrap();
+    let table = format!("lance.`{}`", refs());
+
+    let all = rows(&format!("SELECT * FROM {table}"));
+    let hidden = |b: &arrow_array::RecordBatch| {
+        let schema = b.schema();
+        schema.fields().iter().any(|f| f.name().starts_with('_'))
+    };
+    assert!(!all.is_empty() && !all.iter().any(hidden));
+
+    let checks = "id, _rowid = 4294967296 AND _rowaddr = 4294967296 AND _fragid = 1 \
+                  AND _row_created_at_version = 1 AND _row_last_updated_at_version = 1 AS ok";
+    let read = rows(&format!("SELECT {checks} FROM {table}"));
+    assert_eq!(ids(&read), [2]);
+    let as_checked = |b: &arrow_array::RecordBatch| b.column(1).as_boolean().true_count();
+    assert_eq!(read.iter().map(as_checked).sum::<usize>(), 1);
+
+    for (filter, expected) in [
+        ("_rowid = 4294967296", &[2][..]),
+        ("_rowid = 0", &[]),
+        // lance-spark 0.9.0 fails on this one.
+        ("_fragid = 1", &[2]),
+        ("_fragid = 0 OR id = 1", &[]),
+    ] {
+        let read = rows(&format!("SELECT id FROM {table} WHERE {filter}"));
+        assert_eq!(ids(&read), expected, "{filter}");
+    }
+}
+
 /// Copies the folder `from` to `to`, which does not exist yet.
 #[cfg(unix)]
 fn copy_folder(from: &Path, to: &Path) {

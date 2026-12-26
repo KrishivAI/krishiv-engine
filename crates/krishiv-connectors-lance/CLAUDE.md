@@ -19,7 +19,7 @@ Lance tables on Lance's storage crates (`lance-table-runtime` and below), withou
 - `src/matching.rs` `FilterFirst`: reads a filter's columns first, then only the rows that may match, when that reads
   less (estimated from column widths and the share of rows kept so far). A superset: the `Filter` above stays.
 - `src/blobs.rs` `rows_within`: cuts a batch of blob descriptions so that at most 64 MiB of blobs load at once.
-- `src/types.rs`: Lance's Arrow types as the engine's.
+- `src/types.rs`: Lance's Arrow types as the engine's; `src/extension.rs`: JSON and WKB columns, both ways; `src/jsonb.rs`: the JSONB bytes.
 - `src/index.rs`: `SHOW INDEXES`, `DROP INDEX` and `OPTIMIZE INDEX` from the manifest's index entries; `src/index/spec.rs`
   `IndexSpec`: the checks of `CREATE INDEX` (method, column, options). No index files are built: Lance's builder
   (`lance-index`) needs DataFusion, so `CREATE INDEX`, and `OPTIMIZE INDEX` with fragments to add, are refused.

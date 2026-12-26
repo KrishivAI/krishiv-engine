@@ -199,6 +199,7 @@ impl QueryCatalog {
             if self.is_declared_scan(name, scan.version) {
                 super::declared::refuse_snapshot_options(name, options)?;
             }
+            // A Lance table resolves the clause and the options itself (`lance/reads.rs`).
             let travel = time_travel.is_some()
                 || super::declared::option_travel_refusal(options, String::new).is_some();
             if travel && !self.is_lance_table(name) {

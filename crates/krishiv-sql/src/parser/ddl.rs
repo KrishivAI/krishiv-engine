@@ -523,7 +523,21 @@ impl<'s> Parser<'s> {
                     span: self.span_from(start),
                 });
             }
-            return self.fail();
+            // The type and the position change as with `CHANGE`.
+            let action = if self.eat_kw("TYPE") {
+                ChangeColumnAction::Type(self.data_type()?)
+            } else if self.eat_kw("FIRST") {
+                ChangeColumnAction::First
+            } else if self.eat_kw("AFTER") {
+                ChangeColumnAction::After(self.column_name()?)
+            } else {
+                return self.fail();
+            };
+            return Ok(AlterTableAction::ChangeColumn {
+                name,
+                action,
+                span: self.span_from(start),
+            });
         }
         if self.eat_kw("SET") {
             if self.eat_kw("TBLPROPERTIES") {
