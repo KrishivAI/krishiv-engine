@@ -33,6 +33,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/embedded.rs` `EmbeddedSource` and `EmbeddedUi::for_session`
 - `src/metrics.rs` `router_with_metrics`, `router_with_metrics_auth` and `render`
 - `examples/console_capture.rs` runs TPC-H queries through an embedded runtime and serves the UI over it
+- `src/mcp_http/` (feature `mcp-http`) `/mcp` on the admin listener: checks before the body, per-token limits, audit, mint and revoke
 - `src/tls.rs` `serve_capped_tls`: the admin listener over rustls, ALPN `http/1.1`
 - `tests/serve.rs` server tests
 - `tests/auth.rs` the admin listener with configured tokens
