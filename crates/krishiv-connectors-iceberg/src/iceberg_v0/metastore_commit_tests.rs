@@ -327,6 +327,46 @@ fn an_unread_or_oversized_base_fails() {
     assert_eq!(f.metadata_files(), before);
 }
 
+/// A current metadata file that is damaged is reported under its own class, naming the file and the
+/// reason: one that is not JSON, one whose gzip data is broken.
+#[test]
+fn a_damaged_metadata_file_is_named() {
+    for (bytes, reason) in [
+        (&b"{ not json"[..], "does not parse"),
+        (&b"\x1f\x8b broken"[..], "does not decompress"),
+    ] {
+        let f = fixture(&[]);
+        let at = f.store.location();
+        std::fs::write(local_path(&at), bytes).unwrap();
+        let e = f.c.env.rt.block_on(f.commit.load(false)).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivIcebergMetadataUnreadable
+        );
+        let text = e.to_string();
+        assert!(text.contains(&at) && text.contains(reason), "{text}");
+    }
+}
+
+/// An intact gzip metadata file that decompresses past the limit is a limit error, not a damaged
+/// file: its answer is to raise the limit, not to restore the file.
+#[test]
+fn a_metadata_file_over_the_limit_is_not_called_damaged() {
+    use std::io::Write as _;
+    let f = fixture_capped(&[], 50_000);
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&vec![b' '; 100_000]).unwrap();
+    let at = f.store.location();
+    std::fs::write(local_path(&at), gz.finish().unwrap()).unwrap();
+    let e = f.c.env.rt.block_on(f.commit.load(false)).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivCatalogLimitExceeded);
+    let text = e.to_string();
+    assert!(
+        text.contains(&at) && text.contains("krishiv.catalog.maxMetadataBytes"),
+        "{text}"
+    );
+}
+
 /// The swap's answers: a conflict and a failure delete the new file (the pointer never named
 /// it); an unknown answer keeps it, as the table may point at it.
 #[test]

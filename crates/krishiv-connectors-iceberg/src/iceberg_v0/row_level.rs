@@ -26,8 +26,9 @@
 //! - **Validation** on every rebase (`SparkWrite.java:495-536`, Java's
 //!   `BaseOverwriteFiles.validate` with no row filter, `:136-179`): from S0
 //!   (the snapshot the provider pinned), with the conflict filter the
-//!   statement's read filter ([`RowLevelWrite::read_filter_pushdown`]; none or
-//!   untranslatable: every row); `serializable` (the default of
+//!   statement's condition ([`RowLevelWrite::conflict_filter_pushdown`]; none,
+//!   untranslatable, or the table's current schema changed since planning:
+//!   every row); `serializable` (the default of
 //!   `write.{delete,update,merge}.isolation-level`) checks added data files
 //!   and new deletes for the replaced files, `snapshot` the deletes only. A
 //!   removed file no longer live is "Missing required files to delete"
@@ -50,6 +51,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use iceberg::spec::FormatVersion;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::planner::{
     CardinalityRule, RowIdScan, RowLevelCapabilities, RowLevelOperation, RowLevelTable,
@@ -59,11 +61,13 @@ use krishiv_exec::{ScanPushdown, Sink};
 
 use krishiv_io::PushdownExpr;
 
-use super::filter::{DeleteKey, Removals};
+use super::filter::{Compaction, DeleteKey, Removals};
 use super::provider::IcebergTableProvider;
 use super::scan::{partition_specs, schema_fields};
 use super::sink::{IcebergWriteSink, Overwrite};
 use super::validate::{Checks, Isolation, Validation};
+use crate::plan::deletes::TaskDeletes;
+use crate::plan::entry::DataFileEntry;
 use crate::plan::metrics::WriterMetrics;
 use crate::plan::strict::{Pred, RowFilter};
 
@@ -200,7 +204,7 @@ impl RowLevelTable for IcebergRowLevel {
             let write = super::row_delta::MergeOnReadWrite::new(
                 &self.provider,
                 self.op,
-                request.read_filter_pushdown(),
+                request.conflict_filter_pushdown(),
                 request.write_id.clone(),
                 request.idempotency_key(),
             )?;
@@ -213,21 +217,19 @@ impl RowLevelTable for IcebergRowLevel {
                 message: "a row-level Iceberg table without a write target".to_owned(),
             })
         })?);
-        self.cow_sink(request, target, false)
+        Ok(Arc::new(self.cow_sink(request, target, false)?))
     }
 
     fn rewrite_order(
         &self,
-        table: &str,
-        strategy: Option<&str>,
-        sort_order: Option<&str>,
+        request: &krishiv_exec::planner::RewriteOrderRequest<'_>,
     ) -> krishiv_exec::Result<krishiv_exec::planner::RewriteOrder> {
         let target = self.provider.write_target().ok_or_else(|| {
             KrishivError::from(krishiv_common::error::InternalError {
                 message: "a rewritten Iceberg table without a write target".to_owned(),
             })
         })?;
-        super::maintenance::sort_order::resolve(&target.base, table, strategy, sort_order)
+        super::maintenance::sort_order::resolve(&target.base, request)
     }
 
     fn plan_rewrite(
@@ -260,7 +262,7 @@ impl RowLevelTable for IcebergRowLevel {
             .properties()
             .get(super::write::TARGET_FILE_SIZE)
             .map(String::as_str);
-        let opts = RewriteOptions::parse(options, order.sort, table_target, &|id| {
+        let opts = RewriteOptions::parse(options, order.strategy, table_target, &|id| {
             target.base.partition_spec_by_id(id).is_some()
         })?;
         // The rewrite writes with the current spec; another one is not silently ignored.
@@ -322,16 +324,67 @@ impl RowLevelTable for IcebergRowLevel {
             .len())
     }
 
+    fn table_stats(
+        &self,
+        snapshot_id: Option<i64>,
+        columns: Option<&[String]>,
+        memory: krishiv_memory::Reservation,
+    ) -> futures::future::BoxFuture<
+        'static,
+        krishiv_exec::Result<Option<Box<dyn krishiv_exec::planner::TableStats>>>,
+    > {
+        let target = self.provider.write_target().cloned();
+        let columns = columns.map(<[String]>::to_vec);
+        Box::pin(async move {
+            let target = target.ok_or_else(|| {
+                KrishivError::from(krishiv_common::error::InternalError {
+                    message: "an Iceberg table without a write target".to_owned(),
+                })
+            })?;
+            let stats = super::maintenance::table_stats::IcebergTableStats::new(
+                target,
+                snapshot_id,
+                columns.as_deref(),
+                memory,
+            )
+            .await?;
+            Ok(stats.map(|s| Box::new(s) as Box<dyn krishiv_exec::planner::TableStats>))
+        })
+    }
+
+    fn rewrite_batch(
+        &self,
+        options: &std::collections::BTreeMap<String, String>,
+    ) -> krishiv_exec::Result<Arc<dyn krishiv_exec::planner::RewriteBatch>> {
+        let target = Arc::clone(self.provider.write_target().ok_or_else(|| {
+            KrishivError::from(krishiv_common::error::InternalError {
+                message: "a rewritten Iceberg table without a write target".to_owned(),
+            })
+        })?);
+        let isolation = self.isolation(target.base.properties())?;
+        let level = Self {
+            provider: self.provider.clone(),
+            op: self.op,
+            lineage: self.lineage,
+        };
+        Ok(Arc::new(super::rewrite_batch::IcebergRewriteBatch::new(
+            level, target, isolation, options,
+        )?))
+    }
+
     /// The sink of one `rewrite_data_files` group (36e-2a): `request.touched` are the group's
     /// files, the rows are theirs unchanged. Validated as Java's `BaseRewriteFiles` (a concurrent
-    /// append is no conflict; a file removed or a delete added for a rewritten file is).
+    /// append is no conflict; a file removed or a delete added for a rewritten file is). Under
+    /// `use-starting-sequence-number` (the default) the new files keep the data sequence number of
+    /// the snapshot the group read, and a concurrent equality delete is no conflict: it still
+    /// applies to them.
     fn group_rewriter(&self, request: &RowLevelWrite) -> krishiv_exec::Result<Arc<dyn Sink>> {
         let target = Arc::clone(self.provider.write_target().ok_or_else(|| {
             KrishivError::from(krishiv_common::error::InternalError {
                 message: "a rewritten Iceberg table without a write target".to_owned(),
             })
         })?);
-        self.cow_sink(request, target, true)
+        Ok(Arc::new(self.cow_sink(request, target, true)?))
     }
 
     /// Whether the table takes a metadata-only `DELETE` (see `can_delete_where`).
@@ -422,63 +475,38 @@ impl RowLevelTable for IcebergRowLevel {
 }
 
 impl IcebergRowLevel {
-    fn cow_sink(
+    /// The data files `request` replaces, each with the deletes that apply to it.
+    pub(super) fn touched(
+        &self,
+        request: &RowLevelWrite,
+    ) -> krishiv_exec::Result<Vec<(Arc<DataFileEntry>, TaskDeletes)>> {
+        self.provider.touched(&request.touched)
+    }
+
+    /// Whether the table keeps row lineage (format version 3).
+    pub(super) fn lineage(&self) -> bool {
+        self.lineage
+    }
+
+    pub(super) fn cow_sink(
         &self,
         request: &RowLevelWrite,
         target: Arc<super::sink::WriteTarget>,
         rewrite: bool,
-    ) -> krishiv_exec::Result<Arc<dyn Sink>> {
+    ) -> krishiv_exec::Result<IcebergWriteSink> {
         self.require_lineage(request)?;
         let isolation = self.isolation(target.base.properties())?;
         let touched = self.provider.touched(&request.touched)?;
-        let data_files: BTreeSet<String> =
-            touched.iter().map(|(e, _)| e.file.path.clone()).collect();
-        let delete_files: BTreeSet<DeleteKey> = touched
-            .iter()
-            .flat_map(|(_, d)| d.deletion_vector.iter())
-            .map(|d| DeleteKey {
-                path: d.entry.file.path.clone(),
-                referenced_data_file: d.entry.file.referenced_data_file.clone(),
-                content_offset: d.entry.file.content_offset,
-                content_size: d.entry.file.content_size_in_bytes,
-            })
-            .collect();
-        let filter = request.read_filter_pushdown();
-        let filter_text = filter
-            .as_ref()
-            .map_or_else(|| "true".to_owned(), |f| format!("{f:?}"));
-        let validation = Validation {
-            checks: Checks {
-                added_data_files: !rewrite,
-                new_deletes_for_replaced: true,
-                removed_data_files: rewrite,
-                ..Checks::default()
-            },
+        // v1 has no sequence numbers (and no delete files).
+        let compaction = rewrite.then(|| compaction_of(&target, &request.options));
+        let overwrite = overwrite_of(
+            &touched,
+            &target,
             isolation,
-            filter,
-            filter_text,
-            // `removes` stays empty: it is `RewriteFiles`' set for the
-            // removed-data-files check, which CoW's `OverwriteFiles` does not
-            // run (notes 36b2 §1 item 3); the removed files' existence is
-            // the filter's missing-files check.
-            removes: if rewrite {
-                data_files.clone()
-            } else {
-                BTreeSet::new()
-            },
-            replaced: touched.iter().map(|(e, _)| (**e).clone()).collect(),
-            max_intervening: target.max_intervening,
-            ..Validation::none()
-        };
-        let overwrite = Overwrite {
-            removals: Removals {
-                data_files,
-                delete_files,
-                ..Removals::default()
-            },
-            validation,
-            lineage: self.lineage,
-        };
+            request.conflict_filter_pushdown(),
+            compaction,
+            self.lineage,
+        );
         let mut sink = IcebergWriteSink::try_rewrite(
             target,
             &request.input_schema,
@@ -503,6 +531,93 @@ impl IcebergRowLevel {
         {
             sink = sink.with_sort_order_id(id);
         }
-        Ok(Arc::new(sink))
+        Ok(sink)
+    }
+}
+
+/// `use-starting-sequence-number` of a group's write: true unless the call gives another value
+/// than "true" in any case (Java's `propertyAsBoolean`).
+fn starting_sequence(options: &std::collections::BTreeMap<String, String>) -> bool {
+    options
+        .get(krishiv_exec::planner::REWRITE_STARTING_SEQUENCE_OPTION)
+        .is_none_or(|v| v.eq_ignore_ascii_case("true"))
+}
+
+/// The compaction a rewrite commits as: with `use-starting-sequence-number`, the new files take the sequence number of
+/// the snapshot the rewrite read.
+pub(super) fn compaction_of(
+    target: &super::sink::WriteTarget,
+    options: &std::collections::BTreeMap<String, String>,
+) -> Compaction {
+    let data_sequence_number = target
+        .base
+        .current_snapshot()
+        .filter(|_| target.base.format_version() != FormatVersion::V1 && starting_sequence(options))
+        .map(|s| s.sequence_number());
+    Compaction {
+        data_sequence_number,
+    }
+}
+
+/// The overwrite that removes `touched` data files (and their deletion
+/// vectors) and validates it: a compaction when `compaction` is set, else a
+/// copy-on-write command's.
+pub(super) fn overwrite_of(
+    touched: &[(Arc<DataFileEntry>, TaskDeletes)],
+    target: &super::sink::WriteTarget,
+    isolation: Isolation,
+    filter: Option<PushdownExpr>,
+    compaction: Option<Compaction>,
+    lineage: bool,
+) -> Overwrite {
+    let rewrite = compaction.is_some();
+    let data_files: BTreeSet<String> = touched.iter().map(|(e, _)| e.file.path.clone()).collect();
+    let delete_files: BTreeSet<DeleteKey> = touched
+        .iter()
+        .flat_map(|(_, d)| d.deletion_vector.iter())
+        .map(|d| DeleteKey {
+            path: d.entry.file.path.clone(),
+            referenced_data_file: d.entry.file.referenced_data_file.clone(),
+            content_offset: d.entry.file.content_offset,
+            content_size: d.entry.file.content_size_in_bytes,
+        })
+        .collect();
+    let filter_text = filter
+        .as_ref()
+        .map_or_else(|| "true".to_owned(), |f| format!("{f:?}"));
+    let validation = Validation {
+        checks: Checks {
+            added_data_files: !rewrite,
+            new_deletes_for_replaced: true,
+            removed_data_files: rewrite,
+            ..Checks::default()
+        },
+        isolation,
+        filter,
+        filter_text,
+        planned_schema_id: Some(target.base.current_schema_id()),
+        // `removes` stays empty: it is `RewriteFiles`' set for the
+        // removed-data-files check, which CoW's `OverwriteFiles` does not
+        // run (notes 36b2 §1 item 3); the removed files' existence is
+        // the filter's missing-files check.
+        removes: if rewrite {
+            data_files.clone()
+        } else {
+            BTreeSet::new()
+        },
+        replaced: touched.iter().map(|(e, _)| (**e).clone()).collect(),
+        ignore_equality_deletes: compaction.is_some_and(|c| c.data_sequence_number.is_some()),
+        max_intervening: target.max_intervening,
+        ..Validation::none()
+    };
+    Overwrite {
+        removals: Removals {
+            data_files,
+            delete_files,
+            compaction,
+            ..Removals::default()
+        },
+        validation,
+        lineage,
     }
 }

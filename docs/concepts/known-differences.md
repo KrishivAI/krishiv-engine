@@ -381,6 +381,12 @@ returns rows, Krishiv keeps it above and raises `CAST_INVALID_INPUT`. Results di
 conjunct after a nondeterministic one would have kept a raising expression from a row. Pinned by
 `distribute_by_goldens.rs` (`DIFFERENT`).
 
+## Chained Python UDFs
+
+In `g(f(x))`, Spark runs both Python UDFs in one worker and hands the object `f` returned to `g` as it is. Krishiv
+converts it to `f`'s declared return type first and `g` reads it back. A value that does not fit that type (a dict
+from a UDF declared `ArrayType`) reaches `g` in Spark and is an error in Krishiv.
+
 ## PySpark's `VariantVal`
 
 Krishiv's Python `VariantVal` (`krishiv.sql.variant`) decodes a value as Spark's JVM `Variant` and `VariantUtil` do, so
@@ -546,6 +552,19 @@ A variant read from a shredded Parquet file (plain Parquet, Delta or Iceberg) is
 (the same `to_json`, the same types), but its bytes can differ: Spark keeps the file's dictionary, so the field ids
 differ where the order of keys does. The bytes show only where a client sees them, such as PySpark's `VariantVal`
 (`value`, `metadata`).
+
+## Shredded Iceberg `VARIANT` writes
+
+Krishiv shreds a `VARIANT` column of an Iceberg table when the table property `write.parquet.shred-variants` is
+true, inferring the schema from the first `write.parquet.variant-inference-buffer-size` rows as Iceberg 1.12 does.
+It differs from Spark with Iceberg 1.12 in layout only (the rows read the same in both engines):
+
+- the write option `shred-variants` and the session setting `spark.sql.iceberg.shred-variants` are not read, nor
+  are the write option and session setting for the inference buffer size;
+- a number narrower than its shredded column (an `int8` in a column inferred as `int64`) is widened into
+  `typed_value` and reads back with the column's type; Iceberg keeps it as it is in `value`;
+- time, UUID and nanosecond timestamp fields stay unshredded;
+- the files carry no bounds for shredded fields.
 
 ## Variant fields read in the scan, and which partitions raise
 
@@ -1565,6 +1584,17 @@ SELECT (false AND (m % m) = 0) FROM t;                -- both: false
 Krishiv evaluates the short circuit lazily and answers the rows. The nightly expression differential
 (`krishiv-testkit`, `expr_diff`) skips a mismatch only when Spark raised an error class and the engine answered rows,
 and the first argument of a `nullif(` in the expression, run alone on the engine, raises that same class.
+
+## Conflicts of an Iceberg `DELETE` or `UPDATE` with a concurrent write
+
+Under `serializable` isolation Krishiv refuses two cases that Spark commits:
+
+- **The schema changed during the statement.** Krishiv then treats every file added meanwhile as a conflict. Spark keeps
+  the statement's condition and binds it by name to the new schema, which can miss a conflict when columns were renamed.
+- **A statement that changes nothing** (`WHERE false`). Spark's optimizer removes the scan and commits without the
+  check; Krishiv still checks, so the statement can fail against a concurrent append.
+
+Run the statement again. The rows-changed count of a merge-on-read statement is reported as 0.
 
 ## Features that the 3.5 and 4.0 profiles accept but Spark 3.5 and 4.0 refuse
 

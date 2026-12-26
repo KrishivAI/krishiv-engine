@@ -301,6 +301,13 @@ message RowLevelWriteRequest {
   // feature: table_write_base
   // As `TableWriteRequest.read`.
   ReadContext read = 9;
+  // feature: table_write_conflict
+  // The resolved condition the commit's conflict check reads (an expression table index);
+  // absent: every row was read. Never without `conflict_columns`.
+  optional uint32 conflict_filter = 10;
+  // feature: table_write_conflict
+  // The target's columns as `conflict_filter` reads them, matched by id, under the table's names.
+  repeated BoundColumn conflict_columns = 11;
 }
 
 // feature: table_write_base

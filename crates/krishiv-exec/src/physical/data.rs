@@ -122,6 +122,7 @@ value_types!(
     // in-process lookup handle that is never part of a key.
     krishiv_plan::Expr,
     krishiv_plan::Scan,
+    krishiv_plan::BoundColumn,
     krishiv_plan::TableVersion,
     krishiv_plan::AttrId,
     krishiv_plan::GeneratorKind,

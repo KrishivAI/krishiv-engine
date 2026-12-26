@@ -28,7 +28,7 @@ use super::sink_tests::{Catalog, expected, range, read_back};
 
 const MAX: u64 = 1 << 30;
 
-fn clock() -> TestClock {
+pub(super) fn clock() -> TestClock {
     TestClock {
         // Wall time: the appends before a rewrite stamp their snapshots with it, and a snapshot
         // older than the last one by over a minute is refused.

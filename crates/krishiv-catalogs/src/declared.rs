@@ -376,6 +376,10 @@ pub use unity::UnityFactory;
 mod act_as_tests;
 #[cfg(test)]
 mod call_tests;
+#[cfg(test)]
+mod compute_table_stats_tests;
+#[cfg(test)]
+mod conflict_tests;
 #[cfg(all(test, any(feature = "unity-session", feature = "hive-session")))]
 mod delta_test_tables;
 #[cfg(test)]
@@ -388,6 +392,12 @@ mod hive_tests;
 mod metastore_test_tables;
 #[cfg(test)]
 mod read_tests;
+#[cfg(test)]
+mod rewrite_curve_tests;
+#[cfg(test)]
+mod rewrite_partial_tests;
+#[cfg(test)]
+mod rewrite_position_deletes_tests;
 #[cfg(test)]
 mod rewrite_sort_tests;
 #[cfg(test)]

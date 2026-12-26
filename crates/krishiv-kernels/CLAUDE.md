@@ -40,6 +40,7 @@ Paths are relative to this crate.
 - `src/hash.rs` and `src/hash/murmur3.rs` Murmur3 (seed 42), `src/hash/xxh64.rs` xxhash64, `src/hash/routing.rs` `H_kg`, `src/hash/java_decimal.rs` `Decimal.hashCode`
 - `src/map.rs` map functions over nested arrays
 - `src/datetime.rs` date and timestamp kernels; `src/math.rs` double functions, `src/math/fdlibm.rs` ports
+- `src/space_filling.rs` Z-order and Hilbert sort keys over fixed-width byte keys, bit for bit Iceberg 1.12.0's
 - `src/reference.rs` row-at-a-time oracle for property tests
 
 ## Extension points

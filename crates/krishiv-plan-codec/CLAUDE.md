@@ -50,6 +50,8 @@ Feature `theta_sketch_aggregates` (proto `AggregateFunction` values 55 to 57): a
 
 Feature `table_write_base` (Semantic): a `TableWrite` request's pinned `TableBase` and `ReadContext` (proto `TableBase`, `ReadContext`; design 0.4-commit-protocol §4). An unpinned base (`TableVersion::Absent`, no ids) with no read context encodes as before; golden `tests/golden/table_write_base/`; code in `src/write_base.rs`.
 
+Feature `table_write_conflict` (Optimization): a row-level write's `conflict_filter` and `conflict_columns` (proto `RowLevelWriteRequest` 10 and 11; design 0.4-iceberg-merge-on-read §4), always both or neither, one alone is refused as corrupt; without them the commit's check takes every row as read. Golden `tests/golden/table_write_conflict/`; code in `src/write_base.rs`.
+
 Feature `table_delete_where` (Semantic): a row-level write marked `DELETE_WHERE_OPTION`, Spark's metadata-only `deleteWhere` (no input rows; an older reader would run the rewriter over nothing and delete nothing); golden `tests/golden/table_delete_where/`.
 
 Feature `stream_exchange` (Semantic; proto `Node` 36 `StreamExchangeNode`, 37 `StreamExchangeSourceNode`, 0.4 S1): a stream plan's exchange and its fragment-leaf source; an older reader refuses the plan. Goldens: `tests/golden/stream_exchange/`.

@@ -90,6 +90,7 @@ use super::filter::{DeleteKey, Removals};
 use super::provider::IcebergTableProvider;
 use super::row_level::isolation;
 use super::sink::{WriteTarget, Written, io_clock, random_uuid, snapshot_id, unique_u64};
+use super::storage::delete_or_warn;
 use super::validate::{Checks, Isolation, Validation};
 use super::write::{DataFileWriter, TaskIds};
 use crate::plan::deletes::referenced_data_file;
@@ -445,6 +446,7 @@ impl MergeOnReadWrite {
             isolation: self.isolation,
             filter: self.filter.clone(),
             filter_text: self.filter_text.clone(),
+            planned_schema_id: Some(self.target.base.current_schema_id()),
             references,
             references_skip_deletes: !row_change,
             dvs_for,
@@ -455,6 +457,8 @@ impl MergeOnReadWrite {
             // The MV table keeps every field optional (`mv_sink.rs`'s `data_changed_since`).
             no_required_fields: mv.is_some(),
             staged_schema_id: mv.map(|_| t.base.current_schema_id()),
+            // An MV sink checked a freshly loaded head already.
+            load_first: mv.is_none(),
             ..Validation::none()
         };
         // From here the commit loop owns cleanup (design note §7.4).
@@ -546,7 +550,7 @@ impl MergeOnReadWrite {
                 // A failed delete leaves the path on the list, so the commit's cleanup retries it, but only
                 // while `written` is armed (before the commit loop); after a commit, or a failure inside
                 // the loop, the file stays an orphan.
-                if t.file_io.delete(f).await.is_ok() {
+                if delete_or_warn(&t.file_io, f).await {
                     written.data.retain(|p| p != f);
                 }
             }

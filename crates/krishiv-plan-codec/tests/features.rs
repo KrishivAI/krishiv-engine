@@ -3683,6 +3683,61 @@ fn a_pinned_table_write_needs_its_feature() {
     }
 }
 
+/// A rewrite's conflict filter needs `table_write_conflict`, an optimization: the same write without the
+/// filter and its columns is the older plan byte for byte, and its commit takes every row as read.
+#[test]
+fn a_conflict_filter_needs_its_feature_and_can_be_left_out() {
+    use krishiv_exec::physical::TableWriteRequest;
+    assert_eq!(
+        Feature::TableWriteConflict.kind(),
+        FeatureKind::Optimization
+    );
+    assert_eq!(
+        feature_of(Construct::TableWriteConflict),
+        Some(Feature::TableWriteConflict)
+    );
+    let id = "table_write_conflict".to_owned();
+    assert!(message("table_write_conflict").features.contains(&id));
+    assert!(!message("table_write_row_level").features.contains(&id));
+    let case = |name: &str| cases().into_iter().find(|(n, _)| *n == name).unwrap().1;
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::TableWriteConflict),
+    );
+    let root = case("table_write_conflict");
+    let bytes = encode(&root).unwrap();
+    let err = decode_with(&bytes, &Limits::default(), &older).unwrap_err();
+    let CodecError::UnsupportedFeatures { missing } = err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(missing, vec![id]);
+    assert_eq!(decode(&bytes).unwrap(), root);
+
+    let mut node = root.root().clone();
+    let PhysNode::TableWrite {
+        request: TableWriteRequest::RowLevel(r),
+        ..
+    } = &mut node
+    else {
+        panic!("{node:?}");
+    };
+    *r = r.clone().with_conflict_filter(None, Vec::new());
+    let root = krishiv_exec::physical::PhysicalPlan::new(
+        node,
+        std::sync::Arc::clone(root.schema()),
+        root.explain().clone(),
+        root.env().clone(),
+    );
+    let masked = encode(&root).unwrap();
+    assert_eq!(masked, encode(&case("table_write_row_level")).unwrap());
+    assert_eq!(
+        decode_with(&masked, &Limits::default(), &older).unwrap(),
+        root
+    );
+}
+
 /// A metadata-only `DELETE` needs `table_delete_where` (semantic: a reader without it would run
 /// the table's rewriter over no rows and delete nothing); a copy-on-write rewrite lists none.
 #[test]

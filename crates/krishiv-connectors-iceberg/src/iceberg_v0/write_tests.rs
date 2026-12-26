@@ -12,8 +12,8 @@ use std::sync::Arc;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Date32Type, Int32Type, Int64Type};
 use arrow_array::{
-    Array, ArrayRef, Date32Array, Float64Array, Int32Array, Int64Array, RecordBatch,
-    StringViewArray, StructArray,
+    Array, ArrayRef, BinaryViewArray, Date32Array, Float64Array, Int32Array, Int64Array,
+    RecordBatch, StringViewArray, StructArray,
 };
 use arrow_schema::{DataType as A, Field, Fields, Schema};
 use iceberg::spec::{
@@ -1207,5 +1207,188 @@ impl object_store::ObjectStore for GatedDeletes {
         options: object_store::CopyOptions,
     ) -> object_store::Result<()> {
         self.0.copy_opts(from, to, options).await
+    }
+}
+
+/// A v3 table `id int, v variant` with `props`.
+fn variant_table(env: &Env, props: &[(&str, &str)]) -> TableMetadata {
+    let schema = IcebergSchema::builder()
+        .with_fields(vec![
+            NestedField::optional(1, "id", Type::Primitive(PrimitiveType::Int)).into(),
+            NestedField::optional(2, "v", Type::Variant(iceberg::spec::VariantType)).into(),
+        ])
+        .build()
+        .unwrap();
+    let creation = TableCreation::builder()
+        .name("variants".to_owned())
+        .schema(schema)
+        .format_version(iceberg::spec::FormatVersion::V3)
+        .properties(
+            props
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
+        )
+        .build();
+    env.rt.block_on(async {
+        env.catalog
+            .create_table(&NamespaceIdent::new("db".to_owned()), creation)
+            .await
+            .unwrap()
+            .metadata()
+            .clone()
+    })
+}
+
+/// The VARIANT rows Iceberg wrote (the `mixed` fixture), written again by
+/// Krishiv: unshredded `{metadata, value}` under the column's field id, the
+/// same bytes, and Java's counts without bounds.
+#[test]
+fn variants_are_written_unshredded_with_counts() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/iceberg-1.12.0/variant");
+    let json = std::fs::read_to_string(fixtures.join("wh/EXPECTED.json")).unwrap();
+    let exp: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let source = super::oracle_tests::open_table_in(&fixtures, "mixed", &exp)
+        .session(&VersionSpec::Current)
+        .run("SELECT id, v FROM t ORDER BY id")
+        .unwrap();
+    let source = arrow_select::concat::concat_batches(&source[0].schema(), &source).unwrap();
+
+    let env = env();
+    let m = variant_table(&env, &[]);
+    let files = write_all(&env, writer(&env, &m, 1), std::slice::from_ref(&source));
+    let [file] = &files[..] else {
+        panic!("one file, not {}", files.len());
+    };
+
+    let written = read(&file.location);
+    let v = written.column(1).as_struct();
+    assert_eq!(v.column_names(), ["metadata", "value"]);
+    let want = source.column(1).as_struct();
+    assert_eq!(v.nulls(), want.nulls());
+    for name in ["metadata", "value"] {
+        let got = arrow_cast::cast(v.column_by_name(name).unwrap(), &A::Binary).unwrap();
+        let want = arrow_cast::cast(want.column_by_name(name).unwrap(), &A::Binary).unwrap();
+        for row in (0..written.num_rows()).filter(|r| v.is_valid(*r)) {
+            assert_eq!(
+                got.as_binary::<i32>().value(row),
+                want.as_binary::<i32>().value(row),
+                "{name} of row {row}"
+            );
+        }
+    }
+    assert!(footer_ids(&file.location).contains(&("v".to_owned(), 2)));
+    let rows = source.num_rows() as u64;
+    let nulls = source.column(1).null_count() as u64;
+    assert!(nulls > 0, "the fixture has a SQL NULL");
+    assert_eq!(file.metrics.value_counts[&2], rows);
+    assert_eq!(file.metrics.null_counts[&2], nulls);
+    assert!(!file.metrics.lower_bounds.contains_key(&2));
+    assert!(!file.metrics.upper_bounds.contains_key(&2));
+}
+
+/// With `write.parquet.shred-variants` the file's `typed_value` columns are
+/// the ones Iceberg 1.12 wrote for the same rows (the `shredded` fixture).
+#[test]
+fn variants_are_shredded_as_iceberg_shreds_them() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/iceberg-1.12.0/variant");
+    let json = std::fs::read_to_string(fixtures.join("wh/EXPECTED.json")).unwrap();
+    let exp: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let source = super::oracle_tests::open_table_in(&fixtures, "shredded", &exp)
+        .session(&VersionSpec::Current)
+        .run("SELECT id, v FROM t ORDER BY id")
+        .unwrap();
+    let source = arrow_select::concat::concat_batches(&source[0].schema(), &source).unwrap();
+
+    let env = env();
+    let m = variant_table(&env, &[("write.parquet.shred-variants", "true")]);
+    let files = write_all(&env, writer(&env, &m, 1), std::slice::from_ref(&source));
+    let [file] = &files[..] else {
+        panic!("one file, not {}", files.len());
+    };
+
+    let javas = fixtures
+        .join("wh/db/shredded/data")
+        .join(exp["shredded"]["shredded_files"][0].as_str().unwrap());
+    let want = read(javas.to_str().unwrap());
+    let got = read(&file.location);
+    let typed = |b: &RecordBatch| {
+        let v = b.column_by_name("v").unwrap().as_struct();
+        shape(v.column_by_name("typed_value").unwrap().data_type())
+    };
+    assert_eq!(typed(&got), typed(&want));
+    assert_eq!(got.num_rows(), want.num_rows());
+    assert_eq!(
+        file.metrics.null_counts[&2],
+        source.column(1).null_count() as u64
+    );
+}
+
+/// The inference sees `write.parquet.variant-inference-buffer-size` rows, and
+/// an integer narrower than the column it gave is widened into `typed_value`.
+#[test]
+fn the_inference_buffer_bounds_what_the_shredded_type_is_taken_from() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/iceberg-1.12.0/variant");
+    let json = std::fs::read_to_string(fixtures.join("wh/EXPECTED.json")).unwrap();
+    let exp: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let fixture = super::oracle_tests::open_table_in(&fixtures, "shredded", &exp)
+        .session(&VersionSpec::Current)
+        .run("SELECT id, v FROM t LIMIT 2")
+        .unwrap();
+    let schema = fixture[0].schema();
+    let A::Struct(children) = schema.field(1).data_type() else {
+        panic!("a variant is a struct");
+    };
+    // An int8 and an int64 variant value; both have an empty dictionary.
+    let wide = 5_000_000_000_i64;
+    let int8 = vec![3 << 2, 1];
+    let int64 = [&[6 << 2][..], &wide.to_le_bytes()].concat();
+    let source = |first: &[u8], second: &[u8]| {
+        let metadata = BinaryViewArray::from(vec![&[1_u8, 0, 0][..]; 2]);
+        let value = BinaryViewArray::from(vec![first, second]);
+        let v = StructArray::new(
+            children.clone(),
+            vec![Arc::new(metadata), Arc::new(value)],
+            None,
+        );
+        RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(Int32Array::from(vec![1, 2])), Arc::new(v)],
+        )
+        .unwrap()
+    };
+
+    let written = |batch: RecordBatch, props: &[(&str, &str)]| {
+        let env = env();
+        let mut all = vec![("write.parquet.shred-variants", "true")];
+        all.extend_from_slice(props);
+        let m = variant_table(&env, &all);
+        let files = write_all(&env, writer(&env, &m, 1), &[batch]);
+        let got = read(&files[0].location);
+        let v = got.column_by_name("v").unwrap().as_struct();
+        let typed = v.column_by_name("typed_value").unwrap();
+        (typed.data_type().clone(), typed.null_count())
+    };
+
+    // Both rows are inferred from: int64, and the int8 is widened into it.
+    assert_eq!(written(source(&int64, &int8), &[]), (A::Int64, 0));
+    // One row is: int8, and the int64 stays in `value`.
+    let one = [("write.parquet.variant-inference-buffer-size", "1")];
+    assert_eq!(written(source(&int8, &int64), &one), (A::Int8, 1));
+}
+
+/// A type's names and primitive types, without field ids and nullability.
+fn shape(t: &A) -> String {
+    match t {
+        A::Struct(fields) => {
+            let fields: Vec<_> = fields
+                .iter()
+                .map(|f| format!("{}: {}", f.name(), shape(f.data_type())))
+                .collect();
+            format!("{{{}}}", fields.join(", "))
+        }
+        other => other.to_string(),
     }
 }

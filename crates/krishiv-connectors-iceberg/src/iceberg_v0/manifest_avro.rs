@@ -72,7 +72,9 @@ fn rewritten(bytes: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Renames the `variant` types under `v` (a field's `type`, a list's `element`, a map's `key` and `value`);
-/// whether there was one. A field's name or doc saying `variant` is left alone.
+/// whether there was one. A field's name or doc saying `variant` is left alone, and so is an
+/// `initial-default`, which cannot hold a type: a struct default is keyed by field ids, a map default by
+/// `keys` and `values`.
 fn rename(v: &mut Value) -> bool {
     match v {
         Value::Object(o) => {

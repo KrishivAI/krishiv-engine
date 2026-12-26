@@ -6,7 +6,8 @@
 //! them), and grouped into manifests with their partition summaries. For random
 //! predicates, any file or manifest holding a row that matches under Spark's
 //! semantics (three-valued logic, NaN above every value and equal to itself,
-//! `-0.0 = 0.0`) must survive, in both modes.
+//! `-0.0 = 0.0`) must survive, in both modes. `iceberg_v0/validate_prop_tests.rs`
+//! runs the same cases through a commit's conflict checks.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -30,7 +31,7 @@ const HOUR: i64 = 3_600_000_000;
 /// Columns: a long, s string, d double, p long (written as int), t timestamptz,
 /// k int.
 #[derive(Debug, Clone)]
-struct Row {
+pub(crate) struct Row {
     a: Option<i64>,
     s: Option<String>,
     d: Option<f64>,
@@ -53,7 +54,7 @@ impl Row {
     }
 }
 
-fn fields() -> Vec<SchemaField> {
+pub(crate) fn fields() -> Vec<SchemaField> {
     let f = |id, n: &str, ty| SchemaField {
         id,
         path: ColumnPath::new(n),
@@ -81,7 +82,7 @@ fn name_of(id: i32) -> &'static str {
     ["", "a", "s", "d", "p", "t", "k"][usize::try_from(id).unwrap()]
 }
 
-fn candidate_fields() -> Vec<(i32, Transform)> {
+pub(crate) fn candidate_fields() -> Vec<(i32, Transform)> {
     vec![
         (6, Transform::Identity),
         (1, Transform::Identity),
@@ -107,7 +108,7 @@ fn candidate_fields() -> Vec<(i32, Transform)> {
 
 /// How the writer recorded string bounds.
 #[derive(Debug, Clone, Copy)]
-enum Writer {
+pub(crate) enum Writer {
     /// Java: truncate to 16 code points, round the upper bound up.
     Java,
     /// Truncate to `n` code points without rounding up.
@@ -135,7 +136,7 @@ fn spark_cmp(a: &ScalarValue, b: &ScalarValue) -> Option<Ordering> {
 }
 
 /// The SQL value of `e` on `row` (`None`: unknown).
-fn eval(e: &PushdownExpr, row: &Row) -> Option<bool> {
+pub(crate) fn eval(e: &PushdownExpr, row: &Row) -> Option<bool> {
     let name = |c: &ColumnPath| c.root().to_owned();
     match e {
         PushdownExpr::Constant(b) => Some(*b),
@@ -202,7 +203,7 @@ fn round_up(s: &str, n: usize) -> String {
     cs.into_iter().collect()
 }
 
-fn metrics(rows: &[Row], writer: Writer, f: &mut ContentFile) {
+pub(crate) fn metrics(rows: &[Row], writer: Writer, f: &mut ContentFile) {
     let count = u64::try_from(rows.len()).unwrap();
     for field in fields() {
         let name = field.path.root().to_owned();
@@ -305,7 +306,7 @@ fn string_strategy() -> impl Strategy<Value = String> {
         .prop_map(|(stem, tail)| format!("{stem}{}", tail.into_iter().collect::<String>()))
 }
 
-fn row_strategy() -> impl Strategy<Value = Row> {
+pub(crate) fn row_strategy() -> impl Strategy<Value = Row> {
     let d = prop::sample::select(vec![-1.5, 0.0, -0.0, 2.0, f64::NAN, 3.25]);
     let t = prop_oneof![
         (-3 * DAY..3 * DAY),
@@ -451,16 +452,16 @@ fn predicate(rows: &[Row]) -> BoxedStrategy<PushdownExpr> {
 }
 
 #[derive(Debug, Clone)]
-struct Case {
-    rows: Vec<Row>,
-    spec_fields: Vec<usize>,
-    writer: Writer,
-    toward_zero: bool,
-    manifests: usize,
-    predicates: Vec<PushdownExpr>,
+pub(crate) struct Case {
+    pub(crate) rows: Vec<Row>,
+    pub(crate) spec_fields: Vec<usize>,
+    pub(crate) writer: Writer,
+    pub(crate) toward_zero: bool,
+    pub(crate) manifests: usize,
+    pub(crate) predicates: Vec<PushdownExpr>,
 }
 
-fn case() -> impl Strategy<Value = Case> {
+pub(crate) fn case() -> impl Strategy<Value = Case> {
     prop::collection::vec(row_strategy(), 1..40).prop_flat_map(|rows| {
         (
             prop::collection::vec(0..candidate_fields().len(), 0..4),
@@ -483,14 +484,14 @@ fn case() -> impl Strategy<Value = Case> {
 }
 
 /// The files of a case with their rows, and its manifests with their members.
-type Built = (
+pub(crate) type Built = (
     PartitionSpecs,
     Vec<(ContentFile, Vec<Row>)>,
     Vec<(ManifestFileEntry, Vec<usize>)>,
 );
 
 /// The files (partition tuple, rows, metrics) and manifests of a case.
-fn build(c: &Case) -> Built {
+pub(crate) fn build(c: &Case) -> Built {
     let candidates = candidate_fields();
     let pfs: Vec<PartitionFieldInfo> = c
         .spec_fields

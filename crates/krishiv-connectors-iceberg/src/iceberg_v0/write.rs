@@ -87,7 +87,7 @@ use arrow_array::{
 use arrow_schema::{DataType, TimeUnit};
 use iceberg::spec::{PartitionSpecRef, PrimitiveType, SchemaRef, Struct, TableMetadata, Type};
 use krishiv_common::config::Config;
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{ErrorClass, InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_io::io::upload::Upload;
@@ -97,14 +97,14 @@ use krishiv_memory::Reservation;
 
 use super::data_file::{DataLocations, WrittenDataFile, file_name, partition_tuple};
 use super::lineage;
-use super::scan::{iceberg_type, plan_transform, schema_fields};
+use super::scan::{iceberg_type, plan_transform, schema_fields, variant_fields};
 use super::statistics_file::{TaskSketches, task_dropped};
-use super::storage::Registered;
 #[cfg(test)]
 use super::storage::StorageRegistration;
+use super::storage::{Registered, warn_left};
 use super::types::arrow_schema;
 use super::write_metrics::WriteMetricsConfig;
-use crate::plan::file_metrics::file_metrics;
+use crate::plan::file_metrics::{file_metrics, variant_metrics};
 use crate::plan::transform::partition_value;
 use crate::plan::types::{IcebergType, SchemaField, Transform};
 
@@ -126,6 +126,9 @@ const ROW_GROUP_SIZE_DEFAULT: i32 = 128 * 1024 * 1024;
 /// `write.parquet.page-size-bytes` and its default (1 MiB).
 pub(crate) const PAGE_SIZE: &str = "write.parquet.page-size-bytes";
 const PAGE_SIZE_DEFAULT: i32 = 1024 * 1024;
+const PARQUET_SHRED_VARIANTS: &str = "write.parquet.shred-variants";
+const PARQUET_VARIANT_BUFFER: &str = "write.parquet.variant-inference-buffer-size";
+const PARQUET_VARIANT_BUFFER_DEFAULT: i32 = 100;
 /// `write.format.default`.
 const FILE_FORMAT: &str = "write.format.default";
 
@@ -184,6 +187,8 @@ pub(crate) struct DataFileWriter {
     spec: PartitionSpecRef,
     fields: Vec<FieldPlan>,
     columns: Vec<SchemaField>,
+    /// The `variant` columns reachable through structs: field id and path.
+    variants: Vec<(i32, krishiv_io::ColumnPath)>,
     metrics: WriteMetricsConfig,
     locations: DataLocations,
     options: FormatOptions,
@@ -227,7 +232,7 @@ impl DataFileWriter {
     /// # Errors
     /// `KRISHIV_UNSUPPORTED_FEATURE` for a format other than Parquet, a codec
     /// Krishiv cannot write, a size property that is not a number, a `uuid`,
-    /// `fixed` or `variant` column, a partition source Krishiv cannot read
+    /// `fixed` column, a partition source Krishiv cannot read
     /// (inside a list or map), and [`DataLocations::for_table`]'s; the
     /// schema's conversion errors ([`arrow_schema`]); `INTERNAL_ERROR` when
     /// the registration is gone.
@@ -282,6 +287,7 @@ impl DataFileWriter {
             io: registered.io,
             paths: registered.paths,
             columns: schema_fields(&schema),
+            variants: variant_fields(&schema),
             metrics: WriteMetricsConfig::from_table(
                 props,
                 &schema,
@@ -454,7 +460,7 @@ impl DataFileWriter {
         }
         while let Some(f) = self.finished.last() {
             // Best effort: a file left behind is not in any manifest.
-            let _ = self.io.delete_pinned(&f.store, &f.at.path).await;
+            delete_finished(&self.io, f).await;
             self.finished.pop();
         }
         let held = self.mem.size();
@@ -640,7 +646,10 @@ impl DataFileWriter {
         let done = encoder.finish().map_err(|e| e.into_error(&at.display))?;
         upload.write(done.tail).await?;
         let size = upload.finish().await?;
-        let metrics = file_metrics(&done.statistics, &self.columns, |id| self.metrics.mode(id));
+        let mut metrics = file_metrics(&done.statistics, &self.columns, |id| self.metrics.mode(id));
+        variant_metrics(&mut metrics, &done.statistics, &self.variants, |id| {
+            self.metrics.mode(id)
+        });
         self.finished.push(Finished {
             file: WrittenDataFile {
                 location,
@@ -694,6 +703,16 @@ impl DataFileWriter {
     }
 }
 
+/// Deletes a finished data file no manifest names, best effort: a failure leaves an orphan and is
+/// logged. A file that is already gone is no failure.
+async fn delete_finished(io: &IoContext, f: &Finished) {
+    if let Err(error) = io.delete_pinned(&f.store, &f.at.path).await
+        && error.error_class() != ErrorClass::FailedReadFileFileNotExist
+    {
+        warn_left(&f.at.display, &error);
+    }
+}
+
 impl Drop for DataFileWriter {
     fn drop(&mut self) {
         if self.done {
@@ -708,7 +727,7 @@ impl Drop for DataFileWriter {
         let io = self.io.clone();
         let delete = async move {
             for f in files {
-                let _ = io.delete_pinned(&f.store, &f.at.path).await;
+                delete_finished(&io, &f).await;
             }
         };
         // The I/O runtime first: it outlives a query's compute runtime, which
@@ -752,16 +771,37 @@ pub(crate) fn parquet_options(
     }
     let row_group = int_property(props, ROW_GROUP_SIZE, ROW_GROUP_SIZE_DEFAULT)?;
     let page = int_property(props, PAGE_SIZE, PAGE_SIZE_DEFAULT)?;
-    let user = [
+    let mut user = vec![
         ("compression", name),
         ("parquet.block.size", row_group.to_string()),
         ("parquet.page.size", page.to_string()),
         ("outputTimestampType", "TIMESTAMP_MICROS".to_owned()),
         ("datetimeRebaseModeInWrite", "CORRECTED".to_owned()),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_owned(), OptionValue::Plain(v)))
-    .collect();
+    ];
+    // Iceberg's writer shreds no variant unless asked (Java's
+    // `Boolean.parseBoolean`), where Spark's Parquet writer does.
+    let shred = props
+        .get(PARQUET_SHRED_VARIANTS)
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    user.push((
+        "spark.sql.variant.writeShredding.enabled",
+        shred.to_string(),
+    ));
+    if shred {
+        let rows = int_property(
+            props,
+            PARQUET_VARIANT_BUFFER,
+            PARQUET_VARIANT_BUFFER_DEFAULT,
+        )?;
+        user.push((
+            "krishiv.io.parquet.variant.shredding.icebergBufferRows",
+            rows.to_string(),
+        ));
+    }
+    let user = user
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), OptionValue::Plain(v)))
+        .collect();
     let (options, _) = ParquetFormat.options().parse(&user, &Config::new())?;
     Ok(options)
 }
@@ -807,10 +847,7 @@ fn check_writable(name: &str, ty: &Type) -> Result<(), KrishivError> {
         Type::Primitive(PrimitiveType::Uuid | PrimitiveType::Fixed(_)) => Err(unsupported(
             format!("writing the Iceberg column {name} of type {ty}"),
         )),
-        Type::Variant(_) => Err(unsupported(format!(
-            "writing the Iceberg variant column {name}"
-        ))),
-        Type::Primitive(_) => Ok(()),
+        Type::Primitive(_) | Type::Variant(_) => Ok(()),
         Type::Struct(s) => s
             .fields()
             .iter()

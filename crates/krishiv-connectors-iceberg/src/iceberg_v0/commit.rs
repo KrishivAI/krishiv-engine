@@ -114,6 +114,7 @@ use super::append::{
 use super::filter::FilterError;
 use super::scan::{read_manifest_files, snapshot_refs};
 use super::statistics_file::skipped;
+use super::storage::delete_or_warn;
 use super::validate::{Validation, validate};
 
 /// The check named by a conflict whose overwrite found a file to remove no
@@ -125,6 +126,9 @@ pub(crate) const CHECK_PARTIAL: &str = "files matched in part";
 /// The check of a write validated from a snapshot of its ref whose ref is gone from the table: a
 /// retry would create the ref again, from another lineage.
 pub(crate) const CHECK_REF_DROPPED: &str = "ref dropped";
+/// The check of a write that is only right for the snapshot it was derived from
+/// ([`Validation::pinned_head`]).
+pub(crate) const CHECK_HEAD_MOVED: &str = "current snapshot";
 
 /// Java's `TableProperties.COMMIT_NUM_RETRIES`.
 const COMMIT_NUM_RETRIES: &str = "commit.retry.num-retries";
@@ -488,6 +492,19 @@ impl Loop<'_> {
         // `validate` runs on every `apply`); S0 itself has nothing between.
         if self.validation.start.is_some() {
             self.validate(&current).await?;
+        }
+        // A merge-on-read statement ran for as long as its rows took: its base may be old, and an
+        // attempt built on it could carry delete files the table's present version refuses. The
+        // same steps as after a conflict, before any request.
+        if self.validation.load_first {
+            let m = self.refresh().await?;
+            if self.found(&m)?.is_some() {
+                delete_all(self.cx.io, new, &[]).await;
+                return Ok(m);
+            }
+            self.check_rebase(&m)?;
+            self.validate(&m).await?;
+            current = m;
         }
         'attempts: loop {
             self.before_request().await?;
@@ -865,12 +882,23 @@ impl Loop<'_> {
                     m.last_column_id()
                 ),
             ))
-        } else if from != to && !(from == FormatVersion::V2 && to == FormatVersion::V3) {
+        } else if from != to
+            && (self.validation.load_first
+                || !(from == FormatVersion::V2 && to == FormatVersion::V3))
+        {
             Some((
                 "format version",
                 format!(
                     "the table's format version changed from {} to {} after the write started.",
                     from as u8, to as u8
+                ),
+            ))
+        } else if self.validation.pinned_head && self.head(m).flatten() != self.s0 {
+            Some((
+                CHECK_HEAD_MOVED,
+                format!(
+                    "the ref {} moved after the files to remove were chosen.",
+                    self.ids.branch
                 ),
             ))
         } else {
@@ -930,7 +958,7 @@ impl Loop<'_> {
         let keep = found.manifest_list();
         let named: HashSet<&str> = m.snapshots().map(|s| s.manifest_list()).collect();
         for list in self.lists.iter().filter(|l| !named.contains(l.as_str())) {
-            let _ = self.cx.io.delete(list).await;
+            delete_or_warn(self.cx.io, list).await;
         }
         let stats: HashSet<&str> = m
             .statistics_iter()
@@ -941,7 +969,7 @@ impl Loop<'_> {
             .iter()
             .filter(|p| !stats.contains(p.as_str()))
         {
-            let _ = self.cx.io.delete(path).await;
+            delete_or_warn(self.cx.io, path).await;
         }
         let Ok(listed) = read_manifest_files(
             self.cx.io,
@@ -959,7 +987,7 @@ impl Loop<'_> {
         let manifests = new.manifests.iter().map(|m| &m.manifest_path);
         for path in manifests.chain(&new.merged) {
             if !listed.contains(path.as_str()) {
-                let _ = self.cx.io.delete(path).await;
+                delete_or_warn(self.cx.io, path).await;
             }
         }
     }
@@ -1060,7 +1088,7 @@ fn attempt_base(attempt: &Attempt) -> Option<i64> {
 }
 
 /// §7.4 failed with every outcome known: everything the write produced.
-/// Failures to delete leave orphans, never a wrong table.
+/// Failures to delete are logged and leave orphans, never a wrong table.
 async fn delete_all(io: &FileIO, new: &NewManifests, lists: &[String]) {
     let manifests = new.manifests.iter().map(|m| &m.manifest_path);
     for path in new
@@ -1072,6 +1100,6 @@ async fn delete_all(io: &FileIO, new: &NewManifests, lists: &[String]) {
         .chain(&new.statistics_files)
         .chain(lists)
     {
-        let _ = io.delete(path).await;
+        delete_or_warn(io, path).await;
     }
 }

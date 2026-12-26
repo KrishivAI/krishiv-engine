@@ -182,7 +182,7 @@ fn at(metadata: &TableMetadata, ref_name: &str, snapshot_id: i64) -> TableVersio
 }
 
 /// The mark a snapshot's summary carries, if any.
-fn mark_of(snapshot: &Snapshot) -> Option<(SinkMark, u64)> {
+pub(super) fn mark_of(snapshot: &Snapshot) -> Option<(SinkMark, u64)> {
     let props = &snapshot.summary().additional_properties;
     SinkMark::from_iceberg_summary(|k| props.get(k).map(String::as_str))
 }

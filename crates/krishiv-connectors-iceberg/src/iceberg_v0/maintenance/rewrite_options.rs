@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The `options` map of `rewrite_data_files` (design P3-T027 PR-36e §4.3): Java's names and
+//! The `options` map of `rewrite_data_files` (design P3-T027 PR-36e §4.3) and, with fewer names,
+//! of `rewrite_position_delete_files` ([`RewriteOptions::parse_deletes`]): Java's names and
 //! defaults (`RewriteDataFiles`, `SizeBasedFileRewritePlanner`, `BinPackRewriteFilePlanner`,
 //! apache-iceberg 1.12.0). Planning ([`super::rewrite_plan`]) reads the resolved values only.
 //!
 //! The unknown-option text, the texts of values that do not parse, every range check and the
 //! order they run in are Java's, pinned by a Spark 4.1.0 + Iceberg 1.12.0 run
 //! (`tests/scripts/gen_iceberg_rewrite_option_goldens.py`, fixture
-//! `tests/fixtures/iceberg-1.12.0/rewrite_options.json`). One check is Krishiv's own: a negative
-//! `partial-progress.max-failed-commits` with partial progress is refused before any commit
-//! (Java commits, then fails the call).
+//! `tests/fixtures/iceberg-1.12.0/rewrite_options.json`). A negative
+//! `partial-progress.max-failed-commits` parses, as in Java: the call commits, then fails.
 
 use std::collections::BTreeMap;
 
 use krishiv_common::error::{KrishivError, KrishivIcebergProcedureArgument};
+use krishiv_exec::planner::RewriteStrategy;
 use krishiv_kernels::text::{
     java_double_string, java_parse_double, java_parse_integral, java_parse_long,
 };
@@ -20,6 +21,9 @@ use krishiv_kernels::text::{
 /// 512 MiB: `write.target-file-size-bytes`'s default, the planner's target when the option and
 /// the table property are both absent.
 pub(crate) const DEFAULT_TARGET_FILE_SIZE: i64 = 512 * 1024 * 1024;
+
+/// 64 MiB: `write.delete.target-file-size-bytes`'s default, the same for position delete files.
+const DEFAULT_DELETE_TARGET_FILE_SIZE: i64 = 64 * 1024 * 1024;
 
 const MIN_RATIO: f64 = 0.75;
 const MAX_RATIO: f64 = 1.8;
@@ -47,10 +51,66 @@ const KNOWN: &[&str] = &[
     "cache-delete-files",
 ];
 
+/// Every name `rewrite_position_delete_files` accepts (`BinPackRewritePositionDeletePlanner` and
+/// the action's own; no `partial-progress.max-failed-commits`).
+const KNOWN_FOR_DELETES: &[&str] = &[
+    "target-file-size-bytes",
+    "min-file-size-bytes",
+    "max-file-size-bytes",
+    "min-input-files",
+    "rewrite-all",
+    "max-file-group-size-bytes",
+    "max-file-group-input-files",
+    "rewrite-job-order",
+    "partial-progress.enabled",
+    "partial-progress.max-commits",
+    "max-concurrent-file-group-rewrites",
+];
+
 /// The options only the sort strategy takes (`SparkShufflingFileRewriteRunner`). Both size Spark's
 /// shuffle; Krishiv writes a sorted group from one ordered stream, so they are checked and have
 /// no effect.
 const SORT_ONLY: &[&str] = &["compression-factor", "shuffle-partitions-per-file"];
+/// The options only a z-order takes.
+const ZORDER_ONLY: &[&str] = &[MAX_OUTPUT_SIZE, VAR_LENGTH_CONTRIBUTION];
+const MAX_OUTPUT_SIZE: &str = "max-output-size";
+const VAR_LENGTH_CONTRIBUTION: &str = "var-length-contribution";
+/// The key bytes of a string or binary value when `var-length-contribution` is not set.
+const VAR_LENGTH_DEFAULT: usize = 8;
+
+/// Iceberg's name of the rewriter of `strategy`.
+const fn name(strategy: RewriteStrategy) -> &'static str {
+    match strategy {
+        RewriteStrategy::BinPack => "BIN-PACK",
+        RewriteStrategy::Sort => "SORT",
+        RewriteStrategy::ZOrder => "Z-ORDER",
+        RewriteStrategy::Hilbert => "HILBERT",
+    }
+}
+
+/// Whether `strategy` takes the option `key` that not every strategy takes.
+fn taken(strategy: RewriteStrategy, key: &str) -> bool {
+    (strategy != RewriteStrategy::BinPack && SORT_ONLY.contains(&key))
+        || (strategy == RewriteStrategy::ZOrder && ZORDER_ONLY.contains(&key))
+}
+
+/// The key bytes of a string or binary value, and the most bytes of an interleaved key, that the options of a z-order
+/// ask for. A value [`RewriteOptions::parse`] refuses reads as the default here: the refusal is its to raise, in the
+/// order Iceberg checks the options.
+pub(crate) fn curve_widths(map: &BTreeMap<String, String>) -> (usize, usize) {
+    let read = |name: &str, default: usize| {
+        map.get(name)
+            .and_then(|v| v.parse::<i32>().ok())
+            .and_then(|v| usize::try_from(v).ok())
+            .filter(|v| *v > 0)
+            .unwrap_or(default)
+    };
+    let max_output = read(MAX_OUTPUT_SIZE, i32::MAX as usize);
+    (
+        read(VAR_LENGTH_CONTRIBUTION, VAR_LENGTH_DEFAULT).min(max_output),
+        max_output,
+    )
+}
 
 /// `rewrite-job-order`: the order groups are rewritten in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,7 +122,7 @@ pub(crate) enum JobOrder {
     FilesDesc,
 }
 
-/// The resolved options of one `rewrite_data_files` call.
+/// The resolved options of one `rewrite_data_files` or `rewrite_position_delete_files` call.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RewriteOptions {
     pub target_file_size: i64,
@@ -78,7 +138,7 @@ pub(crate) struct RewriteOptions {
     pub job_order: JobOrder,
     pub partial_progress: bool,
     pub max_commits: usize,
-    pub max_failed_commits: usize,
+    pub max_failed_commits: i64,
     pub max_concurrent_groups: usize,
     pub use_starting_sequence_number: bool,
     pub remove_dangling_deletes: bool,
@@ -124,15 +184,12 @@ impl Reader<'_> {
 
     /// `sizeThresholds`: `0 <= min < target < max`, the target positive. The table property is
     /// read first, also when the option overrides it (Java's default argument).
-    fn sizes(&self, table_target: Option<&str>) -> Result<Sizes, KrishivError> {
+    fn sizes(&self, table_target: Option<&str>, default: i64) -> Result<Sizes, KrishivError> {
         const TARGET: &str = "target-file-size-bytes";
         const MIN: &str = "min-file-size-bytes";
         const MAX: &str = "max-file-size-bytes";
         let table_target = table_target.map(java_long).transpose()?;
-        let target = self
-            .long(TARGET)?
-            .or(table_target)
-            .unwrap_or(DEFAULT_TARGET_FILE_SIZE);
+        let target = self.long(TARGET)?.or(table_target).unwrap_or(default);
         let min = self.long(MIN)?.unwrap_or_else(|| ratio(target, MIN_RATIO));
         let max = self.long(MAX)?.unwrap_or_else(|| ratio(target, MAX_RATIO));
         require(target > 0, TARGET, target, "> 0")?;
@@ -185,6 +242,24 @@ impl Reader<'_> {
         require(n > 0, PARTITIONS, n, "> 0")
     }
 
+    /// The checks of the options only a z-order takes.
+    fn zorder_only(&self) -> Result<(), KrishivError> {
+        let n = self.int(MAX_OUTPUT_SIZE)?.unwrap_or(i32::MAX);
+        if n <= 0 {
+            return Err(bad(format!(
+                "Cannot have the interleaved ZOrder value use less than 1 byte, '{MAX_OUTPUT_SIZE}' was set to {n}"
+            )));
+        }
+        let n = self.int(VAR_LENGTH_CONTRIBUTION)?.unwrap_or(1);
+        if n <= 0 {
+            return Err(bad(format!(
+                "Cannot use less than 1 byte for variable length types with ZOrder, '{VAR_LENGTH_CONTRIBUTION}' was \
+                 set to {n}"
+            )));
+        }
+        Ok(())
+    }
+
     /// Java's `Boolean.parseBoolean`: "true" in any case is true, every other value false.
     fn flag(&self, name: &str) -> Option<bool> {
         self.raw(name).map(|v| v.eq_ignore_ascii_case("true"))
@@ -209,7 +284,7 @@ fn unparsed(v: &str) -> KrishivError {
 }
 
 impl RewriteOptions {
-    /// The options of `map` for the `sort` strategy or bin-packing over `table_target`, the text of the table's
+    /// The options of `map` for `strategy` over `table_target`, the text of the table's
     /// `write.target-file-size-bytes` when it sets one; `has_spec` says whether the table has a partition spec id.
     ///
     /// The checks run in Java's order: the planner's (sizes, group limits, spec id, delete
@@ -221,25 +296,53 @@ impl RewriteOptions {
     /// or a value that does not parse (Java's texts).
     pub(crate) fn parse(
         map: &BTreeMap<String, String>,
-        sort: bool,
+        strategy: RewriteStrategy,
         table_target: Option<&str>,
         has_spec: &dyn Fn(i32) -> bool,
     ) -> Result<Self, KrishivError> {
-        let mut unknown: Vec<&str> = map
-            .keys()
-            .map(String::as_str)
-            .filter(|k| !KNOWN.contains(k) && !(sort && SORT_ONLY.contains(k)))
-            .collect();
-        if !unknown.is_empty() {
-            unknown.sort_unstable();
-            return Err(bad(format!(
-                "Cannot use options [{}], they are not supported by the action or the rewriter {}",
-                unknown.join(", "),
-                if sort { "SORT" } else { "BIN-PACK" }
-            )));
-        }
+        refuse_unknown(map, name(strategy), |k| {
+            KNOWN.contains(&k) || taken(strategy, k)
+        })?;
+        Self::resolve(
+            map,
+            strategy,
+            table_target,
+            DEFAULT_TARGET_FILE_SIZE,
+            has_spec,
+        )
+    }
+
+    /// The options of `map` for `rewrite_position_delete_files`; `table_target` is the text of the
+    /// table's `write.delete.target-file-size-bytes`. The fields of the options that procedure
+    /// does not take hold their defaults, which select nothing.
+    ///
+    /// # Errors
+    /// As [`Self::parse`].
+    pub(crate) fn parse_deletes(
+        map: &BTreeMap<String, String>,
+        table_target: Option<&str>,
+    ) -> Result<Self, KrishivError> {
+        let strategy = RewriteStrategy::BinPack;
+        refuse_unknown(map, name(strategy), |k| KNOWN_FOR_DELETES.contains(&k))?;
+        Self::resolve(
+            map,
+            strategy,
+            table_target,
+            DEFAULT_DELETE_TARGET_FILE_SIZE,
+            &|_| true,
+        )
+    }
+
+    /// The values and range checks of options whose names were accepted.
+    fn resolve(
+        map: &BTreeMap<String, String>,
+        strategy: RewriteStrategy,
+        table_target: Option<&str>,
+        default_target: i64,
+        has_spec: &dyn Fn(i32) -> bool,
+    ) -> Result<Self, KrishivError> {
         let r = Reader { map };
-        let sizes = r.sizes(table_target)?;
+        let sizes = r.sizes(table_target, default_target)?;
         let min_input_files = r.int("min-input-files")?.unwrap_or(5);
         require(
             min_input_files > 0,
@@ -276,6 +379,9 @@ impl RewriteOptions {
             n => n.map(|n| saturating(n.into())),
         };
         r.sort_only()?;
+        if strategy == RewriteStrategy::ZOrder {
+            r.zorder_only()?;
+        }
         let concurrent = r.int("max-concurrent-file-group-rewrites")?.unwrap_or(5);
         let commits = r.int("partial-progress.max-commits")?.unwrap_or(10);
         let failed = r.int("partial-progress.max-failed-commits")?;
@@ -291,12 +397,6 @@ impl RewriteOptions {
                 "Cannot set partial-progress.max-commits to {commits}, the value must be positive when partial-progress.enabled is true"
             )));
         }
-        if let Some(n) = failed
-            && partial_progress
-        {
-            // Java accepts it and fails the call after its commits; refused before any here.
-            require(n >= 0, "partial-progress.max-failed-commits", n, ">= 0")?;
-        }
         Ok(Self {
             target_file_size: sizes.target,
             min_file_size: sizes.min,
@@ -311,13 +411,34 @@ impl RewriteOptions {
             job_order,
             partial_progress,
             max_commits: saturating(commits.into()),
-            max_failed_commits: saturating(failed.unwrap_or(commits).into()),
+            max_failed_commits: failed.unwrap_or(commits).into(),
             max_concurrent_groups: saturating(concurrent.into()),
             use_starting_sequence_number: r.flag("use-starting-sequence-number").unwrap_or(true),
             remove_dangling_deletes: r.flag("remove-dangling-deletes").unwrap_or(false),
             output_spec_id,
         })
     }
+}
+
+/// Refuses the names of `map` that `known` does not hold, all in one error.
+fn refuse_unknown(
+    map: &BTreeMap<String, String>,
+    rewriter: &str,
+    known: impl Fn(&str) -> bool,
+) -> Result<(), KrishivError> {
+    // The map's order is the names' order.
+    let unknown: Vec<&str> = map
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !known(k))
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    Err(bad(format!(
+        "Cannot use options [{}], they are not supported by the action or the rewriter {rewriter}",
+        unknown.join(", ")
+    )))
 }
 
 /// A count of an option's `n`: 0 below 0, `usize::MAX` above it.
@@ -376,7 +497,7 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
-        RewriteOptions::parse(&m, false, None, &|id| id == 0)
+        RewriteOptions::parse(&m, RewriteStrategy::BinPack, None, &|id| id == 0)
     }
 
     #[test]
@@ -395,12 +516,52 @@ mod tests {
         assert!((o.delete_ratio_threshold - 0.3).abs() < f64::EPSILON);
     }
 
+    fn delete_opts(
+        pairs: &[(&str, &str)],
+        table_target: Option<&str>,
+    ) -> Result<RewriteOptions, KrishivError> {
+        let m = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        RewriteOptions::parse_deletes(&m, table_target)
+    }
+
+    #[test]
+    fn position_deletes_default_to_64_mib_and_select_nothing_by_deletes() {
+        let o = delete_opts(&[], None).unwrap();
+        assert_eq!(o.target_file_size, 67_108_864);
+        assert_eq!(o.min_file_size, 50_331_648);
+        assert_eq!(o.max_file_size, 120_795_955);
+        assert_eq!((o.min_input_files, o.max_commits), (5, 10));
+        assert_eq!(o.delete_file_threshold, usize::MAX);
+        assert_eq!((o.max_files_to_rewrite, o.output_spec_id), (None, None));
+        assert!(!o.remove_dangling_deletes);
+        let o = delete_opts(&[], Some("1000")).unwrap();
+        assert_eq!((o.target_file_size, o.min_file_size), (1000, 750));
+    }
+
+    #[test]
+    fn position_deletes_refuse_the_options_of_data_files() {
+        for name in KNOWN.iter().filter(|k| !KNOWN_FOR_DELETES.contains(k)) {
+            let text = delete_opts(&[(name, "1")], None).unwrap_err().to_string();
+            let want = format!(
+                "Cannot use options [{name}], they are not supported by the action or the rewriter BIN-PACK"
+            );
+            assert!(text.contains(&want), "{text}");
+        }
+        for name in KNOWN_FOR_DELETES {
+            assert!(KNOWN.contains(name), "{name}");
+        }
+    }
+
     #[test]
     fn min_and_max_follow_an_explicit_target_and_the_table_property() {
         let o = opts(&[("target-file-size-bytes", "1000")]).unwrap();
         assert_eq!((o.min_file_size, o.max_file_size), (750, 1800));
         let m = BTreeMap::new();
-        let o = RewriteOptions::parse(&m, false, Some("2000"), &|_| false).unwrap();
+        let o =
+            RewriteOptions::parse(&m, RewriteStrategy::BinPack, Some("2000"), &|_| false).unwrap();
         assert_eq!(o.target_file_size, 2000);
         let o = opts(&[
             ("min-file-size-bytes", "1"),
@@ -486,7 +647,8 @@ mod tests {
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                 .collect();
-            match RewriteOptions::parse(&map, false, table_target, &|id| id == 0) {
+            match RewriteOptions::parse(&map, RewriteStrategy::BinPack, table_target, &|id| id == 0)
+            {
                 Ok(_) => assert_eq!(answer, "ok", "{pairs:?}"),
                 Err(e) => assert_eq!(
                     e.to_string(),
@@ -500,16 +662,12 @@ mod tests {
     }
 
     #[test]
-    fn a_negative_failed_commit_limit_is_refused_with_partial_progress() {
-        let e = opts(&[
+    fn a_negative_failed_commit_limit_is_kept() {
+        let o = opts(&[
             ("partial-progress.enabled", "true"),
             ("partial-progress.max-failed-commits", "-1"),
         ])
-        .unwrap_err()
-        .to_string();
-        assert!(
-            e.contains("'partial-progress.max-failed-commits' is set to -1 but must be >= 0"),
-            "{e}"
-        );
+        .unwrap();
+        assert_eq!(o.max_failed_commits, -1);
     }
 }

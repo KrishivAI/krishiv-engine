@@ -43,7 +43,7 @@ use arrow_array::{
     Array, ArrayRef, LargeListArray, ListArray, MapArray, RecordBatch, StructArray,
     TimestampMillisecondArray,
 };
-use arrow_schema::{DataType, Field, Fields, IntervalUnit, Schema, SchemaRef, TimeUnit};
+use arrow_schema::{DataType, Field, FieldRef, Fields, IntervalUnit, Schema, SchemaRef, TimeUnit};
 use bytes::Bytes;
 use krishiv_common::error::{
     CodecNotAvailableWithAvailableCodecsSuggestion,
@@ -486,6 +486,22 @@ impl ParquetEncoder {
     }
 }
 
+/// `field` with `Utf8View` as `Utf8` and `BinaryView` as `Binary`, at any
+/// depth.
+fn without_views(field: &FieldRef) -> FieldRef {
+    let data_type = match field.data_type() {
+        DataType::Utf8View => DataType::Utf8,
+        DataType::BinaryView => DataType::Binary,
+        DataType::Struct(fields) => DataType::Struct(fields.iter().map(without_views).collect()),
+        DataType::List(item) => DataType::List(without_views(item)),
+        DataType::LargeList(item) => DataType::LargeList(without_views(item)),
+        DataType::FixedSizeList(item, n) => DataType::FixedSizeList(without_views(item), *n),
+        DataType::Map(entries, sorted) => DataType::Map(without_views(entries), *sorted),
+        _ => return Arc::clone(field),
+    };
+    Arc::new(field.as_ref().clone().with_data_type(data_type))
+}
+
 /// The arrow-rs writer of a file whose batches have `schema`; `logical` is
 /// the same schema with its variants unshredded, which says what to
 /// annotate.
@@ -521,7 +537,16 @@ fn writer(
         };
         options = options.with_parquet_schema(super::geo::annotate(descr, spatial)?);
     }
-    let options = options.with_properties(properties.clone());
+    // The footer's Arrow schema names no view types: a reader that takes its
+    // types from it (PyArrow, so PyIceberg) cannot put a `string_view` column
+    // next to the `string` column of another writer's file.
+    let mut properties = properties.clone();
+    let plain: Vec<_> = schema.fields().iter().map(without_views).collect();
+    let plain = Schema::new_with_metadata(plain, schema.metadata().clone());
+    parquet::arrow::add_encoded_arrow_schema_to_metadata(&plain, &mut properties);
+    let options = options
+        .with_skip_arrow_metadata(true)
+        .with_properties(properties);
     ArrowWriter::try_new_with_options(Vec::new(), Arc::clone(schema), options)
         .map_err(|e| FormatError::WriteFailed(e.to_string()))
 }

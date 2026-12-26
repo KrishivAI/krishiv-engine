@@ -16,11 +16,14 @@ use iceberg::compression::CompressionCodec;
 use iceberg::io::FileIO;
 use iceberg::spec::{TableMetadata, TableMetadataBuilder};
 use iceberg::{MetadataLocation, TableRequirement, TableUpdate};
-use krishiv_common::error::{InternalError, KrishivError, KrishivIcebergCommitFailed};
+use krishiv_common::error::{
+    InternalError, KrishivCatalogLimitExceeded, KrishivError, KrishivIcebergCommitFailed,
+    KrishivIcebergMetadataUnreadable,
+};
 use krishiv_io::PutIfAbsent;
 
 use super::commit::{CommitOutcome, CommitTable, REMOVED};
-use super::maintenance::expire::gunzipped;
+use super::maintenance::expire::{GunzipError, gunzipped};
 use super::rest_commit::STALE;
 use super::scan::{check_size, read_capped};
 use super::storage::{Registered, from_iceberg};
@@ -79,20 +82,12 @@ impl MetastoreCommit {
             self.max_metadata_bytes,
         )
         .await?;
-        let json = gunzipped(&bytes, self.max_metadata_bytes).map_err(|e| {
-            KrishivError::from(InternalError {
-                message: format!("the Iceberg metadata file {} {e}", pointer.location),
-            })
+        let json = gunzipped(&bytes, self.max_metadata_bytes).map_err(|e| match e {
+            GunzipError::Broken(_) => unreadable(&pointer.location, e.to_string()),
+            GunzipError::TooLarge(max) => over_limit(&pointer.location, max),
         })?;
         let metadata: TableMetadata = serde_json::from_slice(json.as_deref().unwrap_or(&bytes))
-            .map_err(|e| {
-                KrishivError::from(InternalError {
-                    message: format!(
-                        "the Iceberg metadata file {} does not parse: {e}",
-                        pointer.location
-                    ),
-                })
-            })?;
+            .map_err(|e| unreadable(&pointer.location, format!("does not parse: {e}")))?;
         // The file may name a table location the rules refuse; the append path writes data files,
         // manifests and the manifest list there before the commit's own check, so refuse it here.
         self.store.check_location(metadata.location())?;
@@ -320,6 +315,26 @@ impl CommitTable for MetastoreCommit {
         let (pointer, metadata) = self.read_current().await?;
         Ok((metadata, Some(pointer.location)))
     }
+}
+
+/// An intact metadata file that is longer than the parse limit once decompressed.
+fn over_limit(path: &str, max: u64) -> KrishivError {
+    KrishivCatalogLimitExceeded {
+        source: format!("The Iceberg metadata file {path}"),
+        limit: format!("the metadata size limit of {max} bytes"),
+        value: format!("more than {max} bytes decompressed"),
+        config: "\"krishiv.catalog.maxMetadataBytes\" raised".to_owned(),
+    }
+    .into()
+}
+
+/// The metadata file at `path` cannot be used; `reason` continues "the file ...".
+fn unreadable(path: &str, reason: String) -> KrishivError {
+    KrishivIcebergMetadataUnreadable {
+        path: path.to_owned(),
+        reason,
+    }
+    .into()
 }
 
 #[cfg(test)]

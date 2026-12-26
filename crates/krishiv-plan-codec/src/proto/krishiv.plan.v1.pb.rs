@@ -386,6 +386,15 @@ pub struct RowLevelWriteRequest {
     /// As `TableWriteRequest.read`.
     #[prost(message, optional, tag = "9")]
     pub read: ::core::option::Option<ReadContext>,
+    /// feature: table_write_conflict
+    /// The resolved condition the commit's conflict check reads (an expression table index);
+    /// absent: every row was read. Never without `conflict_columns`.
+    #[prost(uint32, optional, tag = "10")]
+    pub conflict_filter: ::core::option::Option<u32>,
+    /// feature: table_write_conflict
+    /// The target's columns as `conflict_filter` reads them, matched by id, under the table's names.
+    #[prost(message, repeated, tag = "11")]
+    pub conflict_columns: ::prost::alloc::vec::Vec<BoundColumn>,
 }
 /// feature: table_write_base
 /// The table state a write was planned against (commit protocol §4).

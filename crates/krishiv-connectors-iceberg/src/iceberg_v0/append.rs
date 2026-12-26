@@ -270,6 +270,26 @@ pub(crate) async fn write_new_manifests(
     commit_uuid: &str,
     written: &mut Vec<String>,
 ) -> Result<NewManifests, KrishivError> {
+    write_manifests_at(io, metadata, files, None, snapshot_id, commit_uuid, written).await
+}
+
+/// [`write_new_manifests`], the entries carrying the data sequence numbers `removals` gives them:
+/// the data files [`Removals::data_sequence_number`] (Java's `RewriteFiles.dataSequenceNumber`: a
+/// compaction's files keep the starting snapshot's, so an equality delete committed since still
+/// applies to them), each delete file its own of [`Removals::delete_sequence_numbers`]. Their file
+/// sequence number is the new snapshot's all the same.
+///
+/// # Errors
+/// As [`write_new_manifests`].
+pub(crate) async fn write_manifests_at(
+    io: &FileIO,
+    metadata: &TableMetadata,
+    files: Vec<(i32, DataFile)>,
+    removals: Option<&Removals>,
+    snapshot_id: i64,
+    commit_uuid: &str,
+    written: &mut Vec<String>,
+) -> Result<NewManifests, KrishivError> {
     let schema = Arc::clone(metadata.current_schema());
     let dir = metadata_dir(metadata);
     // A row delta's delete files (PR-36c) go into delete manifests after
@@ -355,6 +375,13 @@ pub(crate) async fn write_new_manifests(
                 snapshot_id,
                 target_size_bytes,
                 content,
+                data_sequence_number: removals
+                    .and_then(Removals::data_sequence_number)
+                    .filter(|_| content == ManifestContentType::Data)
+                    .unwrap_or(UNASSIGNED_SEQUENCE_NUMBER),
+                by_location: removals
+                    .filter(|_| content == ManifestContentType::Deletes)
+                    .map(|r| &r.delete_sequence_numbers),
             };
             manifests.extend(writer.write(&mut names, files).await?);
         }
@@ -549,19 +576,15 @@ pub(crate) async fn prepare(
     } else {
         None
     };
-    // A rewrite's manifests hold only `EXISTING` entries with explicit data sequence
-    // numbers, so their writer's minimum is final: Java's `ManifestWriter` keeps it
-    // (`minDataSequenceNumber`) and only a manifest of new entries inherits the snapshot's.
-    let rewrite = new.replaces.is_some();
+    // The minimum data sequence number stays the writer's (Java's `ManifestWriter`,
+    // `minDataSequenceNumber`): explicit for a manifest rewrite's `EXISTING` entries and a
+    // compaction's files, unassigned for entries that inherit this snapshot's.
     let fresh: Vec<ManifestFile> = new
         .manifests
         .iter()
         .cloned()
         .map(|mut m| {
             m.sequence_number = UNASSIGNED_SEQUENCE_NUMBER;
-            if !rewrite {
-                m.min_sequence_number = UNASSIGNED_SEQUENCE_NUMBER;
-            }
             m.first_row_id = None;
             m
         })
@@ -878,6 +901,10 @@ fn operation(new: &NewManifests) -> Operation {
     // `StreamingDelete.operation` is `delete`, an empty one too.
     if removals.streaming_delete {
         return Operation::Delete;
+    }
+    // `BaseRewriteFiles.operation`.
+    if removals.compaction.is_some() {
+        return Operation::Replace;
     }
     // `BaseReplacePartitions.operation` (`:45-48`).
     if removals.replace_partitions {

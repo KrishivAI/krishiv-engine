@@ -33,6 +33,7 @@ pub(crate) mod overwrite;
 pub(crate) mod provider;
 pub(crate) mod puffin_stats;
 pub(crate) mod rest_commit;
+pub(crate) mod rewrite_batch;
 pub(crate) mod rolling;
 pub(crate) mod row_delta;
 pub(crate) mod row_level;
@@ -72,6 +73,8 @@ mod delete_where_tests;
 mod dst_tests;
 #[cfg(test)]
 mod evolution_tests;
+#[cfg(test)]
+mod expire_marks_tests;
 #[cfg(test)]
 mod filter_tests;
 #[cfg(test)]
@@ -121,6 +124,8 @@ mod refs_tests;
 #[cfg(test)]
 mod rest_commit_tests;
 #[cfg(test)]
+mod rewrite_deletes_tests;
+#[cfg(test)]
 mod rewrite_group_tests;
 #[cfg(test)]
 mod rewrite_manifests_tests;
@@ -142,6 +147,8 @@ mod table_tests;
 mod tests;
 #[cfg(test)]
 mod type_golden_tests;
+#[cfg(test)]
+mod validate_prop_tests;
 #[cfg(test)]
 mod validate_tests;
 #[cfg(test)]

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `CALL cat.system.rewrite_data_files(table => ..)` on an Iceberg table (design
 //! `P3-T027-36e-maintenance.md` §4.3): the table plans its file groups
-//! ([`RowLevelTable::plan_rewrite`]) and each group is one commit, run as a row-level rewrite of
-//! the group's files, rows unchanged, through the table's
+//! ([`RowLevelTable::plan_rewrite`]) and each group is a row-level rewrite of the group's files,
+//! rows unchanged, through the table's
 //! [`group_rewriter`](RowLevelTable::group_rewriter) at the group's output size ceiling.
 //!
-//! Each group reads a fresh snapshot of the table (the previous group's commit is its base).
+//! Every group reads the snapshot the plan was made on and stages its files in the table's
+//! [`RewriteBatch`](krishiv_exec::planner::RewriteBatch); [`run_rewrite`] decides when they are
+//! committed: all at once, or in parts with `partial-progress.enabled`.
 //!
 //! A group whose rows have an order ([`RowLevelTable::rewrite_order`]: the `sort` strategy, or
 //! bin-packing on a table that declares a sort order) is read through a global sort, the engine's
@@ -13,8 +15,7 @@
 //! ranges do not overlap. `where` picks whole files by partition and metrics and never drops a
 //! row ([`Session::rewrite_filter`]).
 //!
-//! Not here yet: z-orders, `branch`, partial progress and `remove-dangling-deletes` (refused or
-//! ignored by name).
+//! Not here yet: `branch` (refused by name).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -22,14 +23,16 @@ use std::sync::Arc;
 use arrow_array::{ArrayRef, Int64Array, RecordBatch};
 use arrow_schema::{DataType as ArrowType, Field, Schema};
 use futures::StreamExt;
+use futures::future::BoxFuture;
 use krishiv_common::error::{
     KrishivError, KrishivIcebergProcedureArgument, KrishivUnsupportedFeature,
 };
 use krishiv_exec::physical::TableWriteRequest;
 use krishiv_exec::planner::{
-    REWRITE_GROUP_OPTION, REWRITE_SORT_ORDER_OPTION, REWRITE_WRITE_MAX_OPTION, RewriteGroup,
-    RewriteKey, RewriteOrder, RowLevelOperation, RowLevelTable, RowLevelWrite,
-    TableProviderResolver as _, exact_pushdown,
+    REWRITE_GROUP_OPTION, REWRITE_SORT_ORDER_OPTION, REWRITE_STARTING_SEQUENCE_OPTION,
+    REWRITE_WRITE_MAX_OPTION, RewriteGroup, RewriteKey, RewriteOrder, RewriteOrderRequest,
+    RowLevelOperation, RowLevelTable, RowLevelWrite, TableProviderResolver as _, exact_pushdown,
+    run_rewrite,
 };
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
 use krishiv_io::PushdownExpr;
@@ -37,7 +40,7 @@ use krishiv_plan::analyzer::TableColumn;
 use krishiv_plan::{LogicalPlan, PlanNode};
 use krishiv_types::DataType;
 
-use super::rewrite_scan::{GroupTarget, KeyColumn, key_name};
+use super::rewrite_scan::{GroupTable, GroupTarget, KeyColumn, key_name};
 use super::{first_scan, ident};
 use crate::session::{Session, internal};
 
@@ -129,7 +132,12 @@ impl Session {
     /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for text that does not parse or resolve and for a
     /// filter with a part no file metadata answers (a function, a UDF, arithmetic);
     /// `KRISHIV_UNSUPPORTED_FEATURE` for a subquery.
-    async fn rewrite_filter(&self, quoted: &str, text: &str) -> Result<PushdownExpr, KrishivError> {
+    async fn rewrite_filter(
+        &self,
+        quoted: &str,
+        procedure: &str,
+        text: &str,
+    ) -> Result<PushdownExpr, KrishivError> {
         let bad = |message: String| -> KrishivError {
             KrishivIcebergProcedureArgument { message }.into()
         };
@@ -143,7 +151,7 @@ impl Session {
             .map_err(|_| unparsed())?;
         let subquery = || -> KrishivError {
             KrishivUnsupportedFeature {
-                feature: "rewrite_data_files with a subquery in where".to_owned(),
+                feature: format!("{procedure} with a subquery in where"),
             }
             .into()
         };
@@ -199,10 +207,12 @@ impl Session {
         }))
     }
 
-    /// The row-level table of `quoted` and its columns, read at the table's current snapshot.
-    async fn rewrite_target(
+    /// The row-level table of `quoted` and its columns, read at the table's current snapshot, for
+    /// the procedure `procedure`.
+    pub(super) async fn rewrite_target(
         &self,
         quoted: &str,
+        procedure: &str,
     ) -> Result<(Arc<dyn RowLevelTable>, Vec<TableColumn>), KrishivError> {
         let plain = self.for_rewrite();
         let probe = plain
@@ -215,7 +225,7 @@ impl Session {
         let table = provider
             .row_level(RowLevelOperation::Delete)
             .ok_or_else(|| KrishivUnsupportedFeature {
-                feature: "rewrite_data_files on a table that is not an Iceberg table".to_owned(),
+                feature: format!("{procedure} on a table that is not an Iceberg table"),
             })?;
         let columns = probe
             .analyzed
@@ -232,9 +242,23 @@ impl Session {
         Ok((table, columns))
     }
 
+    /// The `where` of the Iceberg procedure `procedure` on the table `quoted`, for a procedure that
+    /// runs in the connector. A table that cannot be read is its own error, not one of the text.
+    pub(crate) async fn procedure_filter(
+        &self,
+        quoted: &str,
+        procedure: &str,
+        text: &str,
+    ) -> Result<PushdownExpr, KrishivError> {
+        self.for_rewrite()
+            .analyze_variable_query(&format!("SELECT * FROM {quoted}"))
+            .await?;
+        self.rewrite_filter(quoted, procedure, text).await
+    }
+
     /// Runs the call on the table `quoted` (`name` in messages): plans the groups once, then
-    /// commits each over a fresh snapshot. The arguments are checked in Java's order: strategy,
-    /// `sort_order`, `where`, options.
+    /// commits them as the table's batch says ([`run_rewrite`]). The arguments are checked in
+    /// Java's order: strategy, `sort_order`, `where`, options.
     pub(crate) async fn run_rewrite_data_files(
         &self,
         quoted: &str,
@@ -242,41 +266,56 @@ impl Session {
         args: &RewriteArgs,
     ) -> Result<RecordBatch, KrishivError> {
         refuse_unsupported(args)?;
-        let (table, _) = self.rewrite_target(quoted).await?;
-        let order =
-            table.rewrite_order(name, args.strategy.as_deref(), args.sort_order.as_deref())?;
+        let (table, columns) = self.rewrite_target(quoted, "rewrite_data_files").await?;
+        let order = table.rewrite_order(&RewriteOrderRequest {
+            table: name,
+            strategy: args.strategy.as_deref(),
+            sort_order: args.sort_order.as_deref(),
+            options: &args.options,
+            case_sensitive: self.query_env().analysis.conf.case_sensitive,
+        })?;
         let filter = match &args.filter {
-            Some(text) => Some(self.rewrite_filter(quoted, text).await?),
+            Some(text) => Some(
+                self.rewrite_filter(quoted, "rewrite_data_files", text)
+                    .await?,
+            ),
             None => None,
         };
         let groups = table.plan_rewrite(&args.options, &order, filter.as_ref())?;
-        let before = i64::try_from(table.live_data_files()?).unwrap_or(i64::MAX);
-        let (mut rewritten, mut bytes) = (0_i64, 0_i64);
-        for group in &groups {
-            // The previous group's commit is this group's base.
-            let (table, columns) = self.rewrite_target(quoted).await?;
-            self.rewrite_group(&table, quoted, &columns, group, &order)
-                .await?;
-            rewritten += i64::try_from(group.files.len()).unwrap_or(i64::MAX);
-            bytes += group.input_bytes;
-        }
+        let batch = table.rewrite_batch(&args.options)?;
+        let (columns, order, planned) = (&columns, &order, &groups);
+        // Every group reads the snapshot the plan was made on.
+        let run = |i: usize| -> BoxFuture<'_, Result<(), KrishivError>> {
+            let target: Arc<dyn RowLevelTable> = Arc::new(GroupTable {
+                table: Arc::clone(&table),
+                batch: Arc::clone(&batch),
+                group: i,
+            });
+            Box::pin(async move {
+                let group = planned
+                    .get(i)
+                    .ok_or_else(|| internal(format!("rewrite group {i} was not planned")))?;
+                self.rewrite_group(&target, quoted, columns, group, order, &args.options)
+                    .await
+            })
+        };
+        let check = || crate::action::current_error().map_or(Ok(()), Err);
+        let outcome = run_rewrite(batch.as_ref(), planned, run, check).await;
+        // A failed call may have committed some of its groups.
         self.refresh_files();
-        let after = if groups.is_empty() {
-            before
-        } else {
-            let (table, _) = self.rewrite_target(quoted).await?;
-            i64::try_from(table.live_data_files()?).unwrap_or(i64::MAX)
-        };
-        // Files after, less files before, plus the files the groups replaced.
-        let added = if groups.is_empty() {
-            0
-        } else {
-            (after - before + rewritten).max(0)
-        };
-        result_row([rewritten, added, bytes, 0, 0])
+        let outcome = outcome?;
+        let count = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+        result_row([
+            count(outcome.rewritten_files),
+            count(outcome.added_files),
+            outcome.rewritten_bytes,
+            count(outcome.failed_files),
+            count(outcome.removed_delete_files),
+        ])
     }
 
-    /// One group: its files read as they are, written at the group's size ceiling in one commit.
+    /// One group: its files read as they are, written at the group's size ceiling and staged in
+    /// the batch.
     async fn rewrite_group(
         &self,
         table: &Arc<dyn RowLevelTable>,
@@ -284,6 +323,7 @@ impl Session {
         columns: &[TableColumn],
         group: &RewriteGroup,
         order: &RewriteOrder,
+        options: &BTreeMap<String, String>,
     ) -> Result<(), KrishivError> {
         let mut with_row_id = columns.to_vec();
         with_row_id.push(TableColumn {
@@ -316,7 +356,7 @@ impl Session {
         }
         let mut computed = Vec::new();
         for (i, key) in keys.iter().enumerate() {
-            if let (Some(transform), Some(source)) = (&key.transform, key.column.first()) {
+            if let Some(transform) = &key.transform {
                 with_row_id.push(TableColumn {
                     name: key_name(i),
                     data_type: transform.data_type(),
@@ -325,7 +365,11 @@ impl Session {
                 });
                 computed.push(KeyColumn {
                     name: key_name(i),
-                    source: source.clone(),
+                    sources: key
+                        .columns
+                        .iter()
+                        .filter_map(|c| c.first().cloned())
+                        .collect(),
                     transform: Arc::clone(transform),
                 });
             }
@@ -357,7 +401,7 @@ impl Session {
             let mut path = of_t(&key_name(i));
             if key.transform.is_none() {
                 path.truncate(1);
-                path.extend(key.column.iter().cloned());
+                path.extend(key.columns.iter().flatten().cloned());
             }
             select.push(named(&path, &key_name(i))?);
         }
@@ -401,6 +445,11 @@ impl Session {
                 REWRITE_SORT_ORDER_OPTION.to_owned(),
                 order.sort_order_id.to_string(),
             );
+        }
+        if let Some(v) = options.get("use-starting-sequence-number") {
+            request
+                .options
+                .insert(REWRITE_STARTING_SEQUENCE_OPTION.to_owned(), v.clone());
         }
         let plan =
             physical.map(|p| p.into_table_write(target, TableWriteRequest::RowLevel(request)));

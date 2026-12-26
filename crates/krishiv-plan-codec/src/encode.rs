@@ -36,7 +36,7 @@ use crate::error::{CodecError, Result};
 use crate::features::arrow_type_is_nested;
 use crate::features::{Feature, legacy_level, plan_features};
 use crate::proto as pb;
-use crate::write_base::{encode_base, encode_read};
+use crate::write_base::{bound_columns, encode_base, encode_read};
 use crate::{EPOCH, FORMAT_VERSION};
 
 /// Encodes `plan` as `krishiv.plan.v1` bytes. Deterministic: the same plan
@@ -858,16 +858,19 @@ impl Encoder {
                 write_id: r.write_id.clone(),
                 base: encode_base(&r.base)?,
                 read: encode_read(r.read.as_ref(), |f| self.expr(f))?,
+                conflict_filter: r
+                    .conflict_filter
+                    .as_ref()
+                    .map(|f| self.expr(f))
+                    .transpose()?,
+                conflict_columns: bound_columns(&r.conflict_columns, &self.nested)?,
             }),
         };
         Ok(pb::TableWriteNode {
             input: self.node_index(input)?,
             table: Some(pb::TableRef {
                 source: Some(read_source(source, &self.nested)?),
-                output: output
-                    .iter()
-                    .map(|c| bound_column(c, &self.nested))
-                    .collect::<Result<_>>()?,
+                output: bound_columns(output, &self.nested)?,
                 version: version.map(|v| v.0),
             }),
             request: Some(request),
@@ -1132,7 +1135,7 @@ fn origin(o: Origin) -> Option<pb::Origin> {
     })
 }
 
-fn bound_column(c: &BoundColumn, nested: &Cell<bool>) -> Result<pb::BoundColumn> {
+pub(crate) fn bound_column(c: &BoundColumn, nested: &Cell<bool>) -> Result<pb::BoundColumn> {
     Ok(pb::BoundColumn {
         id: c.id.0,
         name: c.name.clone(),

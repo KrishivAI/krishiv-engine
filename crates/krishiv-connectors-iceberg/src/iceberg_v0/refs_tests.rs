@@ -32,20 +32,22 @@ use super::scan::snapshot_refs;
 const UUID: &str = "9c12d441-03fe-4693-9a96-a0705ddf69c1";
 
 /// What a request meets before it is checked.
-enum Before {
+pub(super) enum Before {
     /// Another writer's ref updates land first.
     Other(Vec<TableUpdate>),
     /// The answer says nothing.
     Unknown,
     /// A conflict with a commit the table no longer shows.
     Refused,
+    /// Another writer's updates land, then a conflict with them.
+    RefusedAfter(Vec<TableUpdate>),
     /// The request applies, but its duplicate answers a conflict.
     Duplicated,
     /// Another table takes the name.
     Replaced,
 }
 
-struct Memory {
+pub(super) struct Memory {
     meta: Mutex<TableMetadata>,
     script: Mutex<VecDeque<Before>>,
     requests: Mutex<u32>,
@@ -55,7 +57,7 @@ struct Memory {
 }
 
 impl Memory {
-    fn new(meta: TableMetadata) -> Self {
+    pub(super) fn new(meta: TableMetadata) -> Self {
         Self {
             meta: Mutex::new(meta),
             script: Mutex::default(),
@@ -65,12 +67,12 @@ impl Memory {
         }
     }
 
-    fn then(self, before: Before) -> Self {
+    pub(super) fn then(self, before: Before) -> Self {
         self.script.lock().unwrap().push_back(before);
         self
     }
 
-    fn metadata(&self) -> TableMetadata {
+    pub(super) fn metadata(&self) -> TableMetadata {
         self.meta.lock().unwrap().clone()
     }
 
@@ -84,7 +86,7 @@ impl Memory {
             .collect()
     }
 
-    fn requests(&self) -> u32 {
+    pub(super) fn requests(&self) -> u32 {
         *self.requests.lock().unwrap()
     }
 }
@@ -121,6 +123,10 @@ impl CommitTable for Memory {
             Some(Before::Other(other)) => *meta = updated(&meta, other),
             Some(Before::Unknown) => return CommitOutcome::Unknown("a reset".to_owned()),
             Some(Before::Refused) => return CommitOutcome::Conflict { stale: true },
+            Some(Before::RefusedAfter(other)) => {
+                *meta = updated(&meta, other);
+                return CommitOutcome::Conflict { stale: false };
+            }
             Some(Before::Duplicated) => {
                 *meta = updated(&meta, updates);
                 return CommitOutcome::Conflict { stale: false };
@@ -144,7 +150,7 @@ impl CommitTable for Memory {
 }
 
 /// A table with snapshots `(id, parent)`, snapshot `n` made at `n * 1000` ms, and `refs`.
-fn table(snapshots: &[(i64, Option<i64>)], refs: Value) -> TableMetadata {
+pub(super) fn table(snapshots: &[(i64, Option<i64>)], refs: Value) -> TableMetadata {
     let list: Vec<Value> = snapshots
         .iter()
         .map(|(id, parent)| {
@@ -191,7 +197,7 @@ fn table(snapshots: &[(i64, Option<i64>)], refs: Value) -> TableMetadata {
     serde_json::from_value(meta).unwrap()
 }
 
-fn branch(id: i64) -> Value {
+pub(super) fn branch(id: i64) -> Value {
     json!({"snapshot-id": id, "type": "branch"})
 }
 
