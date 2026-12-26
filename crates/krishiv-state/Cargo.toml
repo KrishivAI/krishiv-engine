@@ -15,19 +15,27 @@ workspace = true
 # The SlateDB backend (ADR 0019). On by default so this crate's own tests and benches run it; dependents take
 # `default-features = false` until a binary needs durable state, so the CLI and wheels do not link SlateDB before then.
 default = ["slatedb"]
-slatedb = ["dep:slatedb", "dep:object_store", "dep:tokio", "dep:uuid"]
+slatedb = ["dep:krishiv-store", "dep:slatedb", "dep:object_store", "dep:tokio", "dep:uuid"]
+# `StateStore::for_tests` (a backend over any object store: in-memory, fault-injecting) and
+# `SlateDbBackend::with_simulation` (its clock and seed). Never on in a product build.
+test-store = ["slatedb", "dep:chrono", "dep:slatedb-common", "tokio/time"]
 
 [dependencies]
 bytes.workspace = true
+chrono = { workspace = true, optional = true }
 futures = { workspace = true, features = ["alloc"] }
 krishiv-common = { path = "../krishiv-common" }
 krishiv-kernels = { path = "../krishiv-kernels" }
+# The store builder for remote checkpoint locations (its `cloud` feature stays off here).
+krishiv-store = { path = "../krishiv-store", optional = true }
 krishiv-types = { path = "../krishiv-types" }
 object_store = { workspace = true, optional = true, features = ["fs"] }
+serde = { workspace = true, features = ["derive"] }
 # `moka`: the block cache (`krishiv.state.blockCacheBytes`; not `foyer`, whose foyer-common pulls the unmaintained
 # bincode 1 and whose foyer-intrusive-collections declares no SPDX license); `wal_disable`: instances run with the WAL off
 # (a flush writes L0 SSTs, `commit_epoch` makes them durable).
 slatedb = { workspace = true, optional = true, features = ["moka", "wal_disable"] }
+slatedb-common = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["rt"] }
 uuid = { workspace = true, optional = true, features = ["v4"] }
 
@@ -35,6 +43,8 @@ uuid = { workspace = true, optional = true, features = ["v4"] }
 async-trait.workspace = true
 criterion.workspace = true
 futures = { workspace = true, features = ["executor"] }
+# This crate's own tests and bench need the test constructor of `StateStore`.
+krishiv-state = { path = ".", default-features = false, features = ["test-store"] }
 proptest = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 
@@ -43,4 +53,19 @@ name = "state_get"
 harness = false
 # Not under CodSpeed (it skips targets with required features): SlateDB reads run background tasks that an
 # instruction count does not measure well. Numbers come from a quiet box, `cargo bench -p krishiv-state`.
+required-features = ["test-store"]
+
+[[bench]]
+name = "state_idle"
+harness = false
+required-features = ["test-store"]
+
+[[bench]]
+name = "state_soak"
+harness = false
+# The DS-3 soak (P4-E05-01 step B): hours long, run by hand with `--out`.
+required-features = ["test-store"]
+
+[[test]]
+name = "soak_support"
 required-features = ["slatedb"]

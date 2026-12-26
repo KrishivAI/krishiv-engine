@@ -86,9 +86,14 @@ def empty_first_batch(spark: SparkSession, root: Path) -> dict:
         rows: Rows = {}
         df = spark.readStream.format("socket").option("host", "127.0.0.1").option("port", port).load()
         query = start(df, root / "checkpoint", rows)
-        time.sleep(15)
-        if query.exception() is not None:
-            raise RuntimeError(str(query.exception()))
+        committed = root / "checkpoint" / "commits" / "0"
+        deadline = time.monotonic() + 60
+        while not committed.exists():
+            if query.exception() is not None:
+                raise RuntimeError(str(query.exception()))
+            if time.monotonic() > deadline:
+                raise RuntimeError("the first batch did not commit within 60 s")
+            time.sleep(0.1)
         query.stop()
     return {**read_log(root / "checkpoint"), "rows": rows}
 

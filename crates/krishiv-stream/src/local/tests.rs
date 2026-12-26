@@ -6,24 +6,31 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use arrow_array::{Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
+use krishiv_exec::exchange::stream::InputState;
 use krishiv_exec::{
     ExecConfig, ExecutorConfig, LocalState, Operator, OperatorId, OperatorOutput, TaskContext,
     TokioExecutor, WorkloadClass,
 };
 use krishiv_memory::{MemoryConfig, SystemClock, TreePool};
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::SourceEntry;
+use krishiv_types::stream::{SourceEntry, WatermarkId};
 
 use super::*;
 use crate::coordinator::cut::NoDataRule;
 use crate::coordinator::run::{EpochBatchedLoop, EpochOutcome, LoopConfig};
 use crate::coordinator::store::MemoryCheckpointStore;
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
+use crate::log_entry::{EntryBody, EntryHeader, decode_entry, entry_path};
+use crate::released::ReleasedThrough;
+use crate::sink::TxnPayload;
 use crate::sinks::foreach::ForeachBatchSink;
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 use crate::sources::memory::MemorySource;
 
 const WRITER: WriterId = WriterId([3; 16]);
+
+/// The slot of the start entry these loops follow; none is written.
+const START_SLOT: u64 = 1;
 
 fn schema() -> SchemaRef {
     Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, false)]))
@@ -140,6 +147,11 @@ impl Setup {
     ) -> Result<LocalIo, KrishivError> {
         LocalQuery {
             source: Arc::clone(&self.source) as Arc<dyn StreamSource>,
+            ledger: SinkLedger::empty(
+                QueryId(7),
+                1,
+                BTreeMap::from([(sink_id(), Arc::clone(&sink))]),
+            ),
             sink,
             sink_id: sink_id(),
             tasks,
@@ -188,18 +200,23 @@ pub(crate) fn new_loop(io: &LocalIo) -> EpochBatchedLoop<'_> {
         io,
         LoopConfig {
             generation: 1,
+            start_slot: START_SLOT,
+            start_header: EntryHeader::start(None, None, 1),
             writer: WRITER,
             sources: vec![SourceEntry {
                 id: SourceId(0),
                 name: None,
             }],
             tasks: vec![task_id(0), task_id(1)],
+            aligned_tasks: Vec::new(),
             limit: ReadLimit::All,
             conf: BTreeMap::new(),
             commit_every: 1,
             close_timeout: Duration::from_secs(10),
-            previous_tasks: Vec::new(),
+            previous: None,
             cancel_grace_period: Duration::from_secs(30),
+            released: ReleasedThrough::default(),
+            destructive_hold_back: false,
         },
         WatermarkTracker::epoch_batched(MultipleWatermarkPolicy::Min, BTreeMap::new()),
         NoDataRule::new(true, false),
@@ -208,8 +225,15 @@ pub(crate) fn new_loop(io: &LocalIo) -> EpochBatchedLoop<'_> {
 }
 
 fn manifest(setup: &Setup, epoch: u64) -> Manifest {
-    let bytes = setup.store.get(&Manifest::path(EpochId(epoch))).unwrap();
-    Manifest::decode(&bytes).unwrap()
+    // Every epoch of these loops ends in a checkpoint, and the first one follows the start.
+    let bytes = setup
+        .store
+        .get(&entry_path(START_SLOT + 1 + epoch))
+        .unwrap();
+    match decode_entry(&bytes).unwrap().body.unwrap() {
+        EntryBody::Checkpoint(manifest) => *manifest,
+        other => panic!("not a checkpoint: {other:?}"),
+    }
 }
 
 #[tokio::test]
@@ -282,7 +306,7 @@ fn batch_sink(setup: &Setup, fail: bool, calls: &Arc<AtomicUsize>) -> Arc<dyn St
         Arc::new(move |_epoch, batches: &[RecordBatch]| {
             calls.fetch_add(1, Ordering::SeqCst);
             assert_eq!(values(batches), vec![1, 2]);
-            assert!(store.get(&Manifest::path(EpochId(0))).is_none());
+            assert!(store.get(&entry_path(START_SLOT + 1)).is_none());
             if fail {
                 Err("the function failed".to_owned())
             } else {
@@ -304,7 +328,7 @@ async fn a_failed_foreach_batch_leaves_no_manifest() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     // The record stays, so a restart replays the same rows under the same id.
     assert_eq!(setup.store.list("epochs/").await.unwrap().len(), 1);
-    assert!(setup.store.list("manifests/").await.unwrap().is_empty());
+    assert!(setup.store.list("log/").await.unwrap().is_empty());
     assert!(setup.store.list("commits/").await.unwrap().is_empty());
     assert_eq!(lock(&io.writer.state).committed_through, None);
 }
@@ -323,87 +347,6 @@ async fn foreach_batch_runs_once_and_before_the_manifest() {
     let state = lock(&io.writer.state);
     assert_eq!(state.committed_through, Some(EpochId(0)));
     assert!(state.open.is_empty());
-}
-
-/// Records the commits it gets.
-#[derive(Debug, Default)]
-struct CommitLog(Mutex<Vec<StreamCommit>>);
-
-impl StreamSink for CommitLog {
-    fn delivery(&self) -> Delivery {
-        Delivery::ExactlyOnce
-    }
-
-    fn writer(&self, _: &StreamTaskContext) -> Result<Box<dyn StreamSinkWriter>, KrishivError> {
-        Ok(Box::new(NoWriter))
-    }
-
-    fn commit(
-        &self,
-        key: StreamCommit,
-        _: Vec<PreparedTxn>,
-    ) -> BoxFuture<'_, Result<StreamCommitOutcome, KrishivError>> {
-        lock(&self.0).push(key);
-        Box::pin(async { Ok(StreamCommitOutcome::Committed) })
-    }
-
-    fn recover<'a>(
-        &'a self,
-        _: QueryId,
-        _: &'a SinkId,
-        _: u32,
-        _: Option<EpochId>,
-        _: Option<(u32, EpochId)>,
-        _: &'a [PreparedTxn],
-    ) -> BoxFuture<'a, Result<(), KrishivError>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn abort<'a>(
-        &'a self,
-        _: QueryId,
-        _: &'a SinkId,
-        _: Vec<PreparedTxn>,
-    ) -> BoxFuture<'a, Result<(), KrishivError>> {
-        Box::pin(async { Ok(()) })
-    }
-}
-
-/// The writer of a sink no test writes to.
-struct NoWriter;
-
-impl StreamSinkWriter for NoWriter {
-    fn write<'a>(&'a mut self, _: &'a Batch) -> BoxFuture<'a, Result<(), KrishivError>> {
-        Box::pin(async { Err(internal("no rows expected".to_owned())) })
-    }
-
-    fn prepare(&mut self, _: EpochId) -> BoxFuture<'_, Result<PreparedTxn, KrishivError>> {
-        Box::pin(async { Err(internal("no barrier expected".to_owned())) })
-    }
-}
-
-#[tokio::test]
-async fn a_commit_up_to_the_restored_manifest_is_a_recovered_one() {
-    let mut setup = Setup::new();
-    setup.start.restored = Some(EpochId(1));
-    setup.start.committed_through = Some(EpochId(0));
-    let sink = Arc::new(CommitLog::default());
-    let io = setup
-        .start(Arc::clone(&sink) as Arc<dyn StreamSink>)
-        .unwrap();
-    io.writer().commit(EpochId(1)).await.unwrap();
-    io.writer().commit(EpochId(2)).await.unwrap();
-    let commits: Vec<_> = lock(&sink.0)
-        .iter()
-        .map(|k| (k.c, k.committed_through, k.recovered))
-        .collect();
-    assert_eq!(
-        commits,
-        vec![
-            (EpochId(1), Some(EpochId(0)), true),
-            (EpochId(2), Some(EpochId(1)), false),
-        ]
-    );
 }
 
 #[tokio::test]
@@ -429,6 +372,10 @@ async fn another_source_or_an_unknown_task_is_refused() {
     let io = setup.start(Arc::new(sink)).unwrap();
     assert!(io.splits(SourceId(9)).await.is_err());
     assert!(!io.supports_available_now(SourceId(9)));
+    assert!(!io.committed_is_destructive(SourceId(9)));
+    let nothing = Offsets::new();
+    let given = io.source_committed(SourceId(9), EpochId(0), &nothing).await;
+    assert!(given.is_err());
     assert!(io.send(task_id(5), SourceControl::End).await.is_err());
     let bad = io.remember_record("epochs/0.json", b"{}");
     assert!(bad.is_err());
@@ -452,6 +399,7 @@ fn an_ack_with_state_the_manifest_would_lose_is_refused() {
         rows_out: 0,
     };
     assert!(check_ack(&ack).is_ok());
+    // The sink ledger keeps what an exactly-once sink staged.
     ack.prepared.push(PreparedTxn {
         sink_id: sink_id(),
         epoch: EpochId(0),
@@ -460,6 +408,8 @@ fn an_ack_with_state_the_manifest_would_lose_is_refused() {
         has_file_actions: false,
         payload: TxnPayload::Staged(Arc::from("staged/0")),
     });
+    assert!(check_ack(&ack).is_ok());
+    ack.watermarks.push((WatermarkId(0), 5, InputState::Active));
     let error = check_ack(&ack).unwrap_err().to_string();
-    assert!(error.contains("staged sink transaction"), "{error}");
+    assert!(error.contains("watermarks"), "{error}");
 }

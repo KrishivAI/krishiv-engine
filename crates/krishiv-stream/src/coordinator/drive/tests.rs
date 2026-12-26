@@ -26,6 +26,8 @@ struct Env {
     /// The first epoch, counted from 1, that is refused.
     refuse_from: Option<u32>,
     asked: AtomicU32,
+    /// Milliseconds the clock moves on after each reading.
+    creep_ms: i64,
 }
 
 impl DriverEnv for Env {
@@ -44,7 +46,7 @@ impl DriverEnv for Env {
     }
 
     fn now_ms(&self) -> i64 {
-        self.now.load(Ordering::SeqCst)
+        self.now.fetch_add(self.creep_ms, Ordering::SeqCst)
     }
 
     fn sleep_until(&self, at_ms: i64) -> BoxFuture<'_, ()> {
@@ -115,6 +117,11 @@ struct Script {
     wrapped_asked: Vec<BTreeSet<SourceId>>,
     /// How many times the run closed its lake-commit group.
     closes: u32,
+    /// A `Stop` is read during the step with this index.
+    stop_at: Option<usize>,
+    stops: u32,
+    /// The run is recovering from a fall-back until this many steps have run.
+    recovering_for: usize,
 }
 
 impl Script {
@@ -129,6 +136,9 @@ impl Script {
             bounds: Vec::new(),
             wrapped_asked: Vec::new(),
             closes: 0,
+            stop_at: None,
+            stops: 0,
+            recovering_for: 0,
         }
     }
 }
@@ -160,6 +170,10 @@ impl EpochRunner for Script {
         self.replay
     }
 
+    fn is_recovering(&self) -> bool {
+        self.at < self.recovering_for
+    }
+
     fn set_bound(&mut self, bound: CutBound) {
         self.bounds.push(bound);
     }
@@ -167,9 +181,9 @@ impl EpochRunner for Script {
     fn available_now_targets<'a>(
         &'a mut self,
         wrapped: &'a BTreeSet<SourceId>,
-    ) -> LocalBoxFuture<'a, Result<Offsets, KrishivError>> {
+    ) -> LocalBoxFuture<'a, Result<Option<Offsets>, KrishivError>> {
         self.wrapped_asked.push(wrapped.clone());
-        std::future::ready(Ok(Offsets::new())).boxed_local()
+        std::future::ready(Ok(Some(Offsets::new()))).boxed_local()
     }
 
     fn next_epoch(&self) -> EpochId {
@@ -189,6 +203,15 @@ impl EpochRunner for Script {
     fn close_group(&mut self) -> LocalBoxFuture<'_, Result<Option<()>, KrishivError>> {
         self.closes += 1;
         std::future::ready(Ok(Some(()))).boxed_local()
+    }
+
+    fn stop_requested(&self) -> bool {
+        self.stop_at.is_some_and(|at| self.at > at)
+    }
+
+    fn stop(&mut self) -> LocalBoxFuture<'_, Result<EpochOutcome, KrishivError>> {
+        self.stops += 1;
+        std::future::ready(Ok(EpochOutcome::Stopped)).boxed_local()
     }
 }
 
@@ -235,6 +258,18 @@ fn t1_epochs_start_on_the_wall_clock_grid() {
     assert_eq!(end, Some(DriveEnd::Cancelled));
     assert_eq!(script.starts_ms, [3_000, 10_000, 20_000]);
     assert!(env.warns().is_empty());
+}
+
+/// A clock that crosses a grid point while the epoch starts gives no grid interval two epochs: the
+/// epoch's start and its place on the grid are one reading.
+#[test]
+fn a_grid_point_crossed_as_an_epoch_starts_gets_one_epoch() {
+    let mut env = Env::at(9_999);
+    env.creep_ms = 1;
+    let mut script = Script::new(&env, vec![Step::Ran(0); 3]);
+    run(every(10_000), DriverConf::default(), &[], &mut script, &env);
+    let slots: Vec<i64> = script.starts_ms.iter().map(|ms| ms / 10_000).collect();
+    assert_eq!(slots, [0, 1, 2], "{:?}", script.starts_ms);
 }
 
 /// T2 (GOLD-S `11.warn`): a 25 s epoch with x = 10 s starts the next at once, warns once with
@@ -325,6 +360,27 @@ fn t4_once_after_an_undurable_record_runs_only_that_record() {
                 .to_owned()
         ]
     );
+    assert_eq!(script.closes, 1);
+}
+
+/// After a fall-back a `Once` run does not end on a replayed record: it goes on until the epoch
+/// that takes the first checkpoint past the skipped ones has run, with all data in its cut.
+#[test]
+fn t4_once_after_a_fall_back_runs_until_it_has_recovered() {
+    let env = Env::at(0);
+    let mut script = Script::new(&env, vec![Step::Ran(5), Step::Ran(5), Step::Ran(5)]);
+    script.replay = true;
+    script.recovering_for = 2;
+    let end = run(
+        Profile::Triggered(TriggeredKind::Once),
+        DriverConf::default(),
+        &[source(0, true, Some("MaxFiles: 1"))],
+        &mut script,
+        &env,
+    );
+    assert_eq!(end, Some(DriveEnd::Terminated));
+    assert_eq!(script.starts_ms.len(), 2);
+    assert_eq!(script.bounds, vec![CutBound::All]);
     assert_eq!(script.closes, 1);
 }
 
@@ -455,6 +511,25 @@ fn a_cancel_ends_every_profile() {
         let mut script = Script::new(&env, vec![Step::Cancelled]);
         let end = run(profile, DriverConf::default(), &[], &mut script, &env);
         assert_eq!(end, Some(DriveEnd::Cancelled), "{profile:?}");
+    }
+}
+
+/// A `Stop` read during an epoch or a tick with no data: no later epoch runs, and the loop is
+/// stopped once.
+#[test]
+fn a_stop_ends_the_run_after_the_step_that_read_it() {
+    let available_now = Profile::Triggered(TriggeredKind::AvailableNow);
+    for (profile, step) in [
+        (every(0), Step::Ran(0)),
+        (every(10_000), Step::NoData),
+        (available_now, Step::Ran(0)),
+    ] {
+        let env = Env::at(0);
+        let mut script = Script::new(&env, vec![Step::Ran(0), step, Step::Ran(0)]);
+        script.stop_at = Some(1);
+        let end = run(profile, DriverConf::default(), &[], &mut script, &env);
+        assert_eq!(end, Some(DriveEnd::Stopped));
+        assert_eq!((script.at, script.stops, script.closes), (2, 1, 0));
     }
 }
 

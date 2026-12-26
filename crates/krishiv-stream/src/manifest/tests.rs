@@ -185,7 +185,6 @@ fn round_trip() {
     assert!(text.contains(
         "\"engine_version\":\"0.4.0-test\",\"plan_features\":[\"limit_offset\",\"window\"]"
     ));
-    assert_eq!(Manifest::path(EpochId(12)), "manifests/12.json");
 }
 
 #[test]
@@ -402,14 +401,6 @@ fn sink_commit_groups_must_increase() {
             "groups must increase",
         );
     }
-}
-
-/// `sample()` at `epoch`, encoded as a manifest one format version newer than this build reads.
-pub(crate) fn newer_version_bytes(epoch: u64) -> Vec<u8> {
-    let mut m = sample();
-    m.epoch = EpochId(epoch);
-    let json = wire::ManifestJson::from_manifest(&m).unwrap();
-    crate::checkpoint_file::encode("manifest", MANIFEST_FORMAT_VERSION + 1, W, &json).unwrap()
 }
 
 /// Fable r1 nit 3: a state entry whose operator is not in `operators` does not decode, so the

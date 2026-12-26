@@ -208,6 +208,8 @@ icu_casemap = { version = "2.4", default-features = false }
 # State backend (ADR 0019, 0.18.1 per its 2026-12-10 update). Exact pins: a SlateDB minor changes its on-disk
 # format and API.
 slatedb = { version = "=0.18.1", default-features = false }
+# The clock trait of slatedb's builders, which slatedb does not re-export (krishiv-state `test-store`); same version as slatedb.
+slatedb-common = { version = "=0.18.1", default-features = false }
 # Lock-step pin: the connector uses `internal-api` items, which are unstable across
 # minors (P3-T021 design note section 7); a bump reviews the items listed in the
 # connector's crate docs.

@@ -210,6 +210,38 @@ jobs:
           path: ${{ runner.temp }}/diff
           retention-days: 30
 
+  # CHAOS-1: a streaming query in a child process, killed with SIGKILL at a random point of its epoch or restart, then
+  # restarted on the same directory; the committed sink files must equal the output computed without the engine. The
+  # crash sweep of the durable state (simulated store) runs from the same seed. A failure prints its replay line.
+  stream-kill:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - name: Seeds (from the date; the kill test's ranges do not overlap between nights)
+        run: |
+          echo "STATE_CRASH_SEED=$(date -u +%Y%m%d)" >> "$GITHUB_ENV"
+          echo "STREAM_KILL_SEED=$(( $(date -u +%s) / 86400 * 1000 ))" >> "$GITHUB_ENV"
+      - name: Kill test (1,000 random plans)
+        env:
+          STREAM_KILL_COUNT: "1000"
+        run: cargo test -p krishiv-sim --release --locked --test stream_kill -- --nocapture
+      - name: Crash sweep of the durable state
+        if: ${{ !cancelled() }}
+        run: cargo test -p krishiv-sim --release --locked --test state_crash_sweep -- --nocapture
+
   # P2-T151: Rust code reached through the Python API. The extension is built
   # under cargo-llvm-cov instrumentation, the Python tests run against it, and the
   # profile data is reported as lcov. Report only (Codecov is informational).
@@ -1008,7 +1040,7 @@ jobs:
 
   # A lost hosted runner is re-run once by its own workflow (rerun-lost-runners.yml).
   rerun-lost-runners:
-    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, nightly-result]
+    needs: [guard, all-features, differential, stream-kill, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, nightly-result]
     if: failure() && github.run_attempt == 1 && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1026,7 +1058,7 @@ jobs:
   # A run in which every heavy job was skipped (a guard that said no, a job `if:` that never matched) is red,
   # never a green run that tested nothing.
   nightly-result:
-    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture]
+    needs: [guard, all-features, differential, stream-kill, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture]
     if: always() && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5

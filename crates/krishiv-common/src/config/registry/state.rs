@@ -27,11 +27,11 @@ const fn startup(
 pub static STATE_MAX_INSTANCES_PER_WORKER: ConfigEntry = startup(
     "krishiv.state.maxInstancesPerWorker",
     ValueType::PositiveInt,
-    ConfigValue::Int(128),
+    ConfigValue::Int(1024),
     "Most state store instances one worker keeps open at once. A stateful streaming operator opens \
-     one instance per range of key groups it owns; above this cap, neighbouring ranges share an \
-     instance. Each open instance costs memory for its write buffer and a background task. Not \
-     used yet: read once stateful streaming operators run on the SlateDB backend.",
+     one instance per state and shuffle partition; a query that needs more instances than are \
+     free is refused when it starts. Each open instance costs memory for its write buffer and a \
+     background task.",
 );
 
 /// The write-buffer size at which a stateful operator flushes its state writes.

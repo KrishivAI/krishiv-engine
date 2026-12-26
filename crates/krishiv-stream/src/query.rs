@@ -3,8 +3,9 @@
 //! `run_query` is the only entry the session calls.
 //!
 //! The order is S0 §5.4's: the metadata file, the generation and the checks of
-//! [`recovery::start`], the sink's staged leftovers, the tasks, the open group of the restored
-//! manifest, the epochs that have a record but no manifest, then new epochs as the trigger says.
+//! [`recovery::start`], the open groups of the restored manifest ([`SinkLedger::open`]), the tasks,
+//! the epochs that have a record but no checkpoint, then new epochs as the trigger says. The sink's
+//! staged leftovers are cleaned at the first commit, when this generation has a checkpoint.
 //! Whatever ends the run after its generation began, `generations/<g>.end` records it.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,19 +23,21 @@ use crate::checkpoint_root::CheckpointRoot;
 use crate::coordinator::cadence::{self, Cadence};
 use crate::coordinator::cut::NoDataRule;
 use crate::coordinator::drive::{DriveEnd, DriverConf, DriverEnv, SourceFacts, drive};
-use crate::coordinator::retention::{ManifestState, Retention, min_epochs_to_retain};
+use crate::coordinator::retention::{Checkpoint, ManifestState, Retention, min_epochs_to_retain};
 use crate::coordinator::run::{EpochBatchedLoop, LoopConfig, Resume};
-use crate::coordinator::store::CheckpointStore;
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use crate::generation::{EndReason, GenerationEnd, VerifyDepth};
 use crate::local::{LocalCancel, LocalIo, LocalQuery, LocalStart, ManifestFacts};
+use crate::log_view::LogView;
 use crate::lower::{LoweredQuery, TaskRun};
 use crate::manifest::Manifest;
-use crate::marker::{decode_marker, marker_path};
 use crate::metadata::CheckpointMetadata;
 use crate::plan_check::{Matching, check_manifest_operators};
-use crate::record::{decode_record, pinned_conf};
-use crate::recovery::{StartChecks, StartConfig, Started, VerifyError, start};
+use crate::record::pinned_conf;
+use crate::recovery::{
+    PlanSinks, SinkLedger, StartChecks, StartConfig, Started, VerifyError, manifest_offsets, start,
+};
+use crate::released::ReleasedThrough;
 use crate::sink::StreamSink;
 use crate::source::ReadLimit;
 use crate::trigger::{Profile, StreamTrigger, TriggeredKind};
@@ -62,6 +65,14 @@ impl StartChecks for Stateless {
         _depth: VerifyDepth,
     ) -> Result<(), VerifyError> {
         Ok(())
+    }
+
+    fn check_fall_back(
+        &self,
+        _restored: &Manifest,
+        _cleaned_past: bool,
+    ) -> Result<(), KrishivError> {
+        Err(unsupported("falling back past a damaged checkpoint"))
     }
 }
 
@@ -150,7 +161,7 @@ pub async fn run_query<C: StartChecks + Sync>(
     let metadata = log.open_metadata(run.metadata).await?;
     // A start refused or failed in here has written its own end record.
     let started = start(&log, &run.start, checks).await?;
-    let result = run_generation(&run, writer, metadata, &started, profile, env, on_started).await;
+    let result = run_generation(&run, &log, metadata, &started, profile, env, on_started).await;
     let reason = match &result {
         Ok(_) => EndReason::Graceful,
         Err(e) => EndReason::Failed {
@@ -171,10 +182,10 @@ pub async fn run_query<C: StartChecks + Sync>(
     }
 }
 
-/// Everything after the generation is taken: restore, close the open group, replay, new epochs.
+/// Everything after the generation is taken: commit the open groups, restore, replay, new epochs.
 async fn run_generation(
     run: &QueryRun,
-    writer: WriterId,
+    log: &CheckpointLog,
     metadata: CheckpointMetadata,
     started: &Started,
     profile: Profile,
@@ -206,29 +217,36 @@ async fn run_generation(
             started.depth
         ));
     }
-    let stored = Stored::read(&run.root, restored.map(|m| m.epoch)).await?;
-    let replayed = stored.replayed(restored.map(|m| m.epoch));
+    let chain = &started.replay.chain;
+    let replayed = chain.first().copied().zip(chain.last().copied());
     for removed in &started.removed_sources {
         env.warn(&removed_source_warning(removed, replayed));
     }
-    let conf = stored.conf(&run.spark_line, &run.settings);
+    // The newest record's pinned settings win, as in Spark; a key it lacks takes the session's.
+    let newest = started.conf_record.as_ref().map(|stored| &stored.record);
+    let mut conf = pinned_conf(&run.spark_line, |key| run.settings.get(key).cloned());
+    if let Some(record) = newest {
+        conf.extend(record.conf.clone());
+    }
     // What the epochs run under: the session's settings with the checkpoint's pinned ones on top.
     let mut settings = run.settings.clone();
     settings.extend(conf.iter().map(|(k, v)| (k.clone(), v.clone())));
+    let cadence = Cadence::from_conf(
+        &settings,
+        cadence::Profile::EpochBatched {
+            trigger: match profile {
+                Profile::EpochBatched { interval } => interval,
+                _ => Duration::ZERO,
+            },
+        },
+    )?;
 
-    let start = local_start(restored, &run.sink_id);
-    // No task runs yet and no transaction of an older run is kept: this drops the rows that a
-    // failed run of the same sink object staged, before their epochs are replayed.
-    run.sink
-        .recover(
-            metadata.query_id,
-            &run.sink_id,
-            started.generation,
-            start.committed_through,
-            None,
-            &[],
-        )
-        .await?;
+    // S0 §5.4 step 4: the manifest's open epochs are committed before any new epoch.
+    let sinks = PlanSinks::from([(run.sink_id.clone(), Arc::clone(&run.sink))]);
+    let commit_every = Some(cadence.commit_every);
+    let ledger = SinkLedger::open(log, started, metadata.query_id, sinks, commit_every).await?;
+    let committed = ledger.committed();
+    let start = local_start(restored, &run.sink_id, committed);
 
     let tasks = run.lowered.tasks(
         &TaskRun {
@@ -253,44 +271,43 @@ async fn run_generation(
         manifest: ManifestFacts {
             query_id: metadata.query_id,
             generation: started.generation,
-            writer,
+            writer: log.writer(),
             key_group_hash: run.start.key_group_hash,
             key_groups: run.start.key_groups,
             key_group_ranges: run.key_group_ranges,
             next_operator_id: restored.map_or(0, |m| m.next_operator_id),
             plan_features: run.plan_features.clone(),
         },
+        ledger,
         start,
     }
     .start()?;
     on_started(io.canceller());
 
-    let cadence = Cadence::from_conf(
-        &settings,
-        cadence::Profile::EpochBatched {
-            trigger: match profile {
-                Profile::EpochBatched { interval } => interval,
-                _ => Duration::ZERO,
-            },
-        },
-    )?;
     let config = LoopConfig {
         generation: started.generation,
-        writer,
+        start_slot: started.start_slot,
+        start_header: started.start_header.clone(),
+        writer: log.writer(),
         sources: started.sources.clone(),
         tasks: task_ids,
+        aligned_tasks: Vec::new(),
         limit: run.limit.clone(),
         conf,
         commit_every: cadence.commit_every,
         close_timeout: cadence.close_timeout,
-        previous_tasks: Vec::new(),
+        previous: None,
         cancel_grace_period: cadence.cancel_grace_period,
+        released: ReleasedThrough::default(),
+        destructive_hold_back: run.start.destructive_hold_back,
     };
+    let retention = retention(log, &settings).await?;
+    let resume = resume(log, started, &io, committed).await?;
     let mut epochs = EpochBatchedLoop::new(
         &io,
         &io,
         config,
-        watermarks(&settings, stored.newest())?,
+        watermarks(&settings, newest)?,
         NoDataRule::new(
             no_data_batches(&settings),
             profile == Profile::Triggered(TriggeredKind::Once),
@@ -298,8 +315,8 @@ async fn run_generation(
         EpochId::FIRST,
     )
     .with_profile(profile.kind())
-    .with_retention(retention(run, writer, &settings).await?)
-    .resume(stored.resume(&io, restored)?)?;
+    .with_retention(retention)
+    .resume(resume)?;
 
     let result = run_epochs(&mut epochs, &io, run, profile, &settings, env).await;
     // A cancelled `foreachBatch` call still running keeps the query active, so a new start of it
@@ -308,7 +325,7 @@ async fn run_generation(
     result
 }
 
-/// Closes the restored group, drives the epochs and ends the tasks.
+/// Drives the epochs and ends the tasks.
 async fn run_epochs(
     epochs: &mut EpochBatchedLoop<'_>,
     io: &LocalIo,
@@ -317,13 +334,14 @@ async fn run_epochs(
     settings: &BTreeMap<String, String>,
     env: &dyn DriverEnv,
 ) -> Result<DriveEnd, KrishivError> {
-    // S0 §5.4 step 4: the manifest's open epochs are committed before any new epoch.
-    if epochs.close_group().await?.is_none() {
-        return Ok(DriveEnd::Cancelled);
-    }
     let driver = DriverConf::from_settings(settings)?;
     let sources = std::slice::from_ref(&run.source);
-    let end = drive(profile, driver, sources, epochs, env).await?;
+    let end = drive(profile, driver, sources, epochs, env).await;
+    // Also for a run that failed: what the sinks left stays there either way.
+    if let Some(left) = io.left_staged_warning() {
+        env.warn(&left);
+    }
+    let end = end?;
     if end == DriveEnd::Cancelled || epochs.close_group().await?.is_none() {
         return Ok(DriveEnd::Cancelled);
     }
@@ -358,147 +376,73 @@ fn removed_source_warning(removed: &SourceEntry, replayed: Option<(EpochId, Epoc
     )
 }
 
-/// The checkpoint files a restart continues from.
-struct Stored {
-    /// The records from the open group on, oldest first, with their file bytes.
-    records: Vec<(EpochRecord, Vec<u8>)>,
-    /// The newest closed group.
+/// What the loop continues from: the restored epoch's record, whose ends the next epoch starts at,
+/// then the records to replay. Those are not written again, so `io` is told their end offsets here.
+async fn resume(
+    log: &CheckpointLog,
+    started: &Started,
+    io: &LocalIo,
     committed: Option<EpochId>,
-    /// The groups above it whose marker file is damaged: committed again, their files left as they are.
-    damaged: Vec<EpochId>,
-}
-
-impl Stored {
-    async fn read(
-        store: &dyn CheckpointStore,
-        durable: Option<EpochId>,
-    ) -> Result<Self, KrishivError> {
-        let (committed, damaged) = newest_marker(store, durable).await?;
-        // The durable epoch's record is always needed: the next epoch starts at its ends.
-        let from = durable.map(|d| {
-            committed
-                .and_then(EpochId::next)
-                .map_or(0, |c| c.0.min(d.0))
-        });
-        let mut epochs: Vec<u64> = store
-            .list("epochs/")
+) -> Result<Resume, KrishivError> {
+    let restored = started.restored.as_ref();
+    let durable = restored.map(|m| m.epoch);
+    let mut records = Vec::with_capacity(started.replay.chain.len() + 1);
+    let mut manifests = BTreeMap::new();
+    if let Some(epoch) = durable {
+        let stored = log
+            .record(epoch)
             .await?
-            .iter()
-            .filter_map(|path| {
-                path.strip_prefix("epochs/")?
-                    .strip_suffix(".json")?
-                    .parse()
-                    .ok()
-            })
-            .filter(|e| from.is_none_or(|from| *e >= from))
-            .collect();
-        epochs.sort_unstable();
-        let mut records = Vec::with_capacity(epochs.len());
-        for epoch in epochs {
-            // Listed but gone: an older run still cleans up, and `resume` names a missing record.
-            let Some(bytes) = store
-                .read(&crate::record::record_path(EpochId(epoch)))
-                .await?
-            else {
-                continue;
-            };
-            records.push((decode_record(&bytes)?.body, bytes));
-        }
-        Ok(Self {
-            records,
-            committed,
-            damaged,
-        })
+            .ok_or_else(|| missing_record(epoch))??;
+        records.push(stored.record);
+        manifests = manifest_offsets(log, epoch).await?;
     }
-
-    /// The first and last recorded epoch past the `durable` one: the epochs this start replays.
-    fn replayed(&self, durable: Option<EpochId>) -> Option<(EpochId, EpochId)> {
-        let mut epochs = self
+    for epoch in &started.replay.chain {
+        let stored = started
+            .replay_files
             .records
-            .iter()
-            .map(|(record, _)| record.context.epoch)
-            .filter(|epoch| durable.is_none_or(|d| *epoch > d));
-        let first = epochs.next()?;
-        Some((first, epochs.last().unwrap_or(first)))
+            .get(epoch)
+            .and_then(|read| read.as_ref().ok())
+            .ok_or_else(|| missing_record(*epoch))?;
+        io.remember_ends(&stored.record)?;
+        records.push(stored.record.clone());
     }
+    Ok(Resume {
+        records,
+        durable,
+        ended_splits: restored.map(ended_splits).unwrap_or_default(),
+        cuts: Vec::new(),
+        committed,
+        manifests,
+        b_max: started.fall_back.as_ref().and(started.b_max).map(EpochId),
+        first_new: Some(started.replay.first_new),
+        starts: started.replay.start_offsets.clone(),
+    })
+}
 
-    fn newest(&self) -> Option<&EpochRecord> {
-        self.records.last().map(|(record, _)| record)
-    }
-
-    /// The pinned settings of the next epochs: the newest record's win, as in Spark, and a key it
-    /// lacks takes the session's.
-    fn conf(&self, line: &str, settings: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-        let mut conf = pinned_conf(line, |key| settings.get(key).cloned());
-        if let Some(record) = self.newest() {
-            conf.extend(record.conf.clone());
-        }
-        conf
-    }
-
-    /// What the loop continues from. The records past the manifest are replayed, not written
-    /// again, so `io` is told their end offsets here.
-    fn resume(self, io: &LocalIo, restored: Option<&Manifest>) -> Result<Resume, KrishivError> {
-        let durable = restored.map(|m| m.epoch);
-        for group in &self.damaged {
-            io.keep_damaged_marker(&marker_path(*group));
-        }
-        for (record, bytes) in &self.records {
-            let epoch = record.context.epoch;
-            if durable.is_none_or(|d| epoch > d) {
-                io.remember_record(&crate::record::record_path(epoch), bytes)?;
-            }
-        }
-        Ok(Resume {
-            records: self.records.into_iter().map(|(record, _)| record).collect(),
-            durable,
-            ended_splits: restored.map(ended_splits).unwrap_or_default(),
-            cuts: Vec::new(),
-            committed: self.committed,
-        })
+fn missing_record(epoch: EpochId) -> InternalError {
+    InternalError {
+        message: format!(
+            "the record of epoch {} was there when the query started and cannot be read now",
+            epoch.0
+        ),
     }
 }
 
-/// The newest group with a readable marker, and the groups above it with a damaged one. A damaged marker
-/// counts as absent (S0 §5.4 step 4): the group is committed again, which the sink answers as already done.
-async fn newest_marker(
-    store: &dyn CheckpointStore,
-    durable: Option<EpochId>,
-) -> Result<(Option<EpochId>, Vec<EpochId>), KrishivError> {
-    let mut groups: Vec<u64> = store
-        .list("commits/")
-        .await?
-        .iter()
-        .filter_map(|path| path.strip_prefix("commits/")?.parse().ok())
-        .filter(|c| durable.is_some_and(|d| *c <= d.0))
-        .collect();
-    groups.sort_unstable();
-    let mut damaged = Vec::new();
-    for c in groups.into_iter().rev().map(EpochId) {
-        let Some(bytes) = store.read(&marker_path(c)).await? else {
-            continue;
-        };
-        match decode_marker(c, &bytes) {
-            Ok(_) => return Ok((Some(c), damaged)),
-            Err(e) if e.is_corrupt() => damaged.push(c),
-            Err(e) => return Err(e.into()),
-        }
-    }
-    Ok((None, damaged))
-}
-
-fn local_start(restored: Option<&Manifest>, sink_id: &SinkId) -> LocalStart {
+fn local_start(
+    restored: Option<&Manifest>,
+    sink_id: &SinkId,
+    committed: Option<EpochId>,
+) -> LocalStart {
     let Some(manifest) = restored else {
         return LocalStart::default();
     };
     LocalStart {
         offsets: manifest.source_offsets.clone(),
-        ended_splits: ended_splits(manifest),
         committed_through: manifest
             .sinks
             .get(sink_id)
-            .and_then(|sink| sink.committed_through),
-        restored: Some(manifest.epoch),
+            .and_then(|sink| sink.committed_through)
+            .max(committed),
     }
 }
 
@@ -539,23 +483,32 @@ fn no_data_batches(settings: &BTreeMap<String, String>) -> bool {
         .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"))
 }
 
-/// The retained manifests, from the ones found in the checkpoint.
+/// The retained checkpoints, from the ones found in the log.
 async fn retention(
-    run: &QueryRun,
-    writer: WriterId,
+    log: &CheckpointLog,
     settings: &BTreeMap<String, String>,
 ) -> Result<Retention, KrishivError> {
-    let log = CheckpointLog::new(run.root.clone(), writer);
-    let mut found = Vec::new();
-    for epoch in log.manifest_epochs().await? {
-        let state = match log.manifest(epoch).await? {
-            Some(Ok(_)) => ManifestState::Usable,
-            Some(Err(_)) => ManifestState::Unreadable,
-            None => continue,
-        };
-        found.push((EpochId(epoch), state));
-    }
+    let found = whole_log(log)
+        .await?
+        .candidates()
+        .filter_map(|c| {
+            let slot = c.slot;
+            let (epoch, state) = match c.manifest {
+                Ok(manifest) => (manifest.epoch, ManifestState::Usable),
+                // An entry whose header cannot be read either names no epoch to retain.
+                Err(_) => (EpochId(c.header?.epoch?), ManifestState::Unreadable),
+            };
+            Some((Checkpoint { epoch, slot }, state))
+        })
+        .collect::<Vec<_>>();
     Ok(Retention::new(min_epochs_to_retain(settings)?, found))
+}
+
+/// Every entry of the log.
+async fn whole_log(log: &CheckpointLog) -> Result<LogView, KrishivError> {
+    let mut view = LogView::new(log.slots(None).await?, None);
+    while log.read_next(&mut view).await? {}
+    Ok(view)
 }
 
 /// Writes `generations/<g>.end`. A stateless query opened no state, so none is left behind.
@@ -565,10 +518,11 @@ async fn write_end(
     reason: EndReason,
 ) -> Result<(), KrishivError> {
     let restored = started.restored.as_ref().map(|m| m.epoch.0);
-    let last_manifest = log
-        .manifest_epochs()
+    let last_manifest = whole_log(log)
         .await?
-        .into_iter()
+        .candidates()
+        .filter_map(|c| c.manifest.ok())
+        .map(|manifest| manifest.epoch.0)
         .max()
         .filter(|e| restored.is_none_or(|r| *e > r));
     log.create_end(

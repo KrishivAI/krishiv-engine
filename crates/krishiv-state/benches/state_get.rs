@@ -17,7 +17,7 @@ use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use krishiv_state::key::encode_key;
 use krishiv_state::{
     KeyGroup, KeyRef, MemoryBackend, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
-    StateNamespace, StateOperatorId,
+    StateNamespace, StateOperatorId, StateStore,
 };
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::memory::InMemory;
@@ -40,7 +40,7 @@ fn loaded(rt: &Runtime, be: &dyn StateBackend) -> Box<dyn StateHandle> {
     };
     rt.block_on(async {
         let mut h = be
-            .open(&ns, 0..16, None)
+            .open(&ns, 1, 0..16, None)
             .await
             .unwrap_or_else(|e| panic!("open: {e}"));
         for i in 0..KEYS {
@@ -56,7 +56,7 @@ fn loaded(rt: &Runtime, be: &dyn StateBackend) -> Box<dyn StateHandle> {
 fn bench(c: &mut Criterion) {
     let rt = Runtime::new().unwrap_or_else(|e| panic!("runtime: {e}"));
     let slate = SlateDbBackend::new(
-        Arc::new(InMemory::new()),
+        StateStore::for_tests(Arc::new(InMemory::new())),
         Path::from("bench"),
         &SlateDbOptions::default(),
     );

@@ -5,7 +5,7 @@
 //! [`CoordinatorIo::next_event`] and the write lane's in-flight write (R12), so a task loss is
 //! read even while a `foreachBatch` call runs (R14, S0 §2.7).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -13,6 +13,7 @@ use krishiv_common::error::KrishivError;
 use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, TaskId};
 
 use crate::ack::BarrierAck;
+use crate::manifest::Manifest;
 use crate::source::{ReadLimit, ReadUnit};
 use crate::task::SourceControl;
 
@@ -47,6 +48,9 @@ pub enum CoordinatorEvent {
         /// Why.
         error: KrishivError,
     },
+    /// The query stops: the epochs in flight finish, the durable checkpoints no sink commit covers
+    /// yet are committed, then the loop ends.
+    Stop,
     /// The query is cancelled.
     Cancel,
 }
@@ -63,8 +67,9 @@ pub trait CoordinatorIo: Send + Sync {
     /// The next event; cancel safe (the loop drops it when the write arm wins).
     fn next_event(&self) -> BoxFuture<'_, CoordinatorEvent>;
 
-    /// A split's first offset: its earliest when `at_start` (`startingOffsets` earliest),
-    /// otherwise its latest, resolved once and recorded (R2).
+    /// The start of a split nobody has read yet, as the source's `initial_offset`:
+    /// `startingOffsets` when `at_start` (a split known at query start), earliest for a split
+    /// found later; resolved once and recorded (R2).
     ///
     /// # Errors
     /// The source's error.
@@ -162,6 +167,26 @@ pub trait CoordinatorIo: Send + Sync {
         units: &[(ReadUnit, SourceOffset)],
     ) -> Result<SourceOffset, KrishivError>;
 
+    /// Tells `source` that the positions `offsets` of its splits, held by the manifest of
+    /// `epoch`, are committed (S0 §6.1): called after a commit marker is durable, never before,
+    /// and again after a restart, so it must be idempotent. The positions may be
+    /// lower than an earlier call's ([`StreamSource::committed`](crate::StreamSource::committed)).
+    /// It is dropped when the query fails or is cancelled meanwhile; the restart's call makes up
+    /// for that.
+    ///
+    /// # Errors
+    /// The source's error; the query fails with it.
+    fn source_committed<'a>(
+        &'a self,
+        source: SourceId,
+        epoch: EpochId,
+        offsets: &'a Offsets,
+    ) -> BoxFuture<'a, Result<(), KrishivError>>;
+
+    /// Whether `source`'s committed call destroys what a replay would read (S0 §5.4 step 3a
+    /// (iv)): see [`super::run::LoopConfig::destructive_hold_back`].
+    fn committed_is_destructive(&self, source: SourceId) -> bool;
+
     /// The `foreachBatch` hook, if the query has one (R14).
     fn batch_sink(&self) -> Option<&dyn BatchSinkHook>;
 
@@ -191,14 +216,21 @@ pub trait BatchSinkHook: Send + Sync {
 }
 
 /// Turns an epoch's acks into its manifest and commits its sinks; S7 implements it over the
-/// object store, tests use a fake. The bytes go through the write lane (R12).
+/// object store, tests use a fake. The manifest goes through the write lane, in its log entry (R12).
 pub trait CheckpointWriter: Send + Sync {
-    /// The manifest bytes for epoch `epoch` from its acks (and the ended tasks' carried
-    /// acks, R15).
+    /// The manifest for epoch `epoch` from its acks (and the ended tasks' carried
+    /// acks, R15), with `ended_splits`: every split that ended through `epoch`, also in an
+    /// `EpochOnly` epoch or before this run, since the manifest's `ended_splits` lives as long as
+    /// the checkpoint (S0 §5.5).
     ///
     /// # Errors
     /// An ack that cannot go into a manifest.
-    fn manifest(&self, epoch: EpochId, acks: &[&BarrierAck]) -> Result<Vec<u8>, KrishivError>;
+    fn manifest(
+        &self,
+        epoch: EpochId,
+        acks: &[&BarrierAck],
+        ended_splits: &BTreeSet<SourceSplit>,
+    ) -> Result<Manifest, KrishivError>;
 
     /// Commits the sinks' prepared transactions up to `epoch` (§5.3); the commit marker is
     /// written after it.

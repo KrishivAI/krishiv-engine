@@ -2,6 +2,7 @@
 //! The sink contract (S0 §6.2): writers stage and prepare per epoch; the coordinator commits one
 //! lake-commit group at a time, idempotently by a high-water mark per (query id, sink id).
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -10,12 +11,48 @@ use krishiv_exec::Result;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochId, QueryId, SinkId};
 
+use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
+
+/// Which staged objects of a sink a recovery deletes: those of a writer in `writers`, of a
+/// generation before `generation`, in an epoch above `committed_through`, that are neither in
+/// `keep` nor under `floor`.
+#[derive(Debug, Clone, Copy)]
+pub struct StagedCleanup<'a> {
+    /// The generation that recovers.
+    pub generation: u32,
+    /// The newest epoch the sink is known to have committed.
+    pub committed_through: Option<EpochId>,
+    /// Staged data of a generation `<= floor.0` at an epoch `<= floor.1` stays.
+    pub floor: Option<(u32, EpochId)>,
+    /// The transactions a manifest still holds.
+    pub keep: &'a [PreparedTxn],
+    /// The writers that started in this checkpoint root. After a move or a copy another root can
+    /// stage into the same table directory: a generation number does not tell the two apart, and
+    /// an object of any other writer stays and is counted in [`LeftStaged`].
+    pub writers: &'a BTreeSet<WriterId>,
+}
+
+/// The staged objects a recovery left alone because their writer never started in this root.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LeftStaged {
+    /// How many.
+    pub files: u64,
+    /// Their size together.
+    pub bytes: u64,
+}
 
 /// A streaming sink type (not bound to one sink id: every call names it).
 pub trait StreamSink: Send + Sync + fmt::Debug {
     /// The sink's guarantee.
     fn delivery(&self) -> Delivery;
+
+    /// Whether the target itself refuses a commit with a lower writer token than the newest one it
+    /// saw, or one that a rollback replaced. `false` unless the sink checks it: a user's code and
+    /// a plain table cannot, and the start's report says so.
+    fn enforces_writer_token(&self) -> bool {
+        false
+    }
 
     /// A writer for one task.
     ///
@@ -33,18 +70,16 @@ pub trait StreamSink: Send + Sync + fmt::Debug {
         txns: Vec<PreparedTxn>,
     ) -> BoxFuture<'_, Result<StreamCommitOutcome>>;
 
-    /// Recovery only: deletes the staged objects of (`query_id`, `sink_id`) of generations before
-    /// `generation`, in epochs above `committed_through`, that are not in `keep`, never staged
-    /// data of a generation `<= floor.0` at an epoch `<= floor.1`.
+    /// Recovery only: deletes the staged objects of (`query_id`, `sink_id`) that `cleanup` allows
+    /// and returns what it left because another root's writer staged it. The name of a staged
+    /// object carries the [`WriterId`] of its generation
+    /// ([`StreamTaskContext::writer`]).
     fn recover<'a>(
         &'a self,
         query_id: QueryId,
         sink_id: &'a SinkId,
-        generation: u32,
-        committed_through: Option<EpochId>,
-        floor: Option<(u32, EpochId)>,
-        keep: &'a [PreparedTxn],
-    ) -> BoxFuture<'a, Result<()>>;
+        cleanup: StagedCleanup<'a>,
+    ) -> BoxFuture<'a, Result<LeftStaged>>;
 
     /// Live case only: a checkpoint declined while the coordinator still holds the txns.
     fn abort<'a>(

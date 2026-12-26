@@ -7,7 +7,9 @@
 //! it found: a newer manifest than the last one seen resets the count, so the failed attempt is
 //! the first since it. A deterministic failure, or one the loop marked not retryable (a
 //! `foreachBatch` call still running past its grace, [`super::run::EpochBatchedLoop::retryable`]),
-//! is never retried; otherwise the query retries while the count stays within
+//! is never retried. A taken epoch record, cut or source-log name is retryable while this run is the
+//! newest start ([`crate::recovery::WriterClaim::name_taken`]); any other taken name is final.
+//! Otherwise the query retries while the count stays within
 //! `krishiv.stream.maxEpochAttempts`. A failure inside the restore steps does not count: the
 //! driver does not ask.
 

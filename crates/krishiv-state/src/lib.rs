@@ -8,15 +8,19 @@
 #![forbid(unsafe_code)]
 
 pub mod backend;
+pub mod instances;
 pub mod key;
 pub mod memory;
 #[cfg(feature = "slatedb")]
 pub mod slate;
 pub mod snapshot;
+pub mod verify;
 
-pub use backend::{StateBackend, StateHandle};
+pub use backend::{StateBackend, StateHandle, SweepReport};
+pub use instances::{InstanceBudget, InstanceReservation};
 pub use key::{KeyRef, MAX_KEY_BYTES};
 pub use memory::MemoryBackend;
 #[cfg(feature = "slatedb")]
-pub use slate::{SlateDbBackend, SlateDbOptions};
+pub use slate::{SLATEDB_BACKEND, SlateDbBackend, SlateDbOptions, StateStore};
 pub use snapshot::{KeyGroup, StateNamespace, StateOperatorId, StateSnapshot};
+pub use verify::{VerifyDepth, VerifyError};

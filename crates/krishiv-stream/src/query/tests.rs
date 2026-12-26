@@ -3,7 +3,7 @@
 //! failed `foreachBatch` replayed, a cancel, and the refusals at start.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
@@ -11,16 +11,22 @@ use futures::future::{BoxFuture, FutureExt as _};
 use krishiv_memory::SystemClock;
 use krishiv_plan_codec::ReaderFeatures;
 use krishiv_state::StateSnapshot;
+use krishiv_types::batch::Batch;
 use krishiv_types::stream::{QueryId, SourceId, SourceOffset, SplitId};
 use object_store::memory::InMemory;
 use object_store::path::Path;
 
 use super::*;
+use crate::context::StreamTaskContext;
 use crate::coordinator::drive::{OperatorNoData, Progress};
 use crate::generation::{OnCorruptCheckpoint, VerifyDepth, VerifyOutcome};
 use crate::local::tests::{rows, runtime, sink_id, values};
 use crate::lower::tests::{leaf, lowered};
-use crate::recovery::VerifyError;
+use crate::recovery::{VerifyError, WriterClaim};
+use crate::sink::{
+    Delivery, LeftStaged, PreparedTxn, StagedCleanup, StreamCommit, StreamCommitOutcome,
+    StreamSinkWriter, TxnPayload,
+};
 use crate::sinks::foreach::ForeachBatchSink;
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 use crate::source::{ReadUnit, SplitReader, StreamSource};
@@ -31,6 +37,10 @@ struct Checks;
 
 impl StartChecks for Checks {
     fn check_plan(&self, _manifest: &Manifest) -> Result<(), KrishivError> {
+        Ok(())
+    }
+
+    fn check_fall_back(&self, _: &Manifest, _: bool) -> Result<(), KrishivError> {
         Ok(())
     }
 
@@ -122,6 +132,7 @@ impl Query {
                 plan_features: ReaderFeatures::all(),
                 sources: PlanSources::Unnamed(1),
                 started_at_ms: 1_765_000_000_000,
+                claim: WriterClaim::default(),
             },
             key_group_ranges: 2,
             plan_features: BTreeSet::new(),
@@ -432,6 +443,137 @@ async fn a_source_that_refuses_the_bounded_triggers_runs_with_another() {
     assert!(started && end.is_ok(), "{end:?}");
 }
 
+/// An exactly-once table: the rows travel in the transactions, and a commit fails while `fail` is
+/// set.
+#[derive(Debug, Default)]
+struct Table {
+    commits: Mutex<Vec<(StreamCommit, Vec<i64>)>>,
+    recovers: AtomicUsize,
+    fail: AtomicBool,
+}
+
+struct TableWriter {
+    generation: u32,
+    rows: Vec<i64>,
+}
+
+impl StreamSinkWriter for TableWriter {
+    fn write<'a>(&'a mut self, batch: &'a Batch) -> BoxFuture<'a, Result<(), KrishivError>> {
+        let batch = batch.data().clone();
+        self.rows.extend(values(&[batch]));
+        async { Ok(()) }.boxed()
+    }
+
+    fn prepare(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<PreparedTxn, KrishivError>> {
+        let rows = std::mem::take(&mut self.rows);
+        let bytes: Vec<u8> = rows.iter().flat_map(|row| row.to_le_bytes()).collect();
+        let txn = PreparedTxn {
+            sink_id: sink_id(),
+            epoch,
+            generation: self.generation,
+            format_version: 1,
+            has_file_actions: false,
+            payload: TxnPayload::Inline(bytes.into()),
+        };
+        async { Ok(txn) }.boxed()
+    }
+}
+
+impl StreamSink for Table {
+    fn delivery(&self) -> Delivery {
+        Delivery::ExactlyOnce
+    }
+
+    fn writer(&self, ctx: &StreamTaskContext) -> Result<Box<dyn StreamSinkWriter>, KrishivError> {
+        Ok(Box::new(TableWriter {
+            generation: ctx.generation,
+            rows: Vec::new(),
+        }))
+    }
+
+    fn commit(
+        &self,
+        key: StreamCommit,
+        txns: Vec<PreparedTxn>,
+    ) -> BoxFuture<'_, Result<StreamCommitOutcome, KrishivError>> {
+        async move {
+            if self.fail.load(Ordering::SeqCst) {
+                let message = "the table is away".to_owned();
+                return Err(InternalError { message }.into());
+            }
+            let mut rows = Vec::new();
+            for txn in &txns {
+                let TxnPayload::Inline(bytes) = &txn.payload else {
+                    panic!("not this sink's transaction: {txn:?}");
+                };
+                let (chunks, rest) = bytes.as_chunks::<8>();
+                assert!(rest.is_empty());
+                rows.extend(chunks.iter().map(|chunk| i64::from_le_bytes(*chunk)));
+            }
+            rows.sort_unstable();
+            self.commits.lock().unwrap().push((key, rows));
+            Ok(StreamCommitOutcome::Committed)
+        }
+        .boxed()
+    }
+
+    fn recover<'a>(
+        &'a self,
+        _: QueryId,
+        _: &'a SinkId,
+        _: StagedCleanup<'a>,
+    ) -> BoxFuture<'a, Result<LeftStaged, KrishivError>> {
+        self.recovers.fetch_add(1, Ordering::SeqCst);
+        async { Ok(LeftStaged::default()) }.boxed()
+    }
+
+    fn abort<'a>(
+        &'a self,
+        _: QueryId,
+        _: &'a SinkId,
+        _: Vec<PreparedTxn>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        async { Ok(()) }.boxed()
+    }
+}
+
+/// S0 §5.4 step 4: the manifest is durable when the table's commit fails, so the restart commits
+/// that group again from the manifest, marked as a recovered one, and reads its rows no second time.
+#[tokio::test]
+async fn a_failed_exactly_once_commit_is_made_again_by_the_restart() {
+    let query = Query::new();
+    let table = Arc::new(Table::default());
+    let sink = || -> Arc<dyn StreamSink> { Arc::<Table>::clone(&table) };
+    table.fail.store(true, Ordering::SeqCst);
+    query.source.add(rows(&[1, 2])).unwrap();
+    let error = query.available_now(sink()).await.unwrap_err();
+    assert!(error.to_string().contains("the table is away"), "{error}");
+    let end = query.end(0).await;
+    assert!(matches!(end.reason, EndReason::Failed { .. }));
+    assert_eq!(end.last_manifest, Some(0), "the epoch is durable");
+    assert!(query.names("commits/").await.is_empty());
+    assert!(table.commits.lock().unwrap().is_empty());
+
+    table.fail.store(false, Ordering::SeqCst);
+    query.source.add(rows(&[3])).unwrap();
+    query.available_now(sink()).await.unwrap();
+    let commits = table.commits.lock().unwrap().clone();
+    let (again, rows_again) = &commits[0];
+    assert_eq!((again.c, again.recovered), (EpochId(0), true));
+    assert_eq!(rows_again, &[1, 2]);
+    assert_eq!(again.query_id, QueryId(7));
+    let later: Vec<i64> = commits[1..]
+        .iter()
+        .flat_map(|(_, rows)| rows.clone())
+        .collect();
+    assert_eq!(later, [3], "no row is lost or committed twice");
+    assert!(commits[1..].iter().all(|(key, _)| !key.recovered));
+    assert!(commits.windows(2).all(|w| w[0].0.c < w[1].0.c));
+    // One marker for each group, the recovered one's too.
+    assert_eq!(query.names("commits/").await.len(), commits.len());
+    assert!(table.recovers.load(Ordering::SeqCst) >= 1);
+}
+
 /// Spark pins `relevantSQLConfs` in the first record: a session that changed one later does not
 /// change the query.
 #[tokio::test]
@@ -446,8 +588,16 @@ async fn a_restart_keeps_the_pinned_settings() {
         run_query(run, &Checks, &Env::default(), |_| {})
             .await
             .unwrap();
-        let stored = Stored::read(&query.root, None).await.unwrap();
-        assert_eq!(stored.newest().unwrap().conf[key], "3");
+        let log = CheckpointLog::new(query.root.clone(), WriterId::random());
+        let newest = log
+            .record_epochs()
+            .await
+            .unwrap()
+            .into_iter()
+            .max()
+            .unwrap();
+        let stored = log.record(EpochId(newest)).await.unwrap().unwrap().unwrap();
+        assert_eq!(stored.record.conf[key], "3");
     }
 }
 

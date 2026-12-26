@@ -25,7 +25,7 @@ fn source(id: u32, name: Option<&str>) -> SourceEntry {
     }
 }
 
-fn record(epoch: u64) -> EpochRecord {
+pub(crate) fn record(epoch: u64) -> EpochRecord {
     EpochRecord {
         profile: krishiv_types::stream::ProfileKind::EpochBatched,
         context: EpochContext {
@@ -54,27 +54,47 @@ fn record(epoch: u64) -> EpochRecord {
     }
 }
 
+fn header() -> RecordHeader {
+    RecordHeader {
+        start_slot: 5,
+        record_id: "r".to_owned(),
+        prev_epoch: None,
+    }
+}
+
 #[test]
 fn record_round_trips_in_both_profiles() {
     let batched = record(3);
-    let file = decode_record(&encode_record(&batched, writer()).unwrap()).unwrap();
+    let file = decode_record(
+        EpochId(3),
+        &encode_record(&batched, &header(), writer()).unwrap(),
+    )
+    .unwrap();
     assert_eq!(file.body, batched);
     assert_eq!(file.format_version, RECORD_FORMAT_VERSION);
 
     let continuous = EpochRecord {
-        profile: krishiv_types::stream::ProfileKind::EpochBatched,
+        profile: krishiv_types::stream::ProfileKind::Continuous,
         end_offsets: None,
         checkpoint: false,
         ..record(4)
     };
-    let back = decode_record(&encode_record(&continuous, writer()).unwrap()).unwrap();
+    let back = decode_record(
+        EpochId(4),
+        &encode_record(&continuous, &header(), writer()).unwrap(),
+    )
+    .unwrap();
     assert_eq!(back.body, continuous);
 
     let named = EpochRecord {
         sources: vec![source(1, Some("orders")), source(0, Some("users"))],
         ..record(4)
     };
-    let back = decode_record(&encode_record(&named, writer()).unwrap()).unwrap();
+    let back = decode_record(
+        EpochId(4),
+        &encode_record(&named, &header(), writer()).unwrap(),
+    )
+    .unwrap();
     assert_eq!(back.body, named);
     assert_eq!(record_path(EpochId(4)), "epochs/4.json");
     assert_eq!(cut_path(EpochId(4)), "epochs/4.cut.json");
@@ -103,7 +123,11 @@ fn a_record_with_a_wrong_source_list_is_refused() {
             sources,
             ..record(3)
         };
-        let e = decode_record(&encode_record(&bad, writer()).unwrap()).unwrap_err();
+        let e = decode_record(
+            EpochId(3),
+            &encode_record(&bad, &header(), writer()).unwrap(),
+        )
+        .unwrap_err();
         assert!(matches!(e, CheckpointFileError::Body { .. }), "{e}");
         assert!(e.to_string().contains(want), "{e}");
     }
@@ -113,7 +137,11 @@ fn a_record_with_a_wrong_source_list_is_refused() {
         end_offsets: None,
         ..record(3)
     };
-    let e = decode_record(&encode_record(&bad, writer()).unwrap()).unwrap_err();
+    let e = decode_record(
+        EpochId(3),
+        &encode_record(&bad, &header(), writer()).unwrap(),
+    )
+    .unwrap_err();
     assert!(e.to_string().contains("source id 1"), "{e}");
 }
 
@@ -124,8 +152,8 @@ fn cut_round_trips_and_is_not_a_record() {
         positions: BTreeMap::from([(split(0, "p-1"), SourceOffset::new(1, b"\xff"))]),
         ended: BTreeSet::from([split(0, "p-1")]),
     };
-    let bytes = cut.encode(writer()).unwrap();
-    assert_eq!(EpochCut::decode(&bytes).unwrap().body, cut);
+    let bytes = cut.encode(5, writer()).unwrap();
+    assert_eq!(EpochCut::decode(EpochId(9), &bytes).unwrap().body, cut);
     // A repeated ended split is refused.
     let text = String::from_utf8(bytes.clone()).unwrap();
     let (_, body) = text.split_once('\n').unwrap();
@@ -136,11 +164,11 @@ fn cut_round_trips_and_is_not_a_record() {
     let doubled =
         checkpoint_file::encode("epoch_cut", CUT_FORMAT_VERSION, writer(), &json).unwrap();
     assert!(matches!(
-        EpochCut::decode(&doubled),
+        EpochCut::decode(EpochId(9), &doubled),
         Err(CheckpointFileError::Body { .. })
     ));
     assert!(matches!(
-        decode_record(&bytes),
+        decode_record(EpochId(9), &bytes),
         Err(CheckpointFileError::Kind { .. })
     ));
 }
@@ -148,7 +176,7 @@ fn cut_round_trips_and_is_not_a_record() {
 /// A body with a repeated key is refused, never read with one entry silently dropped.
 #[test]
 fn repeated_entries_are_refused() {
-    let bytes = encode_record(&record(1), writer()).unwrap();
+    let bytes = encode_record(&record(1), &header(), writer()).unwrap();
     let text = String::from_utf8(bytes).unwrap();
     let (_, body) = text.split_once('\n').unwrap();
     let mut json: Value = serde_json::from_str(body).unwrap();
@@ -159,14 +187,14 @@ fn repeated_entries_are_refused() {
         list.push(first);
         let bytes = checkpoint_file::encode(RECORD_KIND, RECORD_FORMAT_VERSION, writer(), &doubled)
             .unwrap();
-        let err = decode_record(&bytes).unwrap_err();
+        let err = decode_record(EpochId(1), &bytes).unwrap_err();
         assert!(err.to_string().contains("duplicate"), "{field}: {err}");
     }
     json["start_offsets"][0]["bytes"] = Value::from("0");
     let bytes =
         checkpoint_file::encode(RECORD_KIND, RECORD_FORMAT_VERSION, writer(), &json).unwrap();
     assert!(
-        decode_record(&bytes)
+        decode_record(EpochId(1), &bytes)
             .unwrap_err()
             .to_string()
             .contains("hex")
@@ -272,9 +300,12 @@ fn t18_records_match_spark_offset_log() {
                 conf,
             };
             previous_eviction_us = rec.context.watermark.for_eviction_us;
-            let back = decode_record(&encode_record(&rec, writer()).unwrap())
-                .unwrap()
-                .body;
+            let back = decode_record(
+                rec.context.epoch,
+                &encode_record(&rec, &header(), writer()).unwrap(),
+            )
+            .unwrap()
+            .body;
             assert_eq!(back, rec, "{case} {batch}");
             assert_eq!(
                 back.context.watermark.for_eviction_us / 1000,
@@ -289,4 +320,70 @@ fn t18_records_match_spark_offset_log() {
         }
     }
     assert_eq!(entries, 13);
+}
+
+/// A record or cut read under another epoch's name is refused, never replayed as that epoch.
+#[test]
+fn a_file_naming_another_epoch_than_its_path_is_refused() {
+    let bytes = encode_record(&record(3), &header(), writer()).unwrap();
+    let err = decode_record(EpochId(4), &bytes).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("the record of epoch 4 names epoch 3"),
+        "{err}"
+    );
+    let cut = EpochCut {
+        epoch: EpochId(9),
+        positions: BTreeMap::new(),
+        ended: BTreeSet::new(),
+    };
+    let bytes = cut.encode(5, writer()).unwrap();
+    let err = EpochCut::decode(EpochId(8), &bytes).unwrap_err();
+    assert!(
+        err.to_string().contains("the cut of epoch 8 names epoch 9"),
+        "{err}"
+    );
+}
+
+/// A start reads which records count, and their order, from the header alone: a damaged body does
+/// not hide it, and a damaged header is never read.
+#[test]
+fn the_headers_read_without_the_bodies() {
+    let header = RecordHeader::new(6, Some(EpochId(1)));
+    assert_ne!(
+        header.record_id,
+        RecordHeader::new(6, Some(EpochId(1))).record_id
+    );
+    let mut bytes = encode_record(&record(3), &header, writer()).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    assert_eq!(RecordHeader::decode(EpochId(3), &bytes).unwrap(), header);
+    assert!(decode_record(EpochId(3), &bytes).unwrap_err().is_corrupt());
+    // The epoch it follows is below its own.
+    let err = RecordHeader::decode(EpochId(1), &bytes).unwrap_err();
+    assert!(err.to_string().contains("follows epoch 1"), "{err}");
+    assert!(!err.is_corrupt());
+    let at = bytes.windows(10).position(|w| w == b"start_slot").unwrap();
+    bytes[at + 12] ^= 1;
+    assert!(matches!(
+        RecordHeader::decode(EpochId(3), &bytes),
+        Err(CheckpointFileError::Header(_))
+    ));
+
+    let cut = EpochCut {
+        epoch: EpochId(9),
+        positions: BTreeMap::new(),
+        ended: BTreeSet::new(),
+    };
+    let mut bytes = cut.encode(6, writer()).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    assert_eq!(EpochCut::decode_start_slot(&bytes).unwrap(), 6);
+    assert!(
+        EpochCut::decode(EpochId(9), &bytes)
+            .unwrap_err()
+            .is_corrupt()
+    );
+    assert!(matches!(
+        RecordHeader::decode(EpochId(9), &bytes),
+        Err(CheckpointFileError::Kind { .. })
+    ));
 }

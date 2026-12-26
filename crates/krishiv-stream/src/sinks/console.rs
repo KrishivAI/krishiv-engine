@@ -16,8 +16,8 @@ use krishiv_types::stream::{EpochId, QueryId, SinkId};
 
 use crate::context::StreamTaskContext;
 use crate::sink::{
-    Delivery, PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink, StreamSinkWriter,
-    TxnPayload,
+    Delivery, LeftStaged, PreparedTxn, StagedCleanup, StreamCommit, StreamCommitOutcome,
+    StreamSink, StreamSinkWriter, TxnPayload,
 };
 
 /// Where the rendered text goes (standard output in a query, a buffer in a test).
@@ -118,12 +118,9 @@ impl StreamSink for ConsoleSink {
         &'a self,
         _query_id: QueryId,
         _sink_id: &'a SinkId,
-        _generation: u32,
-        _committed_through: Option<EpochId>,
-        _floor: Option<(u32, EpochId)>,
-        _keep: &'a [PreparedTxn],
-    ) -> BoxFuture<'a, Result<()>> {
-        ready(Ok(())).boxed()
+        _cleanup: StagedCleanup<'a>,
+    ) -> BoxFuture<'a, Result<LeftStaged>> {
+        ready(Ok(LeftStaged::default())).boxed()
     }
 
     fn abort<'a>(

@@ -27,7 +27,7 @@ use krishiv_stream::generation::{OnCorruptCheckpoint, VerifyDepth};
 use krishiv_stream::lower::LoweredQuery;
 use krishiv_stream::metadata::{CheckpointMetadata, new_query_id};
 use krishiv_stream::query::{QueryRun, Stateless, run_query};
-use krishiv_stream::recovery::StartConfig;
+use krishiv_stream::recovery::{StartConfig, WriterClaim};
 use krishiv_stream::source_ids::PlanSources;
 use krishiv_stream::trigger::StreamTrigger;
 use krishiv_stream::{ReadLimit, StreamSink, WriterId};
@@ -170,6 +170,7 @@ fn start_config(config: &Config, started_at_ms: i64) -> StartConfig {
         // The query has one source, and the API has no source names yet.
         sources: PlanSources::Unnamed(1),
         started_at_ms,
+        claim: WriterClaim::default(),
     }
 }
 

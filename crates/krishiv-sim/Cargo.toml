@@ -26,16 +26,19 @@ tokio = { workspace = true, features = ["io-util", "rt"] }
 turmoil.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
+bytes.workspace = true
 krishiv-kernels = { path = "../krishiv-kernels" }
 krishiv-optimizer = { path = "../krishiv-optimizer" }
 krishiv-plan = { path = "../krishiv-plan", features = ["testing"] }
 krishiv-sql = { path = "../krishiv-sql" }
-krishiv-stream = { path = "../krishiv-stream" }
+krishiv-state = { path = "../krishiv-state", default-features = false, features = ["test-store"] }
+krishiv-stream = { path = "../krishiv-stream", features = ["test-store"] }
 krishiv-udf-sdk = { path = "../krishiv-udf-sdk" }
 object_store = { workspace = true, features = ["fs"] }
 parquet = { workspace = true, features = ["arrow"] }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "rt", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "test-util", "time"] }
 
 [lints]
 workspace = true
