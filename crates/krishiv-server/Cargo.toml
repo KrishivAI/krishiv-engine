@@ -84,6 +84,8 @@ tower = { workspace = true, features = ["util"] }
 # The HTTP/2 client of the TLS console test (tonic's channel over a `tokio-rustls` stream).
 hyper-util = { workspace = true, features = ["tokio"] }
 tonic = { workspace = true, features = ["channel", "server", "router", "codegen"] }
+# Names the crypto provider in the TLS test of the `external` access-policy provider.
+tokio-rustls = { workspace = true, features = ["aws_lc_rs"] }
 tonic-prost.workspace = true
 prost = { workspace = true, features = ["derive", "std"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "macros", "time", "test-util"] }

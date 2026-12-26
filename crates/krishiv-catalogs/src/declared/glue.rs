@@ -216,6 +216,7 @@ impl Metastore for GlueStore {
                 GlueFormat::Delta => MetastoreFormat::Delta,
                 GlueFormat::Parquet => MetastoreFormat::Parquet,
                 GlueFormat::Csv => MetastoreFormat::Csv,
+                GlueFormat::Lance => MetastoreFormat::Lance,
             },
             location: t.location,
             partition_columns: t.partition_columns,

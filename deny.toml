@@ -69,6 +69,8 @@ exceptions = [
     { crate = "tiny-keccak", allow = ["CC0-1.0"] },
     { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
     { crate = "libbz2-rs-sys", allow = ["bzip2-1.0.6"] },
+    # Lance's hash of dictionary and cache keys (ADR 0028 update 2026-12-22).
+    { crate = "xxhash-rust", allow = ["BSL-1.0"] },
 ]
 
 [bans]
@@ -146,9 +148,12 @@ deny = [
     # build time and its dependencies are not linked into any Krishiv binary), and `iceberg`
     # (iceberg-rust's own error type wraps anyhow; ADR 0028 update 2026-10-17, verified
     # with the skip-tree; Krishiv code never names anyhow and maps iceberg errors to its own).
-    { crate = "anyhow", wrappers = ["codspeed", "prost-derive", "iceberg"], reason = "libraries use thiserror (ADR 0028)" },
+    # `opendal-core` (its error type wraps anyhow) is allowed below krishiv-connectors-paimon only
+    # (decision 23 of 2026-12-25).
+    { crate = "anyhow", wrappers = ["codspeed", "prost-derive", "iceberg", "opendal-core"], reason = "libraries use thiserror (ADR 0028)" },
     # OpenDAL stays off every path (design/P3-lakehouse.md §5.1): iceberg file access goes
     # through Krishiv's own StorageFactory over krishiv-io, never iceberg-storage-opendal.
+    { crate = "opendal-core", wrappers = ["paimon", "krishiv-connectors-paimon"], reason = "the Paimon library's file interface only (decision 23 of 2026-12-25)" },
     { crate = "opendal", reason = "iceberg file access goes through krishiv-io (P3 lakehouse §5.1)" },
     { crate = "iceberg-storage-opendal", reason = "iceberg file access goes through krishiv-io (P3 lakehouse §5.1)" },
     # Single-version crates (deny duplicates).
@@ -187,6 +192,22 @@ skip = [
     { crate = "arrow-buffer@58.4.1", reason = "krishiv-arrow-bridge: iceberg-rust's Arrow 58" },
     { crate = "arrow-data@58.4.1", reason = "krishiv-arrow-bridge: iceberg-rust's Arrow 58" },
     { crate = "arrow-schema@58.4.1", reason = "krishiv-arrow-bridge: iceberg-rust's Arrow 58" },
+    # ADR 0029 update 2026-12-22: Arrow 59, the major Lance 15 is on. Remove when the
+    # pinned Lance release uses the workspace's Arrow major.
+    { crate = "arrow-array@59.3.3", reason = "krishiv-arrow-bridge: Lance's Arrow 59 (ADR 0029 update 2026-12-22)" },
+    { crate = "arrow-buffer@59.3.3", reason = "krishiv-arrow-bridge: Lance's Arrow 59" },
+    { crate = "arrow-data@59.3.3", reason = "krishiv-arrow-bridge: Lance's Arrow 59" },
+    { crate = "arrow-schema@59.3.3", reason = "krishiv-arrow-bridge: Lance's Arrow 59" },
+    { crate = "arrow-arith@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
+    { crate = "arrow-cast@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
+    { crate = "arrow-ipc@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
+    { crate = "arrow-ord@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
+    { crate = "arrow-row@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
+    { crate = "arrow-select@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
+    { crate = "arrow-string@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
+    { crate = "arrow-json@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
+    # The Paimon library is on Arrow 59 too, and reads Parquet itself.
+    { crate = "parquet@59.3.3", reason = "krishiv-connectors-paimon: the Paimon library's Arrow 59 (decision 23 of 2026-12-25)" },
 ]
 # EXCEPTION (ADR 0028 update 2026-10-17 and 2026-11-06): the iceberg 0.11 subtree,
 # used only by krishiv-connectors-iceberg (metadata, manifests and catalogs; no data
@@ -210,4 +231,8 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # The parquet 60.2.0 patch of the root Cargo.toml (ADR 0028 update 2026-11-22): remove with it.
-allow-git = ["https://github.com/KrishivAI/arrow-rs"]
+allow-git = [
+  "https://github.com/KrishivAI/arrow-rs",
+  # Paimon 0.5.0 with its search and ORC dependencies behind features (decision 23).
+  "https://github.com/KrishivAI/paimon-rust",
+]

@@ -535,6 +535,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &IO_PARQUET_PAGE_INDEX_ENABLED,
     ),
     (
+        "krishiv.lance.metadataCache.maxBytes",
+        &LANCE_METADATA_CACHE_MAX_BYTES,
+    ),
+    (
         "krishiv.optimizer.preAggregateExpand",
         &PRE_AGGREGATE_EXPAND,
     ),

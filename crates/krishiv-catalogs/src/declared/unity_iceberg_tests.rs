@@ -123,6 +123,31 @@ fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivE
     block_on(async { s.sql(sql).await?.collect().await })
 }
 
+/// A table marked `table_type=lance` is refused by name in the error a query shows, whatever format Unity Catalog
+/// declares for it, and before the Iceberg endpoint is asked.
+#[test]
+fn a_table_marked_as_lance_is_refused_by_name() {
+    for format in ["ICEBERG", "TEXT"] {
+        let body = uc_table("EXTERNAL").replace("ICEBERG", format).replace(
+            r#""columns": []"#,
+            r#""columns": [], "properties": {"table_type": "lance"}"#,
+        );
+        assert!(body.contains(format) && body.contains("lance"), "{body}");
+        let server = serve(move |r| match path(r) {
+            UC_TABLE => Reply::Json(200, body.clone()),
+            _ => Reply::Json(500, "{}".into()),
+        });
+        let e = run(&session(&server), QUERY).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivCatalogTableUnsupported,
+            "{format}: {e}"
+        );
+        assert!(e.to_string().contains("a Lance table"), "{e}");
+        assert!(sent(&server, CONFIG).is_empty());
+    }
+}
+
 #[test]
 fn an_iceberg_table_is_read_through_the_iceberg_rest_endpoint() {
     let dir = tempfile::tempdir().unwrap();

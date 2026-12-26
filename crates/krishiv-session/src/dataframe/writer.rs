@@ -213,6 +213,38 @@ impl DataFrameWriter {
                 .await
                 .map(|()| Vec::new());
         }
+        #[cfg(feature = "lance")]
+        if !dry && crate::lance::handles(&self.format) {
+            self.assert_not_bucketed("save")?;
+            let df = self.df;
+            let session = df.session.clone();
+            let (mode, options, partition_by) = (self.mode, self.options, self.partition_by);
+            let path = path.to_owned();
+            drop(admitted);
+            return session
+                .on_executor(async move {
+                    df.session
+                        .save_lance(&df, &path, &mode, &options, &partition_by)
+                        .await
+                })
+                .await
+                .map(|()| Vec::new());
+        }
+        #[cfg(feature = "paimon")]
+        if !dry && crate::paimon::handles(&self.format) {
+            self.assert_not_bucketed("save")?;
+            let df = self.df;
+            let session = df.session.clone();
+            let (mode, options) = (self.mode, self.options);
+            let path = path.to_owned();
+            drop(admitted);
+            return session
+                .on_executor(
+                    async move { df.session.save_paimon(&df, &path, &mode, &options).await },
+                )
+                .await
+                .map(|()| Vec::new());
+        }
         if !dry
             && self
                 .df

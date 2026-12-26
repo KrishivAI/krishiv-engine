@@ -70,6 +70,28 @@ pub struct PushedFilter {
 }
 
 impl PushedFilter {
+    /// What the scan may drop rows by, over the pushed `filters` (a
+    /// conjunction, in written order): every filter's typed form while none
+    /// has a conjunct that may raise; at the first that has one, its prefix,
+    /// and no later filter.
+    #[must_use]
+    pub fn row_level(filters: &[Self]) -> RowLevel {
+        let mut parts = Vec::new();
+        for f in filters {
+            match &f.rows {
+                RowLevel::Prefix(p) => {
+                    parts.extend(p.iter().cloned());
+                    return RowLevel::Prefix(match parts.len() {
+                        0 | 1 => parts.pop(),
+                        _ => Some(PushdownExpr::And(parts)),
+                    });
+                }
+                _ => parts.extend(f.expr.iter().cloned()),
+            }
+        }
+        RowLevel::Full
+    }
+
     /// A filter with only a row evaluator (no pruning).
     #[must_use]
     pub fn opaque(predicate: Arc<dyn Predicate>) -> Self {

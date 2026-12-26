@@ -66,6 +66,10 @@ rustls = { workspace = true, optional = true, features = ["aws_lc_rs", "std", "t
 tracing-subscriber = { workspace = true, optional = true, features = ["registry", "std"] }
 # Delta tables (`delta.rs`, feature `delta`).
 krishiv-connectors-delta = { path = "../krishiv-connectors-delta", version = "=0.3.0", optional = true }
+# Paimon tables (`paimon.rs`, feature `paimon`).
+krishiv-connectors-paimon = { path = "../krishiv-connectors-paimon", version = "=0.3.0", optional = true }
+# Lance tables (`lance.rs`, feature `lance`).
+krishiv-connectors-lance = { path = "../krishiv-connectors-lance", version = "=0.3.0", optional = true }
 url = { workspace = true, optional = true }
 # The local file system as a store (`fs`); no other store features.
 object_store = { workspace = true, features = ["fs"] }
@@ -105,6 +109,10 @@ tls = ["dep:rustls"]
 oidc = ["dep:aws-lc-rs", "dep:reqwest"]
 # Delta tables in the session (`USING delta`, `delta.`path``, `format("delta")`): P3-T021.
 delta = ["dep:krishiv-connectors-delta", "dep:url"]
+# Lance tables read and written by path (`format("lance")`); off by default everywhere (ADR 0028 update 2026-12-22).
+lance = ["dep:krishiv-connectors-lance", "dep:url"]
+# Paimon tables read by path (`format("paimon")`); off by default everywhere (decision 23, 2026-12-25).
+paimon = ["dep:krishiv-connectors-paimon", "dep:url"]
 # Access to the logical-plan IR (`Session::from_plan`, `DataFrame::plan`):
 # for the Python facade and tests; not covered by semver.
 unstable-ir = []
@@ -149,6 +157,34 @@ workspace = true
 [[test]]
 name = "delta_tables"
 required-features = ["delta"]
+
+[[test]]
+name = "lance_alter"
+required-features = ["lance"]
+
+[[test]]
+name = "lance_index"
+required-features = ["lance"]
+
+[[test]]
+name = "lance_catalog_tables"
+required-features = ["lance"]
+
+[[test]]
+name = "lance_tables"
+required-features = ["lance"]
+
+[[test]]
+name = "paimon_tables"
+required-features = ["paimon"]
+
+[[test]]
+name = "lance_types"
+required-features = ["lance"]
+
+[[test]]
+name = "lance_writes"
+required-features = ["lance"]
 
 [[test]]
 name = "delta_writes"

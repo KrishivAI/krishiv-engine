@@ -7,12 +7,14 @@ use krishiv_io::egress::{EgressPolicy, PrivateAddresses, ProviderEndpoints};
 
 use super::*;
 
-const ALL: [CatalogType; 6] = [
+const ALL: [CatalogType; 8] = [
     CatalogType::IcebergRest,
     CatalogType::Hive,
     CatalogType::Unity,
     CatalogType::Glue,
     CatalogType::Sqlite,
+    CatalogType::Lance,
+    CatalogType::Paimon,
     CatalogType::Memory,
 ];
 
@@ -1123,4 +1125,106 @@ fn option_write_is_a_unity_option_and_no_memory_option() {
         DeclMode::Embedded,
     );
     assert!(e.contains("krishiv.catalog.lake.option.write"), "{e}");
+}
+
+fn lance<'a>(uri: &'a str, extra: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    let mut pairs = vec![
+        ("krishiv.catalog.lake.type", "lance"),
+        ("krishiv.catalog.lake.uri", uri),
+    ];
+    pairs.extend_from_slice(extra);
+    pairs
+}
+
+#[test]
+fn a_lance_catalog_is_a_server_or_a_directory() {
+    let server = parse(&lance("https://lance.example.com", &[]), DeclMode::Server).unwrap();
+    assert_eq!(server.catalogs[0].kind, CatalogType::Lance);
+    assert_eq!(server.catalogs[0].declared_hosts().len(), 1);
+    // A directory is opened by the stores, which have rules of their own: it names no host.
+    for root in ["s3://bucket/lake", "/data/lake", "file:///data/lake"] {
+        let decls = checked(&lance(root, &[])).unwrap();
+        assert!(decls.catalogs[0].declared_hosts().is_empty(), "{root}");
+    }
+}
+
+#[test]
+fn a_lance_catalog_needs_a_uri_it_can_open() {
+    let missing = err(
+        &[("krishiv.catalog.lake.type", "lance")],
+        DeclMode::Embedded,
+    );
+    assert!(missing.contains("krishiv.catalog.lake.uri"), "{missing}");
+    let plain = lance("http://lance.example.com", &[]);
+    assert!(err(&plain, DeclMode::Server).contains("allowInsecure"));
+    assert!(
+        parse(
+            &lance(
+                "http://lance.example.com",
+                &[("krishiv.catalog.lake.allowInsecure", "true")]
+            ),
+            DeclMode::Server
+        )
+        .is_ok()
+    );
+    let e = checked(&lance("https://169.254.169.254", &[]))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("krishiv.catalog.lake.uri"), "{e}");
+    assert!(!e.contains("169.254"), "{e}");
+}
+
+#[test]
+fn only_a_lance_catalog_takes_the_api_key_option() {
+    let key = ("krishiv.catalog.lake.option.apiKey", "true");
+    let decls = parse(
+        &lance("https://lance.example.com", &[key]),
+        DeclMode::Embedded,
+    )
+    .unwrap();
+    assert_eq!(
+        decls.catalogs[0].options.get("apiKey").map(String::as_str),
+        Some("true")
+    );
+    assert!(err(&rest_with(&[key]), DeclMode::Embedded).contains("apiKey"));
+}
+
+fn paimon<'a>(uri: &'a str, extra: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    let mut pairs = vec![
+        ("krishiv.catalog.lake.type", "paimon"),
+        ("krishiv.catalog.lake.uri", uri),
+    ];
+    pairs.extend_from_slice(extra);
+    pairs
+}
+
+#[test]
+fn a_paimon_catalog_is_a_warehouse_folder() {
+    for root in ["s3://bucket/lake", "/data/lake", "file:///data/lake"] {
+        let decls = checked(&paimon(root, &[])).unwrap();
+        assert_eq!(decls.catalogs[0].kind, CatalogType::Paimon);
+        // The stores open the folder by rules of their own: it names no host.
+        assert!(decls.catalogs[0].declared_hosts().is_empty(), "{root}");
+    }
+}
+
+#[test]
+fn a_paimon_catalog_is_no_server() {
+    let missing = err(
+        &[("krishiv.catalog.lake.type", "paimon")],
+        DeclMode::Embedded,
+    );
+    assert!(missing.contains("krishiv.catalog.lake.uri"), "{missing}");
+    for uri in ["https://paimon.example.com", "lake"] {
+        let e = err(&paimon(uri, &[]), DeclMode::Embedded);
+        assert!(e.contains("krishiv.catalog.lake.uri"), "{e}");
+    }
+}
+
+#[test]
+fn a_paimon_catalog_takes_the_write_option_only() {
+    let write = ("krishiv.catalog.lake.option.write", "true");
+    assert!(parse(&paimon("/data/lake", &[write]), DeclMode::Embedded).is_ok());
+    let key = ("krishiv.catalog.lake.option.apiKey", "true");
+    assert!(err(&paimon("/data/lake", &[key]), DeclMode::Embedded).contains("apiKey"));
 }

@@ -295,6 +295,33 @@ fn an_object_store_directory_is_found_by_its_own_listing() {
     });
 }
 
+/// One level is listed with one request: files and directories apart, nothing from below, and in
+/// a bucket no empty object that only stands for a directory.
+#[test]
+fn the_children_of_a_directory_are_one_level() {
+    rt().block_on(async {
+        let s = setup(IoConfig::default());
+        put(&s, "t/a", 1).await;
+        put(&s, "t/sub/b", 1).await;
+        put(&s, "t/sub/deep/c", 1).await;
+        put(&s, "t/sub", 0).await;
+        let bucket = StoreId::new("s3://b");
+        s.sched
+            .register_store(bucket.clone(), Arc::clone(&s.fault) as Arc<dyn ObjectStore>);
+        for (id, files) in [(&bucket, vec!["t/a"]), (&s.id, vec!["t/a", "t/sub"])] {
+            let before = s.fault.stats().level_lists;
+            let (found, dirs) = s.io.list_children(id, &Path::from("t")).await.unwrap();
+            let mut found: Vec<_> = found.iter().map(|m| m.location.to_string()).collect();
+            found.sort();
+            assert_eq!(found, files, "{id}");
+            assert_eq!(dirs, [Path::from("t/sub")], "{id}");
+            assert_eq!(s.fault.stats().level_lists - before, 1, "{id}");
+            let (found, dirs) = s.io.list_children(id, &Path::from("no")).await.unwrap();
+            assert!(found.is_empty() && dirs.is_empty());
+        }
+    });
+}
+
 /// Azure Data Lake Storage Gen2 has real directories. An empty one lists nothing, and only the
 /// listing of its parent names it; that is asked for only when the directory's own is empty.
 #[test]

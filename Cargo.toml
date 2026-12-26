@@ -97,6 +97,11 @@ parquet = { version = "60", default-features = false }
 # moves to the workspace's Arrow major.
 arrow-array-58 = { package = "arrow-array", version = "58.4", default-features = false }
 arrow-schema-58 = { package = "arrow-schema", version = "58.4", default-features = false }
+# Arrow 59, the major Lance 15 is on, under renamed names. Used only by
+# krishiv-arrow-bridge's `arrow-59` feature (ADR 0029 update 2026-12-22). Deleted when the
+# pinned Lance release uses the workspace's Arrow major.
+arrow-array-59 = { package = "arrow-array", version = "59.3", default-features = false }
+arrow-schema-59 = { package = "arrow-schema", version = "59.3", default-features = false }
 # object_store is pinned to the version delta_kernel 0.30 builds against (ADR 0028
 # update 2026-10-17); never enable parquet's `object_store` feature (deny.toml).
 # Cloud TLS (the `aws`, `gcp` and `azure` features) is opt-in through
@@ -212,6 +217,21 @@ slatedb = { version = "=0.18.1", default-features = false }
 # minors (P3-T021 design note section 7); a bump reviews the items listed in the
 # connector's crate docs.
 delta_kernel = { version = "=0.30.1", default-features = false }
+# Lance's storage crates, used only by krishiv-connectors-lance (ADR 0028 update 2026-12-22).
+# Never `lance` or `lance-index`: they need DataFusion. `lance-io` keeps `aws`, `gcp` and `azure`
+# off: every request goes through our own stores.
+lance-core = { version = "=15.0.0", default-features = false }
+lance-file = { version = "=15.0.0", default-features = false }
+lance-io = { version = "=15.0.0", default-features = false }
+lance-jsonb = { version = "=15.0.0", default-features = false }
+lance-select = { version = "=15.0.0", default-features = false }
+lance-table = { version = "=15.0.0", default-features = false }
+lance-table-runtime = { version = "=15.0.0", default-features = false }
+# Apache Paimon (ADR 0028, decision 23 of 2026-12-25): metadata, planning and commits for krishiv-connectors-paimon
+# only. The fork is 0.5.0 with ORC, Mosaic, full-text and vector search behind features. It stands on opendal-core,
+# which brings anyhow; no other crate may use either.
+paimon = { git = "https://github.com/KrishivAI/paimon-rust", rev = "0c76797d5a020859c30eaebc2679cfd13a029f49", version = "0.5.0", default-features = false }
+opendal-core = { version = "=0.59.5", default-features = false }
 iceberg = { version = "0.11.0", default-features = false }
 # `iceberg`'s `Storage`/`StorageFactory` are `#[typetag::serde]` traits: Krishiv's
 # implementation in krishiv-connectors-iceberg registers through the same crate

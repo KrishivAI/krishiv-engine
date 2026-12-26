@@ -330,6 +330,80 @@ pub(crate) fn read_files(
 }
 
 impl Session {
+    /// The Lance tables of one query: opened with its I/O, stores and configuration.
+    pub(super) fn lance_reads(
+        &self,
+        io: &krishiv_io::IoContext,
+        paths: &Arc<dyn krishiv_exec::files::PathLocator>,
+        stores: Arc<StoreRegistry>,
+        config: &Arc<Config>,
+    ) -> Arc<crate::lance::LanceReads> {
+        Arc::new(crate::lance::LanceReads::new(crate::lance::LanceInputs {
+            io: io.clone(),
+            paths: Arc::clone(paths),
+            stores,
+            runtime: self.state.runtime.executor.io_handle().clone(),
+            config: Arc::clone(config),
+            cache: Arc::clone(&self.state.runtime.lance),
+            confine: self.declared_catalogs().confines(),
+            policy: Arc::clone(&self.state.policy),
+            principal: Arc::clone(&self.state.principal),
+        }))
+    }
+
+    /// The slots file partitions are cut for. Under `krishiv.deterministicOrder` it is a constant,
+    /// never the machine's thread count: a morsel never spans a partition, so the partitions
+    /// decide which rows a lane reads (T094 G1).
+    pub(super) fn file_slots(&self, config: &Config) -> u64 {
+        if config
+            .get(&krishiv_common::config::DETERMINISTIC_ORDER)
+            .and_then(krishiv_common::config::ConfigValue::as_bool)
+            .unwrap_or(false)
+        {
+            return 16;
+        }
+        u64::try_from(self.state.runtime.executor.parallelism().max(1)).unwrap_or(1)
+    }
+
+    /// The Paimon tables of one query: opened with its I/O, stores and configuration.
+    pub(super) fn paimon_reads(
+        &self,
+        io: &krishiv_io::IoContext,
+        paths: &Arc<dyn krishiv_exec::files::PathLocator>,
+        stores: Arc<StoreRegistry>,
+        config: &Arc<Config>,
+    ) -> Arc<crate::paimon::PaimonReads> {
+        Arc::new(crate::paimon::PaimonReads::new(
+            crate::paimon::PaimonInputs {
+                io: io.clone(),
+                paths: Arc::clone(paths),
+                stores,
+                runtime: self.state.runtime.executor.io_handle().clone(),
+                config: Arc::clone(config),
+                confine: self.declared_catalogs().confines(),
+                policy: Arc::clone(&self.state.policy),
+                principal: Arc::clone(&self.state.principal),
+            },
+        ))
+    }
+
+    /// The Delta tables of one query: opened with its I/O and configuration.
+    pub(super) fn delta_reads(
+        &self,
+        io: &krishiv_io::IoContext,
+        paths: &Arc<dyn krishiv_exec::files::PathLocator>,
+        config: &Arc<Config>,
+    ) -> Arc<crate::delta::DeltaReads> {
+        Arc::new(crate::delta::DeltaReads::new(crate::delta::DeltaInputs {
+            io: io.clone(),
+            paths: Arc::clone(paths),
+            runtime: self.state.runtime.executor.io_handle().clone(),
+            config: Arc::clone(config),
+            cache: Arc::clone(&self.state.runtime.delta),
+            credential: self.state.principal.id(),
+        }))
+    }
+
     /// What a query's plans are instantiated with in this process: the
     /// query's tables, its UDFs, and its spill scope under the session's
     /// spill directory (created at instantiation). Writes build their sink

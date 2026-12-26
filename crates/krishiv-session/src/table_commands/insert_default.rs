@@ -37,10 +37,12 @@ impl Session {
     }
 
     /// `table` with the defaults of a Delta table read from its log now (see
-    /// [`Self::logged_columns`]); any other table as it is.
+    /// [`Self::logged_columns`]), or with the columns a Lance table's manifest has now: an
+    /// `ALTER TABLE`, or another writer, may have changed them since `CREATE TABLE`. Any other
+    /// table as it is.
     ///
     /// # Errors
-    /// The log's read errors.
+    /// The log's or the manifest's read errors.
     pub(super) async fn with_logged_defaults(
         &self,
         table: Arc<crate::store::CatalogTable>,
@@ -59,6 +61,9 @@ impl Session {
             }
             return Ok(Arc::new(fresh));
         }
+        #[cfg(feature = "lance")]
+        let table = self.with_manifest_columns(table, env).await?;
+        #[cfg(not(feature = "lance"))]
         let _ = env;
         Ok(table)
     }

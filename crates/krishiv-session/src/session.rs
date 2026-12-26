@@ -678,6 +678,7 @@ impl Session {
             Statement::AccessControl(a) => Box::pin(self.exec_access_control(&a, &env)).await,
             Statement::Undrop(u) => Box::pin(self.exec_undrop(&u, &env)).await,
             Statement::ShowDropped(s) => Box::pin(self.exec_show_dropped(&s, &env)).await,
+            Statement::ShowIndexes(s) => Box::pin(self.exec_show_indexes(&s, &env)).await,
             Statement::AddResource(_) => Err(unsupported_statement("ADD JAR | FILE | ARCHIVE")),
             Statement::ListResource(_) => Err(unsupported_statement("LIST JAR | FILE | ARCHIVE")),
             Statement::Delete(d) => {
@@ -1252,42 +1253,29 @@ impl Session {
             )
             .with_nanos_types_known(self.state.profile >= SparkProfile::V4_3),
         );
-        let declared_paths = Arc::clone(&paths);
-        let delta = Arc::new(crate::delta::DeltaReads::new(crate::delta::DeltaInputs {
-            io: io.clone(),
-            paths,
-            runtime: self.state.runtime.executor.io_handle().clone(),
-            config: Arc::clone(&config),
-            cache: Arc::clone(&self.state.runtime.delta),
-            credential: self.state.principal.id(),
-        }));
+        let paimon = self.paimon_reads(&io, &paths, Arc::clone(&stores), &config);
+        let lance = self.lance_reads(&io, &paths, stores, &config);
+        let delta = self.delta_reads(&io, &paths, &config);
         let scans = FileScans {
             io: io.clone(),
             config: Arc::clone(&config),
-            // File partitions are cut for this many slots. Under `krishiv.deterministicOrder` it
-            // is a constant, never the machine's thread count: a morsel never spans a partition,
-            // so the partitions decide which rows a lane reads (T094 G1).
-            slots: if config
-                .get(&krishiv_common::config::DETERMINISTIC_ORDER)
-                .and_then(krishiv_common::config::ConfigValue::as_bool)
-                .unwrap_or(false)
-            {
-                16
-            } else {
-                u64::try_from(self.state.runtime.executor.parallelism().max(1)).unwrap_or(1)
-            },
+            slots: self.file_slots(&config),
             runtime: self.state.runtime.executor.io_handle().clone(),
             relations: Arc::clone(&self.state.relations),
             memory: Arc::clone(&self.state.memory),
+            lance: Arc::clone(&lance),
+            paimon: Arc::clone(&paimon),
         };
         let declared = self.declared_catalogs().for_query(
             crate::catalog_registry::ScanInputs::new(
                 io.clone(),
-                declared_paths,
+                paths,
                 Arc::clone(&config),
                 scans.slots,
                 self.declared_stores(&config),
             ),
+            Arc::clone(&lance),
+            Arc::clone(&paimon),
             self.write_open,
         );
         let catalog = Arc::new(QueryCatalog::new(
@@ -1376,7 +1364,12 @@ impl Session {
             functions,
             table_functions: Arc::clone(&udtfs) as _,
             sql: Some(Arc::new(BindingFrontend(Frontend { options: parser }))),
-            files: Some(Arc::new(crate::delta::SessionFiles { files, delta })),
+            files: Some(Arc::new(crate::delta::SessionFiles {
+                files,
+                delta,
+                lance,
+                paimon,
+            })),
             connectors: Some(Arc::new(krishiv_exec::connector::ConnectorSchemas::new(
                 Arc::clone(&self.state.connectors),
                 krishiv_common::experimental::is_enabled(&config, "connectorSdk"),

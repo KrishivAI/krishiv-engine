@@ -56,6 +56,7 @@ mod carrier;
 mod catalog;
 pub mod catalog_decl;
 pub mod catalog_registry;
+pub mod catalog_stores;
 mod char_write;
 mod collation_defaults;
 mod column;
@@ -77,6 +78,7 @@ mod history;
 mod identifier_clause;
 mod introspection;
 mod introspection_functions;
+mod lance;
 #[cfg(test)]
 mod lineage_tests;
 #[cfg(feature = "unstable-ir")]
@@ -99,6 +101,7 @@ pub mod parameter_types;
 pub mod show {
     pub use crate::dataframe::show::{ShowOptions, render};
 }
+mod paimon;
 mod partition_advice;
 mod partition_keys;
 mod partitions;
@@ -132,6 +135,8 @@ mod system;
 mod system_catalogs;
 mod system_groups;
 mod table_commands;
+#[cfg(any(feature = "delta", feature = "lance", feature = "paimon"))]
+mod table_root;
 mod telemetry;
 mod trace_context;
 mod udfs;

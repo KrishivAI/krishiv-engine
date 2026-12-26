@@ -1,51 +1,85 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The crate's only `unsafe`: moving C Data Interface structs from Arrow 58's
-//! Rust types to Arrow 60's, and importing the moved array.
+//! The crate's only `unsafe`: moving C Data Interface structs from one Arrow
+//! major's Rust types to another's, and importing the moved array. The code is
+//! written once and expanded per pair of majors.
 
-use std::mem::{align_of, size_of};
+/// Defines module `$name`, which moves exports of `$from` (an `arrow-array`
+/// major) into `$to`'s. `$label` names the pair in errors.
+macro_rules! unsafe_move {
+    ($(#[$meta:meta])* $name:ident, $from:ident => $to:ident, $label:literal) => {
+        $(#[$meta])*
+        pub(crate) mod $name {
+            use std::mem::{align_of, size_of};
 
-use arrow_array::ffi::{FFI_ArrowArray, FFI_ArrowSchema, from_ffi};
-use arrow_array_58::ffi::{FFI_ArrowArray as FfiArray58, FFI_ArrowSchema as FfiSchema58};
-use arrow_data::ArrayData;
+            use $from::ffi::{FFI_ArrowArray as FromArray, FFI_ArrowSchema as FromSchema};
+            use $from::Array;
+            use $from::ffi::to_ffi;
+            use $to::{ArrayRef, make_array};
+            use $to::ffi::{FFI_ArrowArray as ToArray, FFI_ArrowSchema as ToSchema, from_ffi};
 
-use crate::{Result, arrow_error};
+            use crate::{Result, arrow_error};
 
-// Both majors' structs are `#[repr(C)]` transcriptions of the C Data
-// Interface's `ArrowSchema` / `ArrowArray`; the reads below rely on it. A
-// change in either shows up here at compile time (field offsets are checked
-// in the `ffi_layout` test, as far as Arrow 60's private fields allow).
-const _: () = {
-    assert!(size_of::<FfiSchema58>() == size_of::<FFI_ArrowSchema>());
-    assert!(align_of::<FfiSchema58>() == align_of::<FFI_ArrowSchema>());
-    assert!(size_of::<FfiArray58>() == size_of::<FFI_ArrowArray>());
-    assert!(align_of::<FfiArray58>() == align_of::<FFI_ArrowArray>());
-};
+            // Both majors' structs are `#[repr(C)]` transcriptions of the C Data
+            // Interface's `ArrowSchema` / `ArrowArray`; the reads below rely on it.
+            // A change in either shows up here at compile time (field offsets are
+            // checked in the `ffi_layout` tests, as far as private fields allow).
+            const _: () = {
+                assert!(size_of::<FromSchema>() == size_of::<ToSchema>());
+                assert!(align_of::<FromSchema>() == align_of::<ToSchema>());
+                assert!(size_of::<FromArray>() == size_of::<ToArray>());
+                assert!(align_of::<FromArray>() == align_of::<ToArray>());
+            };
 
-/// Moves an exported Arrow 58 schema into an Arrow 60 one. `exported` is left
-/// released (release callback NULL), so dropping it frees nothing.
-pub(crate) fn schema(mut exported: FfiSchema58) -> FFI_ArrowSchema {
-    let ptr = (&raw mut exported).cast::<FFI_ArrowSchema>();
-    // SAFETY: `ptr` points to a live, aligned, initialised `FfiSchema58`,
-    // which has the same `#[repr(C)]` layout as `FFI_ArrowSchema` (both
-    // transcribe the C Data Interface's `ArrowSchema`; size and alignment are
-    // asserted above, offsets in `ffi_layout`). `from_raw` reads the struct and
-    // writes an empty one (release NULL) in its place, so `exported`'s drop
-    // runs no release and ownership of the export passes to the result.
-    unsafe { FFI_ArrowSchema::from_raw(ptr) }
+            /// Moves an exported schema. `exported` is left released (release
+            /// callback NULL), so dropping it frees nothing.
+            pub(crate) fn schema(mut exported: FromSchema) -> ToSchema {
+                let ptr = (&raw mut exported).cast::<ToSchema>();
+                // SAFETY: `ptr` points to a live, aligned, initialised `FromSchema`,
+                // which has the same `#[repr(C)]` layout as `ToSchema` (both
+                // transcribe the C Data Interface's `ArrowSchema`; size and alignment
+                // are asserted above, the offsets of public fields in `ffi_layout`, and
+                // the round-trip tests cross every field). `from_raw` reads the
+                // struct and writes an empty one (release NULL) in its place, so
+                // `exported`'s drop runs no release and ownership of the export
+                // passes to the result.
+                unsafe { ToSchema::from_raw(ptr) }
+            }
+
+            /// Exports an array, imports it with its schema and validates it
+            /// fully (the import itself trusts offsets and lengths). The export is
+            /// made here so that array and schema always belong together. The
+            /// result owns the export, which is released on an error too.
+            /// Buffers are not copied, unless one is not aligned for its type.
+            pub(crate) fn array(column: &dyn Array) -> Result<ArrayRef> {
+                let (mut exported, c_schema) = to_ffi(&column.to_data())
+                    .map_err(|e| arrow_error($label, "export batch", e))?;
+                let c_schema = schema(c_schema);
+                let ptr = (&raw mut exported).cast::<ToArray>();
+                // SAFETY: as in `schema`: `ptr` points to a live, aligned, initialised
+                // `FromArray` with `ToArray`'s layout; `from_raw` leaves it released,
+                // so its drop frees nothing.
+                let moved = unsafe { ToArray::from_raw(ptr) };
+                // SAFETY: `moved` and `c_schema` are the export of `column` made above by
+                // `$from`'s `to_ffi`, a conforming C Data Interface producer, so they
+                // describe each other; the import keeps `moved` alive for as long as
+                // its buffers are referenced and calls its release callback after.
+                let imported = unsafe { from_ffi(moved, &c_schema) }
+                    .map_err(|e| arrow_error($label, "import batch", e))?;
+                imported
+                    .validate_full()
+                    .map_err(|e| arrow_error($label, "validate batch", e))?;
+                Ok(make_array(imported))
+            }
+        }
+    };
 }
 
-/// Moves an exported Arrow 58 array into Arrow 60 and imports it with its
-/// schema. Buffers are not copied: the result owns the export.
-pub(crate) fn array(mut exported: FfiArray58, c_schema: FfiSchema58) -> Result<ArrayData> {
-    let c_schema = schema(c_schema);
-    let ptr = (&raw mut exported).cast::<FFI_ArrowArray>();
-    // SAFETY: as in `schema`: `ptr` points to a live, aligned, initialised
-    // `FfiArray58` with `FFI_ArrowArray`'s layout; `from_raw` leaves it
-    // released, so its drop frees nothing.
-    let moved = unsafe { FFI_ArrowArray::from_raw(ptr) };
-    // SAFETY: `moved` and `c_schema` are one export of one array by Arrow 58's
-    // `to_ffi`, a conforming C Data Interface producer, so they describe each
-    // other; the import keeps `moved` alive for as long as its buffers are
-    // referenced and calls its release callback after.
-    unsafe { from_ffi(moved, &c_schema) }.map_err(|e| arrow_error("import batch", e))
-}
+unsafe_move!(from_58, arrow_array_58 => arrow_array, "58 to 60");
+unsafe_move!(
+    #[cfg(feature = "arrow-59")]
+    from_59, arrow_array_59 => arrow_array, "59 to 60"
+);
+unsafe_move!(
+    #[cfg(feature = "arrow-59")]
+    to_59, arrow_array => arrow_array_59, "60 to 59"
+);

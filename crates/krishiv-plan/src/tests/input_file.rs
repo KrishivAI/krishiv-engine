@@ -10,7 +10,7 @@ use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::secret::OptionValue;
 use krishiv_types::DataType;
 
-use super::dsl::{c, f, s};
+use super::dsl::{c, eq, f, int, s, star};
 use crate::analyzer::testing::{block_on, context};
 use crate::analyzer::{
     AnalysisError, AnalyzedPlan, Analyzer as _, BoxFuture, DefaultAnalyzer, FileMetadata,
@@ -428,5 +428,102 @@ fn a_user_schema_is_refused_by_a_resolver_without_one() {
             .contains("a user schema on a read by path"),
         "{}",
         err.error
+    );
+}
+
+/// A Lance table has lance-spark's hidden columns and no `_metadata`: `*` leaves them out.
+#[test]
+fn a_lance_table_has_its_own_hidden_columns() {
+    let lance = || {
+        LogicalPlan::new(PlanNode::Read(ReadSource::Files {
+            time_travel: None,
+            format: "lance".to_owned(),
+            paths: vec![OptionValue::from_user("path", "/a")],
+            options: BTreeMap::new(),
+            schema: None,
+        }))
+    };
+    let output = |columns: Vec<Expr>| {
+        let plan = analyze(lance().project(columns)).unwrap().plan;
+        let output = plan.root().resolved_output().unwrap();
+        let column = |c: &crate::BoundColumn| (c.name.clone(), c.data_type.clone(), c.nullable);
+        output.iter().map(column).collect::<Vec<_>>()
+    };
+    let id = ("id".to_owned(), DataType::Integer, true);
+    assert_eq!(output(vec![star()]), [id]);
+
+    let hidden = [
+        ("_rowid", DataType::Long, false),
+        ("_rowaddr", DataType::Long, false),
+        ("_fragid", DataType::Integer, false),
+        ("_row_created_at_version", DataType::Long, true),
+        ("_row_last_updated_at_version", DataType::Long, true),
+    ];
+    assert_eq!(
+        output(hidden.iter().map(|(name, ..)| c(name)).collect()),
+        hidden.map(|(name, data_type, nullable)| (name.to_owned(), data_type, nullable))
+    );
+    assert_eq!(
+        class(lance().project(vec![c("_metadata")])),
+        Some(ErrorClass::UnresolvedColumnWithSuggestion)
+    );
+    // A file source has none of them.
+    assert!(class(read("/a").project(vec![c("_rowid")])).is_some());
+
+    // Every clause reads them, by the bare name and by an alias, and `*` still leaves them out.
+    let first = |name: &str| eq(c(name), int(0));
+    assert_eq!(output_of(lance().filter(first("_fragid"))), ["id"]);
+    let aliased = || lance().alias("t");
+    assert_eq!(output_of(aliased().filter(first("t._fragid"))), ["id"]);
+    assert_eq!(output_of(aliased().filter(first("_fragid"))), ["id"]);
+    assert_eq!(
+        output_of(aliased().project(vec![c("t._rowaddr"), c("_ROWID")])),
+        ["_rowaddr", "_ROWID"]
+    );
+
+    // A join passes them on. A name both inputs have is ambiguous, one only a side has is not.
+    let on = |l: &str, r: &str| JoinCondition::On(Arc::new(eq(c(l), c(r))));
+    let other = || values().alias("v");
+    let one = || aliased().join(other(), JoinKind::Inner, on("_rowaddr", "v.id"));
+    assert_eq!(output_of(one()), ["id", "id"]);
+    assert_eq!(output_of(one().project(vec![c("_fragid")])), ["_fragid"]);
+    let two = |l: &str, r: &str| aliased().join(lance().alias("u"), JoinKind::Inner, on(l, r));
+    assert_eq!(output_of(two("t._rowid", "u._rowid")), ["id", "id"]);
+    assert_eq!(
+        class(two("_rowid", "u._rowid")),
+        Some(ErrorClass::AmbiguousReference)
+    );
+    assert_eq!(
+        class(two("t.id", "u.id").project(vec![c("_rowid")])),
+        Some(ErrorClass::AmbiguousReference)
+    );
+}
+
+fn output_of(plan: LogicalPlan) -> Vec<String> {
+    let plan = analyze(plan).unwrap().plan;
+    let output = plan.root().resolved_output().unwrap();
+    output.iter().map(|c| c.name.clone()).collect()
+}
+
+/// A column a `USING` join merged away is still read by a qualified name only, also when it has the
+/// name of a hidden column of a Lance table.
+#[test]
+fn a_merged_key_is_no_generated_column() {
+    let side = |alias: &str| {
+        LogicalPlan::new(PlanNode::InlineTable {
+            rows: vec![vec![Arc::new(Literal::Integer(1).into())]],
+            columns: vec!["_fragid".to_owned()],
+        })
+        .alias(alias)
+    };
+    let joined = side("l").join(
+        side("r"),
+        JoinKind::Inner,
+        JoinCondition::Using(vec!["_fragid".to_owned()]),
+    );
+    assert_eq!(output_of(joined.clone()), ["_fragid"]);
+    assert_eq!(
+        output_of(joined.project(vec![c("_fragid"), c("r._fragid")])),
+        ["_fragid", "_fragid"]
     );
 }

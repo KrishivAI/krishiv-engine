@@ -1,6 +1,6 @@
 [package]
 name = "krishiv-arrow-bridge"
-description = "Moves Arrow C Data Interface values from iceberg-rust's Arrow major to the workspace's (temporary FFI crate)"
+description = "Moves Arrow C Data Interface values between the workspace's Arrow major and those of iceberg-rust and Lance (temporary FFI crate)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,10 +11,25 @@ publish = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# Arrow 59 <-> 60, for krishiv-connectors-lance and krishiv-connectors-paimon only (ADR 0029 update 2026-12-22).
+arrow-59 = ["dep:arrow-array-59", "dep:arrow-schema-59"]
+
 [dependencies]
 arrow-array = { workspace = true, features = ["ffi"] }
 arrow-data = { workspace = true, features = ["ffi"] }
 arrow-schema = { workspace = true, features = ["ffi"] }
 arrow-array-58 = { workspace = true, features = ["ffi"] }
 arrow-schema-58 = { workspace = true, features = ["ffi"] }
+arrow-array-59 = { workspace = true, features = ["ffi"], optional = true }
+arrow-schema-59 = { workspace = true, features = ["ffi"], optional = true }
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "scan_batch_59"
+harness = false
+required-features = ["arrow-59"]

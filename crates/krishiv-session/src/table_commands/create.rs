@@ -55,7 +55,7 @@ impl Session {
         )
         .await?;
         let properties = options_of(&t.tblproperties, original);
-        #[cfg(feature = "delta")]
+        #[cfg(any(feature = "delta", feature = "lance"))]
         let located =
             t.location.is_some() || options.keys().any(|k| k.eq_ignore_ascii_case("path"));
         let (external, location) = new_table_location(t, &mut options, &warehouse, &name)?;
@@ -106,7 +106,7 @@ impl Session {
             && t.as_query.is_none()
         {
             let mut declared = self.declared_columns(t, original, &typed_partitions)?;
-            super::delta::keep_not_null(&mut declared, t, &typed_partitions);
+            super::located::keep_not_null(&mut declared, t, &typed_partitions);
             self.replace_delta_table_empty(table, t, &declared, &name, &partition_names, replaced)
                 .await?;
             return self.empty_frame().await;
@@ -118,8 +118,15 @@ impl Session {
             // delta-spark compares the whole declared schema, typed partition columns and
             // `NOT NULL` included, with the log's.
             let mut declared = self.declared_columns(t, original, &typed_partitions)?;
-            super::delta::keep_not_null(&mut declared, t, &typed_partitions);
+            super::located::keep_not_null(&mut declared, t, &typed_partitions);
             self.create_delta_table(table, t, &declared, &name, &partition_names, mode, located)
+                .await?;
+            return self.empty_frame().await;
+        }
+        #[cfg(feature = "lance")]
+        if is_lance_table(&table) && t.as_query.is_none() {
+            let declared = self.declared_columns(t, original, &typed_partitions)?;
+            self.create_lance_table(table, t, declared, &typed_partitions, &name, mode, located)
                 .await?;
             return self.empty_frame().await;
         }
@@ -392,7 +399,10 @@ impl Session {
                 .unwrap_or_else(|| "parquet".to_owned())
         });
         let lower = provider.to_lowercase();
-        if PROVIDERS.contains(&lower.as_str()) || crate::delta::handles(&lower) {
+        if PROVIDERS.contains(&lower.as_str())
+            || crate::delta::handles(&lower)
+            || crate::lance::handles(&lower)
+        {
             Ok(lower)
         } else {
             Err(DataSourceNotFound { provider }.into())
@@ -642,6 +652,13 @@ impl Session {
         } else {
             None
         };
+        #[cfg(feature = "lance")]
+        if is_lance_table(&table) {
+            return Err(lance_write_refused(
+                quoted(&table.namespace, &table.name),
+                "CREATE TABLE AS SELECT",
+            ));
+        }
         #[cfg(feature = "delta")]
         if is_delta_table(&table) {
             // A Delta table has no bucketing: refuse before anything is created.
@@ -872,6 +889,10 @@ impl Session {
         #[cfg(feature = "delta")]
         if is_delta_table(&table) {
             return Err(delta_write_refused(name.quoted(), "CREATE TABLE LIKE"));
+        }
+        #[cfg(feature = "lance")]
+        if is_lance_table(&table) {
+            return Err(lance_write_refused(name.quoted(), "CREATE TABLE LIKE"));
         }
         let mode = if t.if_not_exists {
             CreateMode::IfNotExists
@@ -1306,8 +1327,8 @@ impl Session {
         .into())
     }
 
-    /// The table a row-level statement changes and the name it is read under: a Delta table by
-    /// path (`delta.`/path``, no catalog entry) as written, else a permanent table that may be
+    /// The table a row-level statement changes and the name it is read under: a Delta or
+    /// Lance table by path (`delta.`/path``, no catalog entry) as written, else a permanent table that may be
     /// written by `operation`. The outer error is the name's or the path's own check; the inner one
     /// is the target's refusal (`table_for_write`), which [`Self::row_level_target_checked`] orders
     /// after the subqueries' time travel check, as Spark does.
@@ -1329,13 +1350,14 @@ impl Session {
             return Ok(Ok((target.entry().0, target.quoted())));
         }
         let name = self.table_name(table, env)?;
-        // `delta.`/path``: a Delta table by path (no catalog entry), read as its scans read it.
-        // The raw path beside its quoted form.
-        #[cfg(feature = "delta")]
+        // `delta.`/path`` or `lance.`/path``: a table by path (no catalog entry), read as its
+        // scans read it. The raw path beside its quoted form.
+        #[cfg(any(feature = "delta", feature = "lance"))]
         let by_path = match crate::access::ddl_parts(table, env)?.as_slice() {
             [format, path]
-                if format.eq_ignore_ascii_case("delta")
-                    && super::delta_writes::is_delta_path(path)
+                if ((cfg!(feature = "delta") && format.eq_ignore_ascii_case("delta"))
+                    || crate::lance::handles(format))
+                    && super::files::is_absolute_path(path)
                     && self
                         .state
                         .catalog
@@ -1344,18 +1366,22 @@ impl Session {
                         .is_none() =>
             {
                 // The path as written: a table name is case-folded, a path is not.
-                Some((path.clone(), format!("delta.`{}`", path.replace('`', "``"))))
+                let format = format.to_ascii_lowercase();
+                Some((
+                    path.clone(),
+                    format!("{format}.`{}`", path.replace('`', "``")),
+                ))
             }
             _ => None,
         };
-        #[cfg(not(feature = "delta"))]
+        #[cfg(not(any(feature = "delta", feature = "lance")))]
         let by_path: Option<(String, String)> = None;
         let quoted = match by_path {
             Some((path, quoted)) => {
                 // The statement's own check named the target as a table; a table by path changes
-                // the files at that path, so `Modify` on it is asked first, as a Delta save to the
-                // path asks.
-                #[cfg(feature = "delta")]
+                // the files at that path, so `Modify` on it is asked first, as a save to the path
+                // asks.
+                #[cfg(any(feature = "delta", feature = "lance"))]
                 {
                     let qualified = self.qualify_path(&path)?;
                     self.authorize_qualified_root(
@@ -1365,7 +1391,7 @@ impl Session {
                     )
                     .await?;
                 }
-                #[cfg(not(feature = "delta"))]
+                #[cfg(not(any(feature = "delta", feature = "lance")))]
                 let _ = path;
                 quoted
             }

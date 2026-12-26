@@ -1,0 +1,32 @@
+{
+  "version" : 3,
+  "id" : 0,
+  "fields" : [ {
+    "id" : 0,
+    "name" : "id",
+    "type" : "INT"
+  }, {
+    "id" : 1,
+    "name" : "name",
+    "type" : "STRING"
+  }, {
+    "id" : 2,
+    "name" : "amt",
+    "type" : "DECIMAL(12, 2)"
+  }, {
+    "id" : 3,
+    "name" : "ts",
+    "type" : "TIMESTAMP(6) WITH LOCAL TIME ZONE"
+  }, {
+    "id" : 4,
+    "name" : "p",
+    "type" : "INT"
+  } ],
+  "highestFieldId" : 4,
+  "partitionKeys" : [ "p" ],
+  "primaryKeys" : [ ],
+  "options" : {
+    "owner" : "spark"
+  },
+  "timeMillis" : 1797953525183
+}

@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::analyzer::VariableValue;
+use crate::analyzer::ops::readable_hidden;
 
 /// `FIELD_NOT_FOUND` for a struct field `parts` names below a struct with
 /// `fields` (Spark's `GetStructField` by an unknown name, checked against
@@ -292,20 +293,20 @@ impl Resolver<'_> {
         // nothing below resolves them either, they stay ambiguous rather
         // than unresolved.
         let mut lenient_dup = false;
-        // The columns a `USING` join merged away answer to a qualified name.
-        let joined: Vec<Attr>;
-        let hidden = match (cx.rels, cx.agg_scope.is_some() && in_agg) {
-            ([r], false) if c.name.len() > 1 || is_metadata(&c.name) => Some(&r.hidden[..]),
-            ([r], true) if c.name.len() > 1 || is_metadata(&c.name) => {
-                r.agg.as_ref().map(|i| &i.input.hidden[..])
-            }
-            // A join condition reads the merged-away columns of both inputs.
-            (rels, false) if c.name.len() > 1 && rels.len() > 1 => {
-                joined = rels.iter().flat_map(|r| r.hidden.iter().cloned()).collect();
-                Some(&joined[..])
-            }
-            _ => None,
+        // The hidden columns: a join condition reads those of both inputs.
+        let hidden: Vec<Attr> = match (cx.rels, cx.agg_scope.is_some() && in_agg) {
+            ([r], true) => r
+                .agg
+                .as_ref()
+                .map(|i| readable_hidden(&i.input.hidden, &c.name))
+                .unwrap_or_default(),
+            (_, true) => Vec::new(),
+            (rels, false) => rels
+                .iter()
+                .flat_map(|r| readable_hidden(&r.hidden, &c.name))
+                .collect(),
         };
+        let hidden = (!hidden.is_empty()).then_some(&hidden[..]);
         // Spark resolves lateral column aliases before it extracts a select-list generator, so a
         // generated column is no input column yet: an earlier plain lateral alias of its name
         // takes the name, and is ambiguous with an earlier generator's own single alias (those
@@ -495,8 +496,9 @@ impl Resolver<'_> {
             if hit.is_none() {
                 hit = self.find(&outer.scope, &c.name, origin, false)?;
             }
-            if hit.is_none() && outer.lateral && c.name.len() > 1 {
-                hit = self.find(&outer.hidden, &c.name, origin, false)?;
+            if hit.is_none() && outer.lateral {
+                let hidden = readable_hidden(&outer.hidden, &c.name);
+                hit = self.find(&hidden, &c.name, origin, false)?;
             }
             if let Some((a, used)) = hit {
                 self.used(&a);

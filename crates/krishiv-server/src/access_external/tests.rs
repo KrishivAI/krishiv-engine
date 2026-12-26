@@ -1179,6 +1179,9 @@ async fn an_https_service_with_an_untrusted_certificate_denies() {
     use tonic::transport::{
         Certificate, ClientTlsConfig, Identity, ServerTlsConfig, server::TcpIncoming,
     };
+    // tonic's server takes the process's default provider, and rustls has none to pick when a
+    // workspace build also turns on `ring` (reqwest 0.12). An error means one is already set.
+    let _ = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
     let (fake, requests) = rule_fake();
     let incoming = TcpIncoming::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = incoming.local_addr().unwrap();

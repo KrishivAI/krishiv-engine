@@ -387,6 +387,12 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
     /// Errors opening the table.
     fn scan(&self) -> Result<Arc<dyn ScanPushdown>>;
 
+    /// The columns [`scan`](Self::scan) can read by name beside the table's own, which the
+    /// condition and the new values of a statement may use. None unless the table overrides it.
+    fn hidden_columns(&self) -> Vec<arrow_schema::Field> {
+        Vec::new()
+    }
+
     /// [`scan`](Self::scan) restricted to `files` (values of `_krishiv_row_file`): the input of a
     /// rewrite.
     ///

@@ -8,8 +8,8 @@
 //! off), and only when its type is one Spark's ANSI cast takes to a timestamp
 //! (`Cast.canAnsiCast(_, TimestampType)`, v4.3.0): boolean and binary are not.
 //!
-//! No table reads an older version yet: the session refuses a read with a clause
-//! (`UNSUPPORTED_FEATURE.TIME_TRAVEL`) whatever it evaluates to. A clause that does not fold here
+//! Only Lance tables read an older version through the clause: the session refuses any other read
+//! with one (`UNSUPPORTED_FEATURE.TIME_TRAVEL`) whatever it evaluates to. A clause that does not fold here
 //! stays [`TimeTravel::Timestamp`]. That is either a clause Spark refuses
 //! (`INVALID_TIME_TRAVEL_TIMESTAMP_EXPR.*`: not constant, NULL, not a timestamp, a type the ANSI
 //! cast refuses, an expression that does not resolve or that fails, an ANSI overflow say; an order
@@ -28,8 +28,9 @@ use krishiv_kernels::cast::{CastMode, CastOptions, FixedOffset, TimeZoneRules, c
 use krishiv_types::DataType;
 use krishiv_types::arrow::client_arrow_type;
 
-use super::SessionZone;
+use super::bind::Bindings;
 use super::resolve::{Env, Resolver};
+use super::{AnalysisContext, SessionZone};
 use crate::{Expr, ExprNode, TimeTravel};
 
 /// `text` cast to a timestamp as Spark casts a `timestampAsOf` option (ANSI off, in `zone`, UTC
@@ -98,6 +99,19 @@ fn without_timestamp_casts(mut e: &Arc<Expr>) -> &Arc<Expr> {
         e = expr;
     }
     e
+}
+
+/// `travel` as [`Resolver::time_travel`] evaluates it, for a read that is bound before the plan is
+/// resolved: a read by path infers its columns from the version it reads.
+pub(super) fn evaluated(ctx: &AnalysisContext, b: &Bindings, travel: &TimeTravel) -> TimeTravel {
+    if !matches!(travel, TimeTravel::Timestamp(_)) {
+        return travel.clone();
+    }
+    let mut flipped = ctx.clone();
+    flipped.conf.ansi = !ctx.conf.ansi;
+    let mut resolver = Resolver::new(ctx, &flipped, b);
+    let env = resolver.env(Vec::new(), 0, Vec::new());
+    resolver.time_travel(travel, &env)
 }
 
 impl Resolver<'_> {

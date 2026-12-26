@@ -243,6 +243,24 @@ const ROWS: &[Row] = &[
         reasons: &[],
     },
     Row {
+        key: "lance-namespace",
+        name: "Lance Namespace catalogs",
+        source: Source::Feature("krishiv-catalogs", "lance-namespace"),
+        everywhere: Some(
+            "no artifact enables `krishiv-catalogs/lance-namespace` until Krishiv reads Lance tables; `cargo install krishiv-cli --features catalog-lance` lists and registers them",
+        ),
+        reasons: &[],
+    },
+    Row {
+        key: "paimon-catalog",
+        name: "Paimon catalogs",
+        source: Source::Feature("krishiv-catalogs", "paimon-session"),
+        everywhere: Some(
+            "no artifact enables `krishiv-catalogs/paimon-session` yet; `cargo install krishiv-cli --features catalog-paimon` serves them",
+        ),
+        reasons: &[],
+    },
+    Row {
         key: "kafka",
         name: "Kafka sources and sinks",
         source: Source::Crate("krishiv-connectors-kafka"),

@@ -1,0 +1,56 @@
+[package]
+name = "krishiv-connectors-lance"
+description = "Lance connector"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = true
+
+[lints]
+workspace = true
+
+[dependencies]
+arrow-array.workspace = true
+arrow-array-59.workspace = true
+arrow-buffer.workspace = true
+arrow-cast.workspace = true
+arrow-data.workspace = true
+arrow-schema.workspace = true
+arrow-schema-59.workspace = true
+arrow-select.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+futures = { workspace = true, features = ["std"] }
+krishiv-arrow-bridge = { path = "../krishiv-arrow-bridge", version = "=0.3.0", features = ["arrow-59"] }
+krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
+krishiv-io = { path = "../krishiv-io", version = "=0.3.0" }
+krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
+krishiv-optimizer = { path = "../krishiv-optimizer", version = "=0.3.0" }
+krishiv-stream = { path = "../krishiv-stream", version = "=0.3.0" }
+krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0" }
+krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
+lance-core.workspace = true
+lance-file.workspace = true
+lance-io.workspace = true
+lance-jsonb.workspace = true
+lance-select.workspace = true
+lance-table.workspace = true
+lance-table-runtime.workspace = true
+object_store.workspace = true
+serde_json = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync"] }
+url.workspace = true
+
+[dev-dependencies]
+arrow-schema-59.workspace = true
+prost-types.workspace = true
+roaring.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+uuid = { workspace = true, features = ["v4"] }

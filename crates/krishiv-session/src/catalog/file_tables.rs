@@ -11,7 +11,7 @@ use arrow_schema::{Schema, SchemaRef};
 use krishiv_common::error::KrishivError;
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::planner::FileTable;
-use krishiv_plan::{LogicalPlan, ReadSource};
+use krishiv_plan::{LogicalPlan, ReadSource, TimeTravel};
 use krishiv_types::StructType;
 
 use super::scans::collect_scans;
@@ -92,6 +92,15 @@ impl QueryCatalog {
                 self.delta
                     .open_scanned(source, self.delta_name(key), table)
                     .await?;
+                continue;
+            }
+            if crate::lance::is_lance(source) {
+                // Boxed: every query's future holds this one, with or without a Lance table.
+                Box::pin(self.scans.lance.open_scanned(source, table)).await?;
+                continue;
+            }
+            if crate::paimon::is_paimon(source) {
+                Box::pin(self.scans.paimon.open_scanned(source, table)).await?;
                 continue;
             }
             let ReadSource::Files {
@@ -194,9 +203,10 @@ impl QueryCatalog {
             if self.is_declared_scan(name, scan.version) {
                 super::declared::refuse_snapshot_options(name, options)?;
             }
+            // A Lance table resolves the clause and the options itself (`lance/reads.rs`).
             let travel = time_travel.is_some()
                 || super::declared::option_travel_refusal(options, String::new).is_some();
-            if travel {
+            if travel && !self.is_lance_table(name) {
                 // The relation resolved (a missing one failed in analysis): Spark's
                 // `V2SessionCatalog.failTimeTravel` names it in full. A name with its catalog
                 // (a declared catalog's table) is named as written, never as `spark_catalog`'s.
@@ -265,6 +275,14 @@ impl QueryCatalog {
         Ok(())
     }
 
+    /// Whether `name` is a permanent Lance table, which reads its older versions.
+    fn is_lance_table(&self, name: &[String]) -> bool {
+        self.entry_of(name).is_some_and(|(_, table)| {
+            matches!(&*table, TempTable::Files { source, permanent: true, .. }
+                if crate::lance::is_lance(source))
+        })
+    }
+
     /// How Delta errors name the table a scan of `key` reads: a permanent table by its
     /// `namespace.table` (delta-spark's catalog form); a path or a temporary view by the path,
     /// a back-quoted view name holding a `.` included. Decided by the entry's kind, never by
@@ -299,7 +317,7 @@ impl QueryCatalog {
             .filter_map(|scan| {
                 let (key, source, partitions) = match &scan.source {
                     ReadSource::Table {
-                        time_travel: _,
+                        time_travel,
                         name,
                         options,
                     } => {
@@ -314,7 +332,14 @@ impl QueryCatalog {
                         else {
                             return None;
                         };
-                        let (key, source) = reference_key(key, *known, *permanent, source, options);
+                        let (key, source) = reference_key(
+                            key,
+                            *known,
+                            *permanent,
+                            source,
+                            options,
+                            time_travel.as_ref(),
+                        );
                         (key, source, partitions.clone())
                     }
                     source @ ReadSource::Files { .. } => {
@@ -351,13 +376,14 @@ const LISTING_OPTIONS: &[&str] = &[
 /// The key a reference to a file table scans under, and what it reads. A reference that carries
 /// read options (`FROM t WITH ('k' = 'v')`) is a read of the table's files with those options over
 /// the table's own, so two references with different options keep their own listing, decoder
-/// options and scan; one without options shares the table's.
+/// options and scan; one without options shares the table's. So is one with a time travel clause.
 pub(super) fn reference_key(
     key: String,
     known: bool,
     permanent: bool,
     source: &ReadSource,
     options: &BTreeMap<String, krishiv_common::secret::OptionValue>,
+    time_travel: Option<&TimeTravel>,
 ) -> (FilesKey, ReadSource) {
     // Spark applies a reference's options to a catalog table's scan only (`resolveTempView`
     // drops them for a temporary view), and a key the table already stores keeps the table's
@@ -378,7 +404,8 @@ pub(super) fn reference_key(
         }
         options
     };
-    if let (false, true, ReadSource::Files { .. }) = (options.is_empty(), permanent, source) {
+    let plain = options.is_empty() && time_travel.is_none();
+    if let (false, true, ReadSource::Files { .. }) = (plain, permanent, source) {
         let mut merged = source.clone();
         if let ReadSource::Files { options: base, .. } = &mut merged {
             for (&k, &v) in &options {
@@ -386,6 +413,9 @@ pub(super) fn reference_key(
                     base.insert(k.clone(), v.clone());
                 }
             }
+        }
+        if let Some(time_travel) = time_travel {
+            merged = merged.with_time_travel(time_travel.clone());
         }
         let key = FilesKey::Reference {
             key,

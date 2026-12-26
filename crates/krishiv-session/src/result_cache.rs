@@ -492,6 +492,14 @@ impl Session {
             if crate::table_commands::is_delta_table(&table) {
                 return Err("it reads a Delta table");
             }
+            // Nor would it see a Lance table's latest version.
+            if crate::lance::handles(&table.provider) {
+                return Err("it reads a Lance table");
+            }
+            // Nor a Paimon table's latest snapshot.
+            if crate::paimon::handles(&table.provider) {
+                return Err("it reads a Paimon table");
+            }
             tables.push(TableId {
                 namespace: table.namespace.clone(),
                 name: table.name.clone(),

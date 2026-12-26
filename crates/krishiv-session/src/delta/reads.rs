@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use krishiv_common::config::{Config, ConfigValue, SESSION_TIME_ZONE};
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::KrishivError;
 use krishiv_connectors_delta::cdf::{ChangeFeed, ChangeFeedTable, ChangeRange};
 use krishiv_connectors_delta::engine::pool::LogPool;
 use krishiv_connectors_delta::engine::{DeltaEngine, DeltaLimits};
@@ -19,10 +19,11 @@ use krishiv_io::{IoContext, StoreId};
 use krishiv_kernels::datetime::{ZoneRef, resolve_zone};
 use krishiv_plan::ReadSource;
 use krishiv_plan::analyzer::TableColumn;
-use krishiv_types::DataType;
 use url::Url;
 
 use super::DeltaInputs;
+pub(super) use crate::table_root::table_key;
+use crate::table_root::{fields_columns, internal, located, same_columns, unsupported};
 
 /// The runtime's cross-query snapshot cache (ADR 0037).
 pub(crate) type DeltaCache = SnapshotCache;
@@ -251,22 +252,7 @@ impl DeltaReads {
                 "the Delta read option {key} without readChangeFeed"
             )));
         }
-        let [path] = paths.as_slice() else {
-            return Err(unsupported("a Delta read of other than one path"));
-        };
-        let Some(text) = path.as_plain() else {
-            return Err(unsupported("a Delta table path from a secret"));
-        };
-        let at = self.paths.locate_with_options(text, options)?;
-        let url = if at.display.starts_with("file:") {
-            let local = local_dir_path(at.path.as_ref());
-            Url::from_directory_path(&local)
-                .map_err(|()| internal(&format!("the Delta table path {local}")))?
-        } else {
-            let text = format!("{}/", at.display.trim_end_matches('/'));
-            Url::parse(&text).map_err(|e| internal(&format!("the Delta table URL {text}: {e}")))?
-        };
-        Ok((at.store, url))
+        located(self.paths.as_ref(), paths, options, "Delta")
     }
 
     pub(super) fn engine(&self, store: StoreId, root: Url) -> Result<DeltaEngine, KrishivError> {
@@ -352,11 +338,13 @@ impl DeltaReads {
             // entry, which must still be the log's.
             let label = name.clone().unwrap_or_else(|| hadoop_path(&root));
             let feed = self.open_feed(source, name).await?;
-            return same_columns(&fields_columns(&feed.feed().schema())?, scanned, &label);
+            return same_columns(&fields_columns(&feed.feed().schema())?, scanned, || {
+                schema_changed(&label)
+            });
         }
         let label = name.clone().unwrap_or_else(|| hadoop_path(&root));
         let table = self.open(source, name).await?;
-        same_columns(&columns_of(&table)?, scanned, &label)
+        same_columns(&columns_of(&table)?, scanned, || schema_changed(&label))
     }
 
     /// The columns of the table `source` reads (opening it, see [`Self::open`]).
@@ -566,45 +554,17 @@ impl DeltaReads {
     }
 }
 
-/// The columns of `table`'s schema, nullability kept.
-/// `Ok` when the log's columns `log` are the analyzed ones `scanned` (names and types).
-fn same_columns(
-    log: &[TableColumn],
-    scanned: &arrow_schema::SchemaRef,
-    label: &str,
-) -> Result<(), KrishivError> {
-    let same = log.len() == scanned.fields().len()
-        && log.iter().zip(scanned.fields()).all(|(c, f)| {
-            c.name == *f.name() && DataType::from_arrow_field(f).is_ok_and(|t| t == c.data_type)
-        });
-    if same {
-        Ok(())
-    } else {
-        Err(unsupported(&format!(
-            "reading the Delta table {label} after its schema changed in the log (the catalog \
-             keeps the schema the table was created with; create it again)"
-        )))
-    }
+/// What is refused when the log's columns are no longer the ones a catalog table was made with.
+fn schema_changed(label: &str) -> String {
+    format!(
+        "reading the Delta table {label} after its schema changed in the log (the catalog \
+         keeps the schema the table was created with; create it again)"
+    )
 }
 
+/// The columns of `table`'s schema, nullability kept.
 fn columns_of(table: &DeltaTable) -> Result<Vec<TableColumn>, KrishivError> {
     fields_columns(&table.schema())
-}
-
-/// The columns of `schema`, nullability kept.
-fn fields_columns(schema: &arrow_schema::SchemaRef) -> Result<Vec<TableColumn>, KrishivError> {
-    schema
-        .fields()
-        .iter()
-        .map(|f| {
-            Ok(TableColumn {
-                name: f.name().clone(),
-                data_type: DataType::from_arrow_field(f)?,
-                nullable: f.is_nullable(),
-                char_varchar: None,
-            })
-        })
-        .collect()
 }
 
 /// Whether `source` is a `readChangeFeed` read.
@@ -642,60 +602,4 @@ fn now_micros() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_micros()).unwrap_or(i64::MAX))
-}
-
-fn unsupported(feature: &str) -> KrishivError {
-    KrishivUnsupportedFeature {
-        feature: feature.to_owned(),
-    }
-    .into()
-}
-
-fn internal(message: &str) -> KrishivError {
-    InternalError {
-        message: message.to_owned(),
-    }
-    .into()
-}
-
-/// The query-local key of the table at `root` read through `store`: two reads of one URL with
-/// different `fs.*` options reach it through different stores (endpoint, credentials), so each
-/// opens its own table.
-pub(super) fn table_key(store: &StoreId, root: &Url) -> String {
-    format!("{}\u{0}{}", store.key(), root.as_str())
-}
-
-/// The absolute local directory path for a store-relative `path`: a POSIX path gains its root `/`;
-/// a Windows drive path (`C:/Users/t`) is already absolute and `Url::from_directory_path` takes it
-/// as is (a leading `/` would make it `/C:/...`, which Windows refuses). A UNC location
-/// (`//server/share/t`) is not handled: it still becomes `///server/share/t`.
-fn local_dir_path(path: &str) -> String {
-    local_dir_path_for(path, cfg!(windows))
-}
-
-/// [`local_dir_path`] with the platform named, so both shapes are testable on one host.
-fn local_dir_path_for(path: &str, windows: bool) -> String {
-    let drive = windows && matches!(path.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic());
-    if drive {
-        path.to_owned()
-    } else {
-        format!("/{path}")
-    }
-}
-
-#[cfg(test)]
-mod local_dir_path_tests {
-    use super::local_dir_path_for;
-
-    #[test]
-    fn a_posix_path_gains_its_root() {
-        assert_eq!(local_dir_path_for("tmp/t", false), "/tmp/t");
-        assert_eq!(local_dir_path_for("tmp/t", true), "/tmp/t");
-    }
-
-    #[test]
-    fn a_windows_drive_path_is_already_absolute_only_on_windows() {
-        assert_eq!(local_dir_path_for("C:/Users/t", true), "C:/Users/t");
-        assert_eq!(local_dir_path_for("C:/Users/t", false), "/C:/Users/t");
-    }
 }

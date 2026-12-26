@@ -123,6 +123,8 @@ pub struct EngineRuntime {
     /// The Delta snapshot cache of every session of the runtime (ADR 0037; keyed by the
     /// principal too, so a session never reads a snapshot read under another's credentials).
     pub(crate) delta: Arc<crate::delta::DeltaCache>,
+    /// Lance's file metadata, kept across queries.
+    pub(crate) lance: Arc<crate::lance::LanceCache>,
 }
 
 /// The running queries by worker-local index, and the sessions closed
@@ -386,7 +388,7 @@ impl EngineRuntime {
         // Startup validation of the declared catalogs (R14): a refusal stops the build.
         let catalogs = Arc::new(match catalogs {
             Some(setup) => {
-                crate::catalog_registry::CatalogRegistry::build(setup, &config, &egress)?
+                crate::catalog_registry::CatalogRegistry::build(setup, &config, &egress, &io)?
             }
             None => crate::catalog_registry::CatalogRegistry::empty(
                 crate::catalog_decl::DeclMode::Embedded,
@@ -459,6 +461,7 @@ impl EngineRuntime {
         };
         let invalidation = crate::cache::Invalidation::new(Arc::clone(&results));
         let delta = Arc::new(crate::delta::DeltaCache::from_config(&config));
+        let lance = Arc::new(crate::lance::LanceCache::from_config(&config));
         let resource_groups = match config
             .get(&krishiv_common::config::WORKLOAD_RESOURCE_GROUPS_FILE)
             .and_then(krishiv_common::config::ConfigValue::as_str)
@@ -508,6 +511,7 @@ impl EngineRuntime {
             catalogs,
             private,
             delta,
+            lance,
         };
         runtime.register_gauges()?;
         Ok(Arc::new(runtime))

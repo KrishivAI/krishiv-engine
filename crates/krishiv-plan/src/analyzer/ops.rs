@@ -204,36 +204,50 @@ impl Resolver<'_> {
         self.pad_char_columns(rel, p.origin)
     }
 
-    /// `rel`, a scan of a file source, with the hidden `_metadata` column of
-    /// Spark's file sources: a struct a query can read by name, left out of
-    /// `*`, that the scan outputs only when a query reads it.
+    /// `rel`, a scan, with the hidden columns `metadata` names (the
+    /// `_metadata` struct of Spark's file sources, or a Lance table's own):
+    /// a query can read them by name, `*` leaves them out, and the scan
+    /// outputs only those a query reads.
     pub(super) fn with_metadata_column(
         &mut self,
         rel: &mut Rel,
         metadata: FileMetadata,
         qual: &Arc<[String]>,
     ) {
-        // A table column of the name hides it.
-        if metadata == FileMetadata::None
-            || rel
+        let columns = match metadata {
+            FileMetadata::None => return,
+            FileMetadata::Basic | FileMetadata::WithRowIndex => {
+                let row_index = metadata == FileMetadata::WithRowIndex;
+                vec![(METADATA_COLUMN, metadata_type(row_index), false)]
+            }
+            FileMetadata::Lance => LANCE_COLUMNS.to_vec(),
+        };
+        let mut hidden = Vec::with_capacity(columns.len());
+        for (name, data_type, nullable) in columns {
+            // A table column of the name hides it.
+            if rel
                 .out
                 .iter()
-                .any(|a| a.col.name.eq_ignore_ascii_case(METADATA_COLUMN))
-        {
+                .any(|a| a.col.name.eq_ignore_ascii_case(name))
+            {
+                continue;
+            }
+            hidden.push(Attr {
+                col: BoundColumn {
+                    id: self.fresh(),
+                    name: name.to_owned(),
+                    data_type,
+                    nullable,
+                },
+                qual: Arc::clone(qual),
+                source: Some((GENERATED, Arc::from(name))),
+                duplicate: false,
+            });
+        }
+        if hidden.is_empty() {
             return;
         }
-        let attr = Attr {
-            col: BoundColumn {
-                id: self.fresh(),
-                name: METADATA_COLUMN.to_owned(),
-                data_type: metadata_type(metadata == FileMetadata::WithRowIndex),
-                nullable: false,
-            },
-            qual: Arc::clone(qual),
-            source: None,
-            duplicate: false,
-        };
-        rel.hidden = Arc::from(vec![attr]);
+        rel.hidden = Arc::from(hidden);
         rel.widen = Some(Arc::new(Widen::Scan));
     }
 
@@ -1683,16 +1697,35 @@ fn holds_in_or_exists(e: &Arc<Expr>) -> bool {
 /// The name of the hidden column of file sources.
 pub(super) const METADATA_COLUMN: &str = "_metadata";
 
-/// Whether `a` is the `_metadata` struct the analyzer generates for a file
-/// table, not a table column of that name (told by the provenance marker on
-/// its fields).
+/// The hidden columns of a Lance table (name, type, nullable), as lance-spark 0.9.0 lists them.
+/// The Lance connector's scan has the same five.
+const LANCE_COLUMNS: [(&str, DataType, bool); 5] = [
+    ("_rowid", DataType::Long, false),
+    ("_rowaddr", DataType::Long, false),
+    ("_fragid", DataType::Integer, false),
+    ("_row_created_at_version", DataType::Long, true),
+    ("_row_last_updated_at_version", DataType::Long, true),
+];
+
+/// The securable index in [`Attr::source`] of a hidden column that [`Resolver::with_metadata_column`]
+/// adds: no table has it, so reading the column records no table column.
+const GENERATED: usize = usize::MAX;
+
+/// Whether `a` is a hidden column the analyzer generates for a scan (`_metadata` of a file source,
+/// or one of [`LANCE_COLUMNS`]), not a table column of that name nor a key a `USING` join merged
+/// away.
 pub(super) fn is_generated_metadata(a: &Attr) -> bool {
-    a.col.name == METADATA_COLUMN
-        && matches!(&a.col.data_type, DataType::Struct(s)
-        if !s.fields().is_empty()
-            && s.fields().iter().all(|f| {
-                f.metadata().as_map().contains_key(crate::plan::GENERATED_METADATA_KEY)
-            }))
+    matches!(a.source, Some((GENERATED, _)))
+}
+
+/// The columns of `hidden` that `name` can read. A key a `USING` join merged away answers to a
+/// qualified name only, a generated column also to its bare name.
+pub(super) fn readable_hidden(hidden: &[Attr], name: &[String]) -> Vec<Attr> {
+    hidden
+        .iter()
+        .filter(|a| name.len() > 1 || is_generated_metadata(a))
+        .cloned()
+        .collect()
 }
 
 /// The `_metadata` struct: Spark's field names, types and order; `row_index`
@@ -1721,11 +1754,12 @@ pub(super) fn metadata_type(row_index: bool) -> DataType {
     DataType::Struct(StructType::new(fields))
 }
 
-/// The `_metadata` column of a file source named `format`.
+/// The hidden metadata columns of a file source named `format`.
 fn file_metadata(format: &str) -> FileMetadata {
     match format.to_ascii_lowercase().as_str() {
         "parquet" => FileMetadata::WithRowIndex,
         "orc" | "csv" | "json" | "text" | "avro" | "xml" | "binaryfile" => FileMetadata::Basic,
+        "lance" => FileMetadata::Lance,
         _ => FileMetadata::None,
     }
 }
