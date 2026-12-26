@@ -684,6 +684,14 @@ SQLSTATE `58030`.
 The embedded engine could not be loaded: <reason>.
 ~~~
 
+## KRISHIV_NATS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The NATS client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details.
+~~~
+
 ## KRISHIV_NO_OBSERVE_BEFORE_GET
 
 SQLSTATE `42K0E`.
@@ -818,6 +826,14 @@ SQLSTATE `HY008`.
 
 ~~~text
 The query <queryId> ran longer than its limit of <limit>, set by "<setting>", and was cancelled. <advice>
+~~~
+
+## KRISHIV_REDIS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Redis client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details.
 ~~~
 
 ## KRISHIV_REGEXP_BACKTRACK_LIMIT_EXCEEDED
@@ -1114,6 +1130,14 @@ SQLSTATE `54000`.
 
 ~~~text
 The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count.
+~~~
+
+## KRISHIV_STREAM_SOURCE_DATA_LOSS
+
+SQLSTATE `22000`.
+
+~~~text
+Some data of the <format> split <split> may have been lost: the query needs <wanted>, but <available>. To continue with the data that is left, set the option `failOnDataLoss` to `false`.
 ~~~
 
 ## KRISHIV_STREAM_STATE_ANCESTRY_LIMIT

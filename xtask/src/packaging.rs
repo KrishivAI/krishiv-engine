@@ -252,6 +252,24 @@ const ROWS: &[Row] = &[
         reasons: &[],
     },
     Row {
+        key: "nats",
+        name: "NATS JetStream sources and sinks",
+        source: Source::Crate("krishiv-connectors-nats"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-nats` yet; the facade and the CLI have no `nats` feature until the connector reads and writes a stream (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
+        key: "redis",
+        name: "Redis Streams sources and sinks",
+        source: Source::Crate("krishiv-connectors-redis"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-redis` yet; the facade and the CLI have no `redis` feature until the connector reads and writes a stream (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
         key: "cdc",
         name: "Change data capture sources",
         source: Source::Crate("krishiv-connectors-cdc"),

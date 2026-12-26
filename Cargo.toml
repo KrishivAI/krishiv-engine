@@ -229,6 +229,13 @@ rmcp = { version = "3.5.1", default-features = false }
 rustls = { version = "0.23", default-features = false }
 # Self-signed certificate of the container entrypoint (`krishiv container-entrypoint`); rustls's provider, never ring.
 rcgen = { version = "0.14.10", default-features = false }
+# The Redis Streams connector's client. Exact, because the connector reads replies by hand and depends on how the client
+# reports redirects and server errors.
+redis = { version = "=1.8.5", default-features = false }
+# The NATS connector's client. Exact, because the connector depends on when it reconnects and on what a pull returns.
+async-nats = { version = "=0.53.0", default-features = false }
+# The system's certificates, for a NATS client certificate without its own CA; already in the tree through async-nats.
+rustls-native-certs = { version = "0.8.4", default-features = false }
 # Server TLS on the listeners (P3-T002 design §3.5): the async acceptor over `rustls`.
 tokio-rustls = { version = "0.26.6", default-features = false }
 # OIDC JWT signatures (krishiv-session `oidc`); already in the tree as rustls's crypto provider.

@@ -10,5 +10,7 @@
   "python-data-sources": "Python data sources",
   "sdk": "Connector SDK (Rust)",
   "kafka": "Kafka",
+  "nats": "NATS JetStream",
+  "redis-streams": "Redis Streams",
   "cdc": "Change data capture"
 }

@@ -1,0 +1,45 @@
+[package]
+name = "krishiv-connectors-nats"
+description = "NATS JetStream connector"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+arrow-array.workspace = true
+arrow-buffer.workspace = true
+arrow-cast.workspace = true
+arrow-schema.workspace = true
+async-nats = { workspace = true, features = [
+    "aws-lc-rs",
+    "crypto",
+    "jetstream",
+    "nuid",
+    "server_2_10",
+    "server_2_11",
+    "server_2_12",
+] }
+bytes.workspace = true
+futures = { workspace = true, features = ["alloc"] }
+krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
+krishiv-io = { path = "../krishiv-io", version = "=0.3.0" }
+krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
+krishiv-store = { path = "../krishiv-store", version = "=0.3.0" }
+krishiv-stream = { path = "../krishiv-stream", version = "=0.3.0" }
+krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
+rustls = { workspace = true, features = ["aws_lc_rs", "std"] }
+rustls-native-certs.workspace = true
+serde_json = { workspace = true, features = ["std"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "sync", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
