@@ -1254,6 +1254,30 @@ pub use program::ConfirmedProgram;
 pub use program::ProgramRoles;
 ```
 
+#### Re-export `Revoke`
+
+```rust
+pub use revocations::Revoke;
+```
+
+#### Re-export `RevokeError`
+
+```rust
+pub use revocations::RevokeError;
+```
+
+#### Re-export `RevokedEntry`
+
+```rust
+pub use revocations::RevokedEntry;
+```
+
+#### Re-export `RevokedKind`
+
+```rust
+pub use revocations::RevokedKind;
+```
+
 #### Re-export `RolePolicy`
 
 ```rust
@@ -5817,6 +5841,37 @@ holds a NUL.
 pub fn python_udf_call(def: &crate::PythonUdfDef, version: u32, args: impl IntoIterator<Item = crate::Column>) -> Result<crate::Column, krishiv_common::error::KrishivError> { /* ... */ }
 ```
 
+#### Function `python_udf_call_named`
+
+[`python_udf_call`] with an optional name per argument, as Python's
+`f(col("a"), b=col("b"))`: positional arguments (`None`) come first.
+
+```
+fn example() -> Result<(), krishiv_common::error::KrishivError> {
+    use krishiv_plan::PythonEvalType;
+    use krishiv_session::PythonUdfDef;
+    use krishiv_session::functions::{col, python_udf_call_named};
+    let def = PythonUdfDef {
+        name: "f".to_owned(),
+        eval_type: PythonEvalType::ArrowBatched,
+        return_type: krishiv_types::DataType::Long,
+        deterministic: true,
+        thread_safe: true,
+    };
+    let args = [(None, col("a")), (Some("b".to_owned()), col("b"))];
+    let c = python_udf_call_named(&def, 0x8000_0001, args)?;
+    Ok(())
+}
+```
+
+# Errors
+As [`python_udf_call`]. Analysis refuses names the UDF kind or the Spark
+version does not take.
+
+```rust
+pub fn python_udf_call_named(def: &crate::PythonUdfDef, version: u32, args: impl IntoIterator<Item = (Option<String>, crate::Column)>) -> Result<crate::Column, krishiv_common::error::KrishivError> { /* ... */ }
+```
+
 #### Function `sum`
 
 **Attributes:**
@@ -5934,6 +5989,23 @@ let c = count_distinct([col("a"), col("b")]);
 
 ```rust
 pub fn count_distinct(cols: impl IntoIterator<Item = crate::Column>) -> crate::Column { /* ... */ }
+```
+
+#### Function `call_distinct_function`
+
+**Attributes:**
+
+- `MustUse { reason: None }`
+
+A `DISTINCT` call of the aggregate `name`, `name(DISTINCT args)` (PySpark's `sum_distinct` and the like).
+
+```
+use krishiv_session::functions::{call_distinct_function, col};
+let c = call_distinct_function("sum", [col("n")]);
+```
+
+```rust
+pub fn call_distinct_function(name: &str, args: impl IntoIterator<Item = crate::Column>) -> crate::Column { /* ... */ }
 ```
 
 #### Function `coalesce`
@@ -11900,4 +11972,10 @@ pub use udfs::SessionFunctions;
 
 ```rust
 pub use window::WindowSpec;
+```
+
+### Re-export `WorkGuard`
+
+```rust
+pub use work_clock::WorkGuard;
 ```
