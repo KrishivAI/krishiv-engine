@@ -232,7 +232,7 @@ CI runs in four tiers, so a pull request gets its answer in about 25 minutes:
   every crate that depends on them (`cargo xtask coverage-scope --tests`), with diff coverage of the added lines. A
   change that can affect every crate (the root `Cargo.toml` or `Cargo.lock`, toolchain or lint configuration,
   `.cargo/`, protos, `.config/`, shared test data, `ci.yml`, the actions under `.github/actions/` and the test-stage
-  helper `.github/scripts/stage-args.py`, any file under `bench/queries/`) runs the whole workspace, beside a crate's
+  helpers `.github/scripts/stage-args.py` and `shard-filter.py`, any file under `bench/queries/`) runs the whole workspace, beside a crate's
   own change too, and a change under `bench/src/` runs the `krishiv-cli` tests (`check_compat` reads the harness);
   other `bench/` paths run no Rust job. The Miri jobs run on a change under `crates/krishiv-kernels/`,
   `crates/krishiv-python/`, `crates/krishiv-arrow-bridge/` or `crates/krishiv-common/`, or to the root `Cargo.toml`,
@@ -246,17 +246,24 @@ CI runs in four tiers, so a pull request gets its answer in about 25 minutes:
   Diff coverage, the feature-gated test runs and doctests (`test-extra`) and the build-time and size budgets run in
   the merge queue, not on the pull request: there their required checks (`diff-coverage`, `test`, `budgets`) pass at
   once. To run them on the pull request, add the `run-full-ci` label and re-run CI. Wheel sizes are measured on
-  `main` every night.
+  `main` every night. The image (`docker.yml`) and the npm packages (`publish-js.yml`) are built on a pull request
+  only when their own paths change.
 - **Merge queue:** the whole workspace test suite with `test-extra`, diff coverage of the queued change, the
   build-time and size budgets (the `budget-approved` and `unsafe-reviewed` labels apply as on the pull request), the
-  two main wheels (abi3 and free-threaded 3.14t) when the wheels can change, clippy, docs and layering, so `main`
-  stays green. A failing gate takes the pull request out of the queue.
+  two main wheels (abi3 and free-threaded 3.14t) when the wheels can change, the image and the npm packages (macOS
+  included), clippy, docs and layering, so `main` stays green. A failing gate takes the pull
+  request out of the queue.
 - **Each push to `main`:** CodeQL for every language (`codeql.yml`), CodSpeed, the full wheel matrix and the
   publish dry run (`main-push.yml`).
 - **Nightly and release branches:** each feature checked on its own (`hack`, `cargo hack check --each-feature`),
   MSRV, all Miri jobs, fuzz builds, every wheel target, `--all-features`, the golden profiles, the PySpark suites,
   compatibility runs and the release dry run. A failed nightly is fixed in one `ci/nightly-fixes-<date>` pull
   request, and a release needs a green nightly on its branch.
+
+The test shards are dealt by time: `.github/test-timings.tsv` lists the tests of 10 s and more with their past
+durations, `.github/scripts/shard-filter.py` shares them out, and nextest's hash partition splits the rest. A stale
+list only makes the shards less even; refresh it from a run's `test-shard` logs
+(`shard-filter.py timings LOG... > .github/test-timings.tsv`).
 
 Four light jobs of `ci.yml` (`text-lint`, `fmt`, `machete`, `layering`) run on a Celesto CI runner on pull requests
 from a branch of this repository (a trial). The merge queue, pull requests from a fork, nightly and release runs keep

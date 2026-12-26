@@ -477,9 +477,9 @@ jobs:
           TPN_NO_CARGO: "1"
         run: uv run --frozen --no-sync --project ../../python pytest -q -p no:cacheprovider test_third_party_notices.py
       # The release gate on the nightly run (.github/scripts/require-green-nightly.sh), with a fake `gh`.
-      - name: tests/scripts/ (release gate, candidate version and runner re-run tests)
+      - name: tests/scripts/ (release gate, candidate version, runner re-run and shard split tests)
         working-directory: tests/scripts
-        run: uv run --frozen --no-sync --project ../../python pytest -q -p no:cacheprovider test_require_green_nightly.py test_rc_version.py test_rerun_lost_runners.py test_docs_examples_run.py
+        run: uv run --frozen --no-sync --project ../../python pytest -q -p no:cacheprovider test_require_green_nightly.py test_rc_version.py test_rerun_lost_runners.py test_docs_examples_run.py test_shard_filter.py
       # The public Python API is a checked-in snapshot (docs/concepts/stability.md); source only, no wheel.
       - name: python/public-api.txt
         run: python3 -I tests/scripts/python_public_api.py --check
@@ -612,9 +612,12 @@ jobs:
           KRISHIV_TEST_UDF_PYTHON: ${{ runner.temp }}/udf-python/bin/python
           KRISHIV_UDF_POOL_REQUIRED: "1"
         run: |
+          # The slow tests are dealt to the shards by their past durations (.github/test-timings.tsv), the rest by
+          # nextest's hash partition: two runs per stage, which together cover this shard's tests once.
           stage() {
             echo "::group::nextest stage ($# args)"
-            cargo nextest run --locked --no-tests=pass --partition "hash:$SHARD/$TOTAL" "$@"
+            cargo nextest run --locked --no-tests=pass --partition "hash:$SHARD/$TOTAL" -E "${filters[0]}" "$@"
+            [ -z "${filters[1]}" ] || cargo nextest run --locked --no-tests=pass -E "${filters[1]}" "$@"
             echo "::endgroup::"
             find target/debug/deps -maxdepth 1 -type f -perm -u+x ! -name '*.so' -delete
             df -h /
@@ -626,6 +629,9 @@ jobs:
           # The features each package has under that selection come from `cargo tree` (normal, build and dev edges,
           # as a test build resolves them); the workspace run takes them from the `cargo metadata` resolve.
           cargo metadata --format-version 1 --locked > "$RUNNER_TEMP/meta.json"
+          python3 -I .github/scripts/shard-filter.py split "$SHARD" "$TOTAL" .github/test-timings.tsv \
+            "$RUNNER_TEMP/meta.json" > "$RUNNER_TEMP/filters.txt"
+          mapfile -t filters < "$RUNNER_TEMP/filters.txt"
           if [ -n "$PACKAGES" ]; then
             echo "scope: $PACKAGES"
             select=$PACKAGES
@@ -750,7 +756,7 @@ jobs:
   # The required check keeps its old name: green when every shard and the extra runs are, skipped with the Rust
   # filter (a skipped required check passes).
   test:
-    needs: [changes, test-shard, test-extra]
+    needs: [changes, test-shard, test-extra, docker, js-packages]
     if: always() && needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -764,6 +770,33 @@ jobs:
         run: |
           echo "$RESULTS"
           for r in $RESULTS; do [ "$r" = success ] || exit 1; done
+      # The image and npm packaging checks run here, not in budgets' `needs` chain, so they add no wait to it.
+      # A queue entry's ref is gh-readonly-queue/...: only outside the queue may the two jobs be skipped.
+      - name: Packaging passed in the queue
+        env:
+          QUEUED: ${{ startsWith(github.ref, 'refs/heads/gh-readonly-queue/') }}
+          RESULTS: ${{ needs.docker.result }} ${{ needs.js-packages.result }}
+        run: |
+          echo "queued=$QUEUED: $RESULTS"
+          for r in $RESULTS; do
+            [ "$r" = success ] || { [ "$r" = skipped ] && [ "$QUEUED" = false ]; } || exit 1
+          done
+
+  # The image (docker.yml) and the npm packages (publish-js.yml) run on a pull request only when their own paths
+  # change, and on every merge-queue entry from here, so nothing reaches main without them. `test`, a required
+  # check, waits for both.
+  docker:
+    if: github.event_name == 'merge_group'
+    uses: $/.github/workflows/docker.yml
+
+  js-packages:
+    if: github.event_name == 'merge_group'
+    # The called workflow's `release` job asks for `id-token: write`, and GitHub refuses to start the run unless the
+    # caller grants it, although that job is skipped here (it runs only when its own file is the started workflow).
+    permissions:
+      contents: read
+      id-token: write
+    uses: $/.github/workflows/publish-js.yml
 
   deny:
     needs: changes

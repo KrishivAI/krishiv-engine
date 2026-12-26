@@ -505,6 +505,7 @@ const TEST_GATE_PATHS: &[&str] = &[
     ".github/workflows/ci.yml",
     ".github/actions/",
     ".github/scripts/stage-args.py",
+    ".github/scripts/shard-filter.py",
 ];
 
 /// Whether `path` is one of [`TEST_GATE_PATHS`] or inside one of its directories.
