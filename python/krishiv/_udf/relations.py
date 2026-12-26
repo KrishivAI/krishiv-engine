@@ -908,7 +908,7 @@ def _grouped_agg_arrow(f: Callable[..., Any], return_type: Any, iterator: bool) 
     def run(source: FrameSource, key_count: int, arity: int) -> Iterator[Any]:
         evaluate = bind()
         for group in _groups(source):
-            yield evaluate(b for _side, b in group)
+            yield evaluate(b.select(list(range(arity))) for _side, b in group)
 
     return run
 
@@ -923,7 +923,7 @@ def _bound_runner(bind: Callable[[], Evaluator]) -> Runner:
     def run(source: FrameSource, key_count: int, arity: int) -> Iterator[Any]:
         evaluate = bind()
         for group in _groups(source):
-            yield evaluate([b for _side, b in group])
+            yield evaluate([b.select(list(range(arity))) for _side, b in group])
 
     run.bind = bind  # ty: ignore[unresolved-attribute]
     return run

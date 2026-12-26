@@ -298,25 +298,19 @@ print("rows", len(res.collect()))
     assert out == "rows 1000"
 
 
-@pytest.mark.parametrize("threads", [1, 2, 3])
-def test_two_grouped_aggregate_udfs_in_one_agg_finish_or_name_the_limit(threads: int) -> None:
+@pytest.mark.parametrize("threads", [1, 2])
+def test_two_grouped_aggregate_udfs_in_one_agg_share_a_worker(threads: int) -> None:
     out = _run_isolated(
         threads,
         """
 df = spark.range(200).repartition(4)
 s = pandas_udf(lambda v: v.sum(), "long", 202)
 m = pandas_udf(lambda v: v.max(), "long", 202)
-try:
-    res = df.groupBy("id").agg(s(df["id"]).alias("s"), m(df["id"]).alias("m"))
-    print("rows", len(res.collect()))
-except Exception as e:
-    msg = str(e)
-    print("error", "KRISHIV_PYTHON_WORKER_LIMIT" in msg, msg.count('"krishiv.python.udf.threads" is %d' % THREADS))
-""".replace("THREADS", str(threads)),
+res = df.groupBy("id").agg(s(df["id"]).alias("s"), m(df["id"]).alias("m"))
+print("rows", len(res.collect()))
+""",
     )
-    # Two lanes need two slots. A pool of one has one slot and a pool of two keeps one thread for scalar UDFs,
-    # so both refuse; the message reports the configured setting, not the slot count. A pool of three runs it.
-    assert out == ("rows 200" if threads == 3 else "error True 1")
+    assert out == "rows 200"
 
 
 @pytest.mark.parametrize("threads", [1, 2])
