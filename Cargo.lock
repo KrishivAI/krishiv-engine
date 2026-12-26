@@ -717,6 +717,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "async-stream"
+version = "0.3.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b5a71a6f37880a80d1d7f19efd781e4b5de42c88f0722cc13bcb6cc2cfe8476"
+dependencies = [
+ "async-stream-impl",
+ "futures-core",
+ "pin-project-lite",
+]
+
+[[package]]
+name = "async-stream-impl"
+version = "0.3.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c7c24de15d275a1ecfd47a380fb4d5ec9bfe0933f309ed5e705b775596a3574d"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "async-trait"
 version = "0.1.92"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3285,6 +3307,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "krishiv-assistant"
+version = "0.3.0"
+dependencies = [
+ "arrow-array 60.2.0",
+ "futures",
+ "krishiv-common",
+ "krishiv-exec",
+ "krishiv-functions",
+ "krishiv-plan",
+ "krishiv-session",
+ "krishiv-sql",
+ "rustix",
+ "sarathi",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "krishiv-bench-runner"
 version = "0.3.0"
 dependencies = [
@@ -3374,6 +3416,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tonic",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -3433,6 +3476,8 @@ dependencies = [
  "bytes",
  "futures",
  "getrandom 0.4.3",
+ "http-body",
+ "http-body-util",
  "hyper-util",
  "krishiv-catalogs",
  "krishiv-common",
@@ -5992,6 +6037,102 @@ checksum = "c98d2738e44a25e6ba2e6d83d91805648df204768abc96f4f1278cb3d5c90bbe"
 dependencies = [
  "arraydeque",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sarathi"
+version = "0.1.0"
+source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
+dependencies = [
+ "sarathi-context",
+ "sarathi-core",
+ "sarathi-log",
+ "sarathi-protocol",
+ "sarathi-provider",
+ "sarathi-tools",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sarathi-context"
+version = "0.1.0"
+source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
+dependencies = [
+ "sarathi-log",
+ "sarathi-protocol",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sarathi-core"
+version = "0.1.0"
+source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
+dependencies = [
+ "bytes",
+ "sarathi-context",
+ "sarathi-log",
+ "sarathi-protocol",
+ "sarathi-provider",
+ "sarathi-tools",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "sarathi-log"
+version = "0.1.0"
+source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
+dependencies = [
+ "sarathi-protocol",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "sarathi-protocol"
+version = "0.1.0"
+source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sarathi-provider"
+version = "0.1.0"
+source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
+dependencies = [
+ "async-stream",
+ "bytes",
+ "futures",
+ "reqwest 0.13.5",
+ "rustls",
+ "sarathi-protocol",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "sarathi-tools"
+version = "0.1.0"
+source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
+dependencies = [
+ "sarathi-protocol",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

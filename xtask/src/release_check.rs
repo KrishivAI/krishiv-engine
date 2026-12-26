@@ -305,6 +305,35 @@ fn internal_deps(manifest: &str) -> BTreeSet<String> {
     out
 }
 
+/// The crates in the text of `.github/scripts/publish-crates.txt`, in its order.
+fn listed_crates(list: &str) -> Vec<String> {
+    list.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The dependencies, also optional ones, of a crate for crates.io on a crate of this workspace that is not for
+/// crates.io, as `(crate, dependency)`: cargo refuses to upload the first of the two.
+///
+/// # Errors
+/// Returns an error when the list or the manifest of a listed crate cannot be read.
+pub(crate) fn unlisted_dependencies(root: &Path) -> Result<Vec<(String, String)>, String> {
+    let read =
+        |path: &str| std::fs::read_to_string(root.join(path)).map_err(|e| format!("{path}: {e}"));
+    let listed = listed_crates(&read(".github/scripts/publish-crates.txt")?);
+    let mut found = Vec::new();
+    for name in &listed {
+        let deps = internal_deps(&read(&format!("crates/{name}/Cargo.toml"))?);
+        // A `krishiv*` crate without a folder here, such as `krishiv-client`, comes from crates.io.
+        let ours = |d: &String| root.join("crates").join(d).is_dir();
+        let unlisted = deps.into_iter().filter(|d| ours(d) && !listed.contains(d));
+        found.extend(unlisted.map(|d| (name.clone(), d)));
+    }
+    Ok(found)
+}
+
 /// Crates of `order` that depend on a crate listed after them (or not listed), as `(crate, dependency)`.
 fn order_violations(
     order: &[String],
@@ -472,12 +501,7 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
         comments.is_empty(),
         format!("publish-crates.txt has no comment lines (the publish scripts read every line as a crate): {comments:?}"),
     );
-    let order: Vec<String> = list
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(str::to_owned)
-        .collect();
+    let order = listed_crates(&list);
     let unique: BTreeSet<_> = order.iter().collect();
     r.check(
         unique.len() == order.len(),

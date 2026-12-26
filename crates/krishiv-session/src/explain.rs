@@ -14,8 +14,9 @@ use futures::future::BoxFuture;
 use krishiv_common::error::{ErrorClass, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::planner::{ExplainNode, PhysicalPlan, ProviderStatistics, TableProviderResolver};
 use krishiv_optimizer::PlanStats;
-use krishiv_plan::analyzer::AnalyzedPlan;
+use krishiv_plan::analyzer::{AnalyzedPlan, SparkProfile};
 use krishiv_plan::{LogicalPlan, Plan};
+use krishiv_sql::StatementClass;
 use krishiv_sql::ast::{Explain, SetKind, Statement, TimeZone};
 
 use crate::cache::CacheScan;
@@ -38,8 +39,8 @@ impl From<krishiv_sql::ast::ExplainMode> for ExplainMode {
     }
 }
 
-/// Spark's text for a query that does not plan under the simple and
-/// formatted modes (its message is not part of it).
+/// The line Spark 4 prints above the reason a query does not plan under the
+/// simple and formatted modes.
 const PLANNING_ERROR: &str = "Error occurred during query planning: ";
 
 /// The stages of a query that planned.
@@ -127,7 +128,7 @@ impl Session {
         // Spark's planning failure is one row per line of its text (`ExplainCommand`), as the
         // metric-view refusals give it (`failed`).
         if let Some(rest) = text.strip_prefix(PLANNING_ERROR)
-            && rest.starts_with("\n[INTERNAL_ERROR]")
+            && rest.starts_with('\n')
         {
             let rows = std::iter::once(PLANNING_ERROR)
                 .chain(rest.lines().skip(1))
@@ -443,7 +444,15 @@ impl DataFrame {
         let parsed = self.plan.to_string();
         let analysis = match self.analysis().await {
             Ok(a) => a,
-            Err(e) if lenient => return Ok(failed(mode, &parsed, None, &e)),
+            Err(e) if lenient => {
+                return Ok(failed(
+                    mode,
+                    &parsed,
+                    None,
+                    &e,
+                    Some(self.session.state.profile),
+                ));
+            }
             Err(e) => return Err(e),
         };
         // Before any section shows the analyzed plan: it holds the queries of its definer views
@@ -454,7 +463,15 @@ impl DataFrame {
             .await
         {
             Ok(()) => {}
-            Err(e) if lenient => return Ok(failed(mode, &parsed, None, &e)),
+            Err(e) if lenient => {
+                return Ok(failed(
+                    mode,
+                    &parsed,
+                    None,
+                    &e,
+                    Some(self.session.state.profile),
+                ));
+            }
             Err(e) => return Err(e),
         }
         // A cached relation shows as Spark's `InMemoryTableScan` (PY-036): the plan that would
@@ -462,7 +479,15 @@ impl DataFrame {
         self.session.register_pending_caches().await;
         let (substituted, lease) = match self.cache_shown(&analysis) {
             Ok(s) => s,
-            Err(e) if lenient => return Ok(failed(mode, &parsed, Some(&analysis), &e)),
+            Err(e) if lenient => {
+                return Ok(failed(
+                    mode,
+                    &parsed,
+                    Some(&analysis),
+                    &e,
+                    Some(self.session.state.profile),
+                ));
+            }
             Err(e) => return Err(e),
         };
         let shown = substituted.as_ref().unwrap_or(&analysis.analyzed);
@@ -481,7 +506,15 @@ impl DataFrame {
                     }
                     (optimized, tree, scanned)
                 }
-                Err(e) if lenient => return Ok(failed(mode, &parsed, Some(&analysis), &e)),
+                Err(e) if lenient => {
+                    return Ok(failed(
+                        mode,
+                        &parsed,
+                        Some(&analysis),
+                        &e,
+                        Some(self.session.state.profile),
+                    ));
+                }
                 Err(e) => return Err(e),
             };
         let planned = Planned {
@@ -525,7 +558,10 @@ impl DataFrame {
     /// `AnalyzePlan.explain`, SQL `EXPLAIN`; ADR 0046 §3b, design P3 PR-14d D1). A principal whose
     /// ordinary (`Select`) analysis passes gets [`Self::explain_text`], unchanged. Otherwise the
     /// plan is shown with the data withheld ([`Self::explain_withheld`]). The trial analysis logs
-    /// no audit record: its denial is an answer, not a refusal. `cost` keeps `Select`: its numbers
+    /// no audit record: its denial is an answer, not a refusal. On the read-only copy
+    /// ([`Session::clone_read_only`](crate::Session::clone_read_only)) it is a refusal, and leaves the
+    /// record the query itself would leave: that session runs what a program or a model wrote, and
+    /// the audit log must show what it probed (ADR 0071 point 3). `cost` keeps `Select`: its numbers
     /// are the data.
     pub(crate) async fn explain_for_metadata_text(
         &self,
@@ -535,17 +571,19 @@ impl DataFrame {
         if mode == ExplainMode::Cost {
             return self.explain_text(mode, lenient).await;
         }
-        match self.trial_analysis().await {
+        match self.trial_analysis_for_record().await {
             // An access refusal (a denial, a policy error, a row filter or mask on `Select`):
             // the withheld plan. Any other failure is the ordinary explain's to show.
-            Err(e)
+            Err(refusal)
                 if matches!(
-                    e.error_class(),
+                    refusal.0.error_class(),
                     ErrorClass::KrishivInsufficientPermissions
                         | ErrorClass::KrishivUnsupportedFeature
                 ) =>
             {
-                self.explain_withheld(mode, lenient).await
+                let (e, whole) = *refusal;
+                self.explain_withheld(mode, lenient, whole.unwrap_or(e))
+                    .await
             }
             _ => self.explain_text(mode, lenient).await,
         }
@@ -556,21 +594,24 @@ impl DataFrame {
     /// note; a note line says so. A plan that reads a permanent view still needs `Select` on it:
     /// the plan shows the inlined body, and a view's text is data (ADR 0046, update 2026-11-12).
     /// A file listing or footer failure is shown without its
-    /// paths, which can carry partition values.
+    /// paths, which can carry partition values. `refusal` is why the data is withheld,
+    /// unredacted and so never shown: the audit log of the read-only copy gets it once the checks
+    /// here, which log their own denials, have passed.
     async fn explain_withheld(
         &self,
         mode: ExplainMode,
         lenient: bool,
+        refusal: KrishivError,
     ) -> Result<String, KrishivError> {
         let parsed = self.plan.to_string();
         let analysis = match self.metadata_analysis().await {
             Ok(a) => a,
-            Err(e) if lenient => return Ok(failed(mode, &parsed, None, &e)),
+            Err(e) if lenient => return Ok(failed(mode, &parsed, None, &e, None)),
             Err(e) => return Err(e),
         };
         if let Err(e) = self.session.authorize_bodies(&analysis).await {
             return if lenient {
-                Ok(failed(mode, &parsed, None, &e))
+                Ok(failed(mode, &parsed, None, &e, None))
             } else {
                 Err(e)
             };
@@ -582,10 +623,15 @@ impl DataFrame {
             .await
         {
             return if lenient {
-                Ok(failed(mode, &parsed, None, &e))
+                Ok(failed(mode, &parsed, None, &e, None))
             } else {
                 Err(e)
             };
+        }
+        if self.session.state.hides_history {
+            // Logged for its record; the plan below is still the answer.
+            let _: Result<(), _> =
+                crate::access::audit(&self.session, StatementClass::Read, Err(refusal));
         }
         let (optimized, physical) = match self
             .session
@@ -596,7 +642,7 @@ impl DataFrame {
             Err(e) => {
                 let e = withheld_error(&e);
                 return if lenient {
-                    Ok(failed(mode, &parsed, Some(&analysis), &e))
+                    Ok(failed(mode, &parsed, Some(&analysis), &e, None))
                 } else {
                     Err(e)
                 };
@@ -728,12 +774,15 @@ fn subtree_size(node: &ExplainNode) -> usize {
 }
 
 /// What Spark prints for a query that failed: `analysis` is `Some` when
-/// the failure came after analysis.
+/// the failure came after analysis. `reason` is the profile to tell the
+/// failure as; `None` for a withheld explain, whose simple and formatted
+/// texts do not say why.
 fn failed(
     mode: ExplainMode,
     parsed: &str,
     analysis: Option<&Arc<Analysis>>,
     error: &KrishivError,
+    reason: Option<SparkProfile>,
 ) -> String {
     // A metric-view read or `measure(..)` left in the plan: Spark's planner fails before any
     // section prints, and `ExplainCommand` gives the failure's lines whatever the mode.
@@ -763,10 +812,22 @@ fn failed(
         ExplainMode::Codegen => format!("{error}\n"),
         // An access refusal (its parameters already redacted where they are a definer's) is told
         // as the other forms tell it, never as an empty line (review r7 n6).
-        _ if error.error_class() == ErrorClass::KrishivInsufficientPermissions => {
+        // So is what a read-only session refuses, such as the query history on its copy.
+        _ if matches!(
+            error.error_class(),
+            ErrorClass::KrishivInsufficientPermissions | ErrorClass::KrishivMcpStatementNotAllowed
+        ) =>
+        {
             format!("{PLANNING_ERROR}\n{error}")
         }
-        _ => PLANNING_ERROR.to_owned(),
+        // Spark 3.5 prints the exception under the plan's header; 4.0 on, under its own line.
+        _ => match reason {
+            Some(SparkProfile::V3_5) => {
+                format!("== Physical Plan ==\norg.apache.spark.sql.AnalysisException: {error}\n")
+            }
+            Some(_) => format!("{PLANNING_ERROR}\n{error}"),
+            None => PLANNING_ERROR.to_owned(),
+        },
     }
 }
 

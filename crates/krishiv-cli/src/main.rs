@@ -24,9 +24,13 @@ mod pipe;
 mod repl;
 #[cfg(feature = "server")]
 mod server;
+#[cfg(feature = "server")]
+mod server_telemetry;
 mod sql;
 #[cfg(feature = "server")]
 mod stderr_report;
+#[cfg(feature = "server")]
+mod suggest;
 #[cfg(feature = "ui")]
 mod ui;
 
@@ -123,16 +127,31 @@ enum Command {
 /// `KRISHIV_LOG=json` turns on JSON log records on stderr (query, session and trace ids on each;
 /// at most `KRISHIV_LOG_RATE` events per callsite per second, default 50). Anything else: off.
 #[cfg(feature = "telemetry-logs")]
+pub(crate) fn log_rate_from_env() -> Option<u32> {
+    std::env::var("KRISHIV_LOG")
+        .is_ok_and(|v| v.eq_ignore_ascii_case("json"))
+        .then(|| {
+            std::env::var("KRISHIV_LOG_RATE")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(50)
+        })
+}
+
+/// The JSON records of every command but `server`, which installs them with its telemetry.
+#[cfg(feature = "telemetry-logs")]
 #[expect(clippy::print_stderr, reason = "CLI binary: stderr is its interface")]
-fn install_logs_from_env() {
-    if std::env::var("KRISHIV_LOG").is_ok_and(|v| v.eq_ignore_ascii_case("json")) {
-        let rate = std::env::var("KRISHIV_LOG_RATE")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(50);
-        if let Err(e) = krishiv_session::logging::install_json_logs(rate) {
-            eprintln!("krishiv: JSON logs not enabled: {e}");
-        }
+fn install_logs_unless_server(command: &Command) {
+    #[cfg(feature = "server")]
+    if matches!(command, Command::Server(_)) {
+        return;
+    }
+    #[cfg(not(feature = "server"))]
+    let _ = command;
+    if let Some(rate) = log_rate_from_env()
+        && let Err(e) = krishiv_session::logging::install_json_logs(rate)
+    {
+        eprintln!("krishiv: JSON logs not enabled: {e}");
     }
 }
 
@@ -149,8 +168,6 @@ fn main() -> std::process::ExitCode {
         return code;
     }
     krishiv::register_build_features(&bundle::feature_states());
-    #[cfg(feature = "telemetry-logs")]
-    install_logs_from_env();
     #[cfg(feature = "mimalloc")]
     install_allocator_policy();
     warn_invalid_kernel_target_cap();
@@ -202,6 +219,8 @@ fn run() {
     #[cfg(all(feature = "server", unix))]
     let args = container_args(args);
     let cli = Cli::parse_from(args);
+    #[cfg(feature = "telemetry-logs")]
+    install_logs_unless_server(&cli.command);
     match cli.command {
         Command::CheckCompat(args) => std::process::exit(check_compat::run(&args)),
         Command::Sql(args) => std::process::exit(sql::run(&args)),

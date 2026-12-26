@@ -38,7 +38,7 @@
 //! exclusively around the copy (`clone`).
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -191,6 +191,12 @@ impl SessionLimits {
 #[derive(Debug)]
 pub struct SessionEntry {
     session: Session,
+    /// The statement-API statements running in it now ([`StatementUse`]); the idle sweep
+    /// keeps a session that has one.
+    statements: AtomicUsize,
+    /// Set once the statement API answered for this session, so it must be named by its
+    /// server-side id from then on (ADR 0067, NB-E3).
+    statement_answered: AtomicBool,
     caller: Authenticated,
     client_user_id: String,
     /// The session id the client sent: what Spark's own messages name (`SessionHolder.sessionId`).
@@ -249,7 +255,45 @@ impl Drop for ArgumentViews<'_> {
     }
 }
 
+/// One statement-API statement running in a kept session: the idle sweep keeps the session
+/// while it lives, and the idle timeout counts from its end.
+#[derive(Debug)]
+pub(crate) struct StatementUse {
+    manager: Arc<SessionManager>,
+    entry: Arc<SessionEntry>,
+}
+
+impl StatementUse {
+    pub(crate) fn new(manager: Arc<SessionManager>, entry: Arc<SessionEntry>) -> Self {
+        entry.statements.fetch_add(1, Ordering::Relaxed);
+        Self { manager, entry }
+    }
+
+    pub(crate) fn entry(&self) -> &Arc<SessionEntry> {
+        &self.entry
+    }
+}
+
+impl Drop for StatementUse {
+    fn drop(&mut self) {
+        self.entry
+            .last_access
+            .store(self.manager.now_ms(), Ordering::Relaxed);
+        self.entry.statements.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 impl SessionEntry {
+    /// Whether the statement API already answered for this session.
+    pub(crate) fn statement_answered(&self) -> bool {
+        self.statement_answered.load(Ordering::Relaxed)
+    }
+
+    /// Records that it did.
+    pub(crate) fn set_statement_answered(&self) {
+        self.statement_answered.store(true, Ordering::Relaxed);
+    }
+
     /// The `Catalog.createTable` relations this session ran.
     pub(crate) fn created_tables(
         &self,
@@ -640,6 +684,8 @@ impl SessionManager {
             gate: tokio::sync::RwLock::new(()),
             argument_views: Mutex::default(),
             argument_views_freed: tokio::sync::Notify::new(),
+            statements: AtomicUsize::new(0),
+            statement_answered: AtomicBool::new(false),
         })
     }
 
@@ -991,6 +1037,31 @@ impl SessionManager {
         })
     }
 
+    /// The kept statement-API session the caller saw as `observed`. Looks up only: a session
+    /// that is gone is never made again (ADR 0067, NB-E3).
+    ///
+    /// # Errors
+    /// `INVALID_HANDLE.SESSION_CLOSED` for one that ended; `INVALID_HANDLE.SESSION_CHANGED` for
+    /// another server-side id, or an id this process does not hold for the caller.
+    pub(crate) fn get_kept(
+        &self,
+        caller: &Authenticated,
+        session_id: &str,
+        observed: &str,
+    ) -> Result<Arc<SessionEntry>, KrishivError> {
+        self.get_observed(caller, session_id, Some(observed), Surface::Statement)
+            .map_err(|e| {
+                if e.error_class().name() == "INVALID_HANDLE.SESSION_NOT_FOUND" {
+                    InvalidHandleSessionChanged {
+                        handle: session_id.to_owned(),
+                    }
+                    .into()
+                } else {
+                    e
+                }
+            })
+    }
+
     /// The live session, if there is one, without any check (Spark's
     /// `getIsolatedSessionIfPresent`). Counts as an access.
     #[must_use]
@@ -1236,6 +1307,7 @@ impl SessionManager {
                         <= now
                         && e.session.running_queries() == 0
                         && e.operations.is_empty()
+                        && e.statements.load(Ordering::Relaxed) == 0
                 })
                 .map(|(k, _)| k.clone())
                 .collect();

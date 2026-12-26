@@ -743,8 +743,8 @@ fn drain_stderr(
                 let text = String::from_utf8_lossy(buf.get(..n).unwrap_or_default());
                 tracing::debug!(
                     pid = pid.as_raw_nonzero().get(),
-                    "Python UDF worker: {}",
-                    text.trim_end()
+                    output = %text.trim_end(),
+                    "Python UDF worker output"
                 );
                 let mut kept = tail.lock().unwrap_or_else(PoisonError::into_inner);
                 kept.push_str(&text);

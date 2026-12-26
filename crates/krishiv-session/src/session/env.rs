@@ -175,6 +175,8 @@ pub(crate) struct QueryEnv {
     /// The engine runs this query for itself (a cache fill, a checkpoint, a row-level command's
     /// find query): its rows never reach a caller, so no result cap applies to it.
     pub(crate) internal: bool,
+    /// The plan only reads the rows a command already made: it has no plan shape.
+    pub(crate) command_rows: bool,
 }
 
 /// The planning time of one statement's query: from the start of its parse (or of its analysis, for
@@ -191,6 +193,8 @@ pub(crate) struct PlanningClock {
     /// the reads of its analysis and planning (schema inference, footers, distinct-value samples)
     /// count, and a later run of the same analysis does not count them again.
     bytes_counted: std::sync::atomic::AtomicU64,
+    /// The shape fingerprint of the last plan made to run (`krishiv_plan::plan_shape_hash`).
+    shape: std::sync::Mutex<Option<u128>>,
 }
 
 impl PlanningClock {
@@ -205,6 +209,22 @@ impl PlanningClock {
     pub(crate) fn analysis_done(&self, began: std::time::Instant) {
         let from = self.parse_started.get().copied().unwrap_or(began);
         self.add(from.elapsed());
+    }
+
+    /// Keeps the shape of a plan made to run, for its finished event.
+    pub(crate) fn set_shape(&self, shape: u128) {
+        *self
+            .shape
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(shape);
+    }
+
+    /// The shape of the last plan made to run; a later action on the same frame reads it again.
+    pub(crate) fn shape(&self) -> Option<u128> {
+        *self
+            .shape
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The bytes of the env's I/O context no run has counted yet start after this value.
@@ -237,13 +257,21 @@ impl PlanningClock {
 
 /// Whether a [`QueryEnv`] is a trial analysis; its flag is private to this module, so it is set only
 /// through [`QueryEnv::set_quiet_denials`], with the policy to match.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct QuietDenials(bool);
+#[derive(Clone, Default)]
+pub(crate) struct QuietDenials {
+    on: bool,
+    /// Where the trial leaves the whole error of a refused definer view.
+    whole: Option<WholeRefusal>,
+}
+
+/// The first definer view's failure of a trial analysis, before its redaction: what the audit record
+/// of the refusal holds when the trial's caller writes one. Never shown to the reader.
+pub(crate) type WholeRefusal = Arc<std::sync::Mutex<Option<KrishivError>>>;
 
 impl QueryEnv {
     /// Whether this is a trial analysis ([`Self::set_quiet_denials`]).
     pub(crate) fn quiet_denials(&self) -> bool {
-        self.quiet.0
+        self.quiet.on
     }
 
     /// Whether this analysis is an ordinary one that asks `policy` itself (the session's): what a kept
@@ -252,7 +280,7 @@ impl QueryEnv {
         &self,
         policy: &Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
     ) -> bool {
-        !self.quiet.0 && std::ptr::addr_eq(Arc::as_ptr(&self.analysis.policy), Arc::as_ptr(policy))
+        !self.quiet.on && std::ptr::addr_eq(Arc::as_ptr(&self.analysis.policy), Arc::as_ptr(policy))
     }
 
     /// Makes this analysis a trial (`quiet`, P3 PR-14d) or an ordinary one: [`Self::quiet_denials`],
@@ -265,7 +293,10 @@ impl QueryEnv {
         quiet: bool,
         policy: &Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
     ) {
-        self.quiet = QuietDenials(quiet);
+        self.quiet = QuietDenials {
+            on: quiet,
+            whole: None,
+        };
         self.analysis.policy = if quiet {
             Arc::new(crate::access::QuietPolicy::new(Arc::clone(policy)))
         } else {
@@ -274,6 +305,21 @@ impl QueryEnv {
         let udtfs = Arc::new(self.udtfs.with_policy(&self.analysis.policy));
         self.analysis.table_functions = Arc::clone(&udtfs) as _;
         self.udtfs = udtfs;
+    }
+
+    /// Has this trial leave the whole error of a definer view's failure in `slot`.
+    pub(crate) fn leave_refusal_in(&mut self, slot: &WholeRefusal) {
+        self.quiet.whole = Some(Arc::clone(slot));
+    }
+
+    /// Keeps `e`, a definer view's failure not yet redacted, for the caller of this trial. Only the
+    /// first is kept: a view around this one fails with an error that is already redacted.
+    pub(crate) fn keep_whole_refusal(&self, e: &KrishivError) {
+        if let Some(slot) = &self.quiet.whole {
+            slot.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_or_insert_with(|| e.clone());
+        }
     }
 }
 

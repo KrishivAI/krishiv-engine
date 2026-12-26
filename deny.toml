@@ -133,6 +133,13 @@ deny = [
     # SlateDB (ADR 0019; this exception: ADR 0028 update 2026-12-17) reads its own `Settings` with figment;
     # Krishiv never calls it (krishiv-state builds `Settings` from Krishiv config keys).
     { crate = "figment", wrappers = ["slatedb"], reason = "typed config registry is our own (ADR 0028)" },
+    { crate = "sarathi", wrappers = ["krishiv-assistant"], reason = "the agent harness: only krishiv-assistant and the language bindings may use it" },
+    { crate = "sarathi-core", wrappers = ["sarathi"], reason = "the agent harness: use it through the `sarathi` crate" },
+    { crate = "sarathi-tools", wrappers = ["sarathi", "sarathi-core"], reason = "the agent harness: use it through the `sarathi` crate" },
+    { crate = "sarathi-context", wrappers = ["sarathi", "sarathi-core"], reason = "the agent harness: use it through the `sarathi` crate" },
+    { crate = "sarathi-log", wrappers = ["sarathi", "sarathi-core", "sarathi-context"], reason = "the agent harness: use it through the `sarathi` crate" },
+    { crate = "sarathi-provider", wrappers = ["sarathi", "sarathi-core"], reason = "the agent harness: use it through the `sarathi` crate" },
+    { crate = "sarathi-protocol", wrappers = ["sarathi", "sarathi-core", "sarathi-tools", "sarathi-context", "sarathi-log", "sarathi-provider"], reason = "the agent harness: use it through the `sarathi` crate" },
     { crate = "chrono-tz", reason = "jiff only (ADR 0028)" },
     { crate = "pyo3-arrow", reason = "own PyCapsule bridge (ADR 0028)" },
     { crate = "arrow-pyarrow", reason = "own PyCapsule bridge (ADR 0028)" },
@@ -210,4 +217,5 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # The parquet 60.2.0 patch of the root Cargo.toml (ADR 0028 update 2026-11-22): remove with it.
-allow-git = ["https://github.com/KrishivAI/arrow-rs"]
+# Sarathi (owner: sarathi-b1): remove once Sarathi 0.1 is on crates.io.
+allow-git = ["https://github.com/KrishivAI/arrow-rs", "https://github.com/KrishivAI/sarathi"]

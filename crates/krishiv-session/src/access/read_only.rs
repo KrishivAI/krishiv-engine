@@ -42,6 +42,9 @@ pub struct ReadOnlyPolicy {
     /// A no-paths session's managed table directories, which it still lets its inner policy decide
     /// (the engine asks about them for every table it creates, writes or drops).
     pub(super) managed: Option<Arc<crate::grants::ManagedDirs>>,
+    /// A session of [`Session::clone_read_only`](crate::Session::clone_read_only) also refuses every
+    /// question about the query history ([`is_query_history`]).
+    pub(super) refuse_history: bool,
     /// Its own read-only refusals: never told to `inner`, labelled `roles` (G6 review of 7f535d472).
     pub(super) own: OwnRefusals,
 }
@@ -62,6 +65,7 @@ impl ReadOnlyPolicy {
             reads_only: true,
             refuse_client_code: false,
             managed: None,
+            refuse_history: false,
             own: OwnRefusals::default(),
         }
     }
@@ -77,6 +81,27 @@ impl ReadOnlyPolicy {
             ..Self::new(inner)
         }
     }
+
+    /// The policy of a read-only copy ([`crate::Session::clone_read_only`]): [`Self::for_session`] that
+    /// also refuses the query history, whose statement texts are the user's and not the copy's to read.
+    #[must_use]
+    pub(crate) fn for_copy(inner: Arc<dyn AccessPolicy>) -> Self {
+        Self {
+            refuse_history: true,
+            ..Self::for_session(inner)
+        }
+    }
+}
+
+/// Whether `securable` is the query history: `system.queries` or a column of it, in any letter case.
+/// It is the only `system` table that holds statement texts: a stream's `error` holds none, by the
+/// contract of [`crate::streams::StreamInfo::error`].
+pub(super) fn is_query_history(securable: &Securable) -> bool {
+    matches!(
+        securable,
+        Securable::Table(t) | Securable::View(t) | Securable::Column { table: t, .. }
+            if crate::system::is_system(&t.catalog) && t.name.eq_ignore_ascii_case("queries")
+    )
 }
 
 impl AccessPolicy for ReadOnlyPolicy {
@@ -94,7 +119,9 @@ impl AccessPolicy for ReadOnlyPolicy {
         if self.refuses(securable, privilege) {
             self.own.refused(securable, privilege);
             return Box::pin(std::future::ready(Ok(AccessDecision::Deny {
-                reason: if self.reads_only {
+                reason: if self.refuse_history && is_query_history(securable) {
+                    "the session may not read the query history"
+                } else if self.reads_only {
                     "the session is read-only"
                 } else {
                     "the session may not use paths or client code, or see or stop other principals' work"

@@ -28,14 +28,15 @@ fn explain_sql(s: &Session, sql: &str) -> String {
     assert_eq!(schema.field(0).name(), "plan");
     assert_eq!(schema.field(0).data_type(), &T::Utf8View);
     let batches = block_on(df.collect()).unwrap();
-    assert_eq!(
-        batches
-            .iter()
-            .map(arrow_array::RecordBatch::num_rows)
-            .sum::<usize>(),
-        1
-    );
-    batches[0].column(0).as_string_view().value(0).to_owned()
+    let rows: Vec<&str> = batches
+        .iter()
+        .flat_map(|b| b.column(0).as_string_view().iter().flatten())
+        .collect();
+    // A planning failure is one row per line, as in Spark; a plan is one row.
+    if !rows[0].starts_with("Error occurred during query planning: ") {
+        assert_eq!(rows.len(), 1);
+    }
+    rows.join("\n")
 }
 
 fn headers(text: &str) -> Vec<&str> {
@@ -174,10 +175,25 @@ fn formatted_numbers_children_first() {
 #[test]
 fn a_query_that_does_not_analyze_is_text_not_an_error() {
     let s = tpch();
-    // Simple and formatted: Spark's fixed line.
+    // Simple and formatted: Spark's line, then the reason (Spark 4.2.0 run).
     for mode in ["", "FORMATTED"] {
-        let t = explain_sql(&s, &format!("EXPLAIN {mode} SELECT nope FROM nation"));
-        assert_eq!(t, "Error occurred during query planning: ");
+        for (query, class) in [
+            ("SELECT nope FROM nation", "UNRESOLVED_COLUMN"),
+            ("SELECT * FROM missing", "TABLE_OR_VIEW_NOT_FOUND"),
+            (
+                "SELECT * FROM parquet.`/nonexistent/trips`",
+                "PATH_NOT_FOUND",
+            ),
+        ] {
+            let t = explain_sql(&s, &format!("EXPLAIN {mode} {query}"));
+            let mut lines = t.lines();
+            assert_eq!(
+                lines.next(),
+                Some("Error occurred during query planning: "),
+                "{t}"
+            );
+            assert!(lines.next().is_some_and(|l| l.contains(class)), "{t}");
+        }
     }
     let t = explain_sql(&s, "EXPLAIN EXTENDED SELECT nope FROM nation");
     assert_eq!(headers(&t), [ALL[0], ALL[1]]);
@@ -186,6 +202,20 @@ fn a_query_that_does_not_analyze_is_text_not_an_error() {
     assert!(t.contains("TABLE_OR_VIEW_NOT_FOUND"), "{t}");
     assert_eq!(headers(&t), [ALL[2], ALL[3]]);
     let t = explain_sql(&s, "EXPLAIN CODEGEN SELECT * FROM missing");
+    assert!(t.contains("TABLE_OR_VIEW_NOT_FOUND"), "{t}");
+}
+
+#[test]
+fn spark_3_5_tells_the_reason_under_the_plan_header() {
+    let s = Session::builder()
+        .profile(krishiv_plan::analyzer::SparkProfile::V3_5)
+        .build()
+        .unwrap();
+    let t = explain_sql(&s, "EXPLAIN SELECT * FROM missing");
+    assert!(
+        t.starts_with("== Physical Plan ==\norg.apache.spark.sql.AnalysisException: "),
+        "{t}"
+    );
     assert!(t.contains("TABLE_OR_VIEW_NOT_FOUND"), "{t}");
 }
 

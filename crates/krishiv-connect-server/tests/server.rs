@@ -169,6 +169,39 @@ async fn an_unknown_rpc_is_unimplemented() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_traced_call_names_its_trace() {
+    let run = start(ConnectServerConfig::default(), SessionLimits::default()).await;
+    let trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
+    let mut request = tonic::Request::new(pb::GetStatusRequest {
+        session_id: ID.to_owned(),
+        ..Default::default()
+    });
+    let traceparent = format!("00-{trace_id}-00f067aa0ba902b7-01");
+    request
+        .metadata_mut()
+        .insert("traceparent", traceparent.parse().expect("metadata"));
+    let mut grpc = tonic::client::Grpc::new(run.channel.clone());
+    grpc.ready().await.expect("ready");
+    let e = grpc
+        .unary(
+            request,
+            "/spark.connect.SparkConnectService/GetStatus"
+                .parse()
+                .expect("path"),
+            tonic_prost::ProstCodec::<_, pb::GetStatusResponse>::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.metadata()
+            .get("x-krishiv-trace-id")
+            .and_then(|v| v.to_str().ok()),
+        Some(trace_id),
+        "{e:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_over_the_inbound_limit_is_refused() {
     let run = start(
         ConnectServerConfig {

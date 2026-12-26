@@ -343,7 +343,7 @@ impl ConfStore {
         (Arc::clone(&current.0), current.1)
     }
 
-    fn update(
+    pub(crate) fn update(
         &self,
         f: impl FnOnce(&mut Config) -> Result<(), KrishivError>,
     ) -> Result<(), KrishivError> {

@@ -114,6 +114,7 @@ impl ReadOnlyPolicy {
                     || !self.managed.as_ref().is_some_and(|m| m.covers(securable))))
             || (self.refuse_client_code
                 && matches!(securable, Securable::System(n) if n == crate::auth::SYSTEM_UDF))
+            || (self.refuse_history && super::read_only::is_query_history(securable))
     }
 }
 
