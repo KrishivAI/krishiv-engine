@@ -71,6 +71,15 @@ fn mcap_meta(m: &dyn FileMetadata) -> FormatResult<&McapMetadata> {
         .ok_or_else(|| FormatError::Corrupt("not MCAP metadata".to_owned()))
 }
 
+/// Whether the typed decoder of `m` found a selected channel in its file.
+#[cfg(test)]
+fn has_channel(m: &dyn FileMetadata) -> bool {
+    mcap_meta(m)
+        .ok()
+        .and_then(|m| m.typed.as_ref())
+        .is_some_and(typed::Typed::has_channel)
+}
+
 /// The units of `split` under `req` (see [`FileFormat::plan_units`]).
 fn plan_units(meta: &McapMetadata, split: &ByteRange, req: &ScanRequest) -> UnitPlan {
     let mut plan = UnitPlan::default();

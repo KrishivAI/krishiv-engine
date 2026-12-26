@@ -284,7 +284,7 @@ fn is_map_entry_shape(fields: &[FieldData]) -> bool {
 fn charge(pool: &mut Pool, prefix: &str, name: &str, name_budget: usize) -> bool {
     pool.name_bytes = pool
         .name_bytes
-        .saturating_add(2 * (prefix.len() + name.len()));
+        .saturating_add(prefix.len().saturating_add(name.len()).saturating_mul(2));
     if pool.name_bytes > name_budget {
         pool.names_over = true;
     }
@@ -544,6 +544,11 @@ fn enum_proto(b: &[u8]) -> Result<EnumProto, Malformed> {
 // ---- the descriptors ----
 
 impl Pool {
+    /// The bytes of the full names the pool holds, each counted twice.
+    pub(crate) fn name_bytes(&self) -> usize {
+        self.name_bytes
+    }
+
     /// The top-level messages, files in set order.
     pub(crate) fn top_level(self: &Arc<Self>) -> Vec<MessageDescriptor> {
         self.top_level

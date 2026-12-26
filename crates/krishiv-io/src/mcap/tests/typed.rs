@@ -623,18 +623,11 @@ fn a_typed_json_time_without_a_date_takes_the_date_of_the_read() {
     let env = Env::new();
     let (bytes, o) = clock(&env);
     let file = env.put("clock.mcap", bytes);
-    let now = || {
-        i64::try_from(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_micros(),
-        )
-        .unwrap()
-    };
-    let before = now().div_euclid(DAY);
+    // The read starts at 01:00 UTC on a fixed day, which the decoder gets
+    // when the file is opened.
+    crate::mcap::typed::FIXED_READ_START.set(Some(20_000 * DAY + 3_600_000_000));
     let b = env.read(&file, &o).unwrap();
-    let after = now().div_euclid(DAY);
+    crate::mcap::typed::FIXED_READ_START.set(None);
     let col = b
         .column_by_name("message")
         .unwrap()
@@ -644,17 +637,9 @@ fn a_typed_json_time_without_a_date_takes_the_date_of_the_read() {
         .as_primitive::<arrow_array::types::TimestampMicrosecondType>()
         .clone();
     assert!(col.is_valid(0), "the time read as NULL");
-    let t = col.value(0);
     // 10:00 UTC on the day of the read (Spark's current date), not on
-    // 1970-01-01. The read takes its day from the system clock, sampled
-    // here on each side of it; the exact value for a fixed start is checked
-    // in `two_reads_over_one_metadata_take_their_own_dates`, which sets the
-    // decoder's start itself.
-    let ten = 10 * 3_600_000_000;
-    assert!(
-        t == before * DAY + ten || t == after * DAY + ten,
-        "{t} is not 10:00 on day {before} or {after}"
-    );
+    // 1970-01-01.
+    assert_eq!(col.value(0), 20_000 * DAY + 10 * 3_600_000_000);
 }
 
 #[test]

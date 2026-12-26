@@ -908,10 +908,30 @@ fn the_memory_bound_counts_a_string_default_an_absent_field_takes() {
     file.extend(build::len(4, &m));
     let set = DescriptorSet::parse(&build::len(1, &file)).unwrap();
     let d = super::Decoder::new(&set, "M", std::iter::empty()).unwrap();
-    assert!(d.decode_bytes(&[]) >= 5_000, "{}", d.decode_bytes(&[]));
+    assert!(d.decode_bytes(&[]) >= 2 * 5_000, "{}", d.decode_bytes(&[]));
     let out = d.decode(&[Some(&[])]).unwrap();
     let root = out.as_struct();
     assert_eq!((root.len(), root.null_count()), (1, 0));
     let s = root.column(0).as_string_view();
     assert_eq!(s.iter().collect::<Vec<_>>(), [Some(default.as_str())]);
+}
+
+#[test]
+fn the_memory_bound_counts_the_values_of_a_field_cut_from_the_schema() {
+    let next = build::field("next", 1, 1, 11, ".t.Node");
+    let v = build::field("v", 2, 3, 5, "");
+    let m = build::message("Node", &[next, v], &[], false);
+    let mut file = build::len(1, b"a.proto");
+    file.extend(build::len(2, b"t"));
+    file.extend(build::len(4, &m));
+    let set = DescriptorSet::parse(&build::len(1, &file)).unwrap();
+    let d = super::Decoder::new(&set, "Node", [("recursive.fields.max.depth", "2")]).unwrap();
+    // The `next` two levels down is cut, but the reader still keeps its values.
+    let n = 1_000;
+    let cut = build::len(1, &[]).repeat(n);
+    let payload = build::len(1, &cut);
+    let raw = size_of::<super::wire::Raw<'static>>();
+    let bytes = d.decode_bytes(&payload);
+    assert!(bytes >= n * raw, "{bytes}");
+    assert_eq!(d.decode(&[Some(&payload)]).unwrap().len(), 1);
 }

@@ -158,6 +158,11 @@ pub struct DescriptorSet {
 }
 
 impl DescriptorSet {
+    /// The bytes of the full names the set holds, each counted twice.
+    pub(crate) fn name_bytes(&self) -> usize {
+        self.pool.name_bytes()
+    }
+
     /// Parses the bytes of a `FileDescriptorSet`.
     ///
     /// # Errors

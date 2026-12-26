@@ -996,10 +996,13 @@ fn a_typed_read_lists_missing_channels_without_reading_the_summary_twice() {
         ("topics", "/imu"),
         ("messageSchema", "i BIGINT"),
     ]);
-    let meta = |limit: usize| env.metadata(&file, &o, limit).map(|m| m.schema());
+    let meta = |limit: usize| env.metadata(&file, &o, limit);
     let e = meta(16 << 20).expect_err("the summary alone takes 16 MiB");
     assert!(out_of_memory(&e), "{e}");
-    let schema = meta(32 << 20).unwrap();
+    let m = meta(32 << 20).unwrap();
+    // The listing found /imu in the data section.
+    assert!(crate::mcap::has_channel(m.as_ref()));
+    let schema = m.schema();
     // /imu's messages typed by the schema given for them.
     let message = schema.field_with_name("message").unwrap();
     let arrow_schema::DataType::Struct(fields) = message.data_type() else {
@@ -1029,10 +1032,12 @@ fn a_summary_that_cannot_be_listed_releases_its_memory_before_the_channel_scan()
         ("topics", "/imu"),
         ("messageSchema", "i BIGINT"),
     ]);
-    let meta = |limit: usize| env.metadata(&file, &o, limit).map(|m| m.schema());
+    let meta = |limit: usize| env.metadata(&file, &o, limit);
     let e = meta(4 << 20).expect_err("the channel scan holds 8 MiB of schemas");
     assert!(out_of_memory(&e), "{e}");
-    let schema = meta(20 << 20).unwrap();
+    let m = meta(20 << 20).unwrap();
+    assert!(crate::mcap::has_channel(m.as_ref()));
+    let schema = m.schema();
     let message = schema.field_with_name("message").unwrap();
     let arrow_schema::DataType::Struct(fields) = message.data_type() else {
         panic!("{schema}");

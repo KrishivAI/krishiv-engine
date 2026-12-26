@@ -45,6 +45,8 @@ pub(crate) enum Typed {
         decoder: protobuf::Decoder,
         /// The length of the encoded descriptor set it was parsed from.
         descriptor_bytes: usize,
+        /// The bytes of the full names of that set.
+        descriptor_name_bytes: usize,
     },
     /// JSON documents read into `target` (the Arrow form of a Spark struct).
     Json {
@@ -70,10 +72,21 @@ impl fmt::Debug for Typed {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The clock a test fixes for the reads opened on its thread.
+    pub(crate) static FIXED_READ_START: std::cell::Cell<Option<i64>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// Now, in microseconds since the epoch (0 if the clock is before it): the
 /// start of a read, taken as each file is opened, never cached with its
 /// metadata.
 pub(crate) fn read_start() -> i64 {
+    #[cfg(test)]
+    if let Some(start) = FIXED_READ_START.get() {
+        return start;
+    }
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
@@ -152,6 +165,7 @@ impl Typed {
                 Ok(Self::Protobuf {
                     decoder,
                     descriptor_bytes: s.data.len(),
+                    descriptor_name_bytes: set.name_bytes(),
                 })
             }
             "json" => {
@@ -328,7 +342,8 @@ impl Typed {
     /// Memory the decoder holds, roughly: for each node of the type its
     /// Spark and Arrow forms and its conversion plan, the fields' names, and
     /// for protobuf the parsed descriptor set, which the decoder keeps whole: at most
-    /// [`PROTOBUF_SCHEMA_BYTES`] for each byte of its encoding.
+    /// [`PROTOBUF_SCHEMA_BYTES`] for each byte of its encoding, and its full
+    /// names, which a long package name makes much larger than the encoding.
     pub(crate) fn heap_size(&self) -> usize {
         let arrow = self.arrow_type();
         // The field names are kept twice, by the Spark and the Arrow form.
@@ -337,8 +352,12 @@ impl Typed {
             .saturating_add(name_bytes(&arrow).saturating_mul(2));
         match self {
             Self::Protobuf {
-                descriptor_bytes, ..
-            } => types.saturating_add(descriptor_bytes.saturating_mul(PROTOBUF_SCHEMA_BYTES)),
+                descriptor_bytes,
+                descriptor_name_bytes,
+                ..
+            } => types
+                .saturating_add(descriptor_bytes.saturating_mul(PROTOBUF_SCHEMA_BYTES))
+                .saturating_add(*descriptor_name_bytes),
             Self::Json { .. } => types,
         }
     }

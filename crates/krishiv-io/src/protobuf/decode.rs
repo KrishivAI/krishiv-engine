@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `from_protobuf`: a column of messages into one Arrow array of the Spark type of the message (see `schema`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::desc::{DefaultValue, FieldDescriptor, Kind, MessageDescriptor};
@@ -281,12 +281,25 @@ enum FieldCost {
     /// A singular message: the cost of its fields (its own value is counted with its parent's), and of each piece of it
     /// on the wire, which the parser keeps until it merges them.
     Single(Cost),
+    /// A repeated, map or message field that the plan omits (an empty message, a recursion cut): the parser still keeps
+    /// each of its values, and each element of a packed one.
+    Kept { packed: Option<u8> },
+}
+
+/// The number of elements of a packed field's body: one per varint (each ends in a byte without the continuation bit),
+/// or per 8 or 4 bytes.
+fn packed_len(wire: u8, body: &[u8]) -> usize {
+    match wire {
+        0 => body.iter().filter(|b| **b & 0x80 == 0).count(),
+        1 => body.len() / 8,
+        _ => body.len() / 4,
+    }
 }
 
 impl Cost {
     /// The cost of the message `plan` read into `arrow` (its struct type).
     fn of(plan: &StructPlan, arrow: &ArrowType) -> Self {
-        let mut fields = BTreeMap::new();
+        let mut fields = Self::omitted(plan);
         let mut fixed = 0usize;
         let ArrowType::Struct(types) = arrow else {
             return Self { fields, fixed };
@@ -325,7 +338,8 @@ impl Cost {
                     if let (Kind::String | Kind::Bytes, Some(DefaultValue::Bytes(d))) =
                         (c.fd.kind(), c.fd.explicit_default())
                     {
-                        fixed = fixed.saturating_add(d.len());
+                        // The default is copied into the cell and again into the array.
+                        fixed = fixed.saturating_add(d.len().saturating_mul(2));
                     }
                     match (sub(c, t), c.fd.kind()) {
                         (Some(s), _) => FieldCost::Single(s),
@@ -339,6 +353,26 @@ impl Cost {
             fields.insert(pf.fd.number(), cost);
         }
         Self { fields, fixed }
+    }
+
+    /// The fields of the message that the plan does not read and the parser keeps every value of.
+    fn omitted(plan: &StructPlan) -> BTreeMap<u32, FieldCost> {
+        let read: BTreeSet<u32> = if plan.dummy {
+            BTreeSet::new()
+        } else {
+            plan.fields.iter().map(|pf| pf.fd.number()).collect()
+        };
+        plan.msg
+            .fields()
+            .filter(|fd| !read.contains(&fd.number()))
+            .filter(|fd| fd.is_list() || fd.is_map() || matches!(fd.kind(), Kind::Message(_)))
+            .map(|fd| {
+                let kind = fd.kind();
+                let packed = (fd.is_list() && !fd.is_map() && packable(&kind))
+                    .then(|| wire_type(&kind, false));
+                (fd.number(), FieldCost::Kept { packed })
+            })
+            .collect()
     }
 
     /// The bytes the repeated and nested fields of the message `buf` take to decode: each element of a repeated or map
@@ -356,13 +390,7 @@ impl Cost {
                 (Some(FieldCost::List { each, packed, .. }), Raw::Len(body))
                     if wt == 2 && packed.is_some() =>
                 {
-                    // One element per varint (each ends in a byte without the continuation bit), or per 8 or 4 bytes.
-                    let n = match packed {
-                        Some(0) => body.iter().filter(|b| **b & 0x80 == 0).count(),
-                        Some(1) => body.len() / 8,
-                        _ => body.len() / 4,
-                    };
-                    each.saturating_mul(n)
+                    each.saturating_mul(packed.map_or(0, |w| packed_len(w, body)))
                 }
                 (Some(FieldCost::List { each, sub, .. }), raw) => match (sub, raw) {
                     (Some(sub), Raw::Len(b)) => each.saturating_add(sub.walk(b)),
@@ -386,6 +414,13 @@ impl Cost {
                     size_of::<Raw<'static>>().saturating_add(sub.walk(b))
                 }
                 (Some(FieldCost::Single(_)), _) => 0,
+                (Some(FieldCost::Kept { packed }), raw) => {
+                    let n = match (packed, raw) {
+                        (Some(w), Raw::Len(body)) if wt == 2 => packed_len(*w, body),
+                        _ => 1,
+                    };
+                    size_of::<Raw<'static>>().saturating_mul(n)
+                }
             };
             total = total.saturating_add(more);
         });
