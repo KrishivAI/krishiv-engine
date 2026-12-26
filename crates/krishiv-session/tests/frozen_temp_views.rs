@@ -131,3 +131,40 @@ fn frames_of_one_definition_share_what_they_keep() {
     view(&s, "r", 1);
     assert_eq!(values(&last), ["0", "1"]);
 }
+
+/// The frame keeps the copies of the views a global SQL view reads, not only a copy of the global
+/// view.
+#[test]
+fn a_frame_of_a_global_sql_view_keeps_the_views_it_follows() {
+    let s = Session::new().unwrap();
+    view(&s, "src", 2);
+    run(&s, "CREATE GLOBAL TEMPORARY VIEW g AS SELECT * FROM src");
+    let kept = s.table("global_temp.g");
+    view(&s, "src", 5);
+    // Another frame makes the session drop the copies nobody keeps.
+    let after = s.table("global_temp.g");
+    assert_eq!(values(&kept), ["0", "1"]);
+    assert_eq!(values(&after), ["0", "1", "2", "3", "4"]);
+    run(&s, "DROP VIEW src");
+    assert_eq!(values(&kept), ["0", "1"]);
+}
+
+#[test]
+fn a_view_over_a_table_does_not_take_a_later_temporary_view_of_that_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    run(&s, "CREATE TABLE t (id BIGINT) USING parquet");
+    run(&s, "INSERT INTO t VALUES (7)");
+    run(&s, "CREATE TEMPORARY VIEW v AS SELECT * FROM t");
+    view(&s, "t", 2);
+    let kept = s.table("v");
+    assert_eq!(values(&kept), ["7"]);
+    view(&s, "t", 3);
+    assert_eq!(values(&kept), ["7"]);
+    run(&s, "DROP VIEW t");
+    assert_eq!(values(&kept), ["7"]);
+    assert_eq!(values(&s.table("v")), ["7"]);
+}

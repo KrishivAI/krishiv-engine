@@ -17,8 +17,9 @@ use krishiv_common::error::KrishivError;
 use krishiv_plan::{Expr, ExprNode, LogicalPlan, PlanNode, ReadSource};
 
 use super::{
-    GLOBAL_NAMESPACE, SessionCatalog, TempTable, ViewKeeps, global_key, is_hidden_name,
-    pin_temp_tables, same_name, script_results::SCRIPT_RESULT_PREFIX, session_view_name,
+    GLOBAL_NAMESPACE, SessionCatalog, TempTable, ViewBinding, ViewKeeps, global_key,
+    is_hidden_name, pin_temp_tables, same_name, script_results::SCRIPT_RESULT_PREFIX,
+    session_view_name,
 };
 use crate::cache::is_cache_name;
 
@@ -96,6 +97,7 @@ pub(crate) fn freeze_reads(
         catalog,
         case_sensitive,
         stack: Vec::new(),
+        binding: None,
     };
     freezer.reads(plan)
 }
@@ -170,6 +172,8 @@ struct Freezer<'a> {
     case_sensitive: bool,
     /// The keys of the views whose copies are being made.
     stack: Vec<String>,
+    /// The binding of the SQL view whose text is walked: which bare names in it are temporary.
+    binding: Option<Arc<ViewBinding>>,
 }
 
 impl Freezer<'_> {
@@ -239,6 +243,12 @@ impl Freezer<'_> {
                 if ctes.iter().any(|c| same_name(c, view, self.case_sensitive)) {
                     return None;
                 }
+                // A name the view's text did not bind to a temporary object reads a table.
+                if let Some(binding) = &self.binding
+                    && !binding.reads_temp(self.catalog, view, self.case_sensitive)
+                {
+                    return None;
+                }
                 (view.clone(), view.clone())
             }
             [namespace, view] if namespace.eq_ignore_ascii_case(GLOBAL_NAMESPACE) => (
@@ -300,7 +310,9 @@ impl Freezer<'_> {
             } => {
                 // A SQL view follows the views it reads: its copy reads copies of them.
                 self.stack.push(key.to_owned());
+                let outer = std::mem::replace(&mut self.binding, binding.clone());
                 let inner = self.reads(plan);
+                self.binding = outer;
                 self.stack.pop();
                 let inner = inner?;
                 for read in &inner {
@@ -317,6 +329,7 @@ impl Freezer<'_> {
                         pin_temp_tables(self.catalog, &plan, self.case_sensitive, false)?;
                     plan = repinned;
                     pins = owned;
+                    pins.extend(inner.iter().map(|r| r.entry.hidden.clone()));
                     new_pins = added;
                 }
                 TempTable::View {
