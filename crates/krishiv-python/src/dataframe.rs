@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 use arrow_array::RecordBatch;
 use futures::StreamExt as _;
+use krishiv_common::error::KrishivError;
+use krishiv_connect_server::execute::arrow::spark_batch;
 use krishiv_session::{DataFrame, GroupedData, JoinType, Session};
 use krishiv_types::DataType;
 use pyo3::exceptions::PyValueError;
@@ -152,6 +154,62 @@ fn join_type(how: &str) -> PyResult<JoinType> {
             )));
         }
     })
+}
+
+impl PyDataFrame {
+    /// The body of `execute`: every batch passes through `shape`.
+    fn execute_shaped(
+        &self,
+        py: Python<'_>,
+        shape: impl Fn(RecordBatch) -> Result<RecordBatch, KrishivError> + Send + 'static,
+    ) -> PyResult<ArrowStream> {
+        let df = self.inner.clone();
+        let (schema, first, stream) = block_on(py, async move {
+            let analyzed = df.schema_boxed().await?;
+            // An empty result has no batch: its schema is the shaped analyzed one.
+            let analyzed = shape(RecordBatch::new_empty(analyzed))?.schema();
+            let mut stream = df
+                .execute_stream_boxed()
+                .await?
+                .map(move |batch| batch.and_then(&shape))
+                .boxed();
+            // The operators' output types (not the analysis') are the data's
+            // schema; an empty result has no batch and takes the analysis'.
+            let first = stream.next().await.transpose()?;
+            let schema = first.as_ref().map_or(analyzed, RecordBatch::schema);
+            Ok((schema, first, stream))
+        })?;
+        // Each later batch is awaited with the same signal check as the first: a Ctrl-C ends the
+        // query and `check_error` raises its `KeyboardInterrupt` (NB-1).
+        let raised = crate::stream::InterruptSlot::default();
+        let hook = {
+            let raised = std::sync::Arc::clone(&raised);
+            let hook: crate::stream::Interrupt = std::sync::Arc::new(move || {
+                Python::attach(|py| match py.check_signals() {
+                    Ok(()) => false,
+                    Err(e) => {
+                        if let Ok(mut slot) = raised.lock() {
+                            *slot = Some(e);
+                        }
+                        // `check_signals` consumed the signal. A consumer that never calls `check_error`
+                        // (`pa.table(df)`, Polars, DuckDB over `__arrow_c_stream__`) would turn the cancelled
+                        // stream into its own `Exception` and swallow the Ctrl-C, so the signal is re-armed:
+                        // Python raises `KeyboardInterrupt` at its next check. `check_error` consumes it again.
+                        crate::stream::rearm_interrupt();
+                        true
+                    }
+                })
+            });
+            hook
+        };
+        let reader = QueryReader::new(schema, first, stream).with_interrupt(hook);
+        let slot = reader.error_slot();
+        // A consumer reading with the GIL held must not block the Python
+        // UDF calls the query waits on (design P2-T059 §2.5).
+        Ok(ArrowStream::new(Box::new(crate::stream::Detaching(reader)))
+            .with_error_slot(slot)
+            .with_interrupt_slot(raised))
+    }
 }
 
 #[pymethods]
@@ -552,46 +610,15 @@ impl PyDataFrame {
     /// `ArrowStream`; the batches are computed as the consumer reads them.
     /// Releasing the stream cancels the query.
     fn execute(&self, py: Python<'_>) -> PyResult<ArrowStream> {
-        let df = self.inner.clone();
-        let (schema, first, stream) = block_on(py, async move {
-            let analyzed = df.schema_boxed().await?;
-            let mut stream = df.execute_stream_boxed().await?;
-            // The operators' output types (not the analysis') are the data's
-            // schema; an empty result has no batch and takes the analysis'.
-            let first = stream.next().await.transpose()?;
-            let schema = first.as_ref().map_or(analyzed, RecordBatch::schema);
-            Ok((schema, first, stream))
-        })?;
-        // Each later batch is awaited with the same signal check as the first: a Ctrl-C ends the
-        // query and `check_error` raises its `KeyboardInterrupt` (NB-1).
-        let raised = crate::stream::InterruptSlot::default();
-        let hook = {
-            let raised = std::sync::Arc::clone(&raised);
-            let hook: crate::stream::Interrupt = std::sync::Arc::new(move || {
-                Python::attach(|py| match py.check_signals() {
-                    Ok(()) => false,
-                    Err(e) => {
-                        if let Ok(mut slot) = raised.lock() {
-                            *slot = Some(e);
-                        }
-                        // `check_signals` consumed the signal. A consumer that never calls `check_error`
-                        // (`pa.table(df)`, Polars, DuckDB over `__arrow_c_stream__`) would turn the cancelled
-                        // stream into its own `Exception` and swallow the Ctrl-C, so the signal is re-armed:
-                        // Python raises `KeyboardInterrupt` at its next check. `check_error` consumes it again.
-                        crate::stream::rearm_interrupt();
-                        true
-                    }
-                })
-            });
-            hook
-        };
-        let reader = QueryReader::new(schema, first, stream).with_interrupt(hook);
-        let slot = reader.error_slot();
-        // A consumer reading with the GIL held must not block the Python
-        // UDF calls the query waits on (design P2-T059 §2.5).
-        Ok(ArrowStream::new(Box::new(crate::stream::Detaching(reader)))
-            .with_error_slot(slot)
-            .with_interrupt_slot(raised))
+        self.execute_shaped(py, Ok)
+    }
+
+    /// [`Self::execute`] with each batch in the Arrow shapes a server sends (`spark_batch`,
+    /// timestamps in `time_zone`), for the `krishiv.dbapi` embedded backend.
+    #[pyo3(signature = (time_zone=None))]
+    fn execute_spark(&self, py: Python<'_>, time_zone: Option<&str>) -> PyResult<ArrowStream> {
+        let time_zone: Option<Arc<str>> = time_zone.map(Arc::from);
+        self.execute_shaped(py, move |batch| spark_batch(&batch, time_zone.as_ref()))
     }
 
     /// The number of result rows (executes the query, the GIL released).

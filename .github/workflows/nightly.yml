@@ -114,14 +114,16 @@ jobs:
         if: always()
         # No log means an earlier step failed before nextest ran; that failure is the job's.
         run: if [ -f "$RUNNER_TEMP/nextest.log" ]; then cargo xtask quarantine --flaky "$RUNNER_TEMP/nextest.log"; fi
+      # The ADBC and Superset runs are uv scripts (drivers from PyPI).
+      - uses: $/.github/actions/setup-uv
       # Needs Java 21 or Docker and the network (the driver jar), so it is ignored in the
       # workspace run above (P3-T101 note §17). The Java toolcache is removed above; the
-      # script falls back to Docker. jdbc_flight_sql_tpch_all also needs tpchgen-cli, which the runner lacks (run
-      # 45574109863 failed there with "tpchgen-cli runs"), so it stays a manual run.
-      - name: Flight SQL JDBC end to end
+      # script falls back to Docker. The two `_tpch_all` tests also need tpchgen-cli, which the runner lacks (run
+      # 45574109863 failed there with "tpchgen-cli runs"), so they stay manual runs.
+      - name: Flight SQL drivers end to end (JDBC, ADBC, Superset)
         run: >-
           cargo nextest run -p krishiv-cli --features flight-sql --locked --test flight_sql
-          --run-ignored only -E 'test(jdbc) and not test(jdbc_flight_sql_tpch_all)'
+          --run-ignored only -E '(test(jdbc) or test(adbc) or test(superset)) and not test(_tpch_all)'
       - name: doctests (all features)
         run: cargo test --workspace --doc --all-features --locked
       - name: docs (all features)
@@ -244,14 +246,22 @@ jobs:
           uv venv --python 3.11 "$RUNNER_TEMP/venv"
           # Interop versions are pinned in python/ci-interop-constraints.txt.
           uv pip install --python "$RUNNER_TEMP/venv/bin/python" "maturin>=1.9.4,<2" pytest \
-            pyarrow polars duckdb pandas numpy plotly \
+            pyarrow polars duckdb pandas numpy adbc-driver-flightsql plotly \
             --constraint "$GITHUB_WORKSPACE/python/ci-interop-constraints.txt"
           # Exports RUSTFLAGS, LLVM_PROFILE_FILE and the instrumented target dir.
           # shellcheck source=/dev/null
           source <(cargo llvm-cov show-env --sh)
           # shellcheck source=/dev/null
           source "$RUNNER_TEMP/venv/bin/activate"
+          # The DB-API server tests (python/tests/test_dbapi_remote.py) are skipped without a binary.
+          cargo build -p krishiv-cli --features flight-sql --locked
+          KRISHIV_BIN="$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/debug/krishiv"
+          export KRISHIV_BIN
           (cd python && maturin develop && pytest tests -q)
+          # The SQLAlchemy dialect, embedded and against the server binary above.
+          uv pip install "sqlalchemy>=2.0.57,<2.2"
+          uv pip install --no-deps ./integrations/krishiv-sqlalchemy
+          (cd integrations/krishiv-sqlalchemy && pytest tests -q -p no:cacheprovider)
           mkdir -p target/coverage
           cargo llvm-cov report --lcov --output-path target/coverage/python-lcov.info
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
