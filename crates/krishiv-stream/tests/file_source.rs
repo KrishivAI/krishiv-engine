@@ -123,6 +123,15 @@ impl FileStore for MemStore {
         });
         ready(Ok(all.unwrap_or_default())).boxed()
     }
+    fn is_dir<'a>(&'a self, path: &'a str) -> BoxFuture<'a, ExecResult<bool>> {
+        // A text key ending in `/` marks an empty directory.
+        let prefix = format!("{path}/");
+        let found = self
+            .texts
+            .lock()
+            .is_ok_and(|t| t.keys().any(|k| k.starts_with(&prefix)));
+        ready(Ok(found)).boxed()
+    }
     fn read<'a>(&'a self, path: &'a str) -> BoxFuture<'a, ExecResult<Vec<u8>>> {
         if let Some(text) = self.texts.lock().ok().and_then(|t| t.get(path).cloned()) {
             return ready(Ok(text.into_bytes())).boxed();
@@ -606,6 +615,22 @@ fn a_sink_log_limits_the_stream_to_its_files() -> TestResult {
         &sink_batch(&["file:///w/out/part-1"]),
     );
     assert_eq!(run.drain()?, vec![vec![2]]);
+    Ok(())
+}
+
+/// A sink that has created its log and committed nothing has no rows yet.
+#[test]
+fn an_empty_sink_log_directory_reads_nothing() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    store.put("w/out/part-0", 10, 1, 1);
+    store.put_text("w/out/_spark_metadata/", "");
+    let mut run = Run::new(source_at(&store, &[], "w/out")?)?;
+    assert!(run.drain()?.is_empty());
+    store.put_text(
+        "w/out/_spark_metadata/0",
+        &sink_batch(&["file:///w/out/part-0"]),
+    );
+    assert_eq!(run.drain()?, vec![vec![1]]);
     Ok(())
 }
 

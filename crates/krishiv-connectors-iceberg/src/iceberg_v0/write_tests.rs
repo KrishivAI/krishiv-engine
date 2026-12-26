@@ -6,7 +6,7 @@
 //! the table properties, an append of the written files read back through
 //! SQL and iceberg-rust, and failed writes leaving no file behind.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
@@ -23,6 +23,7 @@ use iceberg::spec::{
 use iceberg::transform::create_transform_function;
 use iceberg::{Catalog, NamespaceIdent, TableCreation};
 use krishiv_common::error::ErrorClass;
+use krishiv_exec::planner::WriteClustering;
 use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
@@ -31,7 +32,7 @@ use super::append_tests::{MAX, commit, create, iceberg_rust_files, ids, now, row
 use super::data_file::{WrittenDataFile, data_file};
 use super::provider_tests::{Env, env, env_on};
 use super::table::IcebergTable;
-use super::write::{DEFAULT_MAX_OPEN_FILES, DataFileWriter, TaskIds};
+use super::write::{DEFAULT_MAX_OPEN_FILES, DataFileWriter, IcebergClustering, TaskIds};
 use crate::plan::bounds::encode;
 use crate::plan::{IcebergType, ManifestFilter, PruneOptions, VersionSpec};
 
@@ -1208,4 +1209,37 @@ impl object_store::ObjectStore for GatedDeletes {
     ) -> object_store::Result<()> {
         self.0.copy_opts(from, to, options).await
     }
+}
+
+/// Equal clustering keys are exactly the writer's partitions: one data file
+/// per distinct key, over identity (with nulls), bucket, truncate, day and
+/// void, and with more than 100 keys.
+#[test]
+fn clustering_keys_are_the_writers_partitions() {
+    let env = env();
+    let cases: &[&[(&str, Transform)]] = &[
+        &[("name", Transform::Identity), ("day", Transform::Day)],
+        &[("id", Transform::Bucket(4)), ("tag.k", Transform::Identity)],
+        &[("name", Transform::Truncate(3)), ("day", Transform::Void)],
+        &[("id", Transform::Identity)],
+    ];
+    let batch = rows_batch(0, 150);
+    for (i, fields) in cases.iter().enumerate() {
+        let m = table(&env, &format!("c{i}"), fields, &[]);
+        let clustering = IcebergClustering::new(&m).unwrap().unwrap();
+        let keys = clustering.keys(&batch).unwrap();
+        assert_eq!(keys.len(), 1);
+        let keys = keys[0].as_binary::<i32>();
+        assert_eq!(keys.len(), 150);
+        let distinct: HashSet<&[u8]> = keys.iter().map(Option::unwrap).collect();
+        let files = write_all(&env, writer(&env, &m, 200), std::slice::from_ref(&batch));
+        assert_eq!(distinct.len(), files.len(), "case {i}");
+    }
+}
+
+#[test]
+fn an_unpartitioned_table_has_no_clustering() {
+    let env = env();
+    let m = table(&env, "u", &[], &[]);
+    assert!(IcebergClustering::new(&m).unwrap().is_none());
 }

@@ -52,6 +52,8 @@ pub struct FileEntry {
 pub trait FileStore: Send + Sync + std::fmt::Debug {
     /// Every file under the input path, at any depth.
     fn list(&self) -> BoxFuture<'_, Result<Vec<FileEntry>>>;
+    /// Whether `path` is an existing directory, empty or not.
+    fn is_dir<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<bool>>;
     /// A file's bytes.
     fn read<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Vec<u8>>>;
     /// Removes a file (`cleanSource = delete`).

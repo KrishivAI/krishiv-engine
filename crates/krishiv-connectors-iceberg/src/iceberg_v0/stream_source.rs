@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use super::changelog::rows::open_under;
 use super::table::IcebergTable;
-use crate::plan::{EntryStatus, VersionSpec};
+use crate::plan::{EntryStatus, TableSnapshot, VersionSpec};
 
 const SPLIT: &str = "0";
 const VERSION: u16 = 1;
@@ -242,6 +242,15 @@ pub struct IcebergStreamSource {
     config: Config,
     runner: ScanRunner,
     schema: SchemaRef,
+    /// The provider of the last snapshot read, so that its files do not each plan it again.
+    provider: Mutex<Option<CachedProvider>>,
+}
+
+/// A snapshot's provider, valid while the table it was opened from is the current one.
+struct CachedProvider {
+    table: Arc<IcebergTable>,
+    snapshot_id: i64,
+    provider: Arc<super::provider::IcebergTableProvider>,
 }
 
 impl std::fmt::Debug for IcebergStreamSource {
@@ -277,11 +286,37 @@ impl IcebergStreamSource {
             config,
             runner,
             schema,
+            provider: Mutex::new(None),
         })
     }
 
     fn table(&self) -> Arc<IcebergTable> {
         Arc::clone(&self.table.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The provider of snapshot `id` of `table`, read with the current snapshot's schema.
+    async fn provider_of(
+        &self,
+        table: &Arc<IcebergTable>,
+        id: i64,
+        read: &TableSnapshot,
+    ) -> Result<Arc<super::provider::IcebergTableProvider>, KrishivError> {
+        {
+            let cached = self.provider.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(c) = cached.as_ref()
+                && c.snapshot_id == id
+                && Arc::ptr_eq(&c.table, table)
+            {
+                return Ok(Arc::clone(&c.provider));
+            }
+        }
+        let provider = Arc::new(open_under(table, id, read, &self.config).await?);
+        *self.provider.lock().unwrap_or_else(PoisonError::into_inner) = Some(CachedProvider {
+            table: Arc::clone(table),
+            snapshot_id: id,
+            provider: Arc::clone(&provider),
+        });
+        Ok(provider)
     }
 
     async fn reload(&self) -> Result<Arc<IcebergTable>, KrishivError> {
@@ -620,7 +655,7 @@ impl StreamSource for IcebergStreamSource {
                 .map_err(|e| internal(format!("a read unit: {e}")))?;
             let table = self.table();
             let read = table.snapshot(&VersionSpec::Current)?;
-            let provider = open_under(&table, d.snapshot_id, &read, &self.config).await?;
+            let provider = self.provider_of(&table, d.snapshot_id, &read).await?;
             let scan = provider.file_scan_of(&d.path)?;
             // The query was planned with the schema at open; rows of another one would not fit.
             if scan.table_schema() != self.schema {

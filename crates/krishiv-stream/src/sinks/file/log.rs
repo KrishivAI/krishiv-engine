@@ -448,7 +448,27 @@ impl LogListing {
         names: impl IntoIterator<Item = &'a str>,
         default_interval: u32,
     ) -> Result<Self, FileLogError> {
-        if default_interval == 0 {
+        let mut listing = Self::with_interval(names, default_interval)?;
+        let mut newest = listing.compact.iter().rev();
+        listing.interval = match (newest.next(), newest.next()) {
+            (Some(last), Some(previous)) => last - previous,
+            (Some(only), None) => derive_interval(listing.interval, *only),
+            (None, _) => listing.interval,
+        };
+        Ok(listing)
+    }
+
+    /// Reads the file names of a listing of a directory whose interval is known. A writer uses this: a compaction file
+    /// that a sleeping writer creates after others compacted and deleted that id would change the interval that
+    /// [`Self::new`] derives, and no later commit would find the log's state.
+    ///
+    /// # Errors
+    /// `interval` is 0.
+    pub fn with_interval<'a>(
+        names: impl IntoIterator<Item = &'a str>,
+        interval: u32,
+    ) -> Result<Self, FileLogError> {
+        if interval == 0 {
             return Err(FileLogError::ZeroInterval);
         }
         let (mut plain, mut compact) = (BTreeSet::new(), BTreeSet::new());
@@ -456,17 +476,10 @@ impl LogListing {
             let ids = if is_compact { &mut compact } else { &mut plain };
             ids.insert(id);
         }
-        let default = u64::from(default_interval);
-        let mut newest = compact.iter().rev();
-        let interval = match (newest.next(), newest.next()) {
-            (Some(last), Some(previous)) => last - previous,
-            (Some(only), None) => derive_interval(default, *only),
-            (None, _) => default,
-        };
         Ok(Self {
             plain,
             compact,
-            interval,
+            interval: u64::from(interval),
         })
     }
 

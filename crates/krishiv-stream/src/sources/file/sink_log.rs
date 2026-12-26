@@ -84,7 +84,13 @@ impl FileSource {
                 }
             }
         }
-        if batches.is_empty() && used.is_none() {
+        let dir = format!(
+            "{}/{}",
+            self.sink_log.input_path.trim_end_matches('/'),
+            spark_sink_log::DIR
+        );
+        // An empty metadata directory still means the log decides: nothing is committed yet.
+        if batches.is_empty() && used.is_none() && !self.store.is_dir(&dir).await? {
             let visible = files
                 .values()
                 .any(|f| !is_hidden_path(&f.path, &self.input_parts));
@@ -97,11 +103,6 @@ impl FileSource {
             return Err(LegacyErrorTemp2261 {}.into());
         }
         self.sink_log.decide(true);
-        let dir = format!(
-            "{}/{}",
-            self.sink_log.input_path.trim_end_matches('/'),
-            spark_sink_log::DIR
-        );
         let names: Vec<&str> = batches.keys().map(String::as_str).collect();
         let mut logged = Vec::new();
         for name in spark_sink_log::batches_to_read(&names, self.sink_log.compact_interval, &dir)? {
@@ -110,12 +111,20 @@ impl FileSource {
                 spark_sink_log::parse_batch(&bytes, &mut logged)?;
             }
         }
-        // The input path as the log's URIs name it: without scheme and authority.
-        let root = spark_sink_log::below_root(&self.sink_log.input_path, &[]).unwrap_or_default();
-        let root: Vec<&str> = root
-            .split('/')
-            .filter(|p| !matches!(*p, "" | "."))
-            .collect();
+        // The input path as the log's URIs name it: absolute, without scheme and authority.
+        let input = absolute_local(&self.sink_log.input_path);
+        let root = spark_sink_log::below_root(&input, &[]).unwrap_or_default();
+        let mut parts: Vec<&str> = Vec::new();
+        for part in root.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    parts.pop();
+                }
+                part => parts.push(part),
+            }
+        }
+        let root = parts;
         let mut kept = Vec::new();
         let mut named = BTreeSet::new();
         for entry in logged {
@@ -133,4 +142,16 @@ impl FileSource {
         }
         Ok(kept)
     }
+}
+
+/// A relative local path resolved against the working directory, as the sink that wrote the log
+/// resolved it; a URI or an absolute path is kept.
+fn absolute_local(path: &str) -> String {
+    if path.contains(':') {
+        return path.to_owned();
+    }
+    std::path::absolute(path).map_or_else(
+        |_| path.to_owned(),
+        |full| full.to_string_lossy().into_owned(),
+    )
 }

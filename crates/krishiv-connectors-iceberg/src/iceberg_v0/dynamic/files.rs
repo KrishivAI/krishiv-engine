@@ -21,7 +21,7 @@ use krishiv_memory::Reservation;
 
 use super::super::data_file::WrittenDataFile;
 use super::super::storage::Registered;
-use super::super::write::{DataFileWriter, FileGuard, TaskIds};
+use super::super::write::{DataFileWriter, FileGuard, TaskIds, conform};
 use super::writer::{KeyFiles, OpenFile};
 
 type Result<T> = std::result::Result<T, KrishivError>;
@@ -83,7 +83,7 @@ impl TableFiles {
             .sections
             .get_mut(&section)
             .ok_or_else(|| unknown(section))?;
-        let batch = table.template.conform(batch)?;
+        let batch = conform(&table.template.arrow, batch)?;
         let mut out = Vec::new();
         for (key, values, rows) in table.template.split(&batch)? {
             if !table.keys.contains_key(&key) {
