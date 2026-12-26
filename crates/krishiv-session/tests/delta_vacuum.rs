@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arrow_array::cast::AsArray as _;
 use arrow_array::types::Int32Type;
@@ -17,6 +17,8 @@ use krishiv_plan::analyzer::{BoxFuture, PolicyVersion};
 use krishiv_session::{
     AccessDecision, AccessPolicy, Principal, PrincipalKind, Privilege, Securable, Session,
 };
+
+const HOUR: Duration = Duration::from_secs(3600);
 
 fn session() -> Session {
     Session::builder().build().unwrap()
@@ -100,9 +102,41 @@ fn one_dead_file(s: &Session, dir: &Path) -> String {
     run(s, "INSERT INTO t VALUES (2)");
     run(s, "DELETE FROM t WHERE id = 1");
     assert_eq!(dead.len(), 1);
-    // The cut is strict: the files must be older than the statement's clock reading.
-    std::thread::sleep(Duration::from_millis(20));
-    dead.into_iter().next().unwrap()
+    let dead = dead.into_iter().next().unwrap();
+    age(dir, &dead);
+    dead
+}
+
+/// Date the dead file and its tombstone one hour back: before the cut of `RETAIN 0 HOURS`
+/// whatever the clock's resolution, and well within the default retention.
+fn age(dir: &Path, dead: &str) {
+    std::fs::File::options()
+        .write(true)
+        .open(dir.join(dead))
+        .unwrap()
+        .set_modified(SystemTime::now() - HOUR)
+        .unwrap();
+    // The fourth commit is the `DELETE`.
+    let commit = dir.join("_delta_log/00000000000000000003.json");
+    let stamp = (SystemTime::now() - HOUR)
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let mut tombstones = 0;
+    let text: String = std::fs::read_to_string(&commit)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut action: serde_json::Value = serde_json::from_str(line).unwrap();
+            if let Some(remove) = action.get_mut("remove") {
+                remove["deletionTimestamp"] = stamp.into();
+                tombstones += 1;
+            }
+            format!("{action}\n")
+        })
+        .collect();
+    assert_eq!(tombstones, 1);
+    std::fs::write(commit, text).unwrap();
 }
 
 fn no_retention_check(s: &Session) {

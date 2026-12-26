@@ -90,15 +90,27 @@ fn resolve(
     let label = options.name.as_str();
     let kernel = |err: &KernelError| from_kernel(err, label);
     let root = engine.table_root().as_str().to_owned();
-    let latest = Snapshot::builder_for(&root)
-        .with_cancellation_token(engine.kernel_cancellation())
-        .build(engine)
-        .map_err(|e| snapshot_error(&e, label))?;
     let log_root = engine
         .table_root()
         .join("_delta_log/")
         .map_err(|e| internal(&format!("the Delta log's URL: {e}")))?;
     let log_path = || hadoop_path(&log_root);
+    let latest = Snapshot::builder_for(&root)
+        .with_cancellation_token(engine.kernel_cancellation())
+        .build(engine)
+        .map_err(|e| {
+            // Without its first commit and a checkpoint the log builds no snapshot either; that
+            // error is the history's. Any other (a missing table's) stays the snapshot's.
+            match get_earliest_commit(engine, &log_root, None, HistoryCommitType::Recreatable) {
+                Err(h)
+                    if matches!(&h, KernelError::LogHistory(c)
+                        if matches!(**c, LogHistoryError::NoRecreatableCommit { .. })) =>
+                {
+                    history_error(&h, &log_path()).unwrap_or_else(|| snapshot_error(&e, label))
+                }
+                _ => snapshot_error(&e, label),
+            }
+        })?;
     let earliest = get_earliest_commit(engine, &log_root, None, HistoryCommitType::Recreatable)
         .map_err(|e| history_error(&e, &log_path()).unwrap_or_else(|| kernel(&e)))?;
     let last = latest.version();

@@ -186,6 +186,7 @@ def run(spark: SparkSession, root: str, name: str, case: tuple) -> dict:
 
     try:
         df = spark.sql(f"VACUUM delta.`{path}` USING INVENTORY ({text}) {tail}")
+        record["schema"] = [[f.name, f.dataType.simpleString()] for f in df.schema.fields]
         record["rows"] = sorted(elide(str(r[0])) for r in df.collect())
     except Exception as e:
         record["error"] = oracle_error(e, path)

@@ -32,7 +32,7 @@ use super::{
 use crate::commit::{RetryLimits, commit, latest_snapshot};
 use crate::engine::DeltaEngine;
 use crate::features::{WriteProtocol, check_write};
-use crate::table::{DeltaTable, hadoop_path};
+use crate::table::{DeltaTable, hadoop_path, inventory_base};
 use crate::write::sink::CancelOnDrop;
 
 /// The time `VACUUM END` `FAILED` may take: the statement already has its error, and may have been
@@ -170,7 +170,7 @@ pub async fn vacuum(
             None
         };
         let entries = inventory
-            .entries(&hadoop_path(&root_url), &hidden, sorter)
+            .entries(&inventory_base(&root_url), &hidden, sorter)
             .await?;
         // The hidden names are dropped already, by the inventory's own rule.
         let none = HiddenNames::none();
