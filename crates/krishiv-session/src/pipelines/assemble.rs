@@ -164,6 +164,7 @@ fn locations(spec: &MemberSpec) -> Vec<StoredLocation> {
 pub(super) fn plan(
     diff: &Diff,
     found: &BTreeMap<&DatasetName, &Analysed>,
+    downstream: &BTreeSet<DatasetName>,
     pipeline_id: Option<String>,
     version: Option<u64>,
 ) -> DeployPlan {
@@ -193,6 +194,7 @@ pub(super) fn plan(
                 refresh_reasons,
                 lints,
                 schema: analysed.and_then(|a| a.schema.clone()),
+                downstream: downstream.contains(&member.name),
             }
         })
         .collect();

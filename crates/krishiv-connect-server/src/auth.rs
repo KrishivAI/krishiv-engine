@@ -47,6 +47,7 @@ use krishiv_common::principal::{Principal, PrincipalKind};
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect::proto::v4_3::command::CommandType;
 use krishiv_connect::proto::v4_3::ml_command::Command as MlCommandType;
+use krishiv_connect::proto::v4_3::pipeline_command::CommandType as PipelineCommandType;
 use krishiv_plan::analyzer::{SparkProfile, insufficient_permissions};
 use krishiv_session::auth::{
     AuthFailure, Authenticated, Authenticator, BasicHeader, Credentials, DeniedCounts, Method,
@@ -723,7 +724,19 @@ pub fn check_command(command: &pb::Command) -> Check {
             Check::Unsupported("create_resource_profile_command")
         }
         CommandType::ExecuteExternalCommand(_) => Check::Unsupported("execute_external_command"),
-        CommandType::PipelineCommand(_) => Check::Unsupported("pipeline_command"),
+        // Defining a graph only changes the session; running one writes its datasets, whose own
+        // privileges the deploy and the run check.
+        CommandType::PipelineCommand(c) => match &c.command_type {
+            Some(
+                PipelineCommandType::CreateDataflowGraph(_)
+                | PipelineCommandType::DropDataflowGraph(_)
+                | PipelineCommandType::DefineOutput(_)
+                | PipelineCommandType::DefineFlow(_)
+                | PipelineCommandType::DefineSqlGraphElements(_),
+            ) => Check::OwnSession,
+            Some(PipelineCommandType::StartRun(_)) => Check::SideEffect,
+            _ => Check::Unsupported("pipeline_command"),
+        },
         CommandType::WriteStreamOperationStart(_)
         | CommandType::StreamingQueryCommand(_)
         | CommandType::StreamingQueryManagerCommand(_)

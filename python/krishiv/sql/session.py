@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 
     from krishiv._console import Console
     from krishiv._udf.profiler import Profile
+    from krishiv.pipelines import Pipelines
     from krishiv.sql.datasource import DataSourceRegistration
     from krishiv.sql.udf import UDFRegistration
 
@@ -252,6 +253,13 @@ class SparkSession:
         from krishiv.sql.udf import UDFRegistration
 
         return UDFRegistration(self)
+
+    @property
+    def pipelines(self) -> Pipelines:
+        """Declarative pipelines: loads, runs and shows them (see :mod:`krishiv.pipelines`)."""
+        from krishiv.pipelines import Pipelines
+
+        return Pipelines(self)
 
     @property
     def catalog(self) -> Catalog:

@@ -1,0 +1,515 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The graph and its SQL definitions. Expected errors are Spark 4.2.0's, recorded in
+//! `tests/spark-golden/pipelines/spark-4.2.0-wire.txt`.
+
+use krishiv_sql::ParserOptions;
+
+use super::*;
+
+fn scope() -> NameScope {
+    NameScope {
+        catalog: "spark_catalog".to_owned(),
+        database: "default".to_owned(),
+    }
+}
+
+fn graph() -> PipelineGraphBuilder {
+    PipelineGraphBuilder::new(scope(), BTreeMap::new())
+}
+
+fn register(text: &str) -> (PipelineGraphBuilder, Result<(), KrishivError>) {
+    let mut builder = graph();
+    let result = register_sql(&mut builder, "f.sql", text, &ParserOptions::default());
+    (builder, result)
+}
+
+fn registered(text: &str) -> RegisteredGraph {
+    let (builder, result) = register(text);
+    result.unwrap();
+    builder.finish().unwrap()
+}
+
+fn refusal(text: &str) -> KrishivError {
+    register(text).1.unwrap_err()
+}
+
+fn sql(flow: &GraphFlow) -> &str {
+    match &flow.query {
+        FlowQuery::Sql(text) => text,
+        FlowQuery::Connect { .. } => panic!("not SQL"),
+    }
+}
+
+#[test]
+fn names_take_missing_parts_from_the_scope() {
+    let name = |parts: &[&str]| {
+        GraphName::qualified(parts.iter().map(|p| (*p).to_owned()).collect(), &scope())
+    };
+    assert_eq!(
+        name(&["t"]).unwrap().parts(),
+        ["spark_catalog", "default", "t"]
+    );
+    assert_eq!(
+        name(&["d", "t"]).unwrap().parts(),
+        ["spark_catalog", "d", "t"]
+    );
+    assert_eq!(name(&["c", "d", "t"]).unwrap().parts(), ["c", "d", "t"]);
+    assert!(name(&["a", "c", "d", "t"]).is_err());
+    assert!(name(&[]).is_err());
+}
+
+#[test]
+fn a_clients_name_is_parsed_into_parts() {
+    let parser = ParserOptions::default();
+    assert_eq!(parse_name("`a b`.c", &parser).unwrap(), ["a b", "c"]);
+    let empty = parse_name("", &parser).unwrap_err();
+    assert_eq!(empty.error_class().name(), "PARSE_EMPTY_STATEMENT");
+}
+
+#[test]
+fn a_schema_in_ddl_is_a_list_of_columns() {
+    let parser = ParserOptions::default();
+    let schema = parse_schema("id BIGINT NOT NULL, `a b` STRING", &parser).unwrap();
+    let columns: Vec<_> = schema
+        .fields()
+        .iter()
+        .map(|f| (f.name(), f.data_type().simple_string(), f.nullable()))
+        .collect();
+    assert_eq!(
+        columns,
+        [
+            ("id", "bigint".to_owned(), false),
+            ("a b", "string".to_owned(), true)
+        ]
+    );
+    let refused = parse_schema("id BIGINT,", &parser).unwrap_err();
+    assert_eq!(refused.error_class().name(), "PARSE_SYNTAX_ERROR");
+}
+
+/// A graph with the temporary view `v`, the persisted view `p` and the sink `s`.
+fn graph_with_outputs() -> PipelineGraphBuilder {
+    let (mut builder, result) =
+        register("CREATE TEMPORARY VIEW v AS SELECT 1; CREATE VIEW p AS SELECT 1");
+    result.unwrap();
+    builder.add_sink(GraphSink {
+        name: GraphName::unqualified(vec!["s".to_owned()]),
+        format: "memory".to_owned(),
+        options: BTreeMap::new(),
+        location: SourceLocation::default(),
+    });
+    builder
+}
+
+#[test]
+fn a_flow_and_its_target_are_named_by_what_the_target_is() {
+    let builder = graph_with_outputs();
+    let names = |flow: &str, target: &str| {
+        let (flow, target) = builder
+            .flow_names(flow, target, &ParserOptions::default())
+            .unwrap();
+        (flow.parts().join("."), target.parts().join("."))
+    };
+    let pair = |flow: &str, target: &str| (flow.to_owned(), target.to_owned());
+    // Datasets of the catalog: both names are completed from the scope.
+    assert_eq!(
+        names("t", "t"),
+        pair("spark_catalog.default.t", "spark_catalog.default.t")
+    );
+    assert_eq!(
+        names("f", "d.t"),
+        pair("spark_catalog.default.f", "spark_catalog.d.t")
+    );
+    // The implicit flow of a dataset may be qualified, as the dataset is.
+    assert_eq!(
+        names("d.t", "d.t"),
+        pair("spark_catalog.d.t", "spark_catalog.d.t")
+    );
+    assert_eq!(
+        names("p", "p"),
+        pair("spark_catalog.default.p", "spark_catalog.default.p")
+    );
+    // A temporary view's implicit flow and every flow into a sink stay as written.
+    assert_eq!(names("v", "v"), pair("v", "v"));
+    assert_eq!(names("s", "s"), pair("s", "s"));
+    assert_eq!(names("f", "s"), pair("f", "s"));
+    // Only the implicit flow of a temporary view does.
+    assert_eq!(
+        names("f", "v"),
+        pair("spark_catalog.default.f", "spark_catalog.default.v")
+    );
+}
+
+#[test]
+fn a_flow_with_a_name_of_its_own_has_one_part() {
+    let refused = |flow: &str, target: &str| {
+        graph_with_outputs()
+            .flow_names(flow, target, &ParserOptions::default())
+            .unwrap_err()
+            .error_class()
+            .name()
+            .to_owned()
+    };
+    assert_eq!(refused("d.f", "t"), "MULTIPART_FLOW_NAME_NOT_SUPPORTED");
+    assert_eq!(refused("d.f", "s"), "MULTIPART_FLOW_NAME_NOT_SUPPORTED");
+    assert_eq!(refused("", "t"), "PARSE_EMPTY_STATEMENT");
+    assert_eq!(refused("f", ""), "PARSE_EMPTY_STATEMENT");
+}
+
+#[test]
+fn an_empty_graph_does_not_run() {
+    assert_eq!(
+        graph().finish().unwrap_err().error_class().name(),
+        "RUN_EMPTY_PIPELINE"
+    );
+    let (builder, result) = register(" -- nothing\n;/* here */;");
+    result.unwrap();
+    assert_eq!(
+        builder.finish().unwrap_err().error_class().name(),
+        "RUN_EMPTY_PIPELINE"
+    );
+}
+
+#[test]
+fn duplicates_fail_at_the_start_not_at_definition() {
+    let (builder, result) =
+        register("CREATE MATERIALIZED VIEW a AS SELECT 1; CREATE MATERIALIZED VIEW a AS SELECT 2");
+    result.unwrap();
+    assert_eq!(
+        builder.finish().unwrap_err().error_class().name(),
+        "PIPELINE_DUPLICATE_IDENTIFIERS.OUTPUT"
+    );
+
+    let (builder, result) = register(
+        "CREATE STREAMING TABLE t; \
+         CREATE FLOW f AS INSERT INTO t BY NAME SELECT * FROM STREAM a; \
+         CREATE FLOW f AS INSERT INTO t BY NAME SELECT * FROM STREAM b",
+    );
+    result.unwrap();
+    assert_eq!(
+        builder.finish().unwrap_err().error_class().name(),
+        "PIPELINE_DUPLICATE_IDENTIFIERS.FLOW"
+    );
+}
+
+#[test]
+fn a_materialized_view_keeps_what_it_was_written_with() {
+    let graph = registered(
+        "CREATE MATERIALIZED VIEW mv (id BIGINT NOT NULL COMMENT 'key', d DATE) USING delta \
+         PARTITIONED BY (d) COMMENT 'c' TBLPROPERTIES ('a.b' = 'x', n = 3) AS SELECT id, d FROM src",
+    );
+    let [table] = graph.tables.as_slice() else {
+        panic!("one table")
+    };
+    assert_eq!(table.kind, GraphTableKind::MaterializedView);
+    assert_eq!(table.name.parts(), ["spark_catalog", "default", "mv"]);
+    let schema = table.schema.as_ref().unwrap();
+    assert_eq!(
+        schema
+            .fields()
+            .iter()
+            .map(|f| (f.name(), f.nullable()))
+            .collect::<Vec<_>>(),
+        [("id", false), ("d", true)]
+    );
+    assert_eq!(table.format.as_deref(), Some("delta"));
+    assert_eq!(table.partition_cols, ["d"]);
+    assert_eq!(table.comment.as_deref(), Some("c"));
+    assert_eq!(
+        table.properties,
+        BTreeMap::from([
+            ("a.b".to_owned(), "x".to_owned()),
+            ("n".to_owned(), "3".to_owned())
+        ])
+    );
+    let [flow] = graph.flows.as_slice() else {
+        panic!("one flow")
+    };
+    assert_eq!((&flow.name, &flow.target), (&table.name, &table.name));
+    assert_eq!(sql(flow), "SELECT id, d FROM src");
+}
+
+#[test]
+fn a_streaming_table_and_its_flow() {
+    let graph = registered(
+        "CREATE STREAMING TABLE st CLUSTER BY (k);\n\
+         CREATE FLOW f AS INSERT INTO st BY NAME SELECT * FROM STREAM src;",
+    );
+    assert_eq!(graph.tables[0].kind, GraphTableKind::StreamingTable);
+    assert_eq!(graph.tables[0].clustering_columns, ["k"]);
+    assert_eq!(graph.tables[0].schema, None);
+    let [flow] = graph.flows.as_slice() else {
+        panic!("one flow")
+    };
+    assert_eq!(flow.name.parts(), ["spark_catalog", "default", "f"]);
+    assert_eq!(flow.target, graph.tables[0].name);
+    assert_eq!(
+        flow.location,
+        SourceLocation {
+            file: Some("f.sql".to_owned()),
+            line: Some(2)
+        }
+    );
+}
+
+#[test]
+fn a_temporary_view_keeps_its_single_name() {
+    let graph = registered("CREATE TEMPORARY VIEW v AS SELECT 1; CREATE VIEW p AS SELECT * FROM v");
+    let [temporary, persisted] = graph.views.as_slice() else {
+        panic!("two views")
+    };
+    assert_eq!(
+        (temporary.persisted, temporary.name.parts()),
+        (false, ["v".to_owned()].as_slice())
+    );
+    assert!(persisted.persisted);
+    assert_eq!(persisted.name.parts(), ["spark_catalog", "default", "p"]);
+    assert_eq!(graph.flows[0].name, temporary.name);
+}
+
+#[test]
+fn set_and_use_hold_for_the_rest_of_their_file_only() {
+    let parser = ParserOptions::default();
+    let mut builder = graph();
+    let first = "CREATE MATERIALIZED VIEW a AS SELECT 1; SET k = v; USE DATABASE d2; CREATE MATERIALIZED VIEW b AS SELECT 1; \
+                 USE DATABASE c3.d3; CREATE MATERIALIZED VIEW c AS SELECT 1";
+    register_sql(&mut builder, "1.sql", first, &parser).unwrap();
+    register_sql(
+        &mut builder,
+        "2.sql",
+        "CREATE MATERIALIZED VIEW e AS SELECT 1",
+        &parser,
+    )
+    .unwrap();
+    let graph = builder.finish().unwrap();
+    let names: Vec<String> = graph.tables.iter().map(|t| t.name.unquoted()).collect();
+    assert_eq!(
+        names,
+        [
+            "spark_catalog.default.a",
+            "spark_catalog.d2.b",
+            "c3.d3.c",
+            "spark_catalog.default.e"
+        ]
+    );
+    let set: Vec<bool> = graph
+        .flows
+        .iter()
+        .map(|f| f.sql_conf.contains_key("k"))
+        .collect();
+    assert_eq!(set, [false, true, true, false]);
+    assert_eq!(graph.flows[1].scope.database, "d2");
+}
+
+#[test]
+fn a_statement_no_pipeline_takes_is_refused_in_sparks_words() {
+    let error = refusal("SELECT 1");
+    assert_eq!(
+        error.error_class().name(),
+        "PIPELINE_SQL_GRAPH_ELEMENT_REGISTRATION_ERROR"
+    );
+    assert_eq!(
+        error.message(),
+        "Unsupported plan Project parsed from SQL query\n\nOffending query:\nSELECT 1\n\nQuery defined at f.sql:1"
+    );
+    for (text, node) in [
+        ("CREATE TABLE t (a INT)", "CreateTable"),
+        ("USE d2", "SetCatalogAndNamespace"),
+        ("INSERT INTO t SELECT 1", "InsertIntoStatement"),
+        ("DROP TABLE t", "DropTable"),
+    ] {
+        let message = refusal(text).message().to_owned();
+        assert!(
+            message.contains(&format!("Unsupported plan {node} parsed")),
+            "{text}: {message}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_statement_leaves_the_earlier_ones_and_a_syntax_error_leaves_none() {
+    let (builder, result) = register("CREATE MATERIALIZED VIEW a AS SELECT 1; SELECT 1");
+    assert!(result.is_err());
+    assert_eq!(builder.finish().unwrap().tables.len(), 1);
+
+    let (builder, result) = register("CREATE MATERIALIZED VIEW a AS SELECT 1; CREATE MATERIALIZED");
+    assert_eq!(
+        result.unwrap_err().error_class().name(),
+        "PARSE_SYNTAX_ERROR"
+    );
+    assert_eq!(
+        builder.finish().unwrap_err().error_class().name(),
+        "RUN_EMPTY_PIPELINE"
+    );
+}
+
+#[test]
+fn flows_take_only_an_insert_by_name_with_a_single_part_name() {
+    assert_eq!(
+        refusal("CREATE FLOW d.f AS INSERT INTO t BY NAME SELECT 1")
+            .error_class()
+            .name(),
+        "MULTIPART_FLOW_NAME_NOT_SUPPORTED"
+    );
+    let message = refusal("CREATE FLOW f AS INSERT INTO t SELECT 1")
+        .message()
+        .to_owned();
+    assert!(
+        message.contains("Only INSERT INTO by name flows supported."),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_semicolon_in_a_string_or_comment_does_not_end_a_statement() {
+    let graph = registered(
+        "-- a; b\nCREATE MATERIALIZED VIEW a AS SELECT ';' AS s /* ; */;\n\nCREATE MATERIALIZED VIEW b AS SELECT 2",
+    );
+    assert_eq!(
+        graph
+            .tables
+            .iter()
+            .map(|t| t.location.line)
+            .collect::<Vec<_>>(),
+        [Some(2), Some(4)]
+    );
+    assert!(sql(&graph.flows[0]).starts_with("SELECT ';' AS s"));
+}
+
+#[test]
+fn debug_and_errors_show_no_values() {
+    let (builder, result) = register(
+        "SET fs.s3a.secret.key = hunter2; \
+         CREATE MATERIALIZED VIEW a TBLPROPERTIES ('password' = 'hunter2') AS SELECT 'hunter2'",
+    );
+    result.unwrap();
+    let graph = builder.finish().unwrap();
+    let shown = format!("{:?} {:?} {:?}", builder, graph.tables, graph.flows);
+    assert!(!shown.contains("hunter2"), "{shown}");
+    let error = refusal("INSERT INTO t OPTIONS ('password' = 'hunter2') SELECT 1");
+    assert!(!error.message().contains("hunter2"), "{}", error.message());
+}
+
+/// Spark adds up its offset from the statements it keeps, so a statement of only comments moves the
+/// reported line of the later ones up.
+#[test]
+fn a_left_out_statement_moves_the_reported_lines_up_as_in_spark() {
+    let error = refusal("SET a = 1;\n-- c\n;\nSELECT 2;");
+    assert!(
+        error
+            .message()
+            .ends_with("\n\nOffending query:\nSELECT 2\n\nQuery defined at f.sql:2"),
+        "{error}"
+    );
+    let error = refusal("SET a = 1;\n-- \u{e9}\u{1f600}\n;\nSELECT 2;");
+    assert!(
+        error.message().ends_with("Query defined at f.sql:2"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_set_time_zone_is_the_time_zone_setting_of_its_file() {
+    let graph = registered("SET TIME ZONE 'Asia/Tokyo'; CREATE MATERIALIZED VIEW a AS SELECT 1");
+    assert_eq!(
+        graph.flows[0]
+            .sql_conf
+            .get("spark.sql.session.timeZone")
+            .map(String::as_str),
+        Some("Asia/Tokyo")
+    );
+}
+
+/// The plan names of Spark 4.2.0's own parser.
+#[test]
+fn a_refusal_names_the_plan_as_spark_does() {
+    for (statement, plan) in [
+        ("SELECT a FROM t WHERE a > 1", "Project"),
+        ("(SELECT 1)", "Project"),
+        ("SELECT DISTINCT a FROM t", "Distinct"),
+        ("SELECT a FROM t GROUP BY a", "Aggregate"),
+        (
+            "SELECT a FROM t GROUP BY a HAVING a > 1",
+            "UnresolvedHaving",
+        ),
+        ("SELECT a FROM t ORDER BY a", "Sort"),
+        ("SELECT a FROM t SORT BY a", "Sort"),
+        ("SELECT a FROM t CLUSTER BY a", "Sort"),
+        ("SELECT a FROM t DISTRIBUTE BY a", "RepartitionByExpression"),
+        ("SELECT a FROM t LIMIT 1", "GlobalLimit"),
+        ("SELECT a FROM t LIMIT 1 OFFSET 2", "GlobalLimit"),
+        ("SELECT a FROM t OFFSET 2", "Offset"),
+        ("SELECT a FROM t LIMIT ALL", "LimitAll"),
+        ("WITH c AS (SELECT 1) SELECT * FROM c", "UnresolvedWith"),
+        ("SELECT 1 UNION SELECT 2", "Distinct"),
+        ("SELECT 1 UNION ALL SELECT 2", "Union"),
+        ("SELECT 1 INTERSECT SELECT 2", "Intersect"),
+        ("SELECT 1 EXCEPT SELECT 2", "Except"),
+        ("VALUES (1)", "LocalRelation"),
+        ("TABLE t", "UnresolvedRelation"),
+        ("SELECT /*+ BROADCAST(t) */ a FROM t", "UnresolvedHint"),
+        (
+            "SELECT sum(a) OVER w FROM t WINDOW w AS (ORDER BY a)",
+            "WithWindowDefinition",
+        ),
+        ("FROM t |> WHERE a > 1", "Filter"),
+        ("CREATE TABLE t (a INT)", "CreateTable"),
+        ("CREATE TABLE t AS SELECT 1", "CreateTableAsSelect"),
+        ("CREATE TABLE t LIKE u", "CreateTableLike"),
+        (
+            "CREATE OR REPLACE TABLE t AS SELECT 1",
+            "ReplaceTableAsSelect",
+        ),
+        ("INSERT INTO t SELECT 1", "InsertIntoStatement"),
+        ("INSERT OVERWRITE t SELECT 1", "InsertIntoStatement"),
+        (
+            "INSERT INTO t REPLACE WHERE a = 1 SELECT 1",
+            "OverwriteByExpression",
+        ),
+        ("DELETE FROM t", "DeleteFromTable"),
+        ("UPDATE t SET a = 1", "UpdateTable"),
+        ("TRUNCATE TABLE t", "TruncateTable"),
+        ("DROP TABLE t", "DropTable"),
+        ("DROP VIEW v", "DropView"),
+        ("CREATE DATABASE d", "CreateNamespace"),
+        ("DROP DATABASE d", "DropNamespace"),
+        ("ALTER TABLE t ADD COLUMN b INT", "AddColumns"),
+        ("ALTER TABLE t RENAME TO u", "RenameTable"),
+        (
+            "ALTER TABLE t SET TBLPROPERTIES ('a' = 'b')",
+            "SetTableProperties",
+        ),
+        ("ALTER VIEW v AS SELECT 1", "AlterViewAs"),
+        (
+            "CREATE FUNCTION f() RETURNS INT RETURN 1",
+            "CreateUserDefinedFunction",
+        ),
+        ("DROP FUNCTION f", "DropFunction"),
+        ("DROP TEMPORARY FUNCTION f", "DropFunctionCommand"),
+        ("CACHE TABLE t", "CacheTable"),
+        ("CACHE TABLE t AS SELECT 1", "CacheTableAsSelect"),
+        ("UNCACHE TABLE t", "UncacheTable"),
+        ("CLEAR CACHE", "ClearCacheCommand$"),
+        ("REFRESH TABLE t", "RefreshTable"),
+        ("SHOW TABLES", "ShowTables"),
+        ("SHOW DATABASES", "ShowNamespacesCommand"),
+        ("SHOW CREATE TABLE t", "ShowCreateTable"),
+        ("DESCRIBE t", "DescribeRelation"),
+        ("DESCRIBE t a", "DescribeColumn"),
+        ("DESCRIBE DATABASE d", "DescribeNamespace"),
+        ("DESCRIBE FUNCTION f", "DescribeFunction"),
+        ("DESCRIBE QUERY SELECT 1", "DescribeQueryCommand"),
+        ("EXPLAIN SELECT 1", "ExplainCommand"),
+        ("RESET", "ResetCommand"),
+        ("DECLARE v INT", "CreateVariable"),
+        ("SET VAR v = 1", "SetVariable"),
+        ("EXECUTE IMMEDIATE 'SELECT 1'", "UnresolvedExecuteImmediate"),
+        ("ANALYZE TABLE t COMPUTE STATISTICS", "AnalyzeTable"),
+        ("MSCK REPAIR TABLE t", "RepairTable"),
+        ("COMMENT ON TABLE t IS 'c'", "CommentOnTable"),
+        ("CREATE TEMPORARY VIEW v USING csv", "CreateTempViewUsing"),
+    ] {
+        let message = refusal(statement).message().to_owned();
+        let expected = format!("Unsupported plan {plan} parsed from SQL query\n");
+        assert!(message.starts_with(&expected), "{statement}: {message}");
+    }
+}

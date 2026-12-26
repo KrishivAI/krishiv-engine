@@ -113,6 +113,25 @@ LocalConnectServer.def stop(self) -> None
 Observation.@property def name(self) -> str
 Observation.def __new__(cls, name: str | None=...) -> Observation
 Observation.def get(self) -> ArrowStream
+PipelineGraph.@property def name(self) -> str
+PipelineGraph.@property def root(self) -> Path
+PipelineGraph.@property def storage(self) -> str
+PipelineGraph.@staticmethod def load(session: Session, path: PathLike[str]) -> PipelineGraph
+PipelineGraph.def __new__(cls, session: Session, storage: str, name: str, catalog: str | None, database: str | None, configuration: dict[str, str]) -> PipelineGraph
+PipelineGraph.def files(self) -> list[tuple[Path, str, bool]]
+PipelineGraph.def register_function_flow(self, name: str, target: str, sql_conf: dict[str, str], location: tuple[str | None, int | None]) -> None
+PipelineGraph.def register_sink(self, name: str, format: str, options: dict[str, str], location: tuple[str | None, int | None]) -> None
+PipelineGraph.def register_sql(self, name: str, text: str) -> None
+PipelineGraph.def register_table(self, name: str, streaming: bool, comment: str | None, schema: tuple[str, bool] | None, format: str | None, partition_cols: list[str], cluster_by: list[str], properties: dict[str, str], location: tuple[str | None, int | None]) -> None
+PipelineGraph.def register_temporary_view(self, name: str, comment: str | None, location: tuple[str | None, int | None]) -> None
+PipelineGraph.def start(self, refresh: list[str], full_refresh: list[str], full_refresh_all: bool, dry: bool, force: bool, on_event: Callable[[str | None, str], object] | None) -> tuple[dict[str, Any], tuple[str, str] | None]
+PipelineStore.def __new__(cls, session: Session) -> PipelineStore
+PipelineStore.def list(self) -> builtins.list[dict[str, Any]]
+PipelineStore.def pause(self, by: str, value: str) -> None
+PipelineStore.def resume(self, by: str, value: str) -> None
+PipelineStore.def runs(self, by: str, value: str, limit: int) -> builtins.list[dict[str, Any]]
+PipelineStore.def status(self, by: str, value: str) -> dict[str, Any]
+PipelineStore.def stop(self, by: str, value: str) -> None
 Session.@staticmethod def conf_is_registered(key: str) -> bool
 Session.@staticmethod def is_dataframe_table(name: str) -> bool
 Session.def __new__(cls, config: list[tuple[str, str]] | None=...) -> Session
@@ -165,7 +184,7 @@ WindowSpec.def partition_by(self, cols: list[Column]) -> WindowSpec
 WindowSpec.def range_between(self, start: int, end: int) -> WindowSpec
 WindowSpec.def rows_between(self, start: int, end: int) -> WindowSpec
 __all__
-__all__ = ['AnonymousPythonUdf', 'ArrowStream', 'Column', 'Console', 'DataFrame', 'GroupedData', 'LocalConnectServer', 'Observation', 'Session', 'WindowSpec', '__allocator__', '__allocator_policy__', '__commit__', '__mcp__', '__ui__', '__version__', '_mcp_main', '_pressure_epoch', '_spatial_crs', '_spatial_srid', '_udf_pool_shutdown', '_udf_runner_conf', 'call_function', 'col', 'count_distinct', 'count_star', 'expr', 'lambda_function', 'lit', 'map_literal', 'typed_literal']
+__all__ = ['AnonymousPythonUdf', 'ArrowStream', 'Column', 'Console', 'DataFrame', 'GroupedData', 'LocalConnectServer', 'Observation', 'PipelineGraph', 'PipelineStore', 'Session', 'WindowSpec', '__allocator__', '__allocator_policy__', '__commit__', '__mcp__', '__ui__', '__version__', '_mcp_main', '_pressure_epoch', '_spatial_crs', '_spatial_srid', '_udf_pool_shutdown', '_udf_runner_conf', 'call_function', 'col', 'count_distinct', 'count_star', 'expr', 'lambda_function', 'lit', 'map_literal', 'typed_literal']
 class AnonymousPythonUdf()
 class ArrowStream()
 class Column()
@@ -174,6 +193,8 @@ class DataFrame()
 class GroupedData()
 class LocalConnectServer()
 class Observation()
+class PipelineGraph()
+class PipelineStore()
 class Session()
 class WindowSpec()
 def call_function(name: str, args: list[Column]) -> Column
@@ -261,6 +282,96 @@ def not_implemented_attribute(feature: str) -> PySparkNotImplementedAttributeErr
 def unsupported_attribute(feature: str) -> UnsupportedFeatureAttributeError
 def unsupported_feature(feature: str) -> UnsupportedOperationException
 def unsupported_module(feature: str) -> UnsupportedFeatureImportError
+## pipelines.py
+@overload def materialized_view(*, query_function: None=None, name: str | None=None, comment: str | None=None, spark_conf: dict[str, str] | None=None, table_properties: dict[str, str] | None=None, partition_cols: list[str] | None=None, cluster_by: list[str] | None=None, schema: StructType | str | None=None, format: str | None=None) -> Callable[[QueryFunction], None]
+@overload def materialized_view(query_function: QueryFunction) -> None
+@overload def table(*, query_function: None=None, name: str | None=None, comment: str | None=None, spark_conf: dict[str, str] | None=None, table_properties: dict[str, str] | None=None, partition_cols: list[str] | None=None, cluster_by: list[str] | None=None, schema: StructType | str | None=None, format: str | None=None) -> Callable[[QueryFunction], None]
+@overload def table(query_function: QueryFunction) -> None
+@overload def temporary_view(*, query_function: None=None, name: str | None=None, comment: str | None=None, spark_conf: dict[str, str] | None=None) -> Callable[[QueryFunction], None]
+@overload def temporary_view(query_function: QueryFunction) -> None
+MemberPlan.change: str
+MemberPlan.decision: str | None
+MemberPlan.downstream: bool
+MemberPlan.effect: str
+MemberPlan.lints: list[str]
+MemberPlan.name: str
+MemberPlan.refresh_reasons: list[str]
+MemberPlan.schema: StructType | None
+MemberRun.downstream: bool
+MemberRun.error_class: str | None
+MemberRun.member: str
+MemberRun.refresh_id: str | None
+MemberRun.status: str
+Pipeline.@property def name(self) -> str
+Pipeline.@property def storage(self) -> str
+Pipeline.def __init__(self, session: SparkSession, graph: _native.PipelineGraph) -> None
+Pipeline.def __repr__(self) -> str
+Pipeline.def dry_run(self, *, refresh: Sequence[str]=(), full_refresh: Sequence[str]=(), full_refresh_all: bool=False) -> PipelinePlan
+Pipeline.def register(self, definitions: str | Path | ModuleType | Callable[[], object]) -> Pipeline
+Pipeline.def run(self, *, refresh: Sequence[str]=(), full_refresh: Sequence[str]=(), full_refresh_all: bool=False, force: bool=False, on_event: Callable[[PipelineEvent], object] | None=None) -> PipelineRun
+Pipeline.def sql(self, text: str, name: str='<sql>') -> Pipeline
+PipelineEvent.def __str__(self) -> str
+PipelineEvent.member: str | None
+PipelineEvent.message: str
+PipelinePlan.members: list[MemberPlan]
+PipelinePlan.pipeline_id: str | None
+PipelinePlan.version: int | None
+PipelineRun.plan: PipelinePlan
+PipelineRun.run_id: str
+PipelineRun.status: str
+PipelineStatus.awaiting_owner: bool
+PipelineStatus.graph_fingerprint: str
+PipelineStatus.last_epoch: int | None
+PipelineStatus.last_run: RunRecord | None
+PipelineStatus.members: int
+PipelineStatus.name: str
+PipelineStatus.owner: str
+PipelineStatus.pipeline_id: str
+PipelineStatus.stale_members: list[str]
+PipelineStatus.state: str
+PipelineStatus.storage: str | None
+PipelineStatus.updated_at: int
+PipelineStatus.version: int
+Pipelines.def __init__(self, session: SparkSession) -> None
+Pipelines.def define(self, *, storage: str, name: str, catalog: str | None=None, database: str | None=None, configuration: Mapping[str, str] | None=None) -> Pipeline
+Pipelines.def list(self) -> builtins.list[PipelineStatus]
+Pipelines.def load(self, path: str | Path='.') -> Pipeline
+Pipelines.def pause(self, *, storage: str | None=None, name: str | None=None, pipeline_id: str | None=None) -> None
+Pipelines.def resume(self, *, storage: str | None=None, name: str | None=None, pipeline_id: str | None=None) -> None
+Pipelines.def runs(self, *, storage: str | None=None, name: str | None=None, pipeline_id: str | None=None, limit: int=20) -> builtins.list[RunRecord]
+Pipelines.def status(self, *, storage: str | None=None, name: str | None=None, pipeline_id: str | None=None) -> PipelineStatus
+Pipelines.def stop(self, *, storage: str | None=None, name: str | None=None, pipeline_id: str | None=None) -> None
+RunRecord.ended_at: int | None
+RunRecord.epoch: int | None
+RunRecord.error_class: str | None
+RunRecord.members: list[MemberRun]
+RunRecord.pipeline_id: str
+RunRecord.run_as: str
+RunRecord.run_id: str
+RunRecord.sqlstate: str | None
+RunRecord.started_at: int
+RunRecord.status: str
+RunRecord.trigger: str
+RunRecord.triggered_by: str
+RunRecord.version: int
+__all__
+__all__ = ['MemberPlan', 'MemberRun', 'Pipeline', 'PipelineEvent', 'PipelinePlan', 'PipelineRun', 'PipelineStatus', 'Pipelines', 'RunRecord', 'append_flow', 'create_auto_cdc_flow', 'create_sink', 'create_streaming_table', 'materialized_view', 'table', 'temporary_view']
+class MemberPlan()
+class MemberRun()
+class Pipeline()
+class PipelineEvent()
+class PipelinePlan()
+class PipelineRun()
+class PipelineStatus()
+class Pipelines()
+class RunRecord()
+def append_flow(*, target: str, name: str | None=None, spark_conf: dict[str, str] | None=None) -> Callable[[QueryFunction], None]
+def create_auto_cdc_flow(target: str, source: str, keys: list[str] | list[Column], sequence_by: str | Column, apply_as_deletes: str | Column | None=None, column_list: list[str] | list[Column] | None=None, except_column_list: list[str] | list[Column] | None=None, stored_as_scd_type: Literal[1, '1'] | None=None, name: str | None=None) -> None
+def create_sink(name: str, format: str, options: dict[str, str] | None=None) -> None
+def create_streaming_table(name: str, *, comment: str | None=None, table_properties: dict[str, str] | None=None, partition_cols: list[str] | None=None, cluster_by: list[str] | None=None, schema: StructType | str | None=None, format: str | None=None) -> None
+def materialized_view(query_function: QueryFunction | None=None, *, name: str | None=None, comment: str | None=None, spark_conf: dict[str, str] | None=None, table_properties: dict[str, str] | None=None, partition_cols: list[str] | None=None, cluster_by: list[str] | None=None, schema: StructType | str | None=None, format: str | None=None) -> Callable[[QueryFunction], None] | None
+def table(query_function: QueryFunction | None=None, *, name: str | None=None, comment: str | None=None, spark_conf: dict[str, str] | None=None, table_properties: dict[str, str] | None=None, partition_cols: list[str] | None=None, cluster_by: list[str] | None=None, schema: StructType | str | None=None, format: str | None=None) -> Callable[[QueryFunction], None] | None
+def temporary_view(query_function: QueryFunction | None=None, *, name: str | None=None, comment: str | None=None, spark_conf: dict[str, str] | None=None) -> Callable[[QueryFunction], None] | None
 ## sql/__init__.py
 __all__
 __all__ = ['Catalog', 'Column', 'DataFrame', 'DataFrameNaFunctions', 'DataFrameReader', 'DataFrameStatFunctions', 'DataFrameWriter', 'DataFrameWriterV2', 'GroupedData', 'Observation', 'Row', 'RuntimeConfig', 'SparkSession', 'UDFRegistration', 'Window', 'WindowSpec', 'functions', 'types']
@@ -1785,6 +1896,7 @@ SparkSession.@classmethod def getActiveSession(cls) -> SparkSession | None
 SparkSession.@property def catalog(self) -> Catalog
 SparkSession.@property def conf(self) -> RuntimeConfig
 SparkSession.@property def dataSource(self) -> DataSourceRegistration
+SparkSession.@property def pipelines(self) -> Pipelines
 SparkSession.@property def profile(self) -> Profile
 SparkSession.@property def read(self) -> DataFrameReader
 SparkSession.@property def readStream(self) -> Any

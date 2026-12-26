@@ -1109,6 +1109,36 @@ async fn a_viewer_is_refused_a_checkpoint_before_its_local_relations_are_built()
     assert_eq!(error_class(&s), "KRISHIV_INSUFFICIENT_PERMISSIONS");
 }
 
+/// `start_run` changes tables, so it needs the operator floor, and the check comes before the
+/// graph is looked up: a viewer learns nothing about a graph id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_viewer_starts_no_pipeline_run() {
+    use pb::pipeline_command::{CommandType as Pipeline, StartRun};
+    let run = start().await;
+    let start_run = || {
+        command(CommandType::PipelineCommand(Box::new(
+            pb::PipelineCommand {
+                command_type: Some(Pipeline::StartRun(Box::new(StartRun {
+                    dataflow_graph_id: Some("no-such-graph".to_owned()),
+                    dry: Some(true),
+                    storage: Some("file:///tmp/p".to_owned()),
+                    ..Default::default()
+                }))),
+            },
+        )))
+    };
+    let s = execute(&run.channel, start_run(), Some(VIEWER))
+        .await
+        .unwrap_err();
+    assert_eq!(s.code(), Code::PermissionDenied, "{s:?}");
+    assert_eq!(error_class(&s), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    release_as(&run, VIEWER).await;
+    let s = execute(&run.channel, start_run(), Some(OPERATOR))
+        .await
+        .unwrap_err();
+    assert_eq!(error_class(&s), "DATAFLOW_GRAPH_NOT_FOUND");
+}
+
 /// One `AddArtifacts` stream of `artifacts` (name, bytes) on `SESSION` as `token`.
 async fn add_artifacts_as(
     channel: &Channel,

@@ -1,0 +1,325 @@
+# Captured 2026-12-21 from apache/spark 4.1.0 running probe_sdp.py (see README.md).
+
+===== 1. checkpoint layout under storage
+$ spark-pipelines run
+  Starting run...
+  Flow spark_catalog.default.s has COMPLETED.
+  Flow spark_catalog.default.a has COMPLETED.
+  Run is COMPLETED.
+  org.apache.spark.SparkSQLException: [INVALID_HANDLE.SESSION_CLOSED] The handle <uuid> is invalid. Session was closed. SQLSTATE: HY000
+  exit 0
+$ find storage   (files; .crc left out)
+  _checkpoints/spark_catalog/default/s/s/0/commits/0
+  _checkpoints/spark_catalog/default/s/s/0/metadata
+  _checkpoints/spark_catalog/default/s/s/0/offsets/0
+  _checkpoints/spark_catalog/default/s/s/0/sources/0/0
+$ spark-pipelines run --full-refresh-all
+  Starting run...
+  Flow spark_catalog.default.s has COMPLETED.
+  Flow spark_catalog.default.a has COMPLETED.
+  Run is COMPLETED.
+  exit 0
+$ find storage   (files; .crc left out)
+  _checkpoints/spark_catalog/default/s/s/0/commits/0
+  _checkpoints/spark_catalog/default/s/s/0/metadata
+  _checkpoints/spark_catalog/default/s/s/0/offsets/0
+  _checkpoints/spark_catalog/default/s/s/0/sources/0/0
+  _checkpoints/spark_catalog/default/s/s/1/commits/0
+  _checkpoints/spark_catalog/default/s/s/1/metadata
+  _checkpoints/spark_catalog/default/s/s/1/offsets/0
+  _checkpoints/spark_catalog/default/s/s/1/sources/0/0
+
+===== 2. a dataset removed from the source
+$ spark-pipelines run
+  Starting run...
+  Flow spark_catalog.default.b has COMPLETED.
+  Flow spark_catalog.default.a has COMPLETED.
+  Run is COMPLETED.
+  exit 0
+$ spark-sql -e 'SHOW TABLES'
+  a
+  b
+  Fetched 2 row(s)
+  exit 0
+$ spark-pipelines run   # b removed from the source
+  Starting run...
+  Flow spark_catalog.default.a has COMPLETED.
+  Run is COMPLETED.
+  exit 0
+$ spark-sql -e 'SHOW TABLES'
+  a
+  b
+  Fetched 2 row(s)
+  exit 0
+$ spark-sql -e "SELECT * FROM (SELECT 'a', count(*), sum(id) FROM a UNION ALL SELECT 'b', count(*), sum(id) FROM b) ORDER BY 1"
+  a	5	10
+  b	3	3
+  Fetched 2 row(s)
+  exit 0
+
+===== 3. a selection that names an unknown dataset
+$ spark-pipelines run --refresh nope
+  Starting run...
+  Flow 'spark_catalog.default.a' is EXCLUDED.
+  Run is COMPLETED.
+  exit 0
+$ spark-pipelines run --full-refresh nope
+  Starting run...
+  Flow 'spark_catalog.default.a' is EXCLUDED.
+  Run is COMPLETED.
+  exit 0
+$ spark-pipelines run --refresh a,nope
+  Starting run...
+  Flow spark_catalog.default.a has COMPLETED.
+  Run is COMPLETED.
+  exit 0
+
+===== 4. CREATE MATERIALIZED VIEW outside a pipeline
+$ spark-sql -e 'CREATE MATERIALIZED VIEW m AS SELECT 1 AS id'
+  [UNSUPPORTED_FEATURE.CREATE_PIPELINE_DATASET_QUERY_EXECUTION] The feature is not supported: Direct execution of a CREATE ... MATERIALIZED VIEW query. To create a pipeline dataset, create and execute a pipeline with a SQL file containing your query attached in the pipeline definition. SQLSTATE: 0A000
+  exit 1
+$ spark-sql -e 'CREATE OR REPLACE MATERIALIZED VIEW m AS SELECT 1 AS id'
+  [PARSE_SYNTAX_ERROR] Syntax error at or near 'MATERIALIZED'. SQLSTATE: 42601 (line 1, pos 18)
+  exit 1
+$ spark-sql -e 'REFRESH MATERIALIZED VIEW m'
+  REFRESH statements cannot contain ' ', '\n', '\r', '\t' inside unquoted resource paths.
+  == SQL (line 1, position 1) ==
+  exit 1
+$ spark-sql -e 'CREATE STREAMING TABLE st AS SELECT 1 AS id'
+  [UNSUPPORTED_FEATURE.CREATE_PIPELINE_DATASET_QUERY_EXECUTION] The feature is not supported: Direct execution of a CREATE ... STREAMING TABLE query. To create a pipeline dataset, create and execute a pipeline with a SQL file containing your query attached in the pipeline definition. SQLSTATE: 0A000
+  exit 1
+
+===== 5. dry-run events
+$ spark-pipelines dry-run
+  Starting run...
+  Run is COMPLETED.
+  exit 0
+$ spark-sql -e 'SHOW TABLES'
+  exit 0
+  storage not created
+$ spark-pipelines dry-run   # unresolved column
+  Starting run...
+  Failed to resolve flow: 'spark_catalog.default.a'.
+  Error: [UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `missing` cannot be resolved. Did you mean one of the following? [`id`]. SQLSTATE: 42703; line 1 pos 37;
+  pyspark.errors.exceptions.connect.AnalysisException: 
+  Failed to resolve flows in the pipeline.
+  exit 1
+$ spark-pipelines dry-run   # cycle
+  Starting run...
+  pyspark.errors.exceptions.connect.AnalysisException: The downstream table 'spark_catalog.default.a' is referenced when creating the upstream table or view 'spark_catalog.default.b'. Circular dependencies are not supported in a pipeline. Please remove the dependency between 'spark_catalog.default.b' and 'spark_catalog.default.a'.
+  exit 1
+
+===== 6. a changed materialized view
+$ spark-pipelines run
+  Starting run...
+  Flow spark_catalog.default.a has COMPLETED.
+  Run is COMPLETED.
+  exit 0
+$ spark-sql -e "SELECT * FROM (SELECT 'a', count(*), sum(id) FROM a) ORDER BY 1"
+  a	5	10
+  Fetched 1 row(s)
+  exit 0
+$ spark-pipelines run   # same columns, range(5) -> range(3)
+  Starting run...
+  Flow spark_catalog.default.a has COMPLETED.
+  Run is COMPLETED.
+  exit 0
+$ spark-sql -e "SELECT * FROM (SELECT 'a', count(*), sum(id) FROM a) ORDER BY 1"
+  a	3	3
+  Fetched 1 row(s)
+  exit 0
+$ spark-pipelines run   # id becomes STRING, a column is added
+  Starting run...
+  Flow spark_catalog.default.a has COMPLETED.
+  Run is COMPLETED.
+  exit 0
+$ spark-sql -e 'DESCRIBE a'
+  id                  	string              	                    
+  extra               	int                 	                    
+  Fetched 2 row(s)
+  exit 0
+$ spark-pipelines run   # CREATE OR REPLACE MATERIALIZED VIEW in the pipeline file
+  pyspark.errors.exceptions.connect.ParseException: 
+  [PARSE_SYNTAX_ERROR] Syntax error at or near 'MATERIALIZED'. SQLSTATE: 42601 (line 1, pos 18)
+  exit 1
+
+===== 7. selection: a -> b -> c, a reads a JSON folder; a file is added before each run
+$ spark-pipelines run
+  Starting run...
+  Flow spark_catalog.default.a has COMPLETED.
+  Flow spark_catalog.default.s has COMPLETED.
+  Flow spark_catalog.default.b has COMPLETED.
+  Flow spark_catalog.default.c has COMPLETED.
+  Run is COMPLETED.
+  exit 0
+$ spark-sql -e "SELECT * FROM (SELECT 'a', count(*), sum(id) FROM a UNION ALL SELECT 'b', count(*), sum(id) FROM b UNION ALL SELECT 'c', count(*), sum(id) FROM c UNION ALL SELECT 's', count(*), sum(id) FROM s) ORDER BY 1"
+  a	1	1
+  b	1	1
+  c	1	1
+  s	1	1
+  Fetched 4 row(s)
+  exit 0
+$ spark-pipelines run --refresh b   # after adding id 2 to both folders
+  Starting run...
+  Flow 'spark_catalog.default.s' is EXCLUDED.
+  Flow 'spark_catalog.default.a' is EXCLUDED.
+  Flow 'spark_catalog.default.c' is EXCLUDED.
+  Flow spark_catalog.default.b has COMPLETED.
+  Run is COMPLETED.
+  exit 0
+$ spark-sql -e "SELECT * FROM (SELECT 'a', count(*), sum(id) FROM a UNION ALL SELECT 'b', count(*), sum(id) FROM b UNION ALL SELECT 'c', count(*), sum(id) FROM c UNION ALL SELECT 's', count(*), sum(id) FROM s) ORDER BY 1"
+  a	1	1
+  b	1	1
+  c	1	1
+  s	1	1
+  Fetched 4 row(s)
+  exit 0
+$ spark-pipelines run --refresh a   # after adding id 3 to both folders
+  Starting run...
+  Flow 'spark_catalog.default.s' is EXCLUDED.
+  Flow 'spark_catalog.default.b' is EXCLUDED.
+  Flow 'spark_catalog.default.c' is EXCLUDED.
+  Flow spark_catalog.default.a has COMPLETED.
+  Run is COMPLETED.
+  exit 0
+$ spark-sql -e "SELECT * FROM (SELECT 'a', count(*), sum(id) FROM a UNION ALL SELECT 'b', count(*), sum(id) FROM b UNION ALL SELECT 'c', count(*), sum(id) FROM c UNION ALL SELECT 's', count(*), sum(id) FROM s) ORDER BY 1"
+  a	3	6
+  b	1	1
+  c	1	1
+  s	1	1
+  Fetched 4 row(s)
+  exit 0
+$ spark-pipelines run --full-refresh a   # after adding id 4 to both folders
+  Starting run...
+  Flow 'spark_catalog.default.s' is EXCLUDED.
+  Flow 'spark_catalog.default.b' is EXCLUDED.
+  Flow 'spark_catalog.default.c' is EXCLUDED.
+  Flow spark_catalog.default.a has COMPLETED.
+  Run is COMPLETED.
+  exit 0
+$ spark-sql -e "SELECT * FROM (SELECT 'a', count(*), sum(id) FROM a UNION ALL SELECT 'b', count(*), sum(id) FROM b UNION ALL SELECT 'c', count(*), sum(id) FROM c UNION ALL SELECT 's', count(*), sum(id) FROM s) ORDER BY 1"
+  a	4	10
+  b	1	1
+  c	1	1
+  s	1	1
+  Fetched 4 row(s)
+  exit 0
+$ spark-pipelines run --refresh a,c   # after adding id 5 to both folders
+  Starting run...
+  Flow 'spark_catalog.default.s' is EXCLUDED.
+  Flow 'spark_catalog.default.b' is EXCLUDED.
+  Flow spark_catalog.default.a has COMPLETED.
+  Flow spark_catalog.default.c has COMPLETED.
+  Run is COMPLETED.
+  exit 0
+$ spark-sql -e "SELECT * FROM (SELECT 'a', count(*), sum(id) FROM a UNION ALL SELECT 'b', count(*), sum(id) FROM b UNION ALL SELECT 'c', count(*), sum(id) FROM c UNION ALL SELECT 's', count(*), sum(id) FROM s) ORDER BY 1"
+  a	5	15
+  b	1	1
+  c	1	1
+  s	1	1
+  Fetched 4 row(s)
+  exit 0
+$ spark-pipelines run --refresh a --full-refresh s   # after adding id 6 to both folders
+  Starting run...
+  Flow 'spark_catalog.default.b' is EXCLUDED.
+  Flow 'spark_catalog.default.c' is EXCLUDED.
+  Flow spark_catalog.default.a has COMPLETED.
+  Flow spark_catalog.default.s has COMPLETED.
+  Run is COMPLETED.
+  exit 0
+$ spark-sql -e "SELECT * FROM (SELECT 'a', count(*), sum(id) FROM a UNION ALL SELECT 'b', count(*), sum(id) FROM b UNION ALL SELECT 'c', count(*), sum(id) FROM c UNION ALL SELECT 's', count(*), sum(id) FROM s) ORDER BY 1"
+  a	6	21
+  b	1	1
+  c	1	1
+  s	6	21
+  Fetched 4 row(s)
+  exit 0
+$ spark-pipelines run --refresh s   # after adding id 7 to both folders
+  Starting run...
+  Flow 'spark_catalog.default.a' is EXCLUDED.
+  Flow 'spark_catalog.default.b' is EXCLUDED.
+  Flow 'spark_catalog.default.c' is EXCLUDED.
+  Flow spark_catalog.default.s has COMPLETED.
+  Run is COMPLETED.
+  exit 0
+$ spark-sql -e "SELECT * FROM (SELECT 'a', count(*), sum(id) FROM a UNION ALL SELECT 'b', count(*), sum(id) FROM b UNION ALL SELECT 'c', count(*), sum(id) FROM c UNION ALL SELECT 's', count(*), sum(id) FROM s) ORDER BY 1"
+  a	6	21
+  b	1	1
+  c	1	1
+  s	7	28
+  Fetched 4 row(s)
+  exit 0
+$ spark-pipelines run --refresh a --full-refresh a   # after adding id 8 to both folders
+  Starting run...
+  pyspark.errors.exceptions.connect.IllegalArgumentException: Datasets specified for refresh and full refresh cannot overlap: `spark_catalog`.`default`.`a`
+  exit 1
+$ spark-sql -e "SELECT * FROM (SELECT 'a', count(*), sum(id) FROM a UNION ALL SELECT 'b', count(*), sum(id) FROM b UNION ALL SELECT 'c', count(*), sum(id) FROM c UNION ALL SELECT 's', count(*), sum(id) FROM s) ORDER BY 1"
+  a	6	21
+  b	1	1
+  c	1	1
+  s	7	28
+  Fetched 4 row(s)
+  exit 0
+$ spark-pipelines run   # after adding id 9 to both folders
+  Starting run...
+  Flow spark_catalog.default.a has COMPLETED.
+  Flow spark_catalog.default.s has COMPLETED.
+  Flow spark_catalog.default.b has COMPLETED.
+  Flow spark_catalog.default.c has COMPLETED.
+  Run is COMPLETED.
+  exit 0
+$ spark-sql -e "SELECT * FROM (SELECT 'a', count(*), sum(id) FROM a UNION ALL SELECT 'b', count(*), sum(id) FROM b UNION ALL SELECT 'c', count(*), sum(id) FROM c UNION ALL SELECT 's', count(*), sum(id) FROM s) ORDER BY 1"
+  a	9	45
+  b	9	45
+  c	9	45
+  s	9	45
+  Fetched 4 row(s)
+  exit 0
+
+===== 8. storage that already holds another pipeline's checkpoints
+$ spark-pipelines run   # pipeline p, table s over fp/in
+  Starting run...
+  Flow spark_catalog.default.s has COMPLETED.
+  Run is COMPLETED.
+  exit 0
+$ spark-sql -e "SELECT * FROM (SELECT 's', count(*), sum(id) FROM s) ORDER BY 1"
+  s	2	3
+  Fetched 1 row(s)
+  exit 0
+$ spark-pipelines run   # pipeline r, another catalog, table s over the same fp/in, same storage
+  Starting run...
+  Flow spark_catalog.default.s has COMPLETED.
+  Run is COMPLETED.
+  exit 0
+$ spark-sql -e "SELECT * FROM (SELECT 's', count(*), sum(id) FROM s) ORDER BY 1"
+  s	0	NULL
+  Fetched 1 row(s)
+  exit 0
+$ spark-pipelines run   # pipeline q, another catalog, table s over fq/in, same storage
+  Starting run...
+  java.lang.IllegalArgumentException: Wrong basePath file:/tmp/probe/fq/in for the root path: file:/tmp/probe/fp/in/f0.json
+  Flow spark_catalog.default.s has COMPLETED.
+  org.apache.spark.sql.streaming.StreamingQueryException: Wrong basePath file:/tmp/probe/fq/in for the root path: file:/tmp/probe/fp/in/f0.json
+  Caused by: java.lang.IllegalArgumentException: Wrong basePath file:/tmp/probe/fq/in for the root path: file:/tmp/probe/fp/in/f0.json
+  Flow 'spark_catalog.default.s' has FAILED.
+  Error: [STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: Wrong basePath file:/tmp/probe/fq/in for the root path: file:/tmp/probe/fp/in/f0.json SQLSTATE: XXKST
+  Flow 'spark_catalog.default.s' has FAILED more than 2 times and will not be restarted.
+  pyspark.errors.exceptions.connect.StreamingQueryException: [STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: Wrong basePath file:/tmp/probe/fq/in for the root path: file:/tmp/probe/fp/in/f0.json SQLSTATE: XXKST
+  exit 1
+$ spark-sql -e "SELECT * FROM (SELECT 's', count(*), sum(id) FROM s) ORDER BY 1"
+  s	0	NULL
+  Fetched 1 row(s)
+  exit 0
+$ find shared-storage   (files; .crc left out)
+  _checkpoints/spark_catalog/default/s/s/0/commits/0
+  _checkpoints/spark_catalog/default/s/s/0/metadata
+  _checkpoints/spark_catalog/default/s/s/0/offsets/0
+  _checkpoints/spark_catalog/default/s/s/0/sources/0/0
+
+===== 9. a pipeline spec without storage
+$ spark-pipelines run
+  pyspark.errors.exceptions.base.PySparkException: [PIPELINE_SPEC_MISSING_REQUIRED_FIELD] Pipeline spec missing required field `storage`.
+  exit 1
+$ spark-pipelines dry-run
+  pyspark.errors.exceptions.base.PySparkException: [PIPELINE_SPEC_MISSING_REQUIRED_FIELD] Pipeline spec missing required field `storage`.
+  exit 1

@@ -205,7 +205,7 @@ oneof! { command, COMMAND_ROWS, command::CommandType, "Command.command_type";
     MergeIntoTableCommand => ("merge_into_table_command", 16, Missing, "", "DataFrame.mergeInto → MERGE (T023 for Parquet/Hive refusals, T021 Delta, T027 Iceberg)", "P3-T023", 11),
     MlCommand => ("ml_command", 17, OutOfScope, "", "machine learning is out of scope; a client may send it for cache cleanup when a session ends", "", 0),
     ExecuteExternalCommand => ("execute_external_command", 18, Missing, "", "refusal: runs a command on an external JDBC source (executeExternal); no JDBC connector in P3", "P3-T012", 4),
-    PipelineCommand => ("pipeline_command", 19, OutOfScope, "", "pipelines are out of scope until P4", "", 0),
+    PipelineCommand => ("pipeline_command", 19, Partial, "the refresh itself (start_run is checked, then refused until the engine deploys and runs pipelines), auto CDC flows, execute_output_flows, the query-function signal and result commands, extensions", "`pipelines::pipeline_command` (the server keeps the graphs a session defines; `start_run` checks the graph, storage and selections, then calls `Pipelines::deploy` and `run`)", "P4-T044", 0),
     Extension => ("extension", 999, Partial, "every krishiv.v1 message: none is registered for a command yet (KRISHIV_UNSUPPORTED_FEATURE naming the capability)", "the krishiv.v1 registry (`extension::resolve`); the server runs a command extension when one is registered", "P3-T015", 10),
 }
 

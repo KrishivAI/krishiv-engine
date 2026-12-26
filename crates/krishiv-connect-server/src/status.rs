@@ -110,6 +110,12 @@ const SPARK_ILLEGAL_ARGUMENT_EXCEPTION: &[&str] = classes!(
     "java.lang.IllegalArgumentException",
     "java.lang.RuntimeException",
 );
+/// `SparkIllegalStateException`.
+const SPARK_ILLEGAL_STATE_EXCEPTION: &[&str] = classes!(
+    "org.apache.spark.SparkIllegalStateException",
+    "java.lang.IllegalStateException",
+    "java.lang.RuntimeException",
+);
 /// A classless `java.lang.IllegalArgumentException`: what a Scala `require` throws, with no Spark error
 /// class (PySpark raises `IllegalArgumentException`, not a `SparkRuntimeException`).
 const ILLEGAL_ARGUMENT_EXCEPTION: &[&str] = classes!(
@@ -293,6 +299,25 @@ pub(crate) fn exception_classes(
         ),
         // `StatFunctions.multipleApproxQuantiles`' `require`s (the class is Krishiv's).
         ("KRISHIV_STATISTICS_REQUIREMENT", ILLEGAL_ARGUMENT_EXCEPTION),
+        // `PipelinesHandler` and `GraphRegistrationContext`.
+        ("DATAFLOW_GRAPH_NOT_FOUND", SPARK_EXCEPTION),
+        ("MULTIPART_FLOW_NAME_NOT_SUPPORTED", ANALYSIS_EXCEPTION),
+        ("DEFINE_FLOW_ONCE_OPTION_NOT_SUPPORTED", ANALYSIS_EXCEPTION),
+        (
+            "KRISHIV_PIPELINE_SELECTION_INVALID",
+            ILLEGAL_ARGUMENT_EXCEPTION,
+        ),
+        (
+            "KRISHIV_PIPELINE_STORAGE_REQUIRED",
+            ILLEGAL_ARGUMENT_EXCEPTION,
+        ),
+        // A graph started twice (exception class from the wire golden, `tests/spark-golden/pipelines/`).
+        (
+            "SPARK_CONNECT_ILLEGAL_STATE.EXECUTION_STATE_EXECUTE_HOLDER_ALREADY_EXISTS_GRAPH",
+            SPARK_ILLEGAL_STATE_EXCEPTION,
+        ),
+        ("PIPELINE_STORAGE_ROOT_INVALID", SPARK_EXCEPTION),
+        ("PIPELINE_DATASET_WITHOUT_FLOW", ANALYSIS_EXCEPTION),
         ("PARSE_", PARSE_EXCEPTION),
         ("UNSUPPORTED_DATATYPE", PARSE_EXCEPTION),
         ("INVALID_SQL_SYNTAX", PARSE_EXCEPTION),

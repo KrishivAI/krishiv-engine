@@ -33,6 +33,7 @@ use super::diff::{OnChange, Progress, Rules, SavedState, diff, quoted};
 use super::record::{
     DefFp, Member, OwnerIdentity, OwnerKind, PipelineDeployment, StoredDecision, StoredFormat,
 };
+use super::run::{named_member, with_readers};
 use super::storage::canonical_storage;
 use super::store::{DeployRefused, DeployWrite, PipelineRow, Retention, StorageClaim};
 use super::{
@@ -161,6 +162,12 @@ async fn prepare(session: &Session, mut request: DeployRequest) -> Result<Prepar
             )));
         }
     }
+    let selection = std::mem::take(&mut request.selection);
+    let members = || request.graph.members.iter().map(|member| &member.name);
+    request.selection = selection
+        .iter()
+        .map(|name| named_member(members(), name, case_sensitive).cloned())
+        .collect::<Result<_, _>>()?;
     let prepared = Prepared {
         request,
         storage,
@@ -168,13 +175,8 @@ async fn prepare(session: &Session, mut request: DeployRequest) -> Result<Prepar
         case_sensitive,
         formats,
     };
-    if prepared.storage_less()
-        && let Some(member) = prepared.request.graph.members.iter().find(|m| persisted(m))
-    {
-        return Err(KrishivPipelineStorageRequired {
-            member: quoted(&member.name),
-        }
-        .into());
+    if prepared.storage_less() && prepared.request.graph.members.iter().any(persisted) {
+        return Err(KrishivPipelineStorageRequired {}.into());
     }
     Ok(prepared)
 }
@@ -304,6 +306,7 @@ async fn attempt(
     let added = check_targets(session, prepared, existing.as_ref()).await?;
     let found = analyse_for_both(session, prepared, &graph, &owner, &added).await?;
 
+    let downstream = downstream(prepared, &graph);
     let mut request = request.clone();
     let analysed = assemble(&mut request, prepared, &graph, &found)?;
     let id = existing
@@ -355,11 +358,23 @@ async fn attempt(
         .collect();
     let existing_id = existing.as_ref().map(|e| e.id.clone());
     if request.dry_run || prepared.storage_less() {
-        return Ok(Some(plan(&changes, &by_name, existing_id, None)));
+        return Ok(Some(plan(
+            &changes,
+            &by_name,
+            &downstream,
+            existing_id,
+            None,
+        )));
     }
     if changes.no_op {
         let version = existing.as_ref().map(|e| e.row.current_version);
-        return Ok(Some(plan(&changes, &by_name, existing_id, version)));
+        return Ok(Some(plan(
+            &changes,
+            &by_name,
+            &downstream,
+            existing_id,
+            version,
+        )));
     }
     let version = new.version;
     let write = DeployWrite {
@@ -384,12 +399,35 @@ async fn attempt(
         },
     };
     match store.deploy_pipeline(write) {
-        Ok(()) => Ok(Some(plan(&changes, &by_name, Some(id), Some(version)))),
+        Ok(()) => Ok(Some(plan(
+            &changes,
+            &by_name,
+            &downstream,
+            Some(id),
+            Some(version),
+        ))),
         Err(DeployRefused::StorageVersionMoved) => Ok(None),
         Err(DeployRefused::Moved { version }) => Err(concurrent(&request, version)),
         Err(DeployRefused::StorageConflict { .. }) => Err(identity_conflict()),
         Err(DeployRefused::DatasetOwned { member, .. }) => Err(dataset_owned(&member)),
     }
+}
+
+/// The datasets a run of the request's selection refreshes without being asked for them.
+fn downstream(prepared: &Prepared, graph: &Graph) -> BTreeSet<DatasetName> {
+    let request = &prepared.request;
+    if request.selection.is_empty() {
+        return BTreeSet::new();
+    }
+    let selected = |name: &DatasetName| request.selection.contains(name);
+    let members = &request.graph.members;
+    let names: Vec<&DatasetName> = members.iter().map(|member| &member.name).collect();
+    with_readers(graph, &names, prepared.case_sensitive, selected)
+        .into_iter()
+        .filter_map(|index| members.get(index))
+        .filter(|member| member.kind != MemberKind::TemporaryView && !selected(&member.name))
+        .map(|member| member.name.clone())
+        .collect()
 }
 
 /// Names no pipeline: the caller may not be allowed to know of the other one.

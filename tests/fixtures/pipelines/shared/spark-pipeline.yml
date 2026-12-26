@@ -1,0 +1,7 @@
+# The pipeline every surface's test loads. A test copies this folder, replaces `storage` and creates the source
+# table `shared_src (k INT, v STRING)` first.
+name: shared
+storage: file:///replaced/by/the/test
+libraries:
+  - glob:
+      include: transformations/**

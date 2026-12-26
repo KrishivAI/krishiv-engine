@@ -363,32 +363,46 @@ fn fold_name(name: &DatasetName, case_sensitive: bool) -> DatasetName {
         .collect()
 }
 
-/// The request's selections as the members' own names. A name matches a member by its full name or
-/// by its last part when only one member has it.
+/// The one of `members` that `name` means: a name matches a member by its full name, or by its last
+/// parts when only one member has them.
+pub(super) fn named_member<'a>(
+    members: impl IntoIterator<Item = &'a DatasetName>,
+    name: &DatasetName,
+    case_sensitive: bool,
+) -> Result<&'a DatasetName, KrishivError> {
+    let wanted = fold_name(name, case_sensitive);
+    let mut found = members.into_iter().filter(|member| {
+        !wanted.is_empty() && fold_name(member, case_sensitive).ends_with(&wanted)
+    });
+    match (found.next(), found.next()) {
+        (Some(member), None) => Ok(member),
+        (None, _) => Err(analysis::graph_invalid(format!(
+            "the pipeline has no dataset {}",
+            quoted(name)
+        ))),
+        (Some(_), Some(_)) => Err(analysis::graph_invalid(format!(
+            "more than one dataset of the pipeline is called {}",
+            quoted(name)
+        ))),
+    }
+}
+
+/// The request's selections as the members' own names.
 fn selections(
     session: &Session,
     request: &RunRequest,
     deployment: &PipelineDeployment,
 ) -> Result<Selections, KrishivError> {
     let sensitive = case_sensitive(session, deployment);
-    let find = |name: &DatasetName| -> Result<DatasetName, KrishivError> {
-        let wanted = fold_name(name, sensitive);
-        let mut found = deployment.members.iter().filter(|member| {
-            !wanted.is_empty() && fold_name(&member.ident, sensitive).ends_with(&wanted)
-        });
-        match (found.next(), found.next()) {
-            (Some(member), None) => Ok(member.ident.clone()),
-            (None, _) => Err(analysis::graph_invalid(format!(
-                "the pipeline has no dataset {}",
-                quoted(name)
-            ))),
-            (Some(_), Some(_)) => Err(analysis::graph_invalid(format!(
-                "more than one dataset of the pipeline is called {}",
-                quoted(name)
-            ))),
-        }
+    let all = |names: &[DatasetName]| {
+        names
+            .iter()
+            .map(|name| {
+                let members = deployment.members.iter().map(|member| &member.ident);
+                named_member(members, name, sensitive).cloned()
+            })
+            .collect::<Result<BTreeSet<_>, _>>()
     };
-    let all = |names: &[DatasetName]| names.iter().map(find).collect::<Result<BTreeSet<_>, _>>();
     Ok(Selections {
         refresh: all(&request.refresh_selection)?,
         full_refresh: all(&request.full_refresh_selection)?,
@@ -671,16 +685,32 @@ fn member_order(graph: &Graph, members: usize) -> Vec<usize> {
 /// The members the run's selections name: all without one; otherwise the named members, those left
 /// out of step by an earlier run, and everything that reads any of them.
 fn run_set(snapshot: &Snapshot, graph: &Graph, case_sensitive: bool) -> BTreeSet<usize> {
-    let members = &snapshot.deployment.members;
+    let members: Vec<&DatasetName> = snapshot
+        .deployment
+        .members
+        .iter()
+        .map(|member| &member.ident)
+        .collect();
     let selections = &snapshot.run.selections;
-    let named = !selections.refresh.is_empty() || !selections.full_refresh.is_empty();
-    if selections.full_refresh_all || !named {
+    if !selections.some() {
         return (0..members.len()).collect();
     }
+    with_readers(graph, &members, case_sensitive, |member| {
+        selections.names(member) || snapshot.out_of_step.contains(member)
+    })
+}
+
+/// The members `named` holds for and everything that reads one of them, directly or not.
+pub(super) fn with_readers(
+    graph: &Graph,
+    members: &[&DatasetName],
+    case_sensitive: bool,
+    named: impl Fn(&DatasetName) -> bool,
+) -> BTreeSet<usize> {
     let mut chosen = BTreeSet::new();
     let mut names = BTreeSet::new();
     for index in member_order(graph, members.len()) {
-        let Some(member) = members.get(index) else {
+        let Some(&member) = members.get(index) else {
             continue;
         };
         let reads_chosen = graph
@@ -688,13 +718,9 @@ fn run_set(snapshot: &Snapshot, graph: &Graph, case_sensitive: bool) -> BTreeSet
             .iter()
             .filter(|definition| definition.member == index)
             .any(|definition| !definition.reads.is_disjoint(&names));
-        if reads_chosen
-            || selections.refresh.contains(&member.ident)
-            || selections.full_refresh.contains(&member.ident)
-            || snapshot.out_of_step.contains(&member.ident)
-        {
+        if reads_chosen || named(member) {
             chosen.insert(index);
-            names.insert(fold_name(&member.ident, case_sensitive));
+            names.insert(fold_name(member, case_sensitive));
         }
     }
     chosen

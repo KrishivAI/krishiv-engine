@@ -8,6 +8,7 @@ use krishiv_common::principal::PrincipalKind;
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect::proto::v4_3::command::CommandType;
 use krishiv_connect::proto::v4_3::ml_command::Command as MlCommandType;
+use krishiv_connect::proto::v4_3::pipeline_command::CommandType as PipelineCommandType;
 use krishiv_session::auth::Authenticated;
 use krishiv_session::auth::{AuthConfig, Method, Role, ServerAuth, Surface};
 use krishiv_session::{Privilege, Securable, StatementClass};
@@ -296,6 +297,44 @@ fn every_command_has_its_class() {
         (
             CommandType::PipelineCommand(Box::default()),
             Check::Unsupported("pipeline_command"),
+        ),
+        (
+            CommandType::PipelineCommand(Box::new(pb::PipelineCommand {
+                command_type: Some(PipelineCommandType::CreateDataflowGraph(Default::default())),
+            })),
+            Check::OwnSession,
+        ),
+        (
+            CommandType::PipelineCommand(Box::new(pb::PipelineCommand {
+                command_type: Some(PipelineCommandType::DropDataflowGraph(Default::default())),
+            })),
+            Check::OwnSession,
+        ),
+        (
+            CommandType::PipelineCommand(Box::new(pb::PipelineCommand {
+                command_type: Some(PipelineCommandType::DefineOutput(Default::default())),
+            })),
+            Check::OwnSession,
+        ),
+        (
+            CommandType::PipelineCommand(Box::new(pb::PipelineCommand {
+                command_type: Some(PipelineCommandType::DefineFlow(Default::default())),
+            })),
+            Check::OwnSession,
+        ),
+        (
+            CommandType::PipelineCommand(Box::new(pb::PipelineCommand {
+                command_type: Some(PipelineCommandType::DefineSqlGraphElements(
+                    Default::default(),
+                )),
+            })),
+            Check::OwnSession,
+        ),
+        (
+            CommandType::PipelineCommand(Box::new(pb::PipelineCommand {
+                command_type: Some(PipelineCommandType::StartRun(Default::default())),
+            })),
+            Check::SideEffect,
         ),
         (
             CommandType::ExecuteExternalCommand(Box::default()),

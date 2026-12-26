@@ -1920,5 +1920,6 @@ fn exprs(cols: impl IntoIterator<Item = impl Into<Column>>) -> Vec<Arc<Expr>> {
 
 mod reader;
 pub use reader::DataFrameReader;
+pub(crate) use reader::parse_schema_ddl;
 mod writer;
 pub use writer::{DataFrameWriter, DataFrameWriterV2};

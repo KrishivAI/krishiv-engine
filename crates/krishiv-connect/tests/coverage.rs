@@ -244,14 +244,16 @@ fn status_words() {
 }
 
 /// T089: the inventory has no unowned row: every arm that is not translated names the task that
-/// will translate it, or is out of scope with a reason, and a task is a plan id (`P3-T…`, `P2-T…`).
+/// will translate it, or is out of scope with a reason, and a task is a plan id (`P2-T…`, `P3-T…`, `P4-T…`).
 #[test]
 fn the_inventory_has_no_unowned_row() {
     for row in all() {
         match row.status {
             Status::Done | Status::Partial | Status::Missing => {
                 assert!(
-                    row.task.starts_with("P2-T") || row.task.starts_with("P3-T"),
+                    ["P2-T", "P3-T", "P4-T"]
+                        .iter()
+                        .any(|phase| row.task.starts_with(phase)),
                     "{} {} ({}) is `{}` with owner {:?}",
                     row.oneof,
                     row.field,

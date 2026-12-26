@@ -134,6 +134,14 @@ Paths are relative to this crate.
   `src/execute/arrow.rs` Spark's Arrow shapes, batch limits, IPC streams, codecs and chunks;
   `src/execute/statistics.rs` (`describe`, `summary`, `crosstab`: the aggregates run while the plan is prepared and answer a local relation, as `pivot_values.rs` collects a pivot's values; `AnalyzePlan` `schema` and `tree_string` (`request_schema_plan`) leave `describe` and `summary` empty, as Spark builds them lazily (not inside a pivot without explicit values: its value collection clears `schema_only` before it translates its input, so a `describe()` under one is computed); a `crosstab` is eager there too and is capped in cells and columns); `sql_command` binds `args` into the text it runs (`Session::bind_sql_args`), answers a query's relation with its arguments (each later analysis binds them again), and analyzes a `WithRelations` input (`spark.sql(.., t=df)`) before answering a query's; a command's arguments are temporary views while it runs (`execute/sql_command.rs` `with_references`, as Spark 4.2.0); a query's reference aliases drop a client view of the same name (`drop_reference_views`);
   `src/execute/schema.rs` the `schema` response (`DataTypeProtoConverter.toConnectProtoType`)
+- `src/execute/pipeline_command.rs` (P4-T044) `pipeline_command`: creates and drops dataflow graphs, defines outputs,
+  flows and SQL files. The graphs live in `SessionEntry` (`add_pipeline`, `pipeline`, `remove_pipeline`; cleared on
+  close), so another session cannot see one. `spark.sql` inside a query function (a `PipelineAnalysisContext`
+  extension) is answered without analysis. `auth.rs` classes these commands `Check::OwnSession` and `start_run`
+  `Check::SideEffect`; the others stay `Check::Unsupported` (56K00). `start_run` is checked under the statement gate
+  (`PipelineStart`, then `HeldGraph::start`: a graph starts once until it is dropped, a dry run included); the deploy
+  and the run are the encoder's work (`Answer::Run`), like a query's, so events stream and an interrupt drops them.
+  They change tables, not session state. End to end: `tests/pipelines.rs`
 - `src/udf.rs` (P3-T014, PR-26d part 1) Python UDFs: `UdfHost` (the server's one pool, `krishiv_udf_pool::Pool` on
   Linux, set with `SessionManager::with_udf_host`; `krishiv server` builds it from its config) and `SessionPython`, each
   session's UDFs: its runtime (`SessionUdfs`, owner = principal and server-side id) is installed on the session only at

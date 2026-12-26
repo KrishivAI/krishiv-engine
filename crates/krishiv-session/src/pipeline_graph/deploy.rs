@@ -1,0 +1,488 @@
+// SPDX-License-Identifier: Apache-2.0
+//! From a registered graph to a run: the graph as the engine's [`PipelineGraph`], deployed through
+//! [`Pipelines::deploy`](crate::pipelines::Pipelines::deploy) and then run through
+//! [`Pipelines::run`](crate::pipelines::Pipelines::run), the one path every surface takes.
+
+use std::collections::BTreeMap;
+
+use krishiv_common::error::{
+    KrishivError, KrishivUnsupportedFeature, MaterializedViewWithMultipleQueries,
+    PipelineDatasetWithoutFlow, PipelineRunFailed, PipelineStorageRootInvalid,
+};
+
+use super::{
+    FlowQuery, GraphFlow, GraphName, GraphTableKind, RegisteredGraph, RunSelection, SourceLocation,
+};
+use crate::Session;
+use crate::pipelines::{
+    self, AnalysisInputs, Definition, DeployPlan, DeployRequest, FlowSpec, MemberKind, MemberSpec,
+    PipelineGraph, PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, RunTrigger, Surface,
+};
+
+/// A checked start of a graph's run. Building it changes nothing; [`execute`](Self::execute) deploys
+/// the graph and runs it.
+#[derive(Debug)]
+pub struct PipelineStart {
+    deploy: DeployRequest,
+    /// `None` for a dry run.
+    run: Option<RunRequest>,
+}
+
+impl PipelineStart {
+    /// Checks that `graph` can be deployed to `storage`. A `dry` start
+    /// validates the graph and writes nothing.
+    ///
+    /// # Errors
+    /// `PIPELINE_STORAGE_ROOT_INVALID` for a storage root that is no absolute path with a URI scheme;
+    /// `PIPELINE_DATASET_WITHOUT_FLOW` and `MATERIALIZED_VIEW_WITH_MULTIPLE_QUERIES` for a dataset
+    /// with too few or too many flows; `KRISHIV_UNSUPPORTED_FEATURE` for a persisted view and for a
+    /// flow into something the graph does not define.
+    pub fn new(
+        graph: &RegisteredGraph,
+        storage: String,
+        selection: RunSelection,
+        dry: bool,
+    ) -> Result<Self, KrishivError> {
+        if !is_absolute_uri(&storage) {
+            return Err(PipelineStorageRootInvalid {
+                storage_root: storage,
+            }
+            .into());
+        }
+        let key = PipelineKey::Storage(storage);
+        let mut deploy = DeployRequest::new(key.clone(), Surface::Sdp, members(graph)?);
+        deploy.dry_run = dry;
+        let mut run = RunRequest::new(key, RunTrigger::Sdp);
+        match selection {
+            RunSelection::Refresh => {}
+            RunSelection::FullRefresh => run.full_refresh_all = true,
+            RunSelection::Datasets {
+                refresh,
+                full_refresh,
+            } => {
+                run.refresh_selection = refresh.iter().map(dataset).collect();
+                run.full_refresh_selection = full_refresh.iter().map(dataset).collect();
+            }
+        }
+        deploy.selection = run
+            .refresh_selection
+            .iter()
+            .chain(&run.full_refresh_selection)
+            .cloned()
+            .collect();
+        Ok(Self {
+            deploy,
+            run: (!dry).then_some(run),
+        })
+    }
+
+    /// The start of a client in this process: a deploy of the surface [`Surface::Api`] and a run
+    /// started by hand, where [`new`](Self::new) records Spark's pipelines client for both.
+    #[must_use]
+    pub fn by_hand(mut self) -> Self {
+        self.deploy.surface = Surface::Api;
+        if let Some(run) = &mut self.run {
+            run.trigger = RunTrigger::Manual;
+        }
+        self
+    }
+
+    /// The name the pipeline is listed under.
+    #[must_use]
+    pub fn named(mut self, name: Option<String>) -> Self {
+        self.deploy.display_name = name;
+        self
+    }
+
+    /// Whether the deploy goes on where it would refuse without `force`.
+    #[must_use]
+    pub fn forced(mut self, force: bool) -> Self {
+        self.deploy.force = force;
+        self
+    }
+
+    /// Deploys the graph and runs it, reporting the run's events to `events`. A dry run has no run
+    /// and reports nothing.
+    ///
+    /// # Errors
+    /// What the deploy or the run fails with. A run that ended without success is no error here: its
+    /// status says so.
+    pub async fn run(
+        self,
+        session: &Session,
+        events: &mut (dyn FnMut(RunEvent) + Send),
+    ) -> Result<(DeployPlan, Option<PipelineRun>), KrishivError> {
+        let pipelines = session.pipelines();
+        let plan = pipelines.deploy(self.deploy).await?;
+        let run = match self.run {
+            Some(run) => Some(pipelines.run(run, events).await?),
+            None => None,
+        };
+        Ok((plan, run))
+    }
+
+    /// [`run`](Self::run) as Spark reports it: a dry run says that it completed, and a run that ended
+    /// without success is an error.
+    ///
+    /// # Errors
+    /// What the deploy or the run fails with; `PIPELINE_RUN_FAILED` for a run that ended without
+    /// success.
+    pub async fn execute(
+        self,
+        session: &Session,
+        events: &mut (dyn FnMut(RunEvent) + Send),
+    ) -> Result<(), KrishivError> {
+        let (_, run) = self.run(session, events).await?;
+        let Some(run) = run else {
+            events(RunEvent {
+                member: None,
+                message: "Run is COMPLETED.".to_owned(),
+            });
+            return Ok(());
+        };
+        outcome(&run)
+    }
+}
+
+/// `PIPELINE_RUN_FAILED` for a run that ended in any way but success.
+fn outcome(run: &PipelineRun) -> Result<(), KrishivError> {
+    match run.status {
+        RunStatus::Succeeded => Ok(()),
+        status => Err(PipelineRunFailed {
+            message: format!("The pipeline run {} ended as {status:?}.", run.run_id),
+        }
+        .into()),
+    }
+}
+
+/// Whether `root` has a URI scheme and an absolute path, as Hadoop's `Path` reads them.
+fn is_absolute_uri(root: &str) -> bool {
+    let Some((scheme, rest)) = root.split_once(':') else {
+        return false;
+    };
+    let path = match rest.strip_prefix("//") {
+        Some(rest) => rest.find('/').map_or("", |at| &rest[at..]),
+        None => rest,
+    };
+    scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        && path.starts_with('/')
+}
+
+fn dataset(name: &GraphName) -> pipelines::DatasetName {
+    name.parts().to_vec()
+}
+
+fn location(location: &SourceLocation) -> Option<pipelines::SourceLocation> {
+    (location.file.is_some() || location.line.is_some()).then(|| pipelines::SourceLocation {
+        file: location.file.clone(),
+        line: location.line,
+    })
+}
+
+/// What the flow's query is analyzed under.
+fn inputs(flow: &GraphFlow) -> AnalysisInputs {
+    AnalysisInputs {
+        default_catalog: Some(flow.scope.catalog.clone()),
+        default_database: Some(flow.scope.database.clone()),
+        conf: flow.sql_conf.clone(),
+    }
+}
+
+fn definition(flow: &GraphFlow) -> Definition {
+    match &flow.query {
+        FlowQuery::Sql(text) => Definition::Sql(text.clone()),
+        FlowQuery::Connect {
+            relation,
+            spark_version,
+        } => Definition::Connect {
+            relation: relation.clone(),
+            spark_version: spark_version.clone(),
+        },
+    }
+}
+
+/// The flows of a graph by target; each dataset takes its own out, so what is left has no dataset.
+struct Flows<'g>(BTreeMap<&'g GraphName, Vec<&'g GraphFlow>>);
+
+impl<'g> Flows<'g> {
+    fn of(graph: &'g RegisteredGraph) -> Self {
+        let mut flows: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for flow in &graph.flows {
+            flows.entry(&flow.target).or_default().push(flow);
+        }
+        Self(flows)
+    }
+
+    fn take(&mut self, target: &GraphName) -> Result<Vec<&'g GraphFlow>, KrishivError> {
+        self.0.remove(target).ok_or_else(|| {
+            PipelineDatasetWithoutFlow {
+                identifier: target.quoted(),
+            }
+            .into()
+        })
+    }
+
+    /// Defines `member` by its one flow.
+    fn define(&mut self, target: &GraphName, member: &mut MemberSpec) -> Result<(), KrishivError> {
+        let flows = self.take(target)?;
+        let [flow] = flows.as_slice() else {
+            let names: Vec<String> = flows.iter().map(|flow| flow.name.quoted()).collect();
+            return Err(MaterializedViewWithMultipleQueries {
+                table_name: target.quoted(),
+                flows: names.join(", "),
+            }
+            .into());
+        };
+        member.source = Some(definition(flow));
+        member.analysis = Some(inputs(flow));
+        Ok(())
+    }
+
+    /// Gives `member` its flows, in definition order.
+    fn append(&mut self, target: &GraphName, member: &mut MemberSpec) -> Result<(), KrishivError> {
+        member.flows = self
+            .take(target)?
+            .into_iter()
+            .map(|flow| {
+                let mut spec = FlowSpec::new(dataset(&flow.name), definition(flow));
+                spec.analysis = Some(inputs(flow));
+                spec.location = location(&flow.location);
+                spec
+            })
+            .collect();
+        Ok(())
+    }
+}
+
+fn members(graph: &RegisteredGraph) -> Result<PipelineGraph, KrishivError> {
+    let mut flows = Flows::of(graph);
+    let mut members = Vec::new();
+    for table in &graph.tables {
+        let kind = match table.kind {
+            GraphTableKind::MaterializedView => MemberKind::MaterializedView,
+            GraphTableKind::StreamingTable => MemberKind::StreamingTable,
+        };
+        let mut member = MemberSpec::new(dataset(&table.name), kind);
+        match table.kind {
+            GraphTableKind::MaterializedView => flows.define(&table.name, &mut member)?,
+            GraphTableKind::StreamingTable => flows.append(&table.name, &mut member)?,
+        }
+        member.schema.clone_from(&table.schema);
+        member.format.clone_from(&table.format);
+        member.partition_columns.clone_from(&table.partition_cols);
+        member
+            .clustering_columns
+            .clone_from(&table.clustering_columns);
+        member.table_properties.clone_from(&table.properties);
+        member.comment.clone_from(&table.comment);
+        member.location = location(&table.location);
+        members.push(member);
+    }
+    for view in &graph.views {
+        if view.persisted {
+            return Err(KrishivUnsupportedFeature {
+                feature: format!("the persisted view {} in a pipeline", view.name.quoted()),
+            }
+            .into());
+        }
+        let mut member = MemberSpec::new(dataset(&view.name), MemberKind::TemporaryView);
+        flows.define(&view.name, &mut member)?;
+        member.table_properties.clone_from(&view.properties);
+        member.comment.clone_from(&view.comment);
+        member.location = location(&view.location);
+        members.push(member);
+    }
+    for sink in &graph.sinks {
+        let mut member = MemberSpec::new(dataset(&sink.name), MemberKind::Sink);
+        flows.append(&sink.name, &mut member)?;
+        member.format = Some(sink.format.clone());
+        member.sink_options.clone_from(&sink.options);
+        member.location = location(&sink.location);
+        members.push(member);
+    }
+    if let Some((target, _)) = flows.0.first_key_value() {
+        return Err(KrishivUnsupportedFeature {
+            feature: format!(
+                "a flow into {}, which this pipeline does not define",
+                target.quoted()
+            ),
+        }
+        .into());
+    }
+    Ok(PipelineGraph { members })
+}
+
+#[cfg(test)]
+mod tests {
+    use krishiv_sql::ParserOptions;
+
+    use super::super::{NameScope, PipelineGraphBuilder, register_sql};
+    use super::*;
+
+    const STORAGE: &str = "file:///tmp/pipeline";
+
+    fn graph(text: &str) -> RegisteredGraph {
+        let scope = NameScope {
+            catalog: "spark_catalog".to_owned(),
+            database: "default".to_owned(),
+        };
+        let conf = BTreeMap::from([("k".to_owned(), "v".to_owned())]);
+        let mut builder = PipelineGraphBuilder::new(scope, conf);
+        register_sql(&mut builder, "f.sql", text, &ParserOptions::default()).unwrap();
+        builder.finish().unwrap()
+    }
+
+    fn start(
+        text: &str,
+        selection: RunSelection,
+        dry: bool,
+    ) -> Result<PipelineStart, KrishivError> {
+        PipelineStart::new(&graph(text), STORAGE.to_owned(), selection, dry)
+    }
+
+    fn class(result: Result<PipelineStart, KrishivError>) -> String {
+        result.unwrap_err().error_class().name().to_owned()
+    }
+
+    #[test]
+    fn a_run_that_did_not_succeed_fails_the_start() {
+        let ended = |status| {
+            outcome(&PipelineRun {
+                run_id: "r1".to_owned(),
+                status,
+            })
+        };
+        ended(RunStatus::Succeeded).unwrap();
+        for status in [RunStatus::Failed, RunStatus::Cancelled] {
+            let error = ended(status).unwrap_err();
+            assert_eq!(error.error_class().name(), "PIPELINE_RUN_FAILED");
+            assert!(error.to_string().contains("r1"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_graph_becomes_members_with_their_flows() {
+        let start = start(
+            "CREATE MATERIALIZED VIEW mv COMMENT 'c' AS SELECT 1 AS a;
+             CREATE TEMPORARY VIEW tv AS SELECT 2 AS b;
+             CREATE STREAMING TABLE st;
+             CREATE FLOW f1 AS INSERT INTO st BY NAME SELECT * FROM STREAM mv;
+             CREATE FLOW f2 AS INSERT INTO st BY NAME SELECT * FROM STREAM mv;",
+            RunSelection::Refresh,
+            false,
+        )
+        .unwrap();
+        assert_eq!(start.deploy.key, PipelineKey::Storage(STORAGE.to_owned()));
+        assert!(!start.deploy.dry_run);
+        let [mv, st, tv] = start.deploy.graph.members.as_slice() else {
+            panic!("three members: {:?}", start.deploy.graph.members);
+        };
+        assert_eq!(mv.name, ["spark_catalog", "default", "mv"]);
+        assert_eq!(mv.kind, MemberKind::MaterializedView);
+        assert_eq!(mv.comment.as_deref(), Some("c"));
+        assert!(matches!(&mv.source, Some(Definition::Sql(text)) if text.contains("SELECT 1")));
+        let analysis = mv.analysis.as_ref().unwrap();
+        assert_eq!(analysis.default_database.as_deref(), Some("default"));
+        assert_eq!(analysis.conf.get("k").map(String::as_str), Some("v"));
+        assert!(mv.flows.is_empty());
+
+        assert_eq!(st.kind, MemberKind::StreamingTable);
+        assert!(st.source.is_none());
+        let flows: Vec<_> = st.flows.iter().filter_map(|f| f.name.last()).collect();
+        assert_eq!(flows, ["f1", "f2"]);
+
+        assert_eq!(tv.kind, MemberKind::TemporaryView);
+        assert!(tv.source.is_some());
+    }
+
+    #[test]
+    fn a_selection_names_the_datasets_and_a_dry_start_has_no_run() {
+        let text = "CREATE MATERIALIZED VIEW a AS SELECT 1 AS x;";
+        let name = graph(text).tables[0].name.clone();
+        let datasets = RunSelection::Datasets {
+            refresh: [name.clone()].into(),
+            full_refresh: [].into(),
+        };
+        let run = start(text, datasets, false).unwrap().run.unwrap();
+        assert_eq!(run.refresh_selection, [name.parts().to_vec()]);
+        assert!(run.full_refresh_selection.is_empty() && !run.full_refresh_all);
+
+        let run = start(text, RunSelection::FullRefresh, false).unwrap().run;
+        assert!(run.unwrap().full_refresh_all);
+
+        let dry = start(text, RunSelection::Refresh, true).unwrap();
+        assert!(dry.run.is_none() && dry.deploy.dry_run);
+    }
+
+    #[test]
+    fn a_start_is_the_pipelines_clients_unless_made_by_hand() {
+        let text = "CREATE MATERIALIZED VIEW a AS SELECT 1 AS x;";
+        let client = start(text, RunSelection::Refresh, false).unwrap();
+        assert_eq!(client.deploy.surface, Surface::Sdp);
+        assert_eq!(client.deploy.display_name, None);
+        assert!(!client.deploy.force);
+        assert_eq!(client.run.unwrap().trigger, RunTrigger::Sdp);
+
+        let by_hand = start(text, RunSelection::Refresh, false)
+            .unwrap()
+            .by_hand()
+            .named(Some("daily".to_owned()))
+            .forced(true);
+        assert_eq!(by_hand.deploy.surface, Surface::Api);
+        assert_eq!(by_hand.deploy.display_name.as_deref(), Some("daily"));
+        assert!(by_hand.deploy.force);
+        assert_eq!(by_hand.run.unwrap().trigger, RunTrigger::Manual);
+
+        let dry = start(text, RunSelection::Refresh, true).unwrap().by_hand();
+        assert_eq!(dry.deploy.surface, Surface::Api);
+        assert!(dry.run.is_none());
+    }
+
+    #[test]
+    fn a_graph_that_cannot_run_is_refused() {
+        let refused = |text| class(start(text, RunSelection::Refresh, true));
+        assert_eq!(
+            refused("CREATE STREAMING TABLE st;"),
+            "PIPELINE_DATASET_WITHOUT_FLOW"
+        );
+        assert_eq!(
+            refused(
+                "CREATE MATERIALIZED VIEW mv AS SELECT 1 AS a;
+                 CREATE FLOW f AS INSERT INTO mv BY NAME SELECT 2 AS a;"
+            ),
+            "MATERIALIZED_VIEW_WITH_MULTIPLE_QUERIES"
+        );
+        assert_eq!(
+            refused("CREATE VIEW v AS SELECT 1 AS a;"),
+            "KRISHIV_UNSUPPORTED_FEATURE"
+        );
+        assert_eq!(
+            refused(
+                "CREATE MATERIALIZED VIEW mv AS SELECT 1 AS a;
+                 CREATE FLOW f AS INSERT INTO nowhere BY NAME SELECT 2 AS a;"
+            ),
+            "KRISHIV_UNSUPPORTED_FEATURE"
+        );
+    }
+
+    #[test]
+    fn storage_is_an_absolute_path_with_a_scheme() {
+        for good in ["file:///tmp/p", "file:/tmp/p", "s3a://bucket/p"] {
+            assert!(is_absolute_uri(good), "{good}");
+        }
+        for bad in [
+            "",
+            "rel/path",
+            "/tmp/p",
+            "file:rel",
+            "s3://bucket",
+            "a/b:/c",
+            ":/c",
+        ] {
+            assert!(!is_absolute_uri(bad), "{bad}");
+        }
+    }
+}

@@ -636,6 +636,12 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_PIPELINE_SELECTION_INVALID" : {
+    "message" : [
+      "The datasets selected for this pipeline run are not valid: <message>"
+    ],
+    "sqlState" : "42K03"
+  },
   "KRISHIV_PIPELINE_SESSION_SCOPED_REFERENCE" : {
     "message" : [
       "The dataset <member> uses <object>, which exists only in the session that deploys the pipeline. A pipeline runs without that session. Define it in the pipeline, or create a persistent object and use that."
@@ -662,7 +668,7 @@
   },
   "KRISHIV_PIPELINE_STORAGE_REQUIRED" : {
     "message" : [
-      "The pipeline needs a storage location: <member> is not a temporary view. Set \"storage\" in the pipeline specification."
+      "A pipeline that stores datasets needs a storage location. Set \"storage\" in the pipeline specification to a directory that the server can write."
     ],
     "sqlState" : "22023"
   },

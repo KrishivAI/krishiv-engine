@@ -828,6 +828,14 @@ SQLSTATE `22023`.
 The definition of the dataset <member> holds a credential in <position>. A pipeline stores its definitions, so a credential must be a reference: use secret('scope', 'key'), or a path without a password or signature.
 ~~~
 
+## KRISHIV_PIPELINE_SELECTION_INVALID
+
+SQLSTATE `42K03`.
+
+~~~text
+The datasets selected for this pipeline run are not valid: <message>
+~~~
+
 ## KRISHIV_PIPELINE_SESSION_SCOPED_REFERENCE
 
 SQLSTATE `42K0F`.
@@ -865,7 +873,7 @@ The pipeline's storage location already holds pipeline data that this catalog do
 SQLSTATE `22023`.
 
 ~~~text
-The pipeline needs a storage location: <member> is not a temporary view. Set "storage" in the pipeline specification.
+A pipeline that stores datasets needs a storage location. Set "storage" in the pipeline specification to a directory that the server can write.
 ~~~
 
 ## KRISHIV_PIPELINE_TARGET_EXISTS

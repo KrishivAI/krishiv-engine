@@ -67,6 +67,22 @@ pub(crate) struct Selections {
     pub(crate) full_refresh_all: bool,
 }
 
+impl Selections {
+    /// Whether only some members were asked for.
+    pub(crate) fn some(&self) -> bool {
+        !self.full_refresh_all && !(self.refresh.is_empty() && self.full_refresh.is_empty())
+    }
+
+    pub(crate) fn names(&self, member: &DatasetName) -> bool {
+        self.refresh.contains(member) || self.full_refresh.contains(member)
+    }
+
+    /// Whether a run that refreshed `member` did so without being asked for it.
+    pub(crate) fn adds(&self, member: &DatasetName) -> bool {
+        self.some() && !self.names(member)
+    }
+}
+
 /// One run of a pipeline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

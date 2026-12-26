@@ -105,6 +105,23 @@ pub use krishiv_common::error::ErrorQueryContext;
 pub use krishiv_common::error::KrishivError as Error;
 ```
 
+### Re-export `pipeline_graph`
+
+A pipeline read from a `spark-pipeline.yml` spec and SQL files, and its start:
+`PipelineSpec`, `PipelineStart`.
+
+```rust
+pub use krishiv_session::pipeline_graph;
+```
+
+### Re-export `pipelines`
+
+Declarative pipelines: [`Session::pipelines`] with its requests, plans, statuses and run records.
+
+```rust
+pub use krishiv_session::pipelines;
+```
+
 ### Re-export `AggregateProperties`
 
 ```rust
