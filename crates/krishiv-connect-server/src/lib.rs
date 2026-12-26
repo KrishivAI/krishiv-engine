@@ -56,6 +56,8 @@ pub use manager::{
 pub use operation::{ExecuteLimits, Operation, OperationState, Operations};
 pub use server::{ConnectServer, ConnectServerConfig};
 pub use service::ConnectService;
-pub use statement::{DEFAULT_MAX_READS_PER_CALLER, StatementApi, StatementConfig};
+pub use statement::{
+    DEFAULT_MAX_READS_PER_CALLER, ResultObjectStore, StatementApi, StatementConfig,
+};
 pub use status::status_of;
 pub use udf::{FunctionStore, PythonArchive, RunnerConf, SessionUdfRuntime, StoreChange, UdfHost};

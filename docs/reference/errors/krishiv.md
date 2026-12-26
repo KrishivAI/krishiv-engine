@@ -708,6 +708,14 @@ SQLSTATE `42K0E`.
 The observation <name> was read before a DataFrame was observed with it. Call `DataFrame.observe` with it first. (PySpark's `NO_OBSERVE_BEFORE_GET`.)
 ~~~
 
+## KRISHIV_OBJECT_STORE_ACCESS_DENIED
+
+SQLSTATE `42501`.
+
+~~~text
+The object store denied access to a request. Check the credentials and permissions in the store settings; the server log names the path.
+~~~
+
 ## KRISHIV_OBJECT_STORE_REQUEST_FAILED
 
 SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
