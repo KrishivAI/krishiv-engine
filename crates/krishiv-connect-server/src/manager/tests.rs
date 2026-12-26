@@ -942,6 +942,7 @@ mod open_gate {
                     principal: None,
                     actor: None,
                     delegated_by: None,
+                    acting_app: None,
                     grant: None,
                 }
             };
@@ -1107,6 +1108,7 @@ mod open_gate {
                     }),
                     actor: request.actor.clone(),
                     delegated_by: None,
+                    acting_app: None,
                     grant: None,
                 })
             })

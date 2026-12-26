@@ -324,6 +324,7 @@ fn probed(
             principal: answered,
             actor,
             delegated_by,
+            acting_app,
             grant,
         } => Ok(grant.and_then(|grant| {
             let answered = answered.as_ref();
@@ -332,6 +333,7 @@ fn probed(
                 answered,
                 actor.as_deref(),
                 delegated_by.as_deref(),
+                acting_app.as_deref(),
                 request,
                 principal,
             )
@@ -355,6 +357,7 @@ pub(super) fn fitting(
     answered: Option<&AnsweredPrincipal>,
     actor: Option<&str>,
     delegated_by: Option<&str>,
+    acting_app: Option<&str>,
     request: &AccessCheckRequest,
     principal: &Principal,
 ) -> Option<Arc<SessionGrant>> {
@@ -370,7 +373,12 @@ pub(super) fn fitting(
         }
         CheckKind::Token => delegated_by == request.subject.delegated_by.as_deref(),
     };
-    let fits = answered.is_some_and(|p| is_person(p, principal)) && delegator_fits && actor_fits;
+    // The request names the session's app, if any: the answer must name the same one.
+    let app_fits = acting_app == request.acting_app.as_deref();
+    let fits = answered.is_some_and(|p| is_person(p, principal))
+        && delegator_fits
+        && actor_fits
+        && app_fits;
     if !fits {
         record(&request.session_id, principal, "grant_for_someone_else");
         return None;

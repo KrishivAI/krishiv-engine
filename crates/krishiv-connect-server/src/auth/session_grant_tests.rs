@@ -58,6 +58,10 @@ enum Mode {
     Unknown,
     /// The person may not run here.
     Denies,
+    /// The answer leaves out the app that was sent.
+    NoApp,
+    /// The answer names another app.
+    OtherApp,
 }
 
 #[derive(Debug)]
@@ -123,7 +127,9 @@ impl Platform {
         self.state().opens.push(session.clone());
         let mode = self.mode();
         let grant = match mode {
-            Mode::Issues | Mode::SomeoneElse | Mode::NoDelegator => Some(self.issue(session)),
+            Mode::Issues | Mode::SomeoneElse | Mode::NoDelegator | Mode::NoApp | Mode::OtherApp => {
+                Some(self.issue(session))
+            }
             Mode::NoGrant => None,
             Mode::Slow(wait) => {
                 sleep(wait).await;
@@ -154,6 +160,11 @@ impl Platform {
             }),
             actor: request.actor.clone(),
             delegated_by,
+            acting_app: match mode {
+                Mode::NoApp => None,
+                Mode::OtherApp => Some("billing".to_owned()),
+                _ => request.acting_app.clone(),
+            },
             grant: grant.map(Grant::new),
         })
     }
@@ -166,7 +177,9 @@ impl Platform {
                 self.issue(session);
                 return Err(GrantError::Away);
             }
-            Mode::Away | Mode::SomeoneElse | Mode::NoDelegator => return Err(GrantError::Away),
+            Mode::Away | Mode::SomeoneElse | Mode::NoDelegator | Mode::NoApp | Mode::OtherApp => {
+                return Err(GrantError::Away);
+            }
             Mode::Silent => return std::future::pending().await,
             Mode::Unknown => return Err(GrantError::Denied(GrantDenial::Unknown)),
             Mode::Denies => return Err(GrantError::Denied(GrantDenial::NotAllowed)),
@@ -606,4 +619,16 @@ async fn the_loser_of_a_create_race_gives_its_grant_back() {
     sleep(5 * Duration::from_secs(1)).await;
     assert_eq!(platform.sessions_alive(), 1);
     session_grant(a.session());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_grant_without_the_app_or_for_another_app_is_not_kept() {
+    for mode in [Mode::NoApp, Mode::OtherApp] {
+        let platform = Platform::new(mode);
+        let gate = gate(&platform);
+        let mut caller = person("ada");
+        caller.principal = caller.principal.with_acting_app("orders");
+        let guard = open(&gate, &caller).await;
+        assert_eq!(held(&guard), None);
+    }
 }

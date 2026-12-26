@@ -61,6 +61,7 @@ fn allowed() -> Scripted {
         principal: None,
         actor: None,
         delegated_by: None,
+        acting_app: None,
         grant: None,
     })
 }
@@ -172,6 +173,7 @@ async fn an_answer_naming_another_principal_is_a_denial() {
             }),
             actor: None,
             delegated_by: None,
+            acting_app: None,
             grant: None,
         })
     };
@@ -276,6 +278,7 @@ fn answer(name: &str, role: &str, groups: Vec<String>, actor: Option<&str>) -> S
         }),
         actor: actor.map(str::to_owned),
         delegated_by: None,
+        acting_app: None,
         grant: None,
     })
 }
@@ -335,6 +338,7 @@ async fn a_program_answer_that_does_not_fit_the_request_is_a_denial() {
             }),
             actor: agent.map(str::to_owned),
             delegated_by: None,
+            acting_app: None,
             grant: None,
         })
     };

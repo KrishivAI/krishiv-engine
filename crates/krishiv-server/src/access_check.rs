@@ -427,6 +427,9 @@ fn renewal_body(compute_id: &str, of: GrantRef<'_>) -> Value {
     if let Some(actor) = &of.principal.actor {
         body["actor"] = json!(actor);
     }
+    if let Some(acting_app) = &of.principal.acting_app {
+        body["acting_app"] = json!(acting_app);
+    }
     body
 }
 
@@ -452,11 +455,13 @@ fn renewed(body: &[u8], asked_at: Instant, of: &Principal) -> Result<SessionGran
             principal,
             actor,
             delegated_by,
+            acting_app,
             ..
         } => {
             let same = principal.is_some_and(|p| p.name == of.name)
                 && actor == of.actor
-                && delegated_by == of.delegated_by;
+                && delegated_by == of.delegated_by
+                && acting_app == of.acting_app;
             if !same {
                 let away = PlatformAway::new("the renewed grant is for someone else");
                 return Err(Refusal::Away(away));
@@ -572,7 +577,7 @@ pub fn request_body(request: &AccessCheckRequest) -> Value {
 /// The answer in `body`, or "away" when it does not have the answer's shape.
 ///
 /// # Errors
-/// [`PlatformAway`] for anything but `{allowed: true, principal?, actor?, delegated_by?, grant?}` or
+/// [`PlatformAway`] for anything but `{allowed: true, principal?, actor?, delegated_by?, acting_app?, grant?}` or
 /// `{allowed: false, reason?}`. A grant that cannot be read is left out: the session opens without one. `asked_at`:
 /// a moment before the request was sent, from which a grant's lifetime counts.
 pub fn parse_answer(body: &[u8], asked_at: Instant) -> Result<AccessCheckAnswer, PlatformAway> {
@@ -600,6 +605,8 @@ pub fn parse_answer(body: &[u8], asked_at: Instant) -> Result<AccessCheckAnswer,
             let actor = optional_string(object, "actor").map_err(|()| malformed("actor"))?;
             let delegated_by =
                 optional_string(object, "delegated_by").map_err(|()| malformed("delegated_by"))?;
+            let acting_app =
+                optional_string(object, "acting_app").map_err(|()| malformed("acting_app"))?;
             let grant = match object.get("grant") {
                 None | Some(Value::Null) => None,
                 Some(g) => {
@@ -617,6 +624,7 @@ pub fn parse_answer(body: &[u8], asked_at: Instant) -> Result<AccessCheckAnswer,
                 principal,
                 actor,
                 delegated_by,
+                acting_app,
                 grant,
             })
         }
