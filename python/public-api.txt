@@ -18,7 +18,7 @@ ArrowStream.def use_placeholder_names(self) -> None
 Column.def add(self, other: Column) -> Column
 Column.def alias(self, name: str) -> Column
 Column.def alias_all(self, names: list[str]) -> Column
-Column.def alias_with_metadata(self, name: str, metadata_json: str) -> Column
+Column.def alias_with_metadata(self, name: str, metadata: str) -> Column
 Column.def and_(self, other: Column) -> Column
 Column.def between(self, low: Column, high: Column) -> Column
 Column.def cast(self, to: str) -> Column
@@ -108,7 +108,7 @@ DataFrame.def union_by_name(self, other: DataFrame, allow_missing_columns: bool)
 DataFrame.def unpersist(self, blocking: bool=...) -> DataFrame
 DataFrame.def unpivot(self, ids: list[Column], values: list[tuple[str, Column]], variable: str, value: str) -> DataFrame
 DataFrame.def with_column(self, name: str, value: Column) -> DataFrame
-DataFrame.def with_metadata(self, name: str, metadata_json: str) -> DataFrame
+DataFrame.def with_metadata(self, name: str, metadata: str) -> DataFrame
 DataFrame.def write(self, format: str, mode: str, path: str, options: list[tuple[str, str]] | None=..., partition_by: list[str] | None=..., bucket_by: tuple[int, list[str]] | None=..., sort_by: list[str] | None=...) -> None
 DataFrame.def write_table(self, insert_into: bool, table: str, format: str | None, mode: str, options: list[tuple[str, str]] | None=..., partition_by: list[str] | None=..., bucket_by: tuple[int, list[str]] | None=..., sort_by: list[str] | None=...) -> None
 DataFrame.def write_to_table(self, table: str, mode: str, provider: str | None=..., options: list[tuple[str, str]] | None=..., properties: list[tuple[str, str]] | None=..., partitioned_by: list[str] | None=..., cluster_by: list[str] | None=..., condition: str | None=...) -> None
@@ -146,6 +146,7 @@ Session.def catalog_list_tables(self, database: str | None=..., pattern: str | N
 Session.def catalog_set_current_catalog(self, name: str) -> None
 Session.def catalog_set_current_database(self, name: str) -> None
 Session.def catalog_table_exists(self, name: str) -> bool
+Session.def changes(self, name: str, options: list[tuple[str, str]]=...) -> DataFrame
 Session.def clear_cache(self) -> None
 Session.def conf_get(self, key: str) -> str | None
 Session.def conf_get_as_spark(self, key: str) -> tuple[bool, str | None]
@@ -306,8 +307,8 @@ def aes_encrypt(input: ColumnOrName, key: ColumnOrName, mode: ColumnOrName | Non
 def any_value(col: ColumnOrName, ignoreNulls: bool | Column | None=None) -> Column
 def approxCountDistinct(col: ColumnOrName, rsd: Column | float | None=None) -> Column
 def approx_count_distinct(col: ColumnOrName, rsd: Column | float | None=None) -> Column
-def approx_percentile(col: ColumnOrName, percentage: Column | float, accuracy: Column | int=10000) -> Column
-def array(*cols: ColumnOrName) -> Column
+def approx_percentile(col: ColumnOrName, percentage: Column | float | list[float] | tuple[float, ...], accuracy: Column | int=10000) -> Column
+def array(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column
 def array_agg(col: ColumnOrName) -> Column
 def array_append(col: ColumnOrName, value: Any) -> Column
 def array_compact(col: ColumnOrName) -> Column
@@ -382,7 +383,7 @@ def counter_diff(value: ColumnOrName, startTime: ColumnOrName | None=None) -> Co
 def covar_pop(col1: ColumnOrName, col2: ColumnOrName) -> Column
 def covar_samp(col1: ColumnOrName, col2: ColumnOrName) -> Column
 def crc32(col: ColumnOrName) -> Column
-def create_map(*cols: ColumnOrName) -> Column
+def create_map(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column
 def csc(col: ColumnOrName) -> Column
 def cume_dist() -> Column
 def curdate() -> Column
@@ -518,7 +519,7 @@ def make_timestamp(years: ColumnOrName, months: ColumnOrName, days: ColumnOrName
 def make_timestamp_ltz(years: ColumnOrName, months: ColumnOrName, days: ColumnOrName, hours: ColumnOrName, mins: ColumnOrName, secs: ColumnOrName, timezone: ColumnOrName | None=None) -> Column
 def make_timestamp_ntz(years: ColumnOrName, months: ColumnOrName, days: ColumnOrName, hours: ColumnOrName, mins: ColumnOrName, secs: ColumnOrName) -> Column
 def make_valid_utf8(str: ColumnOrName) -> Column
-def map_concat(*cols: ColumnOrName) -> Column
+def map_concat(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column
 def map_contains_key(col: ColumnOrName, value: Any) -> Column
 def map_entries(col: ColumnOrName) -> Column
 def map_from_arrays(col1: ColumnOrName, col2: ColumnOrName) -> Column
@@ -556,8 +557,8 @@ def overlay(src: ColumnOrName, replace: ColumnOrName, pos: ColumnOrName | int, l
 def parse_json(col: ColumnOrName) -> Column
 def parse_url(url: ColumnOrName, partToExtract: ColumnOrName, key: ColumnOrName | None=None) -> Column
 def percent_rank() -> Column
-def percentile(col: ColumnOrName, percentage: Column | float, frequency: Column | int=1) -> Column
-def percentile_approx(col: ColumnOrName, percentage: Column | float, accuracy: Column | int=10000) -> Column
+def percentile(col: ColumnOrName, percentage: Column | float | list[float] | tuple[float, ...], frequency: Column | int=1) -> Column
+def percentile_approx(col: ColumnOrName, percentage: Column | float | list[float] | tuple[float, ...], accuracy: Column | int=10000) -> Column
 def pi() -> Column
 def pmod(dividend: ColumnOrName | float, divisor: ColumnOrName | float) -> Column
 def position(substr: ColumnOrName, str: ColumnOrName, start: ColumnOrName | None=None) -> Column
@@ -644,7 +645,7 @@ def stddev_pop(col: ColumnOrName) -> Column
 def stddev_samp(col: ColumnOrName) -> Column
 def str_to_map(text: ColumnOrName, pairDelim: ColumnOrName | None=None, keyValueDelim: ColumnOrName | None=None) -> Column
 def string_agg(col: ColumnOrName, delimiter: Column | str | None=None) -> Column
-def struct(*cols: ColumnOrName) -> Column
+def struct(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column
 def substr(str: ColumnOrName, pos: ColumnOrName, len: ColumnOrName | None=None) -> Column
 def substring(str: ColumnOrName, pos: ColumnOrName | int, len: ColumnOrName | int) -> Column
 def substring_index(str: ColumnOrName, delim: str, count: int) -> Column
@@ -794,8 +795,8 @@ def aes_encrypt(input: ColumnOrName, key: ColumnOrName, mode: ColumnOrName | Non
 def any_value(col: ColumnOrName, ignoreNulls: bool | Column | None=None) -> Column
 def approxCountDistinct(col: ColumnOrName, rsd: Column | float | None=None) -> Column
 def approx_count_distinct(col: ColumnOrName, rsd: Column | float | None=None) -> Column
-def approx_percentile(col: ColumnOrName, percentage: Column | float, accuracy: Column | int=10000) -> Column
-def array(*cols: ColumnOrName) -> Column
+def approx_percentile(col: ColumnOrName, percentage: Column | float | list[float] | tuple[float, ...], accuracy: Column | int=10000) -> Column
+def array(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column
 def array_agg(col: ColumnOrName) -> Column
 def array_append(col: ColumnOrName, value: Any) -> Column
 def array_compact(col: ColumnOrName) -> Column
@@ -870,7 +871,7 @@ def counter_diff(value: ColumnOrName, startTime: ColumnOrName | None=None) -> Co
 def covar_pop(col1: ColumnOrName, col2: ColumnOrName) -> Column
 def covar_samp(col1: ColumnOrName, col2: ColumnOrName) -> Column
 def crc32(col: ColumnOrName) -> Column
-def create_map(*cols: ColumnOrName) -> Column
+def create_map(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column
 def csc(col: ColumnOrName) -> Column
 def cume_dist() -> Column
 def curdate() -> Column
@@ -1006,7 +1007,7 @@ def make_timestamp(years: ColumnOrName, months: ColumnOrName, days: ColumnOrName
 def make_timestamp_ltz(years: ColumnOrName, months: ColumnOrName, days: ColumnOrName, hours: ColumnOrName, mins: ColumnOrName, secs: ColumnOrName, timezone: ColumnOrName | None=None) -> Column
 def make_timestamp_ntz(years: ColumnOrName, months: ColumnOrName, days: ColumnOrName, hours: ColumnOrName, mins: ColumnOrName, secs: ColumnOrName) -> Column
 def make_valid_utf8(str: ColumnOrName) -> Column
-def map_concat(*cols: ColumnOrName) -> Column
+def map_concat(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column
 def map_contains_key(col: ColumnOrName, value: Any) -> Column
 def map_entries(col: ColumnOrName) -> Column
 def map_from_arrays(col1: ColumnOrName, col2: ColumnOrName) -> Column
@@ -1044,8 +1045,8 @@ def overlay(src: ColumnOrName, replace: ColumnOrName, pos: ColumnOrName | int, l
 def parse_json(col: ColumnOrName) -> Column
 def parse_url(url: ColumnOrName, partToExtract: ColumnOrName, key: ColumnOrName | None=None) -> Column
 def percent_rank() -> Column
-def percentile(col: ColumnOrName, percentage: Column | float, frequency: Column | int=1) -> Column
-def percentile_approx(col: ColumnOrName, percentage: Column | float, accuracy: Column | int=10000) -> Column
+def percentile(col: ColumnOrName, percentage: Column | float | list[float] | tuple[float, ...], frequency: Column | int=1) -> Column
+def percentile_approx(col: ColumnOrName, percentage: Column | float | list[float] | tuple[float, ...], accuracy: Column | int=10000) -> Column
 def pi() -> Column
 def pmod(dividend: ColumnOrName | float, divisor: ColumnOrName | float) -> Column
 def position(substr: ColumnOrName, str: ColumnOrName, start: ColumnOrName | None=None) -> Column
@@ -1132,7 +1133,7 @@ def stddev_pop(col: ColumnOrName) -> Column
 def stddev_samp(col: ColumnOrName) -> Column
 def str_to_map(text: ColumnOrName, pairDelim: ColumnOrName | None=None, keyValueDelim: ColumnOrName | None=None) -> Column
 def string_agg(col: ColumnOrName, delimiter: Column | str | None=None) -> Column
-def struct(*cols: ColumnOrName) -> Column
+def struct(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column
 def substr(str: ColumnOrName, pos: ColumnOrName, len: ColumnOrName | None=None) -> Column
 def substring(str: ColumnOrName, pos: ColumnOrName | int, len: ColumnOrName | int) -> Column
 def substring_index(str: ColumnOrName, delim: str, count: int) -> Column
@@ -1391,6 +1392,7 @@ DataFrame.@property def executionInfo(self) -> Any
 DataFrame.@property def isStreaming(self) -> bool
 DataFrame.@property def is_cached(self) -> bool
 DataFrame.@property def na(self) -> DataFrameNaFunctions
+DataFrame.@property def plot(self) -> PySparkPlotAccessor
 DataFrame.@property def schema(self) -> StructType
 DataFrame.@property def sparkSession(self) -> SparkSession
 DataFrame.@property def stat(self) -> DataFrameStatFunctions
@@ -1405,6 +1407,7 @@ DataFrame.def __repr__(self) -> str
 DataFrame.def agg(self, *exprs: Column) -> DataFrame
 DataFrame.def alias(self, alias: str) -> DataFrame
 DataFrame.def approxQuantile(self, col: str | list[str] | tuple[str, ...], probabilities: list[float] | tuple[float, ...], relativeError: float) -> list[Any]
+DataFrame.def asTable(self) -> Any
 DataFrame.def cache(self) -> DataFrame
 DataFrame.def checkpoint(self, eager: bool=True) -> DataFrame
 DataFrame.def coalesce(self, numPartitions: int) -> DataFrame
@@ -1751,6 +1754,40 @@ def vectorized_udf(f: Any=None, returnType: Any=None, functionType: Any=None, ki
 ## sql/pandas/utils.py
 __all__
 __all__ = ['require_minimum_numpy_version', 'require_minimum_pandas_version', 'require_minimum_pyarrow_version']
+## sql/plot/core.py
+PySparkBoxPlotBase.@staticmethod def compute_box(sdf: 'DataFrame', colnames: List[str], whis: float, precision: float, showfliers: bool) -> Optional['Row']
+PySparkHistogramPlotBase.@staticmethod def compute_hist(sdf: 'DataFrame', bins: Sequence[float]) -> List['pd.Series']
+PySparkHistogramPlotBase.@staticmethod def get_bins(sdf: 'DataFrame', bins: int) -> Sequence[float]
+PySparkKdePlotBase.@staticmethod def compute_kde_col(input_col: Column, bw_method: Union[int, float], ind: Sequence[float]) -> Column
+PySparkKdePlotBase.@staticmethod def get_ind(sdf: 'DataFrame', ind: Optional[Union[Sequence[float], int]]) -> Sequence[float]
+PySparkPlotAccessor.def __call__(self, kind: str='line', backend: Optional[str]=None, **kwargs: Any) -> 'Figure'
+PySparkPlotAccessor.def __init__(self, data: 'DataFrame')
+PySparkPlotAccessor.def area(self, x: str, y: Union[str, list[str]], **kwargs: Any) -> 'Figure'
+PySparkPlotAccessor.def bar(self, x: str, y: Union[str, list[str]], **kwargs: Any) -> 'Figure'
+PySparkPlotAccessor.def barh(self, x: str, y: Union[str, list[str]], **kwargs: Any) -> 'Figure'
+PySparkPlotAccessor.def box(self, column: Optional[Union[str, List[str]]]=None, **kwargs: Any) -> 'Figure'
+PySparkPlotAccessor.def hist(self, column: Optional[Union[str, List[str]]]=None, bins: int=10, **kwargs: Any) -> 'Figure'
+PySparkPlotAccessor.def kde(self, bw_method: Union[int, float], column: Optional[Union[str, List[str]]]=None, ind: Optional[Union[Sequence[float], int]]=None, **kwargs: Any) -> 'Figure'
+PySparkPlotAccessor.def line(self, x: str, y: Union[str, list[str]], **kwargs: Any) -> 'Figure'
+PySparkPlotAccessor.def pie(self, x: str, y: Optional[str], **kwargs: Any) -> 'Figure'
+PySparkPlotAccessor.def scatter(self, x: str, y: str, **kwargs: Any) -> 'Figure'
+PySparkPlotAccessor.plot_data_map
+PySparkSampledPlotBase.def get_sampled(self, sdf: 'DataFrame') -> 'pd.DataFrame'
+PySparkTopNPlotBase.def get_top_n(self, sdf: 'DataFrame') -> 'pd.DataFrame'
+class PySparkBoxPlotBase()
+class PySparkHistogramPlotBase()
+class PySparkKdePlotBase()
+class PySparkPlotAccessor()
+class PySparkSampledPlotBase()
+class PySparkTopNPlotBase()
+def require_minimum_plotly_version() -> None
+## sql/plot/plotly.py
+def plot_box(data: 'DataFrame', **kwargs: Any) -> 'Figure'
+def plot_histogram(data: 'DataFrame', **kwargs: Any) -> 'Figure'
+def plot_kde(data: 'DataFrame', **kwargs: Any) -> 'Figure'
+def plot_pie(data: 'DataFrame', **kwargs: Any) -> 'Figure'
+def plot_pyspark(data: 'DataFrame', kind: str, **kwargs: Any) -> 'Figure'
+def process_column_param(column: Optional[Union[str, List[str]]], data: 'DataFrame') -> List[str]
 ## sql/profile_view.py
 ProfileView.def __init__(self, document: dict[str, Any] | str) -> None
 ProfileView.def __repr__(self) -> str
@@ -1762,6 +1799,7 @@ class ProfileView()
 def ui(source: Any, *, path: str | Path | None=None) -> ProfileView
 ## sql/readwriter.py
 DataFrameReader.def __init__(self, session: SparkSession) -> None
+DataFrameReader.def changes(self, tableName: str) -> DataFrame
 DataFrameReader.def csv(self, path: str | list[str], **options: object) -> DataFrame
 DataFrameReader.def excel(self, path: str | list[str], **options: object) -> DataFrame
 DataFrameReader.def format(self, source: str) -> DataFrameReader
