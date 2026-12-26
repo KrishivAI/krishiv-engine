@@ -78,3 +78,55 @@ fn a_special_value_zone_is_checked_and_changes_nothing() {
         assert!(block_on(s.sql(sql)).is_err(), "{sql}");
     }
 }
+
+/// Spark 4.2.0 run for every case here.
+#[test]
+fn a_constant_string_cast_reads_the_special_values() {
+    for ansi in ["true", "false"] {
+        let s = Session::builder()
+            .config("spark.sql.ansi.enabled", ansi)
+            .config("spark.sql.session.timeZone", "UTC")
+            .build()
+            .unwrap();
+        for sql in [
+            "select cast('epoch' as date) = date '1970-01-01'",
+            "select cast(' EPOCH ' as timestamp) = timestamp '1970-01-01 00:00:00Z'",
+            "select cast('epoch' as timestamp_ntz) = timestamp_ntz '1970-01-01 00:00:00'",
+            "select try_cast('epoch' as date) = date '1970-01-01'",
+            "select cast(concat('ep', 'och') as date) = date '1970-01-01'",
+            "select cast('epoch Asia/Kolkata' as timestamp) = timestamp '1970-01-01 00:00:00Z'",
+            "select cast('today' as date) = current_date()",
+            "select cast('now' as timestamp) = current_timestamp()",
+            "select cast('tomorrow' as date) = date_add(current_date(), 1)",
+            "select cast('yesterday' as timestamp) = cast(date_sub(current_date(), 1) as timestamp)",
+            "select to_date('epoch') = date '1970-01-01'",
+            "select to_timestamp('epoch') = timestamp '1970-01-01 00:00:00Z'",
+            "select date_add('epoch', 1) = date '1970-01-02'",
+            "select date '1970-01-01' = 'epoch'",
+            "select datediff('epoch', '1969-12-31') = 1",
+        ] {
+            assert!(truth(&s, sql), "ansi {ansi}: {sql}");
+        }
+        let df = block_on(s.sql("select cast('epoch' as date), cast('today' as date)")).unwrap();
+        let names: Vec<_> = block_on(df.schema())
+            .unwrap()
+            .fields()
+            .iter()
+            .map(|f| f.name().clone())
+            .collect();
+        assert_eq!(names, ["CAST(epoch AS DATE)", "CAST(today AS DATE)"]);
+    }
+}
+
+/// Spark converts a constant only: a column keeps the ordinary string cast.
+#[test]
+fn a_column_string_is_not_a_special_value() {
+    let s = Session::builder()
+        .config("spark.sql.ansi.enabled", "false")
+        .build()
+        .unwrap();
+    assert!(truth(
+        &s,
+        "select cast(x as date) is null from values ('epoch') t(x)"
+    ));
+}

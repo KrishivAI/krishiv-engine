@@ -1363,6 +1363,22 @@ impl Resolver<'_> {
                 } else {
                     None
                 };
+                // Spark runs these one-argument forms as casts, so a constant `'epoch'` is read too.
+                let parsed_as = match entry.id.name() {
+                    "to_date" | "try_to_date" => Some(DataType::Date),
+                    "to_timestamp" | "try_to_timestamp" => Some(DataType::Timestamp),
+                    "to_timestamp_ntz" | "__try_to_timestamp_ntz" => Some(DataType::TimestampNtz),
+                    _ => None,
+                };
+                if n == 1
+                    && is_builtin_entry(&entry)
+                    && let Some(to) = parsed_as
+                    && let Some(("epoch", kind)) = self.special_datetime(&call_kids[0].expr, &to)
+                {
+                    let written = call_kids[0].shown();
+                    call_kids[0].expr = epoch_text(kind, call_kids[0].expr.origin);
+                    call_kids[0].shown = Some(written);
+                }
                 let plain_args: Vec<Arc<Expr>> =
                     call_kids[..n].iter().map(|k| Arc::clone(&k.expr)).collect();
                 let zipped = !zip_names.is_empty();
@@ -1541,14 +1557,38 @@ impl Resolver<'_> {
                         .data_type
                         .as_ref()
                         .is_some_and(|from| coerce::cast_may_yield_null(from, to, mode));
-                Bound {
+                let mut operand = Arc::clone(&args[0]);
+                // Spark's `SpecialDatetimeValues`: a constant `'epoch'` or `'today'` cast to a date or a
+                // timestamp is that value, under the schema the cast has.
+                let mut shown = None;
+                if let Some((special, kind)) = self.special_datetime(&operand, to) {
+                    // The column is still named by the cast as written.
+                    shown = Some(rebuilt(ExprNode::Cast {
+                        expr: kids[0].shown(),
+                        to: to.clone(),
+                        mode,
+                    }));
+                    if special != "epoch" {
+                        let call = special_clock(special, kind).with_origin(e.origin);
+                        let clock = self.expr(&Arc::new(call), cx)?;
+                        return Ok(Bound {
+                            expr: clock.expr,
+                            shown,
+                            ..keep(arg_type(to.clone(), nullable))
+                        });
+                    }
+                    operand = epoch_text(kind, operand.origin);
+                }
+                let mut bound = Bound {
                     expr: rebuilt(ExprNode::Cast {
-                        expr: Arc::clone(&args[0]),
+                        expr: operand,
                         to: to.clone(),
                         mode,
                     }),
                     ..keep(arg_type(to.clone(), nullable))
-                }
+                };
+                bound.shown = shown.or(bound.shown);
+                bound
             }
             // Spark's `ValidateAndStripPipeExpressions`: the item itself,
             // once its aggregate functions fit the operator.

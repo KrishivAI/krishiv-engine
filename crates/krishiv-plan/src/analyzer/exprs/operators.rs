@@ -440,8 +440,14 @@ impl Resolver<'_> {
                 coerce::force_nullable(f, &to)
             }
         };
+        // `'epoch'` under an implicit cast too (`to_date('epoch')`, `date_col = 'epoch'`); the words
+        // that read the clock convert under a written cast only.
+        let operand = match self.special_datetime(&b.expr, &to) {
+            Some(("epoch", kind)) => epoch_text(kind, b.expr.origin),
+            _ => Arc::clone(&b.expr),
+        };
         let cast = ExprNode::Cast {
-            expr: Arc::clone(&b.expr),
+            expr: operand,
             to: to.clone(),
             mode,
         };

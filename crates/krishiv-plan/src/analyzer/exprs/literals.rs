@@ -242,6 +242,16 @@ pub(super) fn special_kind(kind: TypedLiteralKind, timestamp_ntz: bool) -> Speci
     }
 }
 
+/// The string operand that stands for `'epoch'` under a cast to `kind`'s type.
+pub(super) fn epoch_text(kind: SpecialKind, origin: Origin) -> Arc<Expr> {
+    let text = match kind {
+        SpecialKind::Date => "1970-01-01",
+        SpecialKind::Instant => "1970-01-01 00:00:00+00:00",
+        SpecialKind::Local => "1970-01-01 00:00:00",
+    };
+    Arc::new(Expr::literal(Literal::String(text.to_owned())).with_origin(origin))
+}
+
 /// The clock expression Spark's special value `now`, `today`, `tomorrow` or
 /// `yesterday` stands for, of the literal's type. A zone written after the word
 /// is checked by `special_value` and changes nothing: the day is the session

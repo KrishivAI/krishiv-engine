@@ -52,10 +52,6 @@ valuecastComplexTypesToString|ansi_on|struct<a:int,b:string>|char(30)|UTC|*|conf
 valuecastComplexTypesToString|ansi_on|struct<a:int,b:string>|string|UTC|*|conf
 valuecastComplexTypesToString|ansi_on|struct<a:int>|string|UTC|*|conf
 valuecastComplexTypesToString|ansi_on|struct<b:int,a:string>|string|UTC|*|conf
-valuetimestampType_NTZ|ansi_off|string|timestamp|America/Los_Angeles|'EPOCH'
-valuetimestampType_NTZ|ansi_off|string|timestamp|America/Los_Angeles|'epoch'
-valuetimestampType_NTZ|ansi_off|string|timestamp|UTC|'EPOCH'
-valuetimestampType_NTZ|ansi_off|string|timestamp|UTC|'epoch'
 value|ansi_off|array<binary>|array<binary>|UTC|array(X'41', X'FF')
 value|ansi_off|array<binary>|array<string>|UTC|array(X'41', X'FF')
 value|ansi_off|array<binary>|char(5)|UTC|array(X'41', X'FF')
@@ -87,26 +83,16 @@ value|ansi_off|decimal(38,10)|timestamp|UTC|-9999999999999999999999999999.999999
 value|ansi_off|decimal(38,10)|timestamp|UTC|9999999999999999999999999999.9999999999
 value|ansi_off|decimal(38,38)|timestamp|America/Los_Angeles|0.99999999999999999999999999999999999999
 value|ansi_off|decimal(38,38)|timestamp|UTC|0.99999999999999999999999999999999999999
-value|ansi_off|string|date|UTC|'EPOCH'
-value|ansi_off|string|date|UTC|'epoch'
 value|ansi_off|string|interval second|UTC|'-0.005'
-value|ansi_off|string|timestamp_ntz|America/Los_Angeles|'EPOCH'
-value|ansi_off|string|timestamp_ntz|America/Los_Angeles|'epoch'
-value|ansi_off|string|timestamp_ntz|UTC|'EPOCH'
-value|ansi_off|string|timestamp_ntz|UTC|'epoch'
 value|ansi_off|string|timestamp|America/Los_Angeles|'-290308-12-21 19:59:05.224191'
 value|ansi_off|string|timestamp|America/Los_Angeles|'00:00:00'
 value|ansi_off|string|timestamp|America/Los_Angeles|'1:02:03.5'
 value|ansi_off|string|timestamp|America/Los_Angeles|'1:2:3'
-value|ansi_off|string|timestamp|America/Los_Angeles|'EPOCH'
 value|ansi_off|string|timestamp|America/Los_Angeles|'T00:00:00'
-value|ansi_off|string|timestamp|America/Los_Angeles|'epoch'
 value|ansi_off|string|timestamp|UTC|'00:00:00'
 value|ansi_off|string|timestamp|UTC|'1:02:03.5'
 value|ansi_off|string|timestamp|UTC|'1:2:3'
-value|ansi_off|string|timestamp|UTC|'EPOCH'
 value|ansi_off|string|timestamp|UTC|'T00:00:00'
-value|ansi_off|string|timestamp|UTC|'epoch'
 value|ansi_on|bigint|interval year|UTC|2147483647
 value|ansi_on|decimal(38,0)|timestamp|America/Los_Angeles|-99999999999999999999999999999999999999
 value|ansi_on|decimal(38,0)|timestamp|America/Los_Angeles|99999999999999999999999999999999999999
@@ -161,24 +147,14 @@ value|try_cast|decimal(38,38)|smallint|UTC|0.99999999999999999999999999999999999
 value|try_cast|decimal(38,38)|timestamp|America/Los_Angeles|0.99999999999999999999999999999999999999
 value|try_cast|decimal(38,38)|timestamp|UTC|0.99999999999999999999999999999999999999
 value|try_cast|decimal(38,38)|tinyint|UTC|0.99999999999999999999999999999999999999
-value|try_cast|string|date|UTC|'EPOCH'
-value|try_cast|string|date|UTC|'epoch'
 value|try_cast|string|interval second|UTC|'-0.005'
 value|try_cast|string|interval year|UTC|'9223372036854775807'
-value|try_cast|string|timestamp_ntz|America/Los_Angeles|'EPOCH'
-value|try_cast|string|timestamp_ntz|America/Los_Angeles|'epoch'
-value|try_cast|string|timestamp_ntz|UTC|'EPOCH'
-value|try_cast|string|timestamp_ntz|UTC|'epoch'
 value|try_cast|string|timestamp|America/Los_Angeles|'-290308-12-21 19:59:05.224191'
 value|try_cast|string|timestamp|America/Los_Angeles|'00:00:00'
 value|try_cast|string|timestamp|America/Los_Angeles|'1:02:03.5'
 value|try_cast|string|timestamp|America/Los_Angeles|'1:2:3'
-value|try_cast|string|timestamp|America/Los_Angeles|'EPOCH'
 value|try_cast|string|timestamp|America/Los_Angeles|'T00:00:00'
-value|try_cast|string|timestamp|America/Los_Angeles|'epoch'
 value|try_cast|string|timestamp|UTC|'00:00:00'
 value|try_cast|string|timestamp|UTC|'1:02:03.5'
 value|try_cast|string|timestamp|UTC|'1:2:3'
-value|try_cast|string|timestamp|UTC|'EPOCH'
 value|try_cast|string|timestamp|UTC|'T00:00:00'
-value|try_cast|string|timestamp|UTC|'epoch'

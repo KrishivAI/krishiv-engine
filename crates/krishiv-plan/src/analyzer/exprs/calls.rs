@@ -1086,6 +1086,25 @@ impl Resolver<'_> {
         )
     }
 
+    /// The special datetime value (`epoch`, `now`, `today`, ...) the constant string `e` spells for a
+    /// cast to `to`, and the clock or constant it reads; `None` for a column or any other type.
+    pub(super) fn special_datetime(
+        &self,
+        e: &Arc<Expr>,
+        to: &DataType,
+    ) -> Option<(&'static str, SpecialKind)> {
+        let kind = match to {
+            DataType::Date => SpecialKind::Date,
+            DataType::Timestamp => SpecialKind::Instant,
+            DataType::TimestampNtz => SpecialKind::Local,
+            _ => return None,
+        };
+        let Some(Constant::String(text)) = self.fold(e, self.ctx.conf.ansi) else {
+            return None;
+        };
+        Some((special_value(&text)?, kind))
+    }
+
     /// The value of `e` as the one-row array folding evaluates
     /// (`fold::array`), under the same settings as [`Self::fold`].
     pub(in crate::analyzer) fn fold_array(
