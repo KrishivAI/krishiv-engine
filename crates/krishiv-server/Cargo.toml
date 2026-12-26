@@ -20,6 +20,7 @@ krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
 krishiv-connect-server = { path = "../krishiv-connect-server", version = "=0.3.0", optional = true }
 krishiv-access-proto = { path = "../krishiv-access-proto", version = "=0.3.0", optional = true }
 krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0", optional = true }
+krishiv-mcp = { path = "../krishiv-mcp", version = "=0.3.0", optional = true }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0", optional = true }
 krishiv-session = { path = "../krishiv-session", version = "=0.3.0", optional = true }
 krishiv-sql = { path = "../krishiv-sql", version = "=0.3.0", optional = true }
@@ -70,18 +71,31 @@ access-external = [
 # The platform's session-open check (MCP-E3, SES-E1a): `access_check::HttpAccessCheck`, a JSON client
 # of `platformd`'s `access:check` over reqwest and rustls, for `krishiv-connect-server`'s gate.
 access-check = ["dep:krishiv-connect-server", "dep:reqwest", "tokio/fs"]
+# MCP over streamable HTTP at `/mcp` on the admin listener (`mcp_http`, off until `krishiv.mcp.http.enabled`).
+mcp-http = [
+    "session",
+    "admin-api",
+    "dep:krishiv-mcp",
+    "dep:krishiv-sql",
+    "krishiv-mcp/http",
+    "krishiv-session/oidc",
+]
 # The admin listener over TLS (`tls::serve_capped_tls`, P3-T002 design §3.5).
 tls = ["dep:tokio-rustls", "krishiv-session?/tls"]
 
 [dev-dependencies]
 # Turns on `session` for this package's own test targets, so the UI page tests (`tests/ui_pages.rs`) run
 # under default features too (the coverage gate runs them; without this they were compiled out).
-krishiv-server = { path = ".", features = ["session", "access-external", "access-check"] }
+krishiv-server = { path = ".", features = ["session", "access-external", "access-check", "mcp-http"] }
 krishiv-session = { path = "../krishiv-session" }
 # The end-to-end test of the `external` provider builds sessions through `provider_sessions`.
 krishiv-connect-server = { path = "../krishiv-connect-server" }
 krishiv-exec = { path = "../krishiv-exec" }
+# An MCP client other than our own code talks to `/mcp` (`tests/mcp_http.rs`), over plain HTTP on loopback.
+rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
 tempfile.workspace = true
+# Reads the audit records of `/mcp` back.
+tracing-subscriber = { workspace = true, features = ["registry", "std", "fmt"] }
 tower = { workspace = true, features = ["util"] }
 # The HTTP/2 client of the TLS console test (tonic's channel over a `tokio-rustls` stream).
 hyper-util = { workspace = true, features = ["tokio"] }

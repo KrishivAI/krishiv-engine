@@ -559,8 +559,9 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
         match self.state.mode {
-            SessionMode::ReadOnly if matches!(statement, Statement::Use(_)) => {}
-            SessionMode::ReadOnly => read_only_statement(
+            SessionMode::ReadOnly | SessionMode::ReadOnlyBuiltins
+                if matches!(statement, Statement::Use(_)) => {}
+            SessionMode::ReadOnly | SessionMode::ReadOnlyBuiltins => read_only_statement(
                 class,
                 required_targets(statement, &env.parser)
                     .iter()
@@ -595,6 +596,36 @@ impl Session {
             _ => statement_not_allowed(class.name().to_owned()),
         };
         audit_read_only(&self.state, class, e)
+    }
+
+    /// The refusal of a read that uses a user function, in a session that runs built-in functions
+    /// only. `written` is the function's name when the caller's own statement holds it; a name
+    /// found only inside a view or a policy is not theirs to see. A `quiet` trial leaves no audit record.
+    #[must_use = "the refusal to return"]
+    pub(crate) fn refuse_user_function(&self, written: Option<&str>, quiet: bool) -> KrishivError {
+        let class = StatementClass::Read;
+        let what = match written {
+            Some(name) => format!("{} that calls the user function {name}", class.name()),
+            None => format!("{} that uses a user function", class.name()),
+        };
+        self.refuse_user_code(what, quiet)
+    }
+
+    /// The refusal of a read of a table whose rows a user's code gives (a Python data source), in a
+    /// session that runs built-in functions only. A `quiet` trial leaves no audit record.
+    #[must_use = "the refusal to return"]
+    pub(crate) fn refuse_user_source(&self, quiet: bool) -> KrishivError {
+        let class = StatementClass::Read;
+        self.refuse_user_code(format!("{} of a Python data source", class.name()), quiet)
+    }
+
+    fn refuse_user_code(&self, what: String, quiet: bool) -> KrishivError {
+        let e = statement_not_allowed(what);
+        if quiet {
+            e
+        } else {
+            audit_read_only(&self.state, StatementClass::Read, e)
+        }
     }
 
     /// ON-E1: in a read-only session, a refusal the read-only rule made (a privilege outside
