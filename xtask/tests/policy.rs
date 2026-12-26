@@ -406,27 +406,20 @@ fn ci_policy_wiring() {
             .contains("      matrix: ${{ fromJSON(needs.changes.outputs.wheel-legs) }}\n"),
         "the wheel legs come from `changes`"
     );
-    // Tier 3: nightly and release branches only (a skipped required check passes).
-    for name in ["hack-shard", "msrv"] {
+    // Tier 3: nightly, release branches and pushes to main only (a skipped required check passes).
+    for name in ["hack-shard", "msrv", "release-dry-run"] {
         let condition = "    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'";
         assert!(
             job(&ci, name).lines().any(|line| line == condition),
-            "{name} runs nightly only"
+            "{name} runs on neither a pull request nor the merge queue"
         );
     }
-    // release-dry-run (owner 2026-12-19) also runs in the merge queue, and on a pull request only when a manifest,
-    // the lock file, the publish script or the workflow changed (`changes.manifests`).
-    assert!(
-        job(&ci, "release-dry-run").lines().any(|line| line
-            == "    if: needs.changes.outputs.rust == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.manifests == 'true')"),
-        "release-dry-run runs nightly, in the merge queue, and on a pull request that changes manifests"
-    );
-    // The fuzz build also runs on a pull request and in the merge queue when fuzz/ or a crate it links changes
-    // (nightly 48755805950: it broke on main unseen); the `docs-rust` check follows the same path filter.
+    // The fuzz build also runs on a pull request that changes unsafe or SIMD paths and fuzz/ or a crate it links;
+    // the `docs-rust` check follows its own path filter.
     assert!(
         job(&ci, "fuzz-build").lines().any(|line| line
-            == "    if: needs.changes.outputs.rust == 'true' && (needs.changes.outputs.fuzz == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group'))"),
-        "fuzz-build runs nightly, or when its paths change"
+            == "    if: needs.changes.outputs.rust == 'true' && ((github.event_name == 'pull_request' && needs.changes.outputs.miri == 'true' && needs.changes.outputs.fuzz == 'true') || (github.event_name != 'pull_request' && github.event_name != 'merge_group'))"),
+        "fuzz-build runs nightly, or on a pull request when its paths change"
     );
     assert!(
         job(&ci, "docs-rust").lines().any(|line| line

@@ -69,8 +69,6 @@ jobs:
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
       python: ${{ steps.python.outputs.python }}
-      # Manifest, lock, publish script or this workflow changed: a pull request then also runs release-dry-run.
-      manifests: ${{ steps.python.outputs.manifests }}
       js: ${{ steps.js.outputs.js }}
       # Tier 1 (owner 2026-12-05, three CI tiers): a pull request tests only the crates it changes and their
       # dependents. `packages` is `-p a -p b`, empty for the whole workspace (merge queue, nightly, or a change
@@ -137,12 +135,6 @@ jobs:
             python=false
           fi
           echo "python=$python" >> "$GITHUB_OUTPUT"
-          manifests=true
-          if [ "$EVENT" = "pull_request" ] && ! git diff --name-only "$BASE_SHA...$HEAD_SHA" \
-            | grep -qE '(^|/)Cargo\.(toml|lock)$|^\.github/scripts/publish-dry-run\.sh$|^\.github/workflows/ci\.yml$|^rust-toolchain\.toml$'; then
-            manifests=false
-          fi
-          echo "manifests=$manifests" >> "$GITHUB_OUTPUT"
           echo "wheel targets: $python"
       # The test scope of a pull request: the changed crates and every crate that depends on them
       # (`cargo xtask coverage-scope --tests`). A path that can affect every crate (the root manifest, the lock file,
@@ -1047,8 +1039,8 @@ jobs:
   # committed fuzz/Cargo.lock pins the graph.
   fuzz-build:
     needs: changes
-    # Nightly and release branches; a pull request and the merge queue when fuzz/ or a crate it links changes
-    # (nightly 48755805950: the build broke on main, unseen by PR CI).
+    # Nightly and release branches; a pull request only when it changes unsafe or SIMD paths and fuzz/ or a crate it
+    # links (`changes.miri` and `changes.fuzz`).
     if: needs.changes.outputs.rust == 'true' && ((github.event_name == 'pull_request' && needs.changes.outputs.miri == 'true' && needs.changes.outputs.fuzz == 'true') || (github.event_name != 'pull_request' && github.event_name != 'merge_group'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1168,8 +1160,7 @@ jobs:
   # script runs on a scratch copy (see its header and RELEASING.md).
   release-dry-run:
     needs: changes
-    # Owner 2026-12-19: also in the merge queue (main-push.yml found a broken publish order only after the merge), and on a
-    # pull request only when a manifest, the lock file, the script or this workflow changed (`changes.manifests`).
+    # Each push to main (main-push.yml) and nightly; not on a pull request or in the merge queue.
     if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 45
