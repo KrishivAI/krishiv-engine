@@ -195,14 +195,15 @@ impl CodecChain {
         }
         let mut elements = match &self.serializer {
             Serializer::Fixed { big_endian } => {
-                let mut values = decoded.unwrap_or_else(|| bytes.to_vec());
-                if Some(values.len()) != size {
+                // Checked before the copy: a stored chunk can have any length.
+                let len = decoded.as_deref().unwrap_or(bytes).len();
+                if Some(len) != size {
                     return Err(bad_chunk(format!(
-                        "a Zarr chunk has {} bytes of values, not {}",
-                        values.len(),
+                        "a Zarr chunk has {len} bytes of values, not {}",
                         size.unwrap_or(0)
                     )));
                 }
+                let mut values = decoded.unwrap_or_else(|| bytes.to_vec());
                 let width = self.element.swap_width();
                 if *big_endian && width > 1 {
                     values.chunks_exact_mut(width).for_each(<[u8]>::reverse);
@@ -299,17 +300,17 @@ fn variable(src: &[u8], count: Option<usize>, limit: usize) -> FormatResult<Elem
         return Err(bad());
     }
     let mut offsets = Vec::with_capacity(count + 1);
-    let mut bytes = Vec::with_capacity(rest.len() - 4 * count);
+    let mut bytes = Vec::with_capacity((rest.len() - 4 * count).min(limit));
     offsets.push(0);
     for _ in 0..count {
         let len = next(&mut rest).ok_or_else(bad)?;
         let (value, tail) = rest.split_at_checked(len).ok_or_else(bad)?;
+        if value.len() > limit - bytes.len() {
+            return Err(too_large("vlen", limit));
+        }
         bytes.extend_from_slice(value);
         offsets.push(bytes.len());
         rest = tail;
-    }
-    if bytes.len() > limit {
-        return Err(too_large("vlen", limit));
     }
     Ok(Elements::Variable { offsets, bytes })
 }
@@ -447,8 +448,18 @@ mod tests {
             bytes: vec![b'a'],
         };
         assert_eq!(variable(&src, Some(2), 9).unwrap(), want);
+        assert_eq!(variable(&src, Some(2), 1).unwrap(), want);
+        assert!(variable(&src, Some(2), 0).is_err());
         assert!(variable(&src, Some(3), 9).is_err());
         assert!(variable(&src[..12], Some(2), 9).is_err());
         assert!(variable(&[255; 8], Some(0xffff_ffff), 9).is_err());
+    }
+
+    #[test]
+    fn a_fixed_chunk_has_exactly_its_size() {
+        let c = CodecChain::from_v3(&json!(["bytes"]), &ElementType::UInt8, &[0], &[2]).unwrap();
+        assert!(c.decode(&[1, 2], &[2], 2).is_ok());
+        assert!(c.decode(&[1], &[2], 2).is_err());
+        assert!(c.decode(&[1, 2, 3], &[2], 2).is_err());
     }
 }

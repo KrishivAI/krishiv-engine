@@ -8,7 +8,7 @@ use krishiv_io::FormatResult;
 use serde_json::{Map, Value};
 
 use super::{CodecChain, big_endian, stage};
-use crate::assemble::{ArrayBuilder, Elements};
+use crate::assemble::{ArrayBuilder, Elements, element_count};
 use crate::dtype::ElementType;
 use crate::error::{bad_chunk, bad_metadata, unsupported};
 use crate::grid::{ChunkGrid, advance};
@@ -200,16 +200,24 @@ impl Sharding {
         if index.chunks.is_empty() {
             return out.finish();
         }
-        // Values of any length may repeat one stored range: count what they add up to.
+        let too_large = || super::too_large("sharding_indexed", limit);
+        // Values of any length may repeat one stored range: count what they add
+        // up to, with the fill values of the missing chunks first.
         let mut left = limit;
+        if element.size().is_none() {
+            let missing = index.chunks.iter().filter(|c| c.is_none()).count();
+            left = element_count(&part_shape)
+                .and_then(|n| n.checked_mul(missing)?.checked_mul(fill.len()))
+                .and_then(|filled| left.checked_sub(filled))
+                .ok_or_else(too_large)?;
+        }
         let mut at = vec![0_u64; index.counts.len()];
         loop {
             if let Some(range) = index.chunk(&at) {
                 let stored = slice(range).ok_or_else(bad)?;
                 let part = self.inner.decode(stored, inner_shape, left)?;
                 if let Elements::Variable { bytes, .. } = &part {
-                    left = (left.checked_sub(bytes.len()))
-                        .ok_or_else(|| super::too_large("sharding_indexed", limit))?;
+                    left = left.checked_sub(bytes.len()).ok_or_else(too_large)?;
                 }
                 let origin: Vec<usize> = (at.iter().zip(&part_shape))
                     .filter_map(|(i, n)| usize::try_from(*i).ok()?.checked_mul(*n))
@@ -281,5 +289,30 @@ mod tests {
         assert!(c.decode(&shard, &[6], 6).is_err());
         // A chunk past the end of the shard, with a good checksum.
         assert!(c.decode(&index(60), &[6], 6).is_err());
+    }
+
+    #[test]
+    fn missing_chunks_count_toward_the_limit() {
+        let codecs = json!([{"name": "sharding_indexed", "configuration": {
+            "chunk_shape": [2],
+            "codecs": ["vlen-utf8"],
+            "index_codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+        }}]);
+        let c = CodecChain::from_v3(&codecs, &ElementType::String, b"zz", &[6]).unwrap();
+        // One stored chunk of two 10-byte values, used twice around a missing one.
+        let value = [&10_u32.to_le_bytes()[..], b"0123456789"].concat();
+        let mut shard = [&2_u32.to_le_bytes()[..], &value, &value].concat();
+        let len = shard.len() as u64;
+        for n in [0, len, u64::MAX, u64::MAX, 0, len] {
+            shard.extend(n.to_le_bytes());
+        }
+        let Elements::Variable { offsets, bytes } = c.decode(&shard, &[6], 44).unwrap() else {
+            panic!("not variable");
+        };
+        assert_eq!(offsets, [0, 10, 20, 22, 24, 34, 44]);
+        assert_eq!(&bytes[20..24], b"zzzz");
+        // 40 stored bytes fit in 43; the 4 bytes of fill values do not.
+        let error = c.decode(&shard, &[6], 43).unwrap_err().to_string();
+        assert!(error.contains("sharding_indexed"), "{error}");
     }
 }
