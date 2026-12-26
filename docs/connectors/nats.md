@@ -40,7 +40,7 @@ announces.
 | `stream` | STRING | The name of the stream. |
 | `sequence` | LONG | The message's sequence in the stream. |
 | `timestamp` | TIMESTAMP | When the server stored the message. |
-| `headers` | ARRAY<STRUCT<key: STRING, value: STRING>> | The headers. Only with `includeHeaders`. |
+| `headers` | ARRAY<STRUCT<key: STRING, value: BINARY>> | The headers. Only with `includeHeaders`. |
 
 ### Stream
 
@@ -83,8 +83,8 @@ A batch read takes the same options except `maxOffsetsPerTrigger`, and these:
 
 | Option | Default | Meaning |
 |---|---|---|
-| `startingOffsets` | `earliest` | As above. |
-| `endingOffsets` | `latest` | Where the read ends, in the same form. The sequence itself is not read. |
+| `startingOffsets` | `earliest` | `earliest` or a sequence, in the form above. `latest` is refused. |
+| `endingOffsets` | `latest` | Where the read ends: `latest` or a sequence, in the same form. `earliest` is refused. The sequence itself is not read. |
 | `endingTimestamp` | none | End before the first message stored at or after this time, in milliseconds since 1970. |
 
 The end is fixed when the read starts, so messages that arrive later are not in the result.

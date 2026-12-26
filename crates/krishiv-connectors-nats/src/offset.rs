@@ -61,7 +61,8 @@ impl Position {
 
 /// The unit that reads from `from` up to and without `to`, or none when there is nothing between them. An end in
 /// another stream than the start means that the stream was deleted and made again: the new one is read from its
-/// beginning.
+/// beginning. So is a stream that ends before the start: the source plans that only past lost data
+/// (`failOnDataLoss=false`).
 pub(crate) fn unit(
     split: SplitId,
     from: &SourceOffset,
@@ -70,7 +71,7 @@ pub(crate) fn unit(
     let mut start = Position::decode(from)?;
     let end = to.map(Position::decode).transpose()?;
     if let Some(end) = end {
-        if end.created != start.created {
+        if end.created != start.created || end.next < start.next {
             start = Position::start_of(end.created);
         }
         if end.next <= start.next.max(1) {
@@ -157,6 +158,15 @@ mod tests {
                 .unwrap();
             assert_eq!(decode_unit(&u).unwrap(), (from, to));
         }
+    }
+
+    #[test]
+    fn a_start_past_the_end_of_the_stream_reads_the_stream_from_its_beginning() {
+        let (from, to) = (at(100, 2), at(6, 2));
+        let u = unit(SplitId::new("s"), &from.encode(), Some(&to.encode()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(decode_unit(&u).unwrap(), (at(0, 2), Some(to)));
     }
 
     #[test]

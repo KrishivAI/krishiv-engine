@@ -235,7 +235,12 @@ async fn faults_do_not_lose_or_repeat_a_message() {
         let source = source(&fake, &[EARLIEST, ("maxRecordsPerFetch", "3")]);
         let from = start(&source).await;
         let to = cut(&source, &from).await;
-        fake.script(kind, [Step::Normal, fault.clone()]);
+        // A read asks for messages more than once, and creates a consumer and asks for the stream once.
+        let steps = match kind {
+            "next" => vec![Step::Normal, fault.clone()],
+            _ => vec![fault.clone()],
+        };
+        fake.script(kind, steps);
         let found = read(&source, &from, &to).await;
         assert_eq!(found, numbered(1..=7), "{kind} {fault:?}");
         assert!(!source.data_lost(), "{kind} {fault:?}");

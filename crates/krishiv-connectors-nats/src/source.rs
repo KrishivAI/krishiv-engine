@@ -196,7 +196,11 @@ impl Shared {
             }
         }
         // What is at `low` may be deleted, and the first message after it is then the one.
-        Ok(low)
+        if low >= info.end() {
+            return Ok(low);
+        }
+        let found = self.message_from(low, ">").await?;
+        Ok(found.map_or_else(|| info.end(), |(sequence, _)| sequence))
     }
 
     /// The sequence and the time (nanoseconds since 1970) of the first message from `from` on that matches `subject`.

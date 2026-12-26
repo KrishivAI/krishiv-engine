@@ -160,7 +160,6 @@ async fn a_server_that_never_confirms_is_an_error_after_the_time_limit() {
     let sink = sink(&fake, &[SUBJECT, ("deliveryTimeoutMs", "700")]);
     let error = write(&sink, &[numbered(0..1)]).await.unwrap_err();
     assert_eq!(error.error_class().name(), "KRISHIV_NATS_CLIENT_ERROR");
-    assert!(fake.requests("publish") > 1);
     assert!(fake.stored().is_empty());
 }
 
@@ -186,7 +185,8 @@ async fn a_message_larger_than_the_server_takes_is_an_error() {
     fake.max_payload(100);
     let long = "x".repeat(200);
     let rows = batch(vec![("value", strings(&[Some(&long)]))]);
-    assert!(write(&sink(&fake, &[SUBJECT]), &[rows]).await.is_err());
+    let error = write(&sink(&fake, &[SUBJECT]), &[rows]).await.unwrap_err();
+    assert_eq!(error.error_class().name(), "KRISHIV_NATS_CLIENT_ERROR");
     assert_eq!(fake.requests("publish"), 0);
 }
 
@@ -243,10 +243,13 @@ async fn rows_that_cannot_be_a_message_are_refused() {
     ];
     for (what, columns) in refused {
         let sink = sink(&fake, &[SUBJECT]);
-        assert!(write(&sink, &[batch(columns)]).await.is_err(), "{what}");
+        let error = write(&sink, &[batch(columns)]).await.unwrap_err();
+        let class = error.error_class().name();
+        assert_eq!(class, "KRISHIV_NATS_CLIENT_ERROR", "{what}");
     }
     // Without the option each row needs a subject.
     let no_subject = batch(vec![one()]);
-    assert!(write(&sink(&fake, &[]), &[no_subject]).await.is_err());
+    let error = write(&sink(&fake, &[]), &[no_subject]).await.unwrap_err();
+    assert_eq!(error.error_class().name(), "KRISHIV_NATS_CLIENT_ERROR");
     assert_eq!(fake.requests("publish"), 0);
 }

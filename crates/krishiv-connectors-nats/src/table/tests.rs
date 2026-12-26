@@ -139,7 +139,11 @@ async fn messages_deleted_since_the_table_was_opened_are_an_error() {
     let strict = open(&fake, &[]).await.unwrap();
     let lax = open(&fake, &[("failOnDataLoss", "false")]).await.unwrap();
     fake.trim(4);
-    assert!(scan(&strict, ScanPushdowns::default()).await.is_err());
+    let error = scan(&strict, ScanPushdowns::default()).await.unwrap_err();
+    assert_eq!(
+        error.error_class().name(),
+        "KRISHIV_STREAM_SOURCE_DATA_LOSS"
+    );
     assert_eq!(rows(&lax).await, numbered(4..=4));
     assert!(lax.data_lost());
 }

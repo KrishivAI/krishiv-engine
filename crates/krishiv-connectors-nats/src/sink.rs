@@ -16,8 +16,9 @@ use arrow_schema::DataType;
 use async_nats::jetstream::message::PublishMessage;
 use async_nats::{HeaderMap, HeaderName, HeaderValue};
 use bytes::Bytes;
-use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
+use futures::stream::FuturesOrdered;
+use futures::{FutureExt, StreamExt};
 use krishiv_common::error::{KrishivError, KrishivNatsClientError};
 use krishiv_exec::Result;
 use krishiv_store::egress::EgressScope;
@@ -280,7 +281,10 @@ impl Shared {
                 failure = Some(error);
             }
         };
-        let mut waiting = Vec::with_capacity(messages.len());
+        // Confirmations are read while sending: each unread one holds one of the context's permits, which all writers
+        // share, so writers that only send could wait for each other until they time out.
+        let mut waiting = FuturesOrdered::new();
+        let mut answers = Vec::with_capacity(messages.len());
         for message in messages.iter() {
             let mut publish = PublishMessage::build()
                 .payload(message.payload.clone())
@@ -290,8 +294,15 @@ impl Shared {
             }
             let subject = message.subject.clone();
             let sent = session.jetstream.send_publish(subject, publish);
-            match tokio::time::timeout_at(limit(), sent).await {
-                Ok(Ok(answer)) => waiting.push(answer),
+            let mut sent = std::pin::pin!(tokio::time::timeout_at(limit(), sent));
+            let sent = loop {
+                tokio::select! {
+                    sent = &mut sent => break sent,
+                    Some(answer) = waiting.next() => answers.push(answer),
+                }
+            };
+            match sent {
+                Ok(Ok(answer)) => waiting.push_back(answer.into_future()),
                 Ok(Err(e)) => {
                     fail(NatsFailure::of(&e));
                     break;
@@ -302,16 +313,22 @@ impl Shared {
                 }
             }
         }
-        // One limit for all: the server answers in the order it was asked.
+        // One limit for the rest: the server answers in the order it was asked.
         let limit = limit();
+        while !waiting.is_empty() {
+            match tokio::time::timeout_at(limit, waiting.next()).await {
+                Ok(answer) => answers.extend(answer),
+                Err(_) => {
+                    fail(NatsFailure::Timeout);
+                    break;
+                }
+            }
+        }
         let mut confirmed = Vec::with_capacity(messages.len());
-        for answer in waiting {
-            let answer = tokio::time::timeout_at(limit, answer.into_future()).await;
-            confirmed.push(matches!(answer, Ok(Ok(_))));
-            match answer {
-                Ok(Ok(_)) => {}
-                Ok(Err(e)) => fail(NatsFailure::of(&e)),
-                Err(_) => fail(NatsFailure::Timeout),
+        for answer in answers {
+            confirmed.push(answer.is_ok());
+            if let Err(e) = answer {
+                fail(NatsFailure::of(&e));
             }
         }
         let mut confirmed = confirmed.into_iter();
@@ -378,7 +395,13 @@ impl Columns {
             let id = own.map_or(id, |c| c.value(row));
             let value = id.parse::<HeaderValue>().ok().filter(|_| !id.is_empty());
             let value = value.ok_or_else(|| bad_rows("an `id` is empty or has a line break"))?;
+            // The insert takes the place of every id the column `headers` added.
+            let replaced: usize = headers
+                .get_all(MESSAGE_ID)
+                .map(|v| line(MESSAGE_ID, v.as_str().len()))
+                .sum();
             headers.insert(MESSAGE_ID, value);
+            size = size.saturating_sub(replaced);
             size += line(MESSAGE_ID, id.len());
         }
         let payload = Bytes::copy_from_slice(self.value.value(row));
