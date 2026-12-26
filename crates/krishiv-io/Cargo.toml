@@ -39,6 +39,8 @@ chrono.workspace = true
 serde_json = { workspace = true, features = ["std"] }
 # Exact runtime-filter sets, placed by the row hash (P2-T163).
 hashbrown.workspace = true
+# The MCAP reader (F2, preview); sans-IO, chunks decompress through lz4_flex and zstd.
+mcap.workspace = true
 futures = { workspace = true, features = ["alloc", "std"] }
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
 # Spark value text conversions and datetime patterns (CSV, JSON, text).
@@ -82,6 +84,8 @@ arrow-buffer.workspace = true
 krishiv-alloc = { path = "../krishiv-alloc", features = ["heap-stats"] }
 criterion.workspace = true
 tempfile.workspace = true
+# Checks that the descriptors the MCAP writer builds are ones other Protobuf libraries accept.
+prost-reflect.workspace = true
 proptest = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "test-util", "time"] }

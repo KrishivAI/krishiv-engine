@@ -23,6 +23,7 @@ build checks that each registered format has a page here (`cargo xtask docs-io -
 | Text | yes | yes | yes, when uncompressed and not `wholetext` | none | [Text](text.md) |
 | Binary files | yes | no | no | none | [Binary files](binaryFile.md) |
 | ORC | yes | no | yes (stripes) | — | [ORC](orc.md) |
+| MCAP (preview) | yes | no | yes (chunks), when the summary has statistics, lists every channel and schema, and has usable chunk and message indexes (conditions under [MCAP filters and splits](mcap.md#filters-and-splits)) | none (read only) | [MCAP](mcap.md) |
 | XML | yes | yes | no | none | [XML](xml.md) |
 | Excel (Krishiv extension) | yes | no | no (a workbook is read whole) | n/a | [Excel](excel.md) |
 

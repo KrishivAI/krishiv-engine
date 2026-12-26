@@ -40,6 +40,7 @@ mod format;
 pub mod io;
 pub mod json;
 mod local_path;
+pub mod mcap;
 mod name_mapping;
 mod options;
 #[expect(
@@ -108,6 +109,7 @@ pub use krishiv_store::{CredentialScope, CredentialSource, ScopedCredential};
 #[cfg(feature = "cloud")]
 pub use krishiv_store::{PolicyConnector, Redirects, SharedHttpClients};
 pub use local_path::local_object_path;
+pub use mcap::McapFormat;
 pub use options::{
     FILE_SOURCE_OPTIONS, FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec,
     OptionWarning,

@@ -191,6 +191,10 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 snap = { version = "1", default-features = false }
 bzip2 = { version = "0.6", default-features = true }
 zstd = { version = "0.14", default-features = false }
+# MCAP (F2 and B7, preview): the sans-IO readers and the writer, pinned exactly. No default features, so its C `lz4`
+# stays out; reads decompress through lz4_flex and zstd above (krishiv-io `mcap/codec.rs`), writes compress through
+# the `zstd` feature (the same zstd crate, with no worker threads).
+mcap = { version = "=0.26.0", default-features = false, features = ["zstd"] }
 # The Brotli decoder parquet already links (via brotli 9): the Parquet page guard measures a Brotli page before arrow-rs trusts its declared size.
 brotli-decompressor = { version = "6.0.1", default-features = false, features = ["std"] }
 regex = { version = "1.13", default-features = false }

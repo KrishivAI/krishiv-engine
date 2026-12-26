@@ -76,6 +76,8 @@ extend-ignore-re = [
 ]
 
 [default.extend-identifiers]
+# mcap crate API (`notify_seeked`), not our spelling
+notify_seeked = "notify_seeked"
 # The ClickBench `hits` column name as the dataset spells it; the queries refer to it.
 TraficSourceID = "TraficSourceID"
 

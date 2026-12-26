@@ -6,6 +6,7 @@
   "avro": "Avro",
   "text": "Text",
   "orc": "ORC",
+  "mcap": "MCAP (preview)",
   "binaryFile": "Binary files",
   "xml": "XML",
   "excel": "Excel"

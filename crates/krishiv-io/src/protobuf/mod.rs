@@ -21,6 +21,7 @@
     reason = "arms stay separate per protobuf kind so each reads as the rule of that kind"
 )]
 
+mod build;
 mod decode;
 mod desc;
 mod encode;
@@ -39,6 +40,7 @@ use krishiv_common::error::{
 };
 use krishiv_types::DataType;
 
+pub(crate) use self::build::descriptor_set;
 pub use self::decode::Decoder;
 use self::desc::{MessageDescriptor, Pool, Refused};
 pub use self::encode::{Encoder, spark_type_of};
