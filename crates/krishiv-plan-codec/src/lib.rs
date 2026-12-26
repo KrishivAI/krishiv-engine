@@ -79,6 +79,7 @@ mod decode_variant;
 mod encode;
 mod encode_filter;
 mod encode_mode;
+mod encode_options;
 mod encode_sketch;
 mod encode_stream;
 mod encode_units;
