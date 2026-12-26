@@ -61,6 +61,15 @@ async fn source_of(
     config: &Config,
 ) -> krishiv_exec::Result<ChangelogSource> {
     let read = table.snapshot(&VersionSpec::Current)?;
+    let bare = |c: &FileChange| match c {
+        FileChange::Added { deletes, .. } | FileChange::Removed { deletes, .. } => {
+            deletes.is_empty()
+        }
+        FileChange::DeletesChanged { .. } => false,
+    };
+    if changes.changes.iter().all(bare) {
+        return whole_files(table, &changes.changes, read, config);
+    }
     let parent = table
         .table
         .metadata()
@@ -153,6 +162,56 @@ async fn source_of(
                 .map_err(|e| internal(format!("a changelog schema: {e}")))?,
         ),
         None => open(changes.snapshot_id).await?.scan()?.table_schema(),
+    };
+    Ok(ChangelogSource {
+        schema,
+        columns: columns.len(),
+        parts,
+    })
+}
+
+/// The source of files read whole, from their manifest entries alone: neither the snapshot nor its
+/// parent (which may have expired) is planned.
+fn whole_files(
+    table: &IcebergTable,
+    changes: &[FileChange],
+    read: TableSnapshot,
+    config: &Config,
+) -> krishiv_exec::Result<ChangelogSource> {
+    let columns: Vec<ColumnPath> = read
+        .schema
+        .fields()
+        .iter()
+        .map(|f| ColumnPath::new(f.name()))
+        .collect();
+    let (mut added, mut removed) = (Vec::new(), Vec::new());
+    for change in changes {
+        match change {
+            FileChange::Added { file, .. } => added.push(Arc::clone(file)),
+            FileChange::Removed { file, .. } => removed.push(Arc::clone(file)),
+            FileChange::DeletesChanged { .. } => {}
+        }
+    }
+    let mut parts = Vec::new();
+    for (files, weight) in [(removed, -1), (added, 1)] {
+        if files.is_empty() {
+            continue;
+        }
+        let provider = IcebergTableProvider::of_files(table, read.clone(), files, config)?;
+        parts.push(Part {
+            rows: provider.scan()?.build(ScanPushdowns {
+                projection: Some(columns.clone()),
+                ..ScanPushdowns::default()
+            })?,
+            except: None,
+            weight,
+        });
+    }
+    let schema = match parts.first() {
+        Some(p) => p.rows.schema(),
+        None => IcebergTableProvider::of_files(table, read, Vec::new(), config)?
+            .scan()?
+            .table_schema(),
     };
     Ok(ChangelogSource {
         schema,

@@ -34,6 +34,8 @@ mod prop_tests;
 pub(crate) mod tests;
 #[cfg(test)]
 mod theta_value_tests;
+#[cfg(test)]
+mod transform_conformance_tests;
 
 pub use bounds::{decode, encode};
 pub use deletes::{DELETE_FILE_PATH_ID, DELETE_FILE_POS_ID, DeleteIndex, TaskDeletes};

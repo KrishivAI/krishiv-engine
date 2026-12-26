@@ -954,7 +954,7 @@ pub(crate) async fn read_history(
 
 /// A manifest's `ADDED` and `DELETED` entries, inherited; its `EXISTING`
 /// entries too when `existing`.
-async fn read_changes(
+pub(super) async fn read_changes(
     io: &FileIO,
     manifest: &ManifestFileEntry,
     existing: bool,

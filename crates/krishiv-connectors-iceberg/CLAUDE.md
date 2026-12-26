@@ -19,12 +19,17 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/lib.rs` the public items
 - `src/iceberg_v0/`: `storage.rs` iceberg's `Storage`/`StorageFactory` over `krishiv-io`'s `IoContext`, the process registry of registration names
 - `types.rs` Iceberg → Spark types
+- `defaults.rs` v3 column defaults: `initial-default` for files without the column, `write-default` for new rows
+- `uuid.rs` a `uuid` or `fixed` column's stored bytes from Spark's string or binary, with Java's error texts
 - `table.rs` `IcebergTable`
 - `rest_commit.rs` `RestCommitTable`, the production `CommitTable` over a `RestCommitTransport`
 - `metastore_commit.rs` `MetastoreCommit`, the `CommitTable` of a metastore catalog's table
 - `provider.rs` `IcebergTableProvider`: a pinned snapshot's data files as the file list of `krishiv-exec`'s `FileScan`
 - `lazy.rs` `DeleteState`: the deletes of one built scan, loaded on its first batch
 - `metadata_answer.rs` `count`, `min` and `max` from the manifest entries when they are exact
+- `metadata_tables.rs` the metadata tables (`t.snapshots`, `t.files`, ...): `MetadataTableKind`, `IcebergTable::metadata_table`, the kinds read from `metadata.json`
+- `metadata_files.rs` the metadata tables read from manifests: the `files` family, `entries`, `partitions`, `all_*`
+- `metadata_position_deletes.rs` the `position_deletes` metadata table
 - `stats.rs` row count, null counts and min/max from bounds
 - `statistics_file.rs` statistics on write: `sketch_columns`, `TaskSketches` per write task, `union_tasks` at finalize
 - `plan/theta_value.rs` an Arrow column's values as Theta input
@@ -49,6 +54,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `eq_deletes.rs` reads each equality delete file once per scan into a key set in Arrow's row format
 - `scan.rs` metadata → `TableSnapshot`, manifest list and manifests fetched through the `FileIO` and parsed with iceberg-rust's public parsers
 - `tests.rs`, `scan_tests.rs`, `provider_tests.rs`, `table_tests.rs`, `baseline_tests.rs`, `delete_tests.rs`
+- `conformance_tests.rs` apache/iceberg-verification's reference tables, vendored in `tests/fixtures/iceberg-verification/`: every snapshot's rows equal `expected/scan.json`; gap: a `time` column is refused as Spark does, the rest of that table is read with the column removed
+- `plan/transform_conformance_tests.rs` its partition-transform cases; gaps: `time`, nanosecond timestamps, `unknown`
 - `snapshot.rs` `VersionSpec`, resolution with Iceberg's error texts, `TableSnapshot`
 - `entry.rs` manifest-list and manifest entries, `inherit`, `DataFileEntry`/`DeleteFileEntry`, `FileScanTask`, `ScanPlan`, `ManifestFilter`
 - `deletes.rs` `DeleteIndex`/`TaskDeletes`, Java's `DeleteFileIndex` rules
@@ -59,7 +66,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `strict.rs` the overwrite row filter: `Pred`, `RowFilter::rows_must_match`/`rows_might_match` on the residual after the partition
 - `prune.rs` `Pruner`, the might-match evaluator over summaries, partition tuples and metrics
 - `tests.rs`, `prop_tests.rs`. Type goldens: `tests/fixtures/iceberg-1.12.0/types.json` at the repository root
-- `iceberg_v0/changelog.rs`: the files each snapshot of a range added, removed or changed the deletes
+- `iceberg_v0/changelog.rs`: the files each snapshot of a range added, removed or changed the deletes; `changelog/range.rs`: the options and range of a `t.changes` read
 
 ## Write conformance and round trip (PR-53b)
 `write_conformance_tests.rs`: two `#[ignore]`d tests run by `tests/scripts/iceberg_write_conformance.sh` (Docker; nightly job
@@ -82,11 +89,12 @@ result. Pending, not stubbed: MERGE through SQL. Concurrent writers: `race_k` (t
   come from Krishiv's configuration (LH §5.6).
 - A serialised `FileIO` carries only the registration name; an unknown name fails at `build`, never panics.
 - iceberg-rust runs on the I/O runtime (`IoScheduler::runtime`), never on a compute worker.
-- Pruning keeps every file that may hold a matching row under Spark's semantics: a float column that may hold NaN
-  is never pruned by bounds, a string/binary upper bound at the column's truncation length (from the table's
-  metrics modes) is a prefix, uuid bounds and a transform of a literal of another type than the source are unused, a bound that does
-  not decode is dropped (never the file), unknown transforms and columns keep. Time-travel errors carry Iceberg's
-  `IllegalArgumentException` texts (class `KRISHIV_TIME_TRAVEL_NOT_FOUND`, SQLSTATE 42K0E).
+- Pruning keeps every file that may hold a matching row under Spark's semantics: a float column that may hold NaN is
+  never pruned by bounds, a string/binary upper bound at the column's truncation length (from the table's metrics
+  modes) is a prefix, uuid bounds (written, never read for pruning) and a transform of a literal of another type than
+  the source are unused, a bound that does not decode is dropped (never the file), unknown transforms and columns
+  keep. Time-travel errors carry Iceberg's `IllegalArgumentException` texts (class `KRISHIV_TIME_TRAVEL_NOT_FOUND`,
+  SQLSTATE 42K0E).
 - Deletes are never skipped: a missing or unreadable delete file fails the query; deletes that cannot be assigned or
   a corrupt DV fail with Java's texts (class `KRISHIV_ICEBERG_INVALID_DELETES`, SQLSTATE KD001). An equality delete
   whose partition tuple, or its data file's, cannot be read is refused (`KRISHIV_UNSUPPORTED_FEATURE`), never

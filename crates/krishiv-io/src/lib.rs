@@ -115,7 +115,10 @@ pub use options::{
 pub use registry::{FormatRegistry, SPARK_FILE_SOURCES, is_spark_file_source};
 pub use take::{RowFile, TakeRequest, TakeStream, take};
 
-pub use constants::{FileConstants, scalar_column};
+pub use constants::{
+    ARROW_EXTENSION_KEY, FileConstants, INITIAL_DEFAULT_KEY, UUID_EXTENSION, default_text,
+    initial_default, scalar_column,
+};
 pub use held_reads::HeldReads;
 pub use name_mapping::{MappedField, NameMapping};
 pub use partition::{

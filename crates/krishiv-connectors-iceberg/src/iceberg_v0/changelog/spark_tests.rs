@@ -9,11 +9,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use krishiv_common::config::Config;
+use krishiv_common::error::{ErrorClass, KrishivError};
 use serde_json::Value;
 
-use super::file_changes;
+use super::range::{ChangelogOptions, range_changes};
 use super::rows::snapshot_source;
 use super::rows::tests::{Rows, delta, read, table_at};
+use super::{SnapshotChanges, file_changes};
 use crate::iceberg_v0::oracle_tests::{Oracle, open_table_in};
 
 fn root() -> PathBuf {
@@ -63,6 +65,38 @@ fn spark(range: &Value, ids: &[i64]) -> Changes {
     out
 }
 
+/// The changes of the range `(from, to]` as the options of a changelog read name it.
+fn by_options(
+    o: &Oracle,
+    from: i64,
+    to: i64,
+    more: &[(&str, &str)],
+) -> Result<Vec<SnapshotChanges>, KrishivError> {
+    let (from, to) = (from.to_string(), to.to_string());
+    let ids = [("start-snapshot-id", &*from), ("end-snapshot-id", &*to)];
+    let options = ChangelogOptions::parse(ids.into_iter().chain(more.iter().copied()))?;
+    o.rt.block_on(range_changes(&o.table, &options))
+}
+
+/// The rows of `changes`, each source with `columns`.
+fn rows_of(o: &Oracle, changes: &[SnapshotChanges], columns: &[&str], what: &str) -> Changes {
+    let mut got = Changes::new();
+    for snapshot in changes {
+        let source =
+            o.rt.block_on(snapshot_source(&o.table, snapshot, &Config::new()))
+                .unwrap();
+        let schema = source.schema();
+        let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+        assert_eq!(names, columns, "{what}");
+        let mut rows = Rows::new();
+        read(&o.rt, Arc::clone(&source), &mut rows);
+        if !rows.is_empty() {
+            got.insert((snapshot.ordinal, snapshot.snapshot_id), rows);
+        }
+    }
+    got
+}
+
 fn matches_spark(name: &str) {
     let (o, table, ids) = open(name);
     let ranges = table["ranges"].as_array().unwrap();
@@ -76,24 +110,13 @@ fn matches_spark(name: &str) {
             .iter()
             .map(|c| c.as_str().unwrap())
             .collect();
-        let mut got = Changes::new();
-        for snapshot in
+        let want = spark(range, &ids);
+        let diffed =
             o.rt.block_on(file_changes(&o.table, Some(from), to))
-                .unwrap()
-        {
-            let source =
-                o.rt.block_on(snapshot_source(&o.table, &snapshot, &Config::new()))
-                    .unwrap();
-            let schema = source.schema();
-            let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
-            assert_eq!(names, columns, "{what}");
-            let mut rows = Rows::new();
-            read(&o.rt, Arc::clone(&source), &mut rows);
-            if !rows.is_empty() {
-                got.insert((snapshot.ordinal, snapshot.snapshot_id), rows);
-            }
-        }
-        assert_eq!(got, spark(range, &ids), "{what}");
+                .unwrap();
+        assert_eq!(rows_of(&o, &diffed, &columns, &what), want, "{what}");
+        let listed = by_options(&o, from, to, &[]).unwrap();
+        assert_eq!(rows_of(&o, &listed, &columns, &what), want, "{what}");
     }
 }
 
@@ -138,6 +161,26 @@ fn reads_what_spark_refuses(name: &str) {
         }
         rows.retain(|_, weight| *weight != 0);
         assert_eq!(rows, table_at(&o.rt, &o.table, to), "{name} ({from}, {to}]");
+
+        let what = format!("{name} ({from}, {to}]");
+        let refused = by_options(&o, from, to, &[]).unwrap_err();
+        let class = ErrorClass::KrishivIcebergChangelogDeleteFiles;
+        assert_eq!(refused.error_class(), class, "{what}");
+        let text = "Delete files are currently not supported in changelog scans";
+        assert!(refused.to_string().contains(text), "{refused}");
+        let read_deletes = [("krishiv.read-delete-files", "TRUE")];
+        let mut sum = table_at(&o.rt, &o.table, from);
+        for snapshot in by_options(&o, from, to, &read_deletes).unwrap() {
+            let config = Config::new();
+            let source = snapshot_source(&o.table, &snapshot, &config);
+            let mut rows = Rows::new();
+            read(&o.rt, o.rt.block_on(source).unwrap(), &mut rows);
+            for (row, weight) in rows {
+                *sum.entry(row).or_default() += weight;
+            }
+        }
+        sum.retain(|_, weight| *weight != 0);
+        assert_eq!(sum, table_at(&o.rt, &o.table, to), "{what}");
     }
 }
 

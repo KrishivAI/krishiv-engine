@@ -51,22 +51,24 @@ use krishiv_io::split::{FilePartition, SplitConfig};
 use krishiv_io::{
     ColumnPath, FieldMapping, FileConstants, FileFormat, FileRef, FormatOptions, IoContext,
     NameMapping, PushdownExpr, RowFile, ScalarValue, ScanOptions, TakeRequest, TakeStream,
-    VersionToken, WithoutFieldIds,
+    WithoutFieldIds,
 };
 use krishiv_optimizer::TableStats;
 
 use super::eq_deletes::{self, EqProjection, FILE_ORDINAL};
-use super::lazy::{self, DeleteEnv, DeleteSource, DeleteState, LazySelections, Locate, ScanTask};
+use super::lazy::{
+    self, DeleteEnv, DeleteSource, DeleteState, LazySelections, Locate, ScanTask, locate_in,
+};
 use super::lineage::{self, LineageSource, LineageSplit};
 use super::sink::{IcebergWriteSink, WriteTarget};
 use super::statistics_file::enabled as statistics_enabled;
 use super::table::IcebergTable;
-use super::types::arrow_schema;
+use super::types::scan_schema;
 use super::write::DEFAULT_MAX_OPEN_FILES;
 use crate::plan::deletes::DeleteIndex;
 use crate::plan::{
-    DataFileEntry, FileFormatKind, PartitionValue, PruneOptions, Pruner, ScanPlan, TableSnapshot,
-    Transform, VersionSpec, WriterMetrics, decode,
+    DataFileEntry, FileFormatKind, FileScanTask, PartitionValue, PruneOptions, Pruner, ScanPlan,
+    TableSnapshot, Transform, VersionSpec, WriterMetrics, decode,
 };
 use futures::future::BoxFuture;
 
@@ -169,7 +171,7 @@ impl IcebergTableProvider {
                     snapshot.schema_id
                 ))
             })?;
-        let arrow = arrow_schema(schema)?;
+        let arrow = scan_schema(schema)?;
         let name_mapping = table
             .table
             .metadata()
@@ -177,17 +179,7 @@ impl IcebergTableProvider {
             .get(NAME_MAPPING)
             .map(|text| super::types::parse_name_mapping(text))
             .transpose()?;
-        let reg = table.registered.clone();
-        let locate: Locate = Arc::new(move |path: &str| -> Result<FileRef, KrishivError> {
-            let at = reg.paths.locate(path)?;
-            Ok(FileRef {
-                store: at.store,
-                path: at.path,
-                size: 0,
-                version: VersionToken::Immutable,
-                modified_micros: None,
-            })
-        });
+        let locate = locate_in(&table.registered);
         let metrics = table.writer_metrics(&snapshot);
         let ndv = snapshot.snapshot_id.map_or_else(HashMap::new, |id| {
             super::puffin_stats::ndv_by_field(table.table.metadata(), id)
@@ -275,6 +267,33 @@ impl IcebergTableProvider {
         config: &Config,
     ) -> Result<Self, KrishivError> {
         let (plan, index) = table.plan_files(&snapshot).await?;
+        Self::from_plan(table, snapshot, plan, index, config, 1)
+    }
+
+    /// The provider of `files` alone, whole, under `snapshot`'s schema fields: no manifest is
+    /// read. For files whose deletes are known to be none.
+    ///
+    /// # Errors
+    /// As [`Self::open`], planning apart.
+    pub(super) fn of_files(
+        table: &IcebergTable,
+        snapshot: TableSnapshot,
+        files: Vec<Arc<DataFileEntry>>,
+        config: &Config,
+    ) -> Result<Self, KrishivError> {
+        let index = DeleteIndex::new(&[], &snapshot.partition_specs)?;
+        let plan = ScanPlan {
+            snapshot_id: snapshot.snapshot_id,
+            tasks: files
+                .into_iter()
+                .map(|file| FileScanTask {
+                    file,
+                    residual: None,
+                    deletes: Arc::default(),
+                })
+                .collect(),
+            ..ScanPlan::default()
+        };
         Self::from_plan(table, snapshot, plan, index, config, 1)
     }
 

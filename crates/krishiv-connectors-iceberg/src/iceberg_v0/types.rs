@@ -6,9 +6,10 @@
 //! its value's; a doc becomes the `comment` metadata; field ids are not carried by the Spark
 //! schema, only by the Arrow table schema a scan maps files onto ([`arrow_schema`]).
 //! This is the Spark 4.x mapping (Spark 3.5 has no `variant`). Column default values
-//! (format v3) are refused until Spark's `EXISTS_DEFAULT` / `CURRENT_DEFAULT` metadata
-//! and the fill of missing columns exist.
+//! (format v3) become Spark's `EXISTS_DEFAULT` / `CURRENT_DEFAULT` metadata (`defaults.rs`),
+//! and in a scan's schema ([`scan_schema`]) what files without the column read as.
 
+use super::defaults;
 use iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_types::{ArrayType, DataType, DecimalType, MapType, Metadata, StructField, StructType};
@@ -71,22 +72,15 @@ pub(crate) fn spark_type(t: &Type) -> Result<DataType, KrishivError> {
 /// The Spark field of `f`.
 ///
 /// # Errors
-/// As [`spark_type`].
+/// As [`spark_type`]; `KRISHIV_UNSUPPORTED_FEATURE` for a default value that is not a primitive.
 pub(crate) fn spark_field(f: &NestedField) -> Result<StructField, KrishivError> {
-    if f.initial_default.is_some() || f.write_default.is_some() {
-        // Spark shows them as `EXISTS_DEFAULT`/`CURRENT_DEFAULT` SQL text and fills
-        // missing columns with them; neither is built yet, so refuse rather than read
-        // the column as NULL.
-        return Err(unsupported(format!(
-            "Iceberg column default values (column {})",
-            f.name
-        )));
+    let mut metadata = serde_json::Map::new();
+    if let Some(doc) = &f.doc {
+        metadata.insert(Metadata::COMMENT.to_owned(), doc.clone().into());
     }
+    defaults::spark_metadata(f, &mut metadata)?;
     let field = StructField::new(f.name.clone(), spark_type(&f.field_type)?, !f.required);
-    Ok(match &f.doc {
-        Some(doc) => field.with_metadata(Metadata::with_comment(doc.clone())),
-        None => field,
-    })
+    Ok(field.with_metadata(Metadata::from_map(metadata)))
 }
 
 /// The Spark schema of `schema`.
@@ -104,13 +98,77 @@ pub(crate) fn spark_schema(schema: &Schema) -> Result<StructType, KrishivError> 
     ))
 }
 
-/// The Arrow form of [`spark_schema`] (the table schema a scan maps files
-/// onto), with every field's Iceberg id in its [`krishiv_io::FIELD_ID_KEY`]
-/// metadata, nested fields included, so files are read by id.
+/// The Arrow form of [`spark_schema`], with every field's Iceberg id in its
+/// [`krishiv_io::FIELD_ID_KEY`] metadata, nested fields included, so files are read by id.
 ///
 /// # Errors
-/// As [`spark_type`].
+/// As [`spark_field`].
 pub(crate) fn arrow_schema(schema: &Schema) -> Result<arrow_schema::SchemaRef, KrishivError> {
+    arrow_schema_with(schema, |_, field| Ok(field))
+}
+
+/// [`arrow_schema`] as the table schema a scan maps files onto: fields with an initial default
+/// carry it, nested ones included, and columns their write default too (`defaults.rs`). Writers use
+/// [`arrow_schema`] and [`file_schema`], so that defaults do not reach the files they write.
+///
+/// # Errors
+/// As [`spark_field`].
+pub(crate) fn scan_schema(schema: &Schema) -> Result<arrow_schema::SchemaRef, KrishivError> {
+    let arrow = arrow_schema_with(schema, |of, field| {
+        let mut metadata = field.metadata().clone();
+        defaults::scan_metadata(of, &mut metadata)?;
+        Ok(field.with_metadata(metadata))
+    })?;
+    let fields = arrow
+        .fields()
+        .iter()
+        .zip(schema.as_struct().fields())
+        .map(|(a, f)| {
+            let mut metadata = a.metadata().clone();
+            defaults::write_metadata(f, &mut metadata)?;
+            Ok(a.as_ref().clone().with_metadata(metadata))
+        })
+        .collect::<Result<Vec<_>, KrishivError>>()?;
+    Ok(std::sync::Arc::new(arrow_schema::Schema::new(fields)))
+}
+
+/// [`arrow_schema`] as the data files hold it: `uuid` and `fixed` values, which Spark reads as
+/// strings and binaries, are fixed-size binaries, `uuid` with its Arrow extension name (the Parquet
+/// `UUID` annotation).
+///
+/// # Errors
+/// As [`spark_field`]; `KRISHIV_UNSUPPORTED_FEATURE` for a `fixed` too long for Arrow.
+pub(crate) fn file_schema(schema: &Schema) -> Result<arrow_schema::SchemaRef, KrishivError> {
+    arrow_schema_with(schema, |of, field| match of.field_type.as_ref() {
+        Type::Primitive(PrimitiveType::Uuid) => {
+            let mut metadata = field.metadata().clone();
+            metadata.insert(
+                krishiv_io::ARROW_EXTENSION_KEY.to_owned(),
+                krishiv_io::UUID_EXTENSION.to_owned(),
+            );
+            Ok(field
+                .with_data_type(arrow_schema::DataType::FixedSizeBinary(16))
+                .with_metadata(metadata))
+        }
+        Type::Primitive(PrimitiveType::Fixed(length)) => {
+            let length = i32::try_from(*length).map_err(|_| {
+                KrishivError::from(KrishivUnsupportedFeature {
+                    feature: format!("writing the Iceberg column {} of fixed({length})", of.name),
+                })
+            })?;
+            Ok(field.with_data_type(arrow_schema::DataType::FixedSizeBinary(length)))
+        }
+        _ => Ok(field),
+    })
+}
+
+/// What [`with_ids`] makes of the Arrow form of each Iceberg field, which has its id.
+type Annotate = fn(&NestedField, arrow_schema::Field) -> Result<arrow_schema::Field, KrishivError>;
+
+fn arrow_schema_with(
+    schema: &Schema,
+    annotate: Annotate,
+) -> Result<arrow_schema::SchemaRef, KrishivError> {
     let spark = spark_schema(schema)?;
     let fields: Vec<arrow_schema::Field> = spark
         .fields()
@@ -119,35 +177,39 @@ pub(crate) fn arrow_schema(schema: &Schema) -> Result<arrow_schema::SchemaRef, K
         .map(|(s, f)| {
             with_ids(
                 s.data_type().to_arrow_field(s.name(), s.nullable()),
-                f.id,
-                &f.field_type,
+                f,
+                annotate,
             )
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     Ok(std::sync::Arc::new(arrow_schema::Schema::new(fields)))
 }
 
-/// `field` (the Arrow form of an Iceberg field of type `ty`) with `id` and
-/// the ids of its nested fields.
-fn with_ids(field: arrow_schema::Field, id: i32, ty: &Type) -> arrow_schema::Field {
+/// `field` (the Arrow form of the Iceberg field `of`) with its id, as `annotate` makes it, and so
+/// its nested fields.
+fn with_ids(
+    field: arrow_schema::Field,
+    of: &NestedField,
+    annotate: Annotate,
+) -> Result<arrow_schema::Field, KrishivError> {
     use arrow_schema::DataType as A;
     use std::sync::Arc;
     let child = |f: &arrow_schema::FieldRef, n: &NestedField| {
-        Arc::new(with_ids(f.as_ref().clone(), n.id, &n.field_type))
+        with_ids(f.as_ref().clone(), n, annotate).map(Arc::new)
     };
-    let data_type = match (field.data_type(), ty) {
+    let data_type = match (field.data_type(), of.field_type.as_ref()) {
         (A::Struct(children), Type::Struct(s)) if children.len() == s.fields().len() => A::Struct(
             children
                 .iter()
                 .zip(s.fields())
                 .map(|(c, n)| child(c, n))
-                .collect(),
+                .collect::<Result<_, _>>()?,
         ),
-        (A::List(e), Type::List(l)) => A::List(child(e, &l.element_field)),
+        (A::List(e), Type::List(l)) => A::List(child(e, &l.element_field)?),
         (A::Map(entries, sorted), Type::Map(m)) => match entries.data_type() {
             A::Struct(kv) if kv.len() == 2 => A::Map(
                 Arc::new(entries.as_ref().clone().with_data_type(A::Struct(
-                    vec![child(&kv[0], &m.key_field), child(&kv[1], &m.value_field)].into(),
+                    vec![child(&kv[0], &m.key_field)?, child(&kv[1], &m.value_field)?].into(),
                 ))),
                 *sorted,
             ),
@@ -156,8 +218,8 @@ fn with_ids(field: arrow_schema::Field, id: i32, ty: &Type) -> arrow_schema::Fie
         _ => field.data_type().clone(),
     };
     let mut metadata = field.metadata().clone();
-    metadata.insert(krishiv_io::FIELD_ID_KEY.to_owned(), id.to_string());
-    field.with_data_type(data_type).with_metadata(metadata)
+    metadata.insert(krishiv_io::FIELD_ID_KEY.to_owned(), of.id.to_string());
+    annotate(of, field.with_data_type(data_type).with_metadata(metadata))
 }
 
 /// One field of an Iceberg name mapping as serialised (table spec "Column
@@ -229,7 +291,7 @@ pub(crate) fn parse_name_mapping(text: &str) -> Result<krishiv_io::NameMapping, 
 /// # Errors
 /// `KRISHIV_UNSUPPORTED_FEATURE` for a type Iceberg cannot hold (Java's "Cannot convert
 /// unknown type to Iceberg" types, plus Krishiv's collated strings, nanosecond timestamps
-/// and variants, which the MV table refuses until its writer takes them); an internal error
+/// and variants, which the MV table does not take yet); an internal error
 /// when the ids run out.
 pub(crate) fn mv_schema(
     q: &arrow_schema::Schema,

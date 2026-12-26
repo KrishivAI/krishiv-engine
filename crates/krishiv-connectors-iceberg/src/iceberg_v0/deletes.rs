@@ -41,10 +41,12 @@ use krishiv_memory::{ConsumerHandle, Reservation};
 use roaring::RoaringTreemap;
 
 use crate::plan::deletes::invalid;
-use crate::plan::{DataFileEntry, DeleteFileEntry, FileFormatKind, TaskDeletes, decode_dv};
+use crate::plan::{
+    ContentFile, DataFileEntry, DeleteFileEntry, FileFormatKind, TaskDeletes, decode_dv,
+};
 
 /// Delete files read at once.
-const DELETE_FILE_CONCURRENCY: usize = 8;
+pub(super) const DELETE_FILE_CONCURRENCY: usize = 8;
 /// The bytes a deleted position is charged: it is collected as a `u64`
 /// before it becomes a selection.
 const POSITION_BYTES: usize = 8;
@@ -127,7 +129,7 @@ pub(super) async fn load(
     let dv_reads: Vec<_> = dvs
         .iter()
         .map(|(data, dv)| async move {
-            read_dv(io, locate, mem, dv)
+            read_dv(io, locate, mem, &dv.entry.file)
                 .await
                 .map(|(p, charge)| (data.clone(), p, charge))
         })
@@ -216,7 +218,7 @@ pub(super) async fn positions_of(
     for d in files {
         match d.kind {
             crate::plan::DeleteKind::DeletionVector => {
-                let (p, charge) = read_dv(io, locate, mem, d).await?;
+                let (p, charge) = read_dv(io, locate, mem, &d.entry.file).await?;
                 out |= p;
                 drop(charge);
             }
@@ -328,15 +330,14 @@ async fn read_position_file(
     Ok((out, charge))
 }
 
-/// The positions of the deletion vector `dv`, and the reservation of `mem`
+/// The positions of the deletion vector `f`, and the reservation of `mem`
 /// paying for them.
-async fn read_dv(
+pub(super) async fn read_dv(
     io: &IoContext,
     locate: &(dyn Fn(&str) -> Result<FileRef, KrishivError> + Send + Sync),
     mem: &Arc<ConsumerHandle>,
-    dv: &DeleteFileEntry,
+    f: &ContentFile,
 ) -> Result<(RoaringTreemap, Reservation), KrishivError> {
-    let f = &dv.entry.file;
     let (Some(offset), Some(len)) = (f.content_offset, f.content_size_in_bytes) else {
         return Err(invalid(format!(
             "Deletion vector {} has no content offset or size",
