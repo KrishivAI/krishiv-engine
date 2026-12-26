@@ -218,7 +218,10 @@ iceberg = { version = "0.11.0", default-features = false }
 # (already in the tree through iceberg).
 typetag = { version = "0.2.23", default-features = false }
 rdkafka = { version = "0.39", default-features = false }
-wasmtime = { version = "49", default-features = false }
+# The LTS line (ADR 0022 update): the host of WebAssembly UDFs, krishiv-ext-wasm.
+wasmtime = { version = "48.0.12", default-features = false }
+# Tests only: WebAssembly guests written as text.
+wat = { version = "1", default-features = false }
 axum = { version = "0.8.9", default-features = false }
 tower = { version = "0.5.3", default-features = false }
 # Test clients only: `TokioIo` for a tonic channel over a TLS stream.

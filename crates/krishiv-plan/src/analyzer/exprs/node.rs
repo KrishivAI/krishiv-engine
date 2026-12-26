@@ -574,14 +574,10 @@ impl Resolver<'_> {
                     ) {
                         // A builtin-qualified call (`builtin.f`,
                         // `system.builtin.f`) reaches built-ins only: a
-                        // session UDF of the same name, Rust or Python,
+                        // session UDF of the same name, in any language,
                         // stays unresolved.
                         FunctionLookup::Found(entry)
-                            if builtin.is_some()
-                                && matches!(
-                                    entry.id,
-                                    FunctionId::Udf { .. } | FunctionId::PythonUdf { .. }
-                                ) =>
+                            if builtin.is_some() && entry.id.is_session() =>
                         {
                             return Err(super::super::bind::builtin_miss(
                                 self.ctx,
@@ -1740,7 +1736,7 @@ impl Resolver<'_> {
         if let ExprNode::Function(f) = &e.node
             && matches!(
                 &b.expr.node,
-                ExprNode::Resolved(ResolvedExpr::Function(r)) if !matches!(r.id, FunctionId::Udf { .. } | FunctionId::PythonUdf { .. })
+                ExprNode::Resolved(ResolvedExpr::Function(r)) if !r.id.is_session()
             )
             && let Some(shown) = super::display::spark_display(
                 &f.name,

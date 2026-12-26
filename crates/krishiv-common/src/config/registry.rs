@@ -44,6 +44,7 @@ mod state;
 mod statement;
 mod stream;
 mod stream_joins;
+mod udf;
 mod ui_embed;
 pub use access::{
     ACCESS_EXTERNAL_ENDPOINT, ACCESS_EXTERNAL_SECURABLES, ACCESS_EXTERNAL_TIMEOUT,
@@ -123,6 +124,7 @@ pub use statement::{
 };
 pub use stream::*;
 pub use stream_joins::{EXPERIMENTAL_LOOKUP_JOIN, EXPERIMENTAL_TEMPORAL_JOIN};
+pub use udf::{UDF_WASM_BATCH_TIMEOUT, UDF_WASM_ENABLED, UDF_WASM_MEMORY_LIMIT};
 pub use ui_embed::{
     UI_ALLOWED_HOSTS, UI_ALLOWED_ORIGINS, UI_EMBED_HIDE_ATTRIBUTION, UI_EMBED_LINK_TTL,
 };
@@ -421,6 +423,9 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &PYTHON_WORKER_MEMORY_LIMIT,
     &PYTHON_WORKER_TENANT_MEMORY_LIMIT,
     &PYTHON_WORKER_ALLOW_FORK,
+    &UDF_WASM_ENABLED,
+    &UDF_WASM_MEMORY_LIMIT,
+    &UDF_WASM_BATCH_TIMEOUT,
     &JOIN_ENUMERATOR,
     &JOIN_DP_LIMIT,
     &NDV_SAMPLING_ENABLED,

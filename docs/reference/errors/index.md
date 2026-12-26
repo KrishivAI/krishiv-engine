@@ -1897,6 +1897,7 @@ Krishiv raises.
 | [`KRISHIV_TEMPORAL_JOIN_UNSUPPORTED.NO_PRIMARY_KEY_EQUALITY`](krishiv.md#krishiv_temporal_join_unsupportedno_primary_key_equality) | `0A000` |
 | [`KRISHIV_TEMPORAL_JOIN_UNSUPPORTED.NO_WATERMARK`](krishiv.md#krishiv_temporal_join_unsupportedno_watermark) | `0A000` |
 | [`KRISHIV_TIME_TRAVEL_NOT_FOUND`](krishiv.md#krishiv_time_travel_not_found) | `42K0E` |
+| [`KRISHIV_UDF_LANGUAGE_DISABLED`](krishiv.md#krishiv_udf_language_disabled) | `0A000` |
 | [`KRISHIV_UDF_NOT_AVAILABLE`](krishiv.md#krishiv_udf_not_available) | `39000` |
 | [`KRISHIV_UDF_SANDBOX_UNAVAILABLE`](krishiv.md#krishiv_udf_sandbox_unavailable) | `0A000` |
 | [`KRISHIV_UNKNOWN_CONFIG`](krishiv.md#krishiv_unknown_config) | `42K0I` |

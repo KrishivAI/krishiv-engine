@@ -1066,7 +1066,8 @@ impl Catalog<'_> {
         // SQL, so they are listed as well (Spark 4.2.0 lists `spark.udf.register` and
         // `spark.udtf.register` names, R1-E-4).
         let registered = self.session.state.udfs.names();
-        let python = self.session.state.python_udfs.names();
+        let mut python = self.session.state.python_udfs.names();
+        python.extend(self.session.state.wasm_udfs.names());
         for n in registered.into_iter().chain(python) {
             if keep(&n)
                 && !out[builtin..]

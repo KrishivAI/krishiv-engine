@@ -1767,6 +1767,8 @@ message Function {
     UdfFunction udf = 10;
     // feature: python_udf
     PythonUdfFunction python_udf = 11;
+    // feature: wasm_udf
+    WasmUdfFunction wasm_udf = 12;
   }
   FunctionKind kind = 3;
   repeated uint32 args = 4;
@@ -1801,6 +1803,18 @@ message PythonUdfFunction {
   // Spark's `PythonEvalType` code.
   int32 eval_type = 3;
   bool thread_safe = 4;
+}
+
+// A session-registered WebAssembly UDF (Rust, JavaScript or any language
+// compiled to a module), by name and registration version. The plan never
+// carries the module; the worker resolves it through its UDF runtime.
+// feature: wasm_udf
+message WasmUdfFunction {
+  string name = 1;
+  uint64 version = 2;
+  // SHA-256 (32 bytes) of the module and its setup payload: a worker holding
+  // other code under this name and version refuses the call.
+  bytes digest = 3;
 }
 
 // A Spark type.

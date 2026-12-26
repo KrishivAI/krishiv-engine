@@ -1,0 +1,26 @@
+[package]
+name = "krishiv-ext-guest"
+description = "Write Krishiv user-defined functions in Rust and compile them to WebAssembly"
+readme = "README.md"
+keywords.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Not on a registry until the guest interface is frozen (ADR 0023).
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+arrow-array.workspace = true
+arrow-buffer.workspace = true
+arrow-ipc.workspace = true
+arrow-schema.workspace = true
+
+# The module of `krishiv-ext-wasm/tests/rust_guest.rs`.
+[[example]]
+name = "slug"
+crate-type = ["cdylib"]

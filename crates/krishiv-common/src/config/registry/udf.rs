@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The config entries of WebAssembly UDFs: the switch and the limits only an operator sets.
+
+use std::time::Duration;
+
+use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+
+/// `krishiv.udf.wasm.enabled`: whether a session may create WebAssembly functions.
+pub static UDF_WASM_ENABLED: ConfigEntry = ConfigEntry {
+    key: "krishiv.udf.wasm.enabled",
+    value_type: ValueType::Bool,
+    default: None,
+    doc: "Whether CREATE TEMPORARY FUNCTION may create functions that run as WebAssembly \
+          (LANGUAGE WASM). When not set, they are allowed except in a session of a tenant of a \
+          multi-tenant server. Needs a build with the extensions-wasm feature.",
+    scope: Scope::Cluster,
+    version_added: "0.4.0",
+    spark_alias: None,
+    settable_by: SettableBy::Startup,
+};
+
+/// `krishiv.udf.wasm.memoryLimit`: the linear memory one instance may use.
+pub static UDF_WASM_MEMORY_LIMIT: ConfigEntry = ConfigEntry {
+    key: "krishiv.udf.wasm.memoryLimit",
+    value_type: ValueType::Size,
+    default: Some(ConfigValue::Size(64 << 20)),
+    doc: "Most memory one running instance of a WebAssembly function may use. A function that \
+          needs more fails. The memory is charged to the query. Applies to functions created \
+          after the change.",
+    scope: Scope::Cluster,
+    version_added: "0.4.0",
+    spark_alias: None,
+    settable_by: SettableBy::Startup,
+};
+
+/// `krishiv.udf.wasm.batchTimeout`: the time one batch may take.
+pub static UDF_WASM_BATCH_TIMEOUT: ConfigEntry = ConfigEntry {
+    key: "krishiv.udf.wasm.batchTimeout",
+    value_type: ValueType::Duration,
+    default: Some(ConfigValue::Duration(Duration::from_secs(30))),
+    doc: "Longest time a WebAssembly function may take for one batch of rows, and for its \
+          start. A function that takes longer is stopped and the query fails.",
+    scope: Scope::Cluster,
+    version_added: "0.4.0",
+    spark_alias: None,
+    settable_by: SettableBy::Startup,
+};

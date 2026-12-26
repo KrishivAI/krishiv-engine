@@ -1132,6 +1132,14 @@ impl Decoder {
                     .ok_or_else(|| corrupt("an unknown Python UDF eval type"))?,
                 thread_safe: u.thread_safe,
             },
+            pb::function::Id::WasmUdf(u) => FunctionId::WasmUdf {
+                name: u.name.clone(),
+                version: u32::try_from(u.version)
+                    .map_err(|_| corrupt("a WebAssembly UDF version out of range"))?,
+                digest: u.digest[..]
+                    .try_into()
+                    .map_err(|_| corrupt("a WebAssembly UDF digest that is not 32 bytes"))?,
+            },
         };
         Ok(ResolvedFunction {
             id,

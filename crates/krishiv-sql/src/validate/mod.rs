@@ -364,6 +364,7 @@ impl Checker<'_> {
         match &f.body.kind {
             FunctionBodyKind::Expr(e) => self.expr(e),
             FunctionBodyKind::Query(q) => self.query(q),
+            FunctionBodyKind::Source(_) => Ok(()),
         }
     }
 
