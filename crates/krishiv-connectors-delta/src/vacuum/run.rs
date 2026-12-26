@@ -26,7 +26,8 @@ use super::own_spelling::keep_own_spelling;
 use super::retention::{self, RETENTION_PROPERTY, RetentionConf};
 use super::valid::{valid_rows_to, valid_set_within};
 use super::{
-    DeleteSet, Doomed, HiddenNames, Inventory, ListedEntry, StartInfo, delete_set, valid_set,
+    DeleteSet, Doomed, HiddenNames, Inventory, ListedEntry, Origin, StartInfo, delete_set_of,
+    valid_set,
 };
 use crate::commit::{RetryLimits, commit, latest_snapshot};
 use crate::engine::DeltaEngine;
@@ -173,7 +174,16 @@ pub async fn vacuum(
             .await?;
         // The hidden names are dropped already, by the inventory's own rule.
         let none = HiddenNames::none();
-        let set = compare(engine, &snapshot, cut, &name, sorter, entries, &none).await?;
+        let set = compare(
+            engine,
+            &snapshot,
+            cut,
+            &name,
+            sorter,
+            (Origin::Inventory, entries),
+            &none,
+        )
+        .await?;
         (set, recorded)
     } else if request.lite {
         let last = super::read_last_info(engine).await?;
@@ -190,7 +200,7 @@ pub async fn vacuum(
             cut,
             &name,
             sorter,
-            scan.entries,
+            (Origin::Listing, scan.entries),
             &HiddenNames::none(),
         )
         .await?;
@@ -202,7 +212,7 @@ pub async fn vacuum(
             cut,
             &name,
             sorter,
-            listing.take_entries(),
+            (Origin::Listing, listing.take_entries()),
             &hidden,
         )
         .await?;
@@ -255,7 +265,13 @@ pub async fn vacuum(
         Ok(())
     };
     let deleted = listing
-        .delete(engine, &set, request.delete_concurrency, before_delete)
+        .delete(
+            engine,
+            sorter,
+            &set,
+            request.delete_concurrency,
+            before_delete,
+        )
         .await;
     if logs {
         let done = deleted.as_ref().ok().map(|n| (*n, set.directories));
@@ -362,7 +378,7 @@ async fn compare(
     cut: i64,
     name: &str,
     sorter: Option<&Sorter>,
-    entries: Vec<ListedEntry>,
+    (origin, entries): (Origin, Vec<ListedEntry>),
     hidden: &HiddenNames,
 ) -> Result<DeleteSet, KrishivError> {
     let listing_bytes: usize = entries.iter().map(entry_bytes).sum();
@@ -395,7 +411,7 @@ async fn compare(
             .as_mut()
             .is_none_or(|r| r.try_grow(listing_bytes.saturating_mul(2)).is_ok());
         if fits {
-            return Ok(delete_set(entries, hidden, cut, &valid));
+            return Ok(delete_set_of(origin, entries, hidden, cut, &valid));
         }
     }
     let Some(sorter) = sorter else {
@@ -407,7 +423,7 @@ async fn compare(
     let feed_engine = engine.clone();
     let snapshot = Arc::clone(snapshot);
     let name = name.to_owned();
-    delete_set_sorted(sorter, entries, hidden, cut, move |tx, stop| {
+    delete_set_sorted(sorter, origin, entries, hidden, cut, move |tx, stop| {
         Box::pin(async move {
             feed_engine
                 .delta_blocking(move |e| valid_rows_to(e, &snapshot, cut, &name, tx, &stop))
@@ -477,13 +493,19 @@ impl Listing {
     async fn delete(
         &self,
         engine: &DeltaEngine,
+        sorter: Option<&Sorter>,
         set: &DeleteSet,
         concurrency: usize,
         before: impl Fn(&Doomed) -> Result<(), KrishivError>,
     ) -> Result<u64, KrishivError> {
         let before = &before;
         let cancel = engine.kernel_cancellation();
+        // A statement deadline cancels only the query's context, not the engine's token.
+        let query = sorter.map(Sorter::query);
         let check = move || {
+            if let Some(query) = query {
+                query.check_cancelled()?;
+            }
             if cancel.is_cancelled() {
                 Err(OperationCanceled {}.into())
             } else {
@@ -495,7 +517,7 @@ impl Listing {
             Self::Local(l) => {
                 super::run_deletes(set, concurrency, check, |d| async move {
                     before(&d)?;
-                    super::remove_local(l, d).await
+                    super::remove_local(l, set.origin, d).await
                 })
                 .await
             }

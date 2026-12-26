@@ -2,8 +2,9 @@
 //! Reading a table's changelog commit by commit for a push subscription (design S19, ADR 0018).
 //!
 //! The unit is one table commit that changed rows: its [`Position`] and its change-feed batches,
-//! in commit order. The reader pulls: it holds no commit the caller has not asked for, so a slow
-//! consumer never blocks the table's writers. A consumer resumes from the last [`Position`] it
+//! in commit order. The reader pulls one batch at a time, so a large commit is never held in
+//! memory and a slow consumer never blocks the table's writers. The position moves only when the
+//! consumer asks past a commit's last batch; a consumer resumes from the last [`Position`] it
 //! processed, so delivery is at least once.
 
 use std::fmt;
@@ -21,7 +22,7 @@ use delta_kernel::Snapshot;
 use krishiv_common::error::{ErrorClass, InternalError, KrishivError, KrishivSubscriptionExpired};
 
 use super::bounds::ChangeRange;
-use super::read::{CHANGE_COLUMNS, ChangeFeed, ENABLE_KEY, conform_columns};
+use super::read::{CHANGE_COLUMNS, ChangeBatches, ChangeFeed, ENABLE_KEY, conform_columns};
 use crate::engine::DeltaEngine;
 use crate::features::snapshot_error;
 use crate::table::hadoop_path;
@@ -84,13 +85,57 @@ pub enum Since {
     Position(Position),
 }
 
-/// One commit's changes.
-#[derive(Debug, Clone)]
-pub struct Commit {
-    /// Where to resume once these rows are processed.
-    pub position: Position,
-    /// The rows, in the change feed's columns ([`CHANGE_COLUMNS`] last).
-    pub batches: Vec<RecordBatch>,
+/// One commit's changes, read batch by batch with [`Commit::next_batch`].
+///
+/// Dropping it before the end leaves the subscription's position where it was.
+#[derive(Debug)]
+pub struct Commit<'a> {
+    subscription: &'a mut Subscription,
+    position: Position,
+    /// The batch read to find that the commit changed rows.
+    first: Option<RecordBatch>,
+    /// `None` after the last batch, and after a failed or abandoned read.
+    rows: Option<ChangeBatches>,
+    complete: bool,
+}
+
+impl Commit<'_> {
+    /// Where to resume once all of this commit's rows are processed.
+    #[must_use]
+    pub fn position(&self) -> &Position {
+        &self.position
+    }
+
+    /// The next rows, in the change feed's columns ([`CHANGE_COLUMNS`] last). `None` after the
+    /// last batch: that call moves the subscription to [`Self::position`].
+    ///
+    /// # Errors
+    /// As [`Subscription::next`]. After an error, or a call dropped before it finished, the
+    /// commit cannot be read further; the position has not moved.
+    pub async fn next_batch(&mut self) -> Result<Option<RecordBatch>, KrishivError> {
+        if let Some(batch) = self.first.take() {
+            return Ok(Some(batch));
+        }
+        if self.complete {
+            return Ok(None);
+        }
+        // Put back only on success, so a lost batch can never be acknowledged.
+        let Some(mut rows) = self.rows.take() else {
+            return Err(InternalError {
+                message: "this commit's read failed: ask the subscription for it again".to_owned(),
+            }
+            .into());
+        };
+        let batch = self.subscription.pull(&mut rows).await?;
+        if batch.is_some() {
+            self.rows = Some(rows);
+        } else {
+            self.complete = true;
+            self.subscription.at = self.position.clone();
+            self.subscription.resumed = false;
+        }
+        Ok(batch)
+    }
 }
 
 /// One consumer's cursor over one table's changelog.
@@ -196,26 +241,30 @@ impl Subscription {
     /// # Errors
     /// As [`Self::open`], and the change feed's errors. A commit the log no longer holds is
     /// `KRISHIV_SUBSCRIPTION_EXPIRED`. After an error the position has not moved.
-    pub async fn next(&mut self) -> Result<Option<Commit>, KrishivError> {
+    pub async fn next(&mut self) -> Result<Option<Commit<'_>>, KrishivError> {
         let head = head(&self.engine).await?;
         self.check(&head)?;
         let mut version = self.at.version;
         while version < head.version {
             version += 1;
-            let batches = self.read(version).await?;
+            let mut rows = self.read(version).await?;
+            let Some(first) = self.pull(&mut rows).await? else {
+                continue;
+            };
+            if self.resumed {
+                self.check_age(&first)?;
+            }
             let position = Position {
                 table_id: self.at.table_id.clone(),
                 version,
             };
-            if batches.is_empty() {
-                continue;
-            }
-            if self.resumed {
-                self.check_age(&batches)?;
-                self.resumed = false;
-            }
-            self.at = position.clone();
-            return Ok(Some(Commit { position, batches }));
+            return Ok(Some(Commit {
+                subscription: self,
+                position,
+                first: Some(first),
+                rows: Some(rows),
+                complete: false,
+            }));
         }
         self.at.version = version;
         Ok(None)
@@ -240,32 +289,41 @@ impl Subscription {
         Ok(())
     }
 
-    async fn read(&self, version: u64) -> Result<Vec<RecordBatch>, KrishivError> {
+    async fn read(&self, version: u64) -> Result<ChangeBatches, KrishivError> {
         let v = as_i64(version)?;
         let range = ChangeRange::versions(v, Some(v));
         let feed = ChangeFeed::open(self.engine.clone(), range, None)
             .await
             .map_err(|e| self.expired_if_gone(e))?;
-        let mut rows = feed.batches().await.map_err(|e| self.expired_if_gone(e))?;
-        let mut out = Vec::new();
-        while let Some(batch) = rows.next().await.map_err(|e| self.expired_if_gone(e))? {
-            if batch.num_rows() > 0 {
-                out.push(batch);
-            }
-        }
-        Ok(out)
+        feed.batches().await.map_err(|e| self.expired_if_gone(e))
     }
 
-    /// Log cleanup removed a commit the consumer has not read.
+    /// The next batch with rows.
+    async fn pull(&self, rows: &mut ChangeBatches) -> Result<Option<RecordBatch>, KrishivError> {
+        let batch = loop {
+            match rows.next().await.map_err(|e| self.expired_if_gone(e))? {
+                Some(b) if b.num_rows() == 0 => {}
+                other => break other,
+            }
+        };
+        // The read resolves the path again: the table may have been replaced meanwhile.
+        self.check(&head(&self.engine).await?)?;
+        Ok(batch)
+    }
+
+    /// Log cleanup or `VACUUM` removed a file of a commit the consumer has not read.
     fn expired_if_gone(&self, e: KrishivError) -> KrishivError {
-        if e.error_class() == ErrorClass::DeltaLogFileNotFound {
+        if matches!(
+            e.error_class(),
+            ErrorClass::DeltaLogFileNotFound | ErrorClass::FailedReadFileFileNotExist
+        ) {
             return refused(&self.name, "the log no longer holds the next commit");
         }
         e
     }
 
-    fn check_age(&self, batches: &[RecordBatch]) -> Result<(), KrishivError> {
-        let Some(committed) = batches.first().and_then(commit_micros) else {
+    fn check_age(&self, batch: &RecordBatch) -> Result<(), KrishivError> {
+        let Some(committed) = commit_micros(batch) else {
             return Err(InternalError {
                 message: format!("a change feed batch without {}", CHANGE_COLUMNS[2]),
             }

@@ -125,10 +125,18 @@ impl TableSubscription {
             }
             self.snapshot = None;
         }
-        Ok(self.inner.next().await?.map(|c| ChangeCommit {
-            position: c.position.to_string(),
+        let Some(mut commit) = self.inner.next().await? else {
+            return Ok(None);
+        };
+        let position = commit.position().to_string();
+        let mut batches = Vec::new();
+        while let Some(batch) = commit.next_batch().await? {
+            batches.push(batch);
+        }
+        Ok(Some(ChangeCommit {
+            position,
             complete: true,
-            batches: c.batches,
+            batches,
         }))
     }
 }

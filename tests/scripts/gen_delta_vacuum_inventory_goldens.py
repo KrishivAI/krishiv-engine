@@ -25,6 +25,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -208,17 +209,23 @@ def main(out: str) -> None:
     done = os.path.join(out, "done")
     os.makedirs(done, exist_ok=True)
     cases = {}
+    # A fresh root: `run` removes each case's directory, so no two runs may share one.
+    root = tempfile.mkdtemp(prefix="inv-")
     for name, case in CASES.items():
         saved = os.path.join(done, f"{name}.json")
         if not os.path.exists(saved):
-            record = run(spark, "/tmp/inv", name, case)
-            with open(saved, "w") as f:
+            record = run(spark, root, name, case)
+            # Renamed into place: a stopped run must not leave a part of a saved case.
+            with open(f"{saved}.tmp", "w") as f:
                 json.dump(record, f)
+            os.replace(f"{saved}.tmp", saved)
         with open(saved) as f:
             cases[name] = json.load(f)
-    with open(os.path.join(out, "VACUUM-INVENTORY.json"), "w") as f:
+    golden = os.path.join(out, "VACUUM-INVENTORY.json")
+    with open(f"{golden}.tmp", "w") as f:
         json.dump({"format_version": FORMAT_VERSION, "cases": cases}, f, indent=1, sort_keys=True)
         f.write("\n")
+    os.replace(f"{golden}.tmp", golden)
 
 
 if __name__ == "__main__":

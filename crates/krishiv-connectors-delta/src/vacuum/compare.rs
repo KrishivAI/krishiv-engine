@@ -51,7 +51,7 @@ use tokio::sync::mpsc;
 
 use super::valid::FEED_ROWS;
 use super::{
-    DeleteSet, Doomed, HiddenNames, ListedEntry, order_entries, parents, rank, total_size,
+    DeleteSet, Doomed, HiddenNames, ListedEntry, Origin, order_entries, parents, rank, total_size,
 };
 
 /// How often the statement's cancellation is looked at while the sorts run.
@@ -182,13 +182,14 @@ impl Stop {
 
 /// The delete set of `listing` against the valid set fed by `feed_valid` (which sends the log's
 /// actions as [`action_batch`]es, in any order, to the sender it is given), sorted and merged as
-/// the module doc says. The answer equals [`super::delete_set`]'s for the same inputs.
+/// the module doc says. The answer equals [`super::delete_set_of`]'s for the same inputs.
 ///
 /// # Errors
 /// The sorts' errors (memory, spill I/O, cancellation); `feed_valid`'s; `INTERNAL_ERROR` for an
 /// ordering fault in a sorted stream.
 pub(crate) async fn delete_set_sorted<F>(
     sorter: &Sorter,
+    origin: Origin,
     listing: Vec<ListedEntry>,
     hidden: &HiddenNames,
     cut_ms: i64,
@@ -210,7 +211,7 @@ where
     // Sort 2: the grouping rows, fed from the deduplicated sorted listing.
     let (rows_tx, rows_rx) = mpsc::channel(CHANNEL_BATCHES);
     let (rows_sorted, q2) = sorter.sort(rows_schema(), rows_rx).await?;
-    let emit = emit_rows(listed_sorted, cut_ms, rows_tx, &stop);
+    let emit = emit_rows(origin, listed_sorted, cut_ms, rows_tx, &stop);
 
     // Sort 3: the log's actions, by key and number.
     let (action_tx, action_rx) = mpsc::channel(CHANNEL_BATCHES);
@@ -286,6 +287,7 @@ where
         entries,
         directories,
         listed,
+        origin,
     })
 }
 
@@ -529,6 +531,7 @@ impl Guard<'_> {
 /// is strictly increasing, and sends each entry's grouping rows to the rows sort. Returns
 /// (`listed`, `numVacuumedDirectories`).
 pub(super) async fn emit_rows(
+    origin: Origin,
     mut sorted: SortedStream,
     cut_ms: i64,
     tx: mpsc::Sender<Result<RecordBatch, KrishivError>>,
@@ -549,12 +552,14 @@ pub(super) async fn emit_rows(
                 size: 0,
             });
         } else if entry.modified_ms < cut_ms {
-            for parent in parents(&entry.path) {
-                out.push(GroupRow {
-                    path: parent.as_ref().to_owned(),
-                    is_dir: true,
-                    size: 0,
-                });
+            if origin == Origin::Listing {
+                for parent in parents(&entry.path) {
+                    out.push(GroupRow {
+                        path: parent.as_ref().to_owned(),
+                        is_dir: true,
+                        size: 0,
+                    });
+                }
             }
             out.push(GroupRow {
                 path: entry.path.as_ref().to_owned(),

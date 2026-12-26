@@ -376,7 +376,13 @@ impl DeltaReads {
         }
         let label = name.clone().unwrap_or_else(|| hadoop_path(&root));
         let table = self.open(source, name).await?;
-        same_columns(&columns_of(&table)?, scanned, &label)
+        let columns = columns_of(&table)?;
+        // A plain read bound with a feed's columns: the query also reads the table as a feed,
+        // from where `FeedReads::record` does not look (a SQL function's body).
+        if bound_as_feed(&columns, scanned) {
+            return Err(super::table_changes::twice(&label));
+        }
+        same_columns(&columns, scanned, &label)
     }
 
     /// The columns of the table `source` reads (opening it, see [`Self::open`]).
@@ -587,6 +593,18 @@ impl DeltaReads {
 }
 
 /// The columns of `table`'s schema, nullability kept.
+/// Whether `scanned` is the log's columns `log` followed by a feed's three change columns.
+fn bound_as_feed(log: &[TableColumn], scanned: &arrow_schema::SchemaRef) -> bool {
+    const CHANGE: [&str; 3] = ["_change_type", "_commit_version", "_commit_timestamp"];
+    scanned.fields().len() == log.len() + CHANGE.len()
+        && scanned
+            .fields()
+            .iter()
+            .skip(log.len())
+            .zip(CHANGE)
+            .all(|(f, c)| f.name() == c)
+}
+
 /// `Ok` when the log's columns `log` are the analyzed ones `scanned` (names and types).
 fn same_columns(
     log: &[TableColumn],

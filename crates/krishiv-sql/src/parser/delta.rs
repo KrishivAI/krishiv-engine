@@ -117,6 +117,7 @@ fn lex(src: &str) -> Vec<Tok> {
     let n = cs.len();
     let at = |j: usize| cs.get(j).copied();
     let mut out = Vec::new();
+    let mut unclosed_comment = false;
     let mut i = 0;
     while i < n {
         let c = cs[i];
@@ -140,16 +141,21 @@ fn lex(src: &str) -> Vec<Tok> {
                 i = j;
                 continue;
             }
-            '/' if at(i + 1) == Some('*') => {
+            '/' if at(i + 1) == Some('*') && !unclosed_comment => {
                 // BRACKETED_COMMENT: '/*' .*? '*/', not nested; unclosed, `/` is UNRECOGNIZED.
                 match (i + 2..n.saturating_sub(1)).find(|&j| cs[j] == '*' && cs[j + 1] == '/') {
                     Some(j) => {
                         i = j + 2;
                         continue;
                     }
-                    None => (i + 1, Kind::Other),
+                    None => {
+                        // No `*/` after here, so none after any later `/*`: search only once.
+                        unclosed_comment = true;
+                        (i + 1, Kind::Other)
+                    }
                 }
             }
+            '/' if at(i + 1) == Some('*') => (i + 1, Kind::Other),
             '\'' | '"' => quoted(&cs, i, c).map_or((i + 1, Kind::Other), |e| (e, Kind::Str)),
             '`' => backquoted(&cs, i).map_or((i + 1, Kind::Other), |e| (e, Kind::Backquoted)),
             '(' => (i + 1, Kind::LParen),

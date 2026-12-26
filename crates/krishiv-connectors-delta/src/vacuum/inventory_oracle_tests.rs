@@ -109,7 +109,7 @@ fn rows(name: &str, base: &str, files: &BTreeSet<String>) -> Vec<Row> {
             .iter()
             .map(|p| p.strip_suffix('/').map_or_else(|| at(p), dir))
             .collect(),
-        "all_iceberg_like_names" => vec![dir("metadata"), at("metadata/f")],
+        "all_iceberg_like_names" => vec![at("metadata"), at("metadata/f")],
         "empty" => vec![],
         "null_path" => vec![stray(), Row(None, Some(7), Some(false), Some(0))],
         "null_length" => vec![Row(stray().0, None, Some(false), Some(0))],
@@ -243,6 +243,15 @@ fn divergence(name: &str) -> Option<(Value, &'static str, &'static str)> {
     })
 }
 
+/// `parameters` with every value as text: the kernel writes a map of strings (`"false"`) where
+/// delta-spark writes the JSON value (`false`).
+fn as_text(parameters: &Value) -> Value {
+    let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+    parameters.as_object().map_or(Value::Null, |p| {
+        p.iter().map(|(k, v)| (k.clone(), json!(text(v)))).collect()
+    })
+}
+
 /// The metrics and parameters a case's two commits are compared by.
 fn commits(infos: &[Value]) -> Vec<Value> {
     infos
@@ -250,7 +259,7 @@ fn commits(infos: &[Value]) -> Vec<Value> {
         .map(|i| {
             json!({
                 "operation": i["operation"],
-                "operationParameters": i["operationParameters"],
+                "operationParameters": as_text(&i["operationParameters"]),
                 "operationMetrics": i["operationMetrics"],
             })
         })
@@ -318,7 +327,8 @@ fn check(name: &str, golden: &Value) -> Vec<String> {
         return bad;
     }
     same("removed", json!(gone), golden["removed"].clone());
-    same("commits", json!(infos), golden["commits"].clone());
+    let want = commits(golden["commits"].as_array().unwrap());
+    same("commits", json!(infos), json!(want));
     same(
         "_last_vacuum_info",
         last_info(&f),

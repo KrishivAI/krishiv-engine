@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use arrow_array::cast::AsArray as _;
+use arrow_array::types::Int32Type;
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::{BoxFuture, PolicyVersion};
@@ -123,10 +124,7 @@ fn vacuum_deletes_what_the_log_dropped_and_keeps_the_rest() {
     // Within the table's retention nothing goes.
     let root = paths(&s, "VACUUM t").unwrap();
     assert_eq!(root.len(), 1, "{root:?}");
-    assert!(
-        root[0].starts_with("file:/") && root[0].ends_with("/t"),
-        "{root:?}"
-    );
+    assert_eq!(root[0], format!("file:{}", dir.display()));
     assert_eq!(files(&dir), before);
 
     no_retention_check(&s);
@@ -144,12 +142,11 @@ fn vacuum_deletes_what_the_log_dropped_and_keeps_the_rest() {
 
     let rows =
         block_on(async { s.sql("SELECT id FROM t").await.unwrap().collect().await }).unwrap();
-    assert_eq!(
-        rows.iter()
-            .map(arrow_array::RecordBatch::num_rows)
-            .sum::<usize>(),
-        1
-    );
+    let ids: Vec<i32> = rows
+        .iter()
+        .flat_map(|b| b.column(0).as_primitive::<Int32Type>().values().to_vec())
+        .collect();
+    assert_eq!(ids, [2]);
 }
 
 #[test]

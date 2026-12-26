@@ -171,7 +171,10 @@ pub fn read_from(
             break;
         };
         out.push(commit);
-        version += 1;
+        let Some(next) = version.checked_add(1) else {
+            break;
+        };
+        version = next;
     }
     Ok(out)
 }
@@ -203,7 +206,10 @@ pub(crate) fn walk(
     while out.commits.len() < max {
         if let Some(commit) = read_one(engine, version, table)? {
             out.commits.push(commit);
-            version += 1;
+            let Some(next) = version.checked_add(1) else {
+                break;
+            };
+            version = next;
             continue;
         }
         let Some(next) = next_commit(engine, version, table)? else {
@@ -212,7 +218,10 @@ pub(crate) fn walk(
         // It may have been written between the read and the listing.
         if let Some(commit) = read_one(engine, version, table)? {
             out.commits.push(commit);
-            version += 1;
+            let Some(next) = version.checked_add(1) else {
+                break;
+            };
+            version = next;
             continue;
         }
         out.missing.get_or_insert(version);
