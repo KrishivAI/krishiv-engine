@@ -5,7 +5,7 @@ description: "Read and write MCAP robot logs (ROS 2, Foxglove): the message enve
 # MCAP (preview)
 
 **Source (read): yes. Sink (write): yes, message rows or struct columns as Protobuf.** Batch only. Every wheel, binary and image. **Preview:** the format name and every
-option below are a Krishiv extension, since Spark has no MCAP source, and they may change before the format is stable.
+option below are a Krishiv extension, since Apache Spark has no MCAP source, and they may change before the format is stable.
 
 [MCAP](https://mcap.dev/spec) is the container format ROS 2 and Foxglove use for robot logs. A file holds schemas, channels
 (each with a topic; several channels may share one) and messages, usually in `zstd` or `lz4` compressed chunks, and an optional summary section at the end that
