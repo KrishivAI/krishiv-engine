@@ -27,7 +27,7 @@ spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").s
 | `ALTER TABLE` that adds a `NOT NULL` or `VARIANT` column, or a column default; `SET LOCATION` | no: refused |
 | `ALTER TABLE ... REPLACE COLUMNS`, `ADD` / `DROP` / `REPLACE PARTITION FIELD`, `WRITE [LOCALLY] ORDERED BY`, `WRITE UNORDERED`, `WRITE DISTRIBUTED BY PARTITION`, `SET` / `DROP IDENTIFIER FIELDS` | yes, with `option.write = true`: only the table's metadata changes; files already written keep their partition spec and their order; on a Glue or Hive catalog, a second time transform of the same column (`hours(ts)` beside `days(ts)`) and dropping an identity partition field of a format version 1 table are refused; read-only: `KRISHIV_UNSUPPORTED_FEATURE` |
 | Several columns in one `ALTER COLUMN` (`ALTER COLUMN a TYPE bigint, b COMMENT 'x'`, Spark 4.0 and later) | yes, with `option.write = true`: all of them in one commit, or none; a syntax error with Spark 3.5's grammar |
-| `MERGE INTO` | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
+| `MERGE INTO` | yes, with `option.write = true`: copy-on-write, and an append when it has only `WHEN NOT MATCHED` clauses; duplicate source rows are treated as Spark treats them (`MERGE_CARDINALITY_VIOLATION`). A table with `write.merge.mode = merge-on-read` and a format version 3 table: refused with `KRISHIV_UNSUPPORTED_FEATURE`, a `MERGE` with only `WHEN NOT MATCHED` clauses too, until `MERGE` writes deletion vectors and row lineage |
 | `USE lake.ns` | yes: bare names then resolve in that namespace |
 | Time travel (a read option that chooses a snapshot) | refused, never ignored: Spark's `versionAsOf` and `timestampAsOf` with `UNSUPPORTED_FEATURE.TIME_TRAVEL`; Iceberg's `snapshot-id`, `as-of-timestamp`, `branch` and `tag` with `KRISHIV_UNSUPPORTED_FEATURE`, naming the option |
 | Streaming | no |
@@ -36,4 +36,5 @@ spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").s
 come from the [object store](object-stores.md) settings (`storage = allowed-prefixes`), or are the ones the catalog
 returns (`storage = vended`).
 
-**Limits.** To write an Iceberg table use Spark, or write Delta or Parquet from Krishiv.
+**Limits.** Krishiv does not create Iceberg tables or replace part of one: use Spark for the forms the table above
+marks as refused.
