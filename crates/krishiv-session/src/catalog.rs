@@ -69,6 +69,7 @@ pub(crate) use self::view_checks::{check_view_cycle, session_view_name};
 use self::file_tables::{FileScanOf, reference_key};
 pub(crate) use self::scans::reads_source;
 pub(crate) use self::scans::reads_stored_table;
+pub(crate) use self::scans::scan_sources;
 pub(crate) use self::scans::scans_more_than_once;
 #[cfg(feature = "delta")]
 pub(crate) use self::scans::{reads_delta_root, reads_files_at};
@@ -122,6 +123,9 @@ pub(crate) enum TempTable {
     Provider {
         columns: Vec<TableColumn>,
         table: Arc<dyn TableProvider>,
+        /// A scan runs code a user registered (a Python data source): refused in a session that
+        /// runs built-in functions only.
+        user_code: bool,
     },
     /// A read by path, with the columns inferred when the view was created.
     Files {
@@ -571,6 +575,23 @@ impl QueryCatalog {
             .unwrap_or_else(PoisonError::into_inner)
             .values()
             .any(|t| matches!(&**t, TempTable::Files { .. }))
+    }
+
+    /// Whether this query loaded a table whose scan runs code a user registered.
+    pub(crate) fn loaded_user_code(&self) -> bool {
+        self.loaded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .any(|t| {
+                matches!(
+                    &**t,
+                    TempTable::Provider {
+                        user_code: true,
+                        ..
+                    }
+                )
+            })
     }
 
     /// Whether a physical plan decided a scan against this catalog. Each
@@ -1736,9 +1757,14 @@ fn own_handle(table: &Arc<TempTable>) -> Arc<TempTable> {
             columns: columns.clone(),
             table: Arc::clone(table),
         }),
-        TempTable::Provider { columns, table } => Arc::new(TempTable::Provider {
+        TempTable::Provider {
+            columns,
+            table,
+            user_code,
+        } => Arc::new(TempTable::Provider {
             columns: columns.clone(),
             table: Arc::clone(table),
+            user_code: *user_code,
         }),
         _ => Arc::clone(table),
     }
