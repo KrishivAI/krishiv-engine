@@ -156,3 +156,15 @@ fn forgotten_writes_leave_nothing() {
     assert!(overlay.is_empty());
     assert_eq!(overlay.held_bytes(), 0);
 }
+
+#[test]
+fn a_point_lookup_tells_a_waiting_delete_from_no_write() {
+    let mut overlay = Overlay::default();
+    overlay.put(b("a"), Bytes::from_static(b"1"));
+    overlay.delete(b("d"));
+    assert_eq!(overlay.get(&b("a")), Some(Some(&Bytes::from_static(b"1"))));
+    assert_eq!(overlay.get(&b("d")), Some(None));
+    assert_eq!(overlay.get(&b("x")), None);
+    overlay.forget(&b("d"));
+    assert_eq!(overlay.get(&b("d")), None);
+}

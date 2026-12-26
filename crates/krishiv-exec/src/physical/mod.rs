@@ -89,9 +89,11 @@ pub use splits::{
     partitions_of, plan_file_partitions,
 };
 pub use stream::{
-    DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan,
-    StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey,
-    StreamJoinRange, StreamJoinSide, StreamJoinTime, StreamJoinType, StreamSymmetricJoinPlan,
+    DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDedupKey, StreamDedupKind,
+    StreamDedupPlan, StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
+    StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange,
+    StreamJoinSide, StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamSymmetricJoinPlan,
+    StreamTopNOutput, StreamTopNPlan, StreamWindowOutput, StreamWindowPlan,
 };
 
 use crate::aggregate::{AggregateExpr, AggregateOutput};
@@ -823,6 +825,14 @@ pub enum PhysNode {
     StreamRecomputeGroups(StreamAggregatePlan),
     /// The join of two append-only streams (`stream_join_v1`).
     StreamSymmetricJoin(Box<StreamSymmetricJoinPlan>),
+    /// The first row of each key of an append-only stream (`stream_dedup_v1`).
+    StreamDedup(StreamDedupPlan),
+    /// The first rows of an append-only stream over the query's life (`stream_limit_v1`).
+    StreamLimit(StreamLimitPlan),
+    /// The top rows of each partition of a stream (`stream_topn_v1`).
+    StreamTopN(StreamTopNPlan),
+    /// Window functions over the partitions of a stream (`stream_window_v1`).
+    StreamWindow(StreamWindowPlan),
 }
 
 /// The bounds on a [`PhysNode::UnionLoop`], decided at planning from the

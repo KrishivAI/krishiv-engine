@@ -23,26 +23,17 @@ use arrow_array::{
     Array as _, ArrayRef, BooleanArray, Int64Array, RecordBatch, StructArray,
     TimestampMicrosecondArray,
 };
-use arrow_schema::{DataType as ArrowType, Field, Schema, SchemaRef, TimeUnit};
-use futures::StreamExt as _;
-use krishiv_common::config::Config;
+use arrow_schema::{Field, SchemaRef};
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind, stream_targets};
 use krishiv_exec::physical::{
     OperatorId, PhysNode, RangeNode, StreamJoinBound, StreamJoinColumn, StreamJoinEnd,
     StreamJoinKey, StreamJoinPredicates, StreamJoinRange, StreamJoinSide, StreamJoinTime,
-    StreamJoinType, StreamSymmetricJoinPlan, WorkerContext,
+    StreamJoinType, StreamSymmetricJoinPlan,
 };
-use krishiv_exec::planner::{DefaultPlanner, MemoryTables, PhysicalPlanner as _, PlanningContext};
 use krishiv_exec::testing::standalone_task_context;
-use krishiv_exec::{
-    ExecConfig, Executor, FnPredicate, LocalState, OperatorOutput, Predicate, QueryContext,
-    QueryRunner, Scheduler as _, TokioClock, TokioExecutor, WorkloadClass,
-};
+use krishiv_exec::{FnPredicate, LocalState, OperatorOutput, Predicate};
 use krishiv_kernels::hash::routing::key_group_range;
-use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
-use krishiv_plan::analyzer::testing::context;
-use krishiv_plan::analyzer::{Analyzer as _, DefaultAnalyzer, MemoryCatalog, ResolutionConf};
-use krishiv_plan::{AttrId, SourceId};
+use krishiv_plan::AttrId;
 use krishiv_state::{MemoryBackend, StateSnapshot};
 use krishiv_stream::join::lower::{JoinState, join_spec};
 use krishiv_stream::join::symmetric::SymmetricJoin;
@@ -51,42 +42,13 @@ use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochContext, EpochId, QueryId, TaskId, WatermarkView};
 
-/// One second, in microseconds.
-const S: i64 = 1_000_000;
-/// The event time the schedules start at.
-const START: i64 = 1_700_000_000 * S;
-const NO_WATERMARK: i64 = i64::MIN;
+mod stream_oracle;
+use stream_oracle::{NO_WATERMARK, Rng, S, START, batch_of, run_batch, timestamp};
+
 /// The id of the side that is NULL.
 const NONE: i64 = -1;
 const BUCKET_MS: &str = "krishiv.stream.join.stateBucketMs";
 const SEEDS: u64 = 24;
-
-/// `SplitMix64`.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    /// In `0..n`.
-    fn below(&mut self, n: i64) -> i64 {
-        i64::try_from(self.next() % u64::try_from(n).unwrap()).unwrap()
-    }
-
-    /// True `percent` times in a hundred.
-    fn chance(&mut self, percent: i64) -> bool {
-        self.below(100) < percent
-    }
-
-    fn pick<T: Copy>(&mut self, of: &[T]) -> T {
-        of[usize::try_from(self.below(i64::try_from(of.len()).unwrap())).unwrap()]
-    }
-}
 
 /// The time condition, next to `l.k = r.k`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -429,17 +391,6 @@ fn id_is_no_multiple_of(n: i64) -> Arc<dyn Predicate> {
     }))
 }
 
-fn timestamp() -> ArrowType {
-    ArrowType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()))
-}
-
-fn batch_of(columns: Vec<ArrayRef>) -> Batch {
-    let fields = columns.iter().enumerate();
-    let fields = fields.map(|(i, c)| Field::new(format!("c{i}"), c.data_type().clone(), true));
-    let schema = Schema::new(fields.collect::<Vec<_>>());
-    Batch::new(RecordBatch::try_new(Arc::new(schema), columns).unwrap())
-}
-
 /// The columns `k`, `t` and `id`, and the flat columns the exchange in front of the join hashes.
 fn batches(on: On, rows: &[Row]) -> (Batch, Batch) {
     let key: ArrayRef = Arc::new(rows.iter().map(|r| r.key).collect::<Int64Array>());
@@ -555,7 +506,7 @@ impl Task {
                 EmitStep::Done(snapshots) => return snapshots,
                 EmitStep::Batch(batch) => self.take(&batch),
                 EmitStep::Continue => {}
-                EmitStep::NeedMemory => panic!("the pool has no limit"),
+                EmitStep::NeedMemory { .. } => panic!("the pool has no limit"),
             }
         }
     }
@@ -651,48 +602,6 @@ async fn run_stream(schedule: &Schedule, rng: &mut Rng) -> (Vec<(i64, i64)>, usi
         committed.sort_unstable();
         return (committed, restores);
     }
-}
-
-async fn run_batch(sql: &str) -> Vec<(i64, i64)> {
-    let conf = ResolutionConf {
-        ansi: true,
-        ..Default::default()
-    };
-    let context = context(MemoryCatalog::default(), conf);
-    let options = krishiv_sql::ParserOptions::default();
-    let plan = krishiv_sql::parse_and_lower(sql, &options, SourceId(0)).unwrap();
-    let plan = DefaultAnalyzer.analyze(&plan, &context).await.unwrap().plan;
-    let plan = krishiv_optimizer::optimize(&plan).unwrap();
-    let tables = Arc::new(MemoryTables::new());
-    let planning = PlanningContext::new(Arc::clone(&tables) as _, Arc::new(Config::new()));
-    let plan = DefaultPlanner.plan(&plan, &planning).unwrap();
-    let executor: Arc<dyn Executor> = TokioExecutor::deterministic(1).unwrap();
-    let pool: Arc<dyn MemoryPool> =
-        TreePool::with_clock(&MemoryConfig::default(), Arc::new(TokioClock));
-    let query = QueryContext::new(
-        krishiv_exec::QueryId(1),
-        WorkloadClass::Interactive,
-        ExecConfig {
-            seed: Some(1),
-            ..Default::default()
-        },
-        pool.child("q", None),
-    );
-    let worker = WorkerContext::new(tables as _);
-    let runner = QueryRunner::new(executor);
-    let mut stream = runner
-        .submit(plan, worker, Arc::clone(&query))
-        .await
-        .unwrap();
-    let mut pairs = Vec::new();
-    while let Some(batch) = stream.next().await {
-        let (batch, _) = batch.unwrap().into_parts();
-        let [l, r] = [0, 1].map(|c| batch.column(c).as_primitive::<Int64Type>());
-        pairs.extend(l.values().iter().copied().zip(r.values().iter().copied()));
-    }
-    drop(stream);
-    query.finished().await;
-    pairs
 }
 
 /// The rows of `of` that `other` lacks, of two sorted lists.

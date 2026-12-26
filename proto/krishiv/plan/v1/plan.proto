@@ -227,6 +227,14 @@ message Node {
     StreamAggregateNode stream_recompute_groups = 42;
     // feature: stream_join_v1
     StreamSymmetricJoinNode stream_symmetric_join = 43;
+    // feature: stream_dedup_v1
+    StreamDedupNode stream_dedup = 44;
+    // feature: stream_limit_v1
+    StreamLimitNode stream_limit = 45;
+    // feature: stream_topn_v1
+    StreamTopNNode stream_top_n = 46;
+    // feature: stream_window_v1
+    StreamWindowNode stream_window = 48;
   }
 }
 
@@ -525,6 +533,106 @@ message StreamSymmetricJoinNode {
   }
   // Conjuncts over the left columns, then the right columns.
   Residual residual = 8;
+}
+
+// feature: stream_dedup_v1
+// One column of a stream deduplication's key: an input column, or a field of a struct column (a window's start or end).
+message StreamDedupKey {
+  uint64 column = 1;
+  optional uint64 field = 2;
+  DataType data_type = 3;
+}
+
+// feature: stream_dedup_v1
+// The event time of a stream deduplication's input.
+message StreamDedupTime {
+  uint64 column = 1;
+  // The column is a window (`struct<start, end>`), whose end is the event time.
+  bool window = 2;
+}
+
+// feature: stream_dedup_v1
+// `dropDuplicates` or `dropDuplicatesWithinWatermark` of an append-only stream (0.4 P4-T032).
+message StreamDedupNode {
+  // The stateful operator's stable id in its query (at least 1).
+  uint32 operator_id = 1;
+  uint32 input = 2;
+  // At least one.
+  repeated StreamDedupKey keys = 3;
+  // Absent: the input has no watermark, so no row is late.
+  StreamDedupTime time = 4;
+  // Present: `dropDuplicatesWithinWatermark` with this watermark delay (at least 0), which needs `time`.
+  optional sint64 within_watermark_us = 5;
+}
+
+// feature: stream_limit_v1
+// `LIMIT n` of an append-only stream: the first rows to arrive over the query's life (0.4 P4-T034).
+message StreamLimitNode {
+  // The stateful operator's stable id in its query (at least 1).
+  uint32 operator_id = 1;
+  uint32 input = 2;
+  uint64 limit = 3;
+}
+
+// feature: stream_topn_v1
+// What a stream top-N emits at a barrier.
+enum StreamTopNOutput {
+  STREAM_TOP_N_OUTPUT_UNSPECIFIED = 0;
+  // The changes since the last barrier, as weighted rows.
+  STREAM_TOP_N_OUTPUT_CHANGELOG = 1;
+  // Every partition's rows, whole.
+  STREAM_TOP_N_OUTPUT_COMPLETE = 2;
+  // A partition's rows once, when the watermark closes it.
+  STREAM_TOP_N_OUTPUT_APPEND = 3;
+}
+
+// feature: stream_topn_v1
+// The rows of each partition of a stream whose rank is at most `limit` (0.4 P4-T034).
+message StreamTopNNode {
+  // The stateful operator's stable id in its query (at least 1).
+  uint32 operator_id = 1;
+  uint32 input = 2;
+  // Empty: the whole input is one partition.
+  repeated StreamDedupKey partition_by = 3;
+  // At least one.
+  repeated SortKey order_by = 4;
+  RankLikeFunction function = 5;
+  // At least 1.
+  uint64 limit = 6;
+  // The input may take rows back. Needs `time`.
+  bool retracts = 7;
+  // The partition column whose event time closes a partition. Absent: no partition closes.
+  StreamDedupTime time = 8;
+  StreamTopNOutput output = 9;
+}
+
+// feature: stream_window_v1
+// What a stream window emits at a barrier.
+enum StreamWindowOutput {
+  STREAM_WINDOW_OUTPUT_UNSPECIFIED = 0;
+  // The changes since the last barrier, as weighted rows.
+  STREAM_WINDOW_OUTPUT_CHANGELOG = 1;
+  // A partition's rows once, when the watermark closes it.
+  STREAM_WINDOW_OUTPUT_APPEND = 2;
+}
+
+// feature: stream_window_v1
+// Window functions over the partitions of a stream (0.4 P4-T034): the input's columns, then one per function.
+message StreamWindowNode {
+  // The stateful operator's stable id in its query (at least 1).
+  uint32 operator_id = 1;
+  uint32 input = 2;
+  // At least the column of `time`.
+  repeated StreamDedupKey partition_by = 3;
+  // Empty if the functions need no order.
+  repeated SortKey order_by = 4;
+  // At least one.
+  repeated WindowFunctionPlan functions = 5;
+  // The input may take rows back.
+  bool retracts = 6;
+  // The partition column whose event time closes a partition. Required.
+  StreamDedupTime time = 7;
+  StreamWindowOutput output = 8;
 }
 
 // feature: observe

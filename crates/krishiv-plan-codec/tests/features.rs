@@ -170,6 +170,16 @@ fn the_header_lists_exactly_the_features_in_use() {
     assert_eq!(message("spark_version").features, ["spark_version"]);
     assert_eq!(message("stream_exchange").features, ["stream_exchange"]);
     assert_eq!(message("stream_join_time").features, ["stream_join_v1"]);
+    assert_eq!(message("stream_dedup_within").features, ["stream_dedup_v1"]);
+    assert_eq!(message("stream_limit").features, ["stream_limit_v1"]);
+    assert_eq!(message("stream_topn_append").features, ["stream_topn_v1"]);
+    for name in ["stream_window_changes", "stream_window_append"] {
+        assert_eq!(
+            message(name).features,
+            ["stream_window_v1", "window"],
+            "{name}"
+        );
+    }
     assert_eq!(
         message("stream_exchange_global").features,
         ["stream_exchange"]
@@ -871,18 +881,23 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
     );
     // A reader without `stream_exchange` refuses a stream plan's exchange
     // and its source (batch instantiation would refuse them anyway), and one
-    // without `stream_join_v1` a stream join.
-    for (name, feature) in [
-        ("stream_exchange", "stream_exchange"),
-        ("stream_exchange_source", "stream_exchange"),
-        ("stream_join_window", "stream_join_v1"),
+    // without `stream_join_v1` a stream join, and without `stream_dedup_v1` a stream deduplication; the same for a
+    // stream limit, a stream top-N and a stream window, whose functions also need `window`.
+    for (name, features) in [
+        ("stream_exchange", &["stream_exchange"][..]),
+        ("stream_exchange_source", &["stream_exchange"][..]),
+        ("stream_join_window", &["stream_join_v1"][..]),
+        ("stream_dedup_window", &["stream_dedup_v1"][..]),
+        ("stream_limit", &["stream_limit_v1"][..]),
+        ("stream_topn_changes", &["stream_topn_v1"][..]),
+        ("stream_window_changes", &["stream_window_v1", "window"][..]),
     ] {
         let bytes = encode(&cases().into_iter().find(|(n, _)| n == name).unwrap().1).unwrap();
         let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
         assert_eq!(
             err,
             CodecError::UnsupportedFeatures {
-                missing: vec![feature.to_owned()]
+                missing: features.iter().map(|f| (*f).to_owned()).collect()
             },
             "{name}"
         );
@@ -3086,6 +3101,10 @@ fn ivm_node(m: &mut pb::PhysicalPlan) -> &mut pb::node::Kind {
                 pb::node::Kind::StreamDeltaScan(_)
                     | pb::node::Kind::StreamDeltaJoin(_)
                     | pb::node::Kind::StreamSymmetricJoin(_)
+                    | pb::node::Kind::StreamDedup(_)
+                    | pb::node::Kind::StreamLimit(_)
+                    | pb::node::Kind::StreamTopN(_)
+                    | pb::node::Kind::StreamWindow(_)
                     | pb::node::Kind::StreamIncAggregate(_)
                     | pb::node::Kind::StreamDistinct(_)
                     | pb::node::Kind::StreamRecomputeGroups(_)
@@ -3399,6 +3418,173 @@ fn malformed_stream_joins_are_refused() {
         },
         "a stream join's time bound without a side",
     );
+}
+
+/// A stream deduplication no operator can run is refused both ways, by the same rule: no key, or within the watermark
+/// without an event time or with a negative delay.
+#[test]
+fn malformed_stream_dedups_are_refused() {
+    use krishiv_exec::physical::{StreamDedupKind, StreamDedupPlan};
+    type Wire = pb::StreamDedupNode;
+    let wire = |name: &str, change: fn(&mut Wire), expected: &str| {
+        let e = corrupted(name, |k| match k {
+            pb::node::Kind::StreamDedup(d) => change(d),
+            other => panic!("not a stream deduplication: {other:?}"),
+        });
+        assert_eq!(e, CodecError::Corrupt(expected.to_owned()));
+    };
+    let plan = |change: fn(&mut StreamDedupPlan), expected: &str| {
+        let mut d = inventory::stream_dedup_within();
+        change(&mut d);
+        let e = encode(&plan_of(PhysNode::StreamDedup(d))).unwrap_err();
+        assert_eq!(e, CodecError::Unsupported(expected.to_owned()));
+    };
+
+    let no_key = "a stream deduplication without a key";
+    wire("stream_dedup_window", |d| d.keys.clear(), no_key);
+    wire("stream_dedup_within", |d| d.keys.clear(), no_key);
+    plan(|d| d.keys.clear(), no_key);
+
+    let no_time = "a deduplication within the watermark without an event time";
+    wire("stream_dedup_within", |d| d.time = None, no_time);
+    plan(|d| d.time = None, no_time);
+
+    let negative = "a deduplication within the watermark with a negative delay";
+    wire(
+        "stream_dedup_within",
+        |d| d.within_watermark_us = Some(-1),
+        negative,
+    );
+    plan(
+        |d| d.kind = StreamDedupKind::WithinWatermark { delay_us: -1 },
+        negative,
+    );
+
+    wire(
+        "stream_dedup_window",
+        |d| d.operator_id = 0,
+        "a stream operator with id 0",
+    );
+}
+
+/// A stream top-N no operator can run is refused both ways, by the same rule, and a stream limit needs an operator id.
+#[test]
+fn malformed_stream_limits_and_top_ns_are_refused() {
+    use krishiv_exec::physical::{StreamTopNOutput, StreamTopNPlan};
+    type Wire = pb::StreamTopNNode;
+    let wire = |name: &str, change: fn(&mut Wire), expected: &str| {
+        let e = corrupted(name, |k| match k {
+            pb::node::Kind::StreamTopN(t) => change(t),
+            other => panic!("not a stream top-N: {other:?}"),
+        });
+        assert_eq!(e, CodecError::Corrupt(expected.to_owned()));
+    };
+    let plan = |change: fn(&mut StreamTopNPlan), expected: &str| {
+        let mut t = inventory::stream_topn();
+        change(&mut t);
+        let e = encode(&plan_of(PhysNode::StreamTopN(t))).unwrap_err();
+        assert_eq!(e, CodecError::Unsupported(expected.to_owned()));
+    };
+
+    let no_rows = "a stream top-N of no rows";
+    wire("stream_topn_global", |t| t.limit = 0, no_rows);
+    plan(|t| t.limit = 0, no_rows);
+
+    let no_order = "a stream top-N without an order";
+    wire("stream_topn_global", |t| t.order_by.clear(), no_order);
+    plan(|t| t.order_by.clear(), no_order);
+
+    let unbounded = "a stream top-N over input that takes rows back, without an event time";
+    wire("stream_topn_changes", |t| t.time = None, unbounded);
+    plan(|t| t.time = None, unbounded);
+
+    let never_closes = "a stream top-N in append mode without an event time";
+    wire("stream_topn_append", |t| t.time = None, never_closes);
+    plan(
+        |t| {
+            t.retracts = false;
+            t.time = None;
+            t.output = StreamTopNOutput::Append;
+        },
+        never_closes,
+    );
+
+    let outside = "a stream top-N whose event time is not a partition column";
+    wire("stream_topn_append", |t| t.partition_by.clear(), outside);
+    plan(|t| t.partition_by.truncate(1), outside);
+
+    let no_id = "a stream operator with id 0";
+    wire("stream_topn_append", |t| t.operator_id = 0, no_id);
+    let e = corrupted("stream_limit", |k| match k {
+        pb::node::Kind::StreamLimit(l) => l.operator_id = 0,
+        other => panic!("not a stream limit: {other:?}"),
+    });
+    assert_eq!(e, CodecError::Corrupt(no_id.to_owned()));
+
+    for (change, expected) in [
+        (
+            (|t| t.output = 0) as fn(&mut Wire),
+            "an unknown stream top-N output",
+        ),
+        (|t| t.output = 99, "an unknown stream top-N output"),
+        (|t| t.function = 0, "an unknown rank-like function"),
+    ] {
+        let e = corrupted("stream_topn_append", |k| match k {
+            pb::node::Kind::StreamTopN(t) => change(t),
+            other => panic!("not a stream top-N: {other:?}"),
+        });
+        assert_eq!(e, CodecError::Corrupt(expected.to_owned()));
+    }
+}
+
+#[test]
+fn malformed_stream_windows_are_refused() {
+    use krishiv_exec::physical::StreamWindowPlan;
+    type Wire = pb::StreamWindowNode;
+    type OnWire = fn(&mut Wire);
+    type InPlan = fn(&mut StreamWindowPlan);
+    let wire = |change: OnWire| {
+        corrupted("stream_window_changes", |k| match k {
+            pb::node::Kind::StreamWindow(w) => change(w),
+            other => panic!("not a stream window: {other:?}"),
+        })
+    };
+    let plan = |change: InPlan| {
+        let mut w = inventory::stream_window();
+        change(&mut w);
+        encode(&plan_of(PhysNode::StreamWindow(w))).unwrap_err()
+    };
+    let cases: [(OnWire, InPlan, &str); 3] = [
+        (
+            |w| w.functions.clear(),
+            |w| w.functions.clear(),
+            "a stream window without a function",
+        ),
+        (
+            |w| w.time = None,
+            |w| w.time = None,
+            "a stream window without an event time",
+        ),
+        (
+            |w| w.partition_by.clear(),
+            |w| w.partition_by.clear(),
+            "a stream window whose event time is not a partition column",
+        ),
+    ];
+    for (on_wire, in_plan, expected) in cases {
+        assert_eq!(wire(on_wire), CodecError::Corrupt(expected.to_owned()));
+        assert_eq!(plan(in_plan), CodecError::Unsupported(expected.to_owned()));
+    }
+    assert_eq!(
+        wire(|w| w.operator_id = 0),
+        CodecError::Corrupt("a stream operator with id 0".to_owned())
+    );
+    for change in [(|w| w.output = 0) as OnWire, |w| w.output = 99] {
+        assert_eq!(
+            wire(change),
+            CodecError::Corrupt("an unknown stream window output".to_owned())
+        );
+    }
 }
 
 /// A row-id scan never reaches a change feed: encoding refuses it, and so does decoding one written by hand.

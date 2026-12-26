@@ -212,8 +212,8 @@ pub static STREAM_JOIN_STATE_BUCKET_MS: ConfigEntry = ConfigEntry {
           is behind the watermark, so a wider bucket keeps rows longer and a narrower one makes \
           an input row read more buckets. Unset: a quarter of the join's time interval, at least \
           one second. A query restarted from a checkpoint keeps the width its state was written \
-          with. Joins on a window ignore it: their bucket is the window. Nothing reads it yet: \
-          it takes effect when stream-stream joins can be planned (0.4 S13).",
+          with. Joins on a window ignore it: their bucket is the window. SQL and \
+          DataFrame queries cannot plan a stream-stream join yet, so it has no effect on them so far.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.4.0",

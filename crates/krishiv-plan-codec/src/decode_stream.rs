@@ -1,20 +1,50 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The stream nodes of an incremental plan from their wire forms (feature `ivm_v1`, 0.4 M1 design §8) and of a stream join
-//! (`stream_join_v1`), checked on
-//! decode (kept out of `decode.rs`, which is near the file-size cap).
+//! The stream nodes from their wire forms, checked on decode: an incremental plan (feature `ivm_v1`, 0.4 M1 design
+//! §8), a stream join (`stream_join_v1`), a stream deduplication (`stream_dedup_v1`), a stream limit
+//! (`stream_limit_v1`), a stream top-N (`stream_topn_v1`) and a stream window (`stream_window_v1`). Kept out of
+//! `decode.rs`, which is near the file-size cap.
 
 use krishiv_exec::aggregate::AggregateOutput;
 use krishiv_exec::physical::{
-    AggregatePlan, DeltaJoinInput, OperatorId, PhysNode, StreamAggregatePlan, StreamDeltaJoinPlan,
-    StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd,
-    StreamJoinKey, StreamJoinRange, StreamJoinSide, StreamJoinTime, StreamJoinType,
-    StreamSymmetricJoinPlan,
+    AggregatePlan, DeltaJoinInput, OperatorId, PhysNode, StreamAggregatePlan, StreamDedupKey,
+    StreamDedupKind, StreamDedupPlan, StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan,
+    StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey,
+    StreamJoinRange, StreamJoinSide, StreamJoinTime, StreamJoinType, StreamLimitPlan,
+    StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan, StreamWindowOutput,
+    StreamWindowPlan,
 };
 use krishiv_plan::TableVersion;
 
-use crate::decode::{Decoder, aggregate, enum_map, required, spark_type, usizes};
+use crate::decode::{
+    Decoder, aggregate, enum_map, rank_like, required, sort_keys, spark_type, usizes,
+    window_function,
+};
 use crate::error::{Result, corrupt};
 use crate::proto as pb;
+
+/// The key columns of a stream deduplication, or the partition columns of a stream top-N.
+fn stream_keys(keys: &[pb::StreamDedupKey]) -> Result<Vec<StreamDedupKey>> {
+    keys.iter()
+        .map(|k| {
+            let data_type = required(&k.data_type, "a stream key's type")?;
+            Ok(StreamDedupKey {
+                column: position(k.column)?,
+                field: k.field.map(position).transpose()?,
+                data_type: spark_type(data_type)?,
+            })
+        })
+        .collect()
+}
+
+fn stream_time(time: Option<&pb::StreamDedupTime>) -> Result<Option<StreamDedupTime>> {
+    time.map(|t| {
+        Ok(StreamDedupTime {
+            column: position(t.column)?,
+            window: t.window,
+        })
+    })
+    .transpose()
+}
 
 /// The batch-only setting of a stream aggregate's [`AggregatePlan`], if it has one: partial output, unique keys
 /// (a change stream repeats a key in its retraction) or a sorted-runs key. None means anything to the incremental or
@@ -134,6 +164,81 @@ impl Decoder {
             keys: usizes(&d.keys)?,
             args: usizes(&d.args)?,
         }))
+    }
+
+    /// A stream deduplication ([`StreamDedupPlan::fault`] says which are corrupt).
+    pub(crate) fn stream_dedup(&mut self, d: &pb::StreamDedupNode) -> Result<PhysNode> {
+        let plan = StreamDedupPlan {
+            operator_id: operator_id(d.operator_id)?,
+            input: self.boxed(d.input)?,
+            keys: stream_keys(&d.keys)?,
+            time: stream_time(d.time.as_ref())?,
+            kind: match d.within_watermark_us {
+                None => StreamDedupKind::Keys,
+                Some(delay_us) => StreamDedupKind::WithinWatermark { delay_us },
+            },
+        };
+        if let Some(fault) = plan.fault() {
+            return Err(corrupt(fault));
+        }
+        Ok(PhysNode::StreamDedup(plan))
+    }
+
+    /// A stream limit.
+    pub(crate) fn stream_limit(&mut self, l: &pb::StreamLimitNode) -> Result<PhysNode> {
+        Ok(PhysNode::StreamLimit(StreamLimitPlan {
+            operator_id: operator_id(l.operator_id)?,
+            input: self.boxed(l.input)?,
+            limit: l.limit,
+        }))
+    }
+
+    /// A stream top-N ([`StreamTopNPlan::fault`] says which are corrupt).
+    pub(crate) fn stream_top_n(&mut self, t: &pb::StreamTopNNode) -> Result<PhysNode> {
+        let plan = StreamTopNPlan {
+            operator_id: operator_id(t.operator_id)?,
+            input: self.boxed(t.input)?,
+            partition_by: stream_keys(&t.partition_by)?,
+            order_by: sort_keys(&t.order_by)?,
+            function: rank_like(t.function)?,
+            limit: t.limit,
+            retracts: t.retracts,
+            time: stream_time(t.time.as_ref())?,
+            output: enum_map!(pb::StreamTopNOutput, t.output, "stream top-N output", {
+                Changelog => StreamTopNOutput::Changelog,
+                Complete => StreamTopNOutput::Complete,
+                Append => StreamTopNOutput::Append,
+            })?,
+        };
+        if let Some(fault) = plan.fault() {
+            return Err(corrupt(fault));
+        }
+        Ok(PhysNode::StreamTopN(plan))
+    }
+
+    /// A stream window ([`StreamWindowPlan::fault`] says which are corrupt).
+    pub(crate) fn stream_window(&mut self, w: &pb::StreamWindowNode) -> Result<PhysNode> {
+        let plan = StreamWindowPlan {
+            operator_id: operator_id(w.operator_id)?,
+            input: self.boxed(w.input)?,
+            partition_by: stream_keys(&w.partition_by)?,
+            order_by: sort_keys(&w.order_by)?,
+            functions: w
+                .functions
+                .iter()
+                .map(window_function)
+                .collect::<Result<_>>()?,
+            retracts: w.retracts,
+            time: stream_time(w.time.as_ref())?,
+            output: enum_map!(pb::StreamWindowOutput, w.output, "stream window output", {
+                Changelog => StreamWindowOutput::Changelog,
+                Append => StreamWindowOutput::Append,
+            })?,
+        };
+        if let Some(fault) = plan.fault() {
+            return Err(corrupt(fault));
+        }
+        Ok(PhysNode::StreamWindow(plan))
     }
 
     /// A stream join ([`StreamSymmetricJoinPlan::fault`] says which are corrupt).

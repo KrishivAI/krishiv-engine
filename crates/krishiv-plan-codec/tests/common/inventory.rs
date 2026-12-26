@@ -20,9 +20,11 @@ use krishiv_exec::physical::{
     SubqueryValueKind, TableWriteRequest, WritePlan,
 };
 use krishiv_exec::physical::{
-    DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan,
-    StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey,
-    StreamJoinRange, StreamJoinSide, StreamJoinTime, StreamJoinType, StreamSymmetricJoinPlan,
+    DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDedupKey, StreamDedupKind,
+    StreamDedupPlan, StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
+    StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange,
+    StreamJoinSide, StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamSymmetricJoinPlan,
+    StreamTopNOutput, StreamTopNPlan, StreamWindowOutput, StreamWindowPlan,
 };
 use krishiv_exec::planner::{
     ExplainNode, Isolation, ReadContext, ReadFiles, RowLevelOperation, RowLevelWrite, TableBase,
@@ -1094,6 +1096,132 @@ pub(crate) fn stream_join_unbounded(join_type: StreamJoinType) -> StreamSymmetri
     join
 }
 
+/// A stream deduplication by a long column and a window, whose end is the event time.
+pub(crate) fn stream_dedup() -> StreamDedupPlan {
+    let key = |column, field, data_type| StreamDedupKey {
+        column,
+        field,
+        data_type,
+    };
+    StreamDedupPlan {
+        operator_id: OperatorId(7),
+        input: boxed(scan()),
+        keys: vec![
+            key(0, None, DataType::Long),
+            key(1, Some(0), DataType::Timestamp),
+            key(1, Some(1), DataType::Timestamp),
+        ],
+        time: Some(StreamDedupTime {
+            column: 1,
+            window: true,
+        }),
+        kind: StreamDedupKind::Keys,
+    }
+}
+
+/// A stream deduplication within a watermark of ten seconds.
+pub(crate) fn stream_dedup_within() -> StreamDedupPlan {
+    let mut dedup = stream_dedup();
+    dedup.keys.truncate(1);
+    dedup.time = Some(StreamDedupTime {
+        column: 2,
+        window: false,
+    });
+    dedup.kind = StreamDedupKind::WithinWatermark {
+        delay_us: 10_000_000,
+    };
+    dedup
+}
+
+/// A stream deduplication without a watermark: its state is unbounded.
+pub(crate) fn stream_dedup_unbounded() -> StreamDedupPlan {
+    let mut dedup = stream_dedup();
+    dedup.keys.truncate(1);
+    dedup.time = None;
+    dedup
+}
+
+/// A stream limit.
+pub(crate) fn stream_limit() -> StreamLimitPlan {
+    StreamLimitPlan {
+        operator_id: OperatorId(8),
+        input: boxed(scan()),
+        limit: 5,
+    }
+}
+
+/// A stream top-N by `rank` over changes, per long column and window, whose end closes the partition.
+pub(crate) fn stream_topn() -> StreamTopNPlan {
+    let dedup = stream_dedup();
+    StreamTopNPlan {
+        operator_id: OperatorId(9),
+        input: dedup.input,
+        partition_by: dedup.keys,
+        order_by: vec![SortKey::desc(2), SortKey::asc(0)],
+        function: RankLike::Rank,
+        limit: 10,
+        retracts: true,
+        time: dedup.time,
+        output: StreamTopNOutput::Changelog,
+    }
+}
+
+/// A stream top-N in append mode, by `dense_rank`.
+pub(crate) fn stream_topn_append() -> StreamTopNPlan {
+    let mut topn = stream_topn();
+    topn.function = RankLike::DenseRank;
+    topn.retracts = false;
+    topn.output = StreamTopNOutput::Append;
+    topn
+}
+
+/// A stream top-N of the whole input: `ORDER BY … LIMIT 3` in complete mode.
+pub(crate) fn stream_topn_global() -> StreamTopNPlan {
+    let mut topn = stream_topn_append();
+    topn.function = RankLike::RowNumber;
+    topn.partition_by.clear();
+    topn.time = None;
+    topn.limit = 3;
+    topn.output = StreamTopNOutput::Complete;
+    topn
+}
+
+fn stream_window_functions() -> Vec<WindowFunctionPlan> {
+    let running = WindowFrame::running(FrameUnits::Rows);
+    vec![
+        window_function(WindowFunction::RowNumber, running, "rn"),
+        window_function(
+            WindowFunction::Aggregate(aggregate_exprs()[2].clone()),
+            running,
+            "total",
+        ),
+    ]
+}
+
+/// A running aggregate and a `row_number` over changes, per long column and window, whose end closes the partition.
+pub(crate) fn stream_window() -> StreamWindowPlan {
+    let topn = stream_topn();
+    StreamWindowPlan {
+        operator_id: OperatorId(10),
+        input: topn.input,
+        partition_by: topn.partition_by,
+        order_by: topn.order_by,
+        functions: stream_window_functions(),
+        retracts: true,
+        time: topn.time,
+        output: StreamWindowOutput::Changelog,
+    }
+}
+
+/// A stream window in append mode, without an order.
+pub(crate) fn stream_window_append() -> StreamWindowPlan {
+    let mut window = stream_window();
+    window.order_by.clear();
+    window.retracts = false;
+    window.output = StreamWindowOutput::Append;
+    window
+}
+
 /// A three-input delta join (two change feeds and a table) on a two-column key, one key null-safe, with a residual.
 pub(crate) fn delta_join() -> StreamDeltaJoinPlan {
     let feed = |from| {
@@ -1691,6 +1819,33 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             })),
         ),
         ("ivm_delta_join", PhysNode::StreamDeltaJoin(delta_join())),
+        ("stream_dedup_window", PhysNode::StreamDedup(stream_dedup())),
+        (
+            "stream_dedup_within",
+            PhysNode::StreamDedup(stream_dedup_within()),
+        ),
+        (
+            "stream_dedup_unbounded",
+            PhysNode::StreamDedup(stream_dedup_unbounded()),
+        ),
+        ("stream_limit", PhysNode::StreamLimit(stream_limit())),
+        ("stream_topn_changes", PhysNode::StreamTopN(stream_topn())),
+        (
+            "stream_topn_append",
+            PhysNode::StreamTopN(stream_topn_append()),
+        ),
+        (
+            "stream_topn_global",
+            PhysNode::StreamTopN(stream_topn_global()),
+        ),
+        (
+            "stream_window_changes",
+            PhysNode::StreamWindow(stream_window()),
+        ),
+        (
+            "stream_window_append",
+            PhysNode::StreamWindow(stream_window_append()),
+        ),
         (
             "stream_join_time",
             PhysNode::StreamSymmetricJoin(Box::new(stream_join())),
