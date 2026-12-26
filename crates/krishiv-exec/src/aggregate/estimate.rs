@@ -51,7 +51,12 @@ pub(crate) fn aggregate_estimate(
     let mut by_rows = 0u64;
     for (i, a) in core.spec.aggregates.iter().enumerate() {
         let width = input.arg_widths.get(i).copied().unwrap_or(0);
-        let state = core.accumulator(a)?.group_bytes();
+        // An estimate must not run a UDF's factory; its state has no
+        // known size anyway.
+        let state = match a.function {
+            AggregateFunction::Udf(_) => 0,
+            _ => core.accumulator(a)?.group_bytes(),
+        };
         group += state;
         if keeps_values(a) {
             by_rows = by_rows.saturating_add(input.rows.saturating_mul(width as u64));
