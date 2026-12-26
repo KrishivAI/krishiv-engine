@@ -453,6 +453,12 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_KINESIS_CLIENT_ERROR" : {
+    "message" : [
+      "The Kinesis client could not <operation>: <reason>. Check the options of the stream and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_LOOKUP_JOIN_UNSUPPORTED" : {
     "message" : [
       "The LOOKUP hint on the join with <relation> cannot be a lookup join:"
@@ -850,6 +856,12 @@
       "The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_STREAM_SOURCE_DATA_LOSS" : {
+    "message" : [
+      "Some data of the <format> split <split> may have been lost: the query needs <wanted>, but <available>. To continue with the data that is left, set the option `failOnDataLoss` to `false`."
+    ],
+    "sqlState" : "22000"
   },
   "KRISHIV_STREAM_STATE_ANCESTRY_LIMIT" : {
     "message" : [

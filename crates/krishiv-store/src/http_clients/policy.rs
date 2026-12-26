@@ -470,7 +470,33 @@ impl PolicyConnector {
         allow_http: bool,
         user_agent: &str,
     ) -> object_store::Result<reqwest::Client> {
-        let options = ClientOptions::new()
+        self.service_client(ClientOptions::new(), timeout, allow_http, user_agent)
+    }
+
+    /// [`Self::catalog_client`] for a service that streams its answer over HTTP/2: over `https` it
+    /// offers HTTP/2 and HTTP/1.1 and the server chooses (object_store's default, which
+    /// `catalog_client` keeps, offers HTTP/1.1 only); plain `http` stays HTTP/1.1.
+    ///
+    /// # Errors
+    /// As [`HttpConnector::connect`].
+    pub fn http2_client(
+        &self,
+        timeout: Duration,
+        allow_http: bool,
+        user_agent: &str,
+    ) -> object_store::Result<reqwest::Client> {
+        let options = ClientOptions::new().with_allow_http2();
+        self.service_client(options, timeout, allow_http, user_agent)
+    }
+
+    fn service_client(
+        &self,
+        options: ClientOptions,
+        timeout: Duration,
+        allow_http: bool,
+        user_agent: &str,
+    ) -> object_store::Result<reqwest::Client> {
+        let options = options
             .with_timeout(timeout)
             .with_connect_timeout(timeout)
             .with_allow_http(allow_http)
