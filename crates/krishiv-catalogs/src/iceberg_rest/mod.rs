@@ -34,6 +34,8 @@ pub(crate) mod vended;
 #[doc(hidden)]
 pub mod fuzz_entry;
 
+#[cfg(feature = "session")]
+pub(crate) use client::Ddl;
 pub use client::{ACT_AS_USER, CommitFailure, CommitReply, RestClient, Snapshots};
 pub use config::{ONELAKE_URI, RestAuth, RestConfig, RestLimits, TokenSource};
 pub use delegated::{DelegationLimits, RestCaller, SubjectToken};

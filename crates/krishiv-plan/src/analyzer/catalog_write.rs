@@ -68,6 +68,15 @@ impl TableInfo {
 /// The calls that change a catalog. Every successful change bumps
 /// [`Catalog::epoch`]; a call that fails changes nothing.
 pub trait CatalogWrite: Catalog {
+    /// Whether tables created here keep `NOT NULL` at every level whatever `USING` says, as a
+    /// Spark V2 catalog (Iceberg's) does. A catalog of file-source tables drops it.
+    ///
+    /// # Errors
+    ///
+    /// When the catalog cannot be opened.
+    fn keeps_not_null(&self) -> Result<bool, KrishivError> {
+        Ok(false)
+    }
     /// Creates the namespace `namespace`.
     ///
     /// # Errors

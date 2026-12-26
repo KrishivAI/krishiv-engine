@@ -69,9 +69,14 @@ table of the catalog is read-only: `INSERT`, `DELETE`, `UPDATE` and `MERGE` are 
 `saveAsTable` write through the catalog, and `DELETE` and `UPDATE` rewrite the data files they touch (copy-on-write).
 A `DELETE` whose condition selects whole data files (by partition or by column statistics) removes them without
 rewriting anything, as Spark does. `USE lake.ns` makes `ns` the current namespace, so bare names resolve there. Not
-yet available: `INSERT ... PARTITION`, a dynamic partition overwrite, `REPLACE WHERE`, a multi-table insert, `CREATE
-TABLE ... USING iceberg`, a writer's create, replace or overwrite, and `MERGE INTO` an Iceberg table (refused with
-`KRISHIV_UNSUPPORTED_FEATURE`). Use Spark for those, or write the table as Delta or Parquet.
+yet available: `INSERT ... PARTITION`, a dynamic partition overwrite, `REPLACE WHERE`, a multi-table insert, a writer's
+create, replace or overwrite, and `MERGE INTO` an Iceberg table (refused with `KRISHIV_UNSUPPORTED_FEATURE`). Use Spark
+for those, or write the table as Delta or Parquet.
+
+On an Iceberg REST catalog, `option.write` also allows `CREATE`, `ALTER` and `DROP SCHEMA`, `CREATE TABLE` and `DROP
+TABLE`. `CREATE TABLE` takes columns, `COMMENT`, `TBLPROPERTIES`, `LOCATION`, `PARTITIONED BY` column names and `IF NOT
+EXISTS`; partition transforms, column comments and column defaults are refused. `DROP SCHEMA` drops only an empty
+schema, with or without `CASCADE`, as Iceberg's Spark catalog does.
 
 ## Declare a catalog
 
@@ -185,8 +190,13 @@ CALL lake.system.remove_orphan_files(table => 'sales.orders', dry_run => true);
 | `rewrite_data_files` | `strategy`, `sort_order`, `options`, `where`, `branch` | `branch`, and `zorder(...)` or `hilbert(...)` in `sort_order` |
 | `rewrite_manifests` | `use_caching`, `spec_id`, `sort_by` | none |
 | `remove_orphan_files` | `older_than`, `location`, `dry_run`, `max_concurrent_deletes`, `file_list_view`, `equal_schemes`, `equal_authorities`, `prefix_mismatch_mode`, `prefix_listing`, `stream_results` | `file_list_view`, `prefix_listing => true` |
+| `rollback_to_snapshot` | `snapshot_id` | none |
+| `rollback_to_timestamp` | `timestamp` | none |
+| `set_current_snapshot` | `snapshot_id`, `ref` | none |
+| `fast_forward` | `branch`, `to` | none |
+| `ancestors_of` | `snapshot_id` | none |
 
-Spark's other procedures (`rollback_to_snapshot`, `add_files`, `register_table` and the rest) are not offered: a `CALL`
+Spark's other procedures (`add_files`, `register_table` and the rest) are not offered: a `CALL`
 to one fails with Spark's `FAILED_TO_LOAD_ROUTINE`, and a catalog that is not declared with `MISSING_CATALOG_ABILITY.PROCEDURES`. A bad argument fails with `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT`, a table that does
 not exist with `KRISHIV_ICEBERG_PROCEDURE_TABLE_NOT_FOUND`, and `expire_snapshots` and `remove_orphan_files` on a table whose `gc.enabled` property is false with
 `KRISHIV_ICEBERG_PROCEDURE_GC_DISABLED`; see the [error classes](../reference/errors/krishiv.md).

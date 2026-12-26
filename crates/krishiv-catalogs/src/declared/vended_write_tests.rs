@@ -492,3 +492,27 @@ fn a_refused_write_key_fails_dml_before_any_file_is_read() {
     assert_eq!(posts(&server), 0);
     assert_eq!(ids(&s), vec![1, 2, 3], "the table still reads");
 }
+
+/// A write that would put a file outside the vended prefix is refused by name: nothing is written there and
+/// nothing is committed (EN-S5).
+#[test]
+fn a_write_outside_the_vended_prefix_fails_clearly() {
+    let s3 = serve_s3();
+    let mut table = s3_table(&s3);
+    table.metadata["properties"]["write.data.path"] = "s3://bucket/elsewhere".into();
+    let server = catalog(&s3, &table, Grants::Write, "{}");
+    let s = session(&server, &s3);
+    s3.clear_seen();
+    let e = call(&s, "INSERT INTO lake.db.t SELECT * FROM lake.db.t");
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivCatalogLocationRefused,
+        "{e}"
+    );
+    assert!(
+        s3.objects().iter().all(|o| !o.contains("elsewhere")),
+        "{:?}",
+        s3.objects()
+    );
+    assert_eq!(posts(&server), 0);
+}

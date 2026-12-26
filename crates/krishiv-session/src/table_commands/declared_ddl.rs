@@ -1,19 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `CREATE|DROP SCHEMA` and `CREATE|DROP TABLE` in a declared catalog (U2 / UC-8 step 3, design
+//! `CREATE|ALTER|DROP SCHEMA` and `CREATE|DROP TABLE` in a declared catalog (U2 / UC-8 step 3, design
 //! `0.4-unity-uc8-ddl`): the statement's name has a declared catalog as its first part (or the
 //! catalog is current, for a table), and the catalog's write half ([`CatalogWrite`]) makes the
 //! change under the session's principal. A catalog without `option.write` refuses by name.
 //!
-//! Not here, refused by name: `CREATE OR REPLACE`, a CTAS, `CREATE TABLE LIKE`, `ALTER` and
-//! `RENAME` (the catalog refuses them), `TEMPORARY`, and the clauses a catalog table cannot hold.
+//! Not here, refused by name: `CREATE OR REPLACE`, a CTAS, `CREATE TABLE LIKE`, `ALTER TABLE`
+//! and `RENAME` (the catalog refuses them), `TEMPORARY`, and the clauses a catalog table cannot hold.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
-use krishiv_plan::analyzer::{Catalog, CreateMode, NamespaceInfo, TableColumn, TableIdent};
-use krishiv_sql::ast::{CreateNamespace, CreateTable, DropBehavior, DropNamespace, DropTable};
+use krishiv_plan::analyzer::{
+    Catalog, CreateMode, NamespaceChange, NamespaceInfo, TableColumn, TableIdent,
+};
+use krishiv_sql::ast::{
+    AlterNamespace, AlterNamespaceAction, CreateNamespace, CreateTable, DropBehavior,
+    DropNamespace, DropTable, TableElement,
+};
 
+use super::assign::names_match;
 use super::{options_of, unsupported};
 use crate::catalog::CATALOG;
 use crate::dataframe::DataFrame;
@@ -71,6 +77,43 @@ impl Session {
             Err(e) if n.if_not_exists && e.error_class().name() == "SCHEMA_ALREADY_EXISTS" => {}
             Err(e) => return Err(e),
         }
+        Ok(Some(self.empty_frame().await?))
+    }
+
+    /// `ALTER SCHEMA ... SET PROPERTIES | SET LOCATION` and `COMMENT ON SCHEMA` in a declared
+    /// catalog; `None` when the name is not one. As Spark's v2 commands, each is a property change.
+    pub(crate) async fn declared_alter_namespace(
+        &self,
+        a: &AlterNamespace,
+        original: &str,
+    ) -> Result<Option<DataFrame>, KrishivError> {
+        let Some((catalog, canonical, namespace)) = self.declared_namespace_target(&a.name)? else {
+            return Ok(None);
+        };
+        let set = |key: &str, value: String| NamespaceChange::SetProperty {
+            key: key.to_owned(),
+            value,
+        };
+        let changes: Vec<NamespaceChange> = match &a.action {
+            AlterNamespaceAction::SetProperties(properties) => options_of(properties, original)
+                .into_iter()
+                .map(|(key, value)| NamespaceChange::SetProperty { key, value })
+                .collect(),
+            AlterNamespaceAction::SetLocation(l) => vec![set("location", l.clone())],
+            // `IS NULL` is an empty comment, as Spark's parser reads it.
+            AlterNamespaceAction::SetComment(c) => {
+                vec![set("comment", c.clone().unwrap_or_default())]
+            }
+            _ => {
+                return Err(unsupported(
+                    "this ALTER SCHEMA action on a declared catalog",
+                ));
+            }
+        };
+        let Some(write) = catalog.as_write() else {
+            return Err(refused(&canonical, "ALTER SCHEMA"));
+        };
+        write.alter_namespace(&namespace, &changes).await?;
         Ok(Some(self.empty_frame().await?))
     }
 
@@ -149,7 +192,7 @@ impl Session {
             return Err(unsupported("partition column types in CREATE TABLE"));
         }
         // Registering a Delta table writes no `_delta_log`, so a later read or write of it would fail: refused until
-        // the initial commit is written (Spark's DeltaCatalog does). File sources drop NOT NULL, as Spark does.
+        // the initial commit is written (Spark's DeltaCatalog does). The catalog decides about NOT NULL below.
         let provider = match &t.using {
             Some(using) => using
                 .parts
@@ -165,8 +208,15 @@ impl Session {
                 "CREATE TABLE USING delta in a declared catalog (the Delta log is not written yet)",
             ));
         }
+        // An Iceberg catalog (V2) keeps `NOT NULL` at every level, whatever `USING` says; a catalog of file-source
+        // tables drops it, as Spark does.
+        let keeps_not_null = write.keeps_not_null()?;
+        let not_null = t.elements.iter().filter_map(|e| match e {
+            TableElement::Column(def) => Some(def.not_null),
+            _ => None,
+        });
         let mut columns: Vec<TableColumn> = Vec::new();
-        for c in self.columns_of(t, original)? {
+        for (c, not_null) in self.columns_of(t, original)?.into_iter().zip(not_null) {
             if c.default.is_some() || c.comment.is_some() {
                 return Err(unsupported(
                     "column DEFAULT and COMMENT in a declared catalog",
@@ -175,8 +225,12 @@ impl Session {
             columns.push(TableColumn {
                 name: c.name,
                 // A file source's schema is nullable at every level, as Spark's `asNullable` makes it.
-                data_type: c.data_type.as_nullable(),
-                nullable: c.nullable,
+                data_type: if keeps_not_null {
+                    c.data_type
+                } else {
+                    c.data_type.as_nullable()
+                },
+                nullable: !(keeps_not_null && not_null),
                 char_varchar: c.char_varchar,
             });
         }
@@ -186,7 +240,17 @@ impl Session {
         info.comment.clone_from(&t.comment);
         info.location.clone_from(&t.location);
         info.properties = properties;
-        info.partition_columns = partitions;
+        // A partition column is named under the session's case rule; the catalog matches exactly.
+        let case_sensitive = env.analysis.conf.case_sensitive;
+        info.partition_columns = partitions
+            .into_iter()
+            .map(|p| {
+                info.columns
+                    .iter()
+                    .find(|c| names_match(&c.name, &p, case_sensitive))
+                    .map_or(p, |c| c.name.clone())
+            })
+            .collect();
         let mode = if t.if_not_exists {
             CreateMode::IgnoreIfExists
         } else {

@@ -21,15 +21,23 @@ spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").s
 | Schema evolution by field id, name mapping for files without ids | yes |
 | `INSERT INTO`, `INSERT OVERWRITE` (whole table), `insertInto`, `writeTo(...).append()`, append-mode `saveAsTable` | yes, on a catalog declared with `option.write = true`; without it every table is read-only and a write is refused with `UNSUPPORTED_FEATURE.TABLE_OPERATION` (the log names the option) |
 | `INSERT ... PARTITION`, dynamic partition overwrite, `REPLACE WHERE`, a multi-table insert | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
-| `CREATE TABLE ... USING iceberg`, `REPLACE`, a writer's create, replace or overwrite | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
+| `CREATE TABLE` (columns), `DROP TABLE`, schema DDL | yes, with `option.write = true`: see [Schemas and tables](iceberg-rest-catalog.md#schemas-and-tables) |
+| `REPLACE TABLE`, a writer's create, replace or overwrite | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
 | `DELETE`, `UPDATE` | yes, with `option.write = true`: copy-on-write; a `DELETE` whose condition selects whole data files removes them without rewriting; read-only: `UNSUPPORTED_FEATURE.TABLE_OPERATION` |
 | `MERGE INTO` | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
 | `USE lake.ns` | yes: bare names then resolve in that namespace |
 | Time travel (a read option that chooses a snapshot) | refused, never ignored: Spark's `versionAsOf` and `timestampAsOf` with `UNSUPPORTED_FEATURE.TIME_TRAVEL`; Iceberg's `snapshot-id`, `as-of-timestamp`, `branch` and `tag` with `KRISHIV_UNSUPPORTED_FEATURE`, naming the option |
 | Streaming | no |
 
+**Safe writes.** A table file the engine writes is created only if no object has its name (`If-None-Match: *`): a manifest, a
+manifest list and a statistics file always, a data file when it is small enough to be sent in one request. A data file sent as a
+multipart upload, and every file on a store without conditional creation, is written without that condition. A file that
+was written but not committed and then could not be deleted is logged as a warning and does not fail the statement.
+On a catalog with `storage = vended`, a write outside the prefixes the catalog vended is refused with
+`KRISHIV_CATALOG_LOCATION_REFUSED`.
+
 **Auth and options.** All of it is on the catalog declaration: see [Iceberg REST catalog](iceberg-rest-catalog.md). Storage credentials
 come from the [object store](object-stores.md) settings (`storage = allowed-prefixes`), or are the ones the catalog
 returns (`storage = vended`).
 
-**Limits.** To write an Iceberg table use Spark, or write Delta or Parquet from Krishiv.
+**Limits.** For a write the table above marks as refused, use Spark.

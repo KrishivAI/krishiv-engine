@@ -68,6 +68,15 @@ async fn storage_reads_and_writes_through_krishiv_io() {
         requests(&sched) - before
     );
 
+    // A table file is never replaced.
+    let again = io.new_output(&loc).unwrap();
+    let e = again
+        .write(bytes::Bytes::from_static(b"other"))
+        .await
+        .unwrap_err();
+    assert!(e.message().contains("TASK_WRITE_FAILED"), "{e}");
+    io.delete(&loc).await.unwrap();
+
     let mut w = io.new_output(&loc).unwrap().writer().await.unwrap();
     w.write(bytes::Bytes::from_static(b"xy")).await.unwrap();
     w.write(bytes::Bytes::from_static(b"z")).await.unwrap();

@@ -2,6 +2,7 @@
 //! The server console's Sessions and Workload pages over a real runtime: `SessionSource` lists the sessions
 //! of every client and the resource groups, and ends a session as an operator's kill.
 #![cfg(feature = "session")]
+#![recursion_limit = "256"]
 #![expect(
     clippy::unwrap_used,
     reason = "integration-test helpers are outside #[test] fns"

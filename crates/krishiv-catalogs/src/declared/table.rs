@@ -57,7 +57,8 @@ use krishiv_plan::analyzer::{
 use krishiv_plan::procedure::Procedure;
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogStorage};
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CatalogCaller, DeclaredTable, IdentityKey, LoadedDeclared, ScanInputs,
+    CallerCatalog, CallerWrite, CatalogCaller, DeclaredTable, IdentityKey, LoadedDeclared,
+    ScanInputs,
 };
 
 use super::vended::{
@@ -120,6 +121,9 @@ struct Loaded {
     /// The answer's vended credentials (`storage = vended` only; module docs of `vended.rs`).
     vended: Option<Arc<VendedAnswer>>,
 }
+
+mod create;
+mod ddl;
 
 /// A `loadTable` cache key: the identity, the namespace and the table as asked.
 type Key = (IdentityKey, Vec<String>, String);
@@ -406,6 +410,10 @@ fn named_store_endpoint(t: &LoadedTable) -> Option<String> {
 }
 
 impl CallerCatalog for RestCatalog {
+    fn as_write(&self) -> Option<&dyn CallerWrite> {
+        self.writes.then_some(self)
+    }
+
     fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
     }

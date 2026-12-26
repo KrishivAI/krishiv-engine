@@ -376,6 +376,8 @@ pub use unity::UnityFactory;
 mod act_as_tests;
 #[cfg(test)]
 mod call_tests;
+#[cfg(test)]
+mod ddl_tests;
 #[cfg(all(test, any(feature = "unity-session", feature = "hive-session")))]
 mod delta_test_tables;
 #[cfg(test)]
@@ -384,6 +386,8 @@ mod dml_tests;
 mod glue_tests;
 #[cfg(all(test, feature = "hive-session"))]
 mod hive_tests;
+#[cfg(test)]
+mod interop_tests;
 #[cfg(all(test, any(feature = "hive-session", feature = "glue-session")))]
 mod metastore_test_tables;
 #[cfg(test)]

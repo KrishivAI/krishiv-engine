@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use krishiv_common::error::KrishivError;
 use krishiv_exec::SourceFilter;
 use krishiv_plan::ARROW_TABLE_PREFIX;
-use krishiv_session::{PlannedRead, Session, SourcePlanner};
+use krishiv_session::{PlannedRead, Session, SessionBuilder, SourcePlanner};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -106,11 +106,13 @@ impl PySession {
 /// one, so it stays configuration, listed with the unknown-key warning as before. Without a
 /// declaration the session is built as before, on a private runtime; with one it runs on a runtime
 /// of its own, so it has a result cache of its own rather than the process-wide one (ADR 0037 §6).
-fn build_session(config: Vec<(String, String)>) -> Result<Session, KrishivError> {
+pub(crate) fn build_session(
+    builder: SessionBuilder,
+    config: Vec<(String, String)>,
+) -> Result<Session, KrishivError> {
     use krishiv_session::catalog_decl::DeclMode;
     use krishiv_session::catalog_registry::CatalogSetup;
 
-    let builder = Session::builder().source("krishiv-python");
     if !config.iter().any(|(k, _)| declares(k)) {
         return config
             .into_iter()
@@ -173,7 +175,11 @@ impl PySession {
     #[new]
     #[pyo3(signature = (config=None))]
     fn new(py: Python<'_>, config: Option<Vec<(String, String)>>) -> PyResult<Self> {
-        let inner = build_session(config.unwrap_or_default()).map_err(|e| to_py(py, &e))?;
+        let inner = build_session(
+            Session::builder().source("krishiv-python"),
+            config.unwrap_or_default(),
+        )
+        .map_err(|e| to_py(py, &e))?;
         let live = std::sync::Arc::new(inner.clone());
         crate::errors::register_session(&live);
         let session = Self {

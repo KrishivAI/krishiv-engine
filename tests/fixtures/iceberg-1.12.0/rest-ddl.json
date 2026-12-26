@@ -1,0 +1,601 @@
+[
+ {
+  "sql": "CREATE NAMESPACE r.db",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ },
+ {
+  "sql": "CREATE NAMESPACE r.db",
+  "ok": false,
+  "error": {
+   "class": "SCHEMA_ALREADY_EXISTS",
+   "sqlstate": "42P06",
+   "parameters": {
+    "schemaName": "`db`"
+   },
+   "message": "[SCHEMA_ALREADY_EXISTS] Cannot create schema `db` because it already exists.",
+   "java_class": null
+  }
+ },
+ {
+  "sql": "CREATE NAMESPACE IF NOT EXISTS r.db",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ },
+ {
+  "sql": "CREATE NAMESPACE r.props COMMENT 'c' WITH DBPROPERTIES ('k'='v')",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ },
+ {
+  "sql": "DESCRIBE NAMESPACE EXTENDED r.props",
+  "schema": [
+   [
+    "info_name",
+    "string",
+    false
+   ],
+   [
+    "info_value",
+    "string",
+    true
+   ]
+  ],
+  "rows": [
+   [
+    "Catalog Name",
+    "r"
+   ],
+   [
+    "Namespace Name",
+    "props"
+   ],
+   [
+    "Comment",
+    "c"
+   ],
+   [
+    "Location",
+    "$WAREHOUSE/props"
+   ],
+   [
+    "Owner",
+    "krishiv"
+   ],
+   [
+    "Properties",
+    "((k,v))"
+   ]
+  ],
+  "ok": true
+ },
+ {
+  "sql": "ALTER NAMESPACE r.props SET PROPERTIES ('k'='v2', 'n'='1')",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ },
+ {
+  "sql": "DESCRIBE NAMESPACE EXTENDED r.props",
+  "schema": [
+   [
+    "info_name",
+    "string",
+    false
+   ],
+   [
+    "info_value",
+    "string",
+    true
+   ]
+  ],
+  "rows": [
+   [
+    "Catalog Name",
+    "r"
+   ],
+   [
+    "Namespace Name",
+    "props"
+   ],
+   [
+    "Comment",
+    "c"
+   ],
+   [
+    "Location",
+    "$WAREHOUSE/props"
+   ],
+   [
+    "Owner",
+    "krishiv"
+   ],
+   [
+    "Properties",
+    "((k,v2), (n,1))"
+   ]
+  ],
+  "ok": true
+ },
+ {
+  "sql": "ALTER NAMESPACE r.props UNSET PROPERTIES ('n')",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ },
+ {
+  "sql": "ALTER NAMESPACE r.missing SET PROPERTIES ('k'='v')",
+  "ok": false,
+  "error": {
+   "class": "SCHEMA_NOT_FOUND",
+   "sqlstate": "42704",
+   "parameters": {
+    "schemaName": "`missing`"
+   },
+   "message": "[SCHEMA_NOT_FOUND] The schema `missing` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+   "java_class": null
+  }
+ },
+ {
+  "sql": "SHOW NAMESPACES IN r",
+  "schema": [
+   [
+    "namespace",
+    "string",
+    false
+   ]
+  ],
+  "rows": [
+   [
+    "db"
+   ],
+   [
+    "props"
+   ]
+  ],
+  "ok": true
+ },
+ {
+  "sql": "CREATE TABLE r.db.t (id BIGINT NOT NULL COMMENT 'key', d DATE, s STRING) USING iceberg PARTITIONED BY (days(d)) COMMENT 'tc' TBLPROPERTIES ('k'='v')",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ },
+ {
+  "sql": "CREATE TABLE r.db.t (id BIGINT) USING iceberg",
+  "ok": false,
+  "error": {
+   "class": "TABLE_OR_VIEW_ALREADY_EXISTS",
+   "sqlstate": "42P07",
+   "parameters": {
+    "relationName": "`db`.`t`"
+   },
+   "message": "[TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create table or view `db`.`t` because it already exists.",
+   "java_class": null
+  }
+ },
+ {
+  "sql": "CREATE TABLE IF NOT EXISTS r.db.t (id BIGINT) USING iceberg",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ },
+ {
+  "sql": "CREATE TABLE r.db.noprovider (id INT)",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ },
+ {
+  "sql": "CREATE TABLE r.db.parq (id INT) USING parquet",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ },
+ {
+  "sql": "CREATE TABLE r.missing.t (id INT) USING iceberg",
+  "ok": false,
+  "error": {
+   "class": null,
+   "sqlstate": null,
+   "parameters": {},
+   "message": "Cannot create table missing.t in catalog rest_backend. Namespace missing does not exist",
+   "java_class": "org.apache.iceberg.exceptions.NoSuchNamespaceException"
+  }
+ },
+ {
+  "sql": "CREATE TABLE r.db.dflt (id INT, v INT DEFAULT 5) USING iceberg",
+  "ok": false,
+  "error": {
+   "class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`r`.`db`.`dflt`",
+    "operation": "column default value"
+   },
+   "message": "[UNSUPPORTED_FEATURE.TABLE_OPERATION] The feature is not supported: Table `r`.`db`.`dflt` does not support column default value. Please check the current catalog and namespace to make sure the qualified table name is expected, and also check the catalog implementation which is configured by \"spark.sql.catalog\". SQLSTATE: 0A000",
+   "java_class": null
+  }
+ },
+ {
+  "sql": "CREATE TABLE r.db.dup (id INT, ID INT) USING iceberg",
+  "ok": false,
+  "error": {
+   "class": "COLUMN_ALREADY_EXISTS",
+   "sqlstate": "42711",
+   "parameters": {
+    "columnName": "`id`"
+   },
+   "message": "[COLUMN_ALREADY_EXISTS] The column `id` already exists. Choose another name or rename the existing column. SQLSTATE: 42711",
+   "java_class": null
+  }
+ },
+ {
+  "sql": "CREATE TABLE r.db.badpart (id INT) USING iceberg PARTITIONED BY (nope)",
+  "ok": false,
+  "error": {
+   "class": "_LEGACY_ERROR_TEMP_3060",
+   "sqlstate": null,
+   "parameters": {
+    "i": "nope",
+    "schema": "root\n |-- id: integer (nullable = true)\n"
+   },
+   "message": "Couldn't find column nope in:",
+   "java_class": null
+  }
+ },
+ {
+  "sql": "CREATE TABLE r.db.empty () USING iceberg",
+  "ok": false,
+  "error": {
+   "class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "')'",
+    "hint": ""
+   },
+   "message": "",
+   "java_class": null
+  }
+ },
+ {
+  "sql": "DESCRIBE TABLE EXTENDED r.db.t",
+  "schema": [
+   [
+    "col_name",
+    "string",
+    false
+   ],
+   [
+    "data_type",
+    "string",
+    false
+   ],
+   [
+    "comment",
+    "string",
+    true
+   ]
+  ],
+  "rows": [
+   [
+    "id",
+    "bigint",
+    "key"
+   ],
+   [
+    "d",
+    "date",
+    null
+   ],
+   [
+    "s",
+    "string",
+    null
+   ],
+   [
+    "",
+    "",
+    ""
+   ],
+   [
+    "# Partitioning",
+    "",
+    ""
+   ],
+   [
+    "Part 0",
+    "days(d)",
+    ""
+   ],
+   [
+    "",
+    "",
+    ""
+   ],
+   [
+    "# Metadata Columns",
+    "",
+    ""
+   ],
+   [
+    "_spec_id",
+    "int",
+    ""
+   ],
+   [
+    "_partition",
+    "struct<d_day:date>",
+    ""
+   ],
+   [
+    "_file",
+    "string",
+    ""
+   ],
+   [
+    "_pos",
+    "bigint",
+    ""
+   ],
+   [
+    "_deleted",
+    "boolean",
+    ""
+   ],
+   [
+    "",
+    "",
+    ""
+   ],
+   [
+    "# Detailed Table Information",
+    "",
+    ""
+   ],
+   [
+    "Name",
+    "r.db.t",
+    ""
+   ],
+   [
+    "Type",
+    "MANAGED",
+    ""
+   ],
+   [
+    "Comment",
+    "tc",
+    ""
+   ],
+   [
+    "Location",
+    "$WAREHOUSE/db/t",
+    ""
+   ],
+   [
+    "Provider",
+    "iceberg",
+    ""
+   ],
+   [
+    "Owner",
+    "krishiv",
+    ""
+   ],
+   [
+    "Table_type",
+    "EXTERNAL",
+    ""
+   ],
+   [
+    "Table Properties",
+    "[current-snapshot-id=none,format=iceberg/parquet,format-version=2,k=v,write.parquet.compression-codec=zstd]",
+    ""
+   ],
+   [
+    "Statistics",
+    "0 bytes, 0 rows",
+    null
+   ]
+  ],
+  "ok": true
+ },
+ {
+  "sql": "SHOW TABLES IN r.db",
+  "schema": [
+   [
+    "namespace",
+    "string",
+    false
+   ],
+   [
+    "tableName",
+    "string",
+    false
+   ],
+   [
+    "isTemporary",
+    "boolean",
+    false
+   ]
+  ],
+  "rows": [
+   [
+    "db",
+    "noprovider",
+    "False"
+   ],
+   [
+    "db",
+    "parq",
+    "False"
+   ],
+   [
+    "db",
+    "t",
+    "False"
+   ]
+  ],
+  "ok": true
+ },
+ {
+  "sql": "INSERT INTO r.db.t VALUES (1, DATE'2026-01-02', 'a')",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ },
+ {
+  "sql": "TRUNCATE TABLE r.db.t",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ },
+ {
+  "sql": "SELECT count(*) FROM r.db.t",
+  "schema": [
+   [
+    "count(1)",
+    "bigint",
+    false
+   ]
+  ],
+  "rows": [
+   [
+    "0"
+   ]
+  ],
+  "ok": true
+ },
+ {
+  "sql": "SELECT operation FROM r.db.t.snapshots ORDER BY committed_at",
+  "schema": [
+   [
+    "operation",
+    "string",
+    true
+   ]
+  ],
+  "rows": [
+   [
+    "append"
+   ],
+   [
+    "delete"
+   ]
+  ],
+  "ok": true
+ },
+ {
+  "sql": "TRUNCATE TABLE r.db.missing",
+  "ok": false,
+  "error": {
+   "class": "TABLE_OR_VIEW_NOT_FOUND",
+   "sqlstate": "42P01",
+   "parameters": {
+    "relationName": "`r`.`db`.`missing`"
+   },
+   "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `r`.`db`.`missing` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+   "java_class": null
+  }
+ },
+ {
+  "sql": "DROP NAMESPACE r.db",
+  "ok": false,
+  "error": {
+   "class": null,
+   "sqlstate": null,
+   "parameters": {},
+   "message": "Namespace db is not empty. 3 tables exist.",
+   "java_class": "org.apache.iceberg.exceptions.NamespaceNotEmptyException"
+  }
+ },
+ {
+  "sql": "DROP NAMESPACE r.db CASCADE",
+  "ok": false,
+  "error": {
+   "class": null,
+   "sqlstate": null,
+   "parameters": {},
+   "message": "Namespace db is not empty. 3 tables exist.",
+   "java_class": "org.apache.iceberg.exceptions.NamespaceNotEmptyException"
+  }
+ },
+ {
+  "sql": "DROP TABLE r.db.t",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ },
+ {
+  "sql": "DROP TABLE r.db.t",
+  "ok": false,
+  "error": {
+   "class": "TABLE_OR_VIEW_NOT_FOUND",
+   "sqlstate": "42P01",
+   "parameters": {
+    "relationName": "`r`.`db`.`t`"
+   },
+   "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `r`.`db`.`t` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+   "java_class": null
+  }
+ },
+ {
+  "sql": "DROP TABLE IF EXISTS r.db.t",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ },
+ {
+  "sql": "CREATE TABLE r.db.p (id INT) USING iceberg",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ },
+ {
+  "sql": "INSERT INTO r.db.p VALUES (1)",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ },
+ {
+  "sql": "DROP TABLE r.db.p PURGE",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ },
+ {
+  "sql": "DROP TABLE r.db.noprovider",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ },
+ {
+  "sql": "DROP NAMESPACE r.missing",
+  "ok": false,
+  "error": {
+   "class": "SCHEMA_NOT_FOUND",
+   "sqlstate": "42704",
+   "parameters": {
+    "schemaName": "`r`.`missing`"
+   },
+   "message": "[SCHEMA_NOT_FOUND] The schema `r`.`missing` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+   "java_class": null
+  }
+ },
+ {
+  "sql": "DROP NAMESPACE IF EXISTS r.missing",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ },
+ {
+  "sql": "DROP NAMESPACE r.props",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ }
+]

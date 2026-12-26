@@ -3675,7 +3675,7 @@ This trait is implemented for the following types:
 #### Trait `CallerWrite`
 
 The write half of a declared catalog (UC-8), with the caller of each call: the part of
-[`CatalogWrite`] a caller-aware catalog offers. `alter_*` and `rename_table` are not here: the
+[`CatalogWrite`] a caller-aware catalog offers. `alter_table` and `rename_table` are not here: the
 declared catalog refuses them by name.
 
 ```rust
@@ -3692,6 +3692,20 @@ pub trait CallerWrite: Send + Sync {
 - `drop_namespace`: As [`CatalogWrite::drop_namespace`], for `caller`.
 - `create_table`: As [`CatalogWrite::create_table`], for `caller`.
 - `drop_table`: As [`CatalogWrite::drop_table`], for `caller`.
+
+##### Provided Methods
+
+- ```rust
+  fn keeps_not_null(self: &Self) -> bool { /* ... */ }
+  ```
+  Whether tables created here keep `NOT NULL` whatever `USING` says
+  ([`CatalogWrite::keeps_not_null`]).
+
+- ```rust
+  fn alter_namespace<'a>(self: &'a Self, caller: &'a CatalogCaller, namespace: &'a [String], changes: &'a [NamespaceChange]) -> Option<BoxFuture<'a, Result<(), KrishivError>>> { /* ... */ }
+  ```
+  As [`CatalogWrite::alter_namespace`], for `caller`; `None` when the catalog cannot change
+  a namespace, as by default. The declared catalog then refuses the statement by name.
 
 #### Trait `CallerCatalog`
 
