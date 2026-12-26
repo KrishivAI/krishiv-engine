@@ -656,9 +656,8 @@ fn sql_out(text: &str) -> Vec<(String, String, String)> {
 }
 
 /// What differs between Krishiv's error and the `output` of a failed Spark statement. For an analysis error: the
-/// class, the SQLSTATE and every message parameter but `treeNode` (Spark's own plan printing) and `proposal`
-/// (Krishiv does not yet qualify the columns it proposes for an unqualified name, as Spark does where the
-/// candidates' qualifiers differ). For a Python exception: the worker's exception line.
+/// class, the SQLSTATE and every message parameter but `treeNode` (Spark's own plan printing). For a Python
+/// exception: the worker's exception line.
 fn suite_error_difference(e: &krishiv_common::error::KrishivError, output: &str) -> Option<String> {
     let text = e.to_string();
     let matches = if let Some(json) = output.find("\n{").map(|i| &output[i + 1..]) {
@@ -670,7 +669,7 @@ fn suite_error_difference(e: &krishiv_common::error::KrishivError, output: &str)
             && err["messageParameters"].as_object().is_none_or(|params| {
                 params
                     .iter()
-                    .filter(|(k, _)| !["treeNode", "proposal"].contains(&k.as_str()))
+                    .filter(|(k, _)| k.as_str() != "treeNode")
                     .all(|(k, v)| {
                         got.iter()
                             .any(|(name, value)| name == k && v.as_str() == Some(value.as_str()))

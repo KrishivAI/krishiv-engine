@@ -861,26 +861,20 @@ fn as_written_an_outer_join_on_conjunct_crosses_an_inner_equality_once() {
 #[test]
 fn a_conjunct_over_a_projection_estimates_as_once_pushed_below_it() {
     let seed = 11_649_424_267_131_205_810_u64;
-    let sql = Gen::new(seed).top();
-    let plan = support::resolve(&sql, &support::ctx());
-    let optimized = optimize(&plan).unwrap();
-    assert_eq!(
-        optimized.root().resolved_output(),
-        plan.root().resolved_output()
-    );
-    let again = optimize(&optimized).unwrap();
-    assert!(
-        again.structurally_eq(&optimized),
-        "{sql}: not a fixed point:\n{}\n{}",
-        optimized.root(),
-        again.root()
-    );
-    let db = data::small(seed);
-    assert_eq!(
-        eval::rows(&db, optimized.root()),
-        eval::rows(&db, plan.root()),
-        "{sql}"
-    );
+    fixed_point_with_rows(seed, &Gen::new(seed).top());
+}
+
+/// A semi join under two full joins whose outputs a `WHERE` equality of
+/// the right sides rejects nulls of (props seed 11116336612244059032): the
+/// optimized plan is optimized again unchanged.
+#[test]
+fn a_semi_join_under_full_joins_reaches_a_fixed_point() {
+    let sql = "SELECT x4.a AS c0, count(*) AS c1 FROM u AS x1 LEFT SEMI JOIN t AS x2 ON x1.a = x2.c \
+               FULL JOIN u AS x3 ON x1.a = x3.a FULL JOIN u AS x4 ON x1.a = x4.a \
+               WHERE x4.a = x3.a GROUP BY x4.a";
+    for seed in [1, 2, 11_116_336_612_244_059_032] {
+        fixed_point_with_rows(seed, sql);
+    }
 }
 
 /// Seed 16415633519706479466 of `random_queries_reach_the_lowest_operator`:
