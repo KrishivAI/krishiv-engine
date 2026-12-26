@@ -15,6 +15,7 @@ not visible from SQL and is not timed apart. ``large-program dbt`` writes the sa
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import random
@@ -22,14 +23,19 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+
+from .abba import bench_lock
 
 DEFAULT_STEPS = (100, 1_000, 10_000)
 MIN_DEPTH, MAX_DEPTH = 10, 50
 MAX_JOINED_TABLES = 7
 # A log-log slope above this is reported as faster than linear; the margin absorbs timer and allocator noise.
 SUPERLINEAR_SLOPE = 1.15
+# As in Spark, SQL ``EXPLAIN`` does not raise when planning fails: it returns this text (krishiv-session, explain.rs).
+PLANNING_ERROR = "Error occurred during query planning"
 
 
 @dataclass(frozen=True)
@@ -128,13 +134,22 @@ def peak_rss_bytes() -> int | None:
     return None
 
 
+def _check_explain(statement: str, rows: list) -> None:
+    """Refuse the result of an ``EXPLAIN`` that has no plan: its time would count as a good measurement."""
+    text = "\n".join(str(row[0]) for row in rows)
+    if not text.strip() or PLANNING_ERROR in text:
+        raise RuntimeError(f"{statement} returned no plan: {text[:2000] or 'empty result'}")
+
+
 def measure_step(spark, program: Program) -> dict:
     """Time the three phases of ``program`` on a fresh session."""
 
-    def timed(statements: list[str]) -> dict:
+    def timed(statements: list[str], check: Callable[[str, list], None] | None = None) -> dict:
         t0 = time.perf_counter()
         for statement in statements:
-            spark.sql(statement).collect()
+            rows = spark.sql(statement).collect()
+            if check:
+                check(statement, rows)
         # The peak is cumulative: it includes the phases before this one.
         return {"seconds": time.perf_counter() - t0, "statements": len(statements), "peak_rss": peak_rss_bytes()}
 
@@ -146,7 +161,7 @@ def measure_step(spark, program: Program) -> dict:
         "phases": {
             "create_tables": timed([table_sql(t) for t in program.tables]),
             "create_views": timed([view_sql(v) for v in program.views]),
-            "explain": timed([f"EXPLAIN SELECT * FROM {v.name}" for v in ends]),
+            "explain": timed([f"EXPLAIN SELECT * FROM {v.name}" for v in ends], _check_explain),
         },
     }
 
@@ -203,7 +218,10 @@ def main(argv=None) -> None:
 
         print(json.dumps(measure_step(SparkSession.builder.getOrCreate(), generate(a.views, a.seed))))
     else:
-        steps = [_run_step(int(n), a.seed, a.timeout) for n in a.steps.split(",")]
+        # One lock for all sizes, so that no other benchmark runs between them. The lock reports on standard output,
+        # which is for the JSON here.
+        with contextlib.redirect_stdout(sys.stderr), bench_lock():
+            steps = [_run_step(int(n), a.seed, a.timeout) for n in a.steps.split(",")]
         text = json.dumps({"seed": a.seed, "steps": steps, "growth": growth(steps)}, indent=2)
         if a.out:
             a.out.write_text(text + "\n")

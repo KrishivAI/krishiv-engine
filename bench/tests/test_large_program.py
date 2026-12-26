@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
+import fcntl
+import json
+
 import pytest
 
 from krishiv_bench import large_program as lp
@@ -54,7 +57,8 @@ def test_a_dbt_project_is_not_written_over_other_files(tmp_path):
 
 
 class _Session:
-    def __init__(self):
+    def __init__(self, explain="== Physical Plan ==\nLocalTableScan"):
+        self.explain = [(explain,)] if explain is not None else []
         self.statements: list[str] = []
         self.collected: list[str] = []
 
@@ -64,7 +68,7 @@ class _Session:
 
     def collect(self):
         self.collected.append(self.statements[-1])
-        return []
+        return self.explain if self.statements[-1].startswith("EXPLAIN") else []
 
 
 def test_measure_step_runs_every_phase():
@@ -75,6 +79,33 @@ def test_measure_step_runs_every_phase():
     assert counts == {"create_tables": 10, "create_views": 100, "explain": len(program.chain_ends())}
     assert len(session.statements) == sum(counts.values())
     assert session.collected == session.statements
+
+
+@pytest.mark.parametrize(
+    "explain", ["Error occurred during query planning: \n[TABLE_OR_VIEW_NOT_FOUND] v000009", "", None]
+)
+def test_measure_step_refuses_an_explain_without_a_plan(explain):
+    with pytest.raises(RuntimeError, match=r"EXPLAIN SELECT \* FROM v\d+ returned no plan"):
+        lp.measure_step(_Session(explain), lp.generate(10))
+
+
+def test_measure_holds_the_bench_lock_for_every_step(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("KRISHIV_DATA", str(tmp_path))
+    sizes = []
+
+    def run_step(views, seed, timeout):
+        with (tmp_path / ".bench.lock").open("w") as other, pytest.raises(BlockingIOError):
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sizes.append(views)
+        return {"views": views, "phases": {"explain": {"seconds": float(views)}}}
+
+    monkeypatch.setattr(lp, "_run_step", run_step)
+    lp.main(["measure", "--steps", "10,20"])
+    assert sizes == [10, 20]
+    # Standard output is the JSON alone: the lock's own message goes to standard error.
+    assert [step["views"] for step in json.loads(capsys.readouterr().out)["steps"]] == [10, 20]
+    with (tmp_path / ".bench.lock").open("w") as other:
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def test_growth_names_the_phases_that_are_faster_than_linear():
