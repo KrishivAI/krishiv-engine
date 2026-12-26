@@ -64,6 +64,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/files.rs` `FileReads`: reads by path listed and their schema inferred, or taken from a user schema
 - `src/profile/hints.rs` `hints(plan, metrics, settings)`, the advisor
 - `src/profile/diagnosis.rs` `diagnose(profile, settings)`: why a finished query was slow, from its saved profile alone
+- `exchange/stream/` the stream exchange: `route.rs`, `align.rs` `EpochAligner` (the one alignment state machine), `reader.rs`, `writer.rs`
 - `src/physical/mod.rs` `PhysNode` and `PhysicalPlan` as serializable data
 - `src/physical/stream.rs` the incremental-view stream nodes as plan data
 - `src/planner/mod.rs` physical planner; `src/planner/runtime_filter.rs` runtime-filter sites

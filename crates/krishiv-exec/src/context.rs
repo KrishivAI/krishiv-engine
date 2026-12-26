@@ -972,6 +972,21 @@ impl TaskContext {
         }
     }
 
+    /// A context for operator `op` run outside the pipeline driver: a
+    /// streaming task (krishiv-stream's barrier step) builds one per epoch to
+    /// drive stream-safe operators itself. It has its own spill owner, so the
+    /// operator's memory consumer is not shared with any driver; partition,
+    /// lane and numbering bases are 0 and there are no pipeline dependencies.
+    #[must_use]
+    pub fn for_stream(
+        query: Arc<QueryContext>,
+        executor: Arc<dyn Executor>,
+        op: OperatorId,
+        name: &'static str,
+    ) -> Self {
+        Self::new(query, executor, SpillOwner::new(), op, name)
+    }
+
     /// The same context for the driver of lane `lane` out of `lanes`.
     #[must_use]
     pub(crate) fn with_lane(mut self, lane: Option<Lane>) -> Self {
@@ -1229,6 +1244,12 @@ impl MemoryHandle {
     #[must_use]
     pub fn join_cohort(&self, name: &'static str) -> Option<Seat> {
         self.consumer.join_cohort(name)
+    }
+
+    /// The retry a grant was for has ended (a stream task's barrier step, as the batch driver
+    /// does): unused credit goes back to the pool.
+    pub fn settle_grant(&self) {
+        self.consumer.settle_grant();
     }
 
     pub(crate) fn consumer(&self) -> &Arc<ConsumerHandle> {
