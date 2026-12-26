@@ -50,7 +50,7 @@ fn now<F: Future>(future: F) -> F::Output {
 
 fn failure<T>(message: &str) -> ExecResult<T> {
     let message = message.to_owned();
-    Err(KrishivError::from(InternalError { message }).into())
+    Err(KrishivError::from(InternalError { message }))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -508,7 +508,7 @@ fn a_message_waits_until_all_its_files_are_in_the_log() -> TestResult {
     assert_eq!(query.queue.acknowledged().len(), 0);
     assert_eq!(query.queue.waiting(), 1);
     running.cut_at_most(&limit)?;
-    assert_eq!(query.queue.acknowledged(), [two.clone()]);
+    assert_eq!(query.queue.acknowledged(), std::slice::from_ref(&two));
     running.cut_at_most(&limit)?;
     assert_eq!(query.queue.acknowledged(), [two, one]);
     assert_eq!(running.loaded(), [["data/a"], ["data/b"], ["data/c"]]);
