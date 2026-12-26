@@ -270,6 +270,7 @@ pub static STREAM_COMMIT_EVERY_CHECKPOINTS: ConfigEntry = ConfigEntry {
           the epoch coordinator (0.4).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -286,6 +287,7 @@ pub static STREAM_MAX_IN_FLIGHT_CHECKPOINTS: ConfigEntry = ConfigEntry {
           the epoch coordinator (0.4).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
