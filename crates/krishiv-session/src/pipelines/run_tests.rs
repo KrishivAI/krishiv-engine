@@ -438,7 +438,7 @@ async fn a_pipeline_of_another_user_looks_like_a_missing_one() {
     let class = "KRISHIV_PIPELINE_NOT_FOUND";
     let seen = fails_with(start(&other, everything(&key), &recorder).await, class);
     let none = fails_with(start(&other, everything(&missing), &recorder).await, class);
-    assert_eq!(seen.replace("`p`", "`missing`"), none);
+    assert_eq!(seen.replace("pipeline p ", "pipeline missing "), none);
     let pipelines = other.pipelines();
     fails_with(pipelines.status(&key).await, class);
     fails_with(pipelines.runs(&key, 5).await, class);
