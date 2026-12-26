@@ -82,9 +82,13 @@ use arrow_array::types::{
     Int64Type, TimestampMicrosecondType,
 };
 use arrow_array::{
-    Array, ArrayRef, LargeListArray, ListArray, MapArray, RecordBatch, StructArray, UInt32Array,
+    Array, ArrayRef, BooleanArray, LargeListArray, ListArray, MapArray, OffsetSizeTrait,
+    RecordBatch, StructArray, UInt32Array,
 };
+use arrow_buffer::{ArrowNativeType, OffsetBuffer};
 use arrow_schema::{DataType, TimeUnit};
+use arrow_select::nullif::nullif;
+use arrow_select::take::take;
 use iceberg::spec::{PartitionSpecRef, SchemaRef, Struct, TableMetadata};
 use krishiv_common::config::Config;
 use krishiv_common::error::{
@@ -983,7 +987,17 @@ fn retype(array: &ArrayRef, target: &DataType, at: &str) -> Result<ArrayRef, Kri
                 .columns()
                 .iter()
                 .zip(fields.iter())
-                .map(|(c, f)| retype(c, f.data_type(), at))
+                .map(|(c, f)| {
+                    // A child's slot under a null struct holds anything: not a value to check.
+                    let c = match s.nulls() {
+                        Some(nulls) if c.data_type() != f.data_type() => {
+                            let null = BooleanArray::new(!nulls.inner(), None);
+                            nullif(c, &null).map_err(arrow_err)?
+                        }
+                        _ => Arc::clone(c),
+                    };
+                    retype(&c, f.data_type(), at)
+                })
                 .collect::<Result<Vec<_>, _>>()?;
             Arc::new(
                 StructArray::try_new(fields.clone(), children, s.nulls().cloned())
@@ -991,6 +1005,7 @@ fn retype(array: &ArrayRef, target: &DataType, at: &str) -> Result<ArrayRef, Kri
             )
         }
         (DataType::List(_), DataType::List(f)) => {
+            let array = compacted(array, array.as_list::<i32>().offsets())?;
             let l = array.as_list::<i32>();
             Arc::new(
                 ListArray::try_new(
@@ -1003,6 +1018,7 @@ fn retype(array: &ArrayRef, target: &DataType, at: &str) -> Result<ArrayRef, Kri
             )
         }
         (DataType::LargeList(_), DataType::LargeList(f)) => {
+            let array = compacted(array, array.as_list::<i64>().offsets())?;
             let l = array.as_list::<i64>();
             Arc::new(
                 LargeListArray::try_new(
@@ -1015,6 +1031,7 @@ fn retype(array: &ArrayRef, target: &DataType, at: &str) -> Result<ArrayRef, Kri
             )
         }
         (DataType::Map(_, _), DataType::Map(f, sorted)) => {
+            let array = compacted(array, array.as_map().offsets())?;
             let m = array.as_map();
             let entries: ArrayRef = Arc::new(m.entries().clone());
             let entries = retype(&entries, f.data_type(), at)?;
@@ -1056,6 +1073,29 @@ fn retype(array: &ArrayRef, target: &DataType, at: &str) -> Result<ArrayRef, Kri
     })
 }
 
+/// The list or map `array` without the elements no row holds (under a null row,
+/// or outside a slice), so that only the rows' values are checked.
+fn compacted<O: OffsetSizeTrait>(
+    array: &ArrayRef,
+    offsets: &OffsetBuffer<O>,
+) -> Result<ArrayRef, KrishivError> {
+    let err = |e: arrow_schema::ArrowError| internal(format!("an Iceberg write's column: {e}"));
+    let held = offsets.last().as_usize();
+    let values = match array.data_type() {
+        DataType::Map(_, _) => array.as_map().entries().len(),
+        _ => array.to_data().child_data().first().map_or(0, |c| c.len()),
+    };
+    if array.null_count() == 0 && offsets.first().as_usize() == 0 && held == values {
+        return Ok(Arc::clone(array));
+    }
+    let rows = u32::try_from(array.len())
+        .map_err(|e| internal(format!("an Iceberg write's column: {e}")))?;
+    let indices: UInt32Array = (0..rows)
+        .map(|row| array.is_valid(row as usize).then_some(row))
+        .collect();
+    take(array, &indices, None).map_err(err)
+}
+
 fn unsupported(feature: String) -> KrishivError {
     KrishivUnsupportedFeature { feature }.into()
 }
@@ -1088,5 +1128,57 @@ mod key_tests {
         assert_eq!(f32_key(f32::NAN), f32_key(f32::from_bits(0x7f80_0001)));
         assert_ne!(f64_key(0.0), f64_key(-0.0));
         assert_ne!(f32_key(0.0), f32_key(-0.0));
+    }
+}
+
+#[cfg(test)]
+mod retype_tests {
+    use arrow_array::StringArray;
+    use arrow_buffer::NullBuffer;
+    use arrow_schema::Field;
+
+    use super::*;
+
+    fn texts() -> ArrayRef {
+        Arc::new(StringArray::from(vec![
+            "not a uuid",
+            "00000000-0000-0000-0000-000000000001",
+        ]))
+    }
+
+    fn uuid_field() -> Arc<Field> {
+        Arc::new(Field::new("item", DataType::FixedSizeBinary(16), true))
+    }
+
+    #[test]
+    fn a_value_under_a_null_struct_is_not_checked() {
+        let text = Arc::new(Field::new("item", DataType::Utf8, true));
+        let target = DataType::Struct(vec![uuid_field()].into());
+        let under = |nulls: Vec<bool>| -> ArrayRef {
+            Arc::new(StructArray::new(
+                vec![Arc::clone(&text)].into(),
+                vec![texts()],
+                Some(NullBuffer::from(nulls)),
+            ))
+        };
+        let out = retype(&under(vec![false, true]), &target, "c").unwrap();
+        assert!(out.is_null(0) && out.is_valid(1));
+        assert!(retype(&under(vec![true, true]), &target, "c").is_err());
+    }
+
+    #[test]
+    fn a_value_under_a_null_list_is_not_checked() {
+        let target = DataType::List(uuid_field());
+        let under = |nulls: Vec<bool>| -> ArrayRef {
+            Arc::new(ListArray::new(
+                Arc::new(Field::new("item", DataType::Utf8, true)),
+                OffsetBuffer::from_lengths([1, 1]),
+                texts(),
+                Some(NullBuffer::from(nulls)),
+            ))
+        };
+        let out = retype(&under(vec![false, true]), &target, "c").unwrap();
+        assert!(out.is_null(0) && out.is_valid(1));
+        assert!(retype(&under(vec![true, true]), &target, "c").is_err());
     }
 }

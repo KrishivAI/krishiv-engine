@@ -310,18 +310,19 @@ fn column(field: &Field, values: Vec<Value>) -> Result<ArrayRef, KrishivError> {
             })?;
             Arc::new(TimestampMicrosecondArray::from(micros).with_timezone_opt(zone.clone()))
         }
-        ArrowType::Decimal128(precision, scale) => {
+        ArrowType::Decimal32(precision, scale)
+        | ArrowType::Decimal64(precision, scale)
+        | ArrowType::Decimal128(precision, scale) => {
             let unscaled = leaves(field, values, |v| match v {
                 S::Decimal128 {
                     unscaled, scale: s, ..
                 } if s == *scale => Some(unscaled),
                 _ => None,
             })?;
-            Arc::new(
-                Decimal128Array::from(unscaled)
-                    .with_precision_and_scale(*precision, *scale)
-                    .map_err(arrow)?,
-            )
+            let wide = Decimal128Array::from(unscaled)
+                .with_precision_and_scale(*precision, *scale)
+                .map_err(arrow)?;
+            arrow_cast::cast(&wide, target).map_err(arrow)?
         }
         ArrowType::Utf8 | ArrowType::LargeUtf8 | ArrowType::Utf8View => {
             let texts = StringArray::from(leaves(field, values, |v| match v {
@@ -837,5 +838,31 @@ impl IcebergTable {
             self.max_metadata_bytes(),
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod column_tests {
+    use super::*;
+
+    #[test]
+    fn a_narrow_decimal_column_keeps_its_width() {
+        for target in [
+            ArrowType::Decimal32(7, 2),
+            ArrowType::Decimal64(12, 2),
+            ArrowType::Decimal128(20, 2),
+        ] {
+            let values = vec![
+                Value::Leaf(ScalarValue::Decimal128 {
+                    unscaled: 125,
+                    precision: 7,
+                    scale: 2,
+                }),
+                Value::Leaf(ScalarValue::Null),
+            ];
+            let out = column(&Field::new("d", target.clone(), true), values).unwrap();
+            assert_eq!(out.data_type(), &target);
+            assert_eq!(out.null_count(), 1);
+        }
     }
 }
