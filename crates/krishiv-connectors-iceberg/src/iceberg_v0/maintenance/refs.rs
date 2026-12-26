@@ -97,6 +97,9 @@ pub(crate) enum RefChange {
     RollbackTo { snapshot_id: i64 },
     /// `rollback_to_timestamp(table, timestamp)`.
     RollbackToTime { timestamp_ms: i64 },
+    /// A cherry-pick's fast-forward: `main` moves to the snapshot while the snapshot's parent is
+    /// `main`'s current one (or both are absent), else nothing changes.
+    CherryPick { snapshot_id: i64 },
 }
 
 /// A [`RefChange`] with everything that is decided once, before the first commit.
@@ -110,6 +113,7 @@ enum Op {
     FastForward(String, String),
     SetCurrent(i64),
     Rollback(i64),
+    CherryPick(i64),
 }
 
 impl Op {
@@ -121,7 +125,7 @@ impl Op {
             | Self::Replace(_, name, ..)
             | Self::Remove(_, name) => name,
             Self::FastForward(branch, _) => branch,
-            Self::SetCurrent(_) | Self::Rollback(_) => MAIN,
+            Self::SetCurrent(_) | Self::Rollback(_) | Self::CherryPick(_) => MAIN,
         }
     }
 }
@@ -138,7 +142,7 @@ pub(crate) struct Moved {
 type Refs = HashMap<String, SnapshotReference>;
 
 /// Iceberg's own text (`Preconditions` and `ValidationException` alike).
-fn refused<T>(message: String) -> Result<T, KrishivError> {
+pub(super) fn refused<T>(message: String) -> Result<T, KrishivError> {
     Err(KrishivIcebergProcedureArgument { message }.into())
 }
 
@@ -201,7 +205,7 @@ fn with_retention(
 
 /// The snapshot ids from `from` back to the first ancestor the metadata still has, `from` first.
 /// A parent chain that repeats (broken metadata) ends at the repeat.
-fn ancestors(meta: &TableMetadata, from: Option<i64>) -> Vec<i64> {
+pub(super) fn ancestors(meta: &TableMetadata, from: Option<i64>) -> Vec<i64> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     let mut at = from.and_then(|id| meta.snapshot_by_id(id));
@@ -292,6 +296,7 @@ fn resolve(
             }
         },
         RefChange::RollbackTo { snapshot_id } => Op::Rollback(*snapshot_id),
+        RefChange::CherryPick { snapshot_id } => Op::CherryPick(*snapshot_id),
         RefChange::RollbackToTime { timestamp_ms } => {
             // The newest ancestor of `main` strictly older than the time (Java's
             // `findLatestAncestorOlderThan`); of equal times the one nearest the head.
@@ -410,6 +415,15 @@ fn apply(
                 return refused(format!(
                     "Cannot roll back to snapshot, not an ancestor of the current state: {id}"
                 ));
+            }
+            main_at(*id)
+        }
+        Op::CherryPick(id) => {
+            let Some(picked) = meta.snapshot_by_id(*id) else {
+                return refused(format!("Cannot cherry-pick unknown snapshot ID: {id}"));
+            };
+            if picked.parent_snapshot_id() != meta.current_snapshot_id() {
+                return Ok(None);
             }
             main_at(*id)
         }

@@ -143,9 +143,13 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Expire cleanup memory: `maintenance/expire.rs` `cleanup` holds the paths every removed snapshot reached
 - `remove_orphan_files`: `classify` is the pure decision (`maintenance/orphans.rs`, `paths.rs`)
 - `rewrite_manifests`: the current snapshot's manifests of one spec, data and delete manifests apart (`maintenance/rewrite_manifests.rs`, `rewrite_manifests_tests.rs`, `merge.rs`)
+- `add_files`: a folder's or a catalog table's files registered in place, never copied or deleted (`maintenance/add_files.rs`, `add_files/name_mapping.rs`, `add_files/metrics.rs`, `add_files_golden_tests.rs`)
+- `snapshot`: a new table over a session catalog table's files, staged by `ProcedureTables::stage_table`, which no catalog implements yet (`maintenance/snapshot.rs`, `snapshot_tests.rs`, `snapshot_golden_tests.rs`)
+- `migrate`: refused with Spark's non-session-catalog text (`maintenance/mod.rs`)
 - `rewrite_data_files` order and `where`: `RowLevelTable::rewrite_order` resolves `strategy` and `sort_order` over the table's order into keys (`maintenance/sort_order.rs`, `rewrite_files.rs`, `rewrite_scan.rs`)
 - Expire and concurrent refs: a snapshot removal asserts every ref as planned, `main` included (`maintenance/expire.rs`)
 - Refs and snapshot procedures: `change_refs` runs branch and tag `CREATE`/`REPLACE`/`DROP`, `fast_forward`
+- Cherry-pick: `cherrypick_snapshot` and `publish_changes`, checked again on every rebase (`maintenance/cherrypick.rs`)
 - Expire and gzip metadata: `maintenance/expire.rs` `checked_load` parses the `metadata.json` an answer names as plain JSON
 - `statistics()` takes no filter: the row estimate sums every live file, not the files left after pruning
 - A deletion vector is read at the length its manifest declares without the `krishiv.catalog.maxMetadataBytes` cap the metadata files get (`deletes.rs`)

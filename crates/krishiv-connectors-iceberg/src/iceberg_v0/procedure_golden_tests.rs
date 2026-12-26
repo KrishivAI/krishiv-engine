@@ -33,7 +33,7 @@ fn fixtures() -> PathBuf {
 }
 
 /// The file under `root` that `location` (`file:/wh/...`) names.
-fn real(root: &Path, location: &str) -> PathBuf {
+pub(super) fn real(root: &Path, location: &str) -> PathBuf {
     let p = local_path(location);
     root.join(p.strip_prefix("/").unwrap_or(&p))
 }
@@ -46,7 +46,7 @@ pub(super) struct Hadoop {
 }
 
 impl Hadoop {
-    fn open(root: &Path, table_dir: &str) -> Arc<Self> {
+    pub(super) fn open(root: &Path, table_dir: &str) -> Arc<Self> {
         let hint = format!("{table_dir}/metadata/version-hint.text");
         let n: u32 = std::fs::read_to_string(real(root, &hint))
             .unwrap()
@@ -65,7 +65,12 @@ impl Hadoop {
         self.state.lock().unwrap().0.clone()
     }
 
-    fn location(&self) -> String {
+    /// The directory the `file:/` locations are under.
+    pub(super) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(super) fn location(&self) -> String {
         self.state.lock().unwrap().1.clone()
     }
 }
@@ -118,11 +123,11 @@ impl CommitTable for Hadoop {
 }
 
 /// Hands out the table, loaded afresh from the catalog's current metadata on every call.
-struct Tables {
-    env: Arc<Env>,
-    catalog: Arc<Hadoop>,
+pub(super) struct Tables {
+    pub(super) env: Arc<Env>,
+    pub(super) catalog: Arc<Hadoop>,
     /// The recorded run's clock ([`run_time_ms`]).
-    clock: Arc<TestClock>,
+    pub(super) clock: Arc<TestClock>,
 }
 
 impl std::fmt::Debug for Tables {
@@ -198,7 +203,7 @@ pub(super) fn serve(
     (env, catalog, tables)
 }
 
-fn copy_dir(from: &Path, to: &Path) {
+pub(super) fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for e in std::fs::read_dir(from).unwrap() {
         let e = e.unwrap();
@@ -214,7 +219,7 @@ fn copy_dir(from: &Path, to: &Path) {
 /// The time of the recorded run: just after the last change to its tables (the newest
 /// `last-updated-ms` of their metadata files). The replay runs at this time, not the wall clock:
 /// a default cutoff such as `expire_snapshots`' five days counts from it, as it did in Java.
-fn run_time_ms(dir: &Path) -> i64 {
+pub(super) fn run_time_ms(dir: &Path) -> i64 {
     let mut files = Vec::new();
     walk(dir, dir, &mut files);
     let newest = files
@@ -306,10 +311,10 @@ fn kinds(paths: &[String]) -> Value {
 /// Snapshot id -> `S<n>`: the ids of the table before the first call in commit order, then each
 /// new one as it appears.
 #[derive(Default)]
-struct Ids(Vec<i64>);
+pub(super) struct Ids(Vec<i64>);
 
 impl Ids {
-    fn learn(&mut self, m: &TableMetadata) {
+    pub(super) fn learn(&mut self, m: &TableMetadata) {
         let mut snaps: Vec<_> = m.snapshots().collect();
         snaps.sort_by_key(|s| (s.timestamp_ms(), s.sequence_number()));
         for s in snaps {
@@ -319,19 +324,19 @@ impl Ids {
         }
     }
 
-    fn name(&self, id: i64) -> Value {
+    pub(super) fn name(&self, id: i64) -> Value {
         self.0
             .iter()
             .position(|x| *x == id)
             .map_or(json!(id), |i| json!(format!("S{}", i + 1)))
     }
 
-    fn id(&self, alias: &str) -> Option<i64> {
+    pub(super) fn id(&self, alias: &str) -> Option<i64> {
         let n: usize = alias.strip_prefix('S')?.parse().ok()?;
         self.0.get(n.checked_sub(1)?).copied()
     }
 
-    fn text(&self, s: &str) -> String {
+    pub(super) fn text(&self, s: &str) -> String {
         let mut out = s.to_owned();
         let mut by_len: Vec<(usize, i64)> = self.0.iter().copied().enumerate().collect();
         by_len.sort_by_key(|(_, id)| std::cmp::Reverse(id.to_string().len()));
@@ -532,7 +537,7 @@ fn parse_call(sql: &str, p: &dyn Procedure, ids: &Ids, orphan_now_ms: i64) -> Ve
     args
 }
 
-fn split_top(s: &str) -> Vec<String> {
+pub(super) fn split_top(s: &str) -> Vec<String> {
     let (mut out, mut cur, mut depth, mut quoted) = (Vec::new(), String::new(), 0, false);
     for c in s.chars() {
         match c {
@@ -553,7 +558,7 @@ fn split_top(s: &str) -> Vec<String> {
     out
 }
 
-fn unquote(s: &str) -> String {
+pub(super) fn unquote(s: &str) -> String {
     s.trim().trim_matches('\'').to_owned()
 }
 

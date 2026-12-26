@@ -659,6 +659,30 @@ impl ProcedureTables for RestProcedureTables {
         })
     }
 
+    /// Every table a REST catalog holds is an Iceberg table, which `add_files` refuses as a source
+    /// by its provider.
+    fn source_table<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<Option<krishiv_connectors_iceberg::SourceTable>, KrishivError>> {
+        Box::pin(async move {
+            let Some((namespace, table)) = self.split_name(name)? else {
+                return Ok(None);
+            };
+            let loaded = self
+                .catalog
+                .loaded(&self.caller, &namespace, &table)
+                .await?;
+            Ok(loaded.map(|l| krishiv_connectors_iceberg::SourceTable {
+                location: l.metadata.location().to_owned(),
+                serde: None,
+                provider: Some("iceberg".to_owned()),
+                partition_columns: Vec::new(),
+                partitions: None,
+            }))
+        })
+    }
+
     fn open<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<IcebergTable, KrishivError>> {
         Box::pin(async move {
             let catalog = &self.catalog;

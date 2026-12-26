@@ -1,0 +1,3819 @@
+{
+ "after_delete": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a"
+    ],
+    [
+     "2",
+     "b"
+    ],
+    [
+     "3",
+     "None"
+    ]
+   ],
+   "files": [
+    [
+     "$s/flat/part-0.parquet",
+     "PARQUET",
+     0,
+     3,
+     697,
+     0,
+     {
+      "partition": null,
+      "readable_metrics": {
+       "id": {
+        "column_size": 46,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 3,
+        "value_count": 3
+       },
+       "v": {
+        "column_size": 41,
+        "lower_bound": "a",
+        "null_value_count": 1,
+        "upper_bound": "b",
+        "value_count": 3
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "3",
+      "total-data-files": "1",
+      "total-records": "3"
+     }
+    ],
+    [
+     "delete",
+     {
+      "changed-partition-count": "1",
+      "total-data-files": "0",
+      "total-records": "0"
+     }
+    ],
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "3",
+      "total-data-files": "1",
+      "total-records": "3"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.after_delete', '`parquet`.`$s/flat`')"
+   },
+   {
+    "rows": [],
+    "schema": [],
+    "sql": "DELETE FROM cat.ns.after_delete"
+   },
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.after_delete', '`parquet`.`$s/flat`')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg"
+ },
+ "arguments": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a"
+    ],
+    [
+     "2",
+     "b"
+    ],
+    [
+     "3",
+     "None"
+    ]
+   ],
+   "files": [
+    [
+     "$s/flat/part-0.parquet",
+     "PARQUET",
+     0,
+     3,
+     697,
+     0,
+     {
+      "partition": null,
+      "readable_metrics": {
+       "id": {
+        "column_size": 46,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 3,
+        "value_count": 3
+       },
+       "v": {
+        "column_size": 41,
+        "lower_bound": "a",
+        "null_value_count": 1,
+        "upper_bound": "b",
+        "value_count": 3
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "3",
+      "total-data-files": "1",
+      "total-records": "3"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files(source_table => '`parquet`.`$s/flat`', table => 'ns.arguments', parallelism => 2)"
+   },
+   {
+    "error": {
+     "class": null,
+     "java_class": "org.apache.spark.SparkException",
+     "message": "task failed: java.io.UncheckedIOException: Unable to list files in partition: $s/missing",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.arguments', '`parquet`.`$s/missing`')"
+   },
+   {
+    "error": {
+     "class": null,
+     "java_class": "org.apache.spark.SparkException",
+     "message": "task failed: java.lang.RuntimeException: $s/not_parquet/part-0.parquet is not a Parquet file. Expected magic number at tail, but found ",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.arguments', '`parquet`.`$s/not_parquet`')"
+   },
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.IllegalArgumentException",
+     "message": "Parallelism should be larger than 0",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.arguments', '`parquet`.`$s/flat`', parallelism => 0)"
+   },
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.IllegalArgumentException",
+     "message": "Parallelism should be larger than 0",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.arguments', '`parquet`.`$s/flat`', parallelism => -1)"
+   },
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.IllegalStateException",
+     "message": "Cannot complete import because data files to be imported already exist within the target table: $s/flat/part-0.parquet.  This is disabled by default as Iceberg is not designed for multiple references to the same file within the same table.  If you are sure, you may set 'check_duplicate",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.arguments', '`parquet`.`$s/flat`', check_duplicate_files => NULL)"
+   },
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.IllegalStateException",
+     "message": "Cannot complete import because data files to be imported already exist within the target table: $s/flat/part-0.parquet.  This is disabled by default as Iceberg is not designed for multiple references to the same file within the same table.  If you are sure, you may set 'check_duplicate",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.arguments', '`parquet`.`$s/flat`', partition_filter => NULL)"
+   },
+   {
+    "error": {
+     "class": "WRONG_NUM_ARGS.WITHOUT_SUGGESTION",
+     "java_class": null,
+     "message": "[WRONG_NUM_ARGS.WITHOUT_SUGGESTION] The `add_files` requires [2, 3, 4, 5] parameters but the actual number is 6. Please, refer to 'https://spark.apache.org/docs/latest/sql-ref-functions.html' for a fix. SQLSTATE: 42605",
+     "sqlstate": "42605"
+    },
+    "sql": "CALL cat.system.add_files('ns.arguments', '`parquet`.`$s/flat`', map(), true, 1, 1)"
+   },
+   {
+    "error": {
+     "class": "REQUIRED_PARAMETER_NOT_FOUND",
+     "java_class": null,
+     "message": "[REQUIRED_PARAMETER_NOT_FOUND] Cannot invoke routine `add_files` because the parameter named `source_table` is required, but the routine call did not supply a value. Please update the routine call to supply an argument value (either positionally at index 0 or by name) and retry the query again. SQLSTATE: 4274K",
+     "sqlstate": "4274K"
+    },
+    "sql": "CALL cat.system.add_files('ns.arguments')"
+   },
+   {
+    "error": {
+     "class": "REQUIRED_PARAMETER_NOT_FOUND",
+     "java_class": null,
+     "message": "[REQUIRED_PARAMETER_NOT_FOUND] Cannot invoke routine `add_files` because the parameter named `table` is required, but the routine call did not supply a value. Please update the routine call to supply an argument value (either positionally at index 0 or by name) and retry the query again. SQLSTATE: 4274K",
+     "sqlstate": "4274K"
+    },
+    "sql": "CALL cat.system.add_files()"
+   },
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.IllegalArgumentException",
+     "message": "Cannot handle an empty identifier for parameter 'table'",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('', '`parquet`.`$s/flat`')"
+   },
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.IllegalArgumentException",
+     "message": "Parameter 'table' is not set",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files(NULL, '`parquet`.`$s/flat`')"
+   },
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.IllegalArgumentException",
+     "message": "Cannot handle an empty identifier for parameter 'source_table'",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.arguments', '')"
+   },
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.IllegalArgumentException",
+     "message": "Parameter 'source_table' is not set",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.arguments', NULL)"
+   },
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.IllegalArgumentException",
+     "message": "Can not create a Path from an empty string",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.arguments', '`parquet`.``')"
+   },
+   {
+    "error": {
+     "class": null,
+     "java_class": "org.apache.iceberg.exceptions.NoSuchTableException",
+     "message": "Table `csv`.`$s/flat` does not exist",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.arguments', '`csv`.`$s/flat`')"
+   },
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.RuntimeException",
+     "message": "Couldn't load table 'ns.nothing' in catalog 'cat'",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.nothing', '`parquet`.`$s/flat`')"
+   },
+   {
+    "error": {
+     "class": "UNRECOGNIZED_PARAMETER_NAME",
+     "java_class": null,
+     "message": "[UNRECOGNIZED_PARAMETER_NAME] Cannot invoke routine `add_files` because the routine call included a named argument reference for the argument named `source`, but this routine does not include any signature containing an argument with this name. Did you mean one of the following? [`table` `source_table` `parallelism`]. SQLSTATE: 4274K",
+     "sqlstate": "4274K"
+    },
+    "sql": "CALL cat.system.add_files(table => 'ns.arguments', source => '`parquet`.`$s/flat`')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg"
+ },
+ "catalog_filter": {
+  "after": {
+   "data": [
+    [
+     "3",
+     "c",
+     "y"
+    ]
+   ],
+   "files": [
+    [
+     "$s/one/p=y/part-0.parquet",
+     "PARQUET",
+     0,
+     1,
+     677,
+     0,
+     {
+      "partition": {
+       "p": "y"
+      },
+      "readable_metrics": {
+       "id": {
+        "column_size": 33,
+        "lower_bound": 3,
+        "null_value_count": 0,
+        "upper_bound": 3,
+        "value_count": 1
+       },
+       "p": {},
+       "v": {
+        "column_size": 30,
+        "lower_bound": "c",
+        "null_value_count": 0,
+        "upper_bound": "c",
+        "value_count": 1
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "1",
+      "total-data-files": "1",
+      "total-records": "1"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.catalog_filter', 'default.src_one', map('p', 'y'))"
+   }
+  ],
+  "table": "(id bigint, v string, p string) USING iceberg PARTITIONED BY (p)"
+ },
+ "catalog_flat": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a"
+    ],
+    [
+     "2",
+     "b"
+    ],
+    [
+     "3",
+     "None"
+    ]
+   ],
+   "files": [
+    [
+     "$s/flat/part-0.parquet",
+     "PARQUET",
+     0,
+     3,
+     697,
+     0,
+     {
+      "partition": null,
+      "readable_metrics": {
+       "id": {
+        "column_size": 46,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 3,
+        "value_count": 3
+       },
+       "v": {
+        "column_size": 41,
+        "lower_bound": "a",
+        "null_value_count": 1,
+        "upper_bound": "b",
+        "value_count": 3
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "3",
+      "changed-partition-count": "1",
+      "total-data-files": "1",
+      "total-records": "3"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      1
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.catalog_flat', 'src_flat')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg"
+ },
+ "catalog_missing": {
+  "after": {
+   "data": [],
+   "files": [],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": []
+  },
+  "calls": [
+   {
+    "error": {
+     "class": null,
+     "java_class": "org.apache.iceberg.exceptions.NoSuchTableException",
+     "message": "Table `default`.`nothing` does not exist",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.catalog_missing', 'default.nothing')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg"
+ },
+ "catalog_no_match": {
+  "after": {
+   "data": [],
+   "files": [],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "changed-partition-count": "0",
+      "total-data-files": "0",
+      "total-records": "0"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      0,
+      0
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.catalog_no_match', 'default.src_one', map('p', 'z'))"
+   }
+  ],
+  "table": "(id bigint, v string, p string) USING iceberg PARTITIONED BY (p)"
+ },
+ "catalog_one": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a",
+     "x"
+    ],
+    [
+     "2",
+     "b",
+     "x"
+    ],
+    [
+     "3",
+     "c",
+     "y"
+    ]
+   ],
+   "files": [
+    [
+     "$s/one/p=x/part-0.parquet",
+     "PARQUET",
+     0,
+     2,
+     686,
+     0,
+     {
+      "partition": {
+       "p": "x"
+      },
+      "readable_metrics": {
+       "id": {
+        "column_size": 41,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 2,
+        "value_count": 2
+       },
+       "p": {},
+       "v": {
+        "column_size": 35,
+        "lower_bound": "a",
+        "null_value_count": 0,
+        "upper_bound": "b",
+        "value_count": 2
+       }
+      },
+      "split_offsets": null
+     }
+    ],
+    [
+     "$s/one/p=y/part-0.parquet",
+     "PARQUET",
+     0,
+     1,
+     677,
+     0,
+     {
+      "partition": {
+       "p": "y"
+      },
+      "readable_metrics": {
+       "id": {
+        "column_size": 33,
+        "lower_bound": 3,
+        "null_value_count": 0,
+        "upper_bound": 3,
+        "value_count": 1
+       },
+       "p": {},
+       "v": {
+        "column_size": 30,
+        "lower_bound": "c",
+        "null_value_count": 0,
+        "upper_bound": "c",
+        "value_count": 1
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "2",
+      "added-records": "3",
+      "total-data-files": "2",
+      "total-records": "3"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      2,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.catalog_one', 'default.src_one')"
+   }
+  ],
+  "table": "(id bigint, v string, p string) USING iceberg PARTITIONED BY (p)"
+ },
+ "catalog_spec_none": {
+  "after": {
+   "data": [],
+   "files": [],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]"
+   },
+   "snapshots": []
+  },
+  "calls": [
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.IllegalArgumentException",
+     "message": "Cannot find a partition spec in Iceberg table cat.ns.catalog_spec_none that matches the partition columns ([p]) in input table",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.catalog_spec_none', 'default.src_one')"
+   }
+  ],
+  "table": "(id bigint, v string, p string) USING iceberg"
+ },
+ "catalog_view": {
+  "after": {
+   "data": [],
+   "files": [],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": []
+  },
+  "calls": [
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.IllegalArgumentException",
+     "message": "Could not determine table format from serde unknown and no provider set",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.catalog_view', 'default.src_view')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg"
+ },
+ "days": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "2024-01-02"
+    ],
+    [
+     "2",
+     "2024-01-03"
+    ]
+   ],
+   "files": [
+    [
+     "$s/days/d=2024-01-02/part-0.parquet",
+     "PARQUET",
+     0,
+     1,
+     474,
+     0,
+     {
+      "partition": {
+       "d": "2024-01-02"
+      },
+      "readable_metrics": {
+       "d": {},
+       "id": {
+        "column_size": 33,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 1,
+        "value_count": 1
+       }
+      },
+      "split_offsets": null
+     }
+    ],
+    [
+     "$s/days/d=2024-01-03/part-0.parquet",
+     "PARQUET",
+     0,
+     1,
+     473,
+     0,
+     {
+      "partition": {
+       "d": "2024-01-03"
+      },
+      "readable_metrics": {
+       "d": {},
+       "id": {
+        "column_size": 32,
+        "lower_bound": 2,
+        "null_value_count": 0,
+        "upper_bound": 2,
+        "value_count": 1
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"d\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "2",
+      "added-records": "2",
+      "total-data-files": "2",
+      "total-records": "2"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      2,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.days', '`parquet`.`$s/days`')"
+   }
+  ],
+  "table": "(id bigint, d date) USING iceberg PARTITIONED BY (d)"
+ },
+ "fewer_columns": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "None"
+    ]
+   ],
+   "files": [
+    [
+     "$s/fewer_columns/part-0.parquet",
+     "PARQUET",
+     0,
+     1,
+     474,
+     0,
+     {
+      "partition": null,
+      "readable_metrics": {
+       "id": {
+        "column_size": 33,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 1,
+        "value_count": 1
+       },
+       "v": {}
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "1",
+      "total-data-files": "1",
+      "total-records": "1"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.fewer_columns', '`parquet`.`$s/fewer_columns`')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg"
+ },
+ "filter_both": {
+  "after": {
+   "data": [
+    [
+     "2",
+     "b",
+     "x",
+     "2"
+    ]
+   ],
+   "files": [
+    [
+     "$s/two/p=x/q=2/part-0.parquet",
+     "PARQUET",
+     0,
+     1,
+     676,
+     0,
+     {
+      "partition": {
+       "p": "x",
+       "q": 2
+      },
+      "readable_metrics": {
+       "id": {
+        "column_size": 32,
+        "lower_bound": 2,
+        "null_value_count": 0,
+        "upper_bound": 2,
+        "value_count": 1
+       },
+       "p": {},
+       "q": {},
+       "v": {
+        "column_size": 30,
+        "lower_bound": "b",
+        "null_value_count": 0,
+        "upper_bound": "b",
+        "value_count": 1
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n}, {\n  \"field-id\" : 4,\n  \"names\" : [ \"q\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "1",
+      "total-data-files": "1",
+      "total-records": "1"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.filter_both', '`parquet`.`$s/two`', map('p', 'x', 'q', '2'))"
+   }
+  ],
+  "table": "(id bigint, v string, p string, q int) USING iceberg PARTITIONED BY (p, q)"
+ },
+ "filter_case": {
+  "after": {
+   "data": [],
+   "files": [],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]"
+   },
+   "snapshots": []
+  },
+  "calls": [
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.IllegalArgumentException",
+     "message": "Cannot add files to target table cat.ns.filter_case. cat.ns.filter_case is partitioned but the specified partition filter refers to columns that are not partitioned: [P] . Valid partition columns: [p]",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.filter_case', '`parquet`.`$s/one`', map('P', 'x'))"
+   }
+  ],
+  "table": "(id bigint, v string, p string) USING iceberg PARTITIONED BY (p)"
+ },
+ "filter_empty": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a",
+     "x"
+    ],
+    [
+     "2",
+     "b",
+     "x"
+    ],
+    [
+     "3",
+     "c",
+     "y"
+    ]
+   ],
+   "files": [
+    [
+     "$s/one/p=x/part-0.parquet",
+     "PARQUET",
+     0,
+     2,
+     686,
+     0,
+     {
+      "partition": {
+       "p": "x"
+      },
+      "readable_metrics": {
+       "id": {
+        "column_size": 41,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 2,
+        "value_count": 2
+       },
+       "p": {},
+       "v": {
+        "column_size": 35,
+        "lower_bound": "a",
+        "null_value_count": 0,
+        "upper_bound": "b",
+        "value_count": 2
+       }
+      },
+      "split_offsets": null
+     }
+    ],
+    [
+     "$s/one/p=y/part-0.parquet",
+     "PARQUET",
+     0,
+     1,
+     677,
+     0,
+     {
+      "partition": {
+       "p": "y"
+      },
+      "readable_metrics": {
+       "id": {
+        "column_size": 33,
+        "lower_bound": 3,
+        "null_value_count": 0,
+        "upper_bound": 3,
+        "value_count": 1
+       },
+       "p": {},
+       "v": {
+        "column_size": 30,
+        "lower_bound": "c",
+        "null_value_count": 0,
+        "upper_bound": "c",
+        "value_count": 1
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "2",
+      "added-records": "3",
+      "total-data-files": "2",
+      "total-records": "3"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      2,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.filter_empty', '`parquet`.`$s/one`', map())"
+   }
+  ],
+  "table": "(id bigint, v string, p string) USING iceberg PARTITIONED BY (p)"
+ },
+ "filter_no_match": {
+  "after": {
+   "data": [],
+   "files": [],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]"
+   },
+   "snapshots": []
+  },
+  "calls": [
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.IllegalArgumentException",
+     "message": "Cannot find any matching partitions in table cat.ns.filter_no_match",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.filter_no_match', '`parquet`.`$s/one`', map('p', 'z'))"
+   }
+  ],
+  "table": "(id bigint, v string, p string) USING iceberg PARTITIONED BY (p)"
+ },
+ "filter_one": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a",
+     "x"
+    ],
+    [
+     "2",
+     "b",
+     "x"
+    ]
+   ],
+   "files": [
+    [
+     "$s/one/p=x/part-0.parquet",
+     "PARQUET",
+     0,
+     2,
+     686,
+     0,
+     {
+      "partition": {
+       "p": "x"
+      },
+      "readable_metrics": {
+       "id": {
+        "column_size": 41,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 2,
+        "value_count": 2
+       },
+       "p": {},
+       "v": {
+        "column_size": 35,
+        "lower_bound": "a",
+        "null_value_count": 0,
+        "upper_bound": "b",
+        "value_count": 2
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "2",
+      "total-data-files": "1",
+      "total-records": "2"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.filter_one', '`parquet`.`$s/one`', map('p', 'x'))"
+   }
+  ],
+  "table": "(id bigint, v string, p string) USING iceberg PARTITIONED BY (p)"
+ },
+ "filter_prefix": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a",
+     "x",
+     "1"
+    ],
+    [
+     "2",
+     "b",
+     "x",
+     "2"
+    ]
+   ],
+   "files": [
+    [
+     "$s/two/p=x/q=1/part-0.parquet",
+     "PARQUET",
+     0,
+     1,
+     677,
+     0,
+     {
+      "partition": {
+       "p": "x",
+       "q": 1
+      },
+      "readable_metrics": {
+       "id": {
+        "column_size": 33,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 1,
+        "value_count": 1
+       },
+       "p": {},
+       "q": {},
+       "v": {
+        "column_size": 30,
+        "lower_bound": "a",
+        "null_value_count": 0,
+        "upper_bound": "a",
+        "value_count": 1
+       }
+      },
+      "split_offsets": null
+     }
+    ],
+    [
+     "$s/two/p=x/q=2/part-0.parquet",
+     "PARQUET",
+     0,
+     1,
+     676,
+     0,
+     {
+      "partition": {
+       "p": "x",
+       "q": 2
+      },
+      "readable_metrics": {
+       "id": {
+        "column_size": 32,
+        "lower_bound": 2,
+        "null_value_count": 0,
+        "upper_bound": 2,
+        "value_count": 1
+       },
+       "p": {},
+       "q": {},
+       "v": {
+        "column_size": 30,
+        "lower_bound": "b",
+        "null_value_count": 0,
+        "upper_bound": "b",
+        "value_count": 1
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n}, {\n  \"field-id\" : 4,\n  \"names\" : [ \"q\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "2",
+      "added-records": "2",
+      "total-data-files": "2",
+      "total-records": "2"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      2,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.filter_prefix', '`parquet`.`$s/two`', map('p', 'x'))"
+   }
+  ],
+  "table": "(id bigint, v string, p string, q int) USING iceberg PARTITIONED BY (p, q)"
+ },
+ "filter_suffix": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a",
+     "x",
+     "1"
+    ],
+    [
+     "3",
+     "c",
+     "y",
+     "1"
+    ]
+   ],
+   "files": [
+    [
+     "$s/two/p=x/q=1/part-0.parquet",
+     "PARQUET",
+     0,
+     1,
+     677,
+     0,
+     {
+      "partition": {
+       "p": "x",
+       "q": 1
+      },
+      "readable_metrics": {
+       "id": {
+        "column_size": 33,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 1,
+        "value_count": 1
+       },
+       "p": {},
+       "q": {},
+       "v": {
+        "column_size": 30,
+        "lower_bound": "a",
+        "null_value_count": 0,
+        "upper_bound": "a",
+        "value_count": 1
+       }
+      },
+      "split_offsets": null
+     }
+    ],
+    [
+     "$s/two/p=y/q=1/part-0.parquet",
+     "PARQUET",
+     0,
+     1,
+     677,
+     0,
+     {
+      "partition": {
+       "p": "y",
+       "q": 1
+      },
+      "readable_metrics": {
+       "id": {
+        "column_size": 33,
+        "lower_bound": 3,
+        "null_value_count": 0,
+        "upper_bound": 3,
+        "value_count": 1
+       },
+       "p": {},
+       "q": {},
+       "v": {
+        "column_size": 30,
+        "lower_bound": "c",
+        "null_value_count": 0,
+        "upper_bound": "c",
+        "value_count": 1
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n}, {\n  \"field-id\" : 4,\n  \"names\" : [ \"q\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "2",
+      "added-records": "2",
+      "total-data-files": "2",
+      "total-records": "2"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      2,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.filter_suffix', '`parquet`.`$s/two`', map('q', '1'))"
+   }
+  ],
+  "table": "(id bigint, v string, p string, q int) USING iceberg PARTITIONED BY (p, q)"
+ },
+ "filter_too_many": {
+  "after": {
+   "data": [],
+   "files": [],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]"
+   },
+   "snapshots": []
+  },
+  "calls": [
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.IllegalArgumentException",
+     "message": "Cannot add data files to target table cat.ns.filter_too_many because that table is partitioned, but the number of columns in the provided partition filter (2) is greater than the number of partitioned columns in table (1)",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.filter_too_many', '`parquet`.`$s/one`', map('p', 'x', 'q', '1'))"
+   }
+  ],
+  "table": "(id bigint, v string, p string) USING iceberg PARTITIONED BY (p)"
+ },
+ "filter_unknown": {
+  "after": {
+   "data": [],
+   "files": [],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]"
+   },
+   "snapshots": []
+  },
+  "calls": [
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.IllegalArgumentException",
+     "message": "Cannot add files to target table cat.ns.filter_unknown. cat.ns.filter_unknown is partitioned but the specified partition filter refers to columns that are not partitioned: [v] . Valid partition columns: [p]",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.filter_unknown', '`parquet`.`$s/one`', map('v', 'a'))"
+   }
+  ],
+  "table": "(id bigint, v string, p string) USING iceberg PARTITIONED BY (p)"
+ },
+ "filter_unpartitioned": {
+  "after": {
+   "data": [],
+   "files": [],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": []
+  },
+  "calls": [
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.IllegalArgumentException",
+     "message": "Cannot use partition filter with an unpartitioned table cat.ns.filter_unpartitioned",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.filter_unpartitioned', '`parquet`.`$s/flat`', map('p', 'x'))"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg"
+ },
+ "flat": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a"
+    ],
+    [
+     "2",
+     "b"
+    ],
+    [
+     "3",
+     "None"
+    ]
+   ],
+   "files": [
+    [
+     "$s/flat/part-0.parquet",
+     "PARQUET",
+     0,
+     3,
+     697,
+     0,
+     {
+      "partition": null,
+      "readable_metrics": {
+       "id": {
+        "column_size": 46,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 3,
+        "value_count": 3
+       },
+       "v": {
+        "column_size": 41,
+        "lower_bound": "a",
+        "null_value_count": 1,
+        "upper_bound": "b",
+        "value_count": 3
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "3",
+      "total-data-files": "1",
+      "total-records": "3"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.flat', '`parquet`.`$s/flat`')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg"
+ },
+ "flat_avro": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a"
+    ],
+    [
+     "2",
+     "b"
+    ],
+    [
+     "3",
+     "None"
+    ]
+   ],
+   "files": [
+    [
+     "$s/flat_avro/part-0.avro",
+     "AVRO",
+     0,
+     3,
+     237,
+     0,
+     {
+      "partition": null,
+      "readable_metrics": {
+       "id": {},
+       "v": {}
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "3",
+      "total-data-files": "1",
+      "total-records": "3"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.flat_avro', '`avro`.`$s/flat_avro`')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg"
+ },
+ "flat_orc": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a"
+    ],
+    [
+     "2",
+     "b"
+    ],
+    [
+     "3",
+     "None"
+    ]
+   ],
+   "files": [
+    [
+     "$s/flat_orc/part-0.orc",
+     "ORC",
+     0,
+     3,
+     403,
+     0,
+     {
+      "partition": null,
+      "readable_metrics": {
+       "id": {
+        "column_size": 7,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 3,
+        "value_count": 3
+       },
+       "v": {
+        "column_size": 16,
+        "lower_bound": "a",
+        "null_value_count": 1,
+        "upper_bound": "b",
+        "value_count": 3
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "3",
+      "total-data-files": "1",
+      "total-records": "3"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.flat_orc', '`orc`.`$s/flat_orc`')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg"
+ },
+ "flat_v1": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a"
+    ],
+    [
+     "2",
+     "b"
+    ],
+    [
+     "3",
+     "None"
+    ]
+   ],
+   "files": [
+    [
+     "$s/flat/part-0.parquet",
+     "PARQUET",
+     0,
+     3,
+     697,
+     0,
+     {
+      "partition": null,
+      "readable_metrics": {
+       "id": {
+        "column_size": 46,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 3,
+        "value_count": 3
+       },
+       "v": {
+        "column_size": 41,
+        "lower_bound": "a",
+        "null_value_count": 1,
+        "upper_bound": "b",
+        "value_count": 3
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "3",
+      "changed-partition-count": "1",
+      "total-data-files": "1",
+      "total-records": "3"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      1
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.flat_v1', '`parquet`.`$s/flat`')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg TBLPROPERTIES ('format-version'='1')"
+ },
+ "flat_v3": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a"
+    ],
+    [
+     "2",
+     "b"
+    ],
+    [
+     "3",
+     "None"
+    ]
+   ],
+   "files": [
+    [
+     "$s/flat/part-0.parquet",
+     "PARQUET",
+     0,
+     3,
+     697,
+     0,
+     {
+      "partition": null,
+      "readable_metrics": {
+       "id": {
+        "column_size": 46,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 3,
+        "value_count": 3
+       },
+       "v": {
+        "column_size": 41,
+        "lower_bound": "a",
+        "null_value_count": 1,
+        "upper_bound": "b",
+        "value_count": 3
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "3",
+      "total-data-files": "1",
+      "total-records": "3"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.flat_v3', '`parquet`.`$s/flat`')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg TBLPROPERTIES ('format-version'='3')"
+ },
+ "format_case": {
+  "after": {
+   "data": [],
+   "files": [],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": []
+  },
+  "calls": [
+   {
+    "error": {
+     "class": null,
+     "java_class": "org.apache.spark.SparkException",
+     "message": "task failed: java.lang.UnsupportedOperationException: Unknown partition format: PARQUET",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.format_case', '`PARQUET`.`$s/flat`')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg"
+ },
+ "metrics_counts": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a"
+    ],
+    [
+     "2",
+     "b"
+    ],
+    [
+     "3",
+     "None"
+    ]
+   ],
+   "files": [
+    [
+     "$s/flat/part-0.parquet",
+     "PARQUET",
+     0,
+     3,
+     697,
+     0,
+     {
+      "partition": null,
+      "readable_metrics": {
+       "id": {
+        "column_size": 46,
+        "null_value_count": 0,
+        "value_count": 3
+       },
+       "v": {
+        "column_size": 41,
+        "null_value_count": 1,
+        "value_count": 3
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "3",
+      "total-data-files": "1",
+      "total-records": "3"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.metrics_counts', '`parquet`.`$s/flat`')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg TBLPROPERTIES ('write.metadata.metrics.default'='counts')"
+ },
+ "metrics_none": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a"
+    ],
+    [
+     "2",
+     "b"
+    ],
+    [
+     "3",
+     "None"
+    ]
+   ],
+   "files": [
+    [
+     "$s/flat/part-0.parquet",
+     "PARQUET",
+     0,
+     3,
+     697,
+     0,
+     {
+      "partition": null,
+      "readable_metrics": {
+       "id": {},
+       "v": {}
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "3",
+      "total-data-files": "1",
+      "total-records": "3"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.metrics_none', '`parquet`.`$s/flat`')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg TBLPROPERTIES ('write.metadata.metrics.default'='none')"
+ },
+ "more_columns": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a"
+    ]
+   ],
+   "files": [
+    [
+     "$s/more_columns/part-0.parquet",
+     "PARQUET",
+     0,
+     1,
+     928,
+     0,
+     {
+      "partition": null,
+      "readable_metrics": {
+       "id": {
+        "column_size": 33,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 1,
+        "value_count": 1
+       },
+       "v": {
+        "column_size": 30,
+        "lower_bound": "a",
+        "null_value_count": 0,
+        "upper_bound": "a",
+        "value_count": 1
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "1",
+      "total-data-files": "1",
+      "total-records": "1"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.more_columns', '`parquet`.`$s/more_columns`')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg"
+ },
+ "narrow": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a"
+    ]
+   ],
+   "files": [
+    [
+     "$s/narrow/part-0.parquet",
+     "PARQUET",
+     0,
+     1,
+     651,
+     0,
+     {
+      "partition": null,
+      "readable_metrics": {
+       "id": {
+        "column_size": 29,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 1,
+        "value_count": 1
+       },
+       "v": {
+        "column_size": 30,
+        "lower_bound": "a",
+        "null_value_count": 0,
+        "upper_bound": "a",
+        "value_count": 1
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "1",
+      "total-data-files": "1",
+      "total-records": "1"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.narrow', '`parquet`.`$s/narrow`')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg"
+ },
+ "nested": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a"
+    ],
+    [
+     "2",
+     "b"
+    ],
+    [
+     "3",
+     "None"
+    ]
+   ],
+   "files": [
+    [
+     "$s/nested/part-0.parquet",
+     "PARQUET",
+     0,
+     3,
+     697,
+     0,
+     {
+      "partition": null,
+      "readable_metrics": {
+       "id": {
+        "column_size": 46,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 3,
+        "value_count": 3
+       },
+       "v": {
+        "column_size": 41,
+        "lower_bound": "a",
+        "null_value_count": 1,
+        "upper_bound": "b",
+        "value_count": 3
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "3",
+      "total-data-files": "1",
+      "total-records": "3"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.nested', '`parquet`.`$s/nested`')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg"
+ },
+ "nulls": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a",
+     "x y/%"
+    ],
+    [
+     "2",
+     "b",
+     "None"
+    ]
+   ],
+   "files": [
+    [
+     "$s/nulls/p=__HIVE_DEFAULT_PARTITION__/part-0.parquet",
+     "PARQUET",
+     0,
+     1,
+     676,
+     0,
+     {
+      "partition": {},
+      "readable_metrics": {
+       "id": {
+        "column_size": 32,
+        "lower_bound": 2,
+        "null_value_count": 0,
+        "upper_bound": 2,
+        "value_count": 1
+       },
+       "p": {},
+       "v": {
+        "column_size": 30,
+        "lower_bound": "b",
+        "null_value_count": 0,
+        "upper_bound": "b",
+        "value_count": 1
+       }
+      },
+      "split_offsets": null
+     }
+    ],
+    [
+     "$s/nulls/p=x y%2F%25/part-0.parquet",
+     "PARQUET",
+     0,
+     1,
+     677,
+     0,
+     {
+      "partition": {
+       "p": "x y/%"
+      },
+      "readable_metrics": {
+       "id": {
+        "column_size": 33,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 1,
+        "value_count": 1
+       },
+       "p": {},
+       "v": {
+        "column_size": 30,
+        "lower_bound": "a",
+        "null_value_count": 0,
+        "upper_bound": "a",
+        "value_count": 1
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "2",
+      "added-records": "2",
+      "total-data-files": "2",
+      "total-records": "2"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      2,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.nulls', '`parquet`.`$s/nulls`')"
+   }
+  ],
+  "table": "(id bigint, v string, p string) USING iceberg PARTITIONED BY (p)"
+ },
+ "one": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a",
+     "x"
+    ],
+    [
+     "2",
+     "b",
+     "x"
+    ],
+    [
+     "3",
+     "c",
+     "y"
+    ]
+   ],
+   "files": [
+    [
+     "$s/one/p=x/part-0.parquet",
+     "PARQUET",
+     0,
+     2,
+     686,
+     0,
+     {
+      "partition": {
+       "p": "x"
+      },
+      "readable_metrics": {
+       "id": {
+        "column_size": 41,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 2,
+        "value_count": 2
+       },
+       "p": {},
+       "v": {
+        "column_size": 35,
+        "lower_bound": "a",
+        "null_value_count": 0,
+        "upper_bound": "b",
+        "value_count": 2
+       }
+      },
+      "split_offsets": null
+     }
+    ],
+    [
+     "$s/one/p=y/part-0.parquet",
+     "PARQUET",
+     0,
+     1,
+     677,
+     0,
+     {
+      "partition": {
+       "p": "y"
+      },
+      "readable_metrics": {
+       "id": {
+        "column_size": 33,
+        "lower_bound": 3,
+        "null_value_count": 0,
+        "upper_bound": 3,
+        "value_count": 1
+       },
+       "p": {},
+       "v": {
+        "column_size": 30,
+        "lower_bound": "c",
+        "null_value_count": 0,
+        "upper_bound": "c",
+        "value_count": 1
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "2",
+      "added-records": "3",
+      "total-data-files": "2",
+      "total-records": "3"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      2,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.one', '`parquet`.`$s/one`')"
+   }
+  ],
+  "table": "(id bigint, v string, p string) USING iceberg PARTITIONED BY (p)"
+ },
+ "own_mapping": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a"
+    ],
+    [
+     "2",
+     "b"
+    ],
+    [
+     "3",
+     "None"
+    ]
+   ],
+   "files": [
+    [
+     "$s/flat/part-0.parquet",
+     "PARQUET",
+     0,
+     3,
+     697,
+     0,
+     {
+      "partition": null,
+      "readable_metrics": {
+       "id": {
+        "column_size": 46,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 3,
+        "value_count": 3
+       },
+       "v": {
+        "column_size": 41,
+        "lower_bound": "a",
+        "null_value_count": 1,
+        "upper_bound": "b",
+        "value_count": 3
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[{\"field-id\":1,\"names\":[\"id\"]},{\"field-id\":2,\"names\":[\"v\",\"w\"]}]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "3",
+      "total-data-files": "1",
+      "total-records": "3"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.own_mapping', '`parquet`.`$s/flat`')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg TBLPROPERTIES ('schema.name-mapping.default'='[{\"field-id\":1,\"names\":[\"id\"]},{\"field-id\":2,\"names\":[\"v\",\"w\"]}]')"
+ },
+ "single_file": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a"
+    ],
+    [
+     "2",
+     "b"
+    ],
+    [
+     "3",
+     "None"
+    ]
+   ],
+   "files": [
+    [
+     "$s/flat/part-0.parquet",
+     "PARQUET",
+     0,
+     3,
+     697,
+     0,
+     {
+      "partition": null,
+      "readable_metrics": {
+       "id": {
+        "column_size": 46,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 3,
+        "value_count": 3
+       },
+       "v": {
+        "column_size": 41,
+        "lower_bound": "a",
+        "null_value_count": 1,
+        "upper_bound": "b",
+        "value_count": 3
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "3",
+      "total-data-files": "1",
+      "total-records": "3"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.single_file', '`parquet`.`$s/flat/part-0.parquet`')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg"
+ },
+ "spec_dropped": {
+  "after": {
+   "data": [],
+   "files": [],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]"
+   },
+   "snapshots": []
+  },
+  "calls": [
+   {
+    "rows": [],
+    "schema": [],
+    "sql": "ALTER TABLE cat.ns.spec_dropped DROP PARTITION FIELD p"
+   },
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.IllegalArgumentException",
+     "message": "Cannot add partitioned files to an unpartitioned table",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.spec_dropped', '`parquet`.`$s/one`')"
+   }
+  ],
+  "table": "(id bigint, v string, p string) USING iceberg PARTITIONED BY (p)"
+ },
+ "spec_flat_source": {
+  "after": {
+   "data": [],
+   "files": [],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": []
+  },
+  "calls": [
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.IllegalArgumentException",
+     "message": "Cannot find a partition spec in Iceberg table cat.ns.spec_flat_source that matches the partition columns ([]) in input table",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.spec_flat_source', '`parquet`.`$s/flat`')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg PARTITIONED BY (v)"
+ },
+ "spec_none": {
+  "after": {
+   "data": [],
+   "files": [],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]"
+   },
+   "snapshots": []
+  },
+  "calls": [
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.IllegalArgumentException",
+     "message": "Cannot find a partition spec in Iceberg table cat.ns.spec_none that matches the partition columns ([p]) in input table",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.spec_none', '`parquet`.`$s/one`')"
+   }
+  ],
+  "table": "(id bigint, v string, p string) USING iceberg"
+ },
+ "spec_older": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a",
+     "x"
+    ],
+    [
+     "2",
+     "b",
+     "x"
+    ],
+    [
+     "3",
+     "c",
+     "y"
+    ]
+   ],
+   "files": [
+    [
+     "$s/one/p=x/part-0.parquet",
+     "PARQUET",
+     0,
+     2,
+     686,
+     0,
+     {
+      "partition": {
+       "p": "x"
+      },
+      "readable_metrics": {
+       "id": {
+        "column_size": 41,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 2,
+        "value_count": 2
+       },
+       "p": {},
+       "v": {
+        "column_size": 35,
+        "lower_bound": "a",
+        "null_value_count": 0,
+        "upper_bound": "b",
+        "value_count": 2
+       }
+      },
+      "split_offsets": null
+     }
+    ],
+    [
+     "$s/one/p=y/part-0.parquet",
+     "PARQUET",
+     0,
+     1,
+     677,
+     0,
+     {
+      "partition": {
+       "p": "y"
+      },
+      "readable_metrics": {
+       "id": {
+        "column_size": 33,
+        "lower_bound": 3,
+        "null_value_count": 0,
+        "upper_bound": 3,
+        "value_count": 1
+       },
+       "p": {},
+       "v": {
+        "column_size": 30,
+        "lower_bound": "c",
+        "null_value_count": 0,
+        "upper_bound": "c",
+        "value_count": 1
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "2",
+      "added-records": "3",
+      "total-data-files": "2",
+      "total-records": "3"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [],
+    "schema": [],
+    "sql": "ALTER TABLE cat.ns.spec_older ADD PARTITION FIELD bucket(2, id)"
+   },
+   {
+    "rows": [
+     [
+      2,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.spec_older', '`parquet`.`$s/one`')"
+   }
+  ],
+  "table": "(id bigint, v string, p string) USING iceberg PARTITIONED BY (p)"
+ },
+ "spec_order": {
+  "after": {
+   "data": [],
+   "files": [],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n}, {\n  \"field-id\" : 4,\n  \"names\" : [ \"q\" ]\n} ]"
+   },
+   "snapshots": []
+  },
+  "calls": [
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.IllegalArgumentException",
+     "message": "Cannot find a partition spec in Iceberg table cat.ns.spec_order that matches the partition columns ([p, q]) in input table",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.spec_order', '`parquet`.`$s/two`')"
+   }
+  ],
+  "table": "(id bigint, v string, p string, q int) USING iceberg PARTITIONED BY (q, p)"
+ },
+ "spec_transform": {
+  "after": {
+   "data": [],
+   "files": [],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]"
+   },
+   "snapshots": []
+  },
+  "calls": [
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.IllegalArgumentException",
+     "message": "Cannot find a partition spec in Iceberg table cat.ns.spec_transform that matches the partition columns ([p]) in input table",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.spec_transform', '`parquet`.`$s/one`')"
+   }
+  ],
+  "table": "(id bigint, v string, p string) USING iceberg PARTITIONED BY (truncate(1, p))"
+ },
+ "twice": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a"
+    ],
+    [
+     "2",
+     "b"
+    ],
+    [
+     "3",
+     "None"
+    ]
+   ],
+   "files": [
+    [
+     "$s/flat/part-0.parquet",
+     "PARQUET",
+     0,
+     3,
+     697,
+     0,
+     {
+      "partition": null,
+      "readable_metrics": {
+       "id": {
+        "column_size": 46,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 3,
+        "value_count": 3
+       },
+       "v": {
+        "column_size": 41,
+        "lower_bound": "a",
+        "null_value_count": 1,
+        "upper_bound": "b",
+        "value_count": 3
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "3",
+      "total-data-files": "1",
+      "total-records": "3"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.twice', '`parquet`.`$s/flat`')"
+   },
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.IllegalStateException",
+     "message": "Cannot complete import because data files to be imported already exist within the target table: $s/flat/part-0.parquet.  This is disabled by default as Iceberg is not designed for multiple references to the same file within the same table.  If you are sure, you may set 'check_duplicate",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.twice', '`parquet`.`$s/flat`')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg"
+ },
+ "twice_partitions": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a",
+     "x"
+    ],
+    [
+     "2",
+     "b",
+     "x"
+    ],
+    [
+     "3",
+     "c",
+     "y"
+    ]
+   ],
+   "files": [
+    [
+     "$s/one/p=x/part-0.parquet",
+     "PARQUET",
+     0,
+     2,
+     686,
+     0,
+     {
+      "partition": {
+       "p": "x"
+      },
+      "readable_metrics": {
+       "id": {
+        "column_size": 41,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 2,
+        "value_count": 2
+       },
+       "p": {},
+       "v": {
+        "column_size": 35,
+        "lower_bound": "a",
+        "null_value_count": 0,
+        "upper_bound": "b",
+        "value_count": 2
+       }
+      },
+      "split_offsets": null
+     }
+    ],
+    [
+     "$s/one/p=y/part-0.parquet",
+     "PARQUET",
+     0,
+     1,
+     677,
+     0,
+     {
+      "partition": {
+       "p": "y"
+      },
+      "readable_metrics": {
+       "id": {
+        "column_size": 33,
+        "lower_bound": 3,
+        "null_value_count": 0,
+        "upper_bound": 3,
+        "value_count": 1
+       },
+       "p": {},
+       "v": {
+        "column_size": 30,
+        "lower_bound": "c",
+        "null_value_count": 0,
+        "upper_bound": "c",
+        "value_count": 1
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "2",
+      "total-data-files": "1",
+      "total-records": "2"
+     }
+    ],
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "1",
+      "total-data-files": "2",
+      "total-records": "3"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.twice_partitions', '`parquet`.`$s/one`', map('p', 'x'))"
+   },
+   {
+    "error": {
+     "class": null,
+     "java_class": "java.lang.IllegalStateException",
+     "message": "Cannot complete import because data files to be imported already exist within the target table: $s/one/p=x/part-0.parquet.  This is disabled by default as Iceberg is not designed for multiple references to the same file within the same table.  If you are sure, you may set 'check_duplic",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.twice_partitions', '`parquet`.`$s/one`')"
+   },
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.twice_partitions', '`parquet`.`$s/one`', map('p', 'y'))"
+   }
+  ],
+  "table": "(id bigint, v string, p string) USING iceberg PARTITIONED BY (p)"
+ },
+ "twice_unchecked": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a"
+    ],
+    [
+     "1",
+     "a"
+    ],
+    [
+     "2",
+     "b"
+    ],
+    [
+     "2",
+     "b"
+    ],
+    [
+     "3",
+     "None"
+    ],
+    [
+     "3",
+     "None"
+    ]
+   ],
+   "files": [
+    [
+     "$s/flat/part-0.parquet",
+     "PARQUET",
+     0,
+     3,
+     697,
+     0,
+     {
+      "partition": null,
+      "readable_metrics": {
+       "id": {
+        "column_size": 46,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 3,
+        "value_count": 3
+       },
+       "v": {
+        "column_size": 41,
+        "lower_bound": "a",
+        "null_value_count": 1,
+        "upper_bound": "b",
+        "value_count": 3
+       }
+      },
+      "split_offsets": null
+     }
+    ],
+    [
+     "$s/flat/part-0.parquet",
+     "PARQUET",
+     0,
+     3,
+     697,
+     0,
+     {
+      "partition": null,
+      "readable_metrics": {
+       "id": {
+        "column_size": 46,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 3,
+        "value_count": 3
+       },
+       "v": {
+        "column_size": 41,
+        "lower_bound": "a",
+        "null_value_count": 1,
+        "upper_bound": "b",
+        "value_count": 3
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "3",
+      "total-data-files": "1",
+      "total-records": "3"
+     }
+    ],
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "3",
+      "total-data-files": "2",
+      "total-records": "6"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.twice_unchecked', '`parquet`.`$s/flat`')"
+   },
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.twice_unchecked', '`parquet`.`$s/flat`', check_duplicate_files => false)"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg"
+ },
+ "two": {
+  "after": {
+   "data": [
+    [
+     "1",
+     "a",
+     "x",
+     "1"
+    ],
+    [
+     "2",
+     "b",
+     "x",
+     "2"
+    ],
+    [
+     "3",
+     "c",
+     "y",
+     "1"
+    ]
+   ],
+   "files": [
+    [
+     "$s/two/p=x/q=1/part-0.parquet",
+     "PARQUET",
+     0,
+     1,
+     677,
+     0,
+     {
+      "partition": {
+       "p": "x",
+       "q": 1
+      },
+      "readable_metrics": {
+       "id": {
+        "column_size": 33,
+        "lower_bound": 1,
+        "null_value_count": 0,
+        "upper_bound": 1,
+        "value_count": 1
+       },
+       "p": {},
+       "q": {},
+       "v": {
+        "column_size": 30,
+        "lower_bound": "a",
+        "null_value_count": 0,
+        "upper_bound": "a",
+        "value_count": 1
+       }
+      },
+      "split_offsets": null
+     }
+    ],
+    [
+     "$s/two/p=x/q=2/part-0.parquet",
+     "PARQUET",
+     0,
+     1,
+     676,
+     0,
+     {
+      "partition": {
+       "p": "x",
+       "q": 2
+      },
+      "readable_metrics": {
+       "id": {
+        "column_size": 32,
+        "lower_bound": 2,
+        "null_value_count": 0,
+        "upper_bound": 2,
+        "value_count": 1
+       },
+       "p": {},
+       "q": {},
+       "v": {
+        "column_size": 30,
+        "lower_bound": "b",
+        "null_value_count": 0,
+        "upper_bound": "b",
+        "value_count": 1
+       }
+      },
+      "split_offsets": null
+     }
+    ],
+    [
+     "$s/two/p=y/q=1/part-0.parquet",
+     "PARQUET",
+     0,
+     1,
+     677,
+     0,
+     {
+      "partition": {
+       "p": "y",
+       "q": 1
+      },
+      "readable_metrics": {
+       "id": {
+        "column_size": 33,
+        "lower_bound": 3,
+        "null_value_count": 0,
+        "upper_bound": 3,
+        "value_count": 1
+       },
+       "p": {},
+       "q": {},
+       "v": {
+        "column_size": 30,
+        "lower_bound": "c",
+        "null_value_count": 0,
+        "upper_bound": "c",
+        "value_count": 1
+       }
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n}, {\n  \"field-id\" : 4,\n  \"names\" : [ \"q\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "3",
+      "added-records": "3",
+      "total-data-files": "3",
+      "total-records": "3"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      3,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.two', '`parquet`.`$s/two`')"
+   }
+  ],
+  "table": "(id bigint, v string, p string, q int) USING iceberg PARTITIONED BY (p, q)"
+ },
+ "upper_case": {
+  "after": {
+   "data": [
+    [
+     "None",
+     "None"
+    ]
+   ],
+   "files": [
+    [
+     "$s/upper_case/part-0.parquet",
+     "PARQUET",
+     0,
+     1,
+     677,
+     0,
+     {
+      "partition": null,
+      "readable_metrics": {
+       "id": {},
+       "v": {}
+      },
+      "split_offsets": null
+     }
+    ]
+   ],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "1",
+      "total-data-files": "1",
+      "total-records": "1"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.upper_case', '`parquet`.`$s/upper_case`')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg"
+ },
+ "wrong_format": {
+  "after": {
+   "data": [],
+   "files": [],
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": []
+  },
+  "calls": [
+   {
+    "error": {
+     "class": null,
+     "java_class": "org.apache.spark.SparkException",
+     "message": "task failed: java.lang.RuntimeException: Unable to read the metrics of the Orc file: $s/flat/part-0.parquet",
+     "sqlstate": null
+    },
+    "sql": "CALL cat.system.add_files('ns.wrong_format', '`orc`.`$s/flat`')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg"
+ },
+ "wrong_type": {
+  "after": {
+   "data_error": {
+    "class": null,
+    "java_class": "org.apache.spark.SparkException",
+    "message": "task failed: java.lang.ClassCastException: class org.apache.iceberg.shaded.org.apache.arrow.vector.BigIntVector cannot be cast to class org.apache.ic",
+    "sqlstate": null
+   },
+   "files": [
+    [
+     "$s/wrong_type/part-0.parquet",
+     "PARQUET",
+     0,
+     1,
+     659,
+     0,
+     {
+      "partition": null,
+      "readable_metrics": null,
+      "split_offsets": null
+     }
+    ]
+   ],
+   "metrics_error": "Caused by: java.nio.BufferUnderflowException",
+   "properties": {
+    "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]"
+   },
+   "snapshots": [
+    [
+     "append",
+     {
+      "added-data-files": "1",
+      "added-records": "1",
+      "total-data-files": "1",
+      "total-records": "1"
+     }
+    ]
+   ]
+  },
+  "calls": [
+   {
+    "rows": [
+     [
+      1,
+      null
+     ]
+    ],
+    "schema": [
+     [
+      "added_files_count",
+      "bigint",
+      false
+     ],
+     [
+      "changed_partition_count",
+      "bigint",
+      true
+     ]
+    ],
+    "sql": "CALL cat.system.add_files('ns.wrong_type', '`parquet`.`$s/wrong_type`')"
+   }
+  ],
+  "table": "(id bigint, v string) USING iceberg"
+ }
+}
