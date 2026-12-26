@@ -71,8 +71,8 @@ pub(super) struct BuildGlobal {
     ready: OnceLock<Arc<Ready>>,
 }
 
-/// The finalized build. Rows are numbered for [`Marks`]: the in-memory
-/// batches first, then each file's batches in file order.
+/// The finalized build. Rows are numbered for [`Marks`] in the collected
+/// segments' order, so `memory_bases` need not start at 0.
 pub(super) struct Ready {
     /// The build batches held in memory.
     pub(super) memory: Arc<[RecordBatch]>,
@@ -444,38 +444,34 @@ impl Sink for BuildSink {
                     Err(e) => return Err(e),
                 }
             }
+            // Numbered in segment order, which with one ordered driver is the
+            // exchange order a split join's unmatched-build half replays: a
+            // refused write leaves memory rows after the spilled ones.
             let mut memory = Vec::new();
+            let mut memory_bases = Vec::new();
             let mut reservations = Vec::new();
             let mut files = Vec::new();
+            let mut rows = 0u64;
             for s in segments {
                 match s {
                     Segment::Memory {
                         batches,
                         reservation,
                     } => {
-                        memory.extend(batches);
+                        for batch in batches {
+                            memory_bases.push(rows);
+                            rows += batch.num_rows() as u64;
+                            memory.push(batch);
+                        }
                         reservations.push(reservation);
                     }
-                    Segment::File(f) => files.push(f),
+                    Segment::File(f) => {
+                        let base = rows;
+                        rows += f.num_rows();
+                        files.push((f, base));
+                    }
                 }
             }
-            let mut rows = 0u64;
-            let memory_bases: Vec<u64> = memory
-                .iter()
-                .map(|b| {
-                    let base = rows;
-                    rows += b.num_rows() as u64;
-                    base
-                })
-                .collect();
-            let files: Vec<(Arc<SpillFile>, u64)> = files
-                .into_iter()
-                .map(|f| {
-                    let base = rows;
-                    rows += f.num_rows();
-                    (f, base)
-                })
-                .collect();
             let marks = if self.0.join_type().builds_preserved() {
                 let mut r = ctx.consumer().reservation();
                 r.grow(Marks::bytes(rows))
