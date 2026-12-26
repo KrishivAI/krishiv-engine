@@ -11,6 +11,7 @@ use object_store::{ObjectMeta, ObjectStore};
 use super::directories::without_markers;
 use super::pace::Direction;
 use super::{Held, IoContext, Result, StoreId, store_failed, store_reason, transient};
+use crate::error::request_error;
 
 /// The least a listing asks of the pool at once, so that it does not ask per object.
 const RESERVE_STEP: usize = 64 * 1024;
@@ -111,7 +112,12 @@ impl IoContext {
                         Ok(Some(Err(e))) => match transient(&e) {
                             Some(ra) => break (ra, store_reason(&e)),
                             None => {
-                                return Err(store_failed(&display, attempt + 1, &store_reason(&e)));
+                                return Err(request_error(
+                                    &display,
+                                    attempt + 1,
+                                    &e,
+                                    &store_reason(&e),
+                                ));
                             }
                         },
                         Err(_elapsed) => break (None, "the listing timed out".to_owned()),
