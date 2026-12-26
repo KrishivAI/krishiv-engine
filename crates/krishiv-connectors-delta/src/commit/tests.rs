@@ -488,10 +488,20 @@ fn metadata_protocol_and_app_id_winners() {
         .find(|a| a.get("metaData").is_some())
         .unwrap();
 
-    // 2. Metadata: any winner metaData conflicts, with the winner's commitInfo.
+    // 2. Metadata: the table's own metaData written again is no change (delta-spark writes it with
+    // every protocol change).
     let env = Env::new();
     let s = env.snapshot();
     env.write_commit(2, &[commit_info.clone(), metadata.clone()]);
+    let blind = staged("b", vec![add("b.parquet", Some("x"))], ReadSet::default());
+    assert_eq!(env.commit(&s, blind).unwrap().version, 3);
+
+    // 2. ... any other winner metaData conflicts, with the winner's commitInfo.
+    let mut changed = metadata;
+    changed["metaData"]["configuration"]["krishiv.winner"] = json!("x");
+    let env = Env::new();
+    let s = env.snapshot();
+    env.write_commit(2, &[commit_info.clone(), changed.clone()]);
     let (c, m) = class(env.commit(
         &s,
         staged("b", vec![add("b.parquet", Some("x"))], ReadSet::default()),
@@ -511,7 +521,7 @@ fn metadata_protocol_and_app_id_winners() {
         2,
         &[
             json!({"commitInfo": {"operation": "WRITE", "tags": {"delta.identity.schemaUpdate": "true"}}}),
-            metadata,
+            changed,
         ],
     );
     let ok = env
@@ -773,6 +783,8 @@ fn delta_commit_response_lost() {
     assert_eq!(env.latest(), 3);
     let ours = env.log(2);
     assert!(ours.iter().any(|a| a["add"]["path"] == "w.parquet"));
+    // The recovered commit gets its version checksum, as an answered one does.
+    assert!(env.dir.join("_delta_log/00000000000000000002.crc").exists());
 }
 
 /// A put that fails before writing: the landed check finds nothing and the failure is raised.
@@ -1172,6 +1184,7 @@ fn retry_limits_come_from_the_config() {
     assert_eq!(l.backoff_min, RetryLimits::default().backoff_min);
 }
 
+mod matrix;
 mod writer;
 
 #[test]

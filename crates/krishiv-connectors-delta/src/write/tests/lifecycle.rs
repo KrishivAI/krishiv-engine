@@ -18,7 +18,7 @@ use super::streaming::{data_files, new_table, wide_rows};
 use super::{Env, modes_schema};
 
 /// Waits up to 5 s for `done`.
-fn eventually(mut done: impl FnMut() -> bool) -> bool {
+pub(super) fn eventually(mut done: impl FnMut() -> bool) -> bool {
     for _ in 0..100 {
         if done() {
             return true;

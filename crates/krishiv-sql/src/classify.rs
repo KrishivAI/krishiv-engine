@@ -22,9 +22,9 @@ use crate::ParserOptions;
 
 use crate::ast::{
     AlterNamespaceAction, AlterTableAction, AlterViewAction, CacheKind, Compound, DdlName,
-    DescribeKind, DroppedKind, ExecuteImmediate, ExplainMode, ExprKind, HandlerBody, Literal,
-    MergeSource, ObjectName, Query, RefreshKind, ScriptStatement, SetVariableKind, ShowKind,
-    Statement,
+    DeltaCommand, DeltaTarget, DescribeKind, DroppedKind, ExecuteImmediate, ExplainMode, ExprKind,
+    HandlerBody, Literal, MergeSource, ObjectName, Query, RefreshKind, ScriptStatement,
+    SetVariableKind, ShowKind, Statement, VacuumInventory,
 };
 
 /// What kind of effect a statement has.
@@ -158,6 +158,13 @@ fn class_of(
         | Statement::Describe(_)
         | Statement::ListResource(_)
         | Statement::ShowDropped(_) => StatementClass::Read,
+        // `VACUUM` deletes files; `DESCRIBE HISTORY` / `DETAIL` read the log.
+        Statement::DeltaCommand(c) => match c {
+            DeltaCommand::Vacuum(_) => StatementClass::Write,
+            DeltaCommand::DescribeHistory { .. } | DeltaCommand::DescribeDetail { .. } => {
+                StatementClass::Read
+            }
+        },
         // `EXPLAIN ANALYZE` runs its statement: it takes that statement's
         // class; any other mode only shows a plan.
         Statement::Explain(e) => match e.mode {
@@ -394,7 +401,6 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
             DescribeKind::Query { query, .. } => vec![&**query],
             DescribeKind::Table { .. }
             | DescribeKind::Function { .. }
-            | DescribeKind::History { .. }
             | DescribeKind::Namespace { .. } => Vec::new(),
         },
         Statement::AlterView(a) => match &a.action {
@@ -414,6 +420,12 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
             Vec::new()
         }
         Statement::Update(_) | Statement::ExecuteImmediate(_) | Statement::Script(_) => {
+            return None;
+        }
+        // An inventory query is text delta-spark parses when the command runs: fail closed.
+        Statement::DeltaCommand(DeltaCommand::Vacuum(v))
+            if matches!(v.inventory, Some(VacuumInventory::Query { .. })) =>
+        {
             return None;
         }
         Statement::Set(_)
@@ -443,6 +455,7 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
         | Statement::ListResource(_)
         | Statement::Undrop(_)
         | Statement::ShowDropped(_)
+        | Statement::DeltaCommand(_)
         | Statement::AccessControl(_) => Vec::new(),
         // A metric view's source and expressions are YAML text, read only when the session creates
         // the view: its reads are not known here, so fail closed (`partial`), as `MERGE` does.
@@ -686,6 +699,26 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
         // Spark's v1 command ignores `OR REPLACE` (`metricViewCommands.scala:80-85`): nothing is
         // dropped.
         Statement::CreateMetricView(v) => vec![t(O::ParentOf(&v.name), Create)],
+        // `VACUUM` deletes files of the table (and reads an inventory table); the history and the
+        // detail are data about the table, not its columns.
+        Statement::DeltaCommand(c) => {
+            let target = match c.target() {
+                DeltaTarget::Table(name) => O::Table(name),
+                DeltaTarget::Path { path, .. } => O::Path(path),
+            };
+            match c {
+                DeltaCommand::Vacuum(v) => {
+                    let mut out = vec![t(target, Modify)];
+                    if let Some(VacuumInventory::Table(name)) = &v.inventory {
+                        out.push(t(O::Table(name), Select));
+                    }
+                    out
+                }
+                DeltaCommand::DescribeHistory { .. } | DeltaCommand::DescribeDetail { .. } => {
+                    vec![t(target, Select)]
+                }
+            }
+        }
         Statement::CreatePermanentView(v) => {
             let (object, parent) = match (v.temporary, v.global) {
                 (true, false) => return Vec::new(),
@@ -820,8 +853,6 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
                 vec![t(O::Table(table), if data { Select } else { Browse })]
             }
             DescribeKind::Namespace { name, .. } => vec![t(O::Namespace(name), Browse)],
-            // The history lists who changed the table and how: data about it, not its columns.
-            DescribeKind::History { table, .. } => vec![t(O::Table(table), Select)],
             // Built-in functions are public; a query's reads are analyzed.
             DescribeKind::Function { .. } | DescribeKind::Query { .. } => Vec::new(),
         },

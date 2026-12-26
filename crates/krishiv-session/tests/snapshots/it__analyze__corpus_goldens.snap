@@ -1336,17 +1336,6 @@ error KRISHIV_UNSUPPORTED_FEATURE
 "filters":[],
 "warnings":[]}
 
--- Describe::History: DESCRIBE HISTORY t LIMIT 5
-{"schema_version":"krishiv.analyze.v1",
-"statement_class":"READ",
-"explain":null,
-"partial":false,
-"securables":[{"kind":"table","name":["spark_catalog","default","t"],"display":"table `spark_catalog`.`default`.`t`","privilege":"SELECT","columns":[]}],
-"output_schema":[],
-"lineage":[],
-"filters":[],
-"warnings":[]}
-
 -- Describe::Query: DESCRIBE QUERY SELECT * FROM t
 {"schema_version":"krishiv.analyze.v1",
 "statement_class":"READ",

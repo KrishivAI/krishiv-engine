@@ -14,7 +14,7 @@ use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_io::{IoContext, PinnedStore};
 use object_store::path::Path;
 
-use super::{DeleteSet, Doomed};
+use super::{DeleteSet, Doomed, Origin};
 
 /// Paths started between two cancellation checks, per unit of concurrency.
 const BATCH_PER_SLOT: usize = 16;
@@ -23,7 +23,8 @@ const BATCH_PER_SLOT: usize = 16;
 /// returns how many removals reported `true`.
 ///
 /// Files go first, then directories one depth at a time, deepest first, so a directory left
-/// empty by a deeper one goes in the same run. `check` runs before every batch.
+/// empty by a deeper one goes in the same run. An inventory's directories go before its files, so
+/// one that holds a file of the inventory stays, as in delta-spark. `check` runs before every batch.
 ///
 /// # Errors
 /// The first error of `check` or `remove`; removals already started in that batch finish or
@@ -41,7 +42,7 @@ where
     let concurrency = concurrency.max(1);
     let batch = concurrency.saturating_mul(BATCH_PER_SLOT);
     let mut deleted = 0u64;
-    for group in groups(&set.entries) {
+    for group in groups(set) {
         for chunk in group.chunks(batch) {
             check()?;
             deleted += stream::iter(chunk.iter().cloned().map(&remove))
@@ -53,11 +54,11 @@ where
     Ok(deleted)
 }
 
-/// The files, then each depth of directories, deepest first.
-fn groups(entries: &[Doomed]) -> Vec<Vec<Doomed>> {
+/// The files, then each depth of directories, deepest first; an inventory's files come last.
+fn groups(set: &DeleteSet) -> Vec<Vec<Doomed>> {
     let mut files = Vec::new();
     let mut dirs: Vec<(usize, Doomed)> = Vec::new();
-    for e in entries {
+    for e in &set.entries {
         if e.is_dir {
             dirs.push((e.path.parts().count(), e.clone()));
         } else {
@@ -65,7 +66,13 @@ fn groups(entries: &[Doomed]) -> Vec<Vec<Doomed>> {
         }
     }
     dirs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.path.cmp(&b.1.path)));
-    let mut out = vec![files];
+    let mut out = Vec::new();
+    let files_last = if set.origin == Origin::Inventory {
+        Some(files)
+    } else {
+        out.push(files);
+        None
+    };
     let mut depth = None;
     for (d, e) in dirs {
         if depth != Some(d) {
@@ -76,6 +83,7 @@ fn groups(entries: &[Doomed]) -> Vec<Vec<Doomed>> {
             last.push(e);
         }
     }
+    out.extend(files_last);
     out.retain(|g| !g.is_empty());
     out
 }
@@ -129,7 +137,7 @@ pub use local::remove_local;
 mod local {
     use krishiv_common::error::KrishivError;
 
-    use super::{Doomed, refused, under};
+    use super::{Doomed, Origin, refused, under};
     use crate::vacuum::LocalListing;
     use crate::vacuum::listing::local::failed;
 
@@ -138,16 +146,35 @@ mod local {
     /// for one that cannot be removed (no permission, a link on the way, a directory where a file
     /// was listed).
     ///
+    /// An inventory's directory row that names a file removes the file, as Hadoop's non-recursive
+    /// `delete` does. (An object store is not asked: [`super::remove_object`].)
+    ///
     /// # Errors
     /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` naming the path when the removal did not run to its
     /// end (the runtime is shutting down).
     pub async fn remove_local(
         listing: &LocalListing,
+        origin: Origin,
         doomed: Doomed,
     ) -> Result<bool, KrishivError> {
         let location = under(&listing.root, &doomed.path);
         let removed = if doomed.is_dir {
-            listing.store.remove_empty_dir(&location).await
+            match listing.store.remove_empty_dir(&location).await {
+                // Not empty, gone, or a file: only a file goes here, and a directory's refusal is
+                // the `false` it already was.
+                Ok(false) if origin == Origin::Inventory => {
+                    match listing.store.remove_file(&location).await {
+                        // A runtime shutting down is an error of the run, not a refusal.
+                        Err(object_store::Error::Generic { store, source })
+                            if source.is::<tokio::task::JoinError>() =>
+                        {
+                            Err(object_store::Error::Generic { store, source })
+                        }
+                        other => Ok(other.unwrap_or(false)),
+                    }
+                }
+                other => other,
+            }
         } else {
             listing.store.remove_file(&location).await
         };

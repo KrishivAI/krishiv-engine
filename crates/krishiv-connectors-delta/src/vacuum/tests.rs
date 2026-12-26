@@ -431,7 +431,7 @@ fn an_unknown_deletion_vector_storage_type_stops_the_vacuum() {
     assert_eq!(err.error_class(), ErrorClass::InternalError, "{err}");
 }
 
-fn fixtures() -> std::path::PathBuf {
+pub(super) fn fixtures() -> std::path::PathBuf {
     FsPath::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/delta-4.4.1")
 }
 

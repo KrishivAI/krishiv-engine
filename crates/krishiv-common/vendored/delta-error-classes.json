@@ -193,6 +193,12 @@
     ],
     "sqlState" : "42616"
   },
+  "DELTA_INVALID_INVENTORY_SCHEMA" : {
+    "message" : [
+      "The schema for the specified INVENTORY does not contain all of the required fields. Required fields are: <expectedSchema>"
+    ],
+    "sqlState" : "42000"
+  },
   "DELTA_INVALID_ISOLATION_LEVEL" : {
     "message" : [
       "invalid isolation level '<isolationLevel>'"
@@ -204,6 +210,12 @@
       "Unsupported Delta protocol version: table \"<tableNameOrPath>\" requires reader version <readerRequired> and writer version <writerRequired>, but Delta Lake \"<deltaVersion>\" supports reader versions <supportedReaders> and writer versions <supportedWriters>. Please upgrade to a newer release."
     ],
     "sqlState" : "KD004"
+  },
+  "DELTA_INVALID_TIMESTAMP_FORMAT" : {
+    "message" : [
+      "The provided timestamp <timestamp> does not match the expected syntax <format>."
+    ],
+    "sqlState" : "22007"
   },
   "DELTA_LOG_FILE_NOT_FOUND" : {
     "message" : [
@@ -319,9 +331,27 @@
     ],
     "sqlState" : "23502"
   },
+  "DELTA_NO_COMMITS_FOUND" : {
+    "message" : [
+      "No commits found at <logPath>"
+    ],
+    "sqlState" : "KD006"
+  },
+  "DELTA_NO_RECREATABLE_HISTORY_FOUND" : {
+    "message" : [
+      "No recreatable commits found at <logPath>"
+    ],
+    "sqlState" : "KD006"
+  },
   "DELTA_NO_START_FOR_CDC_READ" : {
     "message" : [
       "No startingVersion or startingTimestamp provided for CDC read."
+    ],
+    "sqlState" : "42601"
+  },
+  "DELTA_ONEOF_IN_TIMETRAVEL" : {
+    "message" : [
+      "Please either provide 'timestampAsOf' or 'versionAsOf' for time travel."
     ],
     "sqlState" : "42601"
   },
@@ -330,6 +360,12 @@
       "Operation not allowed: `<operation>` is not supported for Delta tables"
     ],
     "sqlState" : "0AKDC"
+  },
+  "DELTA_PARSING_ILLEGAL_TABLE_NAME" : {
+    "message" : [
+      "Illegal table name `<tableName>`."
+    ],
+    "sqlState" : "KD009"
   },
   "DELTA_PARTITION_COLUMN_NOT_FOUND" : {
     "message" : [
@@ -368,6 +404,12 @@
     ],
     "sqlState" : "42P01"
   },
+  "DELTA_TABLE_ONLY_OPERATION" : {
+    "message" : [
+      "<tableName> is not a Delta table. <operation> is only supported for Delta tables."
+    ],
+    "sqlState" : "0AKDD"
+  },
   "DELTA_TIMESTAMP_EARLIER_THAN_COMMIT_RETENTION" : {
     "message" : [
       "The provided timestamp (<userTimestamp>) is before the earliest version available to",
@@ -386,6 +428,12 @@
       "The provided timestamp (<expr>) cannot be converted to a valid timestamp."
     ],
     "sqlState" : "42816"
+  },
+  "DELTA_TIME_TRAVEL_INVALID_BEGIN_VALUE" : {
+    "message" : [
+      "<timeTravelKey> needs to be a valid begin value."
+    ],
+    "sqlState" : "42604"
   },
   "DELTA_UNSUPPORTED_COLUMN_MAPPING_MODE_CHANGE" : {
     "message" : [
@@ -434,6 +482,18 @@
       "Subqueries are not supported in the <operation> (condition = <cond>)."
     ],
     "sqlState" : "0AKDC"
+  },
+  "DELTA_UNSUPPORTED_TIME_TRAVEL_BEYOND_DELETED_FILE_RETENTION_DURATION" : {
+    "message" : [
+      "Cannot time travel beyond delta.deletedFileRetentionDuration (<deletedFileRetention> HOURS) set on the table."
+    ],
+    "sqlState" : "0AKDC"
+  },
+  "DELTA_UNSUPPORTED_TIME_TRAVEL_MULTIPLE_FORMATS" : {
+    "message" : [
+      "Cannot specify time travel in multiple formats."
+    ],
+    "sqlState" : "42613"
   },
   "DELTA_VACUUM_RETENTION_PERIOD_NEGATIVE" : {
     "message" : [

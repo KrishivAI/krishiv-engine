@@ -1,0 +1,777 @@
+{
+ "part": "blind",
+ "cases": [
+  {
+   "name": "ops",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, p INT) USING delta PARTITIONED BY (p)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,1),(2,2)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT id+10, p FROM $T",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT id+20, p FROM $T WHERE p=1",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT id+30, p FROM $T WHERE false",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT OVERWRITE $T VALUES (3,1),(4,2)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T REPLACE WHERE p=1 VALUES (5,1)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "DELETE FROM $T WHERE id=5",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "DELETE FROM $T WHERE id=999",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (6,1)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "UPDATE $T SET id=7 WHERE id=6",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "MERGE INTO $T t USING (SELECT 100 id, 1 p) s ON t.id=s.id WHEN NOT MATCHED THEN INSERT *",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "OPTIMIZE $T",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('a'='b')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "DELETE FROM $T",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT OVERWRITE $T VALUES (8,1)",
+     "conf": {
+      "spark.sql.sources.partitionOverwriteMode": "dynamic"
+     },
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[\"p\"]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [
+         "p"
+        ],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 2
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "2",
+         "numOutputRows": "2",
+         "numOutputBytes": "1346"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-6081b065-fbfa-4ce8-ae35-5d14e4b2356b.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1},\"maxValues\":{\"id\":1},\"nullCount\":{\"id\":0}}"
+       }
+      },
+      {
+       "add": {
+        "path": "p=2/part-00000-7320340e-4d1a-422e-8975-b6d01ff0b5a1.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "2"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numFiles": "2",
+         "numOutputRows": "2",
+         "numOutputBytes": "1346"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-35330d61-1820-440f-b968-846c99f1c0ab.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":11},\"maxValues\":{\"id\":11},\"nullCount\":{\"id\":0}}"
+       }
+      },
+      {
+       "add": {
+        "path": "p=2/part-00000-f4b42302-0373-499c-851b-8c14a9746a70.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "2"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":12},\"maxValues\":{\"id\":12},\"nullCount\":{\"id\":0}}"
+       }
+      }
+     ]
+    },
+    {
+     "version": 3,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 2,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "2",
+         "numOutputBytes": "711"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-70edbd3d-1565-4d14-8992-9028c7a2971b.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":2,\"minValues\":{\"id\":21},\"maxValues\":{\"id\":31},\"nullCount\":{\"id\":0}}"
+       }
+      }
+     ]
+    },
+    {
+     "version": 4,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Overwrite",
+         "partitionBy": "[]"
+        },
+        "readVersion": 3,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numFiles": "2",
+         "numRemovedFiles": "5",
+         "numRemovedBytes": "3403",
+         "numOutputRows": "2",
+         "numOutputBytes": "1346"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-6fe540b7-a069-4d43-826a-ec1ea0eb97e3.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}"
+       }
+      },
+      {
+       "add": {
+        "path": "p=2/part-00000-9e83ed03-c5c0-49fd-a0fa-6e7462eae38a.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "2"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":4},\"maxValues\":{\"id\":4},\"nullCount\":{\"id\":0}}"
+       }
+      },
+      {
+       "remove": {
+        "path": "p=1/part-00000-6081b065-fbfa-4ce8-ae35-5d14e4b2356b.c000.snappy.parquet",
+        "deletionTimestamp": 1797989499278,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "1"
+        },
+        "size": 673
+       }
+      },
+      {
+       "remove": {
+        "path": "p=1/part-00000-70edbd3d-1565-4d14-8992-9028c7a2971b.c000.snappy.parquet",
+        "deletionTimestamp": 1797989499279,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "1"
+        },
+        "size": 711
+       }
+      },
+      {
+       "remove": {
+        "path": "p=2/part-00000-f4b42302-0373-499c-851b-8c14a9746a70.c000.snappy.parquet",
+        "deletionTimestamp": 1797989499279,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "2"
+        },
+        "size": 673
+       }
+      },
+      {
+       "remove": {
+        "path": "p=2/part-00000-7320340e-4d1a-422e-8975-b6d01ff0b5a1.c000.snappy.parquet",
+        "deletionTimestamp": 1797989499279,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "2"
+        },
+        "size": 673
+       }
+      },
+      {
+       "remove": {
+        "path": "p=1/part-00000-35330d61-1820-440f-b968-846c99f1c0ab.c000.snappy.parquet",
+        "deletionTimestamp": 1797989499279,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "1"
+        },
+        "size": 673
+       }
+      }
+     ]
+    },
+    {
+     "version": 5,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Overwrite",
+         "partitionBy": "[]",
+         "predicate": "(p = 1)"
+        },
+        "readVersion": 4,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numRemovedFiles": "1",
+         "numRemovedBytes": "673",
+         "numCopiedRows": "0",
+         "numAddedChangeFiles": "0",
+         "numDeletedRows": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "673"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-25be359d-a8de-4264-96c6-66aaea7501b5.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":5},\"maxValues\":{\"id\":5},\"nullCount\":{\"id\":0}}"
+       }
+      },
+      {
+       "remove": {
+        "path": "p=1/part-00000-6fe540b7-a069-4d43-826a-ec1ea0eb97e3.c000.snappy.parquet",
+        "deletionTimestamp": 1797989506563,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "1"
+        },
+        "size": 673,
+        "stats": "{\"numRecords\":1}"
+       }
+      }
+     ]
+    },
+    {
+     "version": 6,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "DELETE",
+        "operationParameters": {
+         "predicate": "[\"(id#4138 = 5)\"]"
+        },
+        "readVersion": 5,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numRemovedFiles": "1",
+         "numRemovedBytes": "673",
+         "numCopiedRows": "0",
+         "numDeletionVectorsAdded": "0",
+         "executionTimeMs": "10243",
+         "numDeletionVectorsUpdated": "0",
+         "numAddedFiles": "0",
+         "numDeletionVectorsRemoved": "0",
+         "numAddedChangeFiles": "0",
+         "numDeletedRows": "1",
+         "scanTimeMs": "9924",
+         "numAddedBytes": "0",
+         "rewriteTimeMs": "317"
+        }
+       }
+      },
+      {
+       "remove": {
+        "path": "p=1/part-00000-25be359d-a8de-4264-96c6-66aaea7501b5.c000.snappy.parquet",
+        "deletionTimestamp": 1797989519190,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "1"
+        },
+        "size": 673
+       }
+      }
+     ]
+    },
+    {
+     "version": 7,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 6,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "673"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-b8688ab9-6c0d-4f34-9f58-012454bd5eb4.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":6},\"maxValues\":{\"id\":6},\"nullCount\":{\"id\":0}}"
+       }
+      }
+     ]
+    },
+    {
+     "version": 8,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "UPDATE",
+        "operationParameters": {
+         "predicate": "[\"(id#6319 = 6)\"]"
+        },
+        "readVersion": 7,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numRemovedFiles": "1",
+         "numRemovedBytes": "673",
+         "numCopiedRows": "0",
+         "numDeletionVectorsAdded": "0",
+         "executionTimeMs": "7331",
+         "numDeletionVectorsUpdated": "0",
+         "scanTimeMs": "7168",
+         "numAddedFiles": "1",
+         "numUpdatedRows": "1",
+         "numDeletionVectorsRemoved": "0",
+         "numAddedChangeFiles": "0",
+         "numAddedBytes": "673",
+         "rewriteTimeMs": "160"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-23da2db4-4727-446d-800e-8bf126846dd4.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":7},\"maxValues\":{\"id\":7},\"nullCount\":{\"id\":0}}"
+       }
+      },
+      {
+       "remove": {
+        "path": "p=1/part-00000-b8688ab9-6c0d-4f34-9f58-012454bd5eb4.c000.snappy.parquet",
+        "deletionTimestamp": 1797989535304,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "1"
+        },
+        "size": 673
+       }
+      }
+     ]
+    },
+    {
+     "version": 9,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "MERGE",
+        "operationParameters": {
+         "predicate": "[\"(id#7477 = id#7475)\"]",
+         "matchedPredicates": "[]",
+         "notMatchedPredicates": "[{\"actionType\":\"insert\"}]",
+         "notMatchedBySourcePredicates": "[]"
+        },
+        "readVersion": 8,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numTargetRowsCopied": "0",
+         "numTargetRowsDeleted": "0",
+         "numTargetBytesRemoved": "0",
+         "numTargetDeletionVectorsAdded": "0",
+         "numTargetRowsMatchedUpdated": "0",
+         "numTargetRowsMatchedDeleted": "0",
+         "numTargetRowsUpdated": "0",
+         "numTargetChangeFilesAdded": "0",
+         "numTargetRowsNotMatchedBySourceDeleted": "0",
+         "rewriteTimeMs": "8946",
+         "numTargetFilesAdded": "1",
+         "numTargetBytesAdded": "673",
+         "executionTimeMs": "8959",
+         "materializeSourceTimeMs": "3",
+         "numTargetRowsInserted": "1",
+         "numTargetDeletionVectorsUpdated": "0",
+         "scanTimeMs": "0",
+         "numOutputRows": "1",
+         "numTargetDeletionVectorsRemoved": "0",
+         "numTargetRowsNotMatchedBySourceUpdated": "0",
+         "numSourceRows": "1",
+         "numTargetFilesRemoved": "0"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-9d5e522f-f4e5-46b1-b81d-aebe8b1b3e43.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":100},\"maxValues\":{\"id\":100},\"nullCount\":{\"id\":0}}"
+       }
+      }
+     ]
+    },
+    {
+     "version": 10,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "OPTIMIZE",
+        "operationParameters": {
+         "predicate": "[]",
+         "zOrderBy": "[]",
+         "clusterBy": "[]",
+         "auto": false
+        },
+        "readVersion": 9,
+        "isolationLevel": "SnapshotIsolation",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numRemovedFiles": "2",
+         "numRemovedBytes": "1346",
+         "p25FileSize": "711",
+         "numDeletionVectorsRemoved": "0",
+         "minFileSize": "711",
+         "p75FileSize": "711",
+         "p50FileSize": "711",
+         "numAddedBytes": "711",
+         "numAddedFiles": "1",
+         "maxFileSize": "711"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-441d3b32-751c-4ac5-9a4c-4919a820e352.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": false,
+        "stats": "{\"numRecords\":2,\"minValues\":{\"id\":7},\"maxValues\":{\"id\":100},\"nullCount\":{\"id\":0}}"
+       }
+      },
+      {
+       "remove": {
+        "path": "p=1/part-00000-9d5e522f-f4e5-46b1-b81d-aebe8b1b3e43.c000.snappy.parquet",
+        "deletionTimestamp": 1797989553302,
+        "dataChange": false,
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "1"
+        },
+        "size": 673,
+        "stats": "{\"numRecords\":1}"
+       }
+      },
+      {
+       "remove": {
+        "path": "p=1/part-00000-23da2db4-4727-446d-800e-8bf126846dd4.c000.snappy.parquet",
+        "deletionTimestamp": 1797989553302,
+        "dataChange": false,
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "1"
+        },
+        "size": 673,
+        "stats": "{\"numRecords\":1}"
+       }
+      }
+     ]
+    },
+    {
+     "version": 11,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"a\":\"b\"}"
+        },
+        "readVersion": 10,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [
+         "p"
+        ],
+        "configuration": {
+         "a": "b"
+        }
+       }
+      }
+     ]
+    },
+    {
+     "version": 12,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "DELETE",
+        "operationParameters": {
+         "predicate": "[\"true\"]"
+        },
+        "readVersion": 11,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numRemovedFiles": "2",
+         "numRemovedBytes": "1384",
+         "numCopiedRows": "0",
+         "numDeletionVectorsAdded": "0",
+         "executionTimeMs": "8516",
+         "numDeletionVectorsUpdated": "0",
+         "numAddedFiles": "0",
+         "numDeletionVectorsRemoved": "0",
+         "numAddedChangeFiles": "0",
+         "numDeletedRows": "3",
+         "scanTimeMs": "8516",
+         "numAddedBytes": "0",
+         "rewriteTimeMs": "0"
+        }
+       }
+      },
+      {
+       "remove": {
+        "path": "p=1/part-00000-441d3b32-751c-4ac5-9a4c-4919a820e352.c000.snappy.parquet",
+        "deletionTimestamp": 1797989572917,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "1"
+        },
+        "size": 711,
+        "stats": "{\"numRecords\":2}"
+       }
+      },
+      {
+       "remove": {
+        "path": "p=2/part-00000-9e83ed03-c5c0-49fd-a0fa-6e7462eae38a.c000.snappy.parquet",
+        "deletionTimestamp": 1797989572917,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "2"
+        },
+        "size": 673,
+        "stats": "{\"numRecords\":1}"
+       }
+      }
+     ]
+    },
+    {
+     "version": 13,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Overwrite",
+         "partitionBy": "[]",
+         "isDynamicPartitionOverwrite": true
+        },
+        "readVersion": 12,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numRemovedFiles": "0",
+         "numRemovedBytes": "0",
+         "numOutputRows": "1",
+         "numOutputBytes": "673"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-3e3893fe-e357-4f20-bb3c-417c766b5460.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":8},\"maxValues\":{\"id\":8},\"nullCount\":{\"id\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  }
+ ]
+}

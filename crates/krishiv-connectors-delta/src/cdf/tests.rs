@@ -530,3 +530,143 @@ fn the_table_scan_takes_a_projection() {
     let (_, direct) = read(&env, ChangeRange::versions(1, None)).unwrap();
     assert_eq!(rows(&batches, &fields), rows(&direct, &fields));
 }
+
+mod subscriptions {
+    use std::time::Duration;
+
+    use krishiv_common::error::{ErrorClass, KrishivError};
+
+    use super::super::{Position, Since, Subscription};
+    use super::{golden_in, rows, sorted};
+    use crate::table::oracle_tests::{Env, fixtures};
+
+    const FOREVER: Duration = Duration::from_secs(u32::MAX as u64);
+
+    fn class(e: &KrishivError) -> ErrorClass {
+        e.error_class()
+    }
+
+    #[test]
+    fn a_position_round_trips_and_other_text_is_refused() {
+        let p: Position = "ks1:7:0b5c".parse().unwrap();
+        assert_eq!((p.version(), p.to_string()), (7, "ks1:7:0b5c".to_owned()));
+        for bad in ["", "ks1:7", "ks1:x:id", "ks2:7:id", "ks1:7:"] {
+            let e = bad.parse::<Position>().unwrap_err();
+            assert_eq!(class(&e), ErrorClass::KrishivSubscriptionExpired, "{bad}");
+        }
+    }
+
+    #[test]
+    fn commits_come_in_order_and_resume_from_a_position() {
+        let env = Env::fixture("cdf/basic");
+        let at = |since| env.block_on(Subscription::open(env.engine.clone(), since, FOREVER));
+        // Only new commits: nothing yet on a table nobody writes.
+        let mut latest = at(Since::Latest).unwrap();
+        assert!(env.block_on(latest.next()).unwrap().is_none());
+        let id = latest.position().to_string();
+        let id = id.splitn(3, ':').nth(2).unwrap();
+
+        let from = |v: u64| Since::Position(format!("ks1:{v}:{id}").parse().unwrap());
+        let mut all = at(from(0)).unwrap();
+        // The oracle: delta-spark's `table_changes` over every version of this table.
+        let golden = golden_in(&fixtures());
+        let all_changes = &golden["queries"]["all"];
+        let fields = all_changes["fields"].as_array().unwrap();
+        let version_field = fields.iter().position(|f| f == "_commit_version").unwrap();
+        let expected = sorted(&all_changes["rows"]);
+        let mut seen = Vec::new();
+        while let Some(mut commit) = env.block_on(all.next()).unwrap() {
+            let mut batches = Vec::new();
+            while let Some(batch) = env.block_on(commit.next_batch()).unwrap() {
+                batches.push(batch);
+            }
+            let version = commit.position().version();
+            let of_version: Vec<_> = expected
+                .iter()
+                .filter(|r| r[version_field].as_u64() == Some(version))
+                .cloned()
+                .collect();
+            assert_eq!(rows(&batches, fields), of_version, "version {version}");
+            seen.push(commit.position().clone());
+        }
+        let versions: Vec<u64> = seen.iter().map(Position::version).collect();
+        assert_eq!(versions, [1, 2, 3, 4, 5, 6]);
+        let mut resumed = at(Since::Position(seen[0].clone())).unwrap();
+        // A commit dropped before its end is not acknowledged.
+        let unread = env.block_on(resumed.next()).unwrap().unwrap();
+        assert_eq!(unread.position(), &seen[1]);
+        drop(unread);
+        assert_eq!(resumed.position(), &seen[0]);
+        let mut next = env.block_on(resumed.next()).unwrap().unwrap();
+        assert_eq!(next.position(), &seen[1]);
+        while env.block_on(next.next_batch()).unwrap().is_some() {}
+        assert_eq!(resumed.position(), &seen[1]);
+    }
+
+    #[test]
+    fn a_position_that_cannot_be_resumed_is_refused() {
+        let env = Env::fixture("cdf/basic");
+        let open = |since, retention| {
+            env.block_on(Subscription::open(env.engine.clone(), since, retention))
+        };
+        let latest = open(Since::Latest, FOREVER).unwrap();
+        let head = latest.position().clone();
+        let id = head.to_string().splitn(3, ':').nth(2).unwrap().to_owned();
+        let other: Position = "ks1:0:other".parse().unwrap();
+        let ahead: Position = format!("ks1:{}:{id}", head.version() + 1).parse().unwrap();
+        for p in [other, ahead] {
+            let e = open(Since::Position(p), FOREVER).unwrap_err();
+            assert_eq!(class(&e), ErrorClass::KrishivSubscriptionExpired);
+        }
+        // The copy gave the commit files today's modification time: date them back.
+        super::commit_times(&env, [0; 7]);
+        let first: Position = format!("ks1:0:{id}").parse().unwrap();
+        let mut old = open(Since::Position(first), Duration::from_secs(1)).unwrap();
+        let e = env.block_on(old.next()).unwrap_err();
+        assert_eq!(class(&e), ErrorClass::KrishivSubscriptionExpired);
+    }
+}
+
+/// Sets the modification time of `cdf/basic`'s commit `i` to `seconds[i]` past 2026-01-01.
+fn commit_times(env: &Env, seconds: [i64; 7]) {
+    let base = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").unwrap();
+    for (v, after) in seconds.into_iter().enumerate() {
+        std::fs::File::options()
+            .write(true)
+            .open(env.dir.join(format!("_delta_log/{v:020}.json")))
+            .unwrap()
+            .set_modified((base + Duration::seconds(after)).into())
+            .unwrap();
+    }
+}
+
+/// Without in-commit timestamps a commit's time is its file's modification time, which the
+/// kernel makes increasing: of two commits at one instant the later one reads as 1 ms after.
+/// (The kernel does this over the whole visible history; delta-spark's
+/// `monotonizeCommitTimestamps` over the listed range only, so after log cleanup they can
+/// differ.)
+#[test]
+fn delta_cdf_commits_at_one_modification_time() {
+    let env = Env::fixture("cdf/basic");
+    commit_times(&env, [0, 10, 10, 20, 30, 40, 50]);
+    let versions = |start: &str, end: &str| {
+        let bound = |ms: &str| {
+            ChangeBound::parse_timestamp(&format!("2026-01-01 00:00:{ms}"), &UTC, 0).unwrap()
+        };
+        let range = ChangeRange {
+            start: bound(start),
+            end: Some(bound(end)),
+            zone: UTC,
+        };
+        let (_, batches) = read(&env, range).unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        for b in &batches {
+            let column = b.column_by_name("_commit_version").unwrap();
+            seen.extend(column.as_primitive::<Int64Type>().values().iter().copied());
+        }
+        seen.into_iter().collect::<Vec<_>>()
+    };
+    assert_eq!(versions("10.000", "10.000"), [1]);
+    assert_eq!(versions("10.001", "10.001"), [2]);
+    assert_eq!(versions("10.000", "10.001"), [1, 2]);
+}

@@ -444,6 +444,45 @@ pub(crate) fn walk(
     }
 }
 
+/// Whether the table still shows every snapshot committed to a branch since the attempt based on
+/// `base`: the walk from `head` along the parents meets `base` or, after a rollback, one of its
+/// ancestors. `false` when it ends before that (an expired parent, or a parent id cut by the
+/// expiry): a commit of the attempt may be among the snapshots no longer listed. `parent_of` is
+/// as in [`walk`].
+pub(crate) fn history_complete(
+    head: Option<i64>,
+    base: Option<i64>,
+    parent_of: impl Fn(i64) -> Option<Option<i64>>,
+) -> bool {
+    let mut line = HashSet::new();
+    let mut next = base;
+    while let Some(id) = next {
+        if !line.insert(id) {
+            break;
+        }
+        next = parent_of(id).flatten();
+    }
+    let Some(mut at) = head else {
+        // No such branch: nothing of it is walked, so only a base still listed shows that the
+        // snapshots after it were not expired.
+        return base.is_none_or(|b| parent_of(b).is_some());
+    };
+    let mut seen = HashSet::new();
+    while !line.contains(&at) {
+        if !seen.insert(at) {
+            return false;
+        }
+        match parent_of(at) {
+            // Not listed: expired.
+            None => return false,
+            // The branch's first snapshot: complete when the attempt started from no snapshot.
+            Some(None) => return base.is_none(),
+            Some(Some(parent)) => at = parent,
+        }
+    }
+    true
+}
+
 /// The manifests one intervening snapshot added, with their `ADDED` and
 /// `DELETED` entries.
 #[derive(Debug, Clone)]

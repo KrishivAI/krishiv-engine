@@ -239,3 +239,10 @@ fn a_map_field_takes_the_engines_types() {
     };
     assert_eq!(e.data_type(), &arrow_schema::DataType::Decimal64(10, 2));
 }
+
+#[test]
+fn an_inventory_prefix_is_decoded_once() {
+    let base = |u: &str| super::inventory_base(&url::Url::parse(u).unwrap());
+    assert_eq!(base("s3://bucket/t%20space/"), "s3://bucket/t space");
+    assert_eq!(base("file:///tmp/a%2520b/"), "file:/tmp/a%20b");
+}

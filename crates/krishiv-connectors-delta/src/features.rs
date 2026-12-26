@@ -116,7 +116,8 @@ impl ReadProtocol {
         }
     }
 
-    fn has(&self, feature: &str) -> bool {
+    /// Whether `feature` is in the reader or the writer features.
+    pub(crate) fn has(&self, feature: &str) -> bool {
         let any =
             |f: &Option<Vec<String>>| f.as_ref().is_some_and(|f| f.iter().any(|n| n == feature));
         any(&self.reader_features) || any(&self.writer_features)

@@ -25,7 +25,7 @@ fn oracle(name: &str) -> Env {
     )
 }
 
-fn read_metadata(s: &SnapshotRef) -> Metadata {
+pub(super) fn read_metadata(s: &SnapshotRef) -> Metadata {
     s.table_configuration().metadata().clone()
 }
 
@@ -34,7 +34,7 @@ fn schema(m: &Metadata) -> StructType {
 }
 
 /// A commit of `actions` only, recorded as `op`.
-fn metadata_only(op: &'static str, actions: TableActions) -> StagedCommit {
+pub(super) fn metadata_only(op: &'static str, actions: TableActions) -> StagedCommit {
     StagedCommit {
         operation: CommitOperation::Custom(op),
         operation_parameters: Vec::new(),
@@ -43,14 +43,14 @@ fn metadata_only(op: &'static str, actions: TableActions) -> StagedCommit {
     }
 }
 
-fn evolve(m: Metadata) -> TableActions {
+pub(super) fn evolve(m: Metadata) -> TableActions {
     TableActions {
         metadata: Some(MetadataChange::Evolve(m)),
         ..TableActions::default()
     }
 }
 
-fn upgrade(add: &[&str]) -> TableActions {
+pub(super) fn upgrade(add: &[&str]) -> TableActions {
     TableActions {
         protocol: Some(ProtocolChange {
             add: add.iter().map(|f| (*f).to_owned()).collect(),
@@ -60,7 +60,7 @@ fn upgrade(add: &[&str]) -> TableActions {
     }
 }
 
-fn with_config(m: &Metadata, pairs: &[(&str, &str)]) -> Metadata {
+pub(super) fn with_config(m: &Metadata, pairs: &[(&str, &str)]) -> Metadata {
     let mut config = m.configuration().clone();
     for (k, v) in pairs {
         config.insert((*k).to_owned(), (*v).to_owned());

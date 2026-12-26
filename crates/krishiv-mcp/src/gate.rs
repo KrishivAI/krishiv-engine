@@ -29,6 +29,7 @@ use krishiv_session::{
     Securable, Session, StatementClass,
 };
 use krishiv_sql::ParserOptions;
+use krishiv_sql::ast::Statement;
 
 /// Parses `sql` as exactly one statement and allows it only when it is a
 /// read (`EXPLAIN ANALYZE` of a write is a write).
@@ -36,9 +37,27 @@ use krishiv_sql::ParserOptions;
 /// # Errors
 /// The parse error, or `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` naming the class.
 pub fn check_read(sql: &str) -> Result<(), KrishivError> {
-    let statement =
-        krishiv_sql::parse_statement(sql, &ParserOptions::default()).map_err(|e| e.error)?;
-    match krishiv_sql::classify(&statement) {
+    let spark = ParserOptions::default();
+    // Whether the call's session reads delta-spark's statements is known only once it is built, and one
+    // text can be a Delta read there and a Spark write (or the reverse; their comments differ). So a
+    // text is let through only when every grammar that reads it calls it a read.
+    let delta = ParserOptions {
+        delta_grammar: true,
+        ..spark
+    };
+    let statement = krishiv_sql::parse_statement(sql, &delta).map_err(|e| e.error)?;
+    allow_read(&statement)?;
+    if matches!(statement, Statement::DeltaCommand(_))
+        && let Ok(statement) = krishiv_sql::parse_statement(sql, &spark)
+    {
+        allow_read(&statement)?;
+    }
+    Ok(())
+}
+
+/// Allows a statement of class `Read`.
+fn allow_read(statement: &Statement) -> Result<(), KrishivError> {
+    match krishiv_sql::classify(statement) {
         StatementClass::Read => Ok(()),
         class => Err(KrishivMcpStatementNotAllowed {
             statement_class: class.name().to_owned(),
@@ -163,6 +182,31 @@ mod tests {
     fn the_gate_reads_the_default_profiles_grammar() {
         assert!(super::check_read("SELECT CAST(c AS TIME(9)) FROM t").is_ok());
         assert!(super::check_read("SELECT CAST(c AS TIMESTAMP_NTZ(6)) FROM t").is_ok());
+    }
+
+    /// delta-spark's statements: the history and the detail are reads, `VACUUM` is a write, also where
+    /// a nested comment hides either statement from one of the two grammars.
+    #[test]
+    fn the_gate_reads_both_grammars() {
+        for sql in [
+            "DESCRIBE HISTORY t LIMIT 5",
+            "DESC DETAIL '/tmp/t'",
+            "SELECT 1",
+        ] {
+            assert!(super::check_read(sql).is_ok(), "{sql}");
+        }
+        for sql in [
+            "VACUUM t DRY RUN",
+            "/* /* */ VACUUM t --*/ SELECT 1",
+            "/* /* */ DESC DETAIL t --*/ DROP TABLE t",
+        ] {
+            let e = super::check_read(sql).unwrap_err();
+            assert_eq!(
+                e.error_class().name(),
+                "KRISHIV_MCP_STATEMENT_NOT_ALLOWED",
+                "{sql}"
+            );
+        }
     }
 
     /// G6 review n4: the lock forwards the trait's other methods, before and after `lock`.

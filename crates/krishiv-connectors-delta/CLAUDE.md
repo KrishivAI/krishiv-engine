@@ -22,13 +22,14 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/features.rs` Krishiv's reader allow-list on a `ReadProtocol`
 - `src/table/mod.rs` `DeltaTable`, the `TableProvider` of one table at one version
 - `src/cdf/` the change data feed, read only: `bounds.rs` `ChangeRange` of two `ChangeBound`s and the session zone
+- `src/cdf/subscribe.rs` `Subscription`: the feed commit by commit from a resumable position (S19)
 - `src/commit/` `commit`: the commit loop over `StagedCommit`
 - Krishiv-owned log actions: `StagedCommit::actions` (`src/commit/actions.rs`, `src/commit/protocol.rs`, `src/commit/column_mapping.rs`)
-- `src/write/` the write path: `sink.rs` `DeltaWriteSink` and `NewDeltaTable`
+- `src/write/` the write path: `sink.rs` `DeltaWriteSink` and `NewDeltaTable`; `checkpoint.rs` `.crc` and checkpoints after a commit
 - `src/write/dml.rs` `DeltaRowLevel`, the `RowLevelTable` of `DeltaTable::row_level(Delete | Update | Merge)`
 - `src/write/merge.rs` what `DeltaRowLevel` commits for a `MERGE`
 - `src/write/dv.rs` merge-on-read: `DeltaRowLevel::merge_on_read`
-- `src/vacuum/`: `valid.rs` `valid_set`, the paths a `VACUUM` keeps, replayed from the snapshot's `LogSegment::read_actions`
+- `src/vacuum/`: `valid.rs` `valid_set`, the paths a `VACUUM` keeps, replayed from the snapshot's `LogSegment::read_actions`; `inventory.rs` `Inventory`, `USING INVENTORY`: the caller's rows in place of the listing
 - Replace: `src/commit/replace.rs` and `src/write/replace.rs`
 - `src/mv.rs` `DeltaMvTable`, krishiv-exec's `MvTable` on a Delta table
 - Metadata-only DDL: `src/alter/` and `src/commit/metadata.rs`; column mapping in `src/alter/mapping.rs` (`RENAME COLUMN`, `DROP COLUMN`, mode `name`, `ADD COLUMNS` on a mapped table; oracle `SCHEMA-EVOLUTION.json`)
@@ -76,7 +77,7 @@ oracle-wide no-`INTERNAL_ERROR`, coordinated-commits and kernel-gap tests (krish
   have no oracle table.
 - Writes: `variantType` stays off the writer allow-list (no Variant round trip yet); a `replaceWhere` on data
   columns (delta-spark rewrites the matching files' other rows); a `mergeSchema` write that would change the table's schema (refused by name; the kernel cannot); a
-  `krishiv.delta.*` key for the target file size; the CRC after a commit; a `krishiv.delta.checkpointTimeout`
+  `krishiv.delta.*` key for the target file size; a `krishiv.delta.checkpointTimeout`
   key (the checkpoint's budget is a constant 600 s, one per table root at a time); `numDeletedRows` of a
   `replaceWhere`; a file's raw stats rows (up to 64, uncut string bounds per column) are outside the
   driver's reservation; NOT NULL fields inside arrays and maps are checked only by Arrow's own validation. A cancelled write's files (during its batches or `finalize`, up to the commit attempt) are

@@ -5,6 +5,8 @@
 
 use super::*;
 
+mod history;
+
 const APP: &str = "00000000-0000-0000-0000-000000000001/mv";
 
 fn sink_commit(write_id: &str, file: &str, epoch: i64) -> StagedCommit {

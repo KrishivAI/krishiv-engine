@@ -1,0 +1,2239 @@
+{
+ "part": "invariants",
+ "cases": [
+  {
+   "name": "top_wdefault",
+   "steps": [
+    {
+     "do": "create",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 0, 1",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 1, -1",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('x > 0))",
+       "expression": "(x > 0)",
+       "values": " - x : -1"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('x > 0)) (x > 0) violated by row with values:"
+     }
+    },
+    {
+     "do": "INSERT INTO $T SELECT 2, CAST(NULL AS INT)",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('x > 0))",
+       "expression": "(x > 0)",
+       "values": " - x : null"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('x > 0)) (x > 0) violated by row with values:"
+     }
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"x > 0\\\"}}\"}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 2
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "739"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-d5879af2-2b12-4ec7-be38-0b3edd02ed8b-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":0,\"x\":1},\"maxValues\":{\"id\":0,\"x\":1},\"nullCount\":{\"id\":0,\"x\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "top_wdefault_up",
+   "steps": [
+    {
+     "do": "create",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.feature.domainMetadata'='supported')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 0, 1",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 1, -1",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('x > 0))",
+       "expression": "(x > 0)",
+       "values": " - x : -1"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('x > 0)) (x > 0) violated by row with values:"
+     }
+    },
+    {
+     "do": "INSERT INTO $T SELECT 2, CAST(NULL AS INT)",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('x > 0))",
+       "expression": "(x > 0)",
+       "values": " - x : null"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('x > 0)) (x > 0) violated by row with values:"
+     }
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"x > 0\\\"}}\"}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 2
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.feature.domainmetadata\":\"supported\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"x > 0\\\"}}\"}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "domainMetadata",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "739"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-ac85116e-6342-4c6c-8765-62856df7368c-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":0,\"x\":1},\"maxValues\":{\"id\":0,\"x\":1},\"nullCount\":{\"id\":0,\"x\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "top_w2",
+   "steps": [
+    {
+     "do": "create",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 0, 1",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 1, -1",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('x > 0))",
+       "expression": "(x > 0)",
+       "values": " - x : -1"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('x > 0)) (x > 0) violated by row with values:"
+     }
+    },
+    {
+     "do": "INSERT INTO $T SELECT 2, CAST(NULL AS INT)",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('x > 0))",
+       "expression": "(x > 0)",
+       "values": " - x : null"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('x > 0)) (x > 0) violated by row with values:"
+     }
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"x > 0\\\"}}\"}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 2
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "739"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-fba28aa0-0e24-4137-baf5-cd4b3ec4337c-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":0,\"x\":1},\"maxValues\":{\"id\":0,\"x\":1},\"nullCount\":{\"id\":0,\"x\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "top_w2_up",
+   "steps": [
+    {
+     "do": "create",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.feature.domainMetadata'='supported')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 0, 1",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 1, -1",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('x > 0))",
+       "expression": "(x > 0)",
+       "values": " - x : -1"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('x > 0)) (x > 0) violated by row with values:"
+     }
+    },
+    {
+     "do": "INSERT INTO $T SELECT 2, CAST(NULL AS INT)",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('x > 0))",
+       "expression": "(x > 0)",
+       "values": " - x : null"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('x > 0)) (x > 0) violated by row with values:"
+     }
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"x > 0\\\"}}\"}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 2
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.feature.domainmetadata\":\"supported\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"x > 0\\\"}}\"}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "domainMetadata",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "739"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-82019176-bccf-45cf-82ff-ac15ce5d1eae-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":0,\"x\":1},\"maxValues\":{\"id\":0,\"x\":1},\"nullCount\":{\"id\":0,\"x\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "top_w3",
+   "steps": [
+    {
+     "do": "create",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 0, 1",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 1, -1",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('x > 0))",
+       "expression": "(x > 0)",
+       "values": " - x : -1"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('x > 0)) (x > 0) violated by row with values:"
+     }
+    },
+    {
+     "do": "INSERT INTO $T SELECT 2, CAST(NULL AS INT)",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('x > 0))",
+       "expression": "(x > 0)",
+       "values": " - x : null"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('x > 0)) (x > 0) violated by row with values:"
+     }
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"x > 0\\\"}}\"}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 3
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "739"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-b87691a0-298d-41a9-adb4-52ff0395a30f-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":0,\"x\":1},\"maxValues\":{\"id\":0,\"x\":1},\"nullCount\":{\"id\":0,\"x\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "top_w3_up",
+   "steps": [
+    {
+     "do": "create",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.feature.domainMetadata'='supported')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 0, 1",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 1, -1",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('x > 0))",
+       "expression": "(x > 0)",
+       "values": " - x : -1"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('x > 0)) (x > 0) violated by row with values:"
+     }
+    },
+    {
+     "do": "INSERT INTO $T SELECT 2, CAST(NULL AS INT)",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('x > 0))",
+       "expression": "(x > 0)",
+       "values": " - x : null"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('x > 0)) (x > 0) violated by row with values:"
+     }
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"x > 0\\\"}}\"}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 3
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.feature.domainmetadata\":\"supported\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"x > 0\\\"}}\"}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "domainMetadata",
+         "checkConstraints",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "739"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-fbf2d74c-b0ed-42b1-bdf1-3cb3fcacc84f-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":0,\"x\":1},\"maxValues\":{\"id\":0,\"x\":1},\"nullCount\":{\"id\":0,\"x\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "top_w6",
+   "steps": [
+    {
+     "do": "create",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 0, 1",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 1, -1",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('x > 0))",
+       "expression": "(x > 0)",
+       "values": " - x : -1"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('x > 0)) (x > 0) violated by row with values:"
+     }
+    },
+    {
+     "do": "INSERT INTO $T SELECT 2, CAST(NULL AS INT)",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('x > 0))",
+       "expression": "(x > 0)",
+       "values": " - x : null"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('x > 0)) (x > 0) violated by row with values:"
+     }
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"x > 0\\\"}}\"}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 6
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "739"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-9a7a56de-42cf-4b17-aae8-fcaaf623f32b-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":0,\"x\":1},\"maxValues\":{\"id\":0,\"x\":1},\"nullCount\":{\"id\":0,\"x\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "top_w6_up",
+   "steps": [
+    {
+     "do": "create",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.feature.domainMetadata'='supported')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 0, 1",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 1, -1",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('x > 0))",
+       "expression": "(x > 0)",
+       "values": " - x : -1"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('x > 0)) (x > 0) violated by row with values:"
+     }
+    },
+    {
+     "do": "INSERT INTO $T SELECT 2, CAST(NULL AS INT)",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('x > 0))",
+       "expression": "(x > 0)",
+       "values": " - x : null"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('x > 0)) (x > 0) violated by row with values:"
+     }
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"x > 0\\\"}}\"}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 6
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.feature.domainmetadata\":\"supported\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"x > 0\\\"}}\"}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "domainMetadata",
+         "checkConstraints",
+         "generatedColumns",
+         "identityColumns",
+         "invariants",
+         "changeDataFeed",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "739"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-cb2551d5-49d3-4b1d-a737-f7abc5fb52df-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":0,\"x\":1},\"maxValues\":{\"id\":0,\"x\":1},\"nullCount\":{\"id\":0,\"x\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "nested_wdefault",
+   "steps": [
+    {
+     "do": "create",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 0, named_struct('x', 1)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 1, named_struct('x', -1)",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('s.x > 0))",
+       "expression": "(s.x > 0)",
+       "values": " - s.x : -1"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('s.x > 0)) (s.x > 0) violated by row with values:"
+     }
+    },
+    {
+     "do": "INSERT INTO $T SELECT 2, named_struct('x', CAST(NULL AS INT))",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('s.x > 0))",
+       "expression": "(s.x > 0)",
+       "values": " - s.x : null"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('s.x > 0)) (s.x > 0) violated by row with values:"
+     }
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"s.x > 0\\\"}}\"}}]},\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 2
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "841"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-6db6a9a4-b721-4628-81b3-47e2e78343fa-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":0,\"s\":{\"x\":1}},\"maxValues\":{\"id\":0,\"s\":{\"x\":1}},\"nullCount\":{\"id\":0,\"s\":{\"x\":0}}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "nested_wdefault_up",
+   "steps": [
+    {
+     "do": "create",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.feature.domainMetadata'='supported')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 0, named_struct('x', 1)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 1, named_struct('x', -1)",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('s.x > 0))",
+       "expression": "(s.x > 0)",
+       "values": " - s.x : -1"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('s.x > 0)) (s.x > 0) violated by row with values:"
+     }
+    },
+    {
+     "do": "INSERT INTO $T SELECT 2, named_struct('x', CAST(NULL AS INT))",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('s.x > 0))",
+       "expression": "(s.x > 0)",
+       "values": " - s.x : null"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('s.x > 0)) (s.x > 0) violated by row with values:"
+     }
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"s.x > 0\\\"}}\"}}]},\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 2
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.feature.domainmetadata\":\"supported\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"s.x > 0\\\"}}\"}}]},\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "domainMetadata",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "841"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-dc66cfd5-0c8f-48c0-8970-34ab633ea0ec-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":0,\"s\":{\"x\":1}},\"maxValues\":{\"id\":0,\"s\":{\"x\":1}},\"nullCount\":{\"id\":0,\"s\":{\"x\":0}}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "nested_w2",
+   "steps": [
+    {
+     "do": "create",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 0, named_struct('x', 1)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 1, named_struct('x', -1)",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('s.x > 0))",
+       "expression": "(s.x > 0)",
+       "values": " - s.x : -1"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('s.x > 0)) (s.x > 0) violated by row with values:"
+     }
+    },
+    {
+     "do": "INSERT INTO $T SELECT 2, named_struct('x', CAST(NULL AS INT))",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('s.x > 0))",
+       "expression": "(s.x > 0)",
+       "values": " - s.x : null"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('s.x > 0)) (s.x > 0) violated by row with values:"
+     }
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"s.x > 0\\\"}}\"}}]},\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 2
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "841"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-a88ceb2e-7062-43d8-98c5-cb6ad8725792-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":0,\"s\":{\"x\":1}},\"maxValues\":{\"id\":0,\"s\":{\"x\":1}},\"nullCount\":{\"id\":0,\"s\":{\"x\":0}}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "nested_w2_up",
+   "steps": [
+    {
+     "do": "create",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.feature.domainMetadata'='supported')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 0, named_struct('x', 1)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 1, named_struct('x', -1)",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('s.x > 0))",
+       "expression": "(s.x > 0)",
+       "values": " - s.x : -1"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('s.x > 0)) (s.x > 0) violated by row with values:"
+     }
+    },
+    {
+     "do": "INSERT INTO $T SELECT 2, named_struct('x', CAST(NULL AS INT))",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('s.x > 0))",
+       "expression": "(s.x > 0)",
+       "values": " - s.x : null"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('s.x > 0)) (s.x > 0) violated by row with values:"
+     }
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"s.x > 0\\\"}}\"}}]},\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 2
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.feature.domainmetadata\":\"supported\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"s.x > 0\\\"}}\"}}]},\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "domainMetadata",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "841"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-6d0b9577-2e23-4293-86c0-610100d8ebff-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":0,\"s\":{\"x\":1}},\"maxValues\":{\"id\":0,\"s\":{\"x\":1}},\"nullCount\":{\"id\":0,\"s\":{\"x\":0}}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "nested_w3",
+   "steps": [
+    {
+     "do": "create",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 0, named_struct('x', 1)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 1, named_struct('x', -1)",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('s.x > 0))",
+       "expression": "(s.x > 0)",
+       "values": " - s.x : -1"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('s.x > 0)) (s.x > 0) violated by row with values:"
+     }
+    },
+    {
+     "do": "INSERT INTO $T SELECT 2, named_struct('x', CAST(NULL AS INT))",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('s.x > 0))",
+       "expression": "(s.x > 0)",
+       "values": " - s.x : null"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('s.x > 0)) (s.x > 0) violated by row with values:"
+     }
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"s.x > 0\\\"}}\"}}]},\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 3
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "841"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-67287bf4-1668-4700-b207-af13f5319509-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":0,\"s\":{\"x\":1}},\"maxValues\":{\"id\":0,\"s\":{\"x\":1}},\"nullCount\":{\"id\":0,\"s\":{\"x\":0}}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "nested_w3_up",
+   "steps": [
+    {
+     "do": "create",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.feature.domainMetadata'='supported')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 0, named_struct('x', 1)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 1, named_struct('x', -1)",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('s.x > 0))",
+       "expression": "(s.x > 0)",
+       "values": " - s.x : -1"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('s.x > 0)) (s.x > 0) violated by row with values:"
+     }
+    },
+    {
+     "do": "INSERT INTO $T SELECT 2, named_struct('x', CAST(NULL AS INT))",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('s.x > 0))",
+       "expression": "(s.x > 0)",
+       "values": " - s.x : null"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('s.x > 0)) (s.x > 0) violated by row with values:"
+     }
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"s.x > 0\\\"}}\"}}]},\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 3
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.feature.domainmetadata\":\"supported\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"s.x > 0\\\"}}\"}}]},\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "domainMetadata",
+         "checkConstraints",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "841"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-2598c1fc-525b-4934-b465-ae6b3e9d1c1a-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":0,\"s\":{\"x\":1}},\"maxValues\":{\"id\":0,\"s\":{\"x\":1}},\"nullCount\":{\"id\":0,\"s\":{\"x\":0}}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "nested_w6",
+   "steps": [
+    {
+     "do": "create",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 0, named_struct('x', 1)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 1, named_struct('x', -1)",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('s.x > 0))",
+       "expression": "(s.x > 0)",
+       "values": " - s.x : -1"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('s.x > 0)) (s.x > 0) violated by row with values:"
+     }
+    },
+    {
+     "do": "INSERT INTO $T SELECT 2, named_struct('x', CAST(NULL AS INT))",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('s.x > 0))",
+       "expression": "(s.x > 0)",
+       "values": " - s.x : null"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('s.x > 0)) (s.x > 0) violated by row with values:"
+     }
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"s.x > 0\\\"}}\"}}]},\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 6
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "841"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-f19c4d9f-e766-4d90-a8c5-1659c18b7587-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":0,\"s\":{\"x\":1}},\"maxValues\":{\"id\":0,\"s\":{\"x\":1}},\"nullCount\":{\"id\":0,\"s\":{\"x\":0}}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "nested_w6_up",
+   "steps": [
+    {
+     "do": "create",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.feature.domainMetadata'='supported')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 0, named_struct('x', 1)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 1, named_struct('x', -1)",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('s.x > 0))",
+       "expression": "(s.x > 0)",
+       "values": " - s.x : -1"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('s.x > 0)) (s.x > 0) violated by row with values:"
+     }
+    },
+    {
+     "do": "INSERT INTO $T SELECT 2, named_struct('x', CAST(NULL AS INT))",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "EXPRESSION(('s.x > 0))",
+       "expression": "(s.x > 0)",
+       "values": " - s.x : null"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION(('s.x > 0)) (s.x > 0) violated by row with values:"
+     }
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"s.x > 0\\\"}}\"}}]},\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 6
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.feature.domainmetadata\":\"supported\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.invariants\":\"{\\\"expression\\\": {\\\"expression\\\": \\\"s.x > 0\\\"}}\"}}]},\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "domainMetadata",
+         "checkConstraints",
+         "generatedColumns",
+         "identityColumns",
+         "invariants",
+         "changeDataFeed",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "841"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-1e1cb6c8-22c1-47d3-a74f-09a801e9624c-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":0,\"s\":{\"x\":1}},\"maxValues\":{\"id\":0,\"s\":{\"x\":1}},\"nullCount\":{\"id\":0,\"s\":{\"x\":0}}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  }
+ ]
+}

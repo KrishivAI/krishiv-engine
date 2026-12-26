@@ -171,9 +171,108 @@ pub fn read_from(
             break;
         };
         out.push(commit);
-        version += 1;
+        let Some(next) = version.checked_add(1) else {
+            break;
+        };
+        version = next;
     }
     Ok(out)
+}
+
+/// The commits a walk of the log found.
+#[derive(Debug, Default)]
+pub(crate) struct Walk {
+    /// The commits still in the log, in version order, also those past a gap.
+    pub(crate) commits: Vec<WinningCommit>,
+    /// The first version without a commit file that has a later one: log cleanup removed it, so
+    /// nobody can say any more whose commit it was. A compacted log file does not fill it.
+    pub(crate) missing: Option<u64>,
+}
+
+/// The commits from `from` on, at most `max` of them, to the end of the log: a version without a
+/// commit file ends the walk only when the log lists no later commit (one listing for each walk
+/// that comes to such a version). Runs on the log pool.
+///
+/// # Errors
+/// As [`read_from`], and a failed listing.
+pub(crate) fn walk(
+    engine: &DeltaEngine,
+    from: u64,
+    max: usize,
+    table: &str,
+) -> Result<Walk, KrishivError> {
+    let mut out = Walk::default();
+    let mut version = from;
+    while out.commits.len() < max {
+        if let Some(commit) = read_one(engine, version, table)? {
+            out.commits.push(commit);
+            let Some(next) = version.checked_add(1) else {
+                break;
+            };
+            version = next;
+            continue;
+        }
+        let Some(next) = next_commit(engine, version, table)? else {
+            break;
+        };
+        // It may have been written between the read and the listing.
+        if let Some(commit) = read_one(engine, version, table)? {
+            out.commits.push(commit);
+            let Some(next) = version.checked_add(1) else {
+                break;
+            };
+            version = next;
+            continue;
+        }
+        out.missing.get_or_insert(version);
+        version = next;
+    }
+    Ok(out)
+}
+
+/// The first version after `version` with a commit file, by a listing of the log. Runs on the
+/// log pool.
+///
+/// # Errors
+/// A failed listing.
+pub(crate) fn next_commit(
+    engine: &DeltaEngine,
+    version: u64,
+    table: &str,
+) -> Result<Option<u64>, KrishivError> {
+    use delta_kernel::StorageHandler as _;
+    let after = commit_url(engine.table_root(), version)?;
+    let listed = engine
+        .storage()
+        .list_from(&after)
+        .map_err(|e| from_kernel(&e, table))?;
+    for file in listed {
+        let file = file.map_err(|e| from_kernel(&e, table))?;
+        if let Some(found) = crate::vacuum::lite::commit_version(&file.location)
+            && found > version
+        {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether `version` has a commit file (one HEAD). Runs on the log pool.
+///
+/// # Errors
+/// A store failure.
+pub(crate) fn exists(
+    engine: &DeltaEngine,
+    version: u64,
+    table: &str,
+) -> Result<bool, KrishivError> {
+    use delta_kernel::StorageHandler as _;
+    let url = commit_url(engine.table_root(), version)?;
+    match engine.storage().head(&url) {
+        Ok(_) => Ok(true),
+        Err(e) if matches!(e.without_backtrace(), KernelError::FileNotFound(_)) => Ok(false),
+        Err(e) => Err(from_kernel(&e, table)),
+    }
 }
 
 /// The commit of `version`, or `None` when it has no commit file. Runs on the log pool.

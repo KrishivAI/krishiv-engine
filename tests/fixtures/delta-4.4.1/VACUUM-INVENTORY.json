@@ -1,0 +1,1767 @@
+{
+ "cases": {
+  "all": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "18",
+      "sizeOfDataToDelete": "77"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "11",
+      "numVacuumedDirectories": "9"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT path, length, isDir, modificationTime FROM {all}",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [
+    "_change_data/f",
+    "_delta_index/f",
+    "a b.parquet",
+    "metadata/f",
+    "p%20q.parquet",
+    "part=1/f",
+    "part=6/<deleted>",
+    "stray.parquet",
+    "sub/.dot",
+    "sub/_hidden/f.parquet",
+    "sub/f.parquet"
+   ],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "all_dry_run": {
+   "commits": [],
+   "inventory": "SELECT path, length, isDir, modificationTime FROM {all}",
+   "outside_left": true,
+   "removed": [],
+   "rows": [
+    "file:{path}/_change_data",
+    "file:{path}/_change_data/f",
+    "file:{path}/_delta_index",
+    "file:{path}/_delta_index/f",
+    "file:{path}/a b.parquet",
+    "file:{path}/metadata",
+    "file:{path}/metadata/f",
+    "file:{path}/p%20q.parquet",
+    "file:{path}/part=1",
+    "file:{path}/part=1/f",
+    "file:{path}/part=6",
+    "file:{path}/part=6/<deleted>",
+    "file:{path}/stray.parquet",
+    "file:{path}/sub",
+    "file:{path}/sub/.dot",
+    "file:{path}/sub/_hidden",
+    "file:{path}/sub/_hidden/f.parquet",
+    "file:{path}/sub/f.parquet"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS DRY RUN"
+  },
+  "all_iceberg_like_names": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "2",
+      "sizeOfDataToDelete": "14"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "1",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/metadata', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime UNION ALL SELECT nullif('{base}/metadata/f', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [
+    "metadata/f"
+   ],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "bad_schema_short_retention": {
+   "commits": [],
+   "conf": {
+    "spark.databricks.delta.retentionDurationCheck.enabled": "true"
+   },
+   "error": {
+    "condition": "DELTA_VACUUM_RETENTION_PERIOD_TOO_SHORT",
+    "message": "[DELTA_VACUUM_RETENTION_PERIOD_TOO_SHORT] The specified VACUUM retention period is too low and may corrupt this Delta table if any writes are in progress.",
+    "parameters": {
+     "configuredRetentionHours": "168"
+    },
+    "sqlstate": "22003"
+   },
+   "inventory": "SELECT 1 x",
+   "outside_left": true,
+   "removed": [],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "column_case": {
+   "commits": [],
+   "error": {
+    "condition": "DELTA_INVALID_INVENTORY_SCHEMA",
+    "message": "[DELTA_INVALID_INVENTORY_SCHEMA] The schema for the specified INVENTORY does not contain all of the required fields. Required fields are: root",
+    "parameters": {
+     "expectedSchema": "root\n |-- path: string (nullable = true)\n |-- length: long (nullable = true)\n |-- isDir: boolean (nullable = true)\n |-- modificationTime: long (nullable = true)\n"
+    },
+    "sqlstate": "42000"
+   },
+   "inventory": "SELECT path AS PATH, length, isDir, modificationTime FROM (SELECT nullif('{base}/stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime)",
+   "outside_left": true,
+   "removed": [],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "column_missing": {
+   "commits": [],
+   "error": {
+    "condition": "DELTA_INVALID_INVENTORY_SCHEMA",
+    "message": "[DELTA_INVALID_INVENTORY_SCHEMA] The schema for the specified INVENTORY does not contain all of the required fields. Required fields are: root",
+    "parameters": {
+     "expectedSchema": "root\n |-- path: string (nullable = true)\n |-- length: long (nullable = true)\n |-- isDir: boolean (nullable = true)\n |-- modificationTime: long (nullable = true)\n"
+    },
+    "sqlstate": "42000"
+   },
+   "inventory": "SELECT path, length, isDir FROM (SELECT nullif('{base}/stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime)",
+   "outside_left": true,
+   "removed": [],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "column_order": {
+   "commits": [],
+   "error": {
+    "condition": "DELTA_INVALID_INVENTORY_SCHEMA",
+    "message": "[DELTA_INVALID_INVENTORY_SCHEMA] The schema for the specified INVENTORY does not contain all of the required fields. Required fields are: root",
+    "parameters": {
+     "expectedSchema": "root\n |-- path: string (nullable = true)\n |-- length: long (nullable = true)\n |-- isDir: boolean (nullable = true)\n |-- modificationTime: long (nullable = true)\n"
+    },
+    "sqlstate": "42000"
+   },
+   "inventory": "SELECT length, path, isDir, modificationTime FROM (SELECT nullif('{base}/stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime)",
+   "outside_left": true,
+   "removed": [],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "column_twice": {
+   "commits": [],
+   "error": {
+    "condition": "DELTA_INVALID_INVENTORY_SCHEMA",
+    "message": "[DELTA_INVALID_INVENTORY_SCHEMA] The schema for the specified INVENTORY does not contain all of the required fields. Required fields are: root",
+    "parameters": {
+     "expectedSchema": "root\n |-- path: string (nullable = true)\n |-- length: long (nullable = true)\n |-- isDir: boolean (nullable = true)\n |-- modificationTime: long (nullable = true)\n"
+    },
+    "sqlstate": "42000"
+   },
+   "inventory": "SELECT *, path FROM (SELECT nullif('{base}/stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime)",
+   "outside_left": true,
+   "removed": [],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "directory_as_file": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "1",
+      "sizeOfDataToDelete": "7"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "0",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/sub', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "directory_flag": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "2",
+      "sizeOfDataToDelete": "7"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "1",
+      "numVacuumedDirectories": "2"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/sub', null) path, nullif(7L, null) length, nullif(true, null) isDir, nullif(0L, null) modificationTime UNION ALL SELECT nullif('{base}/sub/f.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [
+    "sub/f.parquet"
+   ],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "directory_not_empty": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "1",
+      "sizeOfDataToDelete": "0"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "0",
+      "numVacuumedDirectories": "2"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/sub', null) path, nullif(7L, null) length, nullif(true, null) isDir, nullif(0L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "directory_trailing_slash": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "1",
+      "sizeOfDataToDelete": "0"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "0",
+      "numVacuumedDirectories": "2"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/sub/', null) path, nullif(7L, null) length, nullif(true, null) isDir, nullif(0L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "dot_segment": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "1",
+      "sizeOfDataToDelete": "7"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "1",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/./stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime UNION ALL SELECT nullif('{base}/sub/./f.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [
+    "sub/f.parquet"
+   ],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "double_slash": {
+   "commits": [],
+   "error": {
+    "condition": null,
+    "jvm_class": "org.apache.spark.SparkException",
+    "message": "Job aborted due to stage failure: Task 0 in stage 1377.0 failed 1 times, most recent failure: Lost task 0.0 in stage 1377.0 (TID 7673) (dbc98382be61 executor driver): java.lang.AssertionError: assertion failed: Shouldn't have any absolute paths for deletion here.",
+    "parameters": {},
+    "sqlstate": null
+   },
+   "inventory": "SELECT nullif('{base}//stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "outside_left": true,
+   "removed": [],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "duplicate_newest_wins": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "0",
+      "sizeOfDataToDelete": "0"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "0",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime UNION ALL SELECT nullif('{base}/stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(9223372036854775807L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "duplicate_same_time": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "1",
+      "sizeOfDataToDelete": "7"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "1",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime UNION ALL SELECT nullif('{base}/stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [
+    "stray.parquet"
+   ],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "empty": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "0",
+      "sizeOfDataToDelete": "0"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "0",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime WHERE false",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "encoded_space": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "1",
+      "sizeOfDataToDelete": "7"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "0",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/a%20b.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "extra_column": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "1",
+      "sizeOfDataToDelete": "7"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "1",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT 1 x, *, 2 y FROM (SELECT nullif('{base}/stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime)",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [
+    "stray.parquet"
+   ],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "file_as_directory": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "1",
+      "sizeOfDataToDelete": "0"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "1",
+      "numVacuumedDirectories": "2"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/stray.parquet', null) path, nullif(7L, null) length, nullif(true, null) isDir, nullif(0L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [
+    "stray.parquet"
+   ],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "future_time": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "0",
+      "sizeOfDataToDelete": "0"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "0",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(9223372036854775807L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "inner_double_slash": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "1",
+      "sizeOfDataToDelete": "7"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "1",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/sub//f.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [
+    "sub/f.parquet"
+   ],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "length_int": {
+   "commits": [],
+   "error": {
+    "condition": "DELTA_INVALID_INVENTORY_SCHEMA",
+    "message": "[DELTA_INVALID_INVENTORY_SCHEMA] The schema for the specified INVENTORY does not contain all of the required fields. Required fields are: root",
+    "parameters": {
+     "expectedSchema": "root\n |-- path: string (nullable = true)\n |-- length: long (nullable = true)\n |-- isDir: boolean (nullable = true)\n |-- modificationTime: long (nullable = true)\n"
+    },
+    "sqlstate": "42000"
+   },
+   "inventory": "SELECT nullif('{base}/stray.parquet', null) path, nullif(7, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "outside_left": true,
+   "removed": [],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "length_overflow": {
+   "commits": [],
+   "error": {
+    "condition": "ARITHMETIC_OVERFLOW",
+    "message": "[ARITHMETIC_OVERFLOW] overflow. Use 'try_add' to tolerate overflow and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003",
+    "parameters": {
+     "alternative": " Use 'try_add' to tolerate overflow and return NULL instead.",
+     "config": "\"spark.sql.ansi.enabled\"",
+     "message": "overflow"
+    },
+    "sqlstate": "22003"
+   },
+   "inventory": "SELECT nullif('{base}/stray.parquet', null) path, nullif(9223372036854775807L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime UNION ALL SELECT nullif('{base}/a b.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "outside_left": true,
+   "removed": [],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "lite_conf": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "18",
+      "sizeOfDataToDelete": "77"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "11",
+      "numVacuumedDirectories": "9"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "conf": {
+    "spark.databricks.delta.vacuum.lite.enabled": "true"
+   },
+   "inventory": "SELECT path, length, isDir, modificationTime FROM {all}",
+   "last_vacuum_info": {
+    "latestCommitVersionOutsideOfRetentionWindow": 3
+   },
+   "outside_left": true,
+   "removed": [
+    "_change_data/f",
+    "_delta_index/f",
+    "a b.parquet",
+    "metadata/f",
+    "p%20q.parquet",
+    "part=1/f",
+    "part=6/<deleted>",
+    "stray.parquet",
+    "sub/.dot",
+    "sub/_hidden/f.parquet",
+    "sub/f.parquet"
+   ],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "lite_keyword": {
+   "commits": [],
+   "error": {
+    "condition": "_LEGACY_ERROR_TEMP_0035",
+    "message": "",
+    "parameters": {
+     "message": "Inventory option is not compatible with LITE"
+    },
+    "sqlstate": null
+   },
+   "inventory": "SELECT nullif('{base}/stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "outside_left": true,
+   "removed": [],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS LITE"
+  },
+  "live_double_slash": {
+   "commits": [],
+   "error": {
+    "condition": null,
+    "jvm_class": "org.apache.spark.SparkException",
+    "message": "Job aborted due to stage failure: Task 0 in stage 747.0 failed 1 times, most recent failure: Lost task 0.0 in stage 747.0 (TID 4268) (dbc98382be61 executor driver): java.lang.AssertionError: assertion failed: Shouldn't have any absolute paths for deletion here.",
+    "parameters": {},
+    "sqlstate": null
+   },
+   "inventory": "SELECT replace(path, '/part=', '//part=') path, length, isDir, modificationTime FROM {live}",
+   "outside_left": true,
+   "removed": [],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "live_file": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "1",
+      "sizeOfDataToDelete": "7"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "1",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT path, length, isDir, modificationTime FROM {live}",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [
+    "part=6/<deleted>"
+   ],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "logging": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "18",
+      "sizeOfDataToDelete": "77"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "11",
+      "numVacuumedDirectories": "9"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "conf": {
+    "spark.databricks.delta.vacuum.logging.enabled": "true"
+   },
+   "inventory": "SELECT path, length, isDir, modificationTime FROM {all}",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [
+    "_change_data/f",
+    "_delta_index/f",
+    "a b.parquet",
+    "metadata/f",
+    "p%20q.parquet",
+    "part=1/f",
+    "part=6/<deleted>",
+    "stray.parquet",
+    "sub/.dot",
+    "sub/_hidden/f.parquet",
+    "sub/f.parquet"
+   ],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "missing_file": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "1",
+      "sizeOfDataToDelete": "7"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "0",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/nothing.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "negative_and_positive_length": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "2",
+      "sizeOfDataToDelete": "2"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "2",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/stray.parquet', null) path, nullif(-5L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime UNION ALL SELECT nullif('{base}/a b.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [
+    "a b.parquet",
+    "stray.parquet"
+   ],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "negative_length": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "1",
+      "sizeOfDataToDelete": "0"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "1",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/stray.parquet', null) path, nullif(-5L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [
+    "stray.parquet"
+   ],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "negative_time": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "1",
+      "sizeOfDataToDelete": "7"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "1",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(-1L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [
+    "stray.parquet"
+   ],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "no_scheme": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "0",
+      "sizeOfDataToDelete": "0"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "0",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{path}/stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "not_null": {
+   "commits": [],
+   "error": {
+    "condition": "DELTA_INVALID_INVENTORY_SCHEMA",
+    "message": "[DELTA_INVALID_INVENTORY_SCHEMA] The schema for the specified INVENTORY does not contain all of the required fields. Required fields are: root",
+    "parameters": {
+     "expectedSchema": "root\n |-- path: string (nullable = true)\n |-- length: long (nullable = true)\n |-- isDir: boolean (nullable = true)\n |-- modificationTime: long (nullable = true)\n"
+    },
+    "sqlstate": "42000"
+   },
+   "inventory": "SELECT '{base}/stray.parquet' path, 7L length, false isDir, 0L modificationTime",
+   "outside_left": true,
+   "removed": [],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "null_hidden": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "0",
+      "sizeOfDataToDelete": "0"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "0",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/_top/f.parquet', null) path, nullif(cast(null AS bigint), null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "null_is_dir": {
+   "commits": [],
+   "error": {
+    "condition": "ROW_VALUE_IS_NULL",
+    "message": "[ROW_VALUE_IS_NULL] Found NULL in a row at the index 2, expected a non-NULL value. SQLSTATE: 22023",
+    "parameters": {
+     "index": "2"
+    },
+    "sqlstate": "22023"
+   },
+   "inventory": "SELECT nullif('{base}/stray.parquet', null) path, nullif(7L, null) length, nullif(cast(null AS boolean), null) isDir, nullif(0L, null) modificationTime",
+   "outside_left": true,
+   "removed": [],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "null_length": {
+   "commits": [],
+   "error": {
+    "condition": "ROW_VALUE_IS_NULL",
+    "message": "[ROW_VALUE_IS_NULL] Found NULL in a row at the index 1, expected a non-NULL value. SQLSTATE: 22023",
+    "parameters": {
+     "index": "1"
+    },
+    "sqlstate": "22023"
+   },
+   "inventory": "SELECT nullif('{base}/stray.parquet', null) path, nullif(cast(null AS bigint), null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "outside_left": true,
+   "removed": [],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "null_outside_root": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "0",
+      "sizeOfDataToDelete": "0"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "0",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('s3://x/y', null) path, nullif(cast(null AS bigint), null) length, nullif(cast(null AS boolean), null) isDir, nullif(cast(null AS bigint), null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "null_path": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "1",
+      "sizeOfDataToDelete": "7"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "1",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime UNION ALL SELECT cast(null AS string), 7L, false, 0L",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [
+    "stray.parquet"
+   ],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "null_time": {
+   "commits": [],
+   "error": {
+    "condition": "ROW_VALUE_IS_NULL",
+    "message": "[ROW_VALUE_IS_NULL] Found NULL in a row at the index 3, expected a non-NULL value. SQLSTATE: 22023",
+    "parameters": {
+     "index": "3"
+    },
+    "sqlstate": "22023"
+   },
+   "inventory": "SELECT nullif('{base}/stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(cast(null AS bigint), null) modificationTime",
+   "outside_left": true,
+   "removed": [],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "one": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "1",
+      "sizeOfDataToDelete": "7"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "1",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [
+    "stray.parquet"
+   ],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "one_not_null": {
+   "commits": [],
+   "error": {
+    "condition": "DELTA_INVALID_INVENTORY_SCHEMA",
+    "message": "[DELTA_INVALID_INVENTORY_SCHEMA] The schema for the specified INVENTORY does not contain all of the required fields. Required fields are: root",
+    "parameters": {
+     "expectedSchema": "root\n |-- path: string (nullable = true)\n |-- length: long (nullable = true)\n |-- isDir: boolean (nullable = true)\n |-- modificationTime: long (nullable = true)\n"
+    },
+    "sqlstate": "42000"
+   },
+   "inventory": "SELECT path, length, false isDir, modificationTime FROM (SELECT nullif('{base}/stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime)",
+   "outside_left": true,
+   "removed": [],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "outside_by_parent": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "1",
+      "sizeOfDataToDelete": "7"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "1",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/sub/../../outside.txt', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": false,
+   "removed": [],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "parent_segment": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "1",
+      "sizeOfDataToDelete": "7"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "1",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/sub/../stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [
+    "stray.parquet"
+   ],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "percent_name": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "1",
+      "sizeOfDataToDelete": "7"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "1",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/p%20q.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [
+    "p%20q.parquet"
+   ],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "percent_name_encoded": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "1",
+      "sizeOfDataToDelete": "7"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "0",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/p%2520q.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "plain_space": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "1",
+      "sizeOfDataToDelete": "7"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "1",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('{base}/a b.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [
+    "a b.parquet"
+   ],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "relative": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "0",
+      "sizeOfDataToDelete": "0"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "0",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "root_itself": {
+   "commits": [],
+   "error": {
+    "condition": null,
+    "jvm_class": "org.apache.spark.SparkException",
+    "message": "Job aborted due to stage failure: Task 0 in stage 1335.0 failed 1 times, most recent failure: Lost task 0.0 in stage 1335.0 (TID 7454) (dbc98382be61 executor driver): java.lang.IllegalArgumentException: Can not create a Path from an empty string",
+    "parameters": {},
+    "sqlstate": null
+   },
+   "inventory": "SELECT nullif('{base}', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime UNION ALL SELECT nullif('{base}/', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime UNION ALL SELECT nullif('{base}/stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "outside_left": true,
+   "removed": [],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "time_timestamp": {
+   "commits": [],
+   "error": {
+    "condition": "DELTA_INVALID_INVENTORY_SCHEMA",
+    "message": "[DELTA_INVALID_INVENTORY_SCHEMA] The schema for the specified INVENTORY does not contain all of the required fields. Required fields are: root",
+    "parameters": {
+     "expectedSchema": "root\n |-- path: string (nullable = true)\n |-- length: long (nullable = true)\n |-- isDir: boolean (nullable = true)\n |-- modificationTime: long (nullable = true)\n"
+    },
+    "sqlstate": "42000"
+   },
+   "inventory": "SELECT nullif('{base}/stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(timestamp'1970-01-01', null) modificationTime",
+   "outside_left": true,
+   "removed": [],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  },
+  "triple_slash_scheme": {
+   "commits": [
+    {
+     "operation": "VACUUM START",
+     "operationMetrics": {
+      "numFilesToDelete": "0",
+      "sizeOfDataToDelete": "0"
+     },
+     "operationParameters": {
+      "defaultRetentionMillis": 604800000,
+      "retentionCheckEnabled": false,
+      "specifiedRetentionMillis": 0
+     }
+    },
+    {
+     "operation": "VACUUM END",
+     "operationMetrics": {
+      "numDeletedFiles": "0",
+      "numVacuumedDirectories": "1"
+     },
+     "operationParameters": {
+      "status": "COMPLETED"
+     }
+    }
+   ],
+   "inventory": "SELECT nullif('file://{path}/stray.parquet', null) path, nullif(7L, null) length, nullif(false, null) isDir, nullif(0L, null) modificationTime",
+   "last_vacuum_info": {},
+   "outside_left": true,
+   "removed": [],
+   "rows": [
+    "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string",
+     true
+    ]
+   ],
+   "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
+  }
+ },
+ "format_version": 1
+}

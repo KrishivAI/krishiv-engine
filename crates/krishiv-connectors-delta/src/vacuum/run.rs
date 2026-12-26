@@ -22,13 +22,17 @@ use krishiv_exec::CancellationToken;
 use object_store::path::Path;
 
 use super::compare::{Sorter, delete_set_sorted};
+use super::own_spelling::keep_own_spelling;
 use super::retention::{self, RETENTION_PROPERTY, RetentionConf};
 use super::valid::{valid_rows_to, valid_set_within};
-use super::{DeleteSet, Doomed, HiddenNames, ListedEntry, StartInfo, delete_set, valid_set};
+use super::{
+    DeleteSet, Doomed, HiddenNames, Inventory, ListedEntry, Origin, StartInfo, delete_set_of,
+    valid_set,
+};
 use crate::commit::{RetryLimits, commit, latest_snapshot};
 use crate::engine::DeltaEngine;
 use crate::features::{WriteProtocol, check_write};
-use crate::table::{DeltaTable, hadoop_path};
+use crate::table::{DeltaTable, hadoop_path, inventory_base};
 use crate::write::sink::CancelOnDrop;
 
 /// The time `VACUUM END` `FAILED` may take: the statement already has its error, and may have been
@@ -49,6 +53,8 @@ pub struct VacuumRequest {
     /// A LITE run (`LITE`, or `spark.databricks.delta.vacuum.lite.enabled` without `FULL`):
     /// candidates from the log's `remove`/`cdc` actions instead of a listing.
     pub lite: bool,
+    /// `USING INVENTORY`: the candidates, instead of a listing or a LITE run's log actions.
+    pub inventory: Option<Inventory>,
     /// The two retention settings.
     pub retention: RetentionConf,
     /// `spark.databricks.delta.vacuum.logging.enabled` (unset: by the store, [`super::logs_vacuum`]).
@@ -108,8 +114,9 @@ pub enum VacuumOutcome {
 /// # Errors
 /// The writer allow-list's refusals; `KRISHIV_UNSUPPORTED_FEATURE` on a read-only store;
 /// `DELTA_VACUUM_RETENTION_PERIOD_NEGATIVE` / `_TOO_SHORT`; a retention property that does not parse
-/// ([`retention::table_ms`]); the valid set's and the listing's failures, the query's memory error
-/// when its pool cannot hold the listing; a commit's failure; what stopped the deletes (after
+/// ([`retention::table_ms`]); the inventory's (`DELTA_INVALID_INVENTORY_SCHEMA`, a NULL field, its
+/// query's own failure); the valid set's and the listing's failures, the query's memory error when
+/// its pool cannot hold the listing; a commit's failure; what stopped the deletes (after
 /// `VACUUM END` `FAILED` when the run logs), `OPERATION_CANCELED` included. A single path that
 /// cannot be removed is logged and not counted, and so is a `_last_vacuum_info` that cannot be
 /// written.
@@ -148,9 +155,37 @@ pub async fn vacuum(
         .is_some_and(|f| f.split(',').any(|x| x.trim() == "iceberg"));
     let hidden = HiddenNames::new(&table.partition_columns(), iceberg);
 
-    let mut listing = Listing::of(engine, !request.lite).await?;
+    let mut listing = Listing::of(engine, !request.lite && request.inventory.is_none()).await?;
     let sorter = request.sorter.as_ref();
-    let (set, recorded) = if request.lite {
+    let (set, recorded) = if let Some(inventory) = &request.inventory {
+        inventory.check()?;
+        // delta-spark records it for an inventory run too (golden `lite_conf`; `all` records `{}`).
+        let recorded = if request.lite {
+            let snapshot = Arc::clone(&snapshot);
+            let name = name.clone();
+            engine
+                .delta_blocking(move |e| super::newest_before(e, &snapshot, cut, &name))
+                .await??
+        } else {
+            None
+        };
+        let entries = inventory
+            .entries(&inventory_base(&root_url), &hidden, sorter)
+            .await?;
+        // The hidden names are dropped already, by the inventory's own rule.
+        let none = HiddenNames::none();
+        let set = compare(
+            engine,
+            &snapshot,
+            cut,
+            &name,
+            sorter,
+            (Origin::Inventory, entries),
+            &none,
+        )
+        .await?;
+        (set, recorded)
+    } else if request.lite {
         let last = super::read_last_info(engine).await?;
         let scan = {
             let snapshot = Arc::clone(&snapshot);
@@ -165,7 +200,7 @@ pub async fn vacuum(
             cut,
             &name,
             sorter,
-            scan.entries,
+            (Origin::Listing, scan.entries),
             &HiddenNames::none(),
         )
         .await?;
@@ -177,11 +212,17 @@ pub async fn vacuum(
             cut,
             &name,
             sorter,
-            listing.take_entries(),
+            (Origin::Listing, listing.take_entries()),
             &hidden,
         )
         .await?;
         (set, None)
+    };
+    // The log and an inventory may write a path in another way than the directory does.
+    let set = if request.lite || request.inventory.is_some() {
+        keep_own_spelling(engine, set).await?
+    } else {
+        set
     };
     let base = hadoop_path(&root_url);
 
@@ -224,7 +265,13 @@ pub async fn vacuum(
         Ok(())
     };
     let deleted = listing
-        .delete(engine, &set, request.delete_concurrency, before_delete)
+        .delete(
+            engine,
+            sorter,
+            &set,
+            request.delete_concurrency,
+            before_delete,
+        )
         .await;
     if logs {
         let done = deleted.as_ref().ok().map(|n| (*n, set.directories));
@@ -331,7 +378,7 @@ async fn compare(
     cut: i64,
     name: &str,
     sorter: Option<&Sorter>,
-    entries: Vec<ListedEntry>,
+    (origin, entries): (Origin, Vec<ListedEntry>),
     hidden: &HiddenNames,
 ) -> Result<DeleteSet, KrishivError> {
     let listing_bytes: usize = entries.iter().map(entry_bytes).sum();
@@ -364,7 +411,7 @@ async fn compare(
             .as_mut()
             .is_none_or(|r| r.try_grow(listing_bytes.saturating_mul(2)).is_ok());
         if fits {
-            return Ok(delete_set(entries, hidden, cut, &valid));
+            return Ok(delete_set_of(origin, entries, hidden, cut, &valid));
         }
     }
     let Some(sorter) = sorter else {
@@ -376,7 +423,7 @@ async fn compare(
     let feed_engine = engine.clone();
     let snapshot = Arc::clone(snapshot);
     let name = name.to_owned();
-    delete_set_sorted(sorter, entries, hidden, cut, move |tx, stop| {
+    delete_set_sorted(sorter, origin, entries, hidden, cut, move |tx, stop| {
         Box::pin(async move {
             feed_engine
                 .delta_blocking(move |e| valid_rows_to(e, &snapshot, cut, &name, tx, &stop))
@@ -387,7 +434,7 @@ async fn compare(
 }
 
 /// What a listed entry is charged as.
-fn entry_bytes(entry: &ListedEntry) -> usize {
+pub(super) fn entry_bytes(entry: &ListedEntry) -> usize {
     entry.path.as_ref().len() + size_of::<ListedEntry>()
 }
 
@@ -446,13 +493,19 @@ impl Listing {
     async fn delete(
         &self,
         engine: &DeltaEngine,
+        sorter: Option<&Sorter>,
         set: &DeleteSet,
         concurrency: usize,
         before: impl Fn(&Doomed) -> Result<(), KrishivError>,
     ) -> Result<u64, KrishivError> {
         let before = &before;
         let cancel = engine.kernel_cancellation();
+        // A statement deadline cancels only the query's context, not the engine's token.
+        let query = sorter.map(Sorter::query);
         let check = move || {
+            if let Some(query) = query {
+                query.check_cancelled()?;
+            }
             if cancel.is_cancelled() {
                 Err(OperationCanceled {}.into())
             } else {
@@ -464,7 +517,7 @@ impl Listing {
             Self::Local(l) => {
                 super::run_deletes(set, concurrency, check, |d| async move {
                     before(&d)?;
-                    super::remove_local(l, d).await
+                    super::remove_local(l, set.origin, d).await
                 })
                 .await
             }

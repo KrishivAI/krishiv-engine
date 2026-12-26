@@ -15,18 +15,20 @@ use delta_kernel::schema::{DataType, MapType, StructField, StructType};
 use delta_kernel::transaction::{CommitResult, Transaction};
 use delta_kernel::{FilteredEngineData, Snapshot, SnapshotRef};
 use krishiv_common::error::{
-    DeltaMaxCommitRetriesExceeded, InternalError, KrishivError, OperationCanceled,
+    DeltaLogFileNotFound, DeltaMaxCommitRetriesExceeded, InternalError,
+    KrishivDeltaCommitStateUnknown, KrishivError, OperationCanceled,
 };
 
 use super::actions::{self, SchemaOp};
 use super::committer::KrishivCommitter;
 use super::conflict::{Checker, CurrentTxn, PartitionColumn};
-use super::winner::{self, FileAction, WinningCommit};
+use super::winner::{self, FileAction, Walk, WinningCommit};
 use super::{Committed, ReadSet, RetryLimits, StagedCommit, StagedRemoves, WRITE_ID_TAG};
 use crate::engine::eval::create_many;
 use crate::engine::{DeltaEngine, KrishivEngineData};
 use crate::error::from_kernel;
 use crate::features::{WriteProtocol, check_write};
+use crate::write::write_checksum;
 
 /// Winners read per log-pool call; more are read on the next round (small under test, so the
 /// tests cross a chunk boundary). Each full chunk costs one more attempt (a put sure to lose and
@@ -57,6 +59,19 @@ enum Round {
     Keyed(u64),
     /// None conflicts; the last checked version.
     Clear(u64),
+    /// Log cleanup removed the commit of this version before it was read, and no commit still in
+    /// the log is this write's: whether this write landed cannot be known.
+    Gap(u64),
+}
+
+/// What a search of the log for this write's commit came to.
+enum Search {
+    /// The version of its commit.
+    Found(u64),
+    /// Every version was read, and none is it.
+    Absent,
+    /// None still in the log is it, and the commit of this version was cleaned up.
+    Gap(u64),
 }
 
 /// What every attempt shares.
@@ -112,19 +127,22 @@ pub async fn commit(
     if !read_set.files.is_empty() && read_set.predicates.is_empty() {
         read_set.whole_table = true;
     }
-    let checker = Arc::new(Checker::new(CurrentTxn {
-        table: staged.table.clone(),
-        read_protocol,
-        partition_columns,
-        read_set,
-        removes,
-        changes_metadata: injected.changes_metadata,
-        changes_protocol: injected.changes_protocol,
-        domains: Vec::new(),
-        blind_append,
-        limits: *engine.limits(),
-        sink_app_id: staged.sink.as_ref().map(|t| t.app_id.clone()),
-    }));
+    let checker = Arc::new(
+        Checker::new(CurrentTxn {
+            table: staged.table.clone(),
+            read_protocol,
+            partition_columns,
+            read_set,
+            removes,
+            changes_metadata: injected.changes_metadata,
+            changes_protocol: injected.changes_protocol,
+            domains: Vec::new(),
+            blind_append,
+            limits: *engine.limits(),
+            sink_app_id: staged.sink.as_ref().map(|t| t.app_id.clone()),
+        })
+        .reading(&snapshot),
+    );
     let prepared = Arc::new(Prepared {
         engine_info: format!("krishiv {}", env!("CARGO_PKG_VERSION")),
         // The kernel's blind append needs adds; a commit with no actions (VACUUM START/END) is
@@ -133,10 +151,14 @@ pub async fn commit(
         read_version,
         staged,
     });
-    let start_version = read_version + 1;
+    let start_version = read_version.saturating_add(1);
     if let Some(version) = keyed_version(engine, &snapshot, &prepared).await? {
         return Ok(deduplicated(version));
     }
+    let (base, table) = (read_version, prepared.staged.table.clone());
+    engine
+        .delta_blocking(move |e| check_base(e, base, &table))
+        .await??;
     let mut snapshot = snapshot;
     let mut attempts: u64 = 0;
     let mut conflicts: u32 = 0;
@@ -149,6 +171,7 @@ pub async fn commit(
                 version,
                 since_checkpoint,
             } => {
+                write_checksum(engine, Some(&snapshot), version, &prepared.staged.table).await;
                 return Ok(Committed {
                     version,
                     attempts,
@@ -165,7 +188,10 @@ pub async fn commit(
                     .delta_blocking(move |e| check_winners(e, version, &c, &p, out_of_attempts))
                     .await??;
                 let last = match round {
-                    Round::Landed(v) => return Ok(landed(v, attempts)),
+                    Round::Landed(v) => {
+                        write_checksum(engine, Some(&snapshot), v, &prepared.staged.table).await;
+                        return Ok(landed(v, attempts));
+                    }
                     Round::Keyed(v) => return Ok(deduplicated(v)),
                     Round::Clear(_) if out_of_attempts => {
                         return Err(retries_exceeded(
@@ -178,6 +204,15 @@ pub async fn commit(
                         ));
                     }
                     Round::Clear(last) => last,
+                    Round::Gap(missing) => {
+                        return Err(state_unknown(
+                            &prepared.staged.write_id,
+                            &prepared.staged.table,
+                            version,
+                            missing,
+                            None,
+                        ));
+                    }
                 };
                 snapshot = snapshot_at(engine, last, &prepared.staged.table).await?;
                 // The race may have been lost to the same statement (a retry that overlapped it).
@@ -189,9 +224,25 @@ pub async fn commit(
             }
             Outcome::Failed(error) => {
                 // Delta raises a store failure too; only a commit that landed is a success.
-                return match landed_check(engine, &prepared).await? {
-                    Some(v) => Ok(landed(v, attempts)),
-                    None => Err(error),
+                // The winners up to this attempt's snapshot were read before.
+                let from = snapshot.version() + 1;
+                let p = Arc::clone(&prepared);
+                let found = engine
+                    .delta_blocking(move |e| search(e, from, &p.staged.table, &p.staged.write_id))
+                    .await??;
+                return match found {
+                    Search::Found(v) => {
+                        write_checksum(engine, Some(&snapshot), v, &prepared.staged.table).await;
+                        Ok(landed(v, attempts))
+                    }
+                    Search::Absent => Err(error),
+                    Search::Gap(missing) => Err(state_unknown(
+                        &prepared.staged.write_id,
+                        &prepared.staged.table,
+                        from,
+                        missing,
+                        Some(&error),
+                    )),
                 };
             }
         }
@@ -201,7 +252,9 @@ pub async fn commit(
 /// The winners of the race lost at `version`, on the log pool: this write's commit among any
 /// of them is a landing, and one carrying this write's idempotency key a deduplicated write
 /// (both before any conflict check and whatever `skip_checks`, so neither a conflict with the
-/// same statement's commit nor running out of attempts hides it); otherwise, unless
+/// same statement's commit nor running out of attempts hides it). A version that log cleanup
+/// removed may have been this write's commit: then the rest of the log is searched for it, and
+/// without it the round is a gap, whatever the readable winners say. Otherwise, unless
 /// `skip_checks`, each is checked in order.
 fn check_winners(
     e: &DeltaEngine,
@@ -210,7 +263,10 @@ fn check_winners(
     p: &Prepared,
     skip_checks: bool,
 ) -> Result<Round, KrishivError> {
-    let winners = winner::read_from(e, version, WINNERS_PER_READ, &p.staged.table)?;
+    let Walk {
+        commits: winners,
+        missing,
+    } = winner::walk(e, version, WINNERS_PER_READ, &p.staged.table)?;
     let Some(last) = winners.last().map(|w| w.version) else {
         return Err(internal(&format!(
             "the commit at version {version} conflicted but no commit file is there"
@@ -224,6 +280,19 @@ fn check_winners(
     }
     if let Some(w) = winners.iter().find(|w| p.keyed_by(w)) {
         return Ok(Round::Keyed(w.version));
+    }
+    if let Some(missing) = missing {
+        return Ok(
+            match search(
+                e,
+                last.saturating_add(1),
+                &p.staged.table,
+                &p.staged.write_id,
+            )? {
+                Search::Found(v) => Round::Landed(v),
+                Search::Absent | Search::Gap(_) => Round::Gap(missing),
+            },
+        );
     }
     if !skip_checks {
         for w in &winners {
@@ -409,28 +478,69 @@ fn transaction(
     Ok(txn)
 }
 
-/// The commit's version if a commit from the read version on carries this write's id.
-async fn landed_check(
-    engine: &DeltaEngine,
-    p: &Arc<Prepared>,
-) -> Result<Option<u64>, KrishivError> {
-    let mut from = p.read_version + 1;
+/// The commit that carries `write_id`, among those from version `from` to the end of the log. On
+/// the log pool.
+fn search(e: &DeltaEngine, from: u64, table: &str, write_id: &str) -> Result<Search, KrishivError> {
+    let mut from = from;
+    let mut gap = None;
     loop {
-        let table = p.staged.table.clone();
-        let commits = engine
-            .delta_blocking(move |e| winner::read_from(e, from, WINNERS_PER_READ, &table))
-            .await??;
+        let Walk { commits, missing } = winner::walk(e, from, WINNERS_PER_READ, table)?;
         if let Some(w) = commits
             .iter()
-            .find(|w| w.tag(WRITE_ID_TAG) == Some(p.staged.write_id.as_str()))
+            .find(|w| w.tag(WRITE_ID_TAG) == Some(write_id))
         {
-            return Ok(Some(w.version));
+            return Ok(Search::Found(w.version));
         }
+        gap = gap.or(missing);
         match commits.last() {
-            Some(last) if commits.len() == WINNERS_PER_READ => from = last.version + 1,
-            _ => return Ok(None),
+            Some(last) if commits.len() == WINNERS_PER_READ => {
+                from = last.version.saturating_add(1);
+            }
+            _ => return Ok(gap.map_or(Search::Absent, Search::Gap)),
         }
     }
+}
+
+/// Refuses a base so old that log cleanup removed the version after it: a put there would
+/// succeed at a version number below the table's head, and no reader would ever see it. One HEAD
+/// when the base's commit file is still there (cleanup removes the oldest first).
+///
+/// # Errors
+/// `DELTA_LOG_FILE_NOT_FOUND`; a store failure. Nothing was written.
+fn check_base(e: &DeltaEngine, base: u64, table: &str) -> Result<(), KrishivError> {
+    if winner::exists(e, base, table)? {
+        return Ok(());
+    }
+    match winner::next_commit(e, base, table)? {
+        Some(next) if next > base + 1 && !winner::exists(e, base + 1, table)? => {
+            Err(DeltaLogFileNotFound {
+                version: (base + 1).to_string(),
+                checkpoint_version: "-1".to_owned(),
+                log_path: format!("{}/_delta_log", crate::table::hadoop_path(e.table_root())),
+            }
+            .into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// `KRISHIV_DELTA_COMMIT_STATE_UNKNOWN` for a write whose commit at `version` lost its race or
+/// its answer (`cause`), when the commit of version `missing` is no longer in the log.
+fn state_unknown(
+    write_id: &str,
+    table: &str,
+    version: u64,
+    missing: u64,
+    cause: Option<&KrishivError>,
+) -> KrishivError {
+    let cause = cause.map_or_else(String::new, |c| format!("; the commit failed with: {c}"));
+    KrishivDeltaCommitStateUnknown {
+        write_id: write_id.to_owned(),
+        table: table.to_owned(),
+        version: version.to_string(),
+        reason: format!("log cleanup removed the commit file of version {missing}{cause}"),
+    }
+    .into()
 }
 
 /// The table's latest snapshot, on the log pool.
@@ -601,7 +711,8 @@ fn commit_info_tagged(
 /// when none conflicts (a replace is not retried at a later version).
 ///
 /// # Errors
-/// Reading the winners (the outcome is unknown).
+/// Reading the winners, or `KRISHIV_DELTA_COMMIT_STATE_UNKNOWN` when log cleanup removed one (the
+/// outcome is unknown).
 pub(crate) fn replace_lost(
     e: &DeltaEngine,
     snapshot: &Snapshot,
@@ -610,12 +721,23 @@ pub(crate) fn replace_lost(
     removes: &[StagedRemoves],
     version: u64,
 ) -> Result<Option<KrishivError>, KrishivError> {
-    let winners = winner::read_from(e, version, WINNERS_PER_READ, table)?;
+    let Walk {
+        commits: winners,
+        missing,
+    } = winner::walk(e, version, WINNERS_PER_READ, table)?;
     if winners
         .iter()
         .any(|w| w.tag(WRITE_ID_TAG) == Some(write_id))
     {
         return Ok(None);
+    }
+    if let (Some(missing), Some(last)) = (missing, winners.last()) {
+        return match search(e, last.version.saturating_add(1), table, write_id)? {
+            Search::Found(_) => Ok(None),
+            Search::Absent | Search::Gap(_) => {
+                Err(state_unknown(write_id, table, version, missing, None))
+            }
+        };
     }
     let Some(first) = winners.first() else {
         return Err(internal(&format!(

@@ -157,6 +157,12 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_DELTA_COMMIT_STATE_UNKNOWN" : {
+    "message" : [
+      "The commit of write <writeId> to the Delta table <table> may or may not have been applied at version <version>: <reason>. No data file was deleted. Before you write the data again, look for <writeId> in the \"commitInfo\" of version <version> in \"_delta_log\". If the version is another writer's, this write was not applied; if there is no such version yet, it may still appear."
+    ],
+    "sqlState" : "40003"
+  },
   "KRISHIV_FILE_CHANGED_DURING_READ" : {
     "message" : [
       "The file <path> changed while it was being read: it no longer matches the version <version> seen when the scan was planned. Run REFRESH TABLE, or re-run the query to read the new version."
@@ -863,6 +869,13 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_STREAM_COMMIT_MARK_LOST" : {
+    "message" : [
+      "The table <table> no longer says whether group <group> of the query <queryId> was committed by the sink <sinkId>: the newest mark in the table is <stored>, but group <expected> was committed. Nothing was committed. Restart once with the sink option \"onLostCommitMark\": \"commit\" adds the files that the table does not hold (rows can be duplicated if such files were compacted), \"skip\" drops them (rows are lost if they were not in the table)."
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
+  },
   "KRISHIV_STREAM_FAILED_STARTS_LIMIT" : {
     "message" : [
       "The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count."
@@ -874,6 +887,12 @@
       "The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0)."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_SUBSCRIPTION_EXPIRED" : {
+    "message" : [
+      "Cannot subscribe to <table> from this position: <reason>. Subscribe again from the latest position. If the missed changes matter, read the table after subscribing, or subscribe from the version after the one you read."
+    ],
+    "sqlState" : "55000"
   },
   "KRISHIV_TEMPORAL_JOIN_UNSUPPORTED" : {
     "message" : [

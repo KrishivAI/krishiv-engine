@@ -26,8 +26,8 @@ use super::compare::{
 use super::tests::{META, add, remove, shuffled};
 use super::valid::valid_set_within;
 use super::{
-    DeleteSet, HiddenNames, ListedEntry, VacuumOutcome, VacuumRequest, ValidSet, delete_set,
-    parents, vacuum, valid_set,
+    DeleteSet, HiddenNames, ListedEntry, Origin, VacuumOutcome, VacuumRequest, ValidSet,
+    delete_set, delete_set_of, parents, vacuum, valid_set,
 };
 use crate::engine::tests::Fixture;
 use crate::table::DeltaTable;
@@ -37,8 +37,8 @@ const CUT: i64 = 1_000_000;
 type ValidTx = mpsc::Sender<Result<RecordBatch, KrishivError>>;
 
 /// A query on a pool limited to `limit` bytes and a spill scope under `tmp`.
-struct Env {
-    sorter: Sorter,
+pub(super) struct Env {
+    pub(super) sorter: Sorter,
     /// Spill files written.
     spills: Arc<std::sync::atomic::AtomicUsize>,
     pool: Arc<dyn MemoryPool>,
@@ -46,7 +46,7 @@ struct Env {
 }
 
 impl Env {
-    fn new(limit: Option<usize>, tmp: &std::path::Path) -> Self {
+    pub(super) fn new(limit: Option<usize>, tmp: &std::path::Path) -> Self {
         Self::with_spill(limit, tmp, None)
     }
 
@@ -226,12 +226,38 @@ fn spilled(env: &Env, listing: Vec<ListedEntry>, valid: Vec<String>) -> DeleteSe
     current_thread()
         .block_on(delete_set_sorted(
             &env.sorter,
+            Origin::Listing,
             listing,
             &hidden,
             CUT,
             feed(valid),
         ))
         .unwrap()
+}
+
+/// An inventory's files give no rows for their parents, in both modes alike.
+#[test]
+fn an_inventorys_files_say_nothing_of_their_parents_in_either_mode() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = Env::new(None, tmp.path());
+    let (listing, valid) = synthetic(2_000);
+    let hidden = HiddenNames::none();
+    let hash = hash_valid(&valid);
+    let expected = delete_set_of(Origin::Inventory, listing.clone(), &hidden, CUT, &hash);
+    let ordinary = delete_set(listing.clone(), &hidden, CUT, &hash);
+    let dirs = |s: &DeleteSet| s.entries.iter().filter(|d| d.is_dir).count();
+    assert!(dirs(&expected) > dirs(&ordinary));
+    let got = current_thread()
+        .block_on(delete_set_sorted(
+            &env.sorter,
+            Origin::Inventory,
+            listing,
+            &hidden,
+            CUT,
+            feed(valid),
+        ))
+        .unwrap();
+    assert_eq!(got, expected);
 }
 
 #[test]
@@ -266,6 +292,21 @@ fn spill_mode_matches_hash_mode_in_any_listing_order() {
         let env = Env::new(None, tmp.path());
         assert_eq!(spilled(&env, order, valid.clone()), expected);
     }
+}
+
+/// An inventory's lengths are the user's: three of `i64::MAX` pass `u64::MAX`.
+#[test]
+fn a_total_past_the_largest_size_saturates_in_both_modes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let huge = i64::MAX.unsigned_abs();
+    let listing: Vec<ListedEntry> = ["a.parquet", "b.parquet", "c.parquet"]
+        .map(|name| file(name, 0, huge))
+        .into();
+    let hidden = HiddenNames::new(&["p".to_owned()], false);
+    let hashed = delete_set(listing.clone(), &hidden, CUT, &ValidSet::default());
+    assert_eq!((hashed.entries.len(), hashed.size), (3, u64::MAX));
+    let env = Env::new(None, tmp.path());
+    assert_eq!(spilled(&env, listing, Vec::new()), hashed);
 }
 
 #[test]
@@ -332,6 +373,7 @@ fn an_unsorted_stream_stops_the_comparison() {
     let stop = Stop::new();
     let err = rt
         .block_on(emit_rows(
+            Origin::Listing,
             batches(vec![listing(&["a", "c"]), listing(&["b"])]),
             CUT,
             tx,
@@ -488,6 +530,7 @@ fn cancelling_the_statement_stops_the_spill_mode() {
     let err = current_thread()
         .block_on(delete_set_sorted(
             &env.sorter,
+            Origin::Listing,
             listing,
             &hidden,
             CUT,
@@ -516,6 +559,7 @@ fn a_failing_valid_feed_stops_every_part() {
     let err = current_thread()
         .block_on(delete_set_sorted(
             &env.sorter,
+            Origin::Listing,
             listing,
             &hidden,
             CUT,

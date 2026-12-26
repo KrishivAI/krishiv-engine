@@ -259,6 +259,14 @@ SQLSTATE `42616`.
 Invalid options for idempotent Dataframe writes: <reason>
 ~~~
 
+## DELTA_INVALID_INVENTORY_SCHEMA
+
+SQLSTATE `42000`.
+
+~~~text
+The schema for the specified INVENTORY does not contain all of the required fields. Required fields are: <expectedSchema>
+~~~
+
 ## DELTA_INVALID_ISOLATION_LEVEL
 
 SQLSTATE `25000`.
@@ -273,6 +281,14 @@ SQLSTATE `KD004`.
 
 ~~~text
 Unsupported Delta protocol version: table "<tableNameOrPath>" requires reader version <readerRequired> and writer version <writerRequired>, but Delta Lake "<deltaVersion>" supports reader versions <supportedReaders> and writer versions <supportedWriters>. Please upgrade to a newer release.
+~~~
+
+## DELTA_INVALID_TIMESTAMP_FORMAT
+
+SQLSTATE `22007`.
+
+~~~text
+The provided timestamp <timestamp> does not match the expected syntax <format>.
 ~~~
 
 ## DELTA_LOG_FILE_NOT_FOUND
@@ -416,6 +432,22 @@ SQLSTATE `23502`.
 NOT NULL constraint violated for column: <columnName>.
 ~~~
 
+## DELTA_NO_COMMITS_FOUND
+
+SQLSTATE `KD006`.
+
+~~~text
+No commits found at <logPath>
+~~~
+
+## DELTA_NO_RECREATABLE_HISTORY_FOUND
+
+SQLSTATE `KD006`.
+
+~~~text
+No recreatable commits found at <logPath>
+~~~
+
 ## DELTA_NO_START_FOR_CDC_READ
 
 SQLSTATE `42601`.
@@ -424,12 +456,28 @@ SQLSTATE `42601`.
 No startingVersion or startingTimestamp provided for CDC read.
 ~~~
 
+## DELTA_ONEOF_IN_TIMETRAVEL
+
+SQLSTATE `42601`.
+
+~~~text
+Please either provide 'timestampAsOf' or 'versionAsOf' for time travel.
+~~~
+
 ## DELTA_OPERATION_NOT_ALLOWED
 
 SQLSTATE `0AKDC`.
 
 ~~~text
 Operation not allowed: `<operation>` is not supported for Delta tables
+~~~
+
+## DELTA_PARSING_ILLEGAL_TABLE_NAME
+
+SQLSTATE `KD009`.
+
+~~~text
+Illegal table name `<tableName>`.
 ~~~
 
 ## DELTA_PARTITION_COLUMN_NOT_FOUND
@@ -482,6 +530,14 @@ SQLSTATE `42P01`.
 Delta table <tableName> doesn't exist.
 ~~~
 
+## DELTA_TABLE_ONLY_OPERATION
+
+SQLSTATE `0AKDD`.
+
+~~~text
+<tableName> is not a Delta table. <operation> is only supported for Delta tables.
+~~~
+
 ## DELTA_TIMESTAMP_EARLIER_THAN_COMMIT_RETENTION
 
 SQLSTATE `42816`.
@@ -505,6 +561,14 @@ SQLSTATE `42816`.
 
 ~~~text
 The provided timestamp (<expr>) cannot be converted to a valid timestamp.
+~~~
+
+## DELTA_TIME_TRAVEL_INVALID_BEGIN_VALUE
+
+SQLSTATE `42604`.
+
+~~~text
+<timeTravelKey> needs to be a valid begin value.
 ~~~
 
 ## DELTA_UNSUPPORTED_COLUMN_MAPPING_MODE_CHANGE
@@ -569,6 +633,22 @@ SQLSTATE `0AKDC`.
 
 ~~~text
 Subqueries are not supported in the <operation> (condition = <cond>).
+~~~
+
+## DELTA_UNSUPPORTED_TIME_TRAVEL_BEYOND_DELETED_FILE_RETENTION_DURATION
+
+SQLSTATE `0AKDC`.
+
+~~~text
+Cannot time travel beyond delta.deletedFileRetentionDuration (<deletedFileRetention> HOURS) set on the table.
+~~~
+
+## DELTA_UNSUPPORTED_TIME_TRAVEL_MULTIPLE_FORMATS
+
+SQLSTATE `42613`.
+
+~~~text
+Cannot specify time travel in multiple formats.
 ~~~
 
 ## DELTA_VACUUM_RETENTION_PERIOD_NEGATIVE
