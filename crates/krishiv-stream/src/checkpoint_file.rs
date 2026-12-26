@@ -186,6 +186,45 @@ fn digest(kind: &str, format_version: u16, length: u64, writer: WriterId, body: 
     crc32c(&bytes)
 }
 
+/// A decoded checkpoint file of the epoch log (records, cuts, markers).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decoded<T> {
+    /// The file's format version.
+    pub format_version: u16,
+    /// The body.
+    pub body: T,
+}
+
+/// Lowercase hex of opaque bytes in a checkpoint file's JSON body.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
+}
+
+/// The bytes of [`hex`]'s text.
+///
+/// # Errors
+/// An odd length or a character that is not a hex digit.
+pub(crate) fn unhex(s: &str) -> Result<std::sync::Arc<[u8]>, String> {
+    if !s.len().is_multiple_of(2) {
+        return Err(format!("odd-length hex {s:?}"));
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| {
+            s.get(i..i + 2)
+                .filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()))
+                .and_then(|d| u8::from_str_radix(d, 16).ok())
+                .ok_or_else(|| format!("bad hex {s:?}"))
+        })
+        .collect()
+}
+
 /// Encodes `body` as a checkpoint file of `kind` at `format_version`, written by `writer`.
 ///
 /// # Errors

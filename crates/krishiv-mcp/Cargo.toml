@@ -14,7 +14,12 @@ publish = true
 [lints]
 workspace = true
 
+[features]
+# MCP over streamable HTTP (`http::service`), mounted by `krishiv server` at `/mcp`.
+http = ["dep:http", "rmcp/transport-streamable-http-server"]
+
 [dependencies]
+http = { workspace = true, optional = true }
 rmcp = { workspace = true, features = ["server", "transport-io"] }
 arrow-array.workspace = true
 arrow-schema.workspace = true
