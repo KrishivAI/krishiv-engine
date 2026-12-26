@@ -155,13 +155,13 @@ fn time_text(times: &dyn Array, row: usize) -> String {
     time.format(format).to_string()
 }
 
-/// A cell as the golden file writes it.
-fn cell(column: &dyn Array, row: usize) -> String {
+/// A cell as the golden file writes it; a NULL is apart from the string "null".
+fn cell(column: &dyn Array, row: usize) -> Option<String> {
     use arrow_schema::DataType as Arrow;
     if column.is_null(row) {
-        return "null".into();
+        return None;
     }
-    match column.data_type() {
+    Some(match column.data_type() {
         Arrow::Utf8 => column.as_string::<i32>().value(row).into(),
         Arrow::Float64 => {
             let value = column
@@ -178,11 +178,11 @@ fn cell(column: &dyn Array, row: usize) -> String {
             )
         }
         _ => time_text(column, row),
-    }
+    })
 }
 
-fn emitted(batch: Option<&RecordBatch>) -> Vec<Vec<String>> {
-    let mut rows: Vec<Vec<String>> = batch.map_or_else(Vec::new, |batch| {
+fn emitted(batch: Option<&RecordBatch>) -> Vec<Vec<Option<String>>> {
+    let mut rows: Vec<Vec<Option<String>>> = batch.map_or_else(Vec::new, |batch| {
         (0..batch.num_rows())
             .map(|row| {
                 batch
@@ -197,9 +197,10 @@ fn emitted(batch: Option<&RecordBatch>) -> Vec<Vec<String>> {
     rows
 }
 
-fn recorded(rows: &Value) -> Vec<Vec<String>> {
-    let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), String::from);
-    let mut rows: Vec<Vec<String>> = rows
+fn recorded(rows: &Value) -> Vec<Vec<Option<String>>> {
+    let text =
+        |v: &Value| (!v.is_null()).then(|| v.as_str().map_or_else(|| v.to_string(), String::from));
+    let mut rows: Vec<Vec<Option<String>>> = rows
         .as_array()
         .expect("rows")
         .iter()
