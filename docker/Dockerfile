@@ -24,7 +24,7 @@ ENV KRISHIV_GIT_SHA=${KRISHIV_GIT_SHA} \
     CARGO_INCREMENTAL=0 \
     CARGO_TERM_COLOR=never
 # The image's cargo features: the build and its third-party notices read the same list.
-ARG KRISHIV_FEATURES=server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest,catalog-unity
+ARG KRISHIV_FEATURES=server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs
 WORKDIR /src
 # python3: .github/scripts/third_party_notices.py writes the image's third-party notices.
 RUN apt-get update \

@@ -62,8 +62,7 @@ pub const KERNEL_TARGETS: [Option<&str>; 3] = [Some("baseline"), Some("x86_64v3"
 /// The `krishiv-cli` features of every profiled build: those of the release
 /// binaries (`RELEASE_FEATURES` in binaries.yml) and the image (docker/Dockerfile);
 /// a test keeps the three equal.
-pub const CLI_FEATURES: &str =
-    "server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity";
+pub const CLI_FEATURES: &str = "server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs";
 /// The suites trained. ClickBench brings the smallint columns, `length`,
 /// regular expressions and `LIKE` over long text that TPC-H and TPC-DS lack.
 pub const SUITES: [&str; 3] = ["tpch", "tpcds", "clickbench"];

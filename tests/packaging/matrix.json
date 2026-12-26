@@ -16,14 +16,14 @@
     },
     {
       "budget": "third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated",
-      "flags": "--features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity",
+      "flags": "--features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs",
       "key": "cli-release",
       "package": "krishiv-cli",
       "title": "CLI release binaries (install.sh, GitHub releases)"
     },
     {
       "budget": "third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated",
-      "flags": "--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest,catalog-unity",
+      "flags": "--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs",
       "key": "docker",
       "package": "krishiv-cli",
       "title": "Container image"
@@ -486,13 +486,13 @@
         },
         {
           "artifact": "cli-release",
-          "available": false,
-          "reason": "`mcp` is not in `RELEASE_FEATURES` yet; `cargo install krishiv-cli --features mcp`"
+          "available": true,
+          "reason": null
         },
         {
           "artifact": "docker",
-          "available": false,
-          "reason": "`mcp` is not in the image's `KRISHIV_FEATURES` yet"
+          "available": true,
+          "reason": null
         },
         {
           "artifact": "cargo-install",
@@ -808,13 +808,13 @@
         },
         {
           "artifact": "cli-release",
-          "available": false,
-          "reason": "`telemetry-logs` is not in `RELEASE_FEATURES` yet"
+          "available": true,
+          "reason": null
         },
         {
           "artifact": "docker",
-          "available": false,
-          "reason": "`telemetry-logs` is not in the image's `KRISHIV_FEATURES` yet"
+          "available": true,
+          "reason": null
         },
         {
           "artifact": "cargo-install",
