@@ -1004,10 +1004,6 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &CONNECT_SESSION_MAINTENANCE_INTERVAL,
     ),
     (
-        "krishiv.io.parquet.dictionaryCodeFilter.enabled",
-        &IO_PARQUET_DICTIONARY_CODE_FILTER_ENABLED,
-    ),
-    (
         "krishiv.io.parquet.dictionaryFilter.enabled",
         &IO_PARQUET_DICTIONARY_FILTER_ENABLED,
     ),
@@ -1110,6 +1106,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.connect.execute.senderMaxStreamDuration",
         &CONNECT_EXECUTE_SENDER_MAX_STREAM_DURATION,
+    ),
+    (
+        "krishiv.io.parquet.dictionaryCodeFilter.enabled",
+        &IO_PARQUET_DICTIONARY_CODE_FILTER_ENABLED,
     ),
     (
         "krishiv.io.parquet.variant.inferShreddingSchema",

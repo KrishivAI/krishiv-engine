@@ -19,7 +19,7 @@ use krishiv_exec::physical::{
     ScanFilter, ScanNode, SortMergeJoinPlan, SubqueryPlan, SubqueryValueKind, TableWriteRequest,
     WritePlan,
 };
-use krishiv_exec::planner::{ExplainNode, RowLevelOperation, WriteMode};
+use krishiv_exec::planner::{RowLevelOperation, WriteMode};
 use krishiv_exec::window::{FrameBound, FrameUnits, RankLike, WindowFunction, WindowFunctionPlan};
 use krishiv_exec::{FetchSlot, RowStageSettings, SortKey};
 use krishiv_io::ColumnPath;
@@ -30,6 +30,7 @@ use krishiv_plan::{
 use krishiv_types::DataType;
 
 use crate::arrow::{schema_bytes, type_bytes};
+use crate::encode_explain::{explain_table, post_order};
 use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
 use crate::encode_units::{day_time_field, year_month_field};
 use crate::error::{CodecError, Result};
@@ -126,45 +127,7 @@ pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
     })
 }
 
-/// The printable tree `root` as a post-order table, and its root's index.
-fn explain_table(root: &ExplainNode) -> Result<(Vec<pb::ExplainNode>, u32)> {
-    let order = post_order(root, |n| n.children.iter().collect());
-    let mut table = Vec::with_capacity(order.len());
-    let mut ids: HashMap<*const ExplainNode, u32> = HashMap::new();
-    for node in &order {
-        let children = node
-            .children
-            .iter()
-            .map(|c| ids[&std::ptr::from_ref(c)])
-            .collect();
-        ids.insert(std::ptr::from_ref(*node), index(table.len())?);
-        table.push(pb::ExplainNode {
-            name: node.name.clone(),
-            detail: node.detail.clone(),
-            children,
-        });
-    }
-    let at = ids[&std::ptr::from_ref(root)];
-    Ok((table, at))
-}
-
-/// `root` and everything below it, children before parents.
-fn post_order<'a, T>(root: &'a T, children: impl Fn(&'a T) -> Vec<&'a T>) -> Vec<&'a T> {
-    let mut out = Vec::new();
-    let mut stack = vec![(root, false)];
-    while let Some((node, done)) = stack.pop() {
-        if done {
-            out.push(node);
-        } else {
-            stack.push((node, true));
-            // Reversed, so the first child is written first.
-            stack.extend(children(node).into_iter().rev().map(|c| (c, false)));
-        }
-    }
-    out
-}
-
-fn index(n: usize) -> Result<u32> {
+pub(crate) fn index(n: usize) -> Result<u32> {
     u32::try_from(n).map_err(|_| CodecError::Unsupported("more than 2^32 entries".to_owned()))
 }
 

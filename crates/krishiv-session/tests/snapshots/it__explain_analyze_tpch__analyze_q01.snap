@@ -4,9 +4,9 @@ expression: text
 ---
 == Physical Plan (analyzed) ==
 wall <t>, 3 pipelines, <n> drivers, <n> threads (most in one pipeline), 1 worker
-memory: peak reserved <mem>, limit <mem>
+memory: peak reserved <mem>, limit <mem> (operators est unknown)
 Sort [l_returnflag#8 ASC NULLS FIRST, l_linestatus#9 ASC NULLS FIRST]
-:  · sink   #1 Sort p1: in 6 rows (1 batch); compute <t> (max <t>, <n> drivers); peak mem <mem>
+:  · sink   #1 Sort p1: in 6 rows (1 batch); compute <t> (max <t>, <n> drivers); peak mem <mem> (est >= <mem>)
 :  · source #8 Sort p0: out 6 rows (1 batch); compute <t> (max <t>, <n> drivers); io <t> (max <t>)
 +- Exchange rangepartitioning(l_returnflag#8 ASC NULLS FIRST, l_linestatus#9 ASC NULLS FIRST)
    +- Project [l_returnflag#8, l_linestatus#9, sum(l_quantity#4)#24 AS sum_qty#16, sum(l_extendedprice#5)#25 AS sum_base_price#17, sum(krishiv_cse_0#26)#27 AS sum_disc_price#18, sum((krishiv_cse_0#26 * (1 + l_tax#7)))#28 AS sum_charge#19, avg(l_quantity#4)#29 AS avg_qty#20, avg(l_extendedprice#5)#30 AS avg_price#21, avg(l_discount#6)#31 AS avg_disc#22, count(1)#32 AS count_order#23]

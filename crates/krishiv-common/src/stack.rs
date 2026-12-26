@@ -130,16 +130,14 @@ mod tests {
         assert_eq!(inner, Some(outer));
     }
 
-    /// Uses `frames` frames of at least 64 KiB each, then runs `f`.
-    #[expect(
-        clippy::large_stack_arrays,
-        reason = "the test fills the stack on purpose"
-    )]
-    fn deeper<T>(frames: usize, f: impl FnOnce() -> T) -> T {
-        let frame = std::hint::black_box([0_u8; 64 << 10]);
-        let out = match frames.checked_sub(1) {
-            Some(rest) => deeper(rest, Box::new(f) as Box<dyn FnOnce() -> T + '_>),
-            None => f(),
+    /// Uses at least `bytes` of stack below `base`, then runs `f`. The use is measured, not counted:
+    /// the size of a frame differs between builds.
+    fn deeper<T>(base: usize, bytes: usize, f: impl FnOnce() -> T) -> T {
+        let frame = std::hint::black_box([0_u8; 4 << 10]);
+        let out = if base.abs_diff(super::here()) < bytes {
+            deeper(base, bytes, Box::new(f) as Box<dyn FnOnce() -> T + '_>)
+        } else {
+            f()
         };
         std::hint::black_box(&frame);
         out
@@ -147,21 +145,23 @@ mod tests {
 
     #[test]
     fn a_call_deep_in_the_stack_starts_a_thread() {
-        // One frame past what a nested call may have used: it could not have the guaranteed stack.
-        let frames = super::IN_PLACE / (64 << 10) + 1;
-        let ids = super::on_big_stack(|| (id(), deeper(frames, || super::on_big_stack(id))));
+        // Past what a nested call may have used: it could not have the guaranteed stack.
+        let ids = super::on_big_stack(|| {
+            let nested = || super::on_big_stack(id);
+            (id(), deeper(super::here(), super::IN_PLACE + 1, nested))
+        });
         assert!(ids.is_some_and(|(outer, inner)| inner.is_some_and(|i| i != outer)));
     }
 
     #[test]
     fn a_nested_call_has_the_guaranteed_stack() {
         // Nested just inside the limit, and then all but 1 MiB of the guarantee is used.
-        let before = super::IN_PLACE / (64 << 10) * 3 / 4;
-        let after = (super::GUARANTEED - (1 << 20)) / (80 << 10);
+        let before = super::IN_PLACE * 3 / 4;
+        let after = super::GUARANTEED - (1 << 20);
         let ran = super::on_big_stack(|| {
             let outer = id();
-            deeper(before, || {
-                super::on_big_stack(|| deeper(after, || id() == outer))
+            deeper(super::here(), before, || {
+                super::on_big_stack(|| deeper(super::here(), after, || id() == outer))
             })
         });
         assert_eq!(ran, Some(Some(true)));
