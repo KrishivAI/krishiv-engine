@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The queues against emulators: events that LocalStack's S3 sends to its SQS, and Azurite, which checks signatures.
 //! `tests/scripts/cloudfiles_queue_emulators.sh` starts both, makes the S3 bucket and its queue, and runs these tests.
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "integration-test helpers are outside #[test] fns"
+)]
 
 use std::collections::HashSet;
 use std::env;

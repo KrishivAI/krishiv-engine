@@ -124,7 +124,7 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) {
     let Some((head, body)) = request(&mut socket).await else {
         return;
     };
-    let (status, answer) = answer(&mut state.lock().unwrap(), head, body);
+    let (status, answer) = answer(&mut state.lock().unwrap(), head, &body);
     let answer = answer.to_string();
     let text = format!(
         "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
@@ -134,7 +134,7 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) {
     let _ = socket.write_all(text.as_bytes()).await;
 }
 
-fn answer(state: &mut State, head: String, body: Value) -> (String, Value) {
+fn answer(state: &mut State, head: String, body: &Value) -> (String, Value) {
     let receive = head.contains("x-amz-target: amazonsqs.receivemessage\r\n");
     state.requests.push((head, body.clone()));
     if let Some(failure) = state.failures.pop_front() {

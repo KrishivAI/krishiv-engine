@@ -66,7 +66,7 @@ fn options(subscription: &str, project: Option<&str>, parallelism: usize) -> Not
 
 fn queue(client: &Arc<Fake>, parallelism: usize) -> GcsQueue {
     let options = options(NAME, None, parallelism);
-    GcsQueue::new(&options, "gs://foo/data", None, client.clone()).unwrap()
+    GcsQueue::new(&options, "gs://foo/data", None, Arc::<Fake>::clone(client)).unwrap()
 }
 
 /// The page's example values.
