@@ -8,6 +8,8 @@
 //! more than [`UPLOAD_BYTES`] of parts are not yet uploaded. The uploads are tasks of their own (`BufWriter` spawns
 //! them), so they finish whether or not the merge reads on, and the reads continue after them.
 //!
+//! An output smaller than one part is written by a single `put` when it is closed; its bytes count in the same way.
+//!
 //! What the reads already in memory still turn into parts comes on top: at most the compactor's read-ahead.
 
 use std::fmt;
@@ -93,6 +95,7 @@ impl ObjectStore for CompactionStore {
         payload: PutPayload,
         opts: PutOptions,
     ) -> Result<PutResult> {
+        let _part = self.in_flight.add(payload.content_length());
         self.inner.put_opts(location, payload, opts).await
     }
 
@@ -183,6 +186,7 @@ mod tests {
 
     use object_store::ObjectStoreExt as _;
     use object_store::memory::InMemory;
+    use object_store::throttle::{ThrottleConfig, ThrottledStore};
 
     use super::*;
 
@@ -257,5 +261,29 @@ mod tests {
         drop(parts);
         assert!(reads(&s, &input).await);
         up.abort().await.unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// An output under one part is a single `put`; it holds the reads back until it is stored or cancelled.
+    #[tokio::test]
+    async fn whole_puts_count_until_they_end() {
+        let slow = ThrottledStore::new(
+            InMemory::new(),
+            ThrottleConfig {
+                wait_put_per_call: Duration::from_secs(3600),
+                ..ThrottleConfig::default()
+            },
+        );
+        let input = Path::from("input");
+        let s = CompactionStore::new(Arc::new(slow));
+        let output = Path::from("output");
+        let mut put = Box::pin(s.put(&output, vec![0; UPLOAD_BYTES + 1].into()));
+        assert!(put.as_mut().now_or_never().is_none());
+        assert_eq!(*s.in_flight.0.borrow(), UPLOAD_BYTES + 1);
+        let waiting = tokio::time::timeout(Duration::from_millis(50), s.get(&input)).await;
+        assert!(waiting.is_err(), "a read went ahead of the put");
+        drop(put);
+        assert_eq!(*s.in_flight.0.borrow(), 0);
+        let read = tokio::time::timeout(Duration::from_millis(50), s.get(&input)).await;
+        assert!(read.is_ok(), "the read still waits");
     }
 }

@@ -59,6 +59,7 @@ fn ack(partition: u32, positions: Vec<(SourceSplit, ReadUnit, SourceOffset)>) ->
         event_time: Vec::new(),
         watermarks: Vec::new(),
         split_watermarks: Vec::new(),
+        late_rows: Vec::new(),
         state: Vec::new(),
         prepared: Vec::new(),
         ended_splits: Vec::new(),

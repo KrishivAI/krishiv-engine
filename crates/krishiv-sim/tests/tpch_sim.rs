@@ -886,8 +886,9 @@ fn a_file_changed_after_listing_fails_the_read_on_a_worker() {
     assert!(e.contains("KRISHIV_FILE_CHANGED_DURING_READ"), "{e}");
 }
 
-/// Rows route by a nested grouping key (an array, routing hash version 2):
-/// equal arrays from different map tasks meet in one group.
+/// A nested grouping key (an array) routes through a hash exchange across
+/// stages: equal arrays from different map tasks meet in one reduce task, so
+/// each of the five regions is one group of its five nations.
 #[test]
 fn a_nested_grouping_key_groups_across_stages() {
     let store = store();
@@ -918,12 +919,12 @@ fn a_nested_grouping_key_groups_across_stages() {
     )
     .unwrap_or_else(|e| panic!("{e}"));
     let (got, trace) = outcome.lock().unwrap().take().unwrap();
-    // 25 nations, five in each of the five regions.
-    assert_eq!(
-        got.unwrap(),
-        vec!["PrimitiveArray<Int64>\n[\n  5,\n]".to_owned(); 5]
-    );
-    assert!(!trace.is_empty(), "the map stage ran on the workers");
+    let got = got.unwrap();
+    assert_eq!(got.len(), 5, "{got:?}");
+    for row in &got {
+        assert_eq!(row, "PrimitiveArray<Int64>\n[\n  5,\n]");
+    }
+    assert!(!trace.is_empty(), "the tasks ran on the cluster");
 }
 
 /// The retry case of design P2-T177 §7 across stages: a partitioned join

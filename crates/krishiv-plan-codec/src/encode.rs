@@ -8,8 +8,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use krishiv_common::secret::{OptionValue, SecretValue};
-use krishiv_exec::AsOfMergeDirection;
-use krishiv_exec::JoinType;
 use krishiv_exec::aggregate::{
     AggInput, AggregateExpr, AggregateFunction, AggregateOutput, UdafCall,
 };
@@ -21,7 +19,7 @@ use krishiv_exec::physical::{
 };
 use krishiv_exec::planner::{ExplainNode, RowLevelOperation, WriteMode};
 use krishiv_exec::window::{FrameBound, FrameUnits, RankLike, WindowFunction, WindowFunctionPlan};
-use krishiv_exec::{FetchSlot, RowStageSettings, SortKey};
+use krishiv_exec::{AsOfMergeDirection, FetchSlot, JoinType, RowStageSettings, SortKey};
 use krishiv_io::ColumnPath;
 use krishiv_plan::{
     AttrId, BoundColumn, CastMode, Expr, ExprNode, FunctionId, FunctionKind, Literal, Origin,
@@ -33,8 +31,7 @@ use crate::arrow::{schema_bytes, type_bytes};
 use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
 use crate::encode_units::{day_time_field, year_month_field};
 use crate::error::{CodecError, Result};
-use crate::features::arrow_type_is_nested;
-use crate::features::{Feature, legacy_level, plan_features};
+use crate::features::{Feature, arrow_type_is_nested, legacy_level, plan_features};
 use crate::proto as pb;
 use crate::write_base::{encode_base, encode_read};
 use crate::{EPOCH, FORMAT_VERSION};
