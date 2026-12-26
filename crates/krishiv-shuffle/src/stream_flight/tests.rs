@@ -377,6 +377,7 @@ async fn two_inputs_on_one_connection_align_with_a_late_input() {
             let channel = channel.clone();
             tokio::spawn(async move {
                 let mut tx = connect(channel, key(0, 0), StreamChannelConfig::default()).await?;
+                tx.send(epoch_start(1)).await?;
                 tx.send(StreamFrame::Data(text(1000))).await?;
                 tx.send(barrier(1)).await?;
                 tx.send(epoch_start(2)).await?;
@@ -390,6 +391,7 @@ async fn two_inputs_on_one_connection_align_with_a_late_input() {
         let late = tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             let mut tx = connect(channel, key(1, 0), StreamChannelConfig::default()).await?;
+            tx.send(epoch_start(1)).await?;
             tx.send(StreamFrame::Data(text(1000))).await?;
             tx.send(barrier(1)).await?;
             tx.send(epoch_start(2)).await?;

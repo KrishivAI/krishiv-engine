@@ -29,7 +29,9 @@ use arrow_schema::DataType;
 use futures::channel::oneshot;
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUdfNotAvailable, PythonException};
-use krishiv_exec::python_eval::{PreparedUdf, UdfCallSpec, UdfRuntime};
+use krishiv_exec::python_eval::{
+    ARG_NAMES_CONF, PreparedUdf, UdfCallSpec, UdfRuntime, arg_names_conf,
+};
 use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::{MutexExt, PyOnceLock};
@@ -293,7 +295,10 @@ impl UdfRuntime for PyUdfRuntime {
 
     fn prepare(&self, spec: &UdfCallSpec) -> krishiv_exec::Result<Arc<dyn PreparedUdf>> {
         let registered = self.lookup(&spec.name, spec.version)?;
-        let runner = self.runner_conf();
+        let mut runner = self.runner_conf();
+        if let Some(names) = arg_names_conf(&spec.arg_names) {
+            runner.push((ARG_NAMES_CONF, names));
+        }
         Ok(Arc::new(Prepared {
             registered,
             declared: spec.return_arrow.clone(),
