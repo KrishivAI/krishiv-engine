@@ -404,6 +404,7 @@ fn python_udf_relations_are_opaque_over_every_input_column() {
             data_type: DataType::Long,
             nullable: true,
             deterministic: true,
+            ansi: None,
         }),
     )));
     let udtf = with_root(&a, |input| {

@@ -248,6 +248,7 @@ impl Resolver<'_> {
                 data_type: DataType::Boolean,
                 nullable: both.ty.nullable,
                 deterministic: true,
+                ansi: None,
             };
             let shown = Expr::new(ExprNode::Resolved(ResolvedExpr::Function(shown)));
             return Ok(Bound {
@@ -365,6 +366,7 @@ impl Resolver<'_> {
                 data_type,
                 nullable,
                 deterministic: true,
+                ansi: None,
             };
             Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(f))).with_origin(origin))
         };

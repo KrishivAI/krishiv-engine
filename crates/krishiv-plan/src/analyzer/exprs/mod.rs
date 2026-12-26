@@ -1101,6 +1101,7 @@ mod tests {
                 data_type: DataType::Double,
                 nullable: false,
                 deterministic: false,
+                ansi: None,
             };
             pretty::pretty(
                 &Expr::new(ExprNode::Resolved(ResolvedExpr::Function(f))),

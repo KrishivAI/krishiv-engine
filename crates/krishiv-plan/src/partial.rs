@@ -118,6 +118,7 @@ mod tests {
             data_type,
             nullable: true,
             deterministic: true,
+            ansi: None,
         }
     }
 

@@ -55,8 +55,8 @@ pub(super) struct Expander<'a> {
     /// The inlined query of each temporary view read, for [`Expansion::temp_texts`].
     temp_texts: Vec<Arc<LogicalPlan>>,
     /// The inlined query of each temporary view read, with its default collation, for
-    /// [`Expansion::temp_collations`].
-    temp_collations: Vec<(krishiv_types::Collation, Arc<LogicalPlan>)>,
+    /// [`Expansion::temp_scopes`].
+    temp_scopes: Vec<(krishiv_types::Collation, Option<bool>, Arc<LogicalPlan>)>,
     /// The stored views whose text the expansion is inside (indexes of [`Self::reached`]).
     open_views: Vec<usize>,
     /// Inside a catalog view's text: where its names are looked up.
@@ -117,7 +117,7 @@ impl<'a> Expander<'a> {
             keeps: Vec::new(),
             reached: Vec::new(),
             temp_texts: Vec::new(),
-            temp_collations: Vec::new(),
+            temp_scopes: Vec::new(),
             open_views: Vec::new(),
             catalog_scope: None,
             missing_views: Vec::new(),
@@ -144,7 +144,7 @@ impl<'a> Expander<'a> {
             keeps: self.keeps,
             reached: self.reached.into_iter().map(|(_, v)| v).collect(),
             temp_texts: self.temp_texts,
-            temp_collations: self.temp_collations,
+            temp_scopes: self.temp_scopes,
             missing_views: self.missing_views,
             catalog_reads: self.catalog_reads,
         }
@@ -466,6 +466,7 @@ impl Expander<'_> {
                     keeps,
                     binding,
                     collation,
+                    ansi,
                     ..
                 } = &*entry
             {
@@ -504,7 +505,8 @@ impl Expander<'_> {
                 self.path.pop();
                 let input = input?;
                 self.temp_texts.push(Arc::clone(&input));
-                self.temp_collations.push((*collation, Arc::clone(&input)));
+                self.temp_scopes
+                    .push((*collation, *ansi, Arc::clone(&input)));
                 let columns = columns.iter().map(|c| c.name.clone()).collect();
                 // A global view's qualifier is `global_temp.v`, two parts (see `ALIAS_PART_SEP`).
                 let alias = if name.len() == 2 && qualified.is_none() {
@@ -887,6 +889,11 @@ impl Expander<'_> {
         let timestamp_ntz = view.timestamp_ntz.unwrap_or(false);
         let parser = krishiv_sql::ParserOptions {
             timestamp_ntz,
+            // Both hold in ANSI mode only, and the text parses in the view's.
+            double_quoted_identifiers: stored.parser.double_quoted_identifiers
+                && view.ansi != Some(false),
+            enforce_reserved_keywords: stored.parser.enforce_reserved_keywords
+                && view.ansi != Some(false),
             ansi_relation_precedence: view.relation_precedence.unwrap_or(false),
             ..stored.parser
         };
@@ -993,6 +1000,7 @@ impl Expander<'_> {
             in_definer: definer.is_some() || !self.in_definer.is_empty(),
             collation: view.collation,
             timestamp_ntz,
+            ansi: view.ansi,
             renamed: projection != crate::view_schema::ReadProjection::Output
                 && view.query_columns.len() == columns.len()
                 && crate::view_schema::repeats_names(&view.query_columns),

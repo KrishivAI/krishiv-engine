@@ -516,6 +516,7 @@ fn eq(l: BoundColumn, r: BoundColumn) -> Arc<Expr> {
             data_type: DataType::Boolean,
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
     ))))
 }

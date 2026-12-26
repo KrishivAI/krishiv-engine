@@ -792,6 +792,8 @@ mod vector_goldens;
 mod vector_profile;
 #[path = "vector_topk.rs"]
 mod vector_topk;
+#[path = "view_ansi_mode.rs"]
+mod view_ansi_mode;
 #[path = "views_alter.rs"]
 mod views_alter;
 #[path = "views_schema_binding.rs"]

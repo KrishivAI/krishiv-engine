@@ -84,6 +84,7 @@ fn func(name: &str, args: Vec<Arc<Expr>>) -> ResolvedFunction {
         data_type: krishiv_types::DataType::Null,
         nullable: true,
         deterministic: true,
+        ansi: None,
     }
 }
 

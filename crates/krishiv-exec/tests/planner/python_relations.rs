@@ -763,6 +763,7 @@ fn udaf_named(name: &str, arg: &BoundColumn) -> Arc<Expr> {
             data_type: DataType::Long,
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
     ))))
 }
@@ -834,6 +835,7 @@ pub(super) fn plus1(arg: Arc<Expr>) -> Arc<Expr> {
             data_type: DataType::Long,
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
     ))))
 }
@@ -1146,6 +1148,7 @@ fn python_udtfs_are_refused_until_pr_26c() {
                 data_type: DataType::Long,
                 nullable: true,
                 deterministic: true,
+                ansi: None,
             },
         ))))
     };
@@ -1185,6 +1188,7 @@ fn a_scalar_python_udf_in_a_window_is_not_named_a_window_aggregate() {
             data_type: DataType::Long,
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
     ))));
     let window = LogicalPlan::new(PlanNode::Window {
@@ -1383,6 +1387,7 @@ fn a_scalar_iterator_udf_yields_one_value_per_row() {
                 data_type: DataType::Long,
                 nullable: true,
                 deterministic: true,
+                ansi: None,
             },
         ))));
         let node = LogicalPlan::new(PlanNode::Project {
@@ -1463,6 +1468,7 @@ fn frame_rows_match_count(spec: &str, eval_type: PythonEvalType) {
                 data_type: DataType::Long,
                 nullable: true,
                 deterministic: true,
+                ansi: None,
             },
         )))),
         window: w.window.clone(),

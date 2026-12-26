@@ -4,8 +4,9 @@
 //! The text resolves in its mode (`Resolver::rel_on_stack`), and [`pin`] then marks what of it depends on the mode when it
 //! runs: every scalar call and cast, each alone, is wrapped in [`ResolvedExpr::EvalMode`]. Each alone, so that a grouping
 //! key and the same expression in the select list stay equal, and comparisons and `AND` stay bare, so that join keys
-//! and filters are still found. `sum`, `avg` and the like read the mode of the query and have no mark: a text of the
-//! other mode that holds one is refused, never run in the wrong mode.
+//! and filters are still found. An aggregate that depends on the mode carries it itself ([`ResolvedFunction::ansi`]).
+//! The bounds of a `RANGE` frame are the exception: Spark computes them in the reader's mode. What has no mode of its
+//! own yet (an AS OF join, an aggregate UDF) is refused in a text of the other mode, never run in the wrong one.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,31 +16,12 @@ use krishiv_types::DataType;
 use super::AnalysisError;
 use super::bind::{addr, unsupported};
 use crate::{
-    Builtin, Expr, ExprNode, FrameBound, FrameUnits, FunctionId, FunctionKind, LogicalPlan, Origin,
-    PlanNode, ResolvedExpr, WindowSpecRef,
+    Builtin, Expr, ExprNode, FunctionId, FunctionKind, LogicalPlan, Origin, PlanNode, ResolvedExpr,
+    ResolvedFunction,
 };
 
-/// The aggregates that give the same in both modes.
-const MODELESS_AGGREGATES: [&str; 18] = [
-    "any",
-    "any_value",
-    "array_agg",
-    "bool_and",
-    "bool_or",
-    "collect_list",
-    "collect_set",
-    "count",
-    "count_if",
-    "every",
-    "first",
-    "first_value",
-    "last",
-    "last_value",
-    "max",
-    "max_by",
-    "min",
-    "min_by",
-];
+/// The aggregates that Spark gives a mode when it makes them. The others give the same in both.
+const MODE_AGGREGATES: [&str; 6] = ["avg", "corr", "mean", "regr_avgx", "regr_avgy", "sum"];
 
 /// `plan`, the resolved text of a view, run in ANSI mode `ansi`; `other` when that is not the query's mode. The texts
 /// of views in it are pinned already.
@@ -121,27 +103,10 @@ impl Pins {
             ExprNode::Resolved(ResolvedExpr::EvalMode { .. }) => return Ok(Arc::clone(e)),
             ExprNode::Subquery { .. } => return self.subquery(e),
             ExprNode::Resolved(ResolvedExpr::Function(f)) => match f.kind {
-                FunctionKind::Aggregate
-                    if self.other && !MODELESS_AGGREGATES.contains(&f.id.name()) =>
-                {
-                    return Err(self.refused(&format!("the aggregate `{}`", f.id.name()), e.origin));
-                }
+                FunctionKind::Aggregate => return self.aggregate(e, f),
                 FunctionKind::Scalar if !modeless(&f.id) => Some(f.nullable),
                 _ => None,
             },
-            ExprNode::Window(w) => {
-                if self.other
-                    && let WindowSpecRef::Spec(spec) = &w.window
-                    && let Some(frame) = &spec.frame
-                    && frame.units == FrameUnits::Range
-                    && [&frame.lower, &frame.upper]
-                        .iter()
-                        .any(|b| matches!(b, FrameBound::Offset(_)))
-                {
-                    return Err(self.refused("a RANGE window frame with a value", e.origin));
-                }
-                None
-            }
             ExprNode::Cast { .. } => Some(true),
             _ => None,
         };
@@ -157,6 +122,29 @@ impl Pins {
             };
         };
         Ok(self.in_mode(inner, data_type, nullable))
+    }
+
+    /// An aggregate call: one that depends on the mode takes it, unless a view inside this text gave it its own.
+    fn aggregate(
+        &mut self,
+        e: &Arc<Expr>,
+        f: &ResolvedFunction,
+    ) -> Result<Arc<Expr>, AnalysisError> {
+        if !matches!(f.id, FunctionId::Builtin(_) | FunctionId::Registry { .. }) {
+            if self.other {
+                return Err(self.refused(&format!("the aggregate `{}`", f.id.name()), e.origin));
+            }
+            return Arc::clone(e).map_children(|c| self.expr(&c));
+        }
+        let e = Arc::clone(e).map_children(|c| self.expr(&c))?;
+        if f.ansi.is_some() || !MODE_AGGREGATES.contains(&f.id.name()) {
+            return Ok(e);
+        }
+        let mut e = Arc::unwrap_or_clone(e);
+        if let ExprNode::Resolved(ResolvedExpr::Function(f)) = &mut e.node {
+            f.ansi = Some(self.ansi);
+        }
+        Ok(Arc::new(e))
     }
 
     fn in_mode(&self, expr: Arc<Expr>, data_type: DataType, nullable: bool) -> Arc<Expr> {

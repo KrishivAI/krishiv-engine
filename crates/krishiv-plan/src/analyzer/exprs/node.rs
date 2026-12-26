@@ -1381,6 +1381,7 @@ impl Resolver<'_> {
                     data_type,
                     nullable: ty.nullable,
                     deterministic: entry.deterministic,
+                    ansi: None,
                 };
                 // The names `arrays_zip` carries are not part of the call as
                 // written.

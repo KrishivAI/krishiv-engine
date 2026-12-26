@@ -40,6 +40,7 @@ fn expr(f: &AggregateFunction) -> AggregateExpr {
         mask: None,
         name: "m".to_owned(),
         element: None,
+        ansi: None,
     }
 }
 

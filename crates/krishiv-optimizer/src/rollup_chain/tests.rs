@@ -239,6 +239,7 @@ fn sum(arg: Arc<Expr>, filter: Option<Arc<Expr>>) -> Arc<Expr> {
             data_type: DataType::Long,
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
     ))))
 }

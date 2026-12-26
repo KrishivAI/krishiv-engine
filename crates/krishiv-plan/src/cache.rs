@@ -656,7 +656,11 @@ impl Encoder {
             crate::FunctionId::Udf { version, .. } => self.num(u64::from(*version)),
             _ => self.num(0),
         }
-        self.debug(&f.kind);
+        // Only a call with a mode of its own says it: the keys of the others stay as they were.
+        match f.ansi {
+            None => self.debug(&f.kind),
+            Some(ansi) => self.debug(&(f.kind, ansi)),
+        }
         self.exprs(&f.args, bias);
         self.flag(f.distinct);
         self.flag(f.filter.is_some());

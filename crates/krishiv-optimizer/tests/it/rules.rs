@@ -980,6 +980,7 @@ fn shared_expressions_stay_linear() {
                 data_type,
                 nullable: true,
                 deterministic: true,
+                ansi: None,
             },
         ))))
     };

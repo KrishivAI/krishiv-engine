@@ -150,6 +150,7 @@ fn resolved(id: FunctionId, args: Vec<Arc<Expr>>, filter: Option<Arc<Expr>>) -> 
             data_type: DataType::Long,
             nullable: false,
             deterministic: true,
+            ansi: None,
         },
     )))
 }

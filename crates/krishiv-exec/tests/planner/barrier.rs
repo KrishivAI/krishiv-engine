@@ -412,6 +412,7 @@ fn udf(
             data_type: t,
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
     ))))
 }
@@ -458,6 +459,7 @@ fn guard_every_table(plan: &Plan, plant: bool) -> Plan {
                     data_type: krishiv_types::DataType::Boolean,
                     nullable: false,
                     deterministic: true,
+                    ansi: None,
                 })),
             )))))
         })

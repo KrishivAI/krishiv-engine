@@ -695,6 +695,7 @@ impl Session {
                 // Spark captures the session's SQL configs with the view (`views.scala` line 557).
                 cte_precedence: Some(cte_precedence),
                 timestamp_ntz: Some(env.parser.timestamp_ntz),
+                ansi: Some(env.analysis.conf.ansi),
                 relation_precedence: Some(env.parser.ansi_relation_precedence),
                 functions,
                 // The store sets the version (review r10 M10).
@@ -1220,6 +1221,7 @@ impl Session {
                     // Captured again with the new query, as Spark's `ALTER VIEW .. AS` does.
                     cte_precedence: Some(cte_precedence),
                     timestamp_ntz: Some(env.parser.timestamp_ntz),
+                    ansi: Some(env.analysis.conf.ansi),
                     relation_precedence: Some(env.parser.ansi_relation_precedence),
                     functions,
                     // A new text: the store gives it a new version (review r10 M10).
@@ -1236,8 +1238,8 @@ impl Session {
                 });
             }
             AlterViewAction::SetSchemaBinding(binding) => {
-                // `AlterViewSchemaBindingCommand`: the mode only (`EVOLUTION` stores no query names: the view's
-                // own names stand for them).
+                // `AlterViewSchemaBindingCommand`: the mode (`EVOLUTION` stores no query names: the view's own
+                // names stand for them) and this session's settings, captured again by `generateViewProperties`.
                 let mode = crate::view_schema::from_ast(binding.mode);
                 let names: Vec<String> = changed.columns.iter().map(|c| c.name.clone()).collect();
                 if let Some(view) = &mut changed.view {
@@ -1245,6 +1247,12 @@ impl Session {
                         view.query_columns = names;
                     }
                     view.schema_mode = Some(mode);
+                    if !view.is_metric() {
+                        view.cte_precedence = Some(cte_precedence);
+                        view.timestamp_ntz = Some(env.parser.timestamp_ntz);
+                        view.ansi = Some(env.analysis.conf.ansi);
+                        view.relation_precedence = Some(env.parser.ansi_relation_precedence);
+                    }
                 }
                 self.forget_cached(&name);
             }

@@ -676,6 +676,7 @@ impl<'a> Shape<'a> {
                     data_type: DataType::Integer,
                     nullable: false,
                     deterministic: true,
+                    ansi: None,
                 },
             )))),
             window: WindowSpecRef::Spec(WindowSpec {

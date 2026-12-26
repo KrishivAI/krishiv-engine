@@ -93,6 +93,7 @@ fn count_of(arg: &BoundColumn, id: FunctionId) -> Arc<Expr> {
         data_type: DataType::Long,
         nullable: false,
         deterministic: true,
+        ansi: None,
     };
     alias(
         Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(f)))),
@@ -382,6 +383,7 @@ fn call_named(name: &str, args: &[BoundColumn], result: DataType) -> Arc<Expr> {
         data_type: result,
         nullable: true,
         deterministic: true,
+        ansi: None,
     };
     alias(
         Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(f)))),

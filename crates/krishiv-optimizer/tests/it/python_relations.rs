@@ -43,6 +43,7 @@ fn above_one(c: &BoundColumn) -> Arc<Expr> {
             data_type: DataType::Boolean,
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
     ))))
 }

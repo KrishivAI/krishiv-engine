@@ -430,7 +430,8 @@ impl Planner<'_> {
             // state its library declares.
             udaf_state(expr, self.env.udfs.as_ref())?
         } else {
-            expr.with_array_result(&c.output.data_type.to_arrow())
+            expr.with_ansi(c.f.ansi)
+                .with_array_result(&c.output.data_type.to_arrow())
         }))
     }
 }

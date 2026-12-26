@@ -75,6 +75,7 @@ fn get(name: &str, path: &str, data_type: DataType) -> Arc<Expr> {
             data_type,
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
     ))))
 }

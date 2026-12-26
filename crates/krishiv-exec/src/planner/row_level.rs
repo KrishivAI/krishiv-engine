@@ -1019,6 +1019,7 @@ mod tests {
                     data_type: krishiv_types::DataType::Boolean,
                     nullable: true,
                     deterministic: true,
+                    ansi: None,
                 },
             ))))
         };
@@ -1131,6 +1132,7 @@ mod tests {
                     data_type: krishiv_types::DataType::Boolean,
                     nullable: true,
                     deterministic: true,
+                    ansi: None,
                 },
             )))
         };

@@ -48,6 +48,8 @@ Feature `fixed_size_list_carrier` (Semantic, legacy level `POST_MIGRATION_READER
 
 Feature `theta_sketch_aggregates` (proto `AggregateFunction` values 55 to 57): a plan with a Theta aggregate needs it, an older reader refuses; golden `tests/golden/theta_sketch_aggregates/`.
 
+Feature `aggregate_eval_mode` (proto `AggregateExpr.ansi`, `Function.ansi`): a plan with an aggregate that runs in the ANSI mode of a view's text, not the query's, needs it, an older reader refuses; a plan without one encodes to the same bytes as before; golden `tests/golden/aggregate_eval_mode/`.
+
 Feature `table_write_base` (Semantic): a `TableWrite` request's pinned `TableBase` and `ReadContext` (proto `TableBase`, `ReadContext`; design 0.4-commit-protocol §4). An unpinned base (`TableVersion::Absent`, no ids) with no read context encodes as before; golden `tests/golden/table_write_base/`; code in `src/write_base.rs`.
 
 Feature `table_delete_where` (Semantic): a row-level write marked `DELETE_WHERE_OPTION`, Spark's metadata-only `deleteWhere` (no input rows; an older reader would run the rewriter over nothing and delete nothing); golden `tests/golden/table_delete_where/`.

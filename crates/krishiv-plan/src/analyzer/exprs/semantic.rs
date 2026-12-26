@@ -78,7 +78,13 @@ pub(in crate::analyzer) fn semantic_key(e: &Expr, memo: &mut HashMap<usize, u128
                     .iter()
                     .map(|o| (o.direction, o.nulls))
                     .collect();
-                format!("f{id}:{:?}:{}:{directions:?}", f.kind, f.distinct)
+                // An aggregate of a view's text in another ANSI mode is another call.
+                let mode = match f.ansi {
+                    None => "",
+                    Some(false) => ":legacy",
+                    Some(true) => ":ansi",
+                };
+                format!("f{id}{mode}:{:?}:{}:{directions:?}", f.kind, f.distinct)
             }
             ExprNode::Resolved(ResolvedExpr::Alias { output, .. }) => format!("a{}", output.id.0),
             // The pinned mode is part of what the expression computes; the child is keyed below.

@@ -65,6 +65,7 @@ fn call(id: FunctionId, kind: FunctionKind, args: Vec<Arc<Expr>>) -> Arc<Expr> {
             data_type: DataType::Double,
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
     ))))
 }

@@ -407,7 +407,8 @@ impl Session {
                 .map(str::to_owned),
             collation,
         )
-        .bound(binding);
+        .bound(binding)
+        .in_mode(env.analysis.conf.ansi);
         if v.or_replace {
             self.state.catalog.put(&key, table, case_sensitive);
         } else if !self.state.catalog.put_new(&key, table, case_sensitive) {

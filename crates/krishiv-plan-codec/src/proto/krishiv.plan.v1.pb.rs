@@ -1304,6 +1304,9 @@ pub struct AggregateExpr {
     /// combine without one).
     #[prost(int32, tag = "24")]
     pub top_k_max_items: i32,
+    /// feature: aggregate_eval_mode (the aggregate's own ANSI mode; absent: its node's)
+    #[prost(bool, optional, tag = "25")]
+    pub ansi: ::core::option::Option<bool>,
 }
 /// The call of a session aggregate UDF: its implementation by name and
 /// version, and the columns the planner fixed for it. A worker must hold
@@ -2033,6 +2036,9 @@ pub struct Function {
     pub nullable: bool,
     #[prost(bool, tag = "9")]
     pub deterministic: bool,
+    /// feature: aggregate_eval_mode (an aggregate call's own ANSI mode; absent: the query's)
+    #[prost(bool, optional, tag = "12")]
+    pub ansi: ::core::option::Option<bool>,
     /// A canonical operator name (`==`, `and`, ...), a registry function, or
     /// a session UDF.
     #[prost(oneof = "function::Id", tags = "1, 2, 10, 11")]

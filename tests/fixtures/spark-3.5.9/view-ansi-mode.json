@@ -1,0 +1,1942 @@
+{
+ "format_version": 1,
+ "spark_version": "3.5.9",
+ "generator": "tests/scripts/gen_view_ansi_mode.py",
+ "steps": [
+  {
+   "case": "setup",
+   "ansi": false,
+   "sql": "create table t (g int, l bigint, i int, d decimal(38,0), x double) using parquet"
+  },
+  {
+   "case": "setup",
+   "ansi": false,
+   "sql": "insert into t values (1, 9223372036854775807, 2147483647, cast('99999999999999999999999999999999999999' as decimal(38,0)), 1), (1, 1, 1, cast('99999999999999999999999999999999999999' as decimal(38,0)), 1), (2, 5, 2147483646, 1, 2)"
+  },
+  {
+   "case": "setup",
+   "ansi": false,
+   "sql": "create table c (g int, x double, y double) using parquet"
+  },
+  {
+   "case": "setup",
+   "ansi": false,
+   "sql": "insert into c values (1, 1, 1), (1, 1, 2), (2, 1, 1), (3, 1, 1), (3, 2, 3)"
+  },
+  {
+   "case": "sum_long",
+   "ansi": true,
+   "sql": "create view v_sum_long_ansi as select g, sum(l) r from t group by g"
+  },
+  {
+   "case": "sum_long",
+   "ansi": true,
+   "sql": "select * from v_sum_long_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "sum_long",
+   "ansi": false,
+   "sql": "select * from v_sum_long_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "sum_long",
+   "ansi": false,
+   "sql": "create view v_sum_long_legacy as select g, sum(l) r from t group by g"
+  },
+  {
+   "case": "sum_long",
+   "ansi": true,
+   "sql": "select * from v_sum_long_legacy",
+   "rows": [
+    "1|-9223372036854775808",
+    "2|5"
+   ]
+  },
+  {
+   "case": "sum_long",
+   "ansi": false,
+   "sql": "select * from v_sum_long_legacy",
+   "rows": [
+    "1|-9223372036854775808",
+    "2|5"
+   ]
+  },
+  {
+   "case": "sum_decimal",
+   "ansi": true,
+   "sql": "create view v_sum_decimal_ansi as select g, sum(d) r from t group by g"
+  },
+  {
+   "case": "sum_decimal",
+   "ansi": true,
+   "sql": "select * from v_sum_decimal_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "sum_decimal",
+   "ansi": false,
+   "sql": "select * from v_sum_decimal_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "sum_decimal",
+   "ansi": false,
+   "sql": "create view v_sum_decimal_legacy as select g, sum(d) r from t group by g"
+  },
+  {
+   "case": "sum_decimal",
+   "ansi": true,
+   "sql": "select * from v_sum_decimal_legacy",
+   "rows": [
+    "1|NULL",
+    "2|1"
+   ]
+  },
+  {
+   "case": "sum_decimal",
+   "ansi": false,
+   "sql": "select * from v_sum_decimal_legacy",
+   "rows": [
+    "1|NULL",
+    "2|1"
+   ]
+  },
+  {
+   "case": "avg_decimal",
+   "ansi": true,
+   "sql": "create view v_avg_decimal_ansi as select g, avg(d) r from t group by g"
+  },
+  {
+   "case": "avg_decimal",
+   "ansi": true,
+   "sql": "select * from v_avg_decimal_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "avg_decimal",
+   "ansi": false,
+   "sql": "select * from v_avg_decimal_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "avg_decimal",
+   "ansi": false,
+   "sql": "create view v_avg_decimal_legacy as select g, avg(d) r from t group by g"
+  },
+  {
+   "case": "avg_decimal",
+   "ansi": true,
+   "sql": "select * from v_avg_decimal_legacy",
+   "rows": [
+    "1|NULL",
+    "2|1.0000"
+   ]
+  },
+  {
+   "case": "avg_decimal",
+   "ansi": false,
+   "sql": "select * from v_avg_decimal_legacy",
+   "rows": [
+    "1|NULL",
+    "2|1.0000"
+   ]
+  },
+  {
+   "case": "avg_long",
+   "ansi": true,
+   "sql": "create view v_avg_long_ansi as select g, avg(l) r from t group by g"
+  },
+  {
+   "case": "avg_long",
+   "ansi": true,
+   "sql": "select * from v_avg_long_ansi",
+   "rows": [
+    "1|4.6116860184273879E18",
+    "2|5.0"
+   ]
+  },
+  {
+   "case": "avg_long",
+   "ansi": false,
+   "sql": "select * from v_avg_long_ansi",
+   "rows": [
+    "1|4.6116860184273879E18",
+    "2|5.0"
+   ]
+  },
+  {
+   "case": "avg_long",
+   "ansi": false,
+   "sql": "create view v_avg_long_legacy as select g, avg(l) r from t group by g"
+  },
+  {
+   "case": "avg_long",
+   "ansi": true,
+   "sql": "select * from v_avg_long_legacy",
+   "rows": [
+    "1|4.6116860184273879E18",
+    "2|5.0"
+   ]
+  },
+  {
+   "case": "avg_long",
+   "ansi": false,
+   "sql": "select * from v_avg_long_legacy",
+   "rows": [
+    "1|4.6116860184273879E18",
+    "2|5.0"
+   ]
+  },
+  {
+   "case": "sum_distinct",
+   "ansi": true,
+   "sql": "create view v_sum_distinct_ansi as select sum(distinct l) r from t"
+  },
+  {
+   "case": "sum_distinct",
+   "ansi": true,
+   "sql": "select * from v_sum_distinct_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "sum_distinct",
+   "ansi": false,
+   "sql": "select * from v_sum_distinct_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "sum_distinct",
+   "ansi": false,
+   "sql": "create view v_sum_distinct_legacy as select sum(distinct l) r from t"
+  },
+  {
+   "case": "sum_distinct",
+   "ansi": true,
+   "sql": "select * from v_sum_distinct_legacy",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "sum_distinct",
+   "ansi": false,
+   "sql": "select * from v_sum_distinct_legacy",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "sum_filter",
+   "ansi": true,
+   "sql": "create view v_sum_filter_ansi as select sum(l) filter (where g = 1) r from t"
+  },
+  {
+   "case": "sum_filter",
+   "ansi": true,
+   "sql": "select * from v_sum_filter_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "sum_filter",
+   "ansi": false,
+   "sql": "select * from v_sum_filter_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "sum_filter",
+   "ansi": false,
+   "sql": "create view v_sum_filter_legacy as select sum(l) filter (where g = 1) r from t"
+  },
+  {
+   "case": "sum_filter",
+   "ansi": true,
+   "sql": "select * from v_sum_filter_legacy",
+   "rows": [
+    "-9223372036854775808"
+   ]
+  },
+  {
+   "case": "sum_filter",
+   "ansi": false,
+   "sql": "select * from v_sum_filter_legacy",
+   "rows": [
+    "-9223372036854775808"
+   ]
+  },
+  {
+   "case": "sum_global",
+   "ansi": true,
+   "sql": "create view v_sum_global_ansi as select sum(l) r from t"
+  },
+  {
+   "case": "sum_global",
+   "ansi": true,
+   "sql": "select * from v_sum_global_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "sum_global",
+   "ansi": false,
+   "sql": "select * from v_sum_global_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "sum_global",
+   "ansi": false,
+   "sql": "create view v_sum_global_legacy as select sum(l) r from t"
+  },
+  {
+   "case": "sum_global",
+   "ansi": true,
+   "sql": "select * from v_sum_global_legacy",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "sum_global",
+   "ansi": false,
+   "sql": "select * from v_sum_global_legacy",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "sum_of_expression",
+   "ansi": true,
+   "sql": "create view v_sum_of_expression_ansi as select sum(i + 1) r from t"
+  },
+  {
+   "case": "sum_of_expression",
+   "ansi": true,
+   "sql": "select * from v_sum_of_expression_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "sum_of_expression",
+   "ansi": false,
+   "sql": "select * from v_sum_of_expression_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "sum_of_expression",
+   "ansi": false,
+   "sql": "create view v_sum_of_expression_legacy as select sum(i + 1) r from t"
+  },
+  {
+   "case": "sum_of_expression",
+   "ansi": true,
+   "sql": "select * from v_sum_of_expression_legacy",
+   "rows": [
+    "1"
+   ]
+  },
+  {
+   "case": "sum_of_expression",
+   "ansi": false,
+   "sql": "select * from v_sum_of_expression_legacy",
+   "rows": [
+    "1"
+   ]
+  },
+  {
+   "case": "try_sum",
+   "ansi": true,
+   "sql": "create view v_try_sum_ansi as select try_sum(l) r from t"
+  },
+  {
+   "case": "try_sum",
+   "ansi": true,
+   "sql": "select * from v_try_sum_ansi",
+   "rows": [
+    "NULL"
+   ]
+  },
+  {
+   "case": "try_sum",
+   "ansi": false,
+   "sql": "select * from v_try_sum_ansi",
+   "rows": [
+    "NULL"
+   ]
+  },
+  {
+   "case": "try_sum",
+   "ansi": false,
+   "sql": "create view v_try_sum_legacy as select try_sum(l) r from t"
+  },
+  {
+   "case": "try_sum",
+   "ansi": true,
+   "sql": "select * from v_try_sum_legacy",
+   "rows": [
+    "NULL"
+   ]
+  },
+  {
+   "case": "try_sum",
+   "ansi": false,
+   "sql": "select * from v_try_sum_legacy",
+   "rows": [
+    "NULL"
+   ]
+  },
+  {
+   "case": "having",
+   "ansi": true,
+   "sql": "create view v_having_ansi as select g from t group by g having sum(l) < 0"
+  },
+  {
+   "case": "having",
+   "ansi": true,
+   "sql": "select * from v_having_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "having",
+   "ansi": false,
+   "sql": "select * from v_having_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "having",
+   "ansi": false,
+   "sql": "create view v_having_legacy as select g from t group by g having sum(l) < 0"
+  },
+  {
+   "case": "having",
+   "ansi": true,
+   "sql": "select * from v_having_legacy",
+   "rows": [
+    "1"
+   ]
+  },
+  {
+   "case": "having",
+   "ansi": false,
+   "sql": "select * from v_having_legacy",
+   "rows": [
+    "1"
+   ]
+  },
+  {
+   "case": "rollup",
+   "ansi": true,
+   "sql": "create view v_rollup_ansi as select g, sum(l) r from t where g = 1 group by rollup(g)"
+  },
+  {
+   "case": "rollup",
+   "ansi": true,
+   "sql": "select * from v_rollup_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "rollup",
+   "ansi": false,
+   "sql": "select * from v_rollup_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "rollup",
+   "ansi": false,
+   "sql": "create view v_rollup_legacy as select g, sum(l) r from t where g = 1 group by rollup(g)"
+  },
+  {
+   "case": "rollup",
+   "ansi": true,
+   "sql": "select * from v_rollup_legacy",
+   "rows": [
+    "1|-9223372036854775808",
+    "NULL|-9223372036854775808"
+   ]
+  },
+  {
+   "case": "rollup",
+   "ansi": false,
+   "sql": "select * from v_rollup_legacy",
+   "rows": [
+    "1|-9223372036854775808",
+    "NULL|-9223372036854775808"
+   ]
+  },
+  {
+   "case": "scalar_subquery",
+   "ansi": true,
+   "sql": "create view v_scalar_subquery_ansi as select (select sum(l) from t) r"
+  },
+  {
+   "case": "scalar_subquery",
+   "ansi": true,
+   "sql": "select * from v_scalar_subquery_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "scalar_subquery",
+   "ansi": false,
+   "sql": "select * from v_scalar_subquery_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "scalar_subquery",
+   "ansi": false,
+   "sql": "create view v_scalar_subquery_legacy as select (select sum(l) from t) r"
+  },
+  {
+   "case": "scalar_subquery",
+   "ansi": true,
+   "sql": "select * from v_scalar_subquery_legacy",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "scalar_subquery",
+   "ansi": false,
+   "sql": "select * from v_scalar_subquery_legacy",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "window_running",
+   "ansi": true,
+   "sql": "create view v_window_running_ansi as select g, l, sum(l) over (partition by g order by l) r from t"
+  },
+  {
+   "case": "window_running",
+   "ansi": true,
+   "sql": "select * from v_window_running_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "window_running",
+   "ansi": false,
+   "sql": "select * from v_window_running_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "window_running",
+   "ansi": false,
+   "sql": "create view v_window_running_legacy as select g, l, sum(l) over (partition by g order by l) r from t"
+  },
+  {
+   "case": "window_running",
+   "ansi": true,
+   "sql": "select * from v_window_running_legacy",
+   "rows": [
+    "1|1|1",
+    "1|9223372036854775807|-9223372036854775808",
+    "2|5|5"
+   ]
+  },
+  {
+   "case": "window_running",
+   "ansi": false,
+   "sql": "select * from v_window_running_legacy",
+   "rows": [
+    "1|1|1",
+    "1|9223372036854775807|-9223372036854775808",
+    "2|5|5"
+   ]
+  },
+  {
+   "case": "window_partition",
+   "ansi": true,
+   "sql": "create view v_window_partition_ansi as select g, sum(l) over (partition by g) r from t"
+  },
+  {
+   "case": "window_partition",
+   "ansi": true,
+   "sql": "select * from v_window_partition_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "window_partition",
+   "ansi": false,
+   "sql": "select * from v_window_partition_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "window_partition",
+   "ansi": false,
+   "sql": "create view v_window_partition_legacy as select g, sum(l) over (partition by g) r from t"
+  },
+  {
+   "case": "window_partition",
+   "ansi": true,
+   "sql": "select * from v_window_partition_legacy",
+   "rows": [
+    "1|-9223372036854775808",
+    "1|-9223372036854775808",
+    "2|5"
+   ]
+  },
+  {
+   "case": "window_partition",
+   "ansi": false,
+   "sql": "select * from v_window_partition_legacy",
+   "rows": [
+    "1|-9223372036854775808",
+    "1|-9223372036854775808",
+    "2|5"
+   ]
+  },
+  {
+   "case": "window_sliding",
+   "ansi": true,
+   "sql": "create view v_window_sliding_ansi as select g, sum(l) over (partition by g order by l rows between 1 preceding and current row) r from t"
+  },
+  {
+   "case": "window_sliding",
+   "ansi": true,
+   "sql": "select * from v_window_sliding_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "window_sliding",
+   "ansi": false,
+   "sql": "select * from v_window_sliding_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "window_sliding",
+   "ansi": false,
+   "sql": "create view v_window_sliding_legacy as select g, sum(l) over (partition by g order by l rows between 1 preceding and current row) r from t"
+  },
+  {
+   "case": "window_sliding",
+   "ansi": true,
+   "sql": "select * from v_window_sliding_legacy",
+   "rows": [
+    "1|-9223372036854775808",
+    "1|1",
+    "2|5"
+   ]
+  },
+  {
+   "case": "window_sliding",
+   "ansi": false,
+   "sql": "select * from v_window_sliding_legacy",
+   "rows": [
+    "1|-9223372036854775808",
+    "1|1",
+    "2|5"
+   ]
+  },
+  {
+   "case": "window_sum_decimal",
+   "ansi": true,
+   "sql": "create view v_window_sum_decimal_ansi as select g, sum(d) over (partition by g) r from t"
+  },
+  {
+   "case": "window_sum_decimal",
+   "ansi": true,
+   "sql": "select * from v_window_sum_decimal_ansi",
+   "error": "NUMERIC_VALUE_OUT_OF_RANGE"
+  },
+  {
+   "case": "window_sum_decimal",
+   "ansi": false,
+   "sql": "select * from v_window_sum_decimal_ansi",
+   "error": "NUMERIC_VALUE_OUT_OF_RANGE"
+  },
+  {
+   "case": "window_sum_decimal",
+   "ansi": false,
+   "sql": "create view v_window_sum_decimal_legacy as select g, sum(d) over (partition by g) r from t"
+  },
+  {
+   "case": "window_sum_decimal",
+   "ansi": true,
+   "sql": "select * from v_window_sum_decimal_legacy",
+   "rows": [
+    "1|NULL",
+    "1|NULL",
+    "2|1"
+   ]
+  },
+  {
+   "case": "window_sum_decimal",
+   "ansi": false,
+   "sql": "select * from v_window_sum_decimal_legacy",
+   "rows": [
+    "1|NULL",
+    "1|NULL",
+    "2|1"
+   ]
+  },
+  {
+   "case": "window_avg_decimal",
+   "ansi": true,
+   "sql": "create view v_window_avg_decimal_ansi as select g, avg(d) over (partition by g) r from t"
+  },
+  {
+   "case": "window_avg_decimal",
+   "ansi": true,
+   "sql": "select * from v_window_avg_decimal_ansi",
+   "error": "NUMERIC_VALUE_OUT_OF_RANGE"
+  },
+  {
+   "case": "window_avg_decimal",
+   "ansi": false,
+   "sql": "select * from v_window_avg_decimal_ansi",
+   "error": "NUMERIC_VALUE_OUT_OF_RANGE"
+  },
+  {
+   "case": "window_avg_decimal",
+   "ansi": false,
+   "sql": "create view v_window_avg_decimal_legacy as select g, avg(d) over (partition by g) r from t"
+  },
+  {
+   "case": "window_avg_decimal",
+   "ansi": true,
+   "sql": "select * from v_window_avg_decimal_legacy",
+   "rows": [
+    "1|NULL",
+    "1|NULL",
+    "2|1.0000"
+   ]
+  },
+  {
+   "case": "window_avg_decimal",
+   "ansi": false,
+   "sql": "select * from v_window_avg_decimal_legacy",
+   "rows": [
+    "1|NULL",
+    "1|NULL",
+    "2|1.0000"
+   ]
+  },
+  {
+   "case": "regr_avgx",
+   "ansi": true,
+   "sql": "create view v_regr_avgx_ansi as select regr_avgx(d, d) r from t where g = 1"
+  },
+  {
+   "case": "regr_avgx",
+   "ansi": true,
+   "sql": "select * from v_regr_avgx_ansi",
+   "error": "NUMERIC_VALUE_OUT_OF_RANGE"
+  },
+  {
+   "case": "regr_avgx",
+   "ansi": false,
+   "sql": "select * from v_regr_avgx_ansi",
+   "error": "NUMERIC_VALUE_OUT_OF_RANGE"
+  },
+  {
+   "case": "regr_avgx",
+   "ansi": false,
+   "sql": "create view v_regr_avgx_legacy as select regr_avgx(d, d) r from t where g = 1"
+  },
+  {
+   "case": "regr_avgx",
+   "ansi": true,
+   "sql": "select * from v_regr_avgx_legacy",
+   "rows": [
+    "NULL"
+   ]
+  },
+  {
+   "case": "regr_avgx",
+   "ansi": false,
+   "sql": "select * from v_regr_avgx_legacy",
+   "rows": [
+    "NULL"
+   ]
+  },
+  {
+   "case": "corr_no_variance",
+   "ansi": true,
+   "sql": "create view v_corr_no_variance_ansi as select corr(x, y) r from c where g = 1"
+  },
+  {
+   "case": "corr_no_variance",
+   "ansi": true,
+   "sql": "select * from v_corr_no_variance_ansi",
+   "error": "DIVIDE_BY_ZERO"
+  },
+  {
+   "case": "corr_no_variance",
+   "ansi": false,
+   "sql": "select * from v_corr_no_variance_ansi",
+   "error": "DIVIDE_BY_ZERO"
+  },
+  {
+   "case": "corr_no_variance",
+   "ansi": false,
+   "sql": "create view v_corr_no_variance_legacy as select corr(x, y) r from c where g = 1"
+  },
+  {
+   "case": "corr_no_variance",
+   "ansi": true,
+   "sql": "select * from v_corr_no_variance_legacy",
+   "rows": [
+    "NULL"
+   ]
+  },
+  {
+   "case": "corr_no_variance",
+   "ansi": false,
+   "sql": "select * from v_corr_no_variance_legacy",
+   "rows": [
+    "NULL"
+   ]
+  },
+  {
+   "case": "corr_one_row",
+   "ansi": true,
+   "sql": "create view v_corr_one_row_ansi as select corr(x, y) r from c where g = 2"
+  },
+  {
+   "case": "corr_one_row",
+   "ansi": true,
+   "sql": "select * from v_corr_one_row_ansi",
+   "rows": [
+    "NULL"
+   ]
+  },
+  {
+   "case": "corr_one_row",
+   "ansi": false,
+   "sql": "select * from v_corr_one_row_ansi",
+   "rows": [
+    "NULL"
+   ]
+  },
+  {
+   "case": "corr_one_row",
+   "ansi": false,
+   "sql": "create view v_corr_one_row_legacy as select corr(x, y) r from c where g = 2"
+  },
+  {
+   "case": "corr_one_row",
+   "ansi": true,
+   "sql": "select * from v_corr_one_row_legacy",
+   "rows": [
+    "NULL"
+   ]
+  },
+  {
+   "case": "corr_one_row",
+   "ansi": false,
+   "sql": "select * from v_corr_one_row_legacy",
+   "rows": [
+    "NULL"
+   ]
+  },
+  {
+   "case": "corr",
+   "ansi": true,
+   "sql": "create view v_corr_ansi as select corr(x, y) r from c where g = 3"
+  },
+  {
+   "case": "corr",
+   "ansi": true,
+   "sql": "select * from v_corr_ansi",
+   "rows": [
+    "1.0"
+   ]
+  },
+  {
+   "case": "corr",
+   "ansi": false,
+   "sql": "select * from v_corr_ansi",
+   "rows": [
+    "1.0"
+   ]
+  },
+  {
+   "case": "corr",
+   "ansi": false,
+   "sql": "create view v_corr_legacy as select corr(x, y) r from c where g = 3"
+  },
+  {
+   "case": "corr",
+   "ansi": true,
+   "sql": "select * from v_corr_legacy",
+   "rows": [
+    "1.0"
+   ]
+  },
+  {
+   "case": "corr",
+   "ansi": false,
+   "sql": "select * from v_corr_legacy",
+   "rows": [
+    "1.0"
+   ]
+  },
+  {
+   "case": "corr_window",
+   "ansi": true,
+   "sql": "create view v_corr_window_ansi as select corr(x, y) over (partition by g) r from c where g = 1"
+  },
+  {
+   "case": "corr_window",
+   "ansi": true,
+   "sql": "select * from v_corr_window_ansi",
+   "error": "DIVIDE_BY_ZERO"
+  },
+  {
+   "case": "corr_window",
+   "ansi": false,
+   "sql": "select * from v_corr_window_ansi",
+   "error": "DIVIDE_BY_ZERO"
+  },
+  {
+   "case": "corr_window",
+   "ansi": false,
+   "sql": "create view v_corr_window_legacy as select corr(x, y) over (partition by g) r from c where g = 1"
+  },
+  {
+   "case": "corr_window",
+   "ansi": true,
+   "sql": "select * from v_corr_window_legacy",
+   "rows": [
+    "NULL",
+    "NULL"
+   ]
+  },
+  {
+   "case": "corr_window",
+   "ansi": false,
+   "sql": "select * from v_corr_window_legacy",
+   "rows": [
+    "NULL",
+    "NULL"
+   ]
+  },
+  {
+   "case": "stddev",
+   "ansi": true,
+   "sql": "create view v_stddev_ansi as select stddev(x) r, var_samp(x) v from c where g = 2"
+  },
+  {
+   "case": "stddev",
+   "ansi": true,
+   "sql": "select * from v_stddev_ansi",
+   "rows": [
+    "NULL|NULL"
+   ]
+  },
+  {
+   "case": "stddev",
+   "ansi": false,
+   "sql": "select * from v_stddev_ansi",
+   "rows": [
+    "NULL|NULL"
+   ]
+  },
+  {
+   "case": "stddev",
+   "ansi": false,
+   "sql": "create view v_stddev_legacy as select stddev(x) r, var_samp(x) v from c where g = 2"
+  },
+  {
+   "case": "stddev",
+   "ansi": true,
+   "sql": "select * from v_stddev_legacy",
+   "rows": [
+    "NULL|NULL"
+   ]
+  },
+  {
+   "case": "stddev",
+   "ansi": false,
+   "sql": "select * from v_stddev_legacy",
+   "rows": [
+    "NULL|NULL"
+   ]
+  },
+  {
+   "case": "cast",
+   "ansi": true,
+   "sql": "create view v_cast_ansi as select cast('abc' as int) r"
+  },
+  {
+   "case": "cast",
+   "ansi": true,
+   "sql": "select * from v_cast_ansi",
+   "error": "CAST_INVALID_INPUT"
+  },
+  {
+   "case": "cast",
+   "ansi": false,
+   "sql": "select * from v_cast_ansi",
+   "error": "CAST_INVALID_INPUT"
+  },
+  {
+   "case": "cast",
+   "ansi": false,
+   "sql": "create view v_cast_legacy as select cast('abc' as int) r"
+  },
+  {
+   "case": "cast",
+   "ansi": true,
+   "sql": "select * from v_cast_legacy",
+   "rows": [
+    "NULL"
+   ]
+  },
+  {
+   "case": "cast",
+   "ansi": false,
+   "sql": "select * from v_cast_legacy",
+   "rows": [
+    "NULL"
+   ]
+  },
+  {
+   "case": "aggregate_argument",
+   "ansi": true,
+   "sql": "create view v_aggregate_argument_ansi as select sum(cast('z' as bigint)) r from t"
+  },
+  {
+   "case": "aggregate_argument",
+   "ansi": true,
+   "sql": "select * from v_aggregate_argument_ansi",
+   "error": "CAST_INVALID_INPUT"
+  },
+  {
+   "case": "aggregate_argument",
+   "ansi": false,
+   "sql": "select * from v_aggregate_argument_ansi",
+   "error": "CAST_INVALID_INPUT"
+  },
+  {
+   "case": "aggregate_argument",
+   "ansi": false,
+   "sql": "create view v_aggregate_argument_legacy as select sum(cast('z' as bigint)) r from t"
+  },
+  {
+   "case": "aggregate_argument",
+   "ansi": true,
+   "sql": "select * from v_aggregate_argument_legacy",
+   "rows": [
+    "NULL"
+   ]
+  },
+  {
+   "case": "aggregate_argument",
+   "ansi": false,
+   "sql": "select * from v_aggregate_argument_legacy",
+   "rows": [
+    "NULL"
+   ]
+  },
+  {
+   "case": "aggregate_filter",
+   "ansi": true,
+   "sql": "create view v_aggregate_filter_ansi as select sum(l) filter (where cast('z' as int) is null) r from t"
+  },
+  {
+   "case": "aggregate_filter",
+   "ansi": true,
+   "sql": "select * from v_aggregate_filter_ansi",
+   "error": "CAST_INVALID_INPUT"
+  },
+  {
+   "case": "aggregate_filter",
+   "ansi": false,
+   "sql": "select * from v_aggregate_filter_ansi",
+   "error": "CAST_INVALID_INPUT"
+  },
+  {
+   "case": "aggregate_filter",
+   "ansi": false,
+   "sql": "create view v_aggregate_filter_legacy as select sum(l) filter (where cast('z' as int) is null) r from t"
+  },
+  {
+   "case": "aggregate_filter",
+   "ansi": true,
+   "sql": "select * from v_aggregate_filter_legacy",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "aggregate_filter",
+   "ansi": false,
+   "sql": "select * from v_aggregate_filter_legacy",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "range_frame",
+   "ansi": true,
+   "sql": "create view v_range_frame_ansi as select g, count(*) over (order by i range between current row and 5 following) r from t"
+  },
+  {
+   "case": "range_frame",
+   "ansi": true,
+   "sql": "select * from v_range_frame_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "range_frame",
+   "ansi": false,
+   "sql": "select * from v_range_frame_ansi",
+   "rows": [
+    "1|0",
+    "1|1",
+    "2|0"
+   ]
+  },
+  {
+   "case": "range_frame",
+   "ansi": false,
+   "sql": "create view v_range_frame_legacy as select g, count(*) over (order by i range between current row and 5 following) r from t"
+  },
+  {
+   "case": "range_frame",
+   "ansi": true,
+   "sql": "select * from v_range_frame_legacy",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "range_frame",
+   "ansi": false,
+   "sql": "select * from v_range_frame_legacy",
+   "rows": [
+    "1|0",
+    "1|1",
+    "2|0"
+   ]
+  },
+  {
+   "case": "temporary_view",
+   "ansi": true,
+   "sql": "create temporary view tmp_sum_long_ansi as select g, sum(l) r from t group by g"
+  },
+  {
+   "case": "temporary_view",
+   "ansi": true,
+   "sql": "select * from tmp_sum_long_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "temporary_view",
+   "ansi": false,
+   "sql": "select * from tmp_sum_long_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "frame_view",
+   "ansi": true,
+   "sql": "select g, sum(l) r from t group by g",
+   "frame": "df_sum_long_ansi"
+  },
+  {
+   "case": "frame_view",
+   "ansi": true,
+   "sql": "select * from df_sum_long_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "frame_view",
+   "ansi": false,
+   "sql": "select * from df_sum_long_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "temporary_view",
+   "ansi": false,
+   "sql": "create temporary view tmp_sum_long_legacy as select g, sum(l) r from t group by g"
+  },
+  {
+   "case": "temporary_view",
+   "ansi": true,
+   "sql": "select * from tmp_sum_long_legacy",
+   "rows": [
+    "1|-9223372036854775808",
+    "2|5"
+   ]
+  },
+  {
+   "case": "temporary_view",
+   "ansi": false,
+   "sql": "select * from tmp_sum_long_legacy",
+   "rows": [
+    "1|-9223372036854775808",
+    "2|5"
+   ]
+  },
+  {
+   "case": "frame_view",
+   "ansi": false,
+   "sql": "select g, sum(l) r from t group by g",
+   "frame": "df_sum_long_legacy"
+  },
+  {
+   "case": "frame_view",
+   "ansi": true,
+   "sql": "select * from df_sum_long_legacy",
+   "rows": [
+    "1|-9223372036854775808",
+    "2|5"
+   ]
+  },
+  {
+   "case": "frame_view",
+   "ansi": false,
+   "sql": "select * from df_sum_long_legacy",
+   "rows": [
+    "1|-9223372036854775808",
+    "2|5"
+   ]
+  },
+  {
+   "case": "temporary_view",
+   "ansi": true,
+   "sql": "create temporary view tmp_avg_decimal_ansi as select g, avg(d) r from t group by g"
+  },
+  {
+   "case": "temporary_view",
+   "ansi": true,
+   "sql": "select * from tmp_avg_decimal_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "temporary_view",
+   "ansi": false,
+   "sql": "select * from tmp_avg_decimal_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "frame_view",
+   "ansi": true,
+   "sql": "select g, avg(d) r from t group by g",
+   "frame": "df_avg_decimal_ansi"
+  },
+  {
+   "case": "frame_view",
+   "ansi": true,
+   "sql": "select * from df_avg_decimal_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "frame_view",
+   "ansi": false,
+   "sql": "select * from df_avg_decimal_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "temporary_view",
+   "ansi": false,
+   "sql": "create temporary view tmp_avg_decimal_legacy as select g, avg(d) r from t group by g"
+  },
+  {
+   "case": "temporary_view",
+   "ansi": true,
+   "sql": "select * from tmp_avg_decimal_legacy",
+   "rows": [
+    "1|NULL",
+    "2|1.0000"
+   ]
+  },
+  {
+   "case": "temporary_view",
+   "ansi": false,
+   "sql": "select * from tmp_avg_decimal_legacy",
+   "rows": [
+    "1|NULL",
+    "2|1.0000"
+   ]
+  },
+  {
+   "case": "frame_view",
+   "ansi": false,
+   "sql": "select g, avg(d) r from t group by g",
+   "frame": "df_avg_decimal_legacy"
+  },
+  {
+   "case": "frame_view",
+   "ansi": true,
+   "sql": "select * from df_avg_decimal_legacy",
+   "rows": [
+    "1|NULL",
+    "2|1.0000"
+   ]
+  },
+  {
+   "case": "frame_view",
+   "ansi": false,
+   "sql": "select * from df_avg_decimal_legacy",
+   "rows": [
+    "1|NULL",
+    "2|1.0000"
+   ]
+  },
+  {
+   "case": "temporary_view",
+   "ansi": true,
+   "sql": "create temporary view tmp_cast_ansi as select cast('abc' as int) r"
+  },
+  {
+   "case": "temporary_view",
+   "ansi": true,
+   "sql": "select * from tmp_cast_ansi",
+   "error": "CAST_INVALID_INPUT"
+  },
+  {
+   "case": "temporary_view",
+   "ansi": false,
+   "sql": "select * from tmp_cast_ansi",
+   "error": "CAST_INVALID_INPUT"
+  },
+  {
+   "case": "frame_view",
+   "ansi": true,
+   "sql": "select cast('abc' as int) r",
+   "frame": "df_cast_ansi"
+  },
+  {
+   "case": "frame_view",
+   "ansi": true,
+   "sql": "select * from df_cast_ansi",
+   "error": "CAST_INVALID_INPUT"
+  },
+  {
+   "case": "frame_view",
+   "ansi": false,
+   "sql": "select * from df_cast_ansi",
+   "error": "CAST_INVALID_INPUT"
+  },
+  {
+   "case": "temporary_view",
+   "ansi": false,
+   "sql": "create temporary view tmp_cast_legacy as select cast('abc' as int) r"
+  },
+  {
+   "case": "temporary_view",
+   "ansi": true,
+   "sql": "select * from tmp_cast_legacy",
+   "rows": [
+    "NULL"
+   ]
+  },
+  {
+   "case": "temporary_view",
+   "ansi": false,
+   "sql": "select * from tmp_cast_legacy",
+   "rows": [
+    "NULL"
+   ]
+  },
+  {
+   "case": "frame_view",
+   "ansi": false,
+   "sql": "select cast('abc' as int) r",
+   "frame": "df_cast_legacy"
+  },
+  {
+   "case": "frame_view",
+   "ansi": true,
+   "sql": "select * from df_cast_legacy",
+   "rows": [
+    "NULL"
+   ]
+  },
+  {
+   "case": "frame_view",
+   "ansi": false,
+   "sql": "select * from df_cast_legacy",
+   "rows": [
+    "NULL"
+   ]
+  },
+  {
+   "case": "temporary_view",
+   "ansi": true,
+   "sql": "create temporary view tmp_window_partition_ansi as select g, sum(l) over (partition by g) r from t"
+  },
+  {
+   "case": "temporary_view",
+   "ansi": true,
+   "sql": "select * from tmp_window_partition_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "temporary_view",
+   "ansi": false,
+   "sql": "select * from tmp_window_partition_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "frame_view",
+   "ansi": true,
+   "sql": "select g, sum(l) over (partition by g) r from t",
+   "frame": "df_window_partition_ansi"
+  },
+  {
+   "case": "frame_view",
+   "ansi": true,
+   "sql": "select * from df_window_partition_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "frame_view",
+   "ansi": false,
+   "sql": "select * from df_window_partition_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "temporary_view",
+   "ansi": false,
+   "sql": "create temporary view tmp_window_partition_legacy as select g, sum(l) over (partition by g) r from t"
+  },
+  {
+   "case": "temporary_view",
+   "ansi": true,
+   "sql": "select * from tmp_window_partition_legacy",
+   "rows": [
+    "1|-9223372036854775808",
+    "1|-9223372036854775808",
+    "2|5"
+   ]
+  },
+  {
+   "case": "temporary_view",
+   "ansi": false,
+   "sql": "select * from tmp_window_partition_legacy",
+   "rows": [
+    "1|-9223372036854775808",
+    "1|-9223372036854775808",
+    "2|5"
+   ]
+  },
+  {
+   "case": "frame_view",
+   "ansi": false,
+   "sql": "select g, sum(l) over (partition by g) r from t",
+   "frame": "df_window_partition_legacy"
+  },
+  {
+   "case": "frame_view",
+   "ansi": true,
+   "sql": "select * from df_window_partition_legacy",
+   "rows": [
+    "1|-9223372036854775808",
+    "1|-9223372036854775808",
+    "2|5"
+   ]
+  },
+  {
+   "case": "frame_view",
+   "ansi": false,
+   "sql": "select * from df_window_partition_legacy",
+   "rows": [
+    "1|-9223372036854775808",
+    "1|-9223372036854775808",
+    "2|5"
+   ]
+  },
+  {
+   "case": "nested",
+   "ansi": false,
+   "sql": "create view v_rows as select g, l from t"
+  },
+  {
+   "case": "nested",
+   "ansi": true,
+   "sql": "create view n_ansi_ansi as select r from v_sum_global_ansi"
+  },
+  {
+   "case": "nested",
+   "ansi": true,
+   "sql": "select * from n_ansi_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "nested",
+   "ansi": false,
+   "sql": "select * from n_ansi_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "nested",
+   "ansi": true,
+   "sql": "create view o_ansi_ansi as select sum(l) r, (select max(r) from v_sum_global_ansi) m from t where g = 2"
+  },
+  {
+   "case": "nested",
+   "ansi": true,
+   "sql": "select * from o_ansi_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "nested",
+   "ansi": false,
+   "sql": "select * from o_ansi_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "nested",
+   "ansi": false,
+   "sql": "create view n_legacy_ansi as select r from v_sum_global_ansi"
+  },
+  {
+   "case": "nested",
+   "ansi": true,
+   "sql": "select * from n_legacy_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "nested",
+   "ansi": false,
+   "sql": "select * from n_legacy_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "nested",
+   "ansi": false,
+   "sql": "create view o_legacy_ansi as select sum(l) r, (select max(r) from v_sum_global_ansi) m from t where g = 2"
+  },
+  {
+   "case": "nested",
+   "ansi": true,
+   "sql": "select * from o_legacy_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "nested",
+   "ansi": false,
+   "sql": "select * from o_legacy_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "nested",
+   "ansi": true,
+   "sql": "select sum(l) r from v_rows",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "nested",
+   "ansi": true,
+   "sql": "select (select r from v_sum_global_ansi) v, sum(l) r from t",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "nested",
+   "ansi": false,
+   "sql": "select sum(l) r from v_rows",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "nested",
+   "ansi": false,
+   "sql": "select (select r from v_sum_global_ansi) v, sum(l) r from t",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "nested",
+   "ansi": true,
+   "sql": "create view n_ansi_legacy as select r from v_sum_global_legacy"
+  },
+  {
+   "case": "nested",
+   "ansi": true,
+   "sql": "select * from n_ansi_legacy",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "nested",
+   "ansi": false,
+   "sql": "select * from n_ansi_legacy",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "nested",
+   "ansi": true,
+   "sql": "create view o_ansi_legacy as select sum(l) r, (select max(r) from v_sum_global_legacy) m from t where g = 2"
+  },
+  {
+   "case": "nested",
+   "ansi": true,
+   "sql": "select * from o_ansi_legacy",
+   "rows": [
+    "5|-9223372036854775803"
+   ]
+  },
+  {
+   "case": "nested",
+   "ansi": false,
+   "sql": "select * from o_ansi_legacy",
+   "rows": [
+    "5|-9223372036854775803"
+   ]
+  },
+  {
+   "case": "nested",
+   "ansi": false,
+   "sql": "create view n_legacy_legacy as select r from v_sum_global_legacy"
+  },
+  {
+   "case": "nested",
+   "ansi": true,
+   "sql": "select * from n_legacy_legacy",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "nested",
+   "ansi": false,
+   "sql": "select * from n_legacy_legacy",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "nested",
+   "ansi": false,
+   "sql": "create view o_legacy_legacy as select sum(l) r, (select max(r) from v_sum_global_legacy) m from t where g = 2"
+  },
+  {
+   "case": "nested",
+   "ansi": true,
+   "sql": "select * from o_legacy_legacy",
+   "rows": [
+    "5|-9223372036854775803"
+   ]
+  },
+  {
+   "case": "nested",
+   "ansi": false,
+   "sql": "select * from o_legacy_legacy",
+   "rows": [
+    "5|-9223372036854775803"
+   ]
+  },
+  {
+   "case": "nested",
+   "ansi": true,
+   "sql": "select sum(l) r from v_rows",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "nested",
+   "ansi": true,
+   "sql": "select (select r from v_sum_global_legacy) v, sum(l) r from t",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "nested",
+   "ansi": false,
+   "sql": "select sum(l) r from v_rows",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "nested",
+   "ansi": false,
+   "sql": "select (select r from v_sum_global_legacy) v, sum(l) r from t",
+   "rows": [
+    "-9223372036854775803|-9223372036854775803"
+   ]
+  },
+  {
+   "case": "alter_as",
+   "ansi": true,
+   "sql": "create view d_alter_as_ansi as select sum(l) r from t"
+  },
+  {
+   "case": "alter_as",
+   "ansi": false,
+   "sql": "alter view d_alter_as_ansi as select sum(l) r from t"
+  },
+  {
+   "case": "alter_as",
+   "ansi": true,
+   "sql": "select * from d_alter_as_ansi",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "alter_as",
+   "ansi": false,
+   "sql": "select * from d_alter_as_ansi",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "alter_as",
+   "ansi": false,
+   "sql": "create view d_alter_as_legacy as select sum(l) r from t"
+  },
+  {
+   "case": "alter_as",
+   "ansi": true,
+   "sql": "alter view d_alter_as_legacy as select sum(l) r from t"
+  },
+  {
+   "case": "alter_as",
+   "ansi": true,
+   "sql": "select * from d_alter_as_legacy",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "alter_as",
+   "ansi": false,
+   "sql": "select * from d_alter_as_legacy",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "replace",
+   "ansi": true,
+   "sql": "create view d_replace_ansi as select sum(l) r from t"
+  },
+  {
+   "case": "replace",
+   "ansi": false,
+   "sql": "create or replace view d_replace_ansi as select sum(l) r from t"
+  },
+  {
+   "case": "replace",
+   "ansi": true,
+   "sql": "select * from d_replace_ansi",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "replace",
+   "ansi": false,
+   "sql": "select * from d_replace_ansi",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "replace",
+   "ansi": false,
+   "sql": "create view d_replace_legacy as select sum(l) r from t"
+  },
+  {
+   "case": "replace",
+   "ansi": true,
+   "sql": "create or replace view d_replace_legacy as select sum(l) r from t"
+  },
+  {
+   "case": "replace",
+   "ansi": true,
+   "sql": "select * from d_replace_legacy",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "replace",
+   "ansi": false,
+   "sql": "select * from d_replace_legacy",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "properties",
+   "ansi": true,
+   "sql": "create view d_properties_ansi as select sum(l) r from t"
+  },
+  {
+   "case": "properties",
+   "ansi": false,
+   "sql": "alter view d_properties_ansi set tblproperties ('k' = 'v')"
+  },
+  {
+   "case": "properties",
+   "ansi": true,
+   "sql": "select * from d_properties_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "properties",
+   "ansi": false,
+   "sql": "select * from d_properties_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "properties",
+   "ansi": false,
+   "sql": "create view d_properties_legacy as select sum(l) r from t"
+  },
+  {
+   "case": "properties",
+   "ansi": true,
+   "sql": "alter view d_properties_legacy set tblproperties ('k' = 'v')"
+  },
+  {
+   "case": "properties",
+   "ansi": true,
+   "sql": "select * from d_properties_legacy",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "properties",
+   "ansi": false,
+   "sql": "select * from d_properties_legacy",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "rename",
+   "ansi": true,
+   "sql": "create view d_rename_ansi as select sum(l) r from t"
+  },
+  {
+   "case": "rename",
+   "ansi": false,
+   "sql": "alter view d_rename_ansi rename to d_rename_ansi_renamed"
+  },
+  {
+   "case": "rename",
+   "ansi": true,
+   "sql": "select * from d_rename_ansi_renamed",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "rename",
+   "ansi": false,
+   "sql": "select * from d_rename_ansi_renamed",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "rename",
+   "ansi": false,
+   "sql": "create view d_rename_legacy as select sum(l) r from t"
+  },
+  {
+   "case": "rename",
+   "ansi": true,
+   "sql": "alter view d_rename_legacy rename to d_rename_legacy_renamed"
+  },
+  {
+   "case": "rename",
+   "ansi": true,
+   "sql": "select * from d_rename_legacy_renamed",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "rename",
+   "ansi": false,
+   "sql": "select * from d_rename_legacy_renamed",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "schema_evolution",
+   "ansi": true,
+   "sql": "create view d_schema_evolution_ansi as select sum(l) r from t"
+  },
+  {
+   "case": "schema_evolution",
+   "ansi": false,
+   "sql": "alter view d_schema_evolution_ansi with schema evolution",
+   "error": "PARSE_SYNTAX_ERROR"
+  },
+  {
+   "case": "schema_evolution",
+   "ansi": true,
+   "sql": "select * from d_schema_evolution_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "schema_evolution",
+   "ansi": false,
+   "sql": "select * from d_schema_evolution_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "schema_evolution",
+   "ansi": false,
+   "sql": "create view d_schema_evolution_legacy as select sum(l) r from t"
+  },
+  {
+   "case": "schema_evolution",
+   "ansi": true,
+   "sql": "alter view d_schema_evolution_legacy with schema evolution",
+   "error": "PARSE_SYNTAX_ERROR"
+  },
+  {
+   "case": "schema_evolution",
+   "ansi": true,
+   "sql": "select * from d_schema_evolution_legacy",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "schema_evolution",
+   "ansi": false,
+   "sql": "select * from d_schema_evolution_legacy",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "schema_compensation",
+   "ansi": true,
+   "sql": "create view d_schema_compensation_ansi as select sum(l) r from t"
+  },
+  {
+   "case": "schema_compensation",
+   "ansi": false,
+   "sql": "alter view d_schema_compensation_ansi with schema compensation",
+   "error": "PARSE_SYNTAX_ERROR"
+  },
+  {
+   "case": "schema_compensation",
+   "ansi": true,
+   "sql": "select * from d_schema_compensation_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "schema_compensation",
+   "ansi": false,
+   "sql": "select * from d_schema_compensation_ansi",
+   "error": "ARITHMETIC_OVERFLOW"
+  },
+  {
+   "case": "schema_compensation",
+   "ansi": false,
+   "sql": "create view d_schema_compensation_legacy as select sum(l) r from t"
+  },
+  {
+   "case": "schema_compensation",
+   "ansi": true,
+   "sql": "alter view d_schema_compensation_legacy with schema compensation",
+   "error": "PARSE_SYNTAX_ERROR"
+  },
+  {
+   "case": "schema_compensation",
+   "ansi": true,
+   "sql": "select * from d_schema_compensation_legacy",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  },
+  {
+   "case": "schema_compensation",
+   "ansi": false,
+   "sql": "select * from d_schema_compensation_legacy",
+   "rows": [
+    "-9223372036854775803"
+   ]
+  }
+ ]
+}

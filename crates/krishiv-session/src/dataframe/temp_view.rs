@@ -215,6 +215,7 @@ impl DataFrame {
             ),
             binding: None,
             collation: krishiv_types::Collation::UTF8_BINARY,
+            ansi: Some(analysis.env.analysis.conf.ansi),
         };
         if !self.session.state.catalog.put_with_pins(
             name,

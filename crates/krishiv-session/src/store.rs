@@ -169,6 +169,10 @@ pub(crate) struct ViewDef {
     /// with the setting at its default reads `TIMESTAMP_LTZ`, as a Spark 4.2.0 run shows).
     /// `None` (a view stored without it) reads as `TIMESTAMP_LTZ`.
     pub(crate) timestamp_ntz: Option<bool>,
+    /// `spark.sql.ansi.enabled` when the view was created or its query last replaced: its text runs
+    /// in that mode whatever the reader's (Spark's `view.sqlConfig.*`, a Spark 4.2.0 run). `None` (a
+    /// view stored without it) runs in the reader's mode.
+    pub(crate) ansi: Option<bool>,
     /// Whether the text's `a, b JOIN c` groups as `a, (b JOIN c)`:
     /// [`krishiv_sql::ParserOptions::ansi_relation_precedence`] when the view was created or its
     /// query last replaced, whatever the reader's setting (Spark's `view.sqlConfig.*`). `None` (a
@@ -1211,6 +1215,7 @@ mod tests {
                 definer: None,
                 cte_precedence: None,
                 timestamp_ntz: None,
+                ansi: None,
                 relation_precedence: None,
                 functions: None,
                 revision: 0,

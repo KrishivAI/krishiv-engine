@@ -256,6 +256,7 @@ fn resolved_call(name: &str, id: u32, kind: FunctionKind, arg: &str) -> LogicalP
         data_type: DataType::String,
         nullable: true,
         deterministic: true,
+        ansi: None,
     };
     let call = Expr::new(ExprNode::Resolved(ResolvedExpr::Function(func)));
     LogicalPlan::table(["t"]).project(vec![call])
@@ -284,6 +285,7 @@ fn within_group_orderings_enter_the_key() {
             data_type: DataType::String,
             nullable: true,
             deterministic: true,
+            ansi: None,
         };
         let call = Expr::new(ExprNode::Resolved(ResolvedExpr::Function(func)));
         key(LogicalPlan::table(["t"]).project(vec![call]))
@@ -377,6 +379,7 @@ fn udf_versions_enter_the_key() {
             data_type: DataType::String,
             nullable: true,
             deterministic: true,
+            ansi: None,
         };
         let call = Expr::new(ExprNode::Resolved(ResolvedExpr::Function(func)));
         LogicalPlan::table(["t"]).project(vec![call])

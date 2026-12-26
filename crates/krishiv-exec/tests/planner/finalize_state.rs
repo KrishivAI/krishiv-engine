@@ -191,6 +191,7 @@ fn a_finalize_state_in_a_filter_is_refused() {
         data_type: krishiv_types::DataType::Boolean,
         nullable: false,
         deterministic: true,
+        ansi: None,
     };
     let filtered = Arc::new(LogicalPlan::new(PlanNode::Filter {
         input: Arc::clone(input),

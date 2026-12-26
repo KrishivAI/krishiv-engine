@@ -348,6 +348,7 @@ fn moment_acc(f: &AggregateFunction, groups: u32) -> Accumulator {
         mask: None,
         name: "m".to_owned(),
         element: None,
+        ansi: None,
     };
     // Without ANSI: `corr` of a constant column is NULL, not an error.
     let mut a = Accumulator::new(&e, false).unwrap();

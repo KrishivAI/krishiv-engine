@@ -240,6 +240,7 @@ fn guarded(guard: &[&str]) -> Plan {
                     data_type: krishiv_types::DataType::Boolean,
                     nullable: false,
                     deterministic: true,
+                    ansi: None,
                 },
             ))));
             // Over the same scan node the other filters read.

@@ -791,6 +791,7 @@ pub(super) enum Method {
 
 pub(super) fn method(a: &AggregateExpr, ansi: bool) -> Result<Method> {
     use AggregateFunction as F;
+    let ansi = a.ansi_in(ansi);
     Ok(if exact_decimal(a) {
         Method::Decimal
     } else if picks_bytes(a) {
@@ -813,6 +814,7 @@ pub(super) fn aggregate(
     ansi: bool,
     moments: crate::aggregate::MomentRules,
 ) -> Result<ArrayRef> {
+    let ansi = a.ansi_in(ansi);
     let method = method(a, ansi)?;
     if method == Method::Bytes {
         return bytes(&a.function, a, f, slices, frames);
@@ -1607,6 +1609,7 @@ mod chunk_tests {
                 arg_type: DataType::Float64,
                 name: "s".to_owned(),
                 element: None,
+                ansi: None,
             }),
             frame: WindowFrame {
                 units,

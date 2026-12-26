@@ -823,6 +823,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "window_range_values"
             | "window_range_months"
             | "window_range_day_time"
+            | "aggregate_eval_mode"
             | "captured_eval_mode"
             | "finalize_state"
             | "write_files_bucketed"

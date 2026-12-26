@@ -466,6 +466,7 @@ fn call(op: Builtin, args: Vec<Arc<Expr>>, data_type: DataType, nullable: bool) 
             data_type,
             nullable,
             deterministic: true,
+            ansi: None,
         },
     ))))
 }
@@ -498,6 +499,7 @@ pub(super) fn keyed_eq(op: Builtin, a: Arc<Expr>, b: Arc<Expr>) -> Arc<Expr> {
                 data_type: t.collation_key_type(),
                 nullable: true,
                 deterministic: true,
+                ansi: None,
             },
         ))))
     };
