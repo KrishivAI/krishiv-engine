@@ -2075,8 +2075,20 @@ dependencies = [
 name = "krishiv-connectors-cdc"
 version = "0.3.0"
 dependencies = [
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-ipc",
+ "arrow-schema",
  "bytes",
+ "futures",
+ "krishiv-common",
+ "krishiv-memory",
+ "krishiv-stream",
+ "krishiv-types",
+ "object_store",
  "postgres-protocol",
+ "serde",
+ "serde_json",
  "thiserror",
  "tokio",
 ]
@@ -2383,6 +2395,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "krishiv-state"
+version = "0.3.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "krishiv-common",
+ "krishiv-kernels",
+ "krishiv-types",
+]
+
+[[package]]
 name = "krishiv-store"
 version = "0.3.0"
 dependencies = [
@@ -2396,6 +2419,28 @@ dependencies = [
  "reqwest",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "krishiv-stream"
+version = "0.3.0"
+dependencies = [
+ "arrow-array",
+ "arrow-cast",
+ "arrow-schema",
+ "bytes",
+ "futures",
+ "krishiv-common",
+ "krishiv-exec",
+ "krishiv-memory",
+ "krishiv-plan-codec",
+ "krishiv-state",
+ "krishiv-types",
+ "object_store",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]

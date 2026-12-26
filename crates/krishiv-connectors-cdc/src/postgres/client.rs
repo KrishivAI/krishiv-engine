@@ -261,6 +261,14 @@ pub struct ReplicationStream<S> {
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> ReplicationStream<S> {
+    /// A stream that has started, for the tests of what reads it.
+    #[cfg(test)]
+    pub(super) fn started(stream: S) -> Self {
+        Self {
+            wire: Wire::new(stream, MAX_MESSAGE),
+        }
+    }
+
     /// The next message, or `None` when the server ends the stream (it is shutting down). Dropping the
     /// future loses nothing, so it can wait next to a timer.
     ///

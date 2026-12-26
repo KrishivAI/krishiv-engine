@@ -19,6 +19,9 @@ use krishiv_connectors_cdc::postgres::client::{
 };
 use krishiv_connectors_cdc::postgres::frame::ServerFrame;
 use krishiv_connectors_cdc::postgres::pgoutput::{Message, Value};
+use krishiv_connectors_cdc::postgres::server::{
+    ServerError, WalStatus, identify, publication, slot_status,
+};
 use tokio::net::TcpStream;
 
 /// A server that is stopped, and with `--rm` removed, when the test ends.
@@ -204,4 +207,79 @@ async fn streams_and_resumes_from_a_real_server() {
     };
     let (ids, end) = transaction(&mut stream).await;
     assert_eq!((ids, end), (vec!["3".to_owned()], second_end));
+}
+
+#[tokio::test]
+#[ignore = "needs Docker and, on a cold cache, the network (the postgres image): --run-ignored only"]
+async fn start_checks_read_a_real_server() {
+    let server = Server::start().await;
+    let mut client = server.sign_in(&server.password).await.unwrap();
+    server.sql(
+        "create table keyed (id int primary key); \
+         create table bare (id int); \
+         create table late (id int primary key deferrable); \
+         create table whole (id int); alter table whole replica identity full; \
+         create table parts (id int primary key) partition by range (id); \
+         create table parts_1 partition of parts for values from (0) to (10); \
+         create table torn (id int) partition by range (id); \
+         create table torn_1 partition of torn for values from (0) to (10); \
+         create table half (id int) partition by range (id); \
+         create table half_1 partition of half for values from (0) to (10); \
+         alter table half_1 replica identity full; \
+         create publication \"it's \\p\" for all tables with (publish_via_partition_root = true); \
+         create publication partial for table keyed with (publish = 'insert')",
+    );
+    let all = publication(&mut client, "it's \\p").await.unwrap();
+    let names: Vec<_> = all.tables.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["bare", "half", "keyed", "late", "parts", "torn", "whole"]
+    );
+    for name in ["keyed", "parts", "whole"] {
+        all.table("public", name).unwrap();
+    }
+    for name in ["bare", "half", "late", "torn"] {
+        let refused = all.table("public", name);
+        assert!(matches!(refused, Err(ServerError::NoIdentity(_))), "{name}");
+    }
+    let partial = publication(&mut client, "partial").await.unwrap();
+    assert!(matches!(
+        partial.table("public", "keyed"),
+        Err(ServerError::LeavesOut { .. })
+    ));
+    assert!(matches!(
+        publication(&mut client, "none").await,
+        Err(ServerError::NoPublication(_))
+    ));
+
+    assert!(matches!(
+        slot_status(&mut client, "s").await,
+        Err(ServerError::NoSlot(_))
+    ));
+    client
+        .query("CREATE_REPLICATION_SLOT s LOGICAL pgoutput (SNAPSHOT 'nothing')")
+        .await
+        .unwrap();
+    let before = identify(&mut client).await.unwrap();
+    assert_eq!(before.timeout, Some(Duration::from_secs(60)));
+    assert_eq!(before.server.timeline, 1);
+    let status = slot_status(&mut client, "s").await.unwrap();
+    status.check().unwrap();
+    assert_eq!(status.wal_status, WalStatus::Reserved);
+
+    server.sql("insert into keyed select generate_series(1, 1000)");
+    let after = identify(&mut client).await.unwrap();
+    assert_eq!(after.server, before.server);
+    assert!(after.flushed > before.flushed);
+    assert!(status.kept_bytes(after.flushed) > status.kept_bytes(before.flushed));
+
+    let confirmed = status.confirmed;
+    let stream = client
+        .start_replication("s", confirmed, &["it's \\p"])
+        .await
+        .unwrap();
+    let mut other = server.sign_in(&server.password).await.unwrap();
+    let busy = slot_status(&mut other, "s").await.unwrap();
+    assert!(matches!(busy.check(), Err(ServerError::InUse { .. })));
+    drop(stream);
 }

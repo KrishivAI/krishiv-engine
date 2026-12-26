@@ -716,6 +716,38 @@ SQLSTATE `53400`.
 Cannot start a new operation: <limitName> allows at most <limit> live operations per session. Wait for one to finish or release it (ReleaseExecute, or interrupt it in the client), or raise "<limitName>".
 ~~~
 
+## KRISHIV_POSTGRES_CDC_FAILED
+
+SQLSTATE `58000`.
+
+~~~text
+Reading changes from PostgreSQL failed: <reason>. The query can be started again: it goes on from its last commit.
+~~~
+
+## KRISHIV_POSTGRES_CDC_GAP
+
+SQLSTATE `55000`.
+
+~~~text
+The table <table> was read up to <position>, but the changes from PostgreSQL start at <start>: those in between are lost to this query. Copy the table again.
+~~~
+
+## KRISHIV_POSTGRES_CDC_SCHEMA_CHANGED
+
+SQLSTATE `55000`.
+
+~~~text
+The columns of the PostgreSQL table <table> changed after <position>: <columns>. Everything before was read. Start the query again with the new columns. For a column that was dropped or renamed, say in the option columnMapping which column has its values now, or null. A column whose type changed needs a new copy of the table.
+~~~
+
+## KRISHIV_POSTGRES_CDC_TABLE_STOPPED
+
+SQLSTATE `55000`.
+
+~~~text
+The PostgreSQL table <table> cannot be read after <position>: <reason>. Everything before was read, and other tables go on. Copy the table again.
+~~~
+
 ## KRISHIV_PYTHON_ARTIFACT_REFUSED
 
 SQLSTATE `22023`.

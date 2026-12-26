@@ -3490,8 +3490,20 @@ dependencies = [
 name = "krishiv-connectors-cdc"
 version = "0.3.0"
 dependencies = [
+ "arrow-array 60.2.0",
+ "arrow-buffer 60.2.0",
+ "arrow-ipc 60.2.0",
+ "arrow-schema 60.2.0",
  "bytes",
+ "futures",
+ "krishiv-common",
+ "krishiv-memory",
+ "krishiv-stream",
+ "krishiv-types",
+ "object_store",
  "postgres-protocol",
+ "serde",
+ "serde_json",
  "sha2",
  "thiserror 2.0.21",
  "tokio",

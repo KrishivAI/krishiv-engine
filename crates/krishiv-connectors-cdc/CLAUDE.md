@@ -14,14 +14,41 @@ Change data capture source connectors. Today: the PostgreSQL replication client 
 - `src/postgres/reader.rs`: bounds-checked reads and `ProtocolError`.
 - `src/postgres/frame.rs`: `CopyData` bodies of the replication stream (data, keepalive, standby status).
 - `src/postgres/pgoutput.rs`: `pgoutput` protocol 1 messages.
+- `src/postgres/boundary.rs` (tests in `boundary_tests.rs`): the positions a stream may be cut at, and the size limit.
+- `src/postgres/slot.rs` (tests in `slot_tests.rs`): the slot record in its state path, the tables that read the slot,
+  and the position that may be confirmed.
+- `src/postgres/rows.rs` (tests in `rows_tests.rs`): changes to Arrow rows with `_change_type`, `_sequence` and
+  `_unchanged`; the supported column types.
+- `src/postgres/segment.rs` (tests in `segment_tests.rs`): the spool; a segment of the log as Arrow files per table,
+  written once by the slot's reader and read by the tasks.
+- `src/postgres/feed.rs` (tests in `feed_tests.rs`): reads the slot for all its tables into segments, with its own
+  timer for the status messages; stops reading when the spool is full, but not before the end of an epoch that a table
+  replays (its files are deleted only after its commit, so waiting for room would never end).
+- `src/postgres/log.rs` (tests in `log_tests.rs`): the segments in memory, what each table still needs of them, and
+  where a table's rows stop.
+- `src/postgres/source.rs` (tests in `source_tests.rs`; kills and slow sinks in
+  `source_faults_tests.rs`): one `StreamSource` per table over the slot's one reader.
+- `src/postgres/server.rs` (tests in `server_tests.rs`): the start checks (server, slot, publication) and the log a slot
+  holds back. It only reads.
 - `tests/golden.rs` over `tests/data/pgoutput-<major>.txt`, written by `tests/data/generate.sh` (needs Docker).
 - `tests/live.rs`: the client against a real Postgres (ignored by default, needs Docker).
 
 ## Invariants
 - Resume from `Commit::end`, never from `Begin::commit` or `Commit::commit`.
 - `standby_status(durable)` lets the server drop its log: pass only a position whose commit is durable in every
-  attached table.
+  attached table. `Slot::advance` is the only place that works it out.
+- A change of the slot's tables counts only after its file is written; a damaged newest file is an error, never a
+  reason to read the one before.
 - `Value::Unchanged` is not NULL, and the non-key values of `OldRow::Key` are not NULL either: both mean "not sent".
+- A row's `commit_lsn` is the transaction's **end**. It is known only at the commit, so spooled rows do not have it and
+  `TableSchema::complete` adds it.
+- The server never says that a column was renamed. The query compares its columns with those of each file (`rows::fit`):
+  a new one ends it and joins the next start; one that is gone, or has another type, stops its table alone. The user's
+  `ColumnMapping` says where the values of a gone column are, or that it is NULL. Never fill in NULL without that. A
+  column dropped and added again with the same name and type goes unseen.
+- A file reaches to the end of its last transaction, not to where the log is by then: else a query that starts again
+  with new columns would be given a file with the old ones.
+- An error names the table and column, never the value: it is the customer's data.
 - Sign-in is SCRAM-SHA-256 only, and `AuthenticationOk` before the server's own proof is refused.
 - After a half-read answer, a half-sent message or a stream message that cannot be read, the connection gives
   `ClientError::Broken` for good: reading on would mix answers up or lose a change.
