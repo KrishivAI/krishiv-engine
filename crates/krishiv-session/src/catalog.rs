@@ -316,6 +316,9 @@ pub(crate) struct FileScans {
     /// key counts, reserves from a child of it, since the query's own pool
     /// exists only once planning is done.
     pub(crate) memory: Arc<dyn krishiv_memory::MemoryPool>,
+    /// The query's JDBC loads: bound by the analyzer, scanned by the planner.
+    #[cfg(feature = "jdbc")]
+    pub(crate) jdbc: Arc<crate::jdbc_read::JdbcReads>,
 }
 
 impl FileScans {
@@ -365,7 +368,7 @@ pub(crate) struct QueryCatalog {
         )
     )]
     pub(crate) delta: Arc<crate::delta::DeltaReads>,
-    scans: FileScans,
+    pub(crate) scans: FileScans,
     /// Entries loaded by this query, by lower-case name.
     loaded: Mutex<HashMap<String, Arc<TempTable>>>,
     /// With `spark.sql.caseSensitive`, the spelling each temporary view was read under, by
@@ -1536,6 +1539,17 @@ impl TableProviderResolver for QueryCatalog {
             #[cfg(feature = "delta")]
             source @ ReadSource::Files { .. } if crate::delta::is_delta(source) => {
                 self.delta.provider(source)
+            }
+            #[cfg(feature = "jdbc")]
+            source @ ReadSource::Files { format, .. } if format == crate::jdbc_write::JDBC => {
+                match self.scans.jdbc.provider(source) {
+                    Some(table) => Ok(table as Arc<dyn TableProvider>),
+                    None => Err(InternalError {
+                        message: "a JDBC scan was planned before its table was described"
+                            .to_owned(),
+                    }
+                    .into()),
+                }
             }
             source @ ReadSource::Files { .. } => {
                 self.files_provider(&FilesKey::Read(source.clone()))

@@ -29,6 +29,7 @@ use krishiv_plan::analyzer::{SparkProfile, TableColumn};
 use krishiv_types::DataType;
 
 use crate::jdbc_write::{invalid, release, unsupported};
+use crate::session::SessionState;
 
 /// The largest protocol message a read accepts, as the write side.
 const MAX_MESSAGE: usize = 1 << 20;
@@ -47,28 +48,23 @@ pub(crate) struct JdbcReads {
     /// The Spark version the session follows.
     pub(crate) profile: SparkProfile,
     /// The configuration of the session.
-    pub(crate) config: Config,
+    pub(crate) config: Arc<Config>,
     /// The tables described so far; found by the equality of their options, since a secret's
     /// debug text is redacted and two loads would look alike by it.
     loaded: Mutex<Vec<Loaded>>,
 }
 
 impl JdbcReads {
-    pub(crate) fn new(
-        io: tokio::runtime::Handle,
-        egress: Arc<EgressPolicy>,
-        memory: Arc<dyn MemoryPool>,
-        profile: SparkProfile,
-        config: Config,
-    ) -> Self {
-        Self {
-            io,
-            egress,
-            memory,
-            profile,
-            config,
+    /// The loads of one query of the session, under the configuration the query reads.
+    pub(crate) fn for_session(state: &SessionState, config: &Arc<Config>) -> Arc<Self> {
+        Arc::new(Self {
+            io: state.runtime.executor.io_handle().clone(),
+            egress: Arc::clone(state.runtime.egress_policy()),
+            memory: Arc::clone(&state.memory),
+            profile: state.profile,
+            config: Arc::clone(config),
             loaded: Mutex::new(Vec::new()),
-        }
+        })
     }
 
     /// The servers a load reaches, as the places the access policy is asked about. They name no

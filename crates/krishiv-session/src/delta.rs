@@ -115,6 +115,28 @@ pub(crate) struct SessionFiles {
         )
     )]
     pub(crate) delta: Arc<DeltaReads>,
+    #[cfg(feature = "jdbc")]
+    jdbc: Arc<crate::jdbc_read::JdbcReads>,
+}
+
+impl SessionFiles {
+    /// The reads of one query, sharing the loads its planner scans.
+    #[cfg_attr(
+        not(feature = "jdbc"),
+        expect(unused_variables, reason = "read by the `jdbc` feature only")
+    )]
+    pub(crate) fn new(
+        files: Arc<FileReads>,
+        delta: Arc<DeltaReads>,
+        catalog: &crate::catalog::QueryCatalog,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            files,
+            delta,
+            #[cfg(feature = "jdbc")]
+            jdbc: Arc::clone(&catalog.scans.jdbc),
+        })
+    }
 }
 
 impl FileSchemaResolver for SessionFiles {
@@ -135,6 +157,10 @@ impl FileSchemaResolver for SessionFiles {
         format: &str,
         options: &BTreeMap<String, OptionValue>,
     ) -> Result<Vec<OptionValue>, KrishivError> {
+        #[cfg(feature = "jdbc")]
+        if crate::jdbc_write::handles(format) {
+            return self.jdbc.also_reads(options);
+        }
         self.files.also_reads(format, options)
     }
 
@@ -150,6 +176,10 @@ impl FileSchemaResolver for SessionFiles {
                 let source = ReadSource::files(DELTA, paths.to_vec(), options.clone());
                 self.delta.columns(&source, None).await
             });
+        }
+        #[cfg(feature = "jdbc")]
+        if crate::jdbc_write::handles(format) {
+            return Box::pin(self.jdbc.columns(options));
         }
         self.files.infer(format, paths, options)
     }
@@ -171,6 +201,15 @@ impl FileSchemaResolver for SessionFiles {
                 .into())
             });
         }
+        #[cfg(feature = "jdbc")]
+        if crate::jdbc_write::handles(format) {
+            return Box::pin(async {
+                Err(krishiv_common::error::KrishivUnsupportedFeature {
+                    feature: "a user-specified schema on a JDBC read".to_owned(),
+                }
+                .into())
+            });
+        }
         self.files.with_schema(format, paths, options, schema)
     }
 
@@ -179,6 +218,11 @@ impl FileSchemaResolver for SessionFiles {
         // table over it does (the scan gives its rows those types).
         #[cfg(feature = "delta")]
         if handles(format) {
+            return true;
+        }
+        // Spark's JDBC relation keeps the nullability the server reports.
+        #[cfg(feature = "jdbc")]
+        if crate::jdbc_write::handles(format) {
             return true;
         }
         self.files.keeps_nullability(format)
