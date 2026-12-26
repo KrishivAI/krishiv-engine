@@ -123,6 +123,33 @@ ANALYZE TABLES IN default COMPUTE STATISTICS NOSCAN;
 `ANALYZE TABLES` checks that the schema exists. Krishiv stores no table size or row count, so it records
 nothing for the schema's tables.
 
+## Extensions
+
+New in 0.4.0. `INSTALL` checks a signed extension package and stores it; `LOAD` checks one again;
+`SHOW EXTENSIONS` lists what is stored.
+
+```text
+[FORCE] INSTALL <name> FROM '<path or https URL of a .kext file>' [VERSION '<version>']
+LOAD [EXTENSION] <name> | '<path of a .kext file>'
+SHOW EXTENSIONS
+```
+
+<!-- no-run: needs a signed package file -->
+```sql
+INSTALL acme_geo FROM '/opt/krishiv/acme_geo-1.2.0.kext' VERSION '1.2.0';
+SHOW EXTENSIONS;
+```
+
+- `INSTALL` returns no rows. `SHOW EXTENSIONS` returns `name`, `version` and `sha256`.
+- `FORCE` replaces an installed version that came from another file. It skips no check.
+- `INSTALL` needs the signature bundle beside the package: the same path or URL with `.sigstore.json` added.
+- `INSTALL` without `FROM`, and `FROM CORE`, `FROM COMMUNITY` or another address such as `s3://`, parse but fail with
+  `KRISHIV_UNSUPPORTED_FEATURE`. `LOAD` takes no web address.
+- An extension cannot be used yet. `LOAD` repeats the checks on the newest installed version, or on a file, and then
+  fails with `KRISHIV_UNSUPPORTED_FEATURE`. `LOAD DATA` is Spark's statement, not an extension named `data`.
+
+Which packages are accepted, and who may install them: [Install extensions](../../guides/extensions.md).
+
 ## Not supported yet
 
 - `CREATE FUNCTION ... AS 'class'` (a function implemented by a JVM class): `KRISHIV_JVM_FUNCTION_UNSUPPORTED`. Register

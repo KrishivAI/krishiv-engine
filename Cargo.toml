@@ -233,6 +233,9 @@ rcgen = { version = "0.14.10", default-features = false }
 tokio-rustls = { version = "0.26.6", default-features = false }
 # OIDC JWT signatures (krishiv-session `oidc`); already in the tree as rustls's crypto provider.
 aws-lc-rs = { version = "1.18.2", default-features = false, features = ["aws-lc-sys"] }
+# Signature bundles of extension packages (ADR 0064 §4), verified offline: no `rustls`, `native-tls` or `tuf`. Pinned, because
+# what it checks is what we trust.
+sigstore-verify = { version = "=0.18.0", default-features = false, features = ["aws-lc-rs"] }
 tracing = { version = "0.1.44", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false }
 opentelemetry = { version = "0.33.1", default-features = false }
@@ -270,6 +273,7 @@ landlock = { version = "=0.4.7", default-features = false }
 seccompiler = { version = "=0.5.0", default-features = false }
 libc = { version = "0.2.186", default-features = false }
 thiserror = { version = "2.0", default-features = false }
+toml = { version = "0.9", default-features = false, features = ["std", "parse", "serde"] }
 serde = { version = "1.0.229", default-features = false }
 serde_json = { version = "1.0.154", default-features = false }
 mimalloc = { version = "0.1.52", default-features = false }

@@ -27,6 +27,8 @@ pub struct OptionSpec {
     pub kind: OptionKind,
     /// Whether the value is a secret.
     pub sensitive: bool,
+    /// Whether the option must be given (unless it has a default).
+    pub required: bool,
     /// Default used when the option is absent.
     pub default: Option<String>,
     /// One-line documentation.
@@ -34,13 +36,14 @@ pub struct OptionSpec {
 }
 
 impl OptionSpec {
-    /// A plain (non-sensitive) option without a default.
+    /// A plain (non-sensitive), optional option without a default.
     #[must_use]
     pub fn new(name: &str, kind: OptionKind, doc: &str) -> Self {
         Self {
             name: name.to_owned(),
             kind,
             sensitive: false,
+            required: false,
             default: None,
             doc: doc.to_owned(),
         }
@@ -50,6 +53,13 @@ impl OptionSpec {
     #[must_use]
     pub fn sensitive(mut self) -> Self {
         self.sensitive = true;
+        self
+    }
+
+    /// Mark the option required.
+    #[must_use]
+    pub fn required(mut self) -> Self {
+        self.required = true;
         self
     }
 
@@ -72,6 +82,7 @@ impl std::fmt::Debug for OptionSpec {
             .field("name", &self.name)
             .field("kind", &self.kind)
             .field("sensitive", &self.sensitive)
+            .field("required", &self.required)
             .field("default", &default)
             .field("doc", &self.doc)
             .finish()

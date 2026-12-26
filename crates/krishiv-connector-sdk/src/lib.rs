@@ -10,11 +10,13 @@
 
 #![forbid(unsafe_code)]
 
+mod check;
 mod connector;
 mod context;
 mod error;
 mod eval;
 mod filter;
+mod manifest;
 mod options;
 mod scan;
 mod secret;
@@ -25,10 +27,16 @@ pub use arrow_array as arrow;
 /// The Arrow schema crate the SDK is built against.
 pub use arrow_schema;
 
+pub use check::{
+    CheckOutcome, CheckRequest, CheckResult, DiscoverRequest, DiscoveredObject, ObjectKind,
+};
 pub use connector::{Connector, ConnectorVersion, OpenMode, OpenRequest, Table};
 pub use context::{ContextHost, Lease, PlanContext, ReadContext, WriteContext};
 pub use error::{ConnectorError, ConnectorErrorKind};
 pub use filter::{CompareOp, Filter, FilterSupport, Literal, PushdownResult};
+pub use manifest::{
+    AuthMethod, ConnectorProfile, ConnectorStatus, MANIFEST_VERSION, Manifest, NetworkPath,
+};
 pub use options::{OptionKind, OptionSpec, OptionValue, Options};
 pub use scan::{Partition, ReadTask, ScanPlan, ScanRequest, Statistics};
 pub use secret::Secret;

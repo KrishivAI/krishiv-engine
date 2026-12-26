@@ -54,6 +54,8 @@ pub struct EngineRuntime {
     /// `pairs`, validated: what the runtime's own components are built from,
     /// and the configuration a child session starts from.
     pub(crate) config: Arc<Config>,
+    /// The `krishiv.extensions.*` settings: fixed at startup, never read from a session.
+    pub(crate) extensions: krishiv_ext_package::Settings,
     pub(crate) executor: Arc<dyn Executor>,
     pub(crate) runner: QueryRunner,
     /// The memory root: `krishiv.memory.limit` bounds the whole process.
@@ -392,6 +394,11 @@ impl EngineRuntime {
                 crate::catalog_decl::DeclMode::Embedded,
             ),
         });
+        let mode = match catalogs.mode() {
+            crate::catalog_decl::DeclMode::Server => krishiv_ext_package::Mode::Server,
+            crate::catalog_decl::DeclMode::Embedded => krishiv_ext_package::Mode::Embedded,
+        };
+        let extensions = krishiv_ext_package::Settings::from_config(&config, mode)?;
         io.attach_memory(&(Arc::<TreePool>::clone(&memory_tree) as Arc<dyn MemoryPool>));
         // With `krishiv.io.local.allowedRoots` set (server mode), listings never follow a link
         // out of the roots (ADR 0046 §3a): the policy checks the paths as written, the store
@@ -506,6 +513,7 @@ impl EngineRuntime {
             io,
             egress,
             catalogs,
+            extensions,
             private,
             delta,
         };

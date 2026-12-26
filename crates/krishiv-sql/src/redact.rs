@@ -8,6 +8,8 @@
 //!   value of every key that [`is_sensitive_key`] classifies as secret,
 //!   whatever its token kind (the rule of `OptionValue::from_user`), except
 //!   a `secret('scope', 'key')` reference;
+//! - in the same lists, every value when the statement is `USING` a source the engine does not
+//!   know ([`is_engine_source`]): a connector's option values are all sensitive (ADR 0065);
 //! - anywhere, the credential parts of a URL in a string literal or a
 //!   quoted identifier (`parquet.`s3://k:secret@b/p``), as `SecretUrl`
 //!   splits them;
@@ -18,6 +20,7 @@
 //! of query text that sinks (EXPLAIN, profiles, history, `system.*`, error
 //! contexts) accept.
 
+use crate::providers::PROVIDER_CLASSES;
 use std::ops::Range;
 
 use krishiv_common::redact::{Mark, RedactedSql};
@@ -57,6 +60,65 @@ enum State {
     },
 }
 
+/// Whether `name` is a data source of the engine itself, as `USING` and `format` write it. Any
+/// other name may be a registered connector.
+#[must_use]
+pub fn is_engine_source(name: &str) -> bool {
+    const SOURCES: &[&str] = &[
+        "parquet",
+        "csv",
+        "json",
+        "text",
+        "orc",
+        "avro",
+        "binaryfile",
+        "xml",
+        "jdbc",
+        "hive",
+        "noop",
+        "console",
+        "rate",
+        "rate-micro-batch",
+        "delta",
+        "iceberg",
+        "kafka",
+    ];
+    let lower = name.to_lowercase();
+    SOURCES.contains(&lower.as_str())
+        || PROVIDER_CLASSES
+            .iter()
+            .any(|(class, _)| class.eq_ignore_ascii_case(name))
+}
+
+/// Whether some `USING name` of the statement names a source the engine does not know.
+fn uses_foreign_source(sql: &str, code: &[&Token]) -> bool {
+    let part = |t: &Token| match t.kind {
+        TokenKind::Word => Some(t.span.text(sql).to_owned()),
+        TokenKind::QuotedIdent => Some(unquote_ident(t.span.text(sql))),
+        _ => None,
+    };
+    code.iter().enumerate().any(|(i, t)| {
+        if t.kind != TokenKind::Word || !is_keyword(t.span.text(sql), "USING") {
+            return false;
+        }
+        let mut rest = code.iter().skip(i + 1);
+        let Some(mut name) = rest.next().and_then(|t| part(t)) else {
+            return false;
+        };
+        while rest
+            .next()
+            .is_some_and(|t| t.kind == TokenKind::Sym(Sym::Dot))
+        {
+            let Some(next) = rest.next().and_then(|t| part(t)) else {
+                break;
+            };
+            name.push('.');
+            name.push_str(&next);
+        }
+        !is_engine_source(&name)
+    })
+}
+
 fn marks(sql: &str) -> Vec<Mark> {
     let toks: Vec<Token> = tokenize(sql);
     let mut marks = Vec::new();
@@ -76,6 +138,7 @@ fn marks(sql: &str) -> Vec<Mark> {
     }
     set_value(sql, &code, &mut marks);
     aes_key_marks(sql, &code, &mut marks);
+    let all = uses_foreign_source(sql, &code);
     let mut depth = 0_usize;
     // The depth of the option list being read, and what it is reading.
     let mut list: Option<usize> = None;
@@ -135,7 +198,7 @@ fn marks(sql: &str) -> Vec<Mark> {
         match &mut state {
             State::Key(key) if at_list && t.kind == TokenKind::Sym(Sym::Eq) => {
                 state = State::Value {
-                    sensitive: sensitive(&key[..]),
+                    sensitive: all || sensitive(&key[..]),
                     start: None,
                     end: 0,
                     reference: false,
@@ -150,7 +213,7 @@ fn marks(sql: &str) -> Vec<Mark> {
             State::Key(key) if at_list => {
                 // A value written without `=`.
                 state = State::Value {
-                    sensitive: sensitive(&key[..]),
+                    sensitive: all || sensitive(&key[..]),
                     start: Some(t.span.start),
                     end: t.span.end,
                     reference: is_reference(sql, &code, i),
@@ -442,6 +505,30 @@ fn url_marks(sql: &str, t: &Token, marks: &mut Vec<Mark>) {
 #[cfg(test)]
 mod bare_value_tests {
     use super::redact_sql;
+
+    #[test]
+    fn every_option_value_of_a_source_the_engine_does_not_know_is_hidden() {
+        for sql in [
+            "CREATE TABLE t USING range OPTIONS (n '7041')",
+            "CREATE TEMPORARY VIEW v OPTIONS (n = 7041) USING `acme`.source",
+        ] {
+            let shown = redact_sql(sql).to_string();
+            assert!(!shown.contains("7041"), "{shown}");
+        }
+        for sql in [
+            "CREATE TABLE t USING parquet OPTIONS (n '7041')",
+            "SELECT * FROM a JOIN b USING (id) WHERE a.x = 7041",
+        ] {
+            let shown = redact_sql(sql).to_string();
+            assert!(shown.contains("7041"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_class_under_spark_s_own_package_is_exempt_only_when_the_engine_knows_it() {
+        let shown = redact_sql("CREATE TABLE t USING org.apache.spark.sql.acme OPTIONS (n '7041')");
+        assert!(!shown.to_string().contains("7041"), "{shown}");
+    }
 
     #[test]
     fn a_bare_value_containing_equals_is_hidden() {

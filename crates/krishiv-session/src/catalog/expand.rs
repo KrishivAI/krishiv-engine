@@ -738,6 +738,29 @@ impl Expander<'_> {
         if !reads.contains(&candidate) {
             reads.push(candidate);
         }
+        // A connector's table is a read of the connector under the table's name; a time travel
+        // clause stays on the table read, which refuses it.
+        if time_travel.is_none()
+            && let Some(entry) = entry
+                .as_ref()
+                .filter(|e| crate::table_commands::connector_tables::is_connector_table(e))
+        {
+            let read = crate::table_commands::connector_tables::table_read(entry);
+            return Ok(Arc::new(
+                LogicalPlan::new(PlanNode::SubqueryAlias {
+                    input: Arc::new(
+                        LogicalPlan::new(PlanNode::Read(read)).with_origin(plan.origin),
+                    ),
+                    // The full name, so `default.t.id` resolves as for any table.
+                    alias: format!(
+                        "spark_catalog{ALIAS_PART_SEP}{}{ALIAS_PART_SEP}{}",
+                        entry.namespace, entry.name
+                    ),
+                    columns: entry.columns.iter().map(|c| c.name.clone()).collect(),
+                })
+                .with_origin(plan.origin),
+            ));
+        }
         let Some((entry, view)) = entry.as_ref().and_then(|e| Some((e, e.view.as_ref()?))) else {
             return Ok(plan);
         };
