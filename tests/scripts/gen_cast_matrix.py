@@ -594,13 +594,27 @@ def _parser_strings():
     return [(sql_lit(s), sql_lit(s)) for s in xs]
 
 
+def source_exprs():
+    """{source: {label: SQL expression}} for the cases whose label is not itself the expression
+    (no Spark needed). The fixture records labels only; the replay test reads this map."""
+    vals = source_values()
+    vals["string"] = [(label, expr) for label, expr, _ in string_cases()] + [("NULL", "CAST(NULL AS STRING)")]
+    return {src: {label: expr for label, expr in items if label != expr} for src, items in vals.items()}
+
+
 # ---------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--remote", default=REMOTE)
     ap.add_argument("--only", help="'SRC -> TGT': limit to one pair, as named in the fixture (debug)")
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--sources", action="store_true", help="print cast-matrix-sources.json and exit (no Spark)")
     args = ap.parse_args()
+    if args.sources:
+        exprs = {src: m for src, m in source_exprs().items() if m}
+        json.dump(exprs, sys.stdout, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        sys.stdout.write("\n")
+        return
     pool = ThreadPoolExecutor(max_workers=args.workers)
     try:
         generate(args, ap, pool)

@@ -82,7 +82,11 @@ pub fn cast_to_year_month(
             input: input.to_owned(),
             interval_str: "year-month".to_owned(),
             supported_format: if start == end {
-                format!("`[+|-]y`, `INTERVAL [+|-]'[+|-]y' {qualifier}`")
+                let field = match start {
+                    YearMonthField::Year => "y",
+                    YearMonthField::Month => "m",
+                };
+                format!("`[+|-]{field}`, `INTERVAL [+|-]'[+|-]{field}' {qualifier}`")
             } else {
                 format!("`[+|-]y-m`, `INTERVAL [+|-]'[+|-]y-m' {qualifier}`")
             },
@@ -274,6 +278,10 @@ fn pattern(start: DayTimeField, end: DayTimeField) -> String {
             out.push_str(name);
         }
     }
+    // Spark writes the fraction of a second as `.n`.
+    if end == DayTimeField::Second {
+        out.push_str(".n");
+    }
     out
 }
 
@@ -339,11 +347,10 @@ impl Named {
     }
 }
 
-/// Spark's `UTF8String.trimAll`: whitespace and control characters.
+/// Spark's `UTF8String.trimAll`: ASCII whitespace and control characters. It
+/// looks at bytes, so `U+0085` and other non-ASCII spaces stay.
 pub fn trim_all(s: &str) -> &str {
-    s.trim_matches(|c: char| {
-        c.is_control() || (c.is_whitespace() && !matches!(c, '\u{A0}' | '\u{2007}' | '\u{202F}'))
-    })
+    s.trim_matches(|c: char| c <= ' ' || c == '\x7f')
 }
 
 /// A state of [`parse_string`].
@@ -667,6 +674,15 @@ mod tests {
     #[test]
     fn day_time_strings() {
         use DayTimeField::{Day, Hour, Minute, Second};
+        let why = cast_to_day_time("x", Minute, Second)
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("`[+|-]m:s.n`"), "{why}");
+        let why = cast_to_year_month("x", YearMonthField::Month, YearMonthField::Month)
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("`[+|-]m`"), "{why}");
+        assert!(cast_to_day_time("1\u{85}", Day, Day).is_err());
         assert_eq!(
             cast_to_day_time("1 02:03:04.5", Day, Second).unwrap(),
             MICROS_PER_DAY + 2 * MICROS_PER_HOUR + 3 * MICROS_PER_MINUTE + 4_500_000

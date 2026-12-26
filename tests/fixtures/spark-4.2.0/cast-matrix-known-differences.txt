@@ -1,0 +1,184 @@
+valueallowNegativeScaleOfDecimal|ansi_off|decimal(neg-scale literal)|bigint|UTC|*|conf
+valueallowNegativeScaleOfDecimal|ansi_off|decimal(neg-scale literal)|boolean|UTC|*|conf
+valueallowNegativeScaleOfDecimal|ansi_off|decimal(neg-scale literal)|decimal(10,2)|UTC|*|conf
+valueallowNegativeScaleOfDecimal|ansi_off|decimal(neg-scale literal)|decimal(3,0)|UTC|*|conf
+valueallowNegativeScaleOfDecimal|ansi_off|decimal(neg-scale literal)|double|UTC|*|conf
+valueallowNegativeScaleOfDecimal|ansi_off|decimal(neg-scale literal)|int|UTC|*|conf
+valueallowNegativeScaleOfDecimal|ansi_off|decimal(neg-scale literal)|string|UTC|*|conf
+valueallowNegativeScaleOfDecimal|ansi_off|decimal(neg-scale literal)|timestamp|America/Los_Angeles|*|conf
+valueallowNegativeScaleOfDecimal|ansi_off|decimal(neg-scale literal)|timestamp|UTC|*|conf
+valueallowNegativeScaleOfDecimal|ansi_off|decimal(neg-scale literal)|tinyint|UTC|*|conf
+valueallowNegativeScaleOfDecimal|ansi_off|int|decimal(5,-2)|UTC|*|conf
+valueallowNegativeScaleOfDecimal|ansi_off|string|decimal(3,-1)|UTC|*|conf
+valueallowNegativeScaleOfDecimal|ansi_on|decimal(neg-scale literal)|bigint|UTC|*|conf
+valueallowNegativeScaleOfDecimal|ansi_on|decimal(neg-scale literal)|boolean|UTC|*|conf
+valueallowNegativeScaleOfDecimal|ansi_on|decimal(neg-scale literal)|decimal(10,2)|UTC|*|conf
+valueallowNegativeScaleOfDecimal|ansi_on|decimal(neg-scale literal)|decimal(3,0)|UTC|*|conf
+valueallowNegativeScaleOfDecimal|ansi_on|decimal(neg-scale literal)|double|UTC|*|conf
+valueallowNegativeScaleOfDecimal|ansi_on|decimal(neg-scale literal)|int|UTC|*|conf
+valueallowNegativeScaleOfDecimal|ansi_on|decimal(neg-scale literal)|string|UTC|*|conf
+valueallowNegativeScaleOfDecimal|ansi_on|decimal(neg-scale literal)|timestamp|America/Los_Angeles|*|conf
+valueallowNegativeScaleOfDecimal|ansi_on|decimal(neg-scale literal)|timestamp|UTC|*|conf
+valueallowNegativeScaleOfDecimal|ansi_on|decimal(neg-scale literal)|tinyint|UTC|*|conf
+valueallowNegativeScaleOfDecimal|ansi_on|int|decimal(5,-2)|UTC|*|conf
+valueallowNegativeScaleOfDecimal|ansi_on|string|decimal(3,-1)|UTC|*|conf
+valuecastComplexTypesToString|ansi_off|array<array<int>>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_off|array<binary>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_off|array<double>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_off|array<int>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_off|array<int>|varchar(5)|UTC|*|conf
+valuecastComplexTypesToString|ansi_off|array<string>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_off|array<struct<a:int>>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_off|map<int,array<int>>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_off|map<string,int>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_off|map<string,string>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_off|struct<a:int,b:string,c:int>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_off|struct<a:int,b:string>|char(30)|UTC|*|conf
+valuecastComplexTypesToString|ansi_off|struct<a:int,b:string>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_off|struct<a:int>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_off|struct<b:int,a:string>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_on|array<array<int>>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_on|array<binary>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_on|array<double>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_on|array<int>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_on|array<int>|varchar(5)|UTC|*|conf
+valuecastComplexTypesToString|ansi_on|array<string>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_on|array<struct<a:int>>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_on|map<int,array<int>>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_on|map<string,int>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_on|map<string,string>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_on|struct<a:int,b:string,c:int>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_on|struct<a:int,b:string>|char(30)|UTC|*|conf
+valuecastComplexTypesToString|ansi_on|struct<a:int,b:string>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_on|struct<a:int>|string|UTC|*|conf
+valuecastComplexTypesToString|ansi_on|struct<b:int,a:string>|string|UTC|*|conf
+valuetimestampType_NTZ|ansi_off|string|timestamp|America/Los_Angeles|'EPOCH'
+valuetimestampType_NTZ|ansi_off|string|timestamp|America/Los_Angeles|'epoch'
+valuetimestampType_NTZ|ansi_off|string|timestamp|UTC|'EPOCH'
+valuetimestampType_NTZ|ansi_off|string|timestamp|UTC|'epoch'
+value|ansi_off|array<binary>|array<binary>|UTC|array(X'41', X'FF')
+value|ansi_off|array<binary>|array<string>|UTC|array(X'41', X'FF')
+value|ansi_off|array<binary>|char(5)|UTC|array(X'41', X'FF')
+value|ansi_off|array<binary>|string|UTC|array(X'41', X'FF')
+value|ansi_off|array<binary>|varchar(5)|UTC|array(X'41', X'FF')
+value|ansi_off|array<int>|array<binary>|UTC|array(0, 1, -1)
+value|ansi_off|array<int>|array<binary>|UTC|array(128, 32768)
+value|ansi_off|array<int>|array<binary>|UTC|array(2147483647, -2147483648)
+value|ansi_off|bigint|interval year|UTC|2147483647
+value|ansi_off|binary|char(5)|UTC|X'80'
+value|ansi_off|binary|char(5)|UTC|X'C328'
+value|ansi_off|binary|char(5)|UTC|X'EDA080'
+value|ansi_off|binary|char(5)|UTC|X'FF'
+value|ansi_off|binary|string|UTC|X'80'
+value|ansi_off|binary|string|UTC|X'C328'
+value|ansi_off|binary|string|UTC|X'EDA080'
+value|ansi_off|binary|string|UTC|X'FF'
+value|ansi_off|binary|varchar(5)|UTC|X'80'
+value|ansi_off|binary|varchar(5)|UTC|X'C328'
+value|ansi_off|binary|varchar(5)|UTC|X'EDA080'
+value|ansi_off|binary|varchar(5)|UTC|X'FF'
+value|ansi_off|decimal(38,0)|timestamp|America/Los_Angeles|-99999999999999999999999999999999999999
+value|ansi_off|decimal(38,0)|timestamp|America/Los_Angeles|99999999999999999999999999999999999999
+value|ansi_off|decimal(38,0)|timestamp|UTC|-99999999999999999999999999999999999999
+value|ansi_off|decimal(38,0)|timestamp|UTC|99999999999999999999999999999999999999
+value|ansi_off|decimal(38,10)|timestamp|America/Los_Angeles|-9999999999999999999999999999.9999999999
+value|ansi_off|decimal(38,10)|timestamp|America/Los_Angeles|9999999999999999999999999999.9999999999
+value|ansi_off|decimal(38,10)|timestamp|UTC|-9999999999999999999999999999.9999999999
+value|ansi_off|decimal(38,10)|timestamp|UTC|9999999999999999999999999999.9999999999
+value|ansi_off|decimal(38,38)|timestamp|America/Los_Angeles|0.99999999999999999999999999999999999999
+value|ansi_off|decimal(38,38)|timestamp|UTC|0.99999999999999999999999999999999999999
+value|ansi_off|string|date|UTC|'EPOCH'
+value|ansi_off|string|date|UTC|'epoch'
+value|ansi_off|string|interval second|UTC|'-0.005'
+value|ansi_off|string|timestamp_ntz|America/Los_Angeles|'EPOCH'
+value|ansi_off|string|timestamp_ntz|America/Los_Angeles|'epoch'
+value|ansi_off|string|timestamp_ntz|UTC|'EPOCH'
+value|ansi_off|string|timestamp_ntz|UTC|'epoch'
+value|ansi_off|string|timestamp|America/Los_Angeles|'-290308-12-21 19:59:05.224191'
+value|ansi_off|string|timestamp|America/Los_Angeles|'00:00:00'
+value|ansi_off|string|timestamp|America/Los_Angeles|'1:02:03.5'
+value|ansi_off|string|timestamp|America/Los_Angeles|'1:2:3'
+value|ansi_off|string|timestamp|America/Los_Angeles|'EPOCH'
+value|ansi_off|string|timestamp|America/Los_Angeles|'T00:00:00'
+value|ansi_off|string|timestamp|America/Los_Angeles|'epoch'
+value|ansi_off|string|timestamp|UTC|'00:00:00'
+value|ansi_off|string|timestamp|UTC|'1:02:03.5'
+value|ansi_off|string|timestamp|UTC|'1:2:3'
+value|ansi_off|string|timestamp|UTC|'EPOCH'
+value|ansi_off|string|timestamp|UTC|'T00:00:00'
+value|ansi_off|string|timestamp|UTC|'epoch'
+value|ansi_on|bigint|interval year|UTC|2147483647
+value|ansi_on|decimal(38,0)|timestamp|America/Los_Angeles|-99999999999999999999999999999999999999
+value|ansi_on|decimal(38,0)|timestamp|America/Los_Angeles|99999999999999999999999999999999999999
+value|ansi_on|decimal(38,0)|timestamp|UTC|-99999999999999999999999999999999999999
+value|ansi_on|decimal(38,0)|timestamp|UTC|99999999999999999999999999999999999999
+value|ansi_on|decimal(38,10)|timestamp|America/Los_Angeles|-9999999999999999999999999999.9999999999
+value|ansi_on|decimal(38,10)|timestamp|America/Los_Angeles|9999999999999999999999999999.9999999999
+value|ansi_on|decimal(38,10)|timestamp|UTC|-9999999999999999999999999999.9999999999
+value|ansi_on|decimal(38,10)|timestamp|UTC|9999999999999999999999999999.9999999999
+value|ansi_on|decimal(38,38)|int|UTC|0.99999999999999999999999999999999999999
+value|ansi_on|decimal(38,38)|smallint|UTC|0.99999999999999999999999999999999999999
+value|ansi_on|decimal(38,38)|timestamp|America/Los_Angeles|0.99999999999999999999999999999999999999
+value|ansi_on|decimal(38,38)|timestamp|UTC|0.99999999999999999999999999999999999999
+value|ansi_on|decimal(38,38)|tinyint|UTC|0.99999999999999999999999999999999999999
+value|ansi_on|double|timestamp|America/Los_Angeles|1.7976931348623157E308
+value|ansi_on|double|timestamp|UTC|1.7976931348623157E308
+value|ansi_on|string|interval second|UTC|'-0.005'
+value|ansi_on|string|timestamp|America/Los_Angeles|'00:00:00'
+value|ansi_on|string|timestamp|America/Los_Angeles|'1:02:03.5'
+value|ansi_on|string|timestamp|America/Los_Angeles|'1:2:3'
+value|ansi_on|string|timestamp|America/Los_Angeles|'T00:00:00'
+value|ansi_on|string|timestamp|UTC|'00:00:00'
+value|ansi_on|string|timestamp|UTC|'1:02:03.5'
+value|ansi_on|string|timestamp|UTC|'1:2:3'
+value|ansi_on|string|timestamp|UTC|'T00:00:00'
+value|try_cast|array<binary>|array<string>|UTC|array(X'41', X'FF')
+value|try_cast|array<binary>|char(5)|UTC|array(X'41', X'FF')
+value|try_cast|array<binary>|string|UTC|array(X'41', X'FF')
+value|try_cast|array<binary>|varchar(5)|UTC|array(X'41', X'FF')
+value|try_cast|binary|char(5)|UTC|X'80'
+value|try_cast|binary|char(5)|UTC|X'C328'
+value|try_cast|binary|char(5)|UTC|X'EDA080'
+value|try_cast|binary|char(5)|UTC|X'FF'
+value|try_cast|binary|string|UTC|X'80'
+value|try_cast|binary|string|UTC|X'C328'
+value|try_cast|binary|string|UTC|X'EDA080'
+value|try_cast|binary|string|UTC|X'FF'
+value|try_cast|binary|varchar(5)|UTC|X'80'
+value|try_cast|binary|varchar(5)|UTC|X'C328'
+value|try_cast|binary|varchar(5)|UTC|X'EDA080'
+value|try_cast|binary|varchar(5)|UTC|X'FF'
+value|try_cast|decimal(38,0)|timestamp|America/Los_Angeles|-99999999999999999999999999999999999999
+value|try_cast|decimal(38,0)|timestamp|America/Los_Angeles|99999999999999999999999999999999999999
+value|try_cast|decimal(38,0)|timestamp|UTC|-99999999999999999999999999999999999999
+value|try_cast|decimal(38,0)|timestamp|UTC|99999999999999999999999999999999999999
+value|try_cast|decimal(38,10)|timestamp|America/Los_Angeles|-9999999999999999999999999999.9999999999
+value|try_cast|decimal(38,10)|timestamp|America/Los_Angeles|9999999999999999999999999999.9999999999
+value|try_cast|decimal(38,10)|timestamp|UTC|-9999999999999999999999999999.9999999999
+value|try_cast|decimal(38,10)|timestamp|UTC|9999999999999999999999999999.9999999999
+value|try_cast|decimal(38,38)|int|UTC|0.99999999999999999999999999999999999999
+value|try_cast|decimal(38,38)|smallint|UTC|0.99999999999999999999999999999999999999
+value|try_cast|decimal(38,38)|timestamp|America/Los_Angeles|0.99999999999999999999999999999999999999
+value|try_cast|decimal(38,38)|timestamp|UTC|0.99999999999999999999999999999999999999
+value|try_cast|decimal(38,38)|tinyint|UTC|0.99999999999999999999999999999999999999
+value|try_cast|string|date|UTC|'EPOCH'
+value|try_cast|string|date|UTC|'epoch'
+value|try_cast|string|interval second|UTC|'-0.005'
+value|try_cast|string|interval year|UTC|'9223372036854775807'
+value|try_cast|string|timestamp_ntz|America/Los_Angeles|'EPOCH'
+value|try_cast|string|timestamp_ntz|America/Los_Angeles|'epoch'
+value|try_cast|string|timestamp_ntz|UTC|'EPOCH'
+value|try_cast|string|timestamp_ntz|UTC|'epoch'
+value|try_cast|string|timestamp|America/Los_Angeles|'-290308-12-21 19:59:05.224191'
+value|try_cast|string|timestamp|America/Los_Angeles|'00:00:00'
+value|try_cast|string|timestamp|America/Los_Angeles|'1:02:03.5'
+value|try_cast|string|timestamp|America/Los_Angeles|'1:2:3'
+value|try_cast|string|timestamp|America/Los_Angeles|'EPOCH'
+value|try_cast|string|timestamp|America/Los_Angeles|'T00:00:00'
+value|try_cast|string|timestamp|America/Los_Angeles|'epoch'
+value|try_cast|string|timestamp|UTC|'00:00:00'
+value|try_cast|string|timestamp|UTC|'1:02:03.5'
+value|try_cast|string|timestamp|UTC|'1:2:3'
+value|try_cast|string|timestamp|UTC|'EPOCH'
+value|try_cast|string|timestamp|UTC|'T00:00:00'
+value|try_cast|string|timestamp|UTC|'epoch'
