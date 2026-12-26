@@ -99,7 +99,8 @@ impl IcebergMvTable {
         let w = self.writer_for_merge()?;
         let head_version = head;
         let head = self.head_snapshot(&head_version)?;
-        let base = self.committer.load(false).await?;
+        // The writer guard walks the branch history, so every snapshot is loaded.
+        let base = self.committer.load(true).await?;
         if let Err(e) = self.same_table(&head_version, &base) {
             return if e.error_class() == ErrorClass::KrishivIcebergCommitConflict {
                 Ok(DeltaAttempt::LostRace(e))

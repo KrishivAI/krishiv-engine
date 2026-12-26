@@ -93,9 +93,13 @@ def make(spark, path, name):
         f"USING delta {layout} {tblprops}"
     )
     for version, ids in enumerate(((1, 2, 3), (4, 5, 6))):
-        spark.sql(f"SELECT * FROM VALUES {values(ids)} AS v(id, {text}, d, ts, m, f, p)").coalesce(1).write.format(
-            "delta"
-        ).mode("append").option("txnAppId", "app").option("txnVersion", version).save(path)
+        rows = spark.sql(
+            f"SELECT CAST(id AS BIGINT) AS id, {text}, d, ts, CAST(m AS DECIMAL(10, 2)) AS m, "
+            f"CAST(f AS DOUBLE) AS f, p FROM VALUES {values(ids)} AS v(id, {text}, d, ts, m, f, p)"
+        )
+        rows.coalesce(1).write.format("delta").mode("append").option("txnAppId", "app").option(
+            "txnVersion", version
+        ).save(path)
     spark.sql(f"DELETE FROM {t} WHERE p = 2")
     return delta_log(spark, path).update(False, *[spark._jvm.scala.Option.empty()] * 2).version()
 

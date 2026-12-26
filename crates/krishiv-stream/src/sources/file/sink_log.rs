@@ -110,12 +110,20 @@ impl FileSource {
                 spark_sink_log::parse_batch(&bytes, &mut logged)?;
             }
         }
-        // The input path as the log's URIs name it: without scheme and authority.
-        let root = spark_sink_log::below_root(&self.sink_log.input_path, &[]).unwrap_or_default();
-        let root: Vec<&str> = root
-            .split('/')
-            .filter(|p| !matches!(*p, "" | "."))
-            .collect();
+        // The input path as the log's URIs name it: absolute, without scheme and authority.
+        let input = absolute_local(&self.sink_log.input_path);
+        let root = spark_sink_log::below_root(&input, &[]).unwrap_or_default();
+        let mut parts: Vec<&str> = Vec::new();
+        for part in root.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    parts.pop();
+                }
+                part => parts.push(part),
+            }
+        }
+        let root = parts;
         let mut kept = Vec::new();
         let mut named = BTreeSet::new();
         for entry in logged {
@@ -133,4 +141,16 @@ impl FileSource {
         }
         Ok(kept)
     }
+}
+
+/// A relative local path resolved against the working directory, as the sink that wrote the log
+/// resolved it; a URI or an absolute path is kept.
+fn absolute_local(path: &str) -> String {
+    if path.contains(':') {
+        return path.to_owned();
+    }
+    std::path::absolute(path).map_or_else(
+        |_| path.to_owned(),
+        |full| full.to_string_lossy().into_owned(),
+    )
 }

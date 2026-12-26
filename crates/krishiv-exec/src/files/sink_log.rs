@@ -51,11 +51,8 @@ impl FileReads {
             }
         }
         if names.is_empty() {
-            // A local log directory may still be empty (no batch committed yet): the read then
-            // has no files. An object store has no empty directories.
-            if at.store.is_remote() {
-                return Ok(None);
-            }
+            // The log directory may still be empty (no batch committed yet): the read then has
+            // no files. Local disks, Azure hierarchical namespaces and marker objects have such.
             let dir = at.path.clone().join(spark_sink_log::DIR);
             let exists = self.io.is_directory(&at.store, &dir).await?;
             return Ok(exists.then(BTreeSet::new));

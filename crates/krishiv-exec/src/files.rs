@@ -531,7 +531,7 @@ impl FileReads {
         mode.skip_all_dirs = mode.skip_foreign_dirs && !partitioned;
         // Spark reads a sink log only for one path that is no glob.
         mode.sink_log = !partitioned
-            && matches!(paths, [p] if p.as_plain().is_some_and(|t| !krishiv_io::partition::glob::has_glob(t)))
+            && matches!(paths, [p] if p.as_plain().is_some_and(|t| !krishiv_io::partition::glob::has_glob(&local_text(t))))
             && self.honours_sink_logs();
         // Spark checks the paths before the format.
         let mut listed: Vec<Listed> = Vec::new();

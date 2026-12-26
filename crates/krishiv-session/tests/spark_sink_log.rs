@@ -27,6 +27,10 @@ fn append(s: &Session, root: &Path, id: i32) -> PathBuf {
     } else {
         Vec::new()
     };
+    // These files stand for the sink's own: no commit protocol of the batch writer's.
+    s.conf()
+        .set("krishiv.sql.files.commitProtocol", "NONE")
+        .unwrap();
     let df = block_on(s.sql(&format!("SELECT CAST({id} AS BIGINT) AS id"))).unwrap();
     block_on(df.write().mode("append").parquet(root.to_str().unwrap())).unwrap();
     let mut new = data_files(root);
