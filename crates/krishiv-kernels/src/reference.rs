@@ -25,6 +25,28 @@ use crate::ops::{ArithOp, Operand};
 use crate::policy::{Action, Fault, OverflowMode};
 use crate::version::SparkVersion;
 
+/// One term's BM25 score as the formula is printed, for consistent counts
+/// (`doc_freq <= doc_count`, a positive average): the oracle of
+/// [`crate::bm25`].
+#[must_use]
+#[expect(clippy::cast_precision_loss, reason = "test counts are small")]
+pub fn bm25(
+    (k1, b): (f64, f64),
+    term_freq: u32,
+    doc_freq: u64,
+    doc_len: u32,
+    avg_doc_len: f64,
+    doc_count: u64,
+) -> f64 {
+    let (tf, dl) = (f64::from(term_freq), f64::from(doc_len));
+    let (df, n) = (doc_freq as f64, doc_count as f64);
+    let idf = (1.0 + (n - df + 0.5) / (df + 0.5)).ln();
+    if term_freq == 0 {
+        return 0.0;
+    }
+    idf * (k1 + 1.0) * tf / (tf + k1 * (1.0 - b + b * dl / avg_doc_len))
+}
+
 /// Row `i` of an operand (`None` for NULL).
 fn value<T: ArrowPrimitiveType>(o: Operand<'_, T>, i: usize) -> Option<T::Native> {
     match o {

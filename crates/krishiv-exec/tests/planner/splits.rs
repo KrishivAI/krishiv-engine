@@ -50,6 +50,7 @@ impl TableProviderResolver for Stub {
 fn scan_plan(table: Arc<dyn TableProvider>, nullable: bool) -> (PhysicalPlan, Arc<Stub>) {
     let scan = Scan {
         variant_requests: Vec::new(),
+        approx_nearest: None,
         source: ReadSource::Table {
             time_travel: None,
             name: vec![
@@ -69,6 +70,7 @@ fn scan_plan(table: Arc<dyn TableProvider>, nullable: bool) -> (PhysicalPlan, Ar
     };
     let node = PhysNode::Scan(ScanNode {
         decided: None,
+        vector_top_k: None,
         id: ScanId(1),
         scan,
         projection: vec![ColumnPath::new("id")],

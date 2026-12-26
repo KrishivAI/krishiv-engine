@@ -318,6 +318,7 @@ fn two_tasks_write_disjoint_files_named_by_partition() {
     for partition in [0_u32, 1_u32] {
         let scan = krishiv_plan::Scan {
             variant_requests: Vec::new(),
+            approx_nearest: None,
             source: krishiv_plan::ReadSource::Table {
                 time_travel: None,
                 name: vec![
@@ -337,6 +338,7 @@ fn two_tasks_write_disjoint_files_named_by_partition() {
         };
         let node = PhysNode::Scan(krishiv_exec::physical::ScanNode {
             decided: None,
+            vector_top_k: None,
             id: krishiv_exec::physical::ScanId(1),
             scan,
             projection: vec![krishiv_io::ColumnPath::new("id")],
@@ -511,6 +513,7 @@ fn a_retried_attempt_leaves_no_orphan_after_commit() {
     let run_attempt = |attempt: u32| {
         let scan = krishiv_plan::Scan {
             variant_requests: Vec::new(),
+            approx_nearest: None,
             source: krishiv_plan::ReadSource::Table {
                 time_travel: None,
                 name: vec![
@@ -530,6 +533,7 @@ fn a_retried_attempt_leaves_no_orphan_after_commit() {
         };
         let node = PhysNode::Scan(krishiv_exec::physical::ScanNode {
             decided: None,
+            vector_top_k: None,
             id: krishiv_exec::physical::ScanId(1),
             scan,
             projection: vec![krishiv_io::ColumnPath::new("id")],
@@ -721,6 +725,7 @@ fn empty_partitions_write_no_file_except_partition_zero_commits_one() {
     let run_partition = |partition: u32| {
         let scan = krishiv_plan::Scan {
             variant_requests: Vec::new(),
+            approx_nearest: None,
             source: krishiv_plan::ReadSource::Table {
                 time_travel: None,
                 name: vec![
@@ -740,6 +745,7 @@ fn empty_partitions_write_no_file_except_partition_zero_commits_one() {
         };
         let node = PhysNode::Scan(krishiv_exec::physical::ScanNode {
             decided: None,
+            vector_top_k: None,
             id: krishiv_exec::physical::ScanId(1),
             scan,
             projection: vec![krishiv_io::ColumnPath::new("id")],

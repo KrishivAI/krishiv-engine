@@ -708,9 +708,11 @@ mod tests {
     fn scan_of(path: &str) -> PhysNode {
         PhysNode::Scan(ScanNode {
             decided: None,
+            vector_top_k: None,
             id: ScanId(0),
             scan: Scan {
                 variant_requests: Vec::new(),
+                approx_nearest: None,
                 source: files(path),
                 output: Vec::new(),
                 version: None,

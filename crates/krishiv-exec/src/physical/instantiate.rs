@@ -88,6 +88,7 @@ mod reads;
 mod table_write;
 mod union;
 mod variant;
+mod vector_topk;
 pub(crate) use aggregate::{aggregate_node, aggregate_spec};
 pub(crate) use detached::{Detached, LoopRun};
 mod aggregate;
@@ -1459,6 +1460,7 @@ impl Instantiation<'_> {
             self.stages.insert(s.id, dynamic.clone());
         }
         variant::check_scan(s, factory.as_ref())?;
+        vector_topk::check(s, factory.as_ref(), &filters)?;
         let source = factory.build(ScanPushdowns {
             projection: crate::operators::named_projection(&table, &s.projection),
             filters,
@@ -1468,6 +1470,7 @@ impl Instantiation<'_> {
             metadata: crate::operators::scan_metadata(&s.scan),
             sorted_bounds: self.sorted_scans.remove(&s.id),
             variant_requests: s.scan.variant_requests.clone(),
+            vector_top_k: s.vector_top_k.as_deref().cloned(),
             ..ScanPushdowns::default()
         })?;
         Ok(Built {

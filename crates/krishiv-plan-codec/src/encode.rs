@@ -803,6 +803,7 @@ impl Encoder {
             output,
             version,
             variant_requests,
+            approx_nearest: _,
         } = table;
         if !variant_requests.is_empty() {
             return Err(CodecError::Unsupported(
@@ -884,7 +885,8 @@ impl Encoder {
             source,
             output,
             version,
-            variant_requests,
+            variant_requests: _,
+            approx_nearest: _,
         } = &node.scan;
         let filter = node
             .filter
@@ -914,10 +916,8 @@ impl Encoder {
                 .collect(),
             row_stage: Some(row_stage(&node.row_stage)),
             row_id: node.row_id,
-            variant_requests: variant_requests
-                .iter()
-                .map(|r| crate::encode_variant::variant_request(r, &self.nested))
-                .collect::<Result<_>>()?,
+            variant_requests: crate::encode_variant::of_scan(node, &self.nested)?,
+            vector_top_k: crate::encode_vector_topk::of_scan(node)?,
         })
     }
 

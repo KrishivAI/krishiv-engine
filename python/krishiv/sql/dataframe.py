@@ -1800,8 +1800,12 @@ class DataFrame:
         -----
         A hint the engine cannot follow (an unknown hint, a hint naming no relation, or a
         partitioning hint other than one partition, which only shapes a write) comes back as
-        a warning, as Spark logs it; the rows never change. Use ``explain`` to see the
-        recorded hint.
+        a warning, as Spark logs it. Use ``explain`` to see the recorded hint.
+
+        No hint changes the rows, except Krishiv's ``approx_nearest``: with it, a
+        nearest-neighbour query (``ORDER BY`` a vector distance with a limit) over a table
+        with a vector index may return approximate neighbours. An optional parameter is the
+        wanted recall, above 0 and at most 1, for example ``df.hint("approx_nearest", 0.95)``.
         """
         params: Sequence[Any] = (
             parameters[0] if len(parameters) == 1 and isinstance(parameters[0], list) else parameters

@@ -92,6 +92,7 @@ fn plan_once(
             .map(|s| &mut s.plan)
             .chain(std::iter::once(&mut planned.node)),
     );
+    planner.warn_unused_approx(&planned.node, &shared);
     let plan = PhysicalPlan::new(
         planned.node,
         planned.schema,

@@ -41,6 +41,7 @@ fn scan_of(format: &str) -> Arc<LogicalPlan> {
         output: vec![v(), k()],
         version: None,
         variant_requests: Vec::new(),
+        approx_nearest: None,
     })))
 }
 
@@ -324,6 +325,7 @@ fn a_table_scan_is_rewritten_when_its_provider_reads_requests() {
         output: vec![v(), k()],
         version: None,
         variant_requests: Vec::new(),
+        approx_nearest: None,
     })));
     let a = get("variant_get", "$.a", DataType::Integer);
     let root = project(table, vec![alias(a, 10, "a", DataType::Integer)]);
@@ -483,6 +485,7 @@ fn nested_scan() -> Arc<LogicalPlan> {
         output: vec![s_col(DataType::Variant), k()],
         version: None,
         variant_requests: Vec::new(),
+        approx_nearest: None,
     }))
 }
 
@@ -616,6 +619,7 @@ fn exists(correlated: bool) -> Arc<Expr> {
         output: vec![j.clone()],
         version: None,
         variant_requests: Vec::new(),
+        approx_nearest: None,
     }));
     let read = if correlated {
         let mut outer = get("try_variant_get", "$.b", DataType::Integer);

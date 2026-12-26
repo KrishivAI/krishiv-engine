@@ -18,7 +18,7 @@ pub use generator::{GeneratorKind, generator_arg};
 mod source;
 pub(crate) use source::GENERATED_METADATA_KEY;
 pub use source::{
-    ReadSource, Scan, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption,
+    ApproxNearest, ReadSource, Scan, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption,
     without_generated_marker,
 };
 

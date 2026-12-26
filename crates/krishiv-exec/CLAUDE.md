@@ -79,6 +79,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/rows/norm_key.rs` `norm v1`: the IVM state key's lookup prefix in Krishiv's own prefix-free
 - `src/window/mod.rs` window operator and plan types
 - `src/operators/file_scan.rs` and `file_write.rs` file scan and write operators over `krishiv-io`
+- `operators/vector_topk.rs` `VectorTopK`: a scan's nearest-neighbour request, answered per source by `vector_top_k`; planned by `planner/vector_topk.rs`
 - `src/planner/write.rs` `WriteMode`, `WriteRequest` and `TableCapabilities`
 - `src/python_udtf.rs` the UDTF call data a relation call carries and the `analyze` seam
 - `src/python_relation.rs` the Python relation seam

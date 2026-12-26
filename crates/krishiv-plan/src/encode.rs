@@ -80,11 +80,12 @@ use crate::{
     YearMonthField,
 };
 
+mod approx_nearest;
 mod time_travel;
 mod variant;
 
 /// The version of the canonical encoding layout.
-pub const ENCODING_VERSION: u16 = 16;
+pub const ENCODING_VERSION: u16 = 17;
 
 /// The tag that starts a plan node's encoding: one per node kind, never
 /// reused (`plan_tags_are_unique`). A new kind takes the next number; a
@@ -902,6 +903,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 output,
                 version,
                 variant_requests,
+                approx_nearest,
             }) => {
                 self.source(source);
                 self.len(output.len());
@@ -913,7 +915,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                         self.i64(v.0);
                     }
                 }
-                self.variant_requests(variant_requests);
+                self.scan_requests(variant_requests, *approx_nearest);
             }
             PlanNode::Project { exprs, .. } => {
                 self.exprs(exprs);

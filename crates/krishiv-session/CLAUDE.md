@@ -16,7 +16,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
 - Paths are relative to this crate
 - `src/lib.rs` public entry and re-exports; `public-api.txt` the reviewed public surface
-- `src/session.rs` `Session` and the query pipeline entry
+- `src/session.rs` `Session` and the query pipeline entry; `session/run_query.rs` runs a planned query (admission, submit, the result stream)
 - `src/pipelines.rs` declarative pipelines: `Session::pipelines`, the `deploy` / `run` requests and plans
 - `tests/it.rs` the one integration-test binary
 - `src/runtime.rs` `EngineRuntime`: what one process shares — executor, memory root, spill directory
@@ -37,7 +37,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/function_commands.rs` `DROP [TEMPORARY] FUNCTION` and `REFRESH FUNCTION` with Spark's refusals
 - `src/catalog.rs` session catalog
 - `src/delta.rs` Delta tables in the session: `spark.read.format("delta").load(p)`, `` delta.`p` ``
-- `src/lance.rs` (feature `lance`, off by default) Lance tables read by path: `spark.read.format("lance").load(p)`; `lance/reads.rs` opens them before planning
+- `src/lance.rs` (feature `lance`, off by default) Lance tables read by path: `spark.read.format("lance").load(p)`; `lance/reads.rs` opens them before planning; `lance/vector_search.rs` rewrites `VECTOR_SEARCH(...)` into a read with a top-k, `lance/text_search.rs` `SEARCH(...)` and `HYBRID_SEARCH(...)` into scans that score by BM25
 - `src/table_commands/lance_index.rs` `SHOW INDEXES` and `ALTER TABLE .. CREATE | DROP | OPTIMIZE INDEX` on Lance tables, refused by name on every other table
 - `src/table_root.rs` what the Delta and Lance reads share: the folder a read names, its query key and refusals
 - `src/carrier.rs` decimals and calendar intervals at the session's edges

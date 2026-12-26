@@ -85,6 +85,7 @@ mod tests {
         };
         Plan::new(PlanNode::Scan(Scan {
             variant_requests: Vec::new(),
+            approx_nearest: None,
             source,
             output: Vec::new(),
             version: None,

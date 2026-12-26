@@ -208,6 +208,7 @@ registry! {
     (variant_explode, VariantExplode, POST_MIGRATION_READER_VERSION, Semantic, "The `variant_explode` generator (and `variant_explode_outer`): the fields of a variant object or the elements of a variant array."),
     (variant_scan_request, VariantScanRequest, POST_MIGRATION_READER_VERSION, Semantic, "Variant extractions pushed into a scan (`ScanNode.variant_requests`, design 0.4-VS1 §3): the scan returns each named variant column as the struct of its extracted fields; a reader without it would return the variant itself, a different column type."),
     (variant_type, VariantType, POST_MIGRATION_READER_VERSION, Semantic, "The `VARIANT` type (Parquet Variant v1 values, unshredded in memory)."),
+    (vector_top_k, VectorTopK, POST_MIGRATION_READER_VERSION, Optimization, "The top-k by vector distance asked of a scan (`ScanNode.vector_top_k`, ADR 0047): the table's vector index returns candidate rows and the plan above ranks them exactly; without it the scan returns every row."),
     (window, Window, 4, Semantic, "The `Window` node and its functions."),
     (window_counter_diff, WindowCounterDiff, POST_MIGRATION_READER_VERSION, Semantic, "The window function `counter_diff` (Spark 4.3): the increase of a cumulative counter between rows, with an optional start time that marks resets."),
     (window_frame_offsets, WindowFrameOffsets, POST_MIGRATION_READER_VERSION, Semantic, "`ROWS` window frame bounds at an offset from the current row (`n PRECEDING`, `n FOLLOWING`)."),
@@ -325,6 +326,8 @@ pub enum Construct<'a> {
     SparkDppFilter,
     /// Variant extractions pushed into a scan (`Scan::variant_requests`).
     VariantScanRequest,
+    /// A top-k by vector distance asked of a scan (`ScanNode::vector_top_k`).
+    VectorTopK,
     /// A Python UDF's eval type (of a call or a relation node's UDF).
     PythonEvalType(krishiv_plan::PythonEvalType),
 }
@@ -449,6 +452,9 @@ fn visit_scan<'a>(scan: &'a krishiv_exec::physical::ScanNode, f: &mut impl FnMut
     }
     if !scan.scan.variant_requests.is_empty() {
         f(Construct::VariantScanRequest);
+    }
+    if scan.vector_top_k.is_some() {
+        f(Construct::VectorTopK);
     }
 }
 
@@ -705,6 +711,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::DistinctMapOrder => Some(Feature::DistinctMapOrder),
         Construct::SparkDppFilter => Some(Feature::SparkDppFilter),
         Construct::VariantScanRequest => Some(Feature::VariantScanRequest),
+        Construct::VectorTopK => Some(Feature::VectorTopK),
         // The scalar kinds came with `python_udf`; every other kind is newer.
         Construct::PythonEvalType(t) => (!t.is_scalar()).then_some(Feature::PythonUdfRelations),
         Construct::Generator(kind) => match kind {

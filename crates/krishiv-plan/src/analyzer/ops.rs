@@ -192,6 +192,7 @@ impl Resolver<'_> {
         };
         let node = PlanNode::Scan(Scan {
             variant_requests: Vec::new(),
+            approx_nearest: None,
             source: ReadSource::Table {
                 time_travel,
                 name: parts,
@@ -260,6 +261,7 @@ impl Resolver<'_> {
             .collect();
         let node = PlanNode::Scan(Scan {
             variant_requests: Vec::new(),
+            approx_nearest: None,
             source: bound.read.clone(),
             output: out.iter().map(|a| a.col.clone()).collect(),
             version: None,
@@ -297,6 +299,7 @@ impl Resolver<'_> {
             output: out.iter().map(|a| a.col.clone()).collect(),
             version: None,
             variant_requests: Vec::new(),
+            approx_nearest: None,
         });
         self.make(p.origin, node, out, &[])
     }
@@ -326,6 +329,7 @@ impl Resolver<'_> {
         }
         let node = PlanNode::Scan(Scan {
             variant_requests: Vec::new(),
+            approx_nearest: None,
             source: ReadSource::Local(l.clone()),
             output: out.iter().map(|a| a.col.clone()).collect(),
             version: None,

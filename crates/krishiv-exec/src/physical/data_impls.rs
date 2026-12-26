@@ -3,7 +3,9 @@
 
 use super::data::plan_data;
 use super::*;
-use crate::operators::{BoundScanId, DecidedScan};
+use crate::operators::{
+    ApproxOptions, BoundScanId, DecidedScan, RankOrder, VectorMetric, VectorTopK,
+};
 
 plan_data!(tuple ScanId(id));
 plan_data!(tuple BoundScanId(id));
@@ -168,7 +170,22 @@ plan_data!(struct WritePlan {
     bucket
 });
 plan_data!(struct BucketWrite { column, sort_by });
-plan_data!(struct ScanNode { id, scan, projection, filter, runtime_filters, row_stage, row_id, decided });
+plan_data!(struct ScanNode { id, scan, projection, filter, runtime_filters, row_stage, row_id, decided, vector_top_k });
+plan_data!(struct VectorTopK { column, query, metric, order, k, nulls_first, profile, approximate });
+plan_data!(
+    enum VectorMetric {
+        L2,
+        Cosine,
+        InnerProduct,
+    }
+);
+plan_data!(
+    enum RankOrder {
+        Smallest,
+        Greatest,
+    }
+);
+plan_data!(struct ApproxOptions { target_recall });
 plan_data!(
     enum FetchSlot {
         Input(index),

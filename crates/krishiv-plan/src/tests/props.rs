@@ -505,6 +505,12 @@ impl Gen<'_> {
             },
             2 => PlanNode::Scan(Scan {
                 variant_requests: Vec::new(),
+                approx_nearest: match self.pick(4) {
+                    0 => None,
+                    1 => Some(crate::ApproxNearest::default()),
+                    2 => crate::ApproxNearest::with_recall(0.5),
+                    _ => crate::ApproxNearest::with_recall(1.0),
+                },
                 source: self.source(),
                 output: self.many(0, 2, Gen::bound),
                 version: self.flag().then(|| TableVersion(i64::from(self.pick(9)))),
@@ -1467,10 +1473,20 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             output,
             version,
             variant_requests,
+            approx_nearest,
         }) => {
             site!(
                 w,
                 *version = Some(TableVersion(version.map_or(0, |v| v.0 + 1)))
+            );
+            site!(
+                w,
+                *approx_nearest = match approx_nearest {
+                    None => Some(crate::ApproxNearest::default()),
+                    // Always a different recall, so the hash must see it.
+                    Some(a) if a.recall() == Some(0.5) => crate::ApproxNearest::with_recall(1.0),
+                    Some(_) => crate::ApproxNearest::with_recall(0.5),
+                }
             );
             site!(
                 w,

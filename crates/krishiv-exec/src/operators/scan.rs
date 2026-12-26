@@ -169,6 +169,11 @@ pub struct ScanPushdowns {
     /// is returned as the struct of its fields. Only for a scan that
     /// [`supports_variant_requests`](ScanPushdown::supports_variant_requests).
     pub variant_requests: Vec<krishiv_io::VariantRequest>,
+    /// The query's top-k by vector distance (ADR 0047): the scan returns
+    /// the candidate rows it promised in
+    /// [`vector_top_k`](ScanPushdown::vector_top_k) for this request, with
+    /// these filters applied first.
+    pub vector_top_k: Option<super::VectorTopK>,
 }
 
 /// The rows of one file [`ScanPushdown::take`] reads.
@@ -221,6 +226,20 @@ pub trait ScanPushdown: Send + Sync {
     /// default is false: the scan would return the variant itself.
     fn supports_variant_requests(&self) -> bool {
         false
+    }
+    /// How far the scan can serve `request` over the rows that pass
+    /// `filters` (each one the scan honours exactly). A scan that applies
+    /// a filter after its index search must answer for the filtered rows.
+    /// The answer must be the same on every worker, and the same when
+    /// [`ScanPushdowns::vector_top_k`] is built. The default is
+    /// [`Unsupported`](super::VectorTopKSupport::Unsupported).
+    fn vector_top_k(
+        &self,
+        request: &super::VectorTopK,
+        filters: &[PushedFilter],
+    ) -> super::VectorTopKSupport {
+        let _ = (request, filters);
+        super::VectorTopKSupport::Unsupported
     }
     /// The source reading `pushdowns`.
     ///

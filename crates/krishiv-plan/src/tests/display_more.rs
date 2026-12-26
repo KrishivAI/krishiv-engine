@@ -58,6 +58,7 @@ fn every_relation_prints_its_fields() {
         (
             PlanNode::Scan(Scan {
                 variant_requests: Vec::new(),
+                approx_nearest: None,
                 source: crate::ReadSource::Table {
                     time_travel: None,
                     name: vec!["db".to_owned(), "t".to_owned()],

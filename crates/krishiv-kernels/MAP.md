@@ -102,6 +102,10 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `sin`/`cos`/`tan`/`ln`/`log10` differ in the last bit (the JVM's intrinsics are not fdlibm); `tests/math_differential.rs` in
   `krishiv-testkit` holds that bound.
 - `float_sum` (P4-T049, ADR 0017 update 2026-10-17 item 1): FP SUM/AVG accumulators for weighted (incremental) inputs, not the batch path. `ExactSum`: fixed-point superaccumulator (36 signed 128-bit limbs of 64 bits, bit 0 = 2^-1074, normalised on read/merge), weighted NaN/+Inf/-Inf counts, any `i64` weight, one round-to-nearest-even read (an exact zero is `+0.0`, as Spark's `0.0 + x`); `CompensatedSum`: Neumaier for insert-only inputs (refuses weight <= 0); `SumStrategy::for_input` picks from the plan, `float_aggregate_class` names the linear (SUM/AVG) and recompute (VAR/STDDEV/moments) aggregates. Oracle in the tests: Shewchuk partials with `math.fsum` rounding.
+- `bm25` (`design/lance.md` section 8): the Okapi BM25 score of a text match over plain numbers, for every full-text index
+  (Lance, the AI index). `idf` is `ln(1 + (n - df + 0.5) / (df + 0.5))`, never negative. A loop builds one `Bm25Term` per query term and
+  calls `score(term_freq, doc_len)` per document; `max_score` bounds it for top-k skipping. No NULLs, no Lance types, not Spark-observable.
+  Contradictory or missing statistics give a finite score, never NaN; `Bm25Params::new` refuses constants out of range.
 - `binary_style`: `spark.sql.binaryOutputStyle` printing (`write`/`render`) and Spark 4.1+'s `getBinaryParser` read-back (`parse`: lenient Java decoders, `None` is a miss; source-derived, no Spark run yet).
 - `string/collation_key.rs` (ADR 0043): the collation key of a string (`UTF8_LCASE` is Spark's `lowerCaseCodePoints`, checked for every code point
   against `tests/fixtures/spark-4.2.0/collation-lowercase.json`; `_RTRIM` drops trailing `U+0020`) and of nested values; a type that does not

@@ -859,6 +859,11 @@ pub struct ScanNode {
     /// The scan's decision, when it decides once (a Python data source): the plan holds the id of the
     /// bound scan in the query's resolver, never the scan.
     pub decided: Option<Box<crate::operators::DecidedScan>>,
+    /// The top-k by vector distance the plan above keeps (ADR 0047): the
+    /// scan returns its candidates only. With
+    /// [`approximate`](crate::operators::VectorTopK::approximate) unset the
+    /// source promised a superset; instantiation checks it still does.
+    pub vector_top_k: Option<Box<crate::operators::VectorTopK>>,
 }
 
 /// A range source: `range(start, end, step, numSlices)` (Spark's `Range`).

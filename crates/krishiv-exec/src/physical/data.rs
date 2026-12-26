@@ -108,6 +108,7 @@ value_types!(
     i32,
     i64,
     i128,
+    f32,
     f64,
     str,
     String,
@@ -130,6 +131,7 @@ value_types!(
     krishiv_io::ColumnPath,
     krishiv_io::FilterId,
     krishiv_io::KeyFilterOptions,
+    krishiv_kernels::SparkVersion,
     // Write-plan option values (references only on the wire; inline
     // secrets are refused at encode time).
     krishiv_common::secret::OptionValue,

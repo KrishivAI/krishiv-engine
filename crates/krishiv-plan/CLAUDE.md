@@ -25,6 +25,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/encode.rs` canonical encoding and `StructuralHash`
 - `src/walk.rs` child mapping and tree rewrites
 - `src/analyzer/mod.rs` analyzer entry; `src/analyzer/bind.rs` Bind stage
+- `src/analyzer/hints.rs` hint resolution; `src/analyzer/hints/approx_nearest.rs` `APPROX_NEAREST(<table>[, recall])`
 - `src/analyzer/windows.rs` window binding and extraction into `Window` relations
 - `src/analyzer/repartition.rs` `DISTRIBUTE BY`
 - `src/analyzer/python_relations.rs` resolves `MapPartitions`, `GroupMap`, `CoGroupMap` built over unresolved inputs

@@ -1636,6 +1636,10 @@ pub(crate) struct StoredViews<'a> {
     /// function's frozen path or namespace as [`Self::qualify`] qualifies them for a body, never
     /// through the reader's session (review r7 R7-1; Spark v4.2.0 `Analyzer.scala` lines 260-270).
     pub(crate) stored_body: bool,
+    /// The declared catalogs, whose `lance_match`, `lance_match_phrase` and `lance_multi_match` a
+    /// view may call; none inside a function's body.
+    #[cfg(feature = "lance")]
+    pub(crate) search_catalogs: &'a [String],
 }
 
 /// See [`StoredViews::qualify`]: the expression, the namespace it was written in, the path frozen with it and

@@ -94,6 +94,72 @@ fn scalar_methods_take_ordered_columns_and_their_size() {
 }
 
 #[test]
+fn full_text_defaults_are_lances() {
+    let IndexSpec::FullText(spec) = parse("fts", "txt", &[]) else {
+        panic!("not a full-text index");
+    };
+    assert_eq!(
+        spec,
+        FullTextSpec {
+            tokenizer: Tokenizer::Simple,
+            language: "English",
+            with_position: false,
+            max_token_length: 40,
+            lower_case: true,
+            stem: true,
+            remove_stop_words: true,
+            ascii_folding: true,
+            block_size: 128,
+        }
+    );
+}
+
+#[test]
+fn full_text_options_are_checked() {
+    let ngram = [
+        ("base_tokenizer", "ngram"),
+        ("min_ngram_length", "4"),
+        ("prefix_only", "true"),
+        ("language", "german"),
+    ];
+    let IndexSpec::FullText(spec) = parse("fts", "txt", &ngram) else {
+        panic!("not a full-text index");
+    };
+    let tokenizer = Tokenizer::Ngram {
+        min: 4,
+        max: 4,
+        prefix_only: true,
+    };
+    assert_eq!((spec.tokenizer, spec.language), (tokenizer, "German"));
+
+    for (options, text) in [
+        (&[("base_tokenizer", "jieba")][..], "expected simple"),
+        (&[("language", "Klingon")], "expected one of Arabic"),
+        (&[("block_size", "64")], "expected 128 or 256"),
+        (&[("stem", "maybe")], "stem"),
+        // Only the ngram tokenizer has it.
+        (&[("min_ngram_length", "2")], "no such option"),
+        (
+            &[
+                ("base_tokenizer", "ngram"),
+                ("min_ngram_length", "5"),
+                ("max_ngram_length", "4"),
+            ],
+            "at least min_ngram_length",
+        ),
+        (
+            &[("base_tokenizer", "ngram"), ("with_position", "true")],
+            "no positions",
+        ),
+    ] {
+        refused_with("fts", "txt", options, text);
+    }
+    for column in ["id", "s.t", "json"] {
+        refused_with("fts", column, &[], "top-level string column");
+    }
+}
+
+#[test]
 fn vector_methods_name_the_graph_and_the_codes() {
     let of = |method: &str| match parse(method, "v", &[]) {
         IndexSpec::Vector(spec) => (spec.graph.is_some(), spec.codes),
