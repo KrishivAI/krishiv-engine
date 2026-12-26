@@ -163,7 +163,15 @@ mod local {
                 // Not empty, gone, or a file: only a file goes here, and a directory's refusal is
                 // the `false` it already was.
                 Ok(false) if origin == Origin::Inventory => {
-                    Ok(listing.store.remove_file(&location).await.unwrap_or(false))
+                    match listing.store.remove_file(&location).await {
+                        // A runtime shutting down is an error of the run, not a refusal.
+                        Err(object_store::Error::Generic { store, source })
+                            if source.is::<tokio::task::JoinError>() =>
+                        {
+                            Err(object_store::Error::Generic { store, source })
+                        }
+                        other => Ok(other.unwrap_or(false)),
+                    }
                 }
                 other => other,
             }
