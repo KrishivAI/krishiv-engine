@@ -299,40 +299,49 @@ fn declared_tables_are_read_only_by_default() {
 
 #[test]
 fn create_table_sends_not_null_as_required_iceberg_fields() {
-    let server = serve(|seen| {
-        if seen.target.starts_with("/v1/config") {
-            Reply::Json(200, r#"{"defaults":{},"overrides":{}}"#.to_owned())
-        } else if seen.method == "POST" {
-            Reply::Json(400, "{}".to_owned())
-        } else {
-            Reply::Json(404, "{}".to_owned())
-        }
-    });
-    let s = super::read_tests::session_with(
-        DeclMode::Embedded,
-        &[
-            ("krishiv.catalog.lake.type", "iceberg-rest"),
-            ("krishiv.catalog.lake.uri", server.base.as_str()),
-            ("krishiv.catalog.lake.storage", "allowed-prefixes"),
-            ("krishiv.catalog.lake.option.write", "true"),
-        ],
-        &[],
-    );
-    let sql = "CREATE TABLE lake.db.t (a INT NOT NULL, b INT) USING iceberg";
-    let outcome = futures::executor::block_on(async { s.sql(sql).await?.collect().await });
-    assert!(outcome.is_err(), "the server refuses the create");
-    let body = server
-        .seen()
-        .into_iter()
-        .find(|r| r.method == "POST" && r.target.ends_with("/tables"))
-        .map(|r| r.body)
-        .expect("a createTable request");
-    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let required: Vec<&serde_json::Value> = body["schema"]["fields"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| &f["required"])
-        .collect();
-    assert_eq!(required, [true, false]);
+    // The catalog is an Iceberg one, so `NOT NULL` is kept with or without `USING iceberg`.
+    for using in [" USING iceberg", ""] {
+        let server = serve(|seen| {
+            if seen.target.starts_with("/v1/config") {
+                Reply::Json(200, r#"{"defaults":{},"overrides":{}}"#.to_owned())
+            } else if seen.method == "POST" {
+                Reply::Json(400, "{}".to_owned())
+            } else {
+                Reply::Json(404, "{}".to_owned())
+            }
+        });
+        let s = super::read_tests::session_with(
+            DeclMode::Embedded,
+            &[
+                ("krishiv.catalog.lake.type", "iceberg-rest"),
+                ("krishiv.catalog.lake.uri", server.base.as_str()),
+                ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+                ("krishiv.catalog.lake.option.write", "true"),
+            ],
+            &[],
+        );
+        let sql = format!(
+            "CREATE TABLE lake.db.t (a INT NOT NULL, b INT, s STRUCT<y: INT NOT NULL, z: INT>){using}"
+        );
+        let outcome = futures::executor::block_on(async { s.sql(&sql).await?.collect().await });
+        assert!(outcome.is_err(), "the server refuses the create");
+        let body = server
+            .seen()
+            .into_iter()
+            .find(|r| r.method == "POST" && r.target.ends_with("/tables"))
+            .map(|r| r.body)
+            .expect("a createTable request");
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let required = |fields: &serde_json::Value| -> Vec<serde_json::Value> {
+            let fields = fields.as_array().unwrap();
+            fields.iter().map(|f| f["required"].clone()).collect()
+        };
+        let fields = &body["schema"]["fields"];
+        assert_eq!(required(fields), [true, false, false], "{sql}");
+        assert_eq!(
+            required(&fields[2]["type"]["fields"]),
+            [true, false],
+            "{sql}"
+        );
+    }
 }

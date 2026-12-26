@@ -192,7 +192,7 @@ impl Session {
             return Err(unsupported("partition column types in CREATE TABLE"));
         }
         // Registering a Delta table writes no `_delta_log`, so a later read or write of it would fail: refused until
-        // the initial commit is written (Spark's DeltaCatalog does). File sources drop NOT NULL, as Spark does.
+        // the initial commit is written (Spark's DeltaCatalog does). The catalog decides about NOT NULL below.
         let provider = match &t.using {
             Some(using) => using
                 .parts
@@ -208,8 +208,9 @@ impl Session {
                 "CREATE TABLE USING delta in a declared catalog (the Delta log is not written yet)",
             ));
         }
-        // Iceberg keeps `NOT NULL` at every level (a V2 catalog); file sources drop it.
-        let iceberg = provider.eq_ignore_ascii_case("iceberg");
+        // An Iceberg catalog (V2) keeps `NOT NULL` at every level, whatever `USING` says; a catalog of file-source
+        // tables drops it, as Spark does.
+        let keeps_not_null = write.keeps_not_null()?;
         let not_null = t.elements.iter().filter_map(|e| match e {
             TableElement::Column(def) => Some(def.not_null),
             _ => None,
@@ -224,12 +225,12 @@ impl Session {
             columns.push(TableColumn {
                 name: c.name,
                 // A file source's schema is nullable at every level, as Spark's `asNullable` makes it.
-                data_type: if iceberg {
+                data_type: if keeps_not_null {
                     c.data_type
                 } else {
                     c.data_type.as_nullable()
                 },
-                nullable: !(iceberg && not_null),
+                nullable: !(keeps_not_null && not_null),
                 char_varchar: c.char_varchar,
             });
         }

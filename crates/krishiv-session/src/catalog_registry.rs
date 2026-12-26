@@ -351,6 +351,11 @@ pub trait CallerSoftDelete: Send + Sync {
 /// [`CatalogWrite`] a caller-aware catalog offers. `alter_table` and `rename_table` are not here: the
 /// declared catalog refuses them by name.
 pub trait CallerWrite: Send + Sync {
+    /// Whether tables created here keep `NOT NULL` whatever `USING` says
+    /// ([`CatalogWrite::keeps_not_null`]).
+    fn keeps_not_null(&self) -> bool {
+        false
+    }
     /// As [`CatalogWrite::create_namespace`], for `caller`.
     fn create_namespace<'a>(
         &'a self,
@@ -1078,6 +1083,14 @@ impl DeclaredCatalog {
 }
 
 impl CatalogWrite for DeclaredCatalog {
+    fn keeps_not_null(&self) -> Result<bool, KrishivError> {
+        Ok(self
+            .0
+            .catalog()?
+            .as_write()
+            .is_some_and(CallerWrite::keeps_not_null))
+    }
+
     fn create_namespace<'a>(
         &'a self,
         namespace: &'a [String],

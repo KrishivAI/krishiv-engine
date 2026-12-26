@@ -93,6 +93,10 @@ fn properties(info: NamespaceInfo) -> BTreeMap<String, String> {
 }
 
 impl CallerWrite for RestCatalog {
+    fn keeps_not_null(&self) -> bool {
+        true
+    }
+
     fn create_namespace<'a>(
         &'a self,
         caller: &'a CatalogCaller,
