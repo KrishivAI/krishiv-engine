@@ -262,6 +262,20 @@ fn bloom_memory_tier_defaults_on_and_parses() {
 }
 
 #[test]
+fn the_coordinator_folder_has_no_default_and_only_the_start_can_set_it() {
+    let mut c = Config::new();
+    assert_eq!(c.get(&COORDINATOR_DIR), None);
+    c.set("krishiv.coordinator.dir", "/var/lib/krishiv/coordinator")
+        .unwrap();
+    assert_eq!(
+        c.get(&COORDINATOR_DIR).and_then(ConfigValue::as_str),
+        Some("/var/lib/krishiv/coordinator")
+    );
+    assert_eq!(COORDINATOR_DIR.settable_by, SettableBy::Startup);
+    assert_eq!(COORDINATOR_DIR.scope, Scope::Cluster);
+}
+
+#[test]
 fn the_server_role_defaults_to_standalone_and_takes_only_its_three_values() {
     let role = |c: &Config| {
         c.get(&SERVER_ROLE)

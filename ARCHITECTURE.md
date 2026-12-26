@@ -63,7 +63,7 @@ holds that crate's invariants, and the module docs (`//!`) at the top of the nam
 | L2 | `krishiv-kernels`, `krishiv-functions` (registry and bindings), `krishiv-io` (formats, scan, runtime filters) |
 | L3 | `krishiv-sql`, `krishiv-plan`, `krishiv-optimizer` |
 | L4 | `krishiv-exec`, `krishiv-plan-codec`, `krishiv-state`, `krishiv-stream` |
-| L5 | `krishiv-session`, `krishiv-udf-pool` (the server's sandboxed Python UDF worker processes), `krishiv-shuffle`, `krishiv-scheduler`, `krishiv-connectors-{kafka,iceberg,delta,cdc}` |
+| L5 | `krishiv-session`, `krishiv-udf-pool` (the server's sandboxed Python UDF worker processes), `krishiv-metadata` (the coordinator's folder and its log), `krishiv-shuffle`, `krishiv-scheduler`, `krishiv-connectors-{kafka,iceberg,delta,cdc}` |
 | L6 | `krishiv-connect`, `krishiv-flight-sql`, `krishiv-mcp`, `krishiv-server`, `krishiv-python`, `krishiv-ui-assets` |
 | L7 | `krishiv` (facade), `krishiv-cli`, `krishiv-bench-runner`; test crates `krishiv-testkit`, `krishiv-sim` |
 
@@ -85,6 +85,7 @@ Several crates are placeholders with a short `lib.rs` and no implementation yet:
 | Error classes | `crates/krishiv-common/vendored/spark-error-conditions.json` (Spark 4.3.0), `spark-error-conditions-4.2.1.json` (vendored; the classes are their union, `ErrorClass::message_template_for(SparkRelease)` gives each release's text) and `krishiv-error-classes.json` (`KRISHIV_*`), compiled by `crates/krishiv-common/build.rs` into typed constructors |
 | Spark-version profiles | `SparkProfile` (3.5, 4.0, 4.1, 4.2) in `crates/krishiv-functions/src/signature.rs`; set with `SessionBuilder::profile`; kernel version in `crates/krishiv-kernels/src/version.rs` |
 | Plan codec and its feature flags | `crates/krishiv-plan-codec/src/features.rs` (registry, `feature_of`), `proto/krishiv/plan/v1/plan.proto`, `tools/plan-protogen/`; goldens in `crates/krishiv-plan-codec/tests/golden/` |
+| The coordinator's folder and log | `crates/krishiv-metadata/src/` (`coordinator.rs`, `start.rs`, `log/`); its records in `crates/krishiv-plan-codec/src/task/`; opened by `crates/krishiv-cli/src/coordinator_dir.rs` |
 | Memory pool, reservations, spill | `crates/krishiv-memory/src/` (`pool.rs`, `reservation.rs`, `spill.rs`, `spillfile/`); the driver side in `crates/krishiv-exec/src/driver.rs` |
 | File formats and the scan | `crates/krishiv-io/src/` (`format.rs`, `scan.rs`, `scan_gate.rs`, `parquet/`, `csv/`, `text/`, `split/`); path listing in `crates/krishiv-exec/src/files.rs` |
 | Runtime filters | produced and consumed in `crates/krishiv-io/src/runtime_filter/`; planned in `crates/krishiv-exec/src/planner/runtime_filter.rs`; operator in `crates/krishiv-exec/src/operators/runtime_filter.rs` |
@@ -130,7 +131,7 @@ Do not edit these by hand; each names its generator.
 
 | File | Generator |
 |---|---|
-| `crates/krishiv-plan-codec/src/proto/krishiv.plan.v1.pb.rs` | `tools/plan-protogen` (`--write`; CI runs `--check`) |
+| `crates/krishiv-plan-codec/src/proto/krishiv.plan.v1.pb.rs`, `crates/krishiv-plan-codec/src/task/krishiv.task.v1.pb.rs`, `crates/krishiv-metadata/src/proto/krishiv.metadata.v1.pb.rs` | `tools/plan-protogen` (`--write`; CI runs `--check`) |
 | `crates/krishiv-connect/src/proto/` | `tools/connect-protogen` |
 | `crates/krishiv-common/vendored/spark-error-conditions.json`, `spark-error-conditions-4.2.1.json` | `tests/scripts/gen_error_classes.py` |
 | `crates/krishiv-functions/vendored/spark-functions.tsv` | `tests/scripts/gen_function_registry.py` |

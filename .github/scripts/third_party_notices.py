@@ -162,7 +162,7 @@ def cargo_metadata(manifest: Path, feature_flags: list[str], target: str) -> dic
         target,
         *feature_flags,
     ]
-    out = subprocess.run(cmd, check=True, capture_output=True, text=True)
+    out = subprocess.run(cmd, check=True, capture_output=True, encoding="utf-8")
     return json.loads(out.stdout)
 
 

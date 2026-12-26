@@ -1,0 +1,25 @@
+# The elements of krishiv.task.v1 that release 0.4 stores on disk. Never add a line: a
+# new element says its class in the schema (see src/classes.rs).
+ClusterOrigin
+ClusterOrigin.How
+ClusterOrigin.How.HOW_CREATED_NEW
+ClusterOrigin.How.HOW_UNSPECIFIED
+ClusterOrigin.cluster_id
+ClusterOrigin.how
+ClusterOrigin.incarnation
+ClusterVersion
+ClusterVersion.protocol
+Envelope
+Envelope.body
+Envelope.kind
+Envelope.protocol
+Envelope.required_features
+Envelope.term
+Envelope.traceparent
+MemberId
+MemberId.node_id
+MemberId.process_start
+TermStart
+TermStart.binary_version
+TermStart.member
+TermStart.term

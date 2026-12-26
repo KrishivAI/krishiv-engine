@@ -145,6 +145,12 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_COORDINATOR_START_REFUSED" : {
+    "message" : [
+      "The server cannot use its cluster record (`krishiv.coordinator.dir`): <reason>"
+    ],
+    "sqlState" : "55000"
+  },
   "KRISHIV_DECIMAL_REMAINDER_IMPOSSIBLE" : {
     "message" : [
       "The remainder of <dividend> divided by <divisor> needs an integral quotient of more than 39 significant digits, so it cannot be computed (Spark raises `ArithmeticException: Division impossible` here in every mode)."

@@ -11,6 +11,8 @@ mod common;
 mod complete;
 #[cfg(all(feature = "server", unix))]
 mod container;
+#[cfg(feature = "server")]
+mod coordinator_dir;
 mod deadline;
 #[cfg(feature = "server")]
 mod doctor;

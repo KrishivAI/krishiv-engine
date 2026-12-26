@@ -15,6 +15,7 @@ krishiv-exec
 krishiv-connectors-iceberg
 krishiv-connectors-delta
 krishiv-plan-codec
+krishiv-metadata
 krishiv-udf-pool
 krishiv-sql
 krishiv-session

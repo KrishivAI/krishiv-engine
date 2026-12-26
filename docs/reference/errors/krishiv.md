@@ -193,6 +193,14 @@ SQLSTATE `0A000`.
 The connector <connector> cannot be used here: <reason> Connectors run only in embedded and single-process server mode.
 ~~~
 
+## KRISHIV_COORDINATOR_START_REFUSED
+
+SQLSTATE `55000`.
+
+~~~text
+The server cannot use its cluster record (`krishiv.coordinator.dir`): <reason>
+~~~
+
 ## KRISHIV_DECIMAL_REMAINDER_IMPOSSIBLE
 
 SQLSTATE `22003`.

@@ -454,6 +454,25 @@ pub static SERVER_ROLE: ConfigEntry = startup(
     None,
 );
 
+/// `krishiv.coordinator.dir`: where `krishiv server` keeps the cluster record.
+pub static COORDINATOR_DIR: ConfigEntry = ConfigEntry {
+    key: "krishiv.coordinator.dir",
+    value_type: ValueType::String,
+    default: None,
+    doc: "Folder in which `krishiv server` keeps its cluster record: the cluster's id and a log of the \
+          server's starts, which a later release opens when the server becomes a cluster. Created when it \
+          is missing. Use a local disk or a block volume that only this server mounts; a network file \
+          system is not supported. The folder must be apart from every root of \
+          `krishiv.io.local.allowedRoots` and from the spill, cache, result, history, event and \
+          checkpoint folders, or the server does not start \
+          (`KRISHIV_COORDINATOR_START_REFUSED`). Never start two servers from copies of one folder. \
+          When unset, nothing is written and the server has no cluster record.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
 /// `krishiv.workload.resourceGroups.file`.
 pub static WORKLOAD_RESOURCE_GROUPS_FILE: ConfigEntry = ConfigEntry {
     key: "krishiv.workload.resourceGroups.file",

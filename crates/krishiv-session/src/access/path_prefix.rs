@@ -244,7 +244,7 @@ fn config_list(config: &Config, entry: &krishiv_common::config::ConfigEntry) -> 
 /// # Errors
 /// `KRISHIV_INVALID_CONFIG_VALUE` naming the key for a root that is not an absolute path to
 /// an existing directory.
-pub(crate) fn allowed_roots(config: &Config) -> Result<Vec<PathBuf>, KrishivError> {
+pub fn allowed_roots(config: &Config) -> Result<Vec<PathBuf>, KrishivError> {
     config_list(config, &IO_LOCAL_ALLOWED_ROOTS)
         .into_iter()
         .map(|root| {
@@ -296,7 +296,7 @@ fn parse_object_prefix(text: &str) -> Option<ObjectPrefix> {
 
 /// `path` with the symbolic links of its longest existing prefix resolved
 /// (the rest does not exist yet, so it holds no links).
-pub(crate) fn resolve_links(path: &Path) -> Option<PathBuf> {
+pub fn resolve_links(path: &Path) -> Option<PathBuf> {
     let mut existing = path.to_path_buf();
     let mut rest = Vec::new();
     loop {
@@ -343,6 +343,11 @@ pub(crate) fn same_place(a: &Path, b: &Path) -> bool {
             _ => return false,
         }
     }
+}
+
+/// Whether one of two places is the other or lies inside it. Both must have their links resolved.
+pub fn overlap(a: &Path, b: &Path) -> bool {
+    a.ancestors().any(|p| same_place(p, b)) || b.ancestors().any(|p| same_place(p, a))
 }
 
 /// Whether `e` says the entry is not there: missing, or below a file.
