@@ -267,7 +267,7 @@ mod data {
                 });
             }
         }
-        rows.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+        rows.sort_by_key(|a| std::cmp::Reverse(a.started_at));
         rows
     }
 }
