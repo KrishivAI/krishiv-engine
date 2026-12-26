@@ -3431,6 +3431,7 @@ pub fn krishiv_session::Session::temp_table_names(&self) -> alloc::vec::Vec<allo
 pub fn krishiv_session::Session::uncache_table(&self, &str)
 impl krishiv_session::Session
 pub fn krishiv_session::Session::cancel(&self, &krishiv_session::QueryId) -> bool
+pub fn krishiv_session::Session::clone_read_only(&self) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 pub fn krishiv_session::Session::clone_session(&self) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 pub fn krishiv_session::Session::close(&self) -> usize
 pub fn krishiv_session::Session::id(&self) -> &str

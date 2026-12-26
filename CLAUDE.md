@@ -94,7 +94,7 @@ A crate depends only on crates in the same or a lower layer.
 - L3 sql, plan, optimizer
 - L4 exec, plan-codec, state, stream
 - L5 shuffle, scheduler, connectors-{kafka,iceberg,delta,cdc}
-- L6 connect, flight-sql, mcp, server, python, ui-assets
+- L6 connect, flight-sql, mcp, assistant, server, python, ui-assets
 - L7 krishiv (facade), krishiv-cli (binary `krishiv`); test infrastructure krishiv-testkit (conformance harness) and
   krishiv-sim (deterministic simulation), both `publish = false` and never depended on by product crates
 

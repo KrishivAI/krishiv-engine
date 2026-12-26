@@ -11,7 +11,9 @@
 //! Every cell that is not available carries a reason in `ROWS`; a reason on a cell that is available is an error, so
 //! the reasons stay true. The command writes `docs/reference/packaging.md` and `tests/packaging/matrix.json`;
 //! `--check` (also run by `source-guard`) fails when either differs, so a feature-list change that drops or adds a
-//! row in some artifact fails CI until the matrix (and its reasons) is regenerated.
+//! row in some artifact fails CI until the matrix (and its reasons) is regenerated. Both forms also fail when an
+//! artifact would link a crate from a git repository (the Arrow patch excepted): a release takes crates from crates.io.
+//! They fail as well when a crate for crates.io depends on one that is not, even optionally (`release_check`).
 
 #![expect(clippy::print_stdout, reason = "command output is the interface")]
 
@@ -595,6 +597,64 @@ fn count_third_party(out: &str) -> u64 {
     u64::try_from(set.len()).unwrap_or(u64::MAX)
 }
 
+/// The git repositories a shipped artifact may take crates from: the Arrow patch of the root `Cargo.toml` (ADR 0028
+/// update 2026-11-22), which goes when that patch goes.
+const GIT_SOURCES_ALLOWED: &[&str] = &["https://github.com/KrishivAI/arrow-rs"];
+
+/// The packages in `cargo tree --prefix none -f '{p}|{f}'` output that come from a git repository outside
+/// [`GIT_SOURCES_ALLOWED`]: what a release must not carry, such as Sarathi before it is on crates.io.
+fn unreleased_git_crates(out: &str) -> BTreeSet<&str> {
+    out.lines()
+        .filter_map(|l| l.split_once('|').map(|(p, _)| p.trim()))
+        .filter(|p| {
+            // A git package shows its source: `name v1.2.3 (https://host/repo?rev=abc#abc)`; a path package shows a
+            // path and a registry package nothing.
+            p.split_once(" (")
+                .map(|(_, source)| source)
+                .filter(|source| source.contains("://"))
+                .is_some_and(|source| {
+                    let repo = source.split(['?', '#', ')']).next().unwrap_or(source);
+                    !GIT_SOURCES_ALLOWED.contains(&repo.trim_end_matches(".git"))
+                })
+        })
+        .collect()
+}
+
+/// Fails when an artifact's tree has a crate from git: `artifacts` pairs a matrix column with its `cargo tree` output.
+fn check_git_crates(artifacts: &[(&str, &str)]) -> Result<(), String> {
+    let hits: Vec<String> = artifacts
+        .iter()
+        .flat_map(|(key, out)| {
+            unreleased_git_crates(out).into_iter().map(move |package| {
+                format!(
+                    "{key}: links {package} from git; a shipped artifact takes its crates from crates.io"
+                )
+            })
+        })
+        .collect();
+    if hits.is_empty() {
+        Ok(())
+    } else {
+        Err(hits.join("\n"))
+    }
+}
+
+/// Fails when a crate for crates.io depends on one of ours that is not, such as `krishiv-assistant` while it needs a
+/// crate from git. `cargo tree` leaves an optional dependency out, so this reads the manifests.
+fn check_unlisted_dependencies(root: &Path) -> Result<(), String> {
+    let hits: Vec<String> = crate::release_check::unlisted_dependencies(root)?
+        .into_iter()
+        .map(|(name, dependency)| {
+            format!("{name}: is for crates.io and depends on {dependency}, which is not")
+        })
+        .collect();
+    if hits.is_empty() {
+        Ok(())
+    } else {
+        Err(hits.join("\n"))
+    }
+}
+
 /// The raw `cargo tree` output of `package` with (or without) its default features plus `features`.
 fn run_tree(root: &Path, package: &str, defaults: bool, features: &str) -> Result<String, String> {
     let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
@@ -688,11 +748,6 @@ fn check_features_link_something(root: &Path) -> Result<(), String> {
     } else {
         Err(hits.join("\n"))
     }
-}
-
-fn resolve(root: &Path, build: &Build) -> Result<(String, Resolved), String> {
-    let (flags, out) = tree(root, build)?;
-    Ok((flags, parse_tree(&out)))
 }
 
 /// Third-party crates linked by each artifact of the matrix, keyed by its key (`wheel`, `cli-release`, ...): the
@@ -861,13 +916,17 @@ fn render_json(flags: &[String], table: &[Vec<Cell>]) -> Result<String, String> 
 /// The generated `(path, text)` pairs.
 fn generate(root: &Path) -> Result<[(&'static str, String); 2], String> {
     check_features_link_something(root)?;
+    check_unlisted_dependencies(root)?;
     let mut flags = Vec::new();
-    let mut resolved = Vec::new();
+    let mut trees = Vec::new();
     for b in BUILDS {
-        let (f, r) = resolve(root, b)?;
+        let (f, out) = tree(root, b)?;
         flags.push(f);
-        resolved.push(r);
+        trees.push((b.key, out));
     }
+    let sources: Vec<(&str, &str)> = trees.iter().map(|(k, out)| (*k, out.as_str())).collect();
+    check_git_crates(&sources)?;
+    let resolved: Vec<Resolved> = trees.iter().map(|(_, out)| parse_tree(out)).collect();
     let table = evaluate(ROWS, &resolved)?;
     Ok([
         (MD, render_md(&flags, &table)),
@@ -985,6 +1044,69 @@ mod tests {
                    serde_derive v1.0.219|\n";
         assert_eq!(count_third_party(out), 4);
         assert_eq!(count_third_party(""), 0);
+    }
+
+    #[test]
+    fn a_crate_from_git_fails_the_artifact_that_links_it() {
+        let clean = "krishiv-cli v0.4.0 (/x/crates/krishiv-cli)|default\n\
+                     serde_derive v1.0.219 (proc-macro)|\n\
+                     arrow v60.2.0 (https://github.com/KrishivAI/arrow-rs?rev=db75bd4#db75bd43)|\n";
+        assert_eq!(
+            check_git_crates(&[("docker", clean), ("npm", clean)]),
+            Ok(())
+        );
+
+        let linked = format!(
+            "{clean}sarathi v0.0.0 (https://github.com/KrishivAI/sarathi?rev=26a0c26#26a0c26f)|\n\
+             sarathi v0.0.0 (https://github.com/KrishivAI/sarathi?rev=26a0c26#26a0c26f)| (*)\n"
+        );
+        let error = check_git_crates(&[("docker", clean), ("cli-release", &linked)]).unwrap_err();
+        assert_eq!(error.lines().count(), 1, "one line per crate: {error}");
+        assert!(
+            error.starts_with("cli-release: links sarathi v0.0.0 (https://"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_repository_that_only_starts_like_an_allowed_one_is_refused() {
+        let out = "x v1.0.0 (https://github.com/KrishivAI/arrow-rs-fork?rev=1#1)|\n\
+                   y v1.0.0 (ssh://git@github.com/KrishivAI/arrow-rs#1)|\n";
+        assert_eq!(unreleased_git_crates(out).len(), 2);
+    }
+
+    #[test]
+    fn a_crate_for_the_registry_may_not_depend_on_one_that_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            ".github/scripts/publish-crates.txt",
+            "krishiv-common\nkrishiv-cli\n",
+        );
+        write("crates/krishiv-common/Cargo.toml", "");
+        write("crates/krishiv-assistant/Cargo.toml", "");
+        // `krishiv-client` is no crate of this workspace: it comes from crates.io.
+        let common = "[dependencies]\nkrishiv-common = { workspace = true }\n\
+                      krishiv-client = { workspace = true }\n";
+        write("crates/krishiv-cli/Cargo.toml", common);
+        assert_eq!(check_unlisted_dependencies(dir.path()), Ok(()));
+
+        let optional =
+            format!("{common}krishiv-assistant = {{ workspace = true, optional = true }}\n");
+        write("crates/krishiv-cli/Cargo.toml", &optional);
+        assert_eq!(
+            check_unlisted_dependencies(dir.path()).unwrap_err(),
+            "krishiv-cli: is for crates.io and depends on krishiv-assistant, which is not"
+        );
+
+        // A test may use it: the uploaded crate does not name it.
+        let test_only = format!("{common}[dev-dependencies]\nkrishiv-assistant.workspace = true\n");
+        write("crates/krishiv-cli/Cargo.toml", &test_only);
+        assert_eq!(check_unlisted_dependencies(dir.path()), Ok(()));
     }
 
     #[test]

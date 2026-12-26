@@ -181,6 +181,9 @@ crossbeam-channel = { version = "0.5.17", default-features = false }
 parking_lot = { version = "0.12", default-features = false }
 bytes = { version = "1.12", default-features = false }
 futures = { version = "0.3.34", default-features = false }
+# The agent harness, for krishiv-assistant only (deny.toml). From git until Sarathi 0.1 is on
+# crates.io; until then nothing we ship may link it (`cargo xtask packaging --check`).
+sarathi = { git = "https://github.com/KrishivAI/sarathi", rev = "10ef773c1145be7ac497f3f306ec25172f880ea0", default-features = false }
 futures-core = { version = "0.3.34", default-features = false }
 roaring = { version = "0.11", default-features = false }
 smallvec = { version = "1.16", default-features = false }

@@ -237,13 +237,21 @@ impl PlanningClock {
 
 /// Whether a [`QueryEnv`] is a trial analysis; its flag is private to this module, so it is set only
 /// through [`QueryEnv::set_quiet_denials`], with the policy to match.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct QuietDenials(bool);
+#[derive(Clone, Default)]
+pub(crate) struct QuietDenials {
+    on: bool,
+    /// Where the trial leaves the whole error of a refused definer view.
+    whole: Option<WholeRefusal>,
+}
+
+/// The first definer view's failure of a trial analysis, before its redaction: what the audit record
+/// of the refusal holds when the trial's caller writes one. Never shown to the reader.
+pub(crate) type WholeRefusal = Arc<std::sync::Mutex<Option<KrishivError>>>;
 
 impl QueryEnv {
     /// Whether this is a trial analysis ([`Self::set_quiet_denials`]).
     pub(crate) fn quiet_denials(&self) -> bool {
-        self.quiet.0
+        self.quiet.on
     }
 
     /// Whether this analysis is an ordinary one that asks `policy` itself (the session's): what a kept
@@ -252,7 +260,7 @@ impl QueryEnv {
         &self,
         policy: &Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
     ) -> bool {
-        !self.quiet.0 && std::ptr::addr_eq(Arc::as_ptr(&self.analysis.policy), Arc::as_ptr(policy))
+        !self.quiet.on && std::ptr::addr_eq(Arc::as_ptr(&self.analysis.policy), Arc::as_ptr(policy))
     }
 
     /// Makes this analysis a trial (`quiet`, P3 PR-14d) or an ordinary one: [`Self::quiet_denials`],
@@ -265,7 +273,10 @@ impl QueryEnv {
         quiet: bool,
         policy: &Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
     ) {
-        self.quiet = QuietDenials(quiet);
+        self.quiet = QuietDenials {
+            on: quiet,
+            whole: None,
+        };
         self.analysis.policy = if quiet {
             Arc::new(crate::access::QuietPolicy::new(Arc::clone(policy)))
         } else {
@@ -274,6 +285,21 @@ impl QueryEnv {
         let udtfs = Arc::new(self.udtfs.with_policy(&self.analysis.policy));
         self.analysis.table_functions = Arc::clone(&udtfs) as _;
         self.udtfs = udtfs;
+    }
+
+    /// Has this trial leave the whole error of a definer view's failure in `slot`.
+    pub(crate) fn leave_refusal_in(&mut self, slot: &WholeRefusal) {
+        self.quiet.whole = Some(Arc::clone(slot));
+    }
+
+    /// Keeps `e`, a definer view's failure not yet redacted, for the caller of this trial. Only the
+    /// first is kept: a view around this one fails with an error that is already redacted.
+    pub(crate) fn keep_whole_refusal(&self, e: &KrishivError) {
+        if let Some(slot) = &self.quiet.whole {
+            slot.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_or_insert_with(|| e.clone());
+        }
     }
 }
 

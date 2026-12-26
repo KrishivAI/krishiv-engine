@@ -1,0 +1,38 @@
+[package]
+name = "krishiv-assistant"
+description = "Data assistant: Krishiv tools and gates for an agent harness"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+arrow-array.workspace = true
+futures.workspace = true
+krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+krishiv-functions = { path = "../krishiv-functions", version = "=0.3.0" }
+krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0" }
+# `unstable-ir`: the unexpanded plan of a query, for the tables it names.
+krishiv-session = { path = "../krishiv-session", version = "=0.3.0", features = ["unstable-ir"] }
+krishiv-sql = { path = "../krishiv-sql", version = "=0.3.0" }
+# `jsonl`: sessions on disk (ADR 0074).
+sarathi = { workspace = true, features = ["jsonl"] }
+serde_json = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["time"] }
+
+[target.'cfg(unix)'.dependencies]
+# Whose the session directory is.
+rustix.workspace = true
+
+[dev-dependencies]
+# `anthropic`: the wire format of the scripted model of the tests.
+sarathi = { workspace = true, features = ["anthropic"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
+tracing.workspace = true

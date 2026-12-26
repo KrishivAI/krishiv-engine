@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 use arrow_array::{Int32Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 use futures::executor::block_on;
-use krishiv_session::{DenyAll, Principal, PrincipalKind, Session};
+use krishiv_session::grants::{Grants, GrantsPolicy, MemoryGrantStore};
+use krishiv_session::{AccessPolicy, DenyAll, EngineRuntime, Principal, PrincipalKind, Session};
 use tracing::field::{Field as TraceField, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Metadata, Subscriber};
@@ -224,6 +225,38 @@ fn a_withheld_explain_leaves_no_audit_record() {
     assert_eq!(vee().len(), 1, "{:?}", vee());
 }
 
+/// The record of a read refused inside `EXPLAIN` is the read-only copy's alone: a read-only session that
+/// is no copy leaves none, as before. The `SELECT` leaves one in both.
+#[test]
+fn a_withheld_explain_of_a_read_only_session_leaves_no_audit_record() {
+    let _ = tracing::subscriber::set_global_default(Capture);
+    let base = Session::new().unwrap();
+    let s = base.new_read_only_session_as_with_profile(
+        Principal::new("ivo", PrincipalKind::User),
+        Arc::new(BrowseOnly),
+        base.spark_profile(),
+    );
+    let copy = s.clone_read_only().unwrap();
+    let records = |s: &Session, sql: &str| {
+        let shown = block_on(async { s.sql(sql).await?.collect().await });
+        assert_eq!(
+            shown.is_ok(),
+            sql.starts_with("EXPLAIN"),
+            "{sql}: {shown:?}"
+        );
+        let mut all = RECORDS.lock().unwrap();
+        let (own, rest) = std::mem::take(&mut *all)
+            .into_iter()
+            .partition::<Vec<String>, _>(|r| r.contains("principal=ivo "));
+        *all = rest;
+        own.len()
+    };
+    let query = "SELECT * FROM system.memory";
+    let explain = format!("EXPLAIN {query}");
+    assert_eq!((records(&s, query), records(&s, &explain)), (1, 0));
+    assert_eq!((records(&copy, query), records(&copy, &explain)), (1, 1));
+}
+
 /// ON-E1: every refusal the read-only rule makes itself, before any policy is asked (a statement
 /// class, a setting through SQL or `conf()`, a temporary view, a drop through the catalog API),
 /// leaves one `krishiv::audit` record with provider `read_only`.
@@ -320,6 +353,165 @@ fn each_read_only_refusal_leaves_one_audit_record() {
     let records = take();
     assert_eq!(records.len(), 1, "drop_temp_view: {records:?}");
     assert!(records[0].contains("provider=read_only"), "{records:?}");
+}
+
+/// A refusal on a session's read-only copy is audited as the user's own, and the copy's reads are not.
+#[test]
+fn a_refusal_on_a_read_only_copy_is_audited_under_the_users_name() {
+    let _ = tracing::subscriber::set_global_default(Capture);
+    let s = Session::builder()
+        .principal(Principal::new("cleo", PrincipalKind::User))
+        .build()
+        .unwrap();
+    let take = || {
+        let mut all = RECORDS.lock().unwrap();
+        let (own, rest) = std::mem::take(&mut *all)
+            .into_iter()
+            .partition(|r: &String| r.contains("principal=cleo "));
+        *all = rest;
+        own
+    };
+    let copy = s.clone_read_only().unwrap();
+    block_on(copy.sql("SELECT 1 AS a")).unwrap();
+    assert!(take().is_empty(), "a read leaves no audit record");
+    block_on(copy.sql("DROP TABLE IF EXISTS t")).unwrap_err();
+    let records = take();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert!(
+        records[0].contains("error_class=KRISHIV_MCP_STATEMENT_NOT_ALLOWED")
+            && records[0].contains("provider=read_only"),
+        "{records:?}"
+    );
+}
+
+/// What `EXPLAIN` refuses on a read-only copy leaves one record, as the same `SELECT` does: a path,
+/// a table with no grant, a table whose plan alone may be seen, and the query history (ADR 0071 point 3).
+#[test]
+fn a_refusal_inside_explain_on_a_read_only_copy_leaves_one_audit_record() {
+    let _ = tracing::subscriber::set_global_default(Capture);
+    let copy_of = |name: &str, policy: Arc<dyn krishiv_session::AccessPolicy>| {
+        let s = Session::builder()
+            .principal(Principal::new(name, PrincipalKind::User))
+            .access_policy(policy)
+            .build()
+            .unwrap();
+        let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
+        s.register_batches("t", schema, vec![]).unwrap();
+        s.clone_read_only().unwrap()
+    };
+    let path = "SELECT * FROM parquet.`/no/such/file.parquet`";
+    for (name, policy, query) in [
+        (
+            "asha",
+            Arc::new(krishiv_session::AllowAll) as Arc<dyn krishiv_session::AccessPolicy>,
+            path,
+        ),
+        ("noor", Arc::new(DenyAll), "SELECT a FROM t"),
+        ("wren", Arc::new(BrowseOnly), "SELECT a FROM t"),
+        (
+            "zita",
+            Arc::new(krishiv_session::AllowAll),
+            "SELECT query_text FROM system.queries",
+        ),
+    ] {
+        let copy = copy_of(name, policy);
+        let take = || {
+            let mut all = RECORDS.lock().unwrap();
+            let (own, rest) = std::mem::take(&mut *all)
+                .into_iter()
+                .partition(|r: &String| r.contains(&format!("principal={name} ")));
+            *all = rest;
+            own
+        };
+        for explain in [
+            "",
+            "EXPLAIN",
+            "EXPLAIN EXTENDED",
+            "EXPLAIN FORMATTED",
+            "EXPLAIN COST",
+            "EXPLAIN FORMAT JSON",
+        ] {
+            let sql = format!("{explain} {query}");
+            // Refused as an error or as the answer's text; the record is what is checked.
+            let _ = block_on(async { copy.sql(&sql).await?.collect().await });
+            let records = take();
+            assert_eq!(records.len(), 1, "{name}: {sql}: {records:?}");
+            assert!(
+                records[0].contains("statement_class=READ"),
+                "{name}: {sql}: {records:?}"
+            );
+        }
+        let allowed = block_on(async { copy.sql("EXPLAIN SELECT 1 AS a").await?.collect().await });
+        allowed.unwrap();
+        assert!(take().is_empty(), "{name}: an allowed explain leaves none");
+    }
+}
+
+/// `EXPLAIN` of a definer view whose definer lost its grant leaves the record the `SELECT` leaves, with
+/// the definer and the table; the reader is shown neither.
+#[test]
+fn explain_of_a_definer_view_on_a_read_only_copy_leaves_the_whole_record() {
+    let _ = tracing::subscriber::set_global_default(Capture);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = EngineRuntime::builder()
+        .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    let grants = Grants::new(Arc::new(MemoryGrantStore::new()));
+    let session = |name: &str, admin: bool| {
+        let inner: Arc<dyn AccessPolicy> = Arc::new(krishiv_session::AllowAll);
+        let policy = Arc::new(GrantsPolicy::new(Arc::clone(&grants), inner, admin));
+        Session::builder()
+            .runtime(Arc::clone(&rt))
+            .principal(Principal::new(name, PrincipalKind::User))
+            .access_policy(Arc::clone(&policy) as Arc<dyn AccessPolicy>)
+            .grants(policy)
+            .build()
+            .unwrap()
+    };
+    let run = |s: &Session, sql: &str| block_on(async { s.sql(sql).await?.collect().await });
+    let (root, omar, lena) = (
+        session("root", true),
+        session("omar", false),
+        session("lena", false),
+    );
+    for (s, sql) in [
+        (&root, "CREATE NAMESPACE d"),
+        (&root, "CREATE TABLE d.hidden (a INT) USING parquet"),
+        (&root, "GRANT CREATE ON SCHEMA d TO user:omar"),
+        (&root, "GRANT SELECT ON TABLE d.hidden TO user:omar"),
+        (&root, "GRANT BROWSE ON TABLE d.hidden TO user:omar"),
+        (&root, "GRANT SELECT ON TABLE d.hidden TO user:lena"),
+        (
+            &omar,
+            "CREATE VIEW d.dv SQL SECURITY DEFINER AS SELECT a FROM d.hidden",
+        ),
+        (&omar, "GRANT SELECT ON VIEW d.dv TO user:lena"),
+        (&root, "REVOKE SELECT ON TABLE d.hidden FROM user:omar"),
+    ] {
+        run(s, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    let copy = lena.clone_read_only().unwrap();
+    let records = |sql: &str| {
+        let shown = match run(&copy, sql) {
+            Ok(out) => format!("{out:?}"),
+            Err(e) => e.to_string(),
+        };
+        assert!(!shown.contains("omar"), "{sql}: {shown}");
+        let mut all = RECORDS.lock().unwrap();
+        let (own, rest) = std::mem::take(&mut *all)
+            .into_iter()
+            .partition::<Vec<String>, _>(|r| r.contains("principal=lena "));
+        *all = rest;
+        own
+    };
+    let select = records("SELECT a FROM d.dv");
+    assert_eq!(select.len(), 1, "{select:?}");
+    assert!(select[0].contains("hidden"), "{select:?}");
+    for explain in ["EXPLAIN", "EXPLAIN EXTENDED", "EXPLAIN FORMAT JSON"] {
+        let sql = format!("{explain} SELECT a FROM d.dv");
+        assert_eq!(records(&sql), select, "{sql}");
+    }
 }
 
 /// A scalar UDF the read-only session must refuse to register.

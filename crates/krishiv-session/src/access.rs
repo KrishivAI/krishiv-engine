@@ -536,10 +536,22 @@ impl Session {
                 class.name().to_owned()
             }
         };
+        // `ReadOnlyPolicy::for_copy` refuses these before the inner policy is asked, so on such a session
+        // the denial is always the mode's own. The space keeps out a table `queries` in a schema `system`
+        // of another catalog.
+        let history = self.state.hides_history
+            && parameter("securable").is_some_and(|s| {
+                s.to_ascii_lowercase()
+                    .ends_with(&format!(" `{}`.`queries`", crate::system::SYSTEM))
+            });
         match (not_a_read, a_path) {
             (Some(privilege), _) => statement_not_allowed(reason(read_but_needs(privilege))),
             (None, true) => statement_not_allowed(reason(format!(
                 "{}, but it reads by path",
+                StatementClass::Read.name()
+            ))),
+            (None, false) if history => statement_not_allowed(reason(format!(
+                "{}, but it reads the query history",
                 StatementClass::Read.name()
             ))),
             (None, false) => e,
