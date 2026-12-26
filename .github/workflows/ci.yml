@@ -130,7 +130,7 @@ jobs:
         run: |
           python=true
           if { [ "$EVENT" = "pull_request" ] || [ "$EVENT" = "merge_group" ]; } && ! git diff --name-only "$BASE_SHA...$HEAD_SHA" \
-            | grep -qE '^(crates/krishiv-python/|python/|tests/iceberg-interop/|bench/queries/|xtask/|pyproject\.toml$|\.github/workflows/(ci|wheels)\.yml$|\.github/scripts/(wheel-test|approval-label|docs-examples-test)\.sh$|tests/scripts/docs_examples_|\.github/scripts/third_party_notices\.py$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|budgets\.json$)'; then
+            | grep -qE '^(crates/krishiv-python/|python/|integrations/krishiv-sqlalchemy/|tests/iceberg-interop/|bench/queries/|xtask/|pyproject\.toml$|\.github/workflows/(ci|wheels)\.yml$|\.github/scripts/(wheel-test|approval-label|docs-examples-test)\.sh$|tests/scripts/docs_examples_|\.github/scripts/third_party_notices\.py$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|budgets\.json$)'; then
             python=false
           fi
           echo "python=$python" >> "$GITHUB_OUTPUT"
@@ -401,8 +401,24 @@ jobs:
           uv run --frozen --no-sync ruff check
           uv run --frozen --no-sync ruff format --check
           uv run --frozen --no-sync ty check
+      - name: integrations/airflow-provider-krishiv (ruff, ty, unit tests)
+        working-directory: integrations/airflow-provider-krishiv
+        run: |
+          uv sync --frozen
+          uv run --frozen --no-sync ruff check
+          uv run --frozen --no-sync ruff format --check
+          uv run --frozen --no-sync ty check
+          uv run --frozen --no-sync pytest -q
       - name: integrations/prefect-krishiv (ruff, ty, unit tests)
         working-directory: integrations/prefect-krishiv
+        run: |
+          uv sync --frozen
+          uv run --frozen --no-sync ruff check
+          uv run --frozen --no-sync ruff format --check
+          uv run --frozen --no-sync ty check
+          uv run --frozen --no-sync pytest -q
+      - name: integrations/dagster-krishiv (ruff, ty, unit tests)
+        working-directory: integrations/dagster-krishiv
         run: |
           uv sync --frozen
           uv run --frozen --no-sync ruff check
@@ -425,6 +441,18 @@ jobs:
           uv run --frozen --no-sync ruff format --check
           uv run --frozen --no-sync ty check
           uv run --frozen --no-sync pytest -q
+          ./package_check.sh
+      # Lint and package shape only: the dialect's tests need the built extension and run in the wheel job.
+      - name: integrations/krishiv-sqlalchemy/ (ruff, ty, package)
+        working-directory: integrations/krishiv-sqlalchemy
+        run: |
+          uv sync --frozen --no-install-project --project ../../python
+          uv venv "$RUNNER_TEMP/sqlalchemy-venv"
+          uv pip install --python "$RUNNER_TEMP/sqlalchemy-venv/bin/python" "sqlalchemy>=2.0.57,<2.2" pytest pandas
+          uv run --frozen --no-sync --project ../../python ruff check .
+          uv run --frozen --no-sync --project ../../python ruff format --check .
+          uv run --frozen --no-sync --project ../../python ty check \
+            --python "$RUNNER_TEMP/sqlalchemy-venv" --extra-search-path ../../python .
           ./package_check.sh
       # The generator scripts are not a package; they use the python/ tool environment
       # and their own tests/scripts/pyproject.toml configuration.
@@ -1551,6 +1579,17 @@ jobs:
           else
             "$RUNNER_TEMP/venv/bin/pytest" "$GITHUB_WORKSPACE/python/tests" -q
           fi
+      # The SQLAlchemy dialect on the wheel just built: its tests and SQLAlchemy's compliance suite.
+      - name: integrations/krishiv-sqlalchemy (tests, compliance suite, built wheel)
+        if: matrix.coverage
+        run: |
+          uv pip install --python "$RUNNER_TEMP/venv/bin/python" "sqlalchemy>=2.0.57,<2.2" pandas
+          # --no-deps: the wheel under test stands in for the pinned `krishiv` release.
+          uv pip install --python "$RUNNER_TEMP/venv/bin/python" --no-deps ./integrations/krishiv-sqlalchemy
+          cd integrations/krishiv-sqlalchemy
+          "$RUNNER_TEMP/venv/bin/pytest" tests -q -p no:cacheprovider
+          PYTHONPATH=tests/suite "$RUNNER_TEMP/venv/bin/pytest" tests/suite/test_suite.py -q -p no:cacheprovider \
+            --dburi krishiv:///
       # IF-2a: PyIceberg's SqlCatalog and the wheel's declared `sql` catalog on one SQLite file, PyIceberg pinned in
       # tests/iceberg-interop/uv.lock (tests/iceberg-interop/README.md).
       - name: Iceberg interop (PyIceberg SqlCatalog, built wheel)
