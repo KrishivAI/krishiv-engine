@@ -3,8 +3,8 @@
 
 (a) PyIceberg creates a namespace and a partitioned table and appends twice; Krishiv reads the table through the same
     ``.db`` file, and the rows it returns are the ones PyIceberg's own scan returns.
-(b) Krishiv creates and appends through the catalog; PyIceberg loads the table and checks its schema, partition spec
-    and rows. Skipped until Krishiv writes through declared catalogs (the reason names the PR).
+(b) Krishiv appends to PyIceberg's table, and creates, renames and drops its own; PyIceberg loads them, checks
+    schema, partition spec, properties and rows, and appends in turn.
 
 Run with the pinned PyIceberg of ``uv.lock`` and a Krishiv wheel installed beside it (README.md)."""
 
@@ -145,32 +145,16 @@ def _writer_session(db: Path) -> SparkSession:
     return (
         SparkSession.builder.config("krishiv.catalog.lake.type", "sql")
         .config("krishiv.catalog.lake.uri", f"sqlite:///{db}")
+        .config("krishiv.catalog.lake.warehouse", f"file://{db.parent / 'warehouse'}")
         .config("krishiv.catalog.lake.option.write", "true")
         .create()
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=PySparkException,
-    reason=(
-        "the sql catalog type has no `write` option on main (KRISHIV_INVALID_CONFIG_VALUE), so Krishiv cannot append "
-        "through it yet; only iceberg-rest can (docs/connectors/iceberg.md). Step 3 (IF-2a) turns this on."
-    ),
-)
 def test_b_pyiceberg_reads_a_partitioned_table_krishiv_appended_to(lake: tuple[SqlCatalog, Path]) -> None:
-    """Krishiv creates no Iceberg table in 0.3 (CREATE TABLE is refused), so PyIceberg makes this one."""
     catalog, db = lake
     table = _pyiceberg_table(catalog)
-    try:
-        s = _writer_session(db)
-    except PySparkException as e:
-        # The expected failure is this one refusal only; any other error class fails the test.
-        if e.getCondition() != "KRISHIV_INVALID_CONFIG_VALUE":
-            pytest.fail(f"expected KRISHIV_INVALID_CONFIG_VALUE, got {e.getCondition()}: {e}")
-        raise
-    # Today the session is refused above. Once `option.write` is accepted, a `PySparkException` from a statement
-    # below would still count as the expected failure: narrow the mark then.
+    s = _writer_session(db)
     s.sql("INSERT INTO lake.db.events VALUES (5, 'e', 'x'), (6, 'f', 'y')")
     s.createDataFrame([(7, "g", "x"), (8, "h's", "z")], "id BIGINT, name STRING, category STRING").writeTo(
         "lake.db.events"
@@ -198,3 +182,46 @@ def test_b_pyiceberg_reads_a_partitioned_table_krishiv_appended_to(lake: tuple[S
         (7, "g", "x"),
         (8, "h's", "z"),
     ]
+
+
+def test_b_pyiceberg_reads_and_appends_to_a_table_krishiv_created(lake: tuple[SqlCatalog, Path]) -> None:
+    catalog, db = lake
+    s = _writer_session(db)
+    s.sql("CREATE SCHEMA lake.made COMMENT 'by krishiv'")
+    assert catalog.load_namespace_properties("made")["comment"] == "by krishiv"
+    s.sql(
+        "CREATE TABLE lake.made.events (id BIGINT NOT NULL, category STRING) USING iceberg PARTITIONED BY (category) "
+        "TBLPROPERTIES ('team' = 'a')"
+    )
+    table = catalog.load_table("made.events")
+    assert table.location() == f"file://{db.parent / 'warehouse'}/made/events"
+    assert [(f.name, str(f.field_type), f.required) for f in table.schema().fields] == [
+        ("id", "long", True),
+        ("category", "string", False),
+    ]
+    assert [(f.name, str(f.transform)) for f in table.spec().fields] == [("category", "identity")]
+    assert table.properties["team"] == "a"
+
+    s.sql("INSERT INTO lake.made.events VALUES (1, 'x')")
+    arrow = pa.schema([pa.field("id", pa.int64(), nullable=False), ("category", pa.string())])
+    table = catalog.load_table("made.events")
+    table.append(pa.Table.from_pylist([{"id": 2, "category": "y"}], schema=arrow))
+    got = s.sql("SELECT id, category FROM lake.made.events").collect()
+    assert sorted(tuple(r) for r in got) == [(1, "x"), (2, "y")]
+
+    s.sql("ALTER TABLE lake.made.events RENAME TO made.renamed")
+    assert catalog.list_tables("made") == [("made", "renamed")]
+    assert len(catalog.load_table("made.renamed").history()) == 2
+    s.sql("DROP TABLE lake.made.renamed")
+    s.sql("DROP SCHEMA lake.made")
+    assert catalog.list_namespaces() == []
+
+
+def test_b_krishiv_renames_and_drops_a_table_pyiceberg_created(lake: tuple[SqlCatalog, Path]) -> None:
+    catalog, db = lake
+    _pyiceberg_table(catalog)
+    s = _writer_session(db)
+    s.sql("ALTER TABLE lake.db.events RENAME TO db.moved")
+    assert len(catalog.load_table("db.moved").scan().to_arrow()) == 4
+    s.sql("DROP TABLE lake.db.moved")
+    assert catalog.list_tables("db") == []

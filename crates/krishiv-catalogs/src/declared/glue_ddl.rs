@@ -7,9 +7,9 @@ use krishiv_common::error::{KrishivError, SchemaNotFound};
 use krishiv_connectors_iceberg::TableCreator;
 use krishiv_plan::analyzer::NamespaceInfo;
 
-use super::file_scan::refused;
 use super::glue::GlueStore;
 use super::glue_commit::GluePointerStore;
+use super::iceberg_ddl::refused;
 use super::metastore_ddl::{MetastoreDdl, Rename, SchemaDrop};
 use super::quoted;
 use crate::glue::write::{Created, Dropped};

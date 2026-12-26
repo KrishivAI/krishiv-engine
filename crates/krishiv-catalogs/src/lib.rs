@@ -18,9 +18,13 @@ mod http;
 #[cfg(test)]
 #[cfg(any(feature = "iceberg-rest", feature = "unity", feature = "glue"))]
 mod http_test_server;
+#[cfg(feature = "session")]
+pub mod iceberg_hadoop;
 #[cfg(feature = "iceberg-rest")]
 pub mod iceberg_rest;
 pub mod location;
+#[cfg(feature = "session")]
+mod opened;
 #[cfg(any(test, feature = "testing"))]
 #[cfg(feature = "session")]
 #[expect(

@@ -13,9 +13,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arrow_schema::{Schema, SchemaRef};
-use krishiv_common::error::{
-    KrishivError, KrishivUnsupportedFeature, UnsupportedFeatureTableOperation,
-};
+use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_common::secret::OptionValue;
 use krishiv_connectors_delta::engine::pool::LogPool;
 use krishiv_connectors_delta::engine::{DeltaEngine, DeltaLimits};
@@ -29,14 +27,7 @@ use krishiv_session::catalog_registry::ScanInputs;
 use krishiv_types::DataType;
 use url::Url;
 
-/// `UNSUPPORTED_FEATURE.TABLE_OPERATION` on `relation`.
-pub(super) fn refused(relation: &str, operation: &str) -> KrishivError {
-    UnsupportedFeatureTableOperation {
-        table_name: relation.to_owned(),
-        operation: operation.to_owned(),
-    }
-    .into()
-}
+use super::iceberg_ddl::refused;
 
 /// The Delta table at `location`, at its latest version. When the query was analyzed with
 /// `columns` (the catalog's), a log with others is refused; `None` when its columns come from the

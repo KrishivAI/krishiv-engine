@@ -43,9 +43,13 @@ session = [
     "dep:krishiv-session",
     "dep:krishiv-sql",
     "dep:krishiv-plan",
+    "dep:krishiv-types",
     "dep:krishiv-exec",
     "dep:krishiv-connectors-iceberg",
     "dep:async-trait",
+    "dep:flate2",
+    "dep:libc",
+    "dep:rustix",
     "tokio/rt",
 ]
 # Declared `unity` catalogs on the session's registry (design 0.4-unity §3).
@@ -76,6 +80,7 @@ unity = [
     "tokio/sync",
     "dep:krishiv-store",
     "krishiv-store/cloud",
+    "dep:getrandom",
 ]
 
 # Test helpers for other crates' tests (`testing::serve_s3`, a loopback S3 stand-in, and `write_s3_table`).
@@ -126,13 +131,20 @@ tokio = { workspace = true, features = ["rt"], optional = true }
 reqwest = { workspace = true, features = ["rustls"], optional = true }
 serde_json = { workspace = true, features = ["std"], optional = true }
 url = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
-getrandom = { workspace = true, optional = true }
 picky-asn1 = { workspace = true, optional = true }
 picky-asn1-der = { workspace = true, optional = true }
 picky-krb = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
+# Gzip-compressed metadata files of the catalogs without a server (feature `session`).
+flate2 = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true }
+# The path of an open file on macOS, and listings of an open directory (feature `session`).
+rustix = { workspace = true, optional = true }
 
 [dev-dependencies]
 futures = { workspace = true, features = ["alloc", "executor"] }

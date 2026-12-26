@@ -15,7 +15,7 @@ use krishiv_session::{EngineRuntime, Session};
 
 use super::UnityFactory;
 use super::delta_test_tables::{PLAIN, write_log, write_rows};
-use super::read_tests::{pairs, rows};
+use super::read_tests::{FEW_THREADS, every_open_ends, pairs, rows};
 use super::tests::path;
 use crate::http_test_server::{Reply, Server, serve};
 
@@ -40,6 +40,11 @@ pub(super) fn id_name() -> String {
 
 /// A session over a server whose `db.t` is a `format` table at `location` with `columns`.
 pub(super) fn session(format: &str, location: &str, columns: &str) -> (Server, Session) {
+    session_on(format, location, columns, "8")
+}
+
+/// [`session`] with `threads` `krishiv.io.blockingThreads`.
+fn session_on(format: &str, location: &str, columns: &str, threads: &str) -> (Server, Session) {
     let table = format!(
         r#"{{"name": "t", "catalog_name": "lake", "schema_name": "db", "table_type": "EXTERNAL",
             "data_source_format": "{format}", "storage_location": "{location}", "columns": [{columns}]}}"#
@@ -56,7 +61,11 @@ pub(super) fn session(format: &str, location: &str, columns: &str) -> (Server, S
         .setting("krishiv.catalog.lake.type", "unity")
         .setting("krishiv.catalog.lake.uri", server.base.as_str())
         .setting("krishiv.catalog.lake.storage", "allowed-prefixes");
-    let runtime = EngineRuntime::builder().catalogs(setup).build().unwrap();
+    let runtime = EngineRuntime::builder()
+        .catalogs(setup)
+        .config("krishiv.io.blockingThreads", threads)
+        .build()
+        .unwrap();
     let session = Session::builder().runtime(runtime).build().unwrap();
     (server, session)
 }
@@ -70,6 +79,20 @@ const QUERY: &str = "SELECT id, name FROM lake.db.t";
 fn refusal(s: &Session) -> (ErrorClass, String) {
     let e = run(s, QUERY).unwrap_err();
     (e.error_class(), e.to_string())
+}
+
+#[test]
+fn opens_end_on_few_blocking_threads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let file = write_rows(&dir);
+    write_log(&dir, &file, PLAIN, "{}");
+    for (threads, at_once) in FEW_THREADS {
+        for format in ["DELTA", "PARQUET"] {
+            let (_server, s) = session_on(format, &url(&dir), &id_name(), threads);
+            every_open_ends(s, QUERY, at_once, pairs(&[(1, "a"), (2, "b")]));
+        }
+    }
 }
 
 #[test]

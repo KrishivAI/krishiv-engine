@@ -371,6 +371,71 @@ fn a_commit_swaps_the_metadata_location() {
     );
 }
 
+/// A trigger on the table's row adds a row whose deferred foreign key has no parent, so the `UPDATE` succeeds and
+/// SQLite refuses at COMMIT. Only then may the caller not assume that the table stayed where it was.
+#[test]
+fn only_a_failed_commit_may_have_moved_the_table() {
+    let (_dir, path) = file();
+    let c = IcebergSqlCatalog::open("lake", "lake", &path).unwrap();
+    let db = ns(&["db"]);
+    c.create_namespace(&db, &BTreeMap::new()).unwrap();
+    c.create_table(&db, "t", "/w/1.json").unwrap();
+
+    for (name, expected, next) in [
+        ("t", "/w/0.json", "/w/2.json"),
+        ("gone", "/w/1.json", "/w/2.json"),
+        ("t", "/w/1.json", ""),
+    ] {
+        let e = c.swap(&db, name, expected, next, None).unwrap_err();
+        assert!(!e.may_have_moved, "{name} {expected} {next}: {:?}", e.error);
+    }
+
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE parent (id INTEGER PRIMARY KEY);
+             CREATE TABLE child (id INTEGER REFERENCES parent (id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TRIGGER orphan AFTER UPDATE ON iceberg_tables BEGIN INSERT INTO child VALUES (1); END;",
+        )
+        .unwrap();
+    let e = c
+        .swap(&db, "t", "/w/1.json", "/w/2.json", None)
+        .unwrap_err();
+    assert!(e.may_have_moved, "{:?}", e.error);
+    assert_eq!(class(&e.error), "KRISHIV_CATALOG_FAILURE");
+    let text = e.error.to_string();
+    assert!(text.contains("may or may not have been made"), "{text}");
+    assert!(!text.contains("FOREIGN KEY"), "{text}");
+
+    // The transaction was rolled back, and the connection still works.
+    let now = c.load_table(&db, "t").unwrap().metadata_location;
+    assert_eq!(now.as_deref(), Some("/w/1.json"));
+}
+
+/// Another connection reads while the commit waits for it, longer than the commit may wait: nothing was written.
+#[test]
+fn a_commit_that_never_got_the_lock_did_not_move_the_table() {
+    let (_dir, path) = file();
+    let c = IcebergSqlCatalog::open("lake", "lake", &path).unwrap();
+    let db = ns(&["db"]);
+    c.create_namespace(&db, &BTreeMap::new()).unwrap();
+    c.create_table(&db, "t", "/w/1.json").unwrap();
+    c.lock()
+        .busy_timeout(std::time::Duration::from_millis(50))
+        .unwrap();
+
+    let reader = Connection::open(&path).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT * FROM iceberg_tables;")
+        .unwrap();
+    let e = c
+        .swap(&db, "t", "/w/1.json", "/w/2.json", None)
+        .unwrap_err();
+    assert!(!e.may_have_moved, "{:?}", e.error);
+    reader.execute_batch("COMMIT").unwrap();
+    c.swap(&db, "t", "/w/1.json", "/w/2.json", None).unwrap();
+}
+
 #[test]
 fn of_two_writers_from_one_state_one_commits_and_the_other_conflicts() {
     let (_dir, path) = file();

@@ -1315,10 +1315,11 @@ same for the server at startup and for an embedded session builder. Validation n
 connects: a catalog that is down does not stop the server.
 
 ```text
-krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | memory
+krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | hadoop | memory
 krishiv.catalog.<name>.uri             = https://catalog.example.com/api/catalog
                                          (sql: sqlite:///path/to/catalog.db or jdbc:sqlite:/path/to/catalog.db)
 krishiv.catalog.<name>.warehouse       = analytics
+                                         (hadoop: required, /path, file:///path or an object-store URL; no uri)
 krishiv.catalog.<name>.auth            = none | token | client-credentials | delegated (default none)
 krishiv.catalog.<name>.token           = env:NAME | file:/path               (auth=token)
 krishiv.catalog.<name>.clientId        = krishiv                              (client-credentials)
@@ -1329,7 +1330,7 @@ krishiv.catalog.<name>.delegation      = exchange | forward                    (
 krishiv.catalog.<name>.actorToken      = client-credentials | none             (exchange; default client-credentials)
 krishiv.catalog.<name>.storage         = vended | allowed-prefixes
 krishiv.catalog.<name>.tenants         = acme, globex                         (absent: every tenant)
-krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
+krishiv.catalog.<name>.allowConfigKeys = s3.endpoint, s3.path-style-access, client.region (iceberg-rest, vended)
 krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
 krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue; default false: read-only)
@@ -1498,6 +1499,7 @@ pub enum CatalogType {
     Unity,
     Glue,
     Sqlite,
+    Hadoop,
     Memory,
 }
 ```
@@ -1524,6 +1526,11 @@ AWS Glue.
 
 Iceberg's JDBC ("SQL") catalog on a SQLite file, the one PyIceberg's `SqlCatalog` opens
 (`type = sql`, or `sqlite`).
+
+###### `Hadoop`
+
+Iceberg's file-system ("Hadoop") catalog: tables under a `warehouse` path, found through
+`metadata/version-hint.text` (`type = hadoop`, Spark's `type = hadoop`).
 
 ###### `Memory`
 
@@ -2225,7 +2232,7 @@ pub struct CatalogDecl {
 | `auth` | `CatalogAuth` | `auth` with its credentials. |
 | `storage` | `CatalogStorage` | `storage`. |
 | `tenants` | `Option<std::collections::BTreeSet<String>>` | `tenants`: `None` means every tenant (and principals without one). |
-| `allow_config_keys` | `std::collections::BTreeSet<String>` | `allowConfigKeys`. |
+| `allow_config_keys` | `std::collections::BTreeSet<String>` | `allowConfigKeys`: the store options the catalog may set for its tables (`s3.endpoint`, `s3.path-style-access`,<br>`client.region`), checked by the catalog's factory. Empty unless the catalog is `iceberg-rest` with vended storage. |
 | `allow_insecure` | `bool` | `allowInsecure`. |
 | `options` | `std::collections::BTreeMap<String, String>` | `option.<key>` values. |
 

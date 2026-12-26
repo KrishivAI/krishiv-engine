@@ -7,9 +7,10 @@
 //!   the snapshot read becomes the version (the current snapshot, or the one a time travel names).
 //!   Read restrictions and server-side planning are refused by the client before anything is
 //!   returned.
-//! - **Table `config`.** No key of it reaches a store: the reads use the server's store
-//!   configuration, or (`storage = vended`) only the vended credential keys; an `s3.endpoint` it
-//!   names is not used, which a read logs when the server has no `fs.s3a.endpoint` (SK3 E2). A catalog-supplied
+//! - **Table `config`.** The reads use the server's store configuration, or (`storage = vended`) the vended
+//!   credential keys and the store options `allowConfigKeys` lists (`store_options.rs`); no other key reaches a store.
+//!   An `s3.endpoint` not listed is not used, which a read logs when the server has no `fs.s3a.endpoint` (SK3 E2).
+//!   A catalog-supplied
 //!   `token` is kept only with a vended answer, as the bearer of that table's `loadCredentials` and
 //!   reload (`vended.rs`); otherwise it is dropped (and the RFC 8693 token-type keys beside it
 //!   always are); the refresh-endpoint and `signer.*` keys are dropped and never followed. A response asking for remote signing
@@ -32,7 +33,7 @@
 //! - **Procedures.** `CALL cat.system.*` opens its table with the same committer; with `storage = vended` it asks for
 //!   a write credential first ([`VendedOp::ReadWrite`]) and reads, writes and deletes files with it alone.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -44,6 +45,7 @@ use krishiv_common::error::{
     KrishivUnsupportedFeature,
 };
 use krishiv_connectors_iceberg::plan::VersionSpec;
+use krishiv_connectors_iceberg::pointer_store::PointerStore;
 use krishiv_connectors_iceberg::procedure as maintenance_procedure;
 use krishiv_connectors_iceberg::{
     IcebergMetadata, IcebergTable, IcebergTableProvider, ProcedureTables, RestCommitTransport,
@@ -57,13 +59,16 @@ use krishiv_plan::analyzer::{
 use krishiv_plan::procedure::Procedure;
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogStorage};
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CatalogCaller, DeclaredTable, IdentityKey, LoadedDeclared, ScanInputs,
+    CallerCatalog, CallerWrite, CatalogCaller, DeclaredTable, IdentityKey, LoadedDeclared,
+    ScanInputs,
 };
 
+use super::store_options::{S3_ENDPOINT_KEY, StoreOptions};
 use super::vended::{
     Instance, Refetch, VendedAnswer, VendedCache, VendedOp, VendedRead, cache_identity,
 };
 use super::{quoted, rest_caller};
+use crate::iceberg_rest::types::CatalogConfig;
 use crate::iceberg_rest::{LoadedTable, RestCaller, RestClient, RestError, RestLimits, Snapshots};
 use crate::location::{LocationPolicy, LocationRule, RemoteLocationPolicy, refused};
 
@@ -112,14 +117,20 @@ struct Loaded {
     metadata_location: String,
     /// The answer asks for remote signing (§4.5).
     signing: bool,
-    /// The host of the `s3.endpoint` the answer names (table or credential `config`), which no
-    /// read uses (module docs): kept only to say so when the server has no store endpoint.
+    /// The host of the `s3.endpoint` the answer names (table or credential `config`) when `allowConfigKeys` does not
+    /// list the key, so no read uses it (module docs): kept only to say so when the server has no store endpoint.
     store_endpoint: Option<String>,
     /// The unused-endpoint warning was logged for this answer: once per loaded table, not per scan.
     endpoint_warned: AtomicBool,
     /// The answer's vended credentials (`storage = vended` only; module docs of `vended.rs`).
     vended: Option<Arc<VendedAnswer>>,
+    /// The store options the answer names, of the keys `allowConfigKeys` lists.
+    store_options: StoreOptions,
 }
+
+mod create;
+mod ddl;
+mod staged;
 
 /// A `loadTable` cache key: the identity, the namespace and the table as asked.
 type Key = (IdentityKey, Vec<String>, String);
@@ -133,6 +144,8 @@ pub(crate) struct RestCatalog {
     name: String,
     client: Arc<RestClient>,
     storage: CatalogStorage,
+    /// `allowConfigKeys`: the catalog's store options its tables' reads and writes take.
+    allow_config_keys: Arc<BTreeSet<String>>,
     delegated: bool,
     /// `option.write = true`: tables loaded at their current version accept writes.
     writes: bool,
@@ -163,6 +176,7 @@ impl RestCatalog {
             name: decl.name.clone(),
             client,
             storage: decl.storage,
+            allow_config_keys: Arc::new(decl.allow_config_keys.clone()),
             delegated: per_user,
             writes,
             ttl,
@@ -260,13 +274,20 @@ impl RestCatalog {
         // Read before the request: a `REFRESH TABLE` after it keeps this answer out of the vended cache.
         let drops = self.vended.drops();
         let epoch_before = self.epoch.load(Ordering::SeqCst);
-        let Some(found) = self
-            .blocking(move |c| c.load_table_as(&who, &ns, &table))
+        let with_config = !self.allow_config_keys.is_empty();
+        let Some((found, server)) = self
+            .blocking(move |c| {
+                let Some(found) = c.load_table_as(&who, &ns, &table)? else {
+                    return Ok(None);
+                };
+                let server = with_config.then(|| c.catalog_config_as(&who)).transpose()?;
+                Ok(Some((found, server)))
+            })
             .await?
         else {
             return Ok(None);
         };
-        let loaded = Arc::new(self.keep(namespace, name, found, drops)?);
+        let loaded = Arc::new(self.keep(namespace, name, found, server.as_ref(), drops)?);
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         // A `REFRESH TABLE` since the request (any table's, as in the vended cache), or a commit or refresh that
         // moved the epoch while this load ran: this answer serves its own query only, so no later query reuses
@@ -290,13 +311,15 @@ impl RestCatalog {
 
     /// What is kept of `found` (module docs): the parsed metadata, and with `storage = vended` its
     /// vended part ([`VendedAnswer::of_table`]: the credential keys and the table token only), which
-    /// then lives in this 30 s table cache beside the `VendedCache`. Every other `config` value is
+    /// then lives in this 30 s table cache beside the `VendedCache`, and the allowed store options over those of
+    /// the catalog's own configuration `server` ([`StoreOptions`]). Every other `config` value is
     /// dropped here, and so is every credential when the storage is not vended.
     fn keep(
         &self,
         namespace: &[String],
         name: &str,
         found: LoadedTable,
+        server: Option<&CatalogConfig>,
         drops: u64,
     ) -> Result<Loaded, KrishivError> {
         let what = self.relation(namespace, name);
@@ -304,7 +327,8 @@ impl RestCatalog {
             return Err(self.fault(&what, "a table without a metadata location (staged)"));
         };
         let signing = asks_for_signing(&found);
-        let store_endpoint = named_store_endpoint(&found);
+        let store_options = StoreOptions::new(&self.allow_config_keys, server, &found);
+        let store_endpoint = unused_store_endpoint(&self.allow_config_keys, &found);
         let vended = (self.storage == CatalogStorage::Vended)
             .then(|| Arc::new(VendedAnswer::of_table(&found, drops, self.vended.now())));
         // A format version Krishiv does not read keeps its own error, which names the version.
@@ -320,6 +344,7 @@ impl RestCatalog {
             store_endpoint,
             endpoint_warned: AtomicBool::new(false),
             vended,
+            store_options,
         })
     }
 
@@ -393,9 +418,6 @@ pub(super) fn asks_for_signing(t: &LoadedTable) -> bool {
     flag || (signer && !credentials)
 }
 
-/// The table `config` key of the S3 endpoint a catalog names for the table's files.
-const S3_ENDPOINT_KEY: &str = "s3.endpoint";
-
 /// The host of the S3 endpoint a `loadTable` answer names, in its table `config` or a storage
 /// credential's: only the host, never a path or user info.
 fn named_store_endpoint(t: &LoadedTable) -> Option<String> {
@@ -405,7 +427,19 @@ fn named_store_endpoint(t: &LoadedTable) -> Option<String> {
         .and_then(|v| krishiv_store::egress::host_of(v.expose_secret().trim()))
 }
 
+/// The endpoint the answer names and Krishiv will not use: `None` when `allowConfigKeys` lists `s3.endpoint`.
+fn unused_store_endpoint(allowed: &BTreeSet<String>, t: &LoadedTable) -> Option<String> {
+    if allowed.contains(S3_ENDPOINT_KEY) {
+        return None;
+    }
+    named_store_endpoint(t)
+}
+
 impl CallerCatalog for RestCatalog {
+    fn as_write(&self) -> Option<&dyn CallerWrite> {
+        self.writes.then_some(self)
+    }
+
     fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
     }
@@ -480,6 +514,7 @@ impl CallerCatalog for RestCatalog {
                 relation: relation.clone(),
                 cache: Arc::clone(&self.cache),
                 epoch: Arc::clone(&self.epoch),
+                staged: None,
             });
             let vended_write = committer.as_ref().and_then(|_| {
                 self.vended_access(
@@ -707,6 +742,7 @@ impl ProcedureTables for RestProcedureTables {
                 relation,
                 cache: Arc::clone(&catalog.cache),
                 epoch: Arc::clone(&catalog.epoch),
+                staged: None,
             });
             let registration = StorageRegistration::new(self.inputs.io.clone(), paths);
             let built = IcebergTable::from_metadata(
@@ -767,6 +803,7 @@ async fn vended_paths(
             inputs,
             loaded.vended.clone(),
             &loaded.metadata_location,
+            loaded.store_options.clone().under(&*inputs.config),
             relation,
         )
         .await?
@@ -810,8 +847,8 @@ impl RestTable {
                     self.relation
                 )));
             }
-            // SK3 E2: the catalog's endpoint is never used; the store endpoint comes from fs.s3a.endpoint or
-            // the process's AWS_* endpoint variables, and a store that is not there fails with no hint of why.
+            // SK3 E2: an endpoint `allowConfigKeys` does not list is not used; the store endpoint then comes from
+            // fs.s3a.endpoint or the process's AWS_* endpoint variables, and a store that is not there fails with no hint of why.
             if let Some(host) = &self.loaded.store_endpoint
                 && krishiv_store::StoreSettings::lookup(&*inputs.config, krishiv_store::S3_ENDPOINT)
                     .is_none()
@@ -823,8 +860,9 @@ impl RestTable {
                     catalog_endpoint_host = host.as_str(),
                     "the catalog names an S3 endpoint for the table, which Krishiv does not use: the \
                      store endpoint comes from server config (fs.s3a.endpoint, unset here) or the \
-                     server's AWS_ENDPOINT_URL / AWS_ENDPOINT_URL_S3 / AWS_ENDPOINT environment, \
-                     never from the catalog"
+                     server's AWS_ENDPOINT_URL / AWS_ENDPOINT_URL_S3 / AWS_ENDPOINT environment; the \
+                     catalog's is used only with storage = vended and s3.endpoint in the catalog's \
+                     allowConfigKeys"
                 );
             }
             // `storage = vended`: only the vended credentials, only under their prefixes, refused before any
@@ -845,6 +883,7 @@ impl RestTable {
                     .committer
                     .as_ref()
                     .map(|c| Arc::clone(c) as Arc<dyn RestCommitTransport>),
+                pointer_store: None,
             };
             let (provider, registration) =
                 open_iceberg(table, registration, &inputs, "the Iceberg REST table").await?;
@@ -870,13 +909,12 @@ pub(super) struct OpenTable {
     pub(super) spec: VersionSpec,
     /// The commit endpoint, when the table writes.
     pub(super) committer: Option<Arc<dyn RestCommitTransport>>,
+    /// The metadata pointer a catalog without a commit endpoint moves, when the table writes.
+    pub(super) pointer_store: Option<Arc<dyn PointerStore>>,
 }
 
 /// The connector's provider of `table` read through `registration`, and the registration, which the caller keeps
 /// while the query holds the table. `what` names the table kind in a failure.
-///
-/// The connector's planning future is not provably `Send` (a closure over manifest entries), so it runs to
-/// completion on one blocking-pool thread, off the compute workers; outside a runtime, on the caller's thread.
 pub(super) async fn open_iceberg(
     table: OpenTable,
     registration: StorageRegistration,
@@ -885,8 +923,7 @@ pub(super) async fn open_iceberg(
 ) -> Result<(IcebergTableProvider, StorageRegistration), KrishivError> {
     let config = Arc::clone(&inputs.config);
     let slots = inputs.worker_slots;
-    let handle = tokio::runtime::Handle::try_current().ok();
-    let work = move || -> Result<(IcebergTableProvider, StorageRegistration), KrishivError> {
+    on_io(inputs, what, async move {
         let mut opened = IcebergTable::from_metadata(
             &registration,
             &table.metadata,
@@ -898,23 +935,53 @@ pub(super) async fn open_iceberg(
         if let Some(c) = table.committer {
             opened = opened.with_rest_commit(c);
         }
-        let open = IcebergTableProvider::open(&opened, &table.spec, &config, slots);
-        let provider = match handle {
-            Some(h) => h.block_on(open),
-            None => tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| unsupported(format!("reading {what} ({e})")))?
-                .block_on(open),
-        }?;
+        if let Some(store) = table.pointer_store {
+            opened = opened.with_pointer_store(store);
+        }
+        let provider = IcebergTableProvider::open(&opened, &table.spec, &config, slots).await?;
         Ok((provider, registration))
-    };
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) => handle
-            .spawn_blocking(work)
-            .await
-            .map_err(|_| unsupported(format!("reading {what} (the open did not finish)")))?,
-        Err(_) => work(),
+    })
+    .await
+}
+
+/// `open` run as a task on the query's I/O runtime, else on the current one, else on a runtime of its own on
+/// this thread; dropping the returned future aborts the task. `what` names the table in a failure.
+///
+/// A task and never a blocking thread: a local store's reads run on the I/O runtime's blocking pool
+/// (`krishiv.io.blockingThreads`), so opens that each held one of its threads while they waited for such a read
+/// would wait for each other for ever once they held them all.
+pub(super) async fn on_io<T: Send + 'static>(
+    inputs: &ScanInputs,
+    what: &str,
+    open: impl Future<Output = Result<T, KrishivError>> + Send + 'static,
+) -> Result<T, KrishivError> {
+    let handle = inputs
+        .io
+        .scheduler()
+        .runtime()
+        .cloned()
+        .or_else(|| tokio::runtime::Handle::try_current().ok());
+    match handle {
+        Some(h) => {
+            let mut task = AbortOnDrop(h.spawn(open));
+            (&mut task.0)
+                .await
+                .map_err(|_| unsupported(format!("reading {what} (the open did not finish)")))?
+        }
+        None => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| unsupported(format!("reading {what} ({e})")))?
+            .block_on(open),
+    }
+}
+
+/// A spawned task aborted when dropped.
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -930,6 +997,8 @@ pub(crate) struct RestCommitter {
     /// (as `REFRESH TABLE` does) so the session's next read and write start from the new metadata.
     cache: SharedCache,
     epoch: Arc<AtomicU64>,
+    /// The staged metadata of a table the catalog does not hold yet: the commit creates it.
+    pub(super) staged: Option<Arc<serde_json::Value>>,
 }
 
 impl std::fmt::Debug for RestCommitter {
@@ -941,7 +1010,7 @@ impl std::fmt::Debug for RestCommitter {
 }
 
 /// Runs `call` off the async workers: on the blocking pool inside a runtime, else here.
-async fn off_workers<T: Send + 'static>(
+pub(super) async fn off_workers<T: Send + 'static>(
     call: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, tokio::task::JoinError> {
     match tokio::runtime::Handle::try_current() {
@@ -973,6 +1042,12 @@ impl RestCommitTransport for RestCommitter {
     }
 
     async fn post_commit(&self, body: Vec<u8>) -> Result<TransportReply, TransportFailure> {
+        let body = match &self.staged {
+            Some(metadata) => staged::create_commit(&body, metadata).ok_or_else(|| {
+                TransportFailure::new(false, "the staged table's metadata is incomplete")
+            })?,
+            None => body,
+        };
         let client = Arc::clone(&self.client);
         let (caller, ns, table) = (
             self.caller.clone(),
@@ -1103,7 +1178,7 @@ mod endpoint_tests {
 
     use krishiv_common::secret::SecretString;
 
-    use super::named_store_endpoint;
+    use super::{named_store_endpoint, unused_store_endpoint};
     use crate::iceberg_rest::types::{LoadedTable, StorageCredential};
 
     fn table(config: &[(&str, &str)], credentials: &[(&str, &str)]) -> LoadedTable {
@@ -1138,5 +1213,18 @@ mod endpoint_tests {
         let t = table(&[], &[("s3.endpoint", "minio.internal:9000")]);
         assert_eq!(named_store_endpoint(&t).as_deref(), Some("minio.internal"));
         assert_eq!(named_store_endpoint(&table(&[], &[])), None);
+    }
+
+    /// The host the unused-endpoint warning names: none once the catalog may set the endpoint.
+    #[test]
+    fn an_allowed_endpoint_is_not_reported_as_unused() {
+        let t = table(&[("s3.endpoint", "http://silo:9000")], &[]);
+        let unused = |keys: &[&str]| {
+            let allowed = keys.iter().map(|k| (*k).to_owned()).collect();
+            unused_store_endpoint(&allowed, &t)
+        };
+        assert_eq!(unused(&[]).as_deref(), Some("silo"));
+        assert_eq!(unused(&["client.region"]).as_deref(), Some("silo"));
+        assert_eq!(unused(&["s3.endpoint"]), None);
     }
 }

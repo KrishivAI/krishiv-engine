@@ -129,6 +129,12 @@ fn build_session(config: Vec<(String, String)>) -> Result<Session, KrishivError>
             krishiv_catalogs::declared::IcebergSqlFactory,
         ));
     }
+    #[cfg(any(feature = "catalog-iceberg-rest", feature = "catalog-sql"))]
+    {
+        setup = setup.factory(std::sync::Arc::new(
+            krishiv_catalogs::declared::IcebergHadoopFactory,
+        ));
+    }
     #[cfg(feature = "catalog-unity")]
     {
         setup = setup.factory(std::sync::Arc::new(

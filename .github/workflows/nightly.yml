@@ -480,6 +480,10 @@ jobs:
         env:
           OUT: ${{ runner.temp }}/metastore-interop
         run: mkdir -p "$OUT" && tests/scripts/metastore_interop.sh all "$OUT"
+      - name: Spark and Krishiv share a SQLite catalog file
+        env:
+          OUT: ${{ runner.temp }}/sql-catalog-interop
+        run: mkdir -p "$OUT" && tests/scripts/sql_catalog_interop.sh all "$OUT"
       - name: Krishiv logs in to Kerberos metastores
         env:
           OUT: ${{ runner.temp }}/hive-kerberos-interop

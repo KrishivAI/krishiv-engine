@@ -39,9 +39,11 @@ use krishiv_session::catalog_registry::{
 
 use krishiv_types::DataType;
 
-use super::file_scan::{open_delta, open_parquet, refused, unsupported};
+use super::file_scan::{open_delta, open_parquet, unsupported};
+use super::iceberg_ddl::refused;
 use super::metastore_ddl::MetastoreDdl;
 use super::quoted;
+use super::table::on_io;
 
 /// How a metastore table's files are laid out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -443,45 +445,6 @@ impl<M> std::fmt::Debug for MetastoreScan<M> {
     }
 }
 
-/// Runs `work` on a blocking thread of the query's I/O runtime (the connectors' futures are not
-/// provably `Send`, so they are driven there with `block_on` on the handle `work` is given), else
-/// on the current runtime's, else here.
-pub(super) async fn on_io<T: Send + 'static>(
-    inputs: &ScanInputs,
-    work: impl FnOnce(Option<tokio::runtime::Handle>) -> Result<T, KrishivError> + Send + 'static,
-) -> Result<T, KrishivError> {
-    let handle = inputs
-        .io
-        .scheduler()
-        .runtime()
-        .cloned()
-        .or_else(|| tokio::runtime::Handle::try_current().ok());
-    match handle {
-        Some(h) => {
-            let inner = h.clone();
-            h.spawn_blocking(move || work(Some(inner)))
-                .await
-                .map_err(|_| unsupported("the call to the metastore (it did not finish)"))?
-        }
-        None => work(None),
-    }
-}
-
-/// `open` driven to its end on `handle`, or on a runtime of its own.
-pub(super) fn block_on<T>(
-    handle: Option<tokio::runtime::Handle>,
-    open: impl std::future::Future<Output = Result<T, KrishivError>>,
-) -> Result<T, KrishivError> {
-    match handle {
-        Some(h) => h.block_on(open),
-        None => tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| unsupported(&format!("starting the request ({e})")))?
-            .block_on(open),
-    }
-}
-
 /// The Iceberg table whose metadata file is `location`, read through `inputs`; it commits
 /// through `committer` when there is one.
 async fn load_iceberg(
@@ -493,11 +456,10 @@ async fn load_iceberg(
 ) -> Result<(Arc<IcebergTable>, StorageRegistration), KrishivError> {
     let registration = StorageRegistration::new(inputs.io.clone(), Arc::clone(&inputs.paths));
     let config = Arc::clone(&inputs.config);
-    on_io(inputs, move |h| {
-        let table = block_on(
-            h,
-            IcebergTable::load_with_config(&registration, &location, &namespace, &name, &config),
-        )?;
+    on_io(inputs, "the Iceberg table", async move {
+        let table =
+            IcebergTable::load_with_config(&registration, &location, &namespace, &name, &config)
+                .await?;
         let table = match committer {
             Some(c) => table.with_pointer_store(c),
             None => table,
@@ -580,8 +542,8 @@ impl<M: Metastore> MetastoreDeclared<M> {
             }
             MetastoreFormat::Delta => {
                 let (relation, location) = (relation.to_owned(), table.location.clone());
-                let (provider, log) = on_io(&inputs.clone(), move |h| {
-                    block_on(h, open_delta(&relation, &location, None, M::SOURCE, inputs))
+                let (provider, log) = on_io(&inputs.clone(), "the Delta table", async move {
+                    open_delta(&relation, &location, None, M::SOURCE, inputs).await
                 })
                 .await?;
                 meta.columns = delta_columns(&log)?;
@@ -634,11 +596,8 @@ impl<M: Metastore> MetastoreScan<M> {
         };
         let config = Arc::clone(&inputs.config);
         let slots = inputs.worker_slots;
-        let provider = on_io(&inputs, move |h| {
-            block_on(
-                h,
-                IcebergTableProvider::open(&table, &VersionSpec::Current, &config, slots),
-            )
+        let provider = on_io(&inputs, "the Iceberg table", async move {
+            IcebergTableProvider::open(&table, &VersionSpec::Current, &config, slots).await
         })
         .await?;
         Ok(Arc::new(provider))
