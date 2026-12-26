@@ -144,7 +144,8 @@ fn own_keys(node: &LogicalPlan, inputs: &[Vec<Key>]) -> Option<Vec<Key>> {
         | PlanNode::Repartition { .. }
         | PlanNode::SecurityBarrier { .. }
         | PlanNode::Sample { .. }
-        | PlanNode::VectorSearch { .. } => first()?,
+        | PlanNode::VectorSearch { .. }
+        | PlanNode::KeywordSearch { .. } => first()?,
         PlanNode::Shift { offset, .. } => first()?
             .into_iter()
             .map(|k| {

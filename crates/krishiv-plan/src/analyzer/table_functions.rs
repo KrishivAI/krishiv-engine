@@ -61,6 +61,9 @@ impl Resolver<'_> {
             if bare.eq_ignore_ascii_case("vector_search") {
                 return self.vector_search(p, args, env);
             }
+            if bare.eq_ignore_ascii_case("ai_search") {
+                return self.ai_search(p, args, env);
+            }
             return self.table_function(p, bare, args, env);
         }
         if name.eq_ignore_ascii_case("json_tuple") {
@@ -89,7 +92,10 @@ impl Resolver<'_> {
         }
         let lookup = self.ctx.table_functions.lookup(name, self.ctx.profile);
         // Krishiv's own function gives way to the session's function of its name: that name is free in Spark.
-        if lookup == TableFunctionLookup::Found(TableFunctionKind::VectorSearch) {
+        if let TableFunctionLookup::Found(
+            kind @ (TableFunctionKind::VectorSearch | TableFunctionKind::AiSearch),
+        ) = lookup
+        {
             if let Some(entry) = self.ctx.table_functions.python_udtf(name) {
                 return self.python_udtf_call(p, &entry, args, env);
             }
@@ -99,7 +105,11 @@ impl Resolver<'_> {
             {
                 return self.sql_table_call(p, &def, args, env);
             }
-            return self.vector_search(p, args, env);
+            return if kind == TableFunctionKind::AiSearch {
+                self.ai_search(p, args, env)
+            } else {
+                self.vector_search(p, args, env)
+            };
         }
         // A built-in resolves first, then a session's Python UDTF (Spark 4.2.0's
         // `spark.sql.functionResolution.sessionOrder` default `second`: builtin, session, persistent).
@@ -177,6 +187,7 @@ impl Resolver<'_> {
             TableFunctionLookup::Found(TableFunctionKind::VectorSearch) => {
                 self.vector_search(p, args, env)
             }
+            TableFunctionLookup::Found(TableFunctionKind::AiSearch) => self.ai_search(p, args, env),
             TableFunctionLookup::Found(TableFunctionKind::Range) => self.range(p, args, env),
             TableFunctionLookup::Found(TableFunctionKind::SqlKeywords) => {
                 self.sql_keywords(p, args, env)

@@ -467,7 +467,7 @@ impl Gen<'_> {
 
     fn plan(&mut self, depth: u8) -> LogicalPlan {
         let origin = self.origin();
-        let kinds = if depth == 0 { 4 } else { 40 };
+        let kinds = if depth == 0 { 4 } else { 41 };
         let d = depth.saturating_sub(1);
         let node = match self.pick(kinds) {
             0 => PlanNode::Read(self.source()),
@@ -612,6 +612,15 @@ impl Gen<'_> {
                 input: self.input(d),
                 column: Arc::new(self.expr(1)),
                 query: crate::QueryVector(self.many(1, 3, |g| f32::from(g.pick(9)) / 2.0).into()),
+                top_k: 1 + u32::from(self.pick(9)),
+                exact: self.flag(),
+                output: self.bound(),
+            },
+            40 => PlanNode::KeywordSearch {
+                input: self.input(d),
+                column: Arc::new(self.expr(1)),
+                words: self.many(1, 3, Gen::name).into(),
+                stats: Arc::new(self.expr(1)),
                 top_k: 1 + u32::from(self.pick(9)),
                 exact: self.flag(),
                 output: self.bound(),
@@ -1586,6 +1595,22 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
                 *query = crate::QueryVector(query.0.iter().map(|v| v + 1.0).collect());
             });
             m_expr(column, w) || m_bound(output, w) || m_plan(input, w)
+        }
+        PlanNode::KeywordSearch {
+            input,
+            column,
+            words,
+            stats,
+            top_k,
+            exact,
+            output,
+        } => {
+            site!(w, *top_k += 1);
+            site!(w, *exact = !*exact);
+            site!(w, {
+                *words = words.iter().map(|word| format!("{word}x")).collect();
+            });
+            m_expr(column, w) || m_expr(stats, w) || m_bound(output, w) || m_plan(input, w)
         }
         PlanNode::Sample {
             input,

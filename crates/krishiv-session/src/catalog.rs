@@ -383,6 +383,8 @@ pub(crate) struct QueryCatalog {
     connector_tables: Mutex<Vec<(ReadSource, Arc<krishiv_exec::connector::ConnectorTable>)>>,
     /// The AI indexes of the query's `vector_search` calls, opened before planning.
     vector_indexes: vector_indexes::VectorIndexes,
+    /// The words of the AI indexes the `ai_search`es of the query may use.
+    keyword_indexes: vector_indexes::KeywordIndexes,
     epoch: u64,
     /// The current namespace (`USE`) as this query sees it.
     namespace: Vec<String>,
@@ -460,6 +462,7 @@ impl QueryCatalog {
             opened: Mutex::new(Vec::new()),
             connector_tables: Mutex::new(Vec::new()),
             vector_indexes: vector_indexes::VectorIndexes::default(),
+            keyword_indexes: vector_indexes::KeywordIndexes::default(),
             epoch,
             namespace,
             catalog,
@@ -982,6 +985,7 @@ fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical::ScanNode>,
             | PhysNode::StreamDistinct(_)
             | PhysNode::StreamRecomputeGroups(_) => {}
             PhysNode::VectorSearchLoop(p) => go(&p.input, out),
+            PhysNode::KeywordSearchLoop(p) => go(&p.input, out),
             PhysNode::UnionLoop {
                 anchor, recursive, ..
             } => {
@@ -1436,6 +1440,14 @@ impl CatalogResolver for QueryCatalogs {
 impl TableProviderResolver for QueryCatalog {
     fn vector_index(&self, scan: &Scan, column: &str) -> Option<Arc<dyn VectorIndex>> {
         self.vector_indexes.get(scan, column)
+    }
+
+    fn keyword_index(
+        &self,
+        scan: &Scan,
+        column: &str,
+    ) -> Option<Arc<dyn krishiv_exec::KeywordIndex>> {
+        self.keyword_indexes.get(scan, column)
     }
 
     fn bind_scan(

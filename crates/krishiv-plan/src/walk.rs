@@ -264,6 +264,7 @@ pub(crate) fn all_resolved(root: Node<'_>) -> bool {
                 | PlanNode::Window { .. }
                 | PlanNode::Sample { .. }
                 | PlanNode::VectorSearch { .. }
+                | PlanNode::KeywordSearch { .. }
                 | PlanNode::MapPartitions { .. }
                 | PlanNode::GroupMap { .. }
                 | PlanNode::CoGroupMap { .. }
@@ -515,6 +516,16 @@ impl Teardown {
             PlanNode::VectorSearch { input, column, .. } => {
                 self.plans.push(input);
                 self.exprs.push(column);
+            }
+            PlanNode::KeywordSearch {
+                input,
+                column,
+                stats,
+                ..
+            } => {
+                self.plans.push(input);
+                self.exprs.push(column);
+                self.exprs.push(stats);
             }
             PlanNode::SubqueryAlias { input, .. }
             | PlanNode::Shift { input, .. }

@@ -51,6 +51,19 @@ impl Instantiation<'_> {
         }
         body
     }
+
+    /// What a loop needs to instantiate its plans once per run.
+    pub(super) fn detached(&self) -> Arc<Detached> {
+        Arc::new(Detached {
+            worker: self.worker.clone(),
+            task: self.task.clone(),
+            spill: self.spill.clone(),
+            env: self.env.clone(),
+            shared_plans: Arc::clone(&self.shared_plans),
+            loops: self.loops.clone(),
+            salts: self.salts.clone(),
+        })
+    }
 }
 
 /// What a recursive CTE needs to instantiate its anchor and its recursive

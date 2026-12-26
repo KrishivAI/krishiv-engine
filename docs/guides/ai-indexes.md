@@ -72,8 +72,8 @@ DROP AI INDEX docs_ix ON docs;
   `ivf_flat`, not smaller.
 - **`keyword 'bm25'` indexes the words of a text column.** Name the `STRING` column last, after the vector column, as in
   `ON docs (embedding, body)`, or alone, as in `ON docs (body)`. An index over text only takes no `metric` and no `ivf`
-  type. A word is a run of letters and digits, in lower case; there is no stemming and no list of words to leave out. No
-  search function reads this part yet.
+  type. A word is a run of letters and digits, in lower case; there is no stemming and no list of words to leave out. A
+  keyword search (below) reads this part instead of the table.
 - **One index per table.** `KEY` is optional. When it is given, its columns must have no NULL and no duplicate, and both
   `CREATE` and `REFRESH` check that.
 - **The table is not changed by a refresh.** `CREATE` and `DROP` write one table property, `krishiv.ai-index`. `REFRESH` builds
@@ -112,6 +112,38 @@ An index is not used on a cluster yet: a search that would use one fails there w
 
 The time a search takes depends on the rows that a filter hides, because the search reads more lists to fill `top_k`. Do not
 rely on it to keep the number of hidden rows secret.
+
+## `ai_search`: rows by the words of a text
+
+`ai_search` returns the rows whose text best matches the words of a query, best first. It needs no index and works on any
+table, view or subquery.
+
+```sql
+SELECT id, score, matched_chunk
+FROM ai_search(TABLE docs, 'red apple', mode => 'keyword', columns => array('body'), top_k => 5);
+```
+
+| Argument | Meaning | Default |
+|---|---|---|
+| `input` | the table, as `TABLE t` or `TABLE (SELECT ...)` | required |
+| `query` | the words to look for, a constant string of at most 1,024 different words | required |
+| `top_k` | the most rows returned, 1 to 10,000 | 10 |
+| `mode` | `'keyword'`; `'vector'` and `'hybrid'` are refused for now | required |
+| `columns` | the text column, an array of one name | the table's only `STRING` column |
+| `exact` | `true` reads every row and never uses an index | `false` |
+
+- **The result** has the columns of `input`, then `score` (`DOUBLE`), `matched_column` and `matched_chunk` (the whole text of
+  the column).
+- **The score is BM25** with k1 = 1.2 and b = 0.75, or the values stored in the index when one is used. A row that has at least one of the words is a match; rare words count for more and
+  long texts for less. Words are cut as in a keyword index: runs of letters and digits, in lower case.
+- **Only the rows the caller can read count.** A row that a view, a filter inside `input` or a policy hides is not returned and changes
+  neither the scores nor the order of the others. A column that a policy masks cannot be searched.
+- **Without an index a search reads the text column twice,** once to count the words and once to score the rows. With an AI index
+  that has `keyword 'bm25'` on the column it reads the entries of the query's words, and of the table only the rows it returns and the files
+  added since the last refresh. The scores are the same.
+- **Rows deleted or changed since the last refresh** are never returned with their old text, but the index still counts their old words, so
+  the scores and the order of the others can differ a little from `exact => true` until `REFRESH AI INDEX`.
+- **When the index cannot be used** (its files are missing or damaged, or `input` hides rows of the table) the search reads every row.
 
 ## Related
 

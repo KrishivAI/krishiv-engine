@@ -609,7 +609,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             }
             PhysNode::UnionLoop { .. } | PhysNode::LoopRef { .. } => Some(Feature::UnionLoop),
             // Refused by the encoder: it never reaches a reader.
-            PhysNode::VectorSearchLoop(_) => None,
+            PhysNode::VectorSearchLoop(_) | PhysNode::KeywordSearchLoop(_) => None,
             PhysNode::SortMergeJoin(j) if j.as_of.is_some() => Some(Feature::AsOfJoin),
             PhysNode::SortMergeJoin(_) => Some(Feature::SortMergeJoin),
             PhysNode::WindowGroupLimit { .. } => Some(Feature::WindowGroupLimit),
@@ -1029,6 +1029,7 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
         | PhysNode::SharedRead { .. }
         | PhysNode::UnionLoop { .. }
         | PhysNode::VectorSearchLoop(_)
+        | PhysNode::KeywordSearchLoop(_)
         | PhysNode::LoopRef { .. }
         | PhysNode::Range(_)
         | PhysNode::Filter { .. }
@@ -1310,6 +1311,7 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
         | PhysNode::LateFetch { .. }
         | PhysNode::UnionLoop { .. }
         | PhysNode::VectorSearchLoop(_)
+        | PhysNode::KeywordSearchLoop(_)
         | PhysNode::LoopRef { .. }
         | PhysNode::Limit { .. }
         | PhysNode::Tail { .. }

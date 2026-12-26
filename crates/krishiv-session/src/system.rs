@@ -93,6 +93,7 @@ pub(crate) fn plan_reads_only_system(plan: &krishiv_exec::physical::PhysicalPlan
             | PhysNode::Generate { .. }
             | PhysNode::UnionLoop { .. }
             | PhysNode::VectorSearchLoop(_)
+            | PhysNode::KeywordSearchLoop(_)
             | PhysNode::LoopRef { .. } => return false,
             other => stack.extend(other.children()),
         }

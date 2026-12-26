@@ -100,7 +100,8 @@ fn rows_bound_of(
         | PlanNode::Sample { input, .. }
         | PlanNode::CollectMetrics { input, .. }
         | PlanNode::Repartition { input, .. } => rows_bound(input, memo),
-        PlanNode::VectorSearch { input, top_k, .. } => {
+        PlanNode::VectorSearch { input, top_k, .. }
+        | PlanNode::KeywordSearch { input, top_k, .. } => {
             let n = u64::from(*top_k);
             Some(rows_bound(input, memo).map_or(n, |m| m.min(n)))
         }

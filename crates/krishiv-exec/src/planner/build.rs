@@ -563,6 +563,15 @@ impl<'a> Planner<'a> {
             }
             PlanNode::SecurityBarrier { input, .. } => self.barrier(input),
             PlanNode::VectorSearch { .. } => self.vector_search(p),
+            PlanNode::KeywordSearch {
+                input,
+                column,
+                words,
+                stats,
+                top_k,
+                exact,
+                output,
+            } => self.keyword_search(input, column, words, stats, (*top_k, *exact), output),
             PlanNode::JoinHint { input, strategy } => {
                 if !self.consumed_hints.contains(&(Arc::as_ptr(p) as usize)) {
                     self.warnings.push(format!(

@@ -243,6 +243,7 @@ impl Walk {
                 | PlanNode::Repartition { .. }
                 | PlanNode::Sample { .. }
                 | PlanNode::VectorSearch { .. }
+                | PlanNode::KeywordSearch { .. }
                 | PlanNode::Window { .. }
                 | PlanNode::ReplicateRows { .. }
                 | PlanNode::Expand { .. }

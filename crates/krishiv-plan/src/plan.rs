@@ -13,8 +13,10 @@ use crate::{AttrId, BoundColumn, Expr, Origin, PythonUdfRef, SortOrder};
 
 mod asof;
 mod generator;
+mod set_join;
 pub use asof::{AsOfDirection, AsOfMatch};
 pub use generator::{GeneratorKind, generator_arg};
+pub use set_join::{JoinStrategy, SetOperation};
 mod source;
 pub(crate) use source::GENERATED_METADATA_KEY;
 pub use source::{
@@ -442,6 +444,30 @@ pub enum PlanNode {
         column: Arc<Expr>,
         /// The vector searched for: finite and not empty.
         query: QueryVector,
+        /// Rows returned at most.
+        top_k: u32,
+        /// Read every row instead of an index's candidates.
+        exact: bool,
+        /// The `score` column, after the input's columns.
+        output: BoundColumn,
+    },
+    /// `ai_search(TABLE t, 'words', mode => 'keyword')` (Krishiv's own): the
+    /// `top_k` rows of `input` whose text `column` has the best BM25 scores
+    /// for `words`, best first, then the score. A row with none of the words
+    /// is not returned. The scoring constants are those of the table's AI
+    /// index, so the physical planner chooses them. Rewrites never move a
+    /// filter or a limit across it: they would change the statistics.
+    KeywordSearch {
+        /// Input.
+        input: Arc<LogicalPlan>,
+        /// The text column of `input`.
+        column: Arc<Expr>,
+        /// The different words searched for, as the tokenizer cuts them.
+        words: Arc<[String]>,
+        /// The statistics of `input` the scores use when no index has them, a
+        /// scalar subquery: its texts, their words, then for each of `words`
+        /// the texts that have it.
+        stats: Arc<Expr>,
         /// Rows returned at most.
         top_k: u32,
         /// Read every row instead of an index's candidates.
@@ -878,70 +904,6 @@ pub struct UnpivotColumnSet {
     pub alias: Option<String>,
 }
 
-/// The operation of a [`PlanNode::SetOp`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SetOperation {
-    /// `INTERSECT`: the left rows the right input has too.
-    Intersect,
-    /// `EXCEPT` / `MINUS`: the left rows the right input lacks.
-    Except,
-}
-
-impl SetOperation {
-    /// The SQL keyword, as Spark's errors name the operator.
-    #[must_use]
-    pub fn sql(self, all: bool) -> &'static str {
-        match (self, all) {
-            (Self::Intersect, false) => "INTERSECT",
-            (Self::Intersect, true) => "INTERSECT ALL",
-            (Self::Except, false) => "EXCEPT",
-            (Self::Except, true) => "EXCEPT ALL",
-        }
-    }
-}
-
-/// A join strategy hint (`BROADCAST`, `MERGE`, `SHUFFLE_HASH`,
-/// `SHUFFLE_REPLICATE_NL`), in Spark's precedence order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[non_exhaustive]
-pub enum JoinStrategy {
-    /// `BROADCAST`, `BROADCASTJOIN`, `MAPJOIN`: build a hash table (or a
-    /// nested-loop build) from this side.
-    Broadcast,
-    /// `MERGE`, `SHUFFLE_MERGE`, `MERGEJOIN`: a sort-merge join.
-    ShuffleMerge,
-    /// `SHUFFLE_HASH`: a hash join building this side.
-    ShuffleHash,
-    /// `SHUFFLE_REPLICATE_NL`: a nested-loop join over every pair of rows
-    /// (inner joins only).
-    ShuffleReplicateNl,
-}
-
-impl JoinStrategy {
-    /// The strategy a hint name stands for (case-insensitive).
-    #[must_use]
-    pub fn from_hint(name: &str) -> Option<Self> {
-        match name.to_ascii_uppercase().as_str() {
-            "BROADCAST" | "BROADCASTJOIN" | "MAPJOIN" => Some(Self::Broadcast),
-            "MERGE" | "SHUFFLE_MERGE" | "MERGEJOIN" => Some(Self::ShuffleMerge),
-            "SHUFFLE_HASH" => Some(Self::ShuffleHash),
-            "SHUFFLE_REPLICATE_NL" => Some(Self::ShuffleReplicateNl),
-            _ => None,
-        }
-    }
-
-    /// Spark's display name (`HintInfo` prints `(strategy=<name>)`).
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Broadcast => "broadcast",
-            Self::ShuffleMerge => "merge",
-            Self::ShuffleHash => "shuffle_hash",
-            Self::ShuffleReplicateNl => "shuffle_replicate_nl",
-        }
-    }
-}
-
 /// A resolved reference to a `WITH` definition: the definition is planned
 /// once, and each reference reads its rows under attributes of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1248,6 +1210,7 @@ impl LogicalPlan {
             | PlanNode::Window { input, .. }
             | PlanNode::Sample { input, .. }
             | PlanNode::VectorSearch { input, .. }
+            | PlanNode::KeywordSearch { input, .. }
             | PlanNode::ReplicateRows { input, .. }
             | PlanNode::MapPartitions { input, .. }
             | PlanNode::GroupMap { input, .. } => f(input),
@@ -1321,6 +1284,7 @@ impl LogicalPlan {
             | PlanNode::Window { input, .. }
             | PlanNode::Sample { input, .. }
             | PlanNode::VectorSearch { input, .. }
+            | PlanNode::KeywordSearch { input, .. }
             | PlanNode::ReplicateRows { input, .. }
             | PlanNode::MapPartitions { input, .. }
             | PlanNode::GroupMap { input, .. } => f(input),
@@ -1398,6 +1362,10 @@ impl LogicalPlan {
             },
             PlanNode::Project { exprs, .. } => exprs.iter().for_each(f),
             PlanNode::VectorSearch { column, .. } => f(column),
+            PlanNode::KeywordSearch { column, stats, .. } => {
+                f(column);
+                f(stats);
+            }
             PlanNode::PartialAggregate {
                 keys, aggregates, ..
             } => keys.iter().chain(aggregates).for_each(f),
@@ -1527,6 +1495,10 @@ impl LogicalPlan {
             },
             PlanNode::Project { exprs, .. } => exprs.iter_mut().for_each(f),
             PlanNode::VectorSearch { column, .. } => f(column),
+            PlanNode::KeywordSearch { column, stats, .. } => {
+                f(column);
+                f(stats);
+            }
             PlanNode::WithColumns { columns, .. } => {
                 columns.iter_mut().for_each(|(_, e)| f(e));
             }
@@ -1647,7 +1619,8 @@ impl LogicalPlan {
                 | PlanNode::Sample { input, .. }
                 | PlanNode::CollectMetrics { input, .. }
                 | PlanNode::ReplicateRows { input, .. } => p = input,
-                PlanNode::VectorSearch { input, output, .. } => {
+                PlanNode::VectorSearch { input, output, .. }
+                | PlanNode::KeywordSearch { input, output, .. } => {
                     let mut out = input.resolved_output()?;
                     out.push(output.clone());
                     return Some(out);

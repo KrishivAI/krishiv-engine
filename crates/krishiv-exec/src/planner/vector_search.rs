@@ -30,7 +30,7 @@ use crate::physical::{PhysNode, ScanId, VectorSearchPlan};
 use crate::vector_search::VectorIndex;
 
 /// The columns a scan names each row by: its file, then its position there.
-type RowId = [BoundColumn; 2];
+pub(super) type RowId = [BoundColumn; 2];
 
 /// An index the search can use.
 struct Found {
@@ -223,7 +223,10 @@ impl Planner<'_> {
 
     /// `plan` with its rows' file and position after its columns, or `None`, with nothing planned,
     /// when it is not a table's scan under filters, projections and barriers.
-    fn with_row_id(&mut self, plan: &Arc<LogicalPlan>) -> Result<Option<(Planned, RowId)>> {
+    pub(super) fn with_row_id(
+        &mut self,
+        plan: &Arc<LogicalPlan>,
+    ) -> Result<Option<(Planned, RowId)>> {
         if !self.names_rows(plan)? {
             return Ok(None);
         }
@@ -304,7 +307,7 @@ fn column_id(expr: &Arc<Expr>) -> Option<AttrId> {
 }
 
 /// The scan of `node`, when it has exactly one leaf and that is a scan.
-fn only_scan(node: &PhysNode) -> Option<ScanId> {
+pub(super) fn only_scan(node: &PhysNode) -> Option<ScanId> {
     let mut found = None;
     let mut open = vec![node];
     while let Some(at) = open.pop() {
@@ -337,13 +340,18 @@ fn row_id_of(planned: &Planned, width: usize) -> Result<RowId> {
     ])
 }
 
-fn column(c: &BoundColumn) -> Arc<Expr> {
+pub(super) fn column(c: &BoundColumn) -> Arc<Expr> {
     Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Column(
         c.clone(),
     ))))
 }
 
-fn call(id: FunctionId, args: Vec<Arc<Expr>>, data_type: DataType, nullable: bool) -> Arc<Expr> {
+pub(super) fn call(
+    id: FunctionId,
+    args: Vec<Arc<Expr>>,
+    data_type: DataType,
+    nullable: bool,
+) -> Arc<Expr> {
     Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
         ResolvedFunction {
             id,
@@ -361,7 +369,7 @@ fn call(id: FunctionId, args: Vec<Arc<Expr>>, data_type: DataType, nullable: boo
 
 /// A registry function, in the newest profile: the vector functions are Spark 4.2's, and
 /// `vector_search` works under every version.
-fn registered(name: &str) -> Result<FunctionId> {
+pub(super) fn registered(name: &str) -> Result<FunctionId> {
     let found = SparkProfile::ALL
         .into_iter()
         .max()
@@ -401,7 +409,7 @@ fn score_of(metric: VectorMetric, vector: &Arc<Expr>, query: &QueryVector) -> Re
 }
 
 /// `score IS NOT NULL AND NOT isnan(score)`.
-fn has_score(score: &BoundColumn) -> Result<Arc<Expr>> {
+pub(super) fn has_score(score: &BoundColumn) -> Result<Arc<Expr>> {
     let boolean = |id, args| call(id, args, DataType::Boolean, false);
     let nan = boolean(registered("isnan")?, vec![column(score)]);
     Ok(boolean(

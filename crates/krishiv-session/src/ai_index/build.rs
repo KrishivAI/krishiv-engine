@@ -6,7 +6,7 @@
 //! sorts and grouping run under the query's own memory budget and spill. A vector travels
 //! through them as `BINARY` (little-endian `f32`s) and is a list again only in the file.
 
-mod keyword;
+pub(super) mod keyword;
 
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
@@ -64,7 +64,7 @@ const CODE_BLOCK_BYTES: usize = 1 << 20;
 /// Vector bytes given to the Parquet writer at once.
 const CHUNK_BYTES: usize = 1 << 20;
 /// Row groups after which the next list starts a new file (Parquet numbers them with 16 bits).
-const GROUPS_PER_FILE: i32 = 16_384;
+pub(super) const GROUPS_PER_FILE: i32 = 16_384;
 
 /// The table one build reads.
 pub(super) struct Source<'a> {

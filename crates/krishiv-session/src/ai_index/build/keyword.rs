@@ -10,11 +10,11 @@
 use arrow_array::StringViewArray;
 use arrow_array::builder::StringViewBuilder;
 use krishiv_kernels::bm25::Bm25Params;
+use krishiv_kernels::words;
 use parquet::basic::Encoding;
 use parquet::schema::types::ColumnPath as ParquetPath;
 
 use super::super::manifest::Keyword;
-use super::super::words;
 use super::{
     ArrayRef, ArrowType, ArrowWriter, AsArray, BLOCK_BYTES, DataType, EnabledStatistics, Folder,
     GROUPS_PER_FILE, HashMap, Int32Array, Int32Type, Int64Array, Int64Type, KrishivError,
@@ -25,7 +25,7 @@ use crate::functions::col;
 use std::sync::Arc;
 
 /// Postings in a row group.
-const GROUP_ROWS: usize = 131_072;
+pub(in crate::ai_index) const GROUP_ROWS: usize = 131_072;
 /// Words in a row group of the dictionary, which is ended sooner at [`BLOCK_BYTES`].
 const TERM_GROUP_ROWS: usize = 65_536;
 /// Rows gathered before a Parquet writer gets them.

@@ -1349,6 +1349,27 @@ impl Encoder {
                 self.expr(count, bias);
                 self.plan(input, bias);
             }
+            PlanNode::KeywordSearch {
+                input,
+                column,
+                words,
+                stats,
+                top_k,
+                exact,
+                output,
+            } => {
+                self.tag("KeywordSearch");
+                self.expr(column, bias);
+                self.num(words.len() as u64);
+                for word in words.iter() {
+                    self.text(word);
+                }
+                self.expr(stats, bias);
+                self.num(u64::from(*top_k));
+                self.flag(*exact);
+                self.bound(output, bias);
+                self.plan(input, bias);
+            }
             PlanNode::VectorSearch {
                 input,
                 column,

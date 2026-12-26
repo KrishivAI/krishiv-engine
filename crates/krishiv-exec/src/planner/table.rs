@@ -196,6 +196,17 @@ pub trait TableProviderResolver: Send + Sync + fmt::Debug {
         let _ = (scan, column);
         None
     }
+
+    /// The same for `ai_search` by words. One without files gives only the parameters of the
+    /// scores.
+    fn keyword_index(
+        &self,
+        scan: &Scan,
+        column: &str,
+    ) -> Option<Arc<dyn crate::keyword_search::KeywordIndex>> {
+        let _ = (scan, column);
+        None
+    }
 }
 
 /// The optimizer's [`Statistics`] read from table providers.

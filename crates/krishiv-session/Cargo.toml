@@ -216,6 +216,10 @@ name = "delta_ai_index"
 required-features = ["delta"]
 
 [[test]]
+name = "delta_ai_search"
+required-features = ["delta"]
+
+[[test]]
 name = "delta_vector_search"
 required-features = ["delta"]
 

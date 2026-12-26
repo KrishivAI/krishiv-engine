@@ -39,6 +39,7 @@ mod finalize;
 mod footer_summary;
 mod join;
 mod key_count;
+mod keyword_search;
 mod late_fetch;
 mod mapped_scan;
 mod metadata_answer;
