@@ -3620,6 +3620,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "krishiv-format-arrays"
+version = "0.3.0"
+dependencies = [
+ "bzip2",
+ "flate2",
+ "half",
+ "krishiv-common",
+ "krishiv-io",
+ "lz4_flex 0.14.0",
+ "serde_json",
+ "snap",
+ "zstd 0.14.3",
+]
+
+[[package]]
 name = "krishiv-functions"
 version = "0.3.0"
 dependencies = [
