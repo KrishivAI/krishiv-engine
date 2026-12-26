@@ -14,6 +14,7 @@ use arrow_schema::{Field, Schema, SchemaRef};
 use futures::future::BoxFuture;
 use krishiv_common::error::{
     FailedJdbcConnection, FailedJdbcUnclassified, InternalError, KrishivError,
+    KrishivJdbcMessageTooLarge,
 };
 use krishiv_common::redact::redact;
 use krishiv_exec::{
@@ -28,8 +29,8 @@ use krishiv_types::batch::Batch;
 use crate::array;
 use crate::batch::ReadAs;
 use crate::clock::{Clock, SparkLine};
-use crate::connect::Target;
-use crate::limits::Memory;
+use crate::connect::{ConnectError, Target};
+use crate::limits::{LimitError, Memory};
 use crate::options::Options;
 use crate::partition::Partitions;
 use crate::read::{Described, ReadError, Reader, Rows};
@@ -257,6 +258,13 @@ fn failed(target: &Target, error: &ReadError) -> KrishivError {
     );
     let message = redact(&error.to_string()).into_owned();
     match error {
+        ReadError::Session(ConnectError::Limit(LimitError::TooLarge { length, limit })) => {
+            KrishivJdbcMessageTooLarge {
+                length: length.to_string(),
+                limit: limit.to_string(),
+            }
+            .into()
+        }
         ReadError::Session(_) => {
             KrishivError::from(FailedJdbcConnection { url }).with_cause(internal(&message).into())
         }

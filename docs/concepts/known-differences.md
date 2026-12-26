@@ -1600,3 +1600,19 @@ what Spark 3.5.9, 4.0.0 and 4.1.0 return:
 
 Eleven of the nineteen functions tested differ this way. Return values that match the declared type give the same
 result on every version. Under the 4.2 profile, Krishiv matches Spark 4.2.0 in the cases tested. Declare the return type that the function really returns.
+
+## The native Postgres reader (not reachable yet)
+
+The reader in `krishiv-connectors-jdbc` is not yet wired to `format("jdbc")`. Where it differs from Spark with pgjdbc:
+
+- These options and URL parameters are refused with `KRISHIV_UNSUPPORTED_FEATURE`: `service`, `sslfactory` other than
+  pgjdbc's own, `sslcert`, `sslkey`, `sslhostnameverifier`, `socketFactory`, `authenticationPluginClassName`,
+  `localSocketAddress`, `replication`, `targetServerType` other than `any`, `gssEncMode=require`,
+  `channelBinding=require`, `sslNegotiation=direct`, `convertBooleanToNumeric=true`, `keytab`, `principal`,
+  `connectionProvider` and `refreshKrb5Config`.
+- `sslmode=allow` tries TLS first, as `prefer` does.
+- `.pgpass` and `~/.postgresql` are not read, so `verify-ca` and `verify-full` need `sslrootcert`.
+- pgjdbc's timeouts (`connectTimeout`, `loginTimeout`, `socketTimeout`) and tuning properties have no effect.
+- The default `application_name` is `Krishiv`.
+- One server message, so one row, has a size limit set by the engine (128 MiB planned). A row over it fails with
+  `KRISHIV_JDBC_MESSAGE_TOO_LARGE`, although Spark can read it (Postgres allows a row of almost 1 GB).
