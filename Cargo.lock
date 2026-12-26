@@ -3986,6 +3986,7 @@ dependencies = [
  "tracing-subscriber",
  "twox-hash",
  "url",
+ "uuid",
 ]
 
 [[package]]
