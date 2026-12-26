@@ -26,12 +26,15 @@ __all__ = ["token_file_channel_builder"]
 
 _ENV = "KRISHIV_TOKEN_FILE"
 _LOOPBACK = ("localhost", "127.0.0.1", "[::1]")
+_MAX_BYTES = 64 * 1024
 
 
 def _read_token(path: str) -> str:
     """The token in ``path``. No error here holds any part of the file."""
     with open(path, "rb") as handle:
-        raw = handle.read()
+        raw = handle.read(_MAX_BYTES + 1)
+    if len(raw) > _MAX_BYTES:
+        raise ValueError(f"the token file {path} is larger than {_MAX_BYTES} bytes")
     token = raw.strip()
     if not token or not all(0x21 <= byte <= 0x7E for byte in token):
         raise ValueError(f"the token file {path} does not hold one token of printable ASCII")
@@ -106,4 +109,8 @@ def token_file_channel_builder(url: str, token_file: str | os.PathLike[str] | No
 
     # PySpark's annotation names one of the four kinds; grpc takes an object that is all of them.
     builder.add_interceptor(TokenFileAuth())  # type: ignore[arg-type]
+    if not builder.use_ssl:
+        # gRPC sends a plaintext call to ``http_proxy``, loopback included: the token would leave
+        # this machine. With TLS the token stays encrypted through a proxy.
+        builder.setChannelOption("grpc.enable_http_proxy", 0)
     return builder

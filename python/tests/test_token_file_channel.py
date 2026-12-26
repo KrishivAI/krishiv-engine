@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+import socket
 from collections.abc import Iterator
 from concurrent import futures
 from pathlib import Path
@@ -112,3 +113,30 @@ def test_a_file_without_one_token_is_refused_without_its_content(
         token_file_channel_builder("sc://localhost:1", token)
     for word in content.split():
         assert word not in str(refused.value).replace("printable", "").replace("one token", "")
+
+
+def test_a_plaintext_channel_does_not_use_the_http_proxy(
+    server: tuple[str, Recorder], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url, recorder = server
+    monkeypatch.delenv("SPARK_CONNECT_AUTHENTICATE_TOKEN", raising=False)
+    for name in ("no_proxy", "NO_PROXY", "no_grpc_proxy", "grpc_proxy", "https_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    token = tmp_path / "token"
+    token.write_text("secret")
+    with socket.create_server(("127.0.0.1", 0)) as proxy:
+        proxy.setblocking(False)
+        monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{proxy.getsockname()[1]}")
+        _calls(token_file_channel_builder(url, token).toChannel())
+        # A connection to the proxy would wait here to be accepted.
+        with pytest.raises(BlockingIOError):
+            proxy.accept()
+    assert recorder.seen == [["Bearer secret"]] * 3
+
+
+def test_a_token_file_over_the_size_limit_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SPARK_CONNECT_AUTHENTICATE_TOKEN", raising=False)
+    token = tmp_path / "token"
+    token.write_text("a" * (64 * 1024 + 1))
+    with pytest.raises(ValueError, match="larger than"):
+        token_file_channel_builder("sc://localhost:1", token)
