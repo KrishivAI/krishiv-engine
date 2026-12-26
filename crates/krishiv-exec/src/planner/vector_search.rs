@@ -16,8 +16,8 @@ use krishiv_common::config::{AI_INDEX_NPROBE, ConfigValue};
 use krishiv_functions::registry::{Lookup, builtins};
 use krishiv_functions::signature::SparkProfile;
 use krishiv_plan::{
-    AttrId, BoundColumn, Builtin, Expr, ExprNode, FunctionId, FunctionKind, Literal, LogicalPlan,
-    PlanNode, QueryVector, ResolvedExpr, ResolvedFunction, Scan, SortOrder,
+    AttrId, BoundColumn, Builtin, CastMode, Expr, ExprNode, FunctionId, FunctionKind, Literal,
+    LogicalPlan, PlanNode, QueryVector, ResolvedExpr, ResolvedFunction, Scan, SortOrder,
 };
 use krishiv_types::{ArrayType, DataType};
 
@@ -80,16 +80,21 @@ pub fn searched_column<'p>(
 }
 
 impl Planner<'_> {
-    /// The visible rows of `input` scored against `query`, the best `top_k` first: all of them
-    /// with `exact` or without an index on the column.
-    pub(super) fn vector_search(
-        &mut self,
-        input: &Arc<LogicalPlan>,
-        vector: &Arc<Expr>,
-        query: &QueryVector,
-        (top_k, exact): (u32, bool),
-        output: &BoundColumn,
-    ) -> Result<Planned> {
+    /// The visible rows of the search's input scored against its query, the best `top_k` first: all
+    /// of them with `exact` or without an index on the column.
+    pub(super) fn vector_search(&mut self, search: &LogicalPlan) -> Result<Planned> {
+        let PlanNode::VectorSearch {
+            input,
+            column: vector,
+            query,
+            top_k,
+            exact,
+            output,
+        } = &search.node
+        else {
+            return Err(internal("a vector search planned from another node"));
+        };
+        let (top_k, exact) = (*top_k, *exact);
         // The metric is the index's also when the search is exact.
         let index = self.index_of(input, vector);
         let metric = index
@@ -387,7 +392,12 @@ fn score_of(metric: VectorMetric, vector: &Arc<Expr>, query: &QueryVector) -> Re
         DataType::Float,
         true,
     );
-    Ok(Arc::new(Arc::unwrap_or_clone(score).cast(DataType::Double)))
+    // Built after analysis, which is what pins a cast's mode; FLOAT to DOUBLE never fails.
+    Ok(Arc::new(Expr::new(ExprNode::Cast {
+        expr: score,
+        to: DataType::Double,
+        mode: CastMode::Ansi,
+    })))
 }
 
 /// `score IS NOT NULL AND NOT isnan(score)`.

@@ -108,7 +108,7 @@ fn indexed(dir: &FilePath) -> Session {
 fn search() -> String {
     let q: Vec<String> = vector(7).iter().map(|x| format!("{x}f")).collect();
     format!(
-        "SELECT id FROM vector_search(TABLE t, 'v', array({}), top_k => 5)",
+        "SELECT id FROM vector_search(TABLE(t), 'v', array({}), top_k => 5)",
         q.join(", ")
     )
 }

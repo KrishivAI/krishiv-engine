@@ -28,8 +28,8 @@ use krishiv_exec::planner::{
     BatchMap, DataFiles, MappedScan, RowLevelOperation, RowLevelTable, TableProvider,
 };
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
+use krishiv_io::ColumnPath;
 use krishiv_io::io::Upload;
-use krishiv_io::{ColumnPath, RowFile};
 use krishiv_kernels::kmeans;
 use krishiv_memory::{ConsumerId, MemoryPool, Reservation};
 use krishiv_plan::analyzer::TableColumn;
@@ -485,7 +485,7 @@ impl Source<'_> {
             .files
             .iter()
             .enumerate()
-            .map(|(i, f)| Ok((RowFile::encode(&f.file), length(i)?)))
+            .map(|(i, f)| Ok((f.row_file.clone(), length(i)?)))
             .collect()
     }
 

@@ -843,6 +843,39 @@ fn the_data_files_carry_their_deletion_vectors() {
     assert!(found.columns.iter().all(|(name, id)| name == id));
 }
 
+/// The name of a data file is the one a scan gives its rows (an index finds its files by it).
+#[test]
+fn the_data_files_are_named_as_a_scan_names_them() {
+    use std::collections::BTreeSet;
+
+    use krishiv_exec::planner::TableProvider;
+
+    for fixture in ["deletion-vectors", "session-appends"] {
+        let env = Env::fixture(fixture);
+        let table = env.open().unwrap();
+        let found = table.data_files().unwrap().unwrap();
+        let listed: BTreeSet<Vec<u8>> = found.files.into_iter().map(|f| f.row_file).collect();
+        let pushdowns = ScanPushdowns {
+            row_id: true,
+            ..ScanPushdowns::default()
+        };
+        let mut scanned = BTreeSet::new();
+        for batch in env.run(table.delta_scan().build(pushdowns).unwrap()) {
+            let files = batch.column_by_name(krishiv_exec::ROW_FILE_COLUMN).unwrap();
+            let files = arrow_cast::cast(files, &ArrowType::Binary).unwrap();
+            scanned.extend(
+                files
+                    .as_binary::<i32>()
+                    .iter()
+                    .flatten()
+                    .map(<[u8]>::to_vec),
+            );
+        }
+        assert!(!scanned.is_empty(), "{fixture}");
+        assert_eq!(scanned, listed, "{fixture}");
+    }
+}
+
 /// The deletion-vector table spans row groups: five of up to 8,332 rows (more than one
 /// 8,192-row batch), with deleted rows at both edges of each row group and of each batch.
 #[test]

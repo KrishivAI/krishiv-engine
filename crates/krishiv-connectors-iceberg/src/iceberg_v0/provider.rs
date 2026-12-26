@@ -569,6 +569,7 @@ impl TableProvider for IcebergTableProvider {
             let deletes = s.index.for_data_file(entry)?;
             files.push(DataFileIdentity {
                 file: file.clone(),
+                row_file: RowFile::encode(file),
                 deletes: deletes_text(&deletes),
             });
         }

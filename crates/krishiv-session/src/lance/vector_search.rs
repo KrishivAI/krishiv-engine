@@ -125,7 +125,7 @@ fn is_call(name: &str, args: &[Arc<Expr>]) -> bool {
 }
 
 /// Whether the call is lance-spark's `VECTOR_SEARCH`, which names its table in a string. Krishiv's own
-/// `vector_search` takes `TABLE t` and is resolved by the analyzer.
+/// `vector_search` takes `TABLE(t)` and is resolved by the analyzer.
 fn is_vector_search(name: &str, args: &[Arc<Expr>]) -> bool {
     name.eq_ignore_ascii_case(VECTOR_SEARCH.name) && !args.iter().any(|a| is_table_argument(a))
 }

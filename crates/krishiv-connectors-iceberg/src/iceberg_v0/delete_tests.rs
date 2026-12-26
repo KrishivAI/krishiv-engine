@@ -545,6 +545,8 @@ fn a_data_file_is_named_with_the_deletes_that_apply_to_it() {
             .files
             .into_iter()
             .map(|f| {
+                // The name a file scan gives the file's rows.
+                assert_eq!(f.row_file, krishiv_io::RowFile::encode(&f.file));
                 let path = f.file.path.to_string();
                 let name = path.rsplit('/').next().unwrap_or_default().to_owned();
                 (name, f.deletes)

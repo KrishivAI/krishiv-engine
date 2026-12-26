@@ -663,6 +663,7 @@ impl TableProvider for DeltaTable {
             };
             files.push(DataFileIdentity {
                 file: scan::unit_file(engine, unit)?,
+                row_file: unit.path.as_bytes().to_vec(),
                 deletes,
             });
         }

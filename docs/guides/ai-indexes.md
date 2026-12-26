@@ -13,7 +13,7 @@ Both are Krishiv's own, not Spark's, and work under every Spark profile.
 CREATE AI INDEX docs_ix ON docs (embedding) OPTIONS (metric 'cosine');
 
 SELECT id, title, score
-FROM vector_search(TABLE docs, 'embedding', array(0.12, -0.40, 0.33 /* ... */), top_k => 5)
+FROM vector_search(TABLE(docs), 'embedding', array(0.12, -0.40, 0.33 /* ... */), top_k => 5)
 ORDER BY score DESC;
 ```
 
@@ -21,7 +21,7 @@ ORDER BY score DESC;
 
 | Argument | Meaning |
 |---|---|
-| `input` | `TABLE docs`, or a query: `TABLE(SELECT * FROM docs WHERE lang = 'en')`. Required. |
+| `input` | `TABLE(docs)`, or a query: `TABLE(SELECT * FROM docs WHERE lang = 'en')`. Required. |
 | `column` | The name of an `ARRAY<FLOAT>` column of `input`, as a string. Required. |
 | `query` | The query vector: a constant array of finite numbers, not empty. Required. |
 | `top_k` | How many rows, 1 to 10,000; 10 by default. |

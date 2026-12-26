@@ -1101,6 +1101,20 @@ impl Resolver<'_> {
         )
     }
 
+    /// [`Self::fold_array`] under the session's ANSI mode, for a caller that reads an array value:
+    /// `array(...)` of constants and its cast to an array of numbers fold too.
+    pub(in crate::analyzer) fn fold_with_arrays(
+        &self,
+        e: &Arc<Expr>,
+    ) -> Option<Result<arrow_array::ArrayRef, krishiv_common::error::KrishivError>> {
+        fold::array(
+            e,
+            self.fold_conf(self.ctx.conf.ansi).with_arrays(),
+            &mut self.folds.borrow_mut(),
+            self.ctx.functions.as_ref(),
+        )
+    }
+
     /// The folding settings of this session, with `ansi` for the
     /// arithmetic.
     pub(super) fn fold_conf(&self, ansi: bool) -> fold::Conf {

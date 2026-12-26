@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The analysis of `vector_search(TABLE t, 'c', q [, top_k => 10] [, exact => false])`: what it resolves to and every
+//! The analysis of `vector_search(TABLE(t), 'c', q [, top_k => 10] [, exact => false])`: what it resolves to and every
 //! argument it refuses.
 
 use std::sync::Arc;

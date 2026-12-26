@@ -100,6 +100,8 @@ query; `IdentityKey::limit_key` is the principal without groups, for per-princip
   never wrong); all other files are the tail, read exactly. An index that cannot be used (damaged, newer `min_reader`,
   another vector length, vended credentials) logs a warning and leaves the exact search, still under the index's
   metric, which the property's pointer holds. Tests: `tests/delta_ai_index.rs`, `tests/delta_vector_search.rs`.
+  `tests/fixtures/ai-index/v1/` (repo root) is a table and its index in format 1, written once and never again; a new
+  format gets its own folder beside it.
 - `src/table_commands/ingest.rs` `Session::ingest` (Flight SQL bulk loads): access and existence are checked before
   the stream is read, the stream is spooled to a spill file (`merge_source.rs` `spool`), then written by
   `saveAsTable` / `writeTo().append()`; a temporary table is the spill file itself (an append copies old and new)

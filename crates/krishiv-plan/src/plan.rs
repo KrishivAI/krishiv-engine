@@ -429,7 +429,7 @@ pub enum PlanNode {
         /// The `REPEATABLE` seed; `None` draws one per physical plan.
         seed: Option<i64>,
     },
-    /// `vector_search(TABLE t, 'c', q)` (Krishiv's own): the `top_k` rows of
+    /// `vector_search(TABLE(t), 'c', q)` (Krishiv's own): the `top_k` rows of
     /// `input` whose vector `column` is nearest to `query`, best first, then
     /// the score. Rows without a score are not returned. The metric is the
     /// one of the table's AI index (cosine without one), so it is chosen by
