@@ -23,6 +23,8 @@ async fn pair(lingering: &Lingering) -> (CappedStream, TcpStream) {
         .expect("permit");
     let stream = CappedStream {
         inner: Conn::Plain(server),
+        preface: [0; PREFACE_LEN],
+        replayed: PREFACE_LEN,
         info: PeerInfo {
             remote: Some(remote),
             leaf: None,
@@ -158,6 +160,8 @@ async fn a_dropped_tls_connection_sends_close_notify_and_lingers() {
         .expect("permit");
     let mut server = CappedStream {
         inner: Conn::Tls(Box::new(tls)),
+        preface: [0; PREFACE_LEN],
+        replayed: PREFACE_LEN,
         info: PeerInfo {
             remote: Some(remote),
             leaf: None,

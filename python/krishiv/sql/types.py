@@ -217,6 +217,22 @@ class TimestampNTZType(AtomicType):
         return "timestamp_ntz"
 
 
+class TimeType(AtomicType):
+    """``TIME(p)``, a time of day with ``p`` (0 to 6) fraction digits; ``pyspark.sql.types.TimeType``."""
+
+    def __init__(self, precision: int = 6) -> None:
+        self.precision = precision
+
+    def simpleString(self) -> str:
+        return f"time({self.precision})"
+
+    def jsonValue(self) -> str:
+        return self.simpleString()
+
+    def __repr__(self) -> str:
+        return f"TimeType({self.precision})"
+
+
 class VariantType(AtomicType):
     """Semi-structured values (``parse_json``); ``pyspark.sql.types.VariantType``."""
 
@@ -540,6 +556,7 @@ _BY_SIMPLE: dict[str, type[DataType]] = {v: k for k, v in _SIMPLE.items()}
 _SPATIAL = re.compile(r"(geometry|geography)(?:\((.*)\))?", re.IGNORECASE)
 _COLLATED = re.compile(r"string collate (\S+)", re.IGNORECASE)
 _DECIMAL = re.compile(r"decimal\(\s*(\d+)\s*,\s*(\d+)\s*\)", re.IGNORECASE)
+_TIME = re.compile(r"time\(\s*([0-6])\s*\)", re.IGNORECASE)
 _CHAR = re.compile(r"char\(\s*(\d+)\s*\)", re.IGNORECASE)
 _VARCHAR = re.compile(r"varchar\(\s*(\d+)\s*\)", re.IGNORECASE)
 _DAYTIME = re.compile(r"interval\s+(day|hour|minute|second)(\s+to\s+(day|hour|minute|second))?", re.IGNORECASE)
@@ -556,6 +573,8 @@ def _from_simple_string(text: str) -> DataType:
         return StringType(m.group(1))
     if (m := _DECIMAL.fullmatch(text)) is not None:
         return DecimalType(int(m.group(1)), int(m.group(2)))
+    if (m := _TIME.fullmatch(text)) is not None:
+        return TimeType(int(m.group(1)))
     if (m := _CHAR.fullmatch(text)) is not None:
         return CharType(int(m.group(1)))
     if (m := _VARCHAR.fullmatch(text)) is not None:
@@ -1002,7 +1021,7 @@ class _DdlParser:
                 return CalendarIntervalType()
             return self.interval()
         if lower == "time":
-            raise ValueError(tok)
+            return self.time()
         if lower in _DDL_ATOMS:
             if self.peek() == "(":
                 raise ValueError(tok)
@@ -1041,6 +1060,22 @@ class _DdlParser:
             scale = self.number()
         self.expect(")")
         return DecimalType(precision, scale)
+
+    def time(self) -> DataType:
+        """``time``, ``time(p)`` with ``p`` from 0 to 6, or ``time without time zone``."""
+        if self.peek() == "(":
+            self.next()
+            precision = self.number()
+            self.expect(")")
+            if not 0 <= precision <= 6:
+                raise ValueError(str(precision))
+            return TimeType(precision)
+        if (self.peek() or "").lower() == "without":
+            self.next()
+            for word in ("time", "zone"):
+                if (tok := self.next()).lower() != word:
+                    raise ValueError(tok)
+        return TimeType()
 
     def interval(self) -> DataType:
         first = self.next().lower()

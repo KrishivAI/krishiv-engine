@@ -556,9 +556,9 @@
   "struct": "named_struct('a', 1, 'b', 'x')",
   "void": "NULL"
  },
- "total_cases": 20657,
- "total_mode_cases": 41314,
- "dropped_unparseable_variants": 0,
+ "total_cases": 20637,
+ "total_mode_cases": 41274,
+ "dropped_unparseable_variants": 20,
  "families": [
   {
    "family": "agg",
@@ -600,7 +600,7 @@
    "family": "csv",
    "shard": "cases/csv.jsonl",
    "functions": 3,
-   "cases": 225
+   "cases": 215
   },
   {
    "family": "datetime",
@@ -624,7 +624,7 @@
    "family": "json",
    "shard": "cases/json.jsonl",
    "functions": 7,
-   "cases": 482
+   "cases": 472
   },
   {
    "family": "lambda",
@@ -2327,7 +2327,7 @@
    "class": "org.apache.spark.sql.catalyst.expressions.CsvToStructs",
    "since": "3.0.0",
    "deprecated": "",
-   "cases": 129,
+   "cases": 119,
    "seed_source": "examples"
   },
   {
@@ -2337,7 +2337,7 @@
    "class": "org.apache.spark.sql.catalyst.expressions.JsonToStructs",
    "since": "2.2.0",
    "deprecated": "",
-   "cases": 130,
+   "cases": 120,
    "seed_source": "examples"
   },
   {
@@ -5428,7 +5428,7 @@
    "error": "CLIENT.KeyError",
    "message": "21",
    "modes": {
-    "ansi_on": "UNCLASSIFIED.NumberFormatException",
+    "ansi_on": "CAST_INVALID_INPUT",
     "ansi_off": "CLIENT.KeyError"
    }
   },
@@ -5438,7 +5438,7 @@
    "error": "CLIENT.KeyError",
    "message": "21",
    "modes": {
-    "ansi_on": "UNCLASSIFIED.NumberFormatException",
+    "ansi_on": "CAST_INVALID_INPUT",
     "ansi_off": "CLIENT.KeyError"
    }
   },
@@ -5518,7 +5518,7 @@
    "error": "CLIENT.KeyError",
    "message": "21",
    "modes": {
-    "ansi_on": "UNCLASSIFIED.NumberFormatException",
+    "ansi_on": "CAST_INVALID_INPUT",
     "ansi_off": "CLIENT.KeyError"
    }
   },
