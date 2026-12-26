@@ -165,14 +165,16 @@ fn a_store_error_while_a_worker_opens_its_tables_is_retried() {
 #[test]
 fn the_same_seed_and_faults_give_the_same_run() {
     let plan = plan(vec![(mid_stage(), What::Crash(worker(1)))]);
-    let rules = [Rule {
+    let lost = |pick| Rule {
         op: Op::Get,
-        pick: Pick::PerMille(5),
+        pick,
         moment: Moment::After,
-    }];
+    };
+    // One reply is lost whatever the seed; the seed picks the others.
+    let rules = [lost(Pick::Nth(10, 11)), lost(Pick::PerMille(5))];
     let run = || outcomes(&plan, &rules, 2, Duration::from_secs(1));
     let first = run();
-    assert!(!first.2.is_empty(), "the seed gives no store fault");
+    assert!(!first.2.is_empty(), "no reply was lost");
     assert_eq!(first, run());
 }
 
