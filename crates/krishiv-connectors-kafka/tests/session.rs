@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `readStream.format("kafka")` through a session, against krafka's in-process `FakeBroker`.
+//! `readStream` and `writeStream` with `format("kafka")` through a session, against krafka's in-process `FakeBroker`.
 
 #![expect(
     clippy::expect_used,
@@ -7,14 +7,17 @@
     reason = "test helpers fail the test on a broker error or a query that does not get on"
 )]
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use krafka::admin::{ListOffsetsOptions, OffsetSpec, TopicPartition};
+use krafka::consumer::{AutoOffsetReset, IsolationLevel};
 use krafka::testing::FakeBroker;
 use krafka::{Kafka, Record};
 use krishiv_common::error::KrishivError;
-use krishiv_connectors_kafka::KafkaSourceFactory;
-use krishiv_session::{DataFrame, EngineRuntime, Session, Trigger};
+use krishiv_connectors_kafka::{KafkaSinkFactory, KafkaSourceFactory};
+use krishiv_session::{DataFrame, DataStreamWriter, EngineRuntime, Session, Trigger};
 
 const WAIT: Duration = Duration::from_secs(60);
 
@@ -23,6 +26,7 @@ fn session(config: &[(&str, &str)]) -> Session {
         .iter()
         .fold(EngineRuntime::builder(), |b, (k, v)| b.config(*k, *v))
         .stream_source(Arc::new(KafkaSourceFactory))
+        .stream_sink(Arc::new(KafkaSinkFactory))
         .build()
         .expect("runtime");
     Session::builder()
@@ -172,5 +176,181 @@ async fn an_enforced_egress_policy_refuses_the_start_and_not_load() {
         .await
         .expect_err("refused");
     assert_eq!(e.error_class().name(), "KRISHIV_CONNECTOR_UNAVAILABLE");
+    assert!(s.streams().active().is_empty());
+}
+
+const EXACTLY_ONCE: (&str, &str) = ("krishiv.streaming.delivery", "exactly_once");
+
+/// Copies the values of `t` to `out`, at most four records in a batch.
+fn copy(s: &Session, broker: &FakeBroker, checkpoint: &Path) -> DataStreamWriter {
+    read(s, broker, &[("maxOffsetsPerTrigger", "4")])
+        .select_expr(["CAST(n AS STRING) AS value"])
+        .expect("select")
+        .write_stream()
+        .format("kafka")
+        .option("kafka.bootstrap.servers", &broker.bootstrap_servers())
+        .option("topic", "out")
+        .option("checkpointLocation", &checkpoint.display().to_string())
+        .trigger(Trigger::AvailableNow)
+}
+
+async fn run(writer: DataStreamWriter) {
+    let query = writer.start().await.expect("start");
+    tokio::time::timeout(WAIT, query.await_termination())
+        .await
+        .expect("the query ends")
+        .expect("without an error");
+}
+
+/// The committed values of `out`, which has one partition, in order of their numbers.
+async fn written(broker: &FakeBroker) -> Vec<i32> {
+    let kafka = Kafka::builder(broker.bootstrap_servers())
+        .connect()
+        .await
+        .expect("connect");
+    let partition = TopicPartition::new("out", 0);
+    let ends = kafka
+        .admin()
+        .list_offsets(
+            vec![(partition.clone(), OffsetSpec::Latest)],
+            ListOffsetsOptions::default().read_committed(true),
+        )
+        .await
+        .expect("offsets");
+    let (_, end) = ends
+        .into_iter()
+        .find(|(p, _)| *p == partition)
+        .expect("the partition");
+    let end = end.expect("an offset").offset;
+    let consumer = kafka
+        .consumer_without_group()
+        .auto_offset_reset(AutoOffsetReset::None)
+        .enable_auto_commit(false)
+        .isolation_level(IsolationLevel::ReadCommitted)
+        .build()
+        .await
+        .expect("a consumer");
+    consumer.assign("out", vec![0]).await.expect("assign");
+    consumer.seek("out", 0, 0).await.expect("seek");
+    let mut values = Vec::new();
+    while consumer.position("out", 0).await.expect("a position") < end {
+        for record in consumer
+            .poll(Duration::from_millis(100))
+            .await
+            .expect("poll")
+        {
+            let value = record.value.expect("a value");
+            let text = std::str::from_utf8(&value).expect("UTF-8");
+            values.push(text.parse().expect("a number"));
+        }
+    }
+    values.sort_unstable();
+    values
+}
+
+/// The newest file of the checkpoint folder `name`, and its epoch.
+fn newest(checkpoint: &Path, name: &str) -> (u64, PathBuf) {
+    std::fs::read_dir(checkpoint.join(name))
+        .expect("the folder")
+        .filter_map(|entry| {
+            let path = entry.expect("an entry").path();
+            let epoch = path.file_stem()?.to_str()?.parse().ok()?;
+            Some((epoch, path))
+        })
+        .max()
+        .expect("a file")
+}
+
+/// Takes the last epoch's end out of the checkpoint: what a crash leaves between the sink's
+/// write of that epoch and the epoch's manifest.
+fn forget_the_last_epoch(checkpoint: &Path) {
+    let (epoch, manifest) = newest(checkpoint, "manifests");
+    std::fs::remove_file(manifest).expect("remove the manifest");
+    let (committed, marker) = newest(checkpoint, "commits");
+    if committed == epoch {
+        std::fs::remove_file(marker).expect("remove the marker");
+    }
+}
+
+/// Ten values are copied, the end of the last epoch is lost, and ten more come before the restart.
+async fn copied_over_a_crash(config: &[(&str, &str)]) -> Vec<i32> {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 2);
+    broker.create_topic("out", 1);
+    let folder = tempfile::tempdir().expect("a folder");
+    let checkpoint = folder.path().join("c");
+    send(&broker, 0, 10).await;
+    run(copy(&session(config), &broker, &checkpoint)).await;
+    assert_eq!(written(&broker).await, (0..10).collect::<Vec<_>>());
+    forget_the_last_epoch(&checkpoint);
+    send(&broker, 10, 10).await;
+    run(copy(&session(config), &broker, &checkpoint)).await;
+    written(&broker).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exactly_once_writes_a_replayed_epoch_once() {
+    let values = copied_over_a_crash(&[EXACTLY_ONCE]).await;
+    assert_eq!(values, (0..20).collect::<Vec<_>>());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn at_least_once_is_the_default_and_writes_a_replayed_epoch_again() {
+    let mut values = copied_over_a_crash(&[]).await;
+    assert!(values.len() > 20, "{} values", values.len());
+    values.dedup();
+    assert_eq!(values, (0..20).collect::<Vec<_>>());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kafka_sink_needs_a_checkpoint_location() {
+    let broker = FakeBroker::start().await.expect("broker");
+    let s = session(&[]);
+    let e = read(&s, &broker, &[])
+        .select_expr(["CAST(n AS STRING) AS value"])
+        .expect("select")
+        .write_stream()
+        .format("kafka")
+        .option("kafka.bootstrap.servers", &broker.bootstrap_servers())
+        .option("topic", "out")
+        .start()
+        .await
+        .expect_err("refused");
+    assert_eq!(e.error_class().name(), "_LEGACY_ERROR_TEMP_1298");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exactly_once_is_refused_where_it_cannot_hold() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 2);
+    broker.create_topic("out", 1);
+    let folder = tempfile::tempdir().expect("a folder");
+    let s = session(&[EXACTLY_ONCE]);
+    let random = read(&s, &broker, &[])
+        .select_expr(["CAST(rand() AS STRING) AS value"])
+        .expect("select")
+        .write_stream()
+        .format("kafka")
+        .option("kafka.bootstrap.servers", &broker.bootstrap_servers())
+        .option("topic", "out")
+        .option(
+            "checkpointLocation",
+            &folder.path().join("random").display().to_string(),
+        );
+    let continuous = copy(&s, &broker, &folder.path().join("continuous"))
+        .trigger(Trigger::Continuous { interval_ms: 1_000 });
+    let console = read(&s, &broker, &[]).write_stream().format("console");
+    for (what, writer) in [
+        ("rand()", random),
+        ("a continuous trigger", continuous),
+        ("a console sink", console),
+    ] {
+        let e = writer.start().await.expect_err(what);
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_STREAM_DELIVERY_UNSUPPORTED",
+            "{what}: {e}"
+        );
+    }
     assert!(s.streams().active().is_empty());
 }

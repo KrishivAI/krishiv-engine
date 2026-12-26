@@ -27,7 +27,7 @@ use crate::source::{ReadUnit, SplitReader, StreamSource};
 use crate::source_ids::PlanSources;
 use crate::sources::memory::MemorySource;
 
-struct Checks;
+pub(crate) struct Checks;
 
 impl StartChecks for Checks {
     fn check_plan(&self, _manifest: &Manifest) -> Result<(), KrishivError> {
@@ -45,8 +45,8 @@ impl StartChecks for Checks {
 
 /// The real clock, with every warning kept.
 #[derive(Default)]
-struct Env {
-    warns: Mutex<Vec<String>>,
+pub(crate) struct Env {
+    pub(crate) warns: Mutex<Vec<String>>,
 }
 
 impl DriverEnv for Env {
@@ -72,13 +72,13 @@ impl DriverEnv for Env {
 }
 
 /// One checkpoint and one source, kept across the runs of a test.
-struct Query {
-    source: Arc<MemorySource>,
-    root: CheckpointRoot,
+pub(crate) struct Query {
+    pub(crate) source: Arc<MemorySource>,
+    pub(crate) root: CheckpointRoot,
 }
 
 impl Query {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let schema = rows(&[]).schema();
         Self {
             source: Arc::new(MemorySource::new(SourceId(0), schema)),
@@ -86,7 +86,7 @@ impl Query {
         }
     }
 
-    fn run(&self, sink: Arc<dyn StreamSink>, trigger: StreamTrigger) -> QueryRun {
+    pub(crate) fn run(&self, sink: Arc<dyn StreamSink>, trigger: StreamTrigger) -> QueryRun {
         let source: Arc<dyn crate::source::StreamSource> = Arc::<MemorySource>::clone(&self.source);
         let (query, executor) = runtime();
         QueryRun {
@@ -104,6 +104,7 @@ impl Query {
             parallelism: 2,
             settings: BTreeMap::new(),
             spark_line: "4.2".to_owned(),
+            plan_identity: b"plan".to_vec(),
             root: self.root.clone(),
             metadata: CheckpointMetadata {
                 query_id: QueryId(7),
@@ -116,6 +117,7 @@ impl Query {
                 max_ancestors: 64,
                 destructive_hold_back: false,
                 state_format_version: 1,
+                txn_ids: Vec::new(),
                 state_backends: vec!["memory".to_owned()],
                 key_group_hash: 1,
                 key_groups: 128,
@@ -131,17 +133,20 @@ impl Query {
         }
     }
 
-    async fn available_now(&self, sink: Arc<dyn StreamSink>) -> Result<DriveEnd, KrishivError> {
+    pub(crate) async fn available_now(
+        &self,
+        sink: Arc<dyn StreamSink>,
+    ) -> Result<DriveEnd, KrishivError> {
         let run = self.run(sink, StreamTrigger::AvailableNow);
         run_query(run, &Checks, &Env::default(), |_| {}).await
     }
 
-    async fn names(&self, folder: &str) -> Vec<String> {
+    pub(crate) async fn names(&self, folder: &str) -> Vec<String> {
         let store: &dyn CheckpointStore = &self.root;
         store.list(folder).await.unwrap()
     }
 
-    async fn end(&self, generation: u32) -> GenerationEnd {
+    pub(crate) async fn end(&self, generation: u32) -> GenerationEnd {
         let log = CheckpointLog::new(self.root.clone(), WriterId::random());
         log.end(generation).await.unwrap().unwrap().unwrap()
     }

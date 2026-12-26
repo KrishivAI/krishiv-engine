@@ -45,6 +45,20 @@ impl Guarantee {
             Self::None => "none",
         }
     }
+
+    /// The guarantee of a [`Self::name`].
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [
+            Self::ExactlyOnce,
+            Self::Idempotent,
+            Self::AtLeastOnce,
+            Self::AtMostOnce,
+            Self::None,
+        ]
+        .into_iter()
+        .find(|g| g.name() == name)
+    }
 }
 
 /// What a sink writes twice. The faults are nested: none, then duplicates that converge per key,

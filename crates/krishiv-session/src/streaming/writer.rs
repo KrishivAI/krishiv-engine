@@ -15,8 +15,8 @@ use krishiv_stream::sinks::foreach::ForeachWriter;
 use super::{Options, flag, is_file_format, is_known, one_path, option, set_option};
 use krishiv_stream::trigger::StreamTrigger as Trigger;
 
-use crate::DataFrame;
 use crate::stream::{Request, StreamingQuery, Target};
+use crate::{DataFrame, Session};
 
 const CHECKPOINT: &str = "spark.sql.streaming.checkpointLocation";
 
@@ -282,6 +282,10 @@ impl DataStreamWriter {
             Some(function) => function.name().to_owned(),
             None => super::provider(&self.format),
         };
+        let connector = match &self.function {
+            Some(_) => None,
+            None => session.runtime().stream_sinks.get(&sink).cloned(),
+        };
         let partitioned = !self.partition_by.is_empty();
         if partitioned && ["memory", "foreach", "foreachBatch"].contains(&sink.as_str()) {
             return Err(LegacyErrorTemp1197 { operation: sink }.into());
@@ -294,7 +298,7 @@ impl DataStreamWriter {
         if sink == "memory" && self.query_name.is_none() {
             return Err(LegacyErrorTemp1194 {}.into());
         }
-        if self.function.is_none() && !is_known(&sink) {
+        if self.function.is_none() && connector.is_none() && !is_known(&sink) {
             return Err(DataSourceNotFound {
                 provider: self.format,
             }
@@ -357,15 +361,17 @@ impl DataStreamWriter {
             (None, "memory") => Target::Memory,
             (None, "console") => Target::Console,
             (None, "noop") => Target::Noop,
-            _ => return Err(refused(&sink, partitioned)),
+            _ => match connector {
+                Some(factory) => Target::Connector(factory),
+                None => return Err(refused(&sink, partitioned)),
+            },
         };
         if partitioned {
             return Err(refused(&sink, partitioned));
         }
         // Never ignored: a query that seems to have a durable checkpoint and has none loses data.
-        if option(&self.options, "checkpointLocation").is_some()
-            || session.conf().get(CHECKPOINT).is_some()
-        {
+        let checkpoint = checkpoint(&session, &self.options, self.query_name.as_deref())?;
+        if checkpoint.is_some() && !matches!(target, Target::Connector(_)) {
             return Err(super::unsupported(
                 "a streaming query with a checkpoint location".to_owned(),
             ));
@@ -376,10 +382,32 @@ impl DataStreamWriter {
             target,
             options: self.options,
             trigger: self.trigger,
+            checkpoint,
         };
         let df = self.df;
         session.on_executor(crate::stream::start(df, request)).await
     }
+}
+
+/// The query's checkpoint folder: the option, or a folder of the query's name (a random one without a name) below
+/// the configured location, as Spark's `resolveCheckpointLocation`.
+fn checkpoint(
+    session: &Session,
+    options: &Options,
+    name: Option<&str>,
+) -> Result<Option<String>, KrishivError> {
+    if let Some(given) = option(options, "checkpointLocation") {
+        return match given.as_plain() {
+            Some(text) => Ok(Some(text.to_owned())),
+            None => Err(super::unsupported(
+                "a secret in the streaming option `checkpointLocation`".to_owned(),
+            )),
+        };
+    }
+    Ok(session.conf().get(CHECKPOINT).map(|root| {
+        let folder = name.map_or_else(|| uuid::Uuid::new_v4().to_string(), ToOwned::to_owned);
+        format!("{}/{folder}", root.trim_end_matches('/'))
+    }))
 }
 
 fn refused(sink: &str, partitioned: bool) -> KrishivError {

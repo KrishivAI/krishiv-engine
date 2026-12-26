@@ -99,3 +99,15 @@ fn min_batches_to_retain_is_the_spark_alias() {
         Some(7)
     );
 }
+
+#[test]
+fn streaming_delivery_is_unset_until_a_guarantee_is_asked_for() {
+    let mut c = Config::new();
+    assert_eq!(c.get(&STREAMING_DELIVERY), None);
+    assert!(c.set("krishiv.streaming.delivery", "twice").is_err());
+    c.set("krishiv.streaming.delivery", "exactly_once").unwrap();
+    assert_eq!(
+        c.get(&STREAMING_DELIVERY).and_then(ConfigValue::as_str),
+        Some("exactly_once")
+    );
+}

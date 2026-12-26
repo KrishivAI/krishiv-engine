@@ -11,6 +11,7 @@ use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochId, QueryId, SinkId};
 
 use crate::context::StreamTaskContext;
+use crate::marked::MarkedSink;
 
 /// A streaming sink type (not bound to one sink id: every call names it).
 pub trait StreamSink: Send + Sync + fmt::Debug {
@@ -22,6 +23,12 @@ pub trait StreamSink: Send + Sync + fmt::Debug {
     /// # Errors
     /// When the writer cannot be built.
     fn writer(&self, ctx: &StreamTaskContext) -> Result<Box<dyn StreamSinkWriter>>;
+
+    /// The sink's transactional side, when it is exactly-once by committing in its tasks: its
+    /// tasks then write through [`MarkedSink::task_writer`], never through [`Self::writer`].
+    fn marks(&self) -> Option<&dyn MarkedSink> {
+        None
+    }
 
     /// Commits lake-commit group `key.c` as one table commit, merged by output mode. Idempotent by
     /// the stored mark of (query id, sink id): a no-op when it is `>= c`, otherwise only the txns

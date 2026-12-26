@@ -777,51 +777,85 @@ impl Session {
     ) -> Result<(StoreId, Option<StoreRegistration>), KrishivError> {
         let at = &checked.at;
         #[cfg(unix)]
-        if let Some(local) = at.display.strip_prefix("file:") {
-            match krishiv_io::BeneathStore::anchor(std::path::Path::new(local)) {
-                Ok(anchored) => {
-                    let id = at.store.private_to(job);
-                    let anchored = Arc::new(anchored);
-                    self.state
-                        .io
-                        .register_store(id.clone(), Arc::clone(&anchored) as Arc<dyn ObjectStore>);
-                    self.state.io.register_staging_sweeper(id.clone(), anchored);
-                    let registration = StoreRegistration {
-                        io: Arc::clone(&self.state.io),
-                        id: id.clone(),
-                    };
-                    return Ok((id, Some(registration)));
-                }
-                Err(krishiv_io::AnchorError::Swapped(_)) => {
-                    // A link or file where a directory was checked: the
-                    // audited denial if the path now resolves elsewhere.
-                    crate::access::still_physical(
-                        self,
-                        checked,
-                        Privilege::Modify,
-                        StatementClass::Write,
-                    )?;
-                    return Err(anchor_failed(
-                        at,
-                        "a component of the path is not a directory",
-                    ));
-                }
-                Err(krishiv_io::AnchorError::UnsupportedName(name)) => {
-                    return Err(KrishivUnsupportedFeature {
-                        feature: format!(
-                            "writing below the directory {name:?} (a name with a control \
-                             character above the target)"
-                        ),
-                    }
-                    .into());
-                }
-                Err(krishiv_io::AnchorError::Io(e)) => {
-                    return Err(anchor_failed(at, &e.to_string()));
-                }
-            }
+        if let Some(anchored) = self.anchor(checked)? {
+            let id = at.store.private_to(job);
+            let anchored = Arc::new(anchored);
+            self.state
+                .io
+                .register_store(id.clone(), Arc::clone(&anchored) as Arc<dyn ObjectStore>);
+            self.state.io.register_staging_sweeper(id.clone(), anchored);
+            let registration = StoreRegistration {
+                io: Arc::clone(&self.state.io),
+                id: id.clone(),
+            };
+            return Ok((id, Some(registration)));
         }
         let _ = job;
         Ok((at.store.clone(), None))
+    }
+
+    /// The store anchored at the deepest existing directory above a local
+    /// target; `None` for any other path.
+    #[cfg(unix)]
+    fn anchor(
+        &self,
+        checked: &crate::access::Checked,
+    ) -> Result<Option<krishiv_io::BeneathStore>, KrishivError> {
+        let at = &checked.at;
+        let Some(local) = at.display.strip_prefix("file:") else {
+            return Ok(None);
+        };
+        match krishiv_io::BeneathStore::anchor(std::path::Path::new(local)) {
+            Ok(anchored) => Ok(Some(anchored)),
+            Err(krishiv_io::AnchorError::Swapped(_)) => {
+                // A link or file where a directory was checked: the
+                // audited denial if the path now resolves elsewhere.
+                crate::access::still_physical(
+                    self,
+                    checked,
+                    Privilege::Modify,
+                    StatementClass::Write,
+                )?;
+                Err(anchor_failed(
+                    at,
+                    "a component of the path is not a directory",
+                ))
+            }
+            Err(krishiv_io::AnchorError::UnsupportedName(name)) => Err(KrishivUnsupportedFeature {
+                feature: format!(
+                    "writing below the directory {name:?} (a name with a control \
+                     character above the target)"
+                ),
+            }
+            .into()),
+            Err(krishiv_io::AnchorError::Io(e)) => Err(anchor_failed(at, &e.to_string())),
+        }
+    }
+
+    /// A streaming query's checkpoint folder at `text`, authorized as a
+    /// directory write; a local one is anchored as those are.
+    #[cfg(feature = "streaming")]
+    pub(crate) async fn checkpoint_root(
+        &self,
+        text: &str,
+        env: &QueryEnv,
+    ) -> Result<krishiv_stream::checkpoint_root::CheckpointRoot, KrishivError> {
+        let options = BTreeMap::new();
+        self.authorize_write_options(&options, &options).await?;
+        let checked = self.locate_write_path(text, &options, env)?;
+        self.authorize_write_path(&checked).await?;
+        crate::access::still_physical(self, &checked, Privilege::Modify, StatementClass::Write)?;
+        #[cfg(unix)]
+        if let Some(anchored) = self.anchor(&checked)? {
+            return Ok(krishiv_stream::checkpoint_root::CheckpointRoot::new(
+                Arc::new(anchored),
+                checked.at.path.clone(),
+            ));
+        }
+        Ok(krishiv_stream::checkpoint_root::CheckpointRoot::new(
+            self.state.io.object_store(&checked.at.store)?,
+            checked.at.path.clone(),
+        ))
     }
 
     /// `path` in the qualified form reads and writes use (`file:/a/b`),

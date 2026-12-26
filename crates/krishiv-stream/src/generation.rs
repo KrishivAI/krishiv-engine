@@ -3,14 +3,16 @@
 //! start's fields), `generations/<g>.restore` (step 3a's outcome) and `generations/<g>.end` (how
 //! the generation ended), and the downgrade check of S0 §5.4 step 3 (design D5, r5).
 
+use std::collections::BTreeMap;
+
 use krishiv_common::error::{InternalError, InvalidLogVersionMaxSupportedVersion, KrishivError};
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_file::{self, CheckpointFileError, WriterId};
 use crate::source_ids::{SourceEntry, check_sources};
 
-/// The format version of the three generation files.
-pub const GENERATION_FORMAT_VERSION: u16 = 1;
+/// The format version of the three generation files. Version 2 adds [`GenerationStart::txn_ids`].
+pub const GENERATION_FORMAT_VERSION: u16 = 2;
 /// The oldest generation file format this build reads.
 pub const GENERATION_MIN_FORMAT_VERSION: u16 = 1;
 
@@ -52,6 +54,53 @@ pub struct GenerationStart {
     pub verify: VerifyDepth,
     /// The highest `StateSnapshot` format version this build writes (S0 §5.4 step 3, D5).
     pub state_format_version: u16,
+    /// How many transactional ids each sink has ever used, sorted by sink, cluster and topic. A
+    /// count never falls, so a later start fences every id an earlier generation can still hold.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub txn_ids: Vec<TxnIdCount>,
+}
+
+/// The transactional ids `0..ids` of one sink on one cluster and progress topic.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TxnIdCount {
+    /// The sink's id in the checkpoint.
+    pub sink: String,
+    /// The cluster the marks live on.
+    pub cluster: String,
+    /// The progress topic.
+    pub topic: String,
+    /// One above the highest task number used.
+    pub ids: u32,
+}
+
+impl TxnIdCount {
+    /// Whether both count the tasks of one sink on one progress topic.
+    #[must_use]
+    pub fn same_topic(&self, other: &Self) -> bool {
+        (&self.sink, &self.cluster, &self.topic) == (&other.sink, &other.cluster, &other.topic)
+    }
+}
+
+/// Both lists as one, with the larger count of each (sink, cluster, topic).
+#[must_use]
+pub fn merge_txn_ids(earlier: &[TxnIdCount], own: &[TxnIdCount]) -> Vec<TxnIdCount> {
+    let mut merged: BTreeMap<(&str, &str, &str), u32> = BTreeMap::new();
+    for count in earlier.iter().chain(own) {
+        let ids = merged
+            .entry((&count.sink, &count.cluster, &count.topic))
+            .or_default();
+        *ids = (*ids).max(count.ids);
+    }
+    merged
+        .into_iter()
+        .map(|((sink, cluster, topic), ids)| TxnIdCount {
+            sink: sink.to_owned(),
+            cluster: cluster.to_owned(),
+            topic: topic.to_owned(),
+            ids,
+        })
+        .collect()
 }
 
 /// A manifest skipped by a fall-back, and why.

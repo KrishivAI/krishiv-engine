@@ -33,7 +33,10 @@ fn iceberg_exposes_catalogs() {
 
 #[cfg(feature = "kafka")]
 #[test]
-fn kafka_exposes_its_crate_and_registers_its_source() {
-    let factory = std::sync::Arc::new(krishiv::kafka::KafkaSourceFactory);
-    let _ = krishiv::EngineRuntime::builder().stream_source(factory);
+fn kafka_exposes_its_crate_and_registers_its_source_and_sink() {
+    let source = std::sync::Arc::new(krishiv::kafka::KafkaSourceFactory);
+    let sink = std::sync::Arc::new(krishiv::kafka::KafkaSinkFactory);
+    let _ = krishiv::EngineRuntime::builder()
+        .stream_source(source)
+        .stream_sink(sink);
 }

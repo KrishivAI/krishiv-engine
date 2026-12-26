@@ -1,11 +1,11 @@
 ---
-description: "Kafka: a preview streaming source for Rust programs from 0.4; no sink and no batch reads."
+description: "Kafka: a preview streaming source and sink for Rust programs from 0.4, with exactly-once writes on request; no batch reads."
 ---
 
 # Kafka
 
-**Source: `readStream` from Rust, a preview from 0.4. Sink: no. Batch reads: no.** Python, SQL, the CLI and the server cannot read
-Kafka yet, and 0.3 has no Kafka support at all.
+**Source and sink: `readStream` and `writeStream` from Rust, a preview from 0.4. Batch reads and writes: no.** Python, SQL, the CLI
+and the server cannot use Kafka yet, and 0.3 has no Kafka support at all.
 
 ## Read a topic from Rust
 
@@ -15,7 +15,7 @@ Turn on the `kafka` feature (it turns on `streaming`):
 krishiv = { version = "0.4", features = ["kafka"] }
 ```
 
-Register the source on the engine runtime, then name it in `read_stream`:
+Register the source and the sink on the engine runtime, then name them in `read_stream` and `write_stream`:
 
 ```rust
 // Not compiled as a doc test: it needs the `kafka` feature.
@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 let runtime = krishiv::EngineRuntime::builder()
     .stream_source(Arc::new(krishiv::kafka::KafkaSourceFactory))
+    .stream_sink(Arc::new(krishiv::kafka::KafkaSinkFactory))
     .build()?;
 ```
 
@@ -33,7 +34,7 @@ operators and sinks run.
 The columns are Spark's: `key`, `value`, `topic`, `partition`, `offset`, `timestamp`, `timestampType`, and `headers` with
 `includeHeaders`. `key` and `value` are binary.
 
-## Options
+## Source options
 
 The names, checks and messages are those of Spark's Kafka source.
 
@@ -63,16 +64,44 @@ Give exactly one of `subscribe`, `subscribePattern` and `assign`.
 With `Trigger.AvailableNow`, `minOffsetsPerTrigger` still applies, as in Spark: when fewer records than that are left
 and the last batch was less than `maxTriggerDelay` ago, the run ends and the next run reads them.
 
+## Write a topic
+
+`write_stream().format("kafka")` needs a `checkpointLocation` and a `value` column (string or binary). The columns `key`, `topic`,
+`headers` and `partition` are optional, as in Spark. The `topic` option names the topic for every row; without it each row needs a `topic`.
+
+| Option | Meaning |
+|---|---|
+| `kafka.bootstrap.servers` | the brokers; required |
+| `topic` | the topic of every row; wins over the `topic` column |
+| `checkpointLocation` | where the query keeps its progress; required |
+| `kafka.transaction.timeout.ms` | exactly-once only: how long a transaction may stay open; 15 minutes by default |
+| `krishiv.progressTopic` | exactly-once only: the topic of the progress marks; `krishiv-progress-<query id>` by default |
+| `krishiv.progressTopic.replicationFactor`, `krishiv.progressTopic.minInsyncReplicas` | exactly-once only: how the progress topic is created |
+| `krishiv.progressReadTimeoutMs` | exactly-once only: how long a start waits for transactions that are still open; 16 minutes by default |
+| `kafka.*` | settings of the Kafka producer |
+
+### Delivery
+
+By default the sink is at-least-once, as in Spark: after a crash the last batch can be written again.
+
+Set `krishiv.streaming.delivery` to `exactly_once` in the session to write each batch in Kafka transactions. The transaction also
+holds a progress mark, so a restarted query knows which batches are already in the topic and does not write them again. Consumers must
+read with `isolation.level=read_committed`; others also see records of transactions that were aborted.
+
+Exactly-once is refused with `KRISHIV_STREAM_DELIVERY_UNSUPPORTED` when it cannot hold: with the continuous trigger, with a query whose
+result changes when it runs again (such as `rand()`), and with a sink that cannot give it, such as `console`. Do not delete the progress
+topic while the query is in use.
+
 ## Limits
 
-- **Temporary checkpoint only.** `checkpointLocation` is refused, so a query that is started again begins at `startingOffsets`, not where
-  it stopped.
+- **Restart only with the Kafka sink.** `checkpointLocation` is refused for the built-in sinks, so such a query that is started again
+  begins at `startingOffsets`, not where it stopped.
 - **Not under an egress policy.** The Kafka client connects to the brokers itself and cannot follow `krishiv.io.egress.*`. In a process
-  that enforces that policy the source is refused with `KRISHIV_CONNECTOR_UNAVAILABLE`.
+  that enforces that policy the source and the sink are refused with `KRISHIV_CONNECTOR_UNAVAILABLE`.
 - **No schema of your own.** The source has a fixed schema, as in Spark.
 
 ## What to do instead
 
-For a sink, a batch read or Python: land the topic as files (Parquet or JSON) with the tool you use today and read them with
+For a batch read or Python: land the topic as files (Parquet or JSON) with the tool you use today and read them with
 [Reading and writing files](../io/index.md), or write a batch reader with a [Python data source](python-data-sources.md) (for example
 over `kafka-python`).

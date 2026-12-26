@@ -43,7 +43,8 @@ use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_types::stream::{
-    EpochContext, EpochId, EpochRecord, ProfileKind, SourceEntry, SourceId, SourceSplit, TaskId,
+    EpochContext, EpochId, EpochRecord, ProfileKind, RecordId, RecordReplay, ReplayFacts,
+    SourceEntry, SourceId, SourceSplit, TaskId,
 };
 
 use super::cut::{NoDataRule, OperatorNoData, first_seen, has_new_data, read_starts};
@@ -99,6 +100,21 @@ pub struct LoopConfig {
     /// `krishiv.stream.cancelGracePeriod`: after a failure cancels the `foreachBatch` call, the
     /// call is waited for twice this long before the query fails instead of retrying (S0 §2.7).
     pub cancel_grace_period: Duration,
+    /// What a replay of this generation's records must repeat, written in every new record;
+    /// `None` when no sink commits in its tasks.
+    pub replay: Option<ReplayFacts>,
+}
+
+impl LoopConfig {
+    /// The replay facts of one new record, under a random record id: two records of one epoch
+    /// number, written by two generations, never share an id.
+    #[must_use]
+    pub fn new_record_replay(&self) -> Option<RecordReplay> {
+        self.replay.as_ref().map(|facts| RecordReplay {
+            id: RecordId(uuid::Uuid::new_v4().as_u128()),
+            facts: facts.clone(),
+        })
+    }
 }
 
 /// The R16 (a) state S7's end record reads.
@@ -752,6 +768,7 @@ impl<'a> EpochBatchedLoop<'a> {
             static_versions: BTreeMap::new(),
             checkpoint: true,
             conf: self.core.config.conf.clone(),
+            replay: self.core.config.new_record_replay(),
         }))
     }
 }

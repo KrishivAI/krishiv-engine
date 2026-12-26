@@ -467,7 +467,13 @@
   },
   "KRISHIV_KAFKA_CLIENT_ERROR" : {
     "message" : [
-      "The Kafka client could not <operation>: <reason>. Check the kafka.* options (kafka.bootstrap.servers first), that the brokers can be reached, and that the user may read the topic. Spark raises the Kafka client's Java exception here without an error class."
+      "The Kafka client could not <operation>: <reason>. Check the kafka.* options (kafka.bootstrap.servers first), that the brokers can be reached, and that the user may read (or, for a sink, write) the topic. Spark raises the Kafka client's Java exception here without an error class."
+    ],
+    "sqlState" : "08000"
+  },
+  "KRISHIV_KAFKA_TRANSACTION_TIMEOUT" : {
+    "message" : [
+      "The Kafka transaction of epoch <epoch> of sink task <task> was open for <elapsed>, longer than its timeout of <timeout>, and the broker ended it. No row of it is visible to a consumer that reads committed records. Set the sink option `kafka.transaction.timeout.ms` above the time between two checkpoints (the broker allows at most <maximum>, its `transaction.max.timeout.ms`), or run the query once with `krishiv.streaming.delivery` set to `at_least_once`."
     ],
     "sqlState" : "08000"
   },

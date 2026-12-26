@@ -40,9 +40,10 @@ use crate::checkpoint_file::{CheckpointFileError, concurrent_update};
 use crate::checkpoint_log::CheckpointLog;
 use crate::generation::{
     EndReason, FallBack, GenerationEnd, GenerationRestore, GenerationStart, OnCorruptCheckpoint,
-    SkippedManifest, VerifyDepth, VerifyOutcome,
+    SkippedManifest, TxnIdCount, VerifyDepth, VerifyOutcome, merge_txn_ids,
 };
 use crate::manifest::Manifest;
+use crate::marked::refused;
 use crate::record::record_path;
 use crate::source_ids::{PlanSources, SourceEntry, SourceMatch, match_sources};
 
@@ -80,6 +81,8 @@ pub struct StartConfig {
     pub plan_features: ReaderFeatures,
     /// The plan's sources, matched with the checkpoint's (design D9).
     pub sources: PlanSources,
+    /// The transactional ids this run uses itself, one entry per sink with progress marks.
+    pub txn_ids: Vec<TxnIdCount>,
     /// When the start began, in milliseconds since the Unix epoch.
     pub started_at_ms: i64,
 }
@@ -157,6 +160,8 @@ pub struct Started {
     pub sources: Vec<SourceEntry>,
     /// The checkpoint's sources the plan no longer has, for the start's log.
     pub removed_sources: Vec<SourceEntry>,
+    /// The transactional ids any generation up to this one has used, as its file records them.
+    pub txn_ids: Vec<TxnIdCount>,
 }
 
 impl Started {
@@ -232,9 +237,14 @@ pub async fn start<C: StartChecks + Sync>(
     } else {
         VerifyDepth::Structure
     };
+    let txn_ids = merge_txn_ids(
+        &earlier_txn_ids(log, previous, !config.txn_ids.is_empty()).await?,
+        &config.txn_ids,
+    );
     log.create_start(
         generation,
         &GenerationStart {
+            txn_ids: txn_ids.clone(),
             started_at_ms: config.started_at_ms,
             on_corrupt_checkpoint: config.on_corrupt_checkpoint,
             destructive_hold_back: config.destructive_hold_back,
@@ -257,8 +267,35 @@ pub async fn start<C: StartChecks + Sync>(
         // A store error, a concurrent update or a failed `.restore` after the generation was
         // taken: nothing was cloned, so the same end record as a refusal (Fable r1 P3 4).
         Err(e) if !refusal.ended.load(Ordering::Relaxed) => Err(refusal.failed(e).await),
-        r => r,
+        r => r.map(|started| Started { txn_ids, ..started }),
     }
+}
+
+/// The counts the newest generation before this one recorded. When its file is damaged, a query
+/// that must fence is refused: an id left out could still commit. Another query only carries the
+/// counts on, from the newest file that reads.
+async fn earlier_txn_ids(
+    log: &CheckpointLog,
+    previous: Option<u32>,
+    fences: bool,
+) -> Result<Vec<TxnIdCount>, KrishivError> {
+    let Some(previous) = previous else {
+        return Ok(Vec::new());
+    };
+    for generation in (0..=previous).rev() {
+        match log.start(generation).await? {
+            Some(Ok(start)) => return Ok(start.txn_ids),
+            Some(Err(error)) if fences => {
+                return Err(refused(format!(
+                    "the file {} cannot be read ({error}), so the transactional ids earlier runs \
+                     used are unknown",
+                    GenerationStart::path(generation)
+                )));
+            }
+            Some(Err(_)) | None => {}
+        }
+    }
+    Ok(Vec::new())
 }
 
 /// Steps 3 and 3a of [`start`], once generation `generation` is taken with `verify`. A refusal
@@ -451,6 +488,7 @@ async fn restore_point<C: StartChecks + Sync>(
         background,
         sources: matched.sources,
         removed_sources: matched.removed,
+        txn_ids: Vec::new(),
     })
 }
 

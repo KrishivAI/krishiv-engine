@@ -628,6 +628,14 @@ impl IoScheduler {
             .remove(id);
     }
 
+    /// The registered store `id`, for files that need a conditional create (a streaming checkpoint).
+    ///
+    /// # Errors
+    /// When no store of this id is registered.
+    pub fn object_store(&self, id: &StoreId) -> Result<Arc<dyn ObjectStore>> {
+        self.store(id).map(|(store, _)| store)
+    }
+
     fn store(&self, id: &StoreId) -> Result<(Arc<dyn ObjectStore>, Arc<Lane>)> {
         self.stores
             .read()

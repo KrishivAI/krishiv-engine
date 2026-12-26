@@ -69,6 +69,7 @@ krishiv-connectors-delta = { path = "../krishiv-connectors-delta", version = "=0
 url = { workspace = true, optional = true }
 # Streaming queries (`stream/`, feature `streaming`).
 krishiv-stream = { path = "../krishiv-stream", version = "=0.3.0", optional = true }
+uuid = { workspace = true, optional = true, features = ["v4"] }
 # The local file system as a store (`fs`); no other store features.
 object_store = { workspace = true, features = ["fs"] }
 # The persisted query history (`profile_history.rs`): Parquet segments of finished queries' profiles.
@@ -109,7 +110,7 @@ oidc = ["dep:aws-lc-rs", "dep:reqwest"]
 delta = ["dep:krishiv-connectors-delta", "dep:url"]
 # Structured Streaming: `Session::read_stream`, `DataFrame::write_stream` (ADR 0070) and `Session::streams`, run in
 # this process (ADR 0016).
-streaming = ["dep:krishiv-stream"]
+streaming = ["dep:krishiv-stream", "dep:uuid"]
 # Access to the logical-plan IR (`Session::from_plan`, `DataFrame::plan`):
 # for the Python facade and tests; not covered by semver.
 unstable-ir = []
