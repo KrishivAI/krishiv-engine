@@ -329,6 +329,38 @@ pub(crate) fn rest_caller(caller: &CatalogCaller) -> RestCaller {
     }
 }
 
+/// What the entry holding a new table's name says about whose create made it.
+#[cfg(any(feature = "hive-session", feature = "glue-session"))]
+enum CreatedEntry {
+    /// This create made it, though others may have committed since.
+    Ours,
+    /// Another table has the name: this create did not happen.
+    Theirs,
+    /// Committed to since it was made, with nothing to say by whom.
+    Unprovable,
+}
+
+/// Judges the entry (its parameters read by `parameter`) after a create of `location`, the first metadata file of the
+/// table `uuid`, got no usable answer. Two later commits move the file out of both location parameters, so the table's
+/// UUID decides then.
+#[cfg(any(feature = "hive-session", feature = "glue-session"))]
+fn created_entry<'a>(
+    parameter: impl Fn(&str) -> Option<&'a str>,
+    location: &str,
+    uuid: &str,
+) -> CreatedEntry {
+    let previous = parameter("previous_metadata_location");
+    if parameter("metadata_location") == Some(location) || previous == Some(location) {
+        return CreatedEntry::Ours;
+    }
+    match parameter("uuid") {
+        Some(held) if held.eq_ignore_ascii_case(uuid) => CreatedEntry::Ours,
+        Some(_) => CreatedEntry::Theirs,
+        None if previous.is_some() => CreatedEntry::Unprovable,
+        None => CreatedEntry::Theirs,
+    }
+}
+
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod file_scan;
 #[cfg(feature = "glue-session")]

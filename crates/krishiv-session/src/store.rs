@@ -173,6 +173,11 @@ pub(crate) struct ViewDef {
     /// in that mode whatever the reader's (Spark's `view.sqlConfig.*`, a Spark 4.2.0 run). `None` (a
     /// view stored without it) runs in the reader's mode.
     pub(crate) ansi: Option<bool>,
+    /// Whether the text's `a, b JOIN c` groups as `a, (b JOIN c)`:
+    /// [`krishiv_sql::ParserOptions::ansi_relation_precedence`] when the view was created or its
+    /// query last replaced, whatever the reader's setting (Spark's `view.sqlConfig.*`). `None` (a
+    /// view stored without it) reads as Spark's default, `(a, b) JOIN c`.
+    pub(crate) relation_precedence: Option<bool>,
     /// For a `SQL SECURITY DEFINER` view (`Some`, `None` for `INVOKER`): its functions, bound
     /// when its query was created or last replaced (review r8 item 1, ADR 0048 A1). Every name
     /// its text calls bare (scalar or table) that no built-in answers was resolved then, through
@@ -1211,6 +1216,7 @@ mod tests {
                 cte_precedence: None,
                 timestamp_ntz: None,
                 ansi: None,
+                relation_precedence: None,
                 functions: None,
                 revision: 0,
                 author: author.into(),

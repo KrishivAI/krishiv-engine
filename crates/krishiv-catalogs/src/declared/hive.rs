@@ -34,6 +34,9 @@ use crate::location::{LocationPolicy, RemoteLocationPolicy, ServerLocations, che
 use crate::partition::CatalogPartition;
 use crate::view::MetastoreObject;
 
+/// What the options of a Kerberos login start with.
+const KERBEROS: &str = "kerberos.";
+
 /// Builds `hive` catalogs over Krishiv's thrift metastore client.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct HiveFactory;
@@ -61,7 +64,7 @@ impl HiveFactory {
     /// The client configuration `decl` declares.
     fn config(decl: &CatalogDecl, deps: &CatalogDeps) -> Result<HmsConfig, KrishivError> {
         if decl.auth != CatalogAuth::None {
-            // The thrift client speaks no SASL or Kerberos, and a token has nowhere to go.
+            // A token has nowhere to go. A Kerberos login is declared by its own options.
             return Err(unsupported(format!(
                 "auth other than none for the Hive metastore catalog `{}`",
                 decl.name
@@ -85,7 +88,59 @@ impl HiveFactory {
         };
         config.max_message_bytes = usize::try_from(deps.max_response_bytes).unwrap_or(usize::MAX);
         config.egress = Some(deps.egress.scope(decl.declared_hosts()));
+        Self::kerberos(decl, &mut config)?;
         Ok(config)
+    }
+
+    /// The Kerberos login of the `option.kerberos.*` keys, if there are any.
+    #[cfg(feature = "kerberos")]
+    fn kerberos(decl: &CatalogDecl, config: &mut HmsConfig) -> Result<(), KrishivError> {
+        use crate::hive::login::KerberosLogin;
+        use crate::hive::sasl::Protection;
+
+        if !decl.options.keys().any(|k| k.starts_with(KERBEROS)) {
+            return Ok(());
+        }
+        let option = |name: &str| decl.options.get(&format!("{KERBEROS}{name}"));
+        let wrong = |name: &str, why: &str| invalid(decl, &format!("option.{KERBEROS}{name}"), why);
+        let need = |name: &str| {
+            option(name)
+                .map(|v| v.trim())
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| wrong(name, "a Kerberos login needs this option"))
+        };
+        let protection = match option("protection").map(|v| v.trim()) {
+            None | Some("authentication") => Protection::Authentication,
+            Some("integrity") => Protection::Integrity,
+            Some("privacy") => Protection::Privacy,
+            Some(_) => {
+                return Err(wrong(
+                    "protection",
+                    "expected authentication, integrity or privacy",
+                ));
+            }
+        };
+        let login = KerberosLogin::new(
+            need("principal")?,
+            need("servicePrincipal")?,
+            need("keytab")?.into(),
+            need("kdc")?,
+            protection,
+        )
+        .map_err(|(name, why)| wrong(name, why))?;
+        config.kerberos = Some(Arc::new(login));
+        Ok(())
+    }
+
+    #[cfg(not(feature = "kerberos"))]
+    fn kerberos(decl: &CatalogDecl, _: &mut HmsConfig) -> Result<(), KrishivError> {
+        if decl.options.keys().any(|k| k.starts_with(KERBEROS)) {
+            return Err(unsupported(format!(
+                "a Kerberos login for the Hive metastore catalog `{}` in this build (it needs the feature `kerberos` of krishiv-catalogs)",
+                decl.name
+            )));
+        }
+        Ok(())
     }
 
     /// How the catalog writes: `None` unless `option.write = true` (design `0.4-hms-glue.md` §4).

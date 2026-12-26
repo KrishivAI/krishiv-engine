@@ -14,6 +14,16 @@ workspace = true
 [features]
 # The Hive metastore catalog (Thrift client). Off by default: the default build carries no Thrift runtime.
 hive = ["dep:thrift", "dep:krishiv-plan", "dep:krishiv-types", "dep:krishiv-store", "dep:tokio"]
+# Kerberos logins of the Hive metastore client, in Rust on `picky-krb`'s messages and ciphers; no system library. Off by
+# default, and in no released build.
+kerberos = [
+    "hive",
+    "dep:getrandom",
+    "dep:picky-asn1",
+    "dep:picky-asn1-der",
+    "dep:picky-krb",
+    "dep:serde",
+]
 # The Iceberg REST catalog client (async reqwest over rustls on a thread of its own, every request on krishiv-store's
 # egress policy client). Off by default.
 iceberg-rest = [
@@ -118,6 +128,11 @@ serde_json = { workspace = true, features = ["std"], optional = true }
 url = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+picky-asn1 = { workspace = true, optional = true }
+picky-asn1-der = { workspace = true, optional = true }
+picky-krb = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
 futures = { workspace = true, features = ["alloc", "executor"] }

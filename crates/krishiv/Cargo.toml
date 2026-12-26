@@ -45,6 +45,8 @@ iceberg = ["dep:krishiv-catalogs", "krishiv-catalogs/session", "krishiv-catalogs
 unity = ["dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 # Declared `hive` catalogs (a Hive metastore) on the session builder: `krishiv::catalogs` (HiveFactory).
 hive = ["dep:krishiv-catalogs", "krishiv-catalogs/hive-session"]
+# Kerberos logins of declared `hive` catalogs. Not in `full`.
+hive-kerberos = ["hive", "krishiv-catalogs/kerberos"]
 # Declared `glue` catalogs (AWS Glue) on the session builder: `krishiv::catalogs` (GlueFactory).
 glue = ["dep:krishiv-catalogs", "krishiv-catalogs/glue-session"]
 delta = ["krishiv-session/delta"]

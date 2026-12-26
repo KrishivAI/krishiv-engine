@@ -44,6 +44,7 @@ use krishiv_connectors_iceberg::pointer_store::spec::{
 use krishiv_connectors_iceberg::{Pointer, PointerStore, Proposed, SwapOutcome, TableCreator};
 use serde_json::{Map, Value, json};
 
+use super::{CreatedEntry, created_entry};
 use crate::glue::GlueCatalog;
 use crate::glue::write::{Created, Dropped, GlueTableValue};
 use crate::location::{LocationPolicy, check_location};
@@ -192,6 +193,7 @@ fn input_of(
     let properties = metadata.properties();
     let mut parameters: Map<String, Value> = existing.parameters();
     parameters.insert(TABLE_TYPE.to_owned(), json!(ICEBERG));
+    parameters.insert("uuid".to_owned(), json!(metadata.uuid().to_string()));
     parameters.insert(METADATA_LOCATION.to_owned(), json!(location));
     if !base.is_empty() {
         parameters.insert(PREVIOUS_METADATA_LOCATION.to_owned(), json!(base));
@@ -432,16 +434,17 @@ impl GluePointerStore {
             }
         };
         match client.get_table_value(&self.database, &self.table) {
-            // A writer may have committed to the new table already: then its first file is the previous one.
-            Ok(Some(t))
-                if [METADATA_LOCATION, PREVIOUS_METADATA_LOCATION]
-                    .iter()
-                    .any(|key| t.parameter(key) == Some(location)) =>
-            {
-                Ok(())
-            }
-            // Not this table's entry, so this table was not created: the name is taken.
-            Ok(Some(_)) => Err(Stop::Conflict),
+            Ok(Some(t)) => match created_entry(
+                |key| t.parameter(key),
+                location,
+                &metadata.uuid().to_string(),
+            ) {
+                CreatedEntry::Ours => Ok(()),
+                CreatedEntry::Theirs => Err(Stop::Conflict),
+                CreatedEntry::Unprovable => Err(Stop::Unknown(
+                    "the table of this name has been committed to since, and does not say which create made it".to_owned(),
+                )),
+            },
             // The entry that was in the way is gone again: this request created nothing.
             Ok(None) if !unclear => Err(Stop::Failed(
                 "a table of this name existed and was dropped meanwhile".to_owned(),

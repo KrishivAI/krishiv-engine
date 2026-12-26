@@ -696,6 +696,7 @@ impl Session {
                 cte_precedence: Some(cte_precedence),
                 timestamp_ntz: Some(env.parser.timestamp_ntz),
                 ansi: Some(env.analysis.conf.ansi),
+                relation_precedence: Some(env.parser.ansi_relation_precedence),
                 functions,
                 // The store sets the version (review r10 M10).
                 revision: 0,
@@ -1221,6 +1222,7 @@ impl Session {
                     cte_precedence: Some(cte_precedence),
                     timestamp_ntz: Some(env.parser.timestamp_ntz),
                     ansi: Some(env.analysis.conf.ansi),
+                    relation_precedence: Some(env.parser.ansi_relation_precedence),
                     functions,
                     // A new text: the store gives it a new version (review r10 M10).
                     revision: 0,
@@ -1249,6 +1251,7 @@ impl Session {
                         view.cte_precedence = Some(cte_precedence);
                         view.timestamp_ntz = Some(env.parser.timestamp_ntz);
                         view.ansi = Some(env.analysis.conf.ansi);
+                        view.relation_precedence = Some(env.parser.ansi_relation_precedence);
                     }
                 }
                 self.forget_cached(&name);
