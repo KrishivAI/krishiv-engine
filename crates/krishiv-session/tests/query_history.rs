@@ -6,8 +6,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use arrow_array::Array;
 use arrow_array::cast::AsArray;
+use arrow_array::{Array, Int32Array, RecordBatch};
 use futures::StreamExt;
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
@@ -101,7 +101,8 @@ fn every_class_of_statement_gets_one_row_with_its_outcome() {
         &format!("INSERT OVERWRITE DIRECTORY '{out}' USING parquet SELECT id FROM range(3)"),
     )
     .unwrap();
-    run(&s, "CREATE TEMPORARY VIEW v AS SELECT 1 AS a").unwrap();
+    // A global temporary view is DDL; a session's own temporary view is a SESSION statement.
+    run(&s, "CREATE GLOBAL TEMPORARY VIEW v AS SELECT 1 AS a").unwrap();
     run(&s, "SET spark.sql.shuffle.partitions=3").unwrap();
     run(&s, "SELECT * FROM no_such_table").unwrap_err();
 
@@ -135,10 +136,12 @@ fn every_class_of_statement_gets_one_row_with_its_outcome() {
 fn a_refused_and_a_cancelled_statement_have_their_own_outcomes() {
     let rt = EngineRuntime::builder().build().unwrap();
     let s = session_of(&rt, "ana");
-    block_on(async {
-        let df = s.sql("SELECT 1 AS a").await.unwrap();
-        df.create_or_replace_temp_view("secret_t").await.unwrap();
-    });
+    // A registered table: a temporary view would be read with the rights on what it reads, not on its own name.
+    let secret =
+        RecordBatch::try_from_iter([("a", Arc::new(Int32Array::from(vec![1])) as Arc<dyn Array>)])
+            .unwrap();
+    s.register_batches("secret_t", secret.schema(), vec![secret])
+        .unwrap();
     run(&s, "SELECT a FROM secret_t").unwrap_err();
     let refused = wait_for(
         &s,
