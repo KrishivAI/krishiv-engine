@@ -1714,11 +1714,7 @@ mod tests {
             ("n", Arc::new(numbers) as ArrayRef),
         ])
         .unwrap();
-        let held = |batch: &arrow_array::RecordBatch| -> usize {
-            (batch.columns().iter())
-                .map(|column| column.get_array_memory_size())
-                .sum()
-        };
+        let held = arrow_array::RecordBatch::get_array_memory_size;
         // What the result keeps.
         let slice = batch.slice(500, 1);
         let kept = compact(slice.clone());
