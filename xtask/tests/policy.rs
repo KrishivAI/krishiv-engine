@@ -394,10 +394,10 @@ fn ci_policy_wiring() {
             && !shard.contains("stage $select --lib"),
         "the scoped run builds its whole selection in one stage"
     );
-    // The `hack` cache is saved by the nightly run (the job no longer runs on a pull request).
+    // The `hack` cache is saved on main only, by one shard (the job no longer runs on a pull request).
     assert!(
         job(&ci, "hack-shard").contains(
-            "          save-if: ${{ github.event_name == 'schedule' && matrix.shard == 1 }}\n"
+            "          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}\n"
         ),
         "hack-shard never saves its cache"
     );
