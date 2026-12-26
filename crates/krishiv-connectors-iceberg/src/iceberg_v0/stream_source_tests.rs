@@ -164,7 +164,7 @@ fn read_rows(f: &Fixture, from: &SourceOffset, to: &SourceOffset) -> usize {
             loop {
                 match reader.next().await.unwrap() {
                     SplitEvent::Data(b) => rows += b.num_rows(),
-                    SplitEvent::End => break,
+                    SplitEvent::End | SplitEvent::SplitEnd => break,
                     SplitEvent::Idle | SplitEvent::Watermark(_) => {}
                 }
             }
