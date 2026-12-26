@@ -145,6 +145,9 @@ iana-time-zone = { version = "0.1.65", default-features = false }
 thrift = { version = "0.25", default-features = false }
 # The embedded SQLite catalog (P3 PB-07, `krishiv-catalogs` feature `sqlite`): the bundled C amalgamation, so no system libsqlite3.
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
+# SCRAM-SHA-256 sign-in and the client messages of the PostgreSQL protocol (P4-T021, `krishiv-connectors-cdc` feature
+# `postgres-cdc`): bytes only, no sockets and no TLS.
+postgres-protocol = { version = "0.6.13", default-features = false }
 tokio = { version = "1.53", default-features = false }
 tonic = { version = "0.14.6", default-features = false }
 # Test clients of the Connect server only (dev-dependency).

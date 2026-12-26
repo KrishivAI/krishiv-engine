@@ -10,3 +10,18 @@ publish = false
 
 [lints]
 workspace = true
+
+[features]
+default = []
+# PostgreSQL logical replication (P4-T021).
+postgres-cdc = ["dep:bytes", "dep:postgres-protocol", "dep:thiserror", "dep:tokio"]
+
+[dependencies]
+bytes = { workspace = true, optional = true }
+postgres-protocol = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["io-util"], optional = true }
+
+[dev-dependencies]
+sha2 = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "time"] }

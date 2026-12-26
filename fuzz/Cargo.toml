@@ -30,6 +30,7 @@ arrow-schema = { version = "60", default-features = false, features = ["ffi"] }
 krishiv-alloc = { path = "../crates/krishiv-alloc" }
 krishiv-catalogs = { path = "../crates/krishiv-catalogs", features = ["iceberg-rest"] }
 krishiv-common = { path = "../crates/krishiv-common" }
+krishiv-connectors-cdc = { path = "../crates/krishiv-connectors-cdc", features = ["postgres-cdc"] }
 krishiv-connectors-delta = { path = "../crates/krishiv-connectors-delta" }
 krishiv-connect = { path = "../crates/krishiv-connect" }
 krishiv-exec = { path = "../crates/krishiv-exec" }
@@ -125,6 +126,13 @@ bench = false
 [[bin]]
 name = "remap_alloc"
 path = "fuzz_targets/remap_alloc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pgoutput_decode"
+path = "fuzz_targets/pgoutput_decode.rs"
 test = false
 doc = false
 bench = false
