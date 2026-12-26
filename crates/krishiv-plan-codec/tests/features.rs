@@ -176,7 +176,7 @@ fn the_header_lists_exactly_the_features_in_use() {
     // The scheme is not on the wire: a reader that knows version 1 only must refuse the plan.
     assert_eq!(
         message("stream_exchange_nested_key").features,
-        ["key_group_hash_v2", "stream_exchange"]
+        ["key_group_hash_v2", "nested_types", "stream_exchange"]
     );
     assert_eq!(
         message("stream_exchange_source").features,
