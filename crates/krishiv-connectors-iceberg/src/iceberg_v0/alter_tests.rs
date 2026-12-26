@@ -34,7 +34,7 @@ use super::commit_tests::TestClock;
 use super::maintenance::alter::alter_table;
 
 mod fields;
-mod names;
+mod name_tests;
 
 const UUID: &str = "9c12d441-03fe-4693-9a96-a0705ddf69c1";
 
