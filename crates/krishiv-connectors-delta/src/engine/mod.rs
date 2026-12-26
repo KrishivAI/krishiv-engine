@@ -28,7 +28,7 @@ use krishiv_common::config::{
     CATALOG_MAX_COLUMNS, CATALOG_MAX_METADATA_BYTES, Config, ConfigValue,
 };
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_exec::{CancellationToken, QueryContext};
+use krishiv_exec::{CancellationToken, InFlight, QueryContext};
 use krishiv_io::{IoContext, StoreId};
 use tokio::runtime::{Handle, RuntimeFlavor};
 use url::Url;
@@ -391,9 +391,23 @@ impl DeltaEngine {
         F: FnOnce(&DeltaEngine) -> T + Send + 'static,
     {
         let engine = self.clone();
+        // The closure runs on although this future is dropped, so it holds the guard.
+        let in_flight = self.in_flight();
         self.pool
-            .run(self.shared.cancel.cancelled(), move || f(&engine))
+            .run(self.shared.cancel.cancelled(), move || {
+                let _in_flight = in_flight;
+                f(&engine)
+            })
             .await
+    }
+
+    /// Counts work of the statement this engine is bound to until the guard drops: the statement
+    /// is not ended before then. `None` for an engine that no statement is bound to.
+    pub(crate) fn in_flight(&self) -> Option<InFlight> {
+        match &self.shared.cancel {
+            Cancel::Query(query) => Some(query.blocking_started()),
+            Cancel::Token(_) => None,
+        }
     }
 }
 

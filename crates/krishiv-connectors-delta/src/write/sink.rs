@@ -649,11 +649,11 @@ impl Drop for WriteGlobal {
             std::mem::take(&mut *self.dv_files.lock().unwrap_or_else(PoisonError::into_inner));
         if !dv_files.is_empty() {
             let engine = self.engine.clone();
-            drop(
-                self.engine
-                    .handle()
-                    .spawn(async move { delete_files(&engine, &dv_files).await }),
-            );
+            let in_flight = engine.in_flight();
+            drop(self.engine.handle().spawn(async move {
+                let _in_flight = in_flight;
+                delete_files(&engine, &dv_files).await;
+            }));
         }
     }
 }
@@ -664,7 +664,9 @@ fn abandon(engine: &DeltaEngine, writer: Arc<AsyncMutex<DriverWriter>>) {
         let size = w.reservation().size();
         w.reservation().shrink(size);
     }
+    let in_flight = engine.in_flight();
     drop(engine.handle().spawn(async move {
+        let _in_flight = in_flight;
         writer.lock().await.abort().await;
     }));
 }
@@ -1120,7 +1122,9 @@ fn release_combined(
     let writer = Arc::clone(writer);
     #[cfg(test)]
     let (write_id, query) = (g.write_id.clone(), Arc::clone(&g.query));
+    let in_flight = g.engine.in_flight();
     drop(g.engine.handle().spawn(async move {
+        let _in_flight = in_flight;
         let mut w = writer.lock().await;
         #[cfg(test)]
         {
