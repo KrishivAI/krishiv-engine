@@ -56,7 +56,7 @@ pub fn float_aggregate_class(name: &str) -> Option<FloatAggregateClass> {
         "var_pop" | "var_samp" | "variance" | "stddev" | "stddev_pop" | "stddev_samp" | "std"
         | "skewness" | "kurtosis" | "corr" | "covar_pop" | "covar_samp" | "regr_avgx"
         | "regr_avgy" | "regr_intercept" | "regr_r2" | "regr_slope" | "regr_sxx" | "regr_sxy"
-        | "regr_syy" | "product" => Some(FloatAggregateClass::NonLinear),
+        | "regr_syy" | "product" | "__product" => Some(FloatAggregateClass::NonLinear),
         _ => None,
     }
 }

@@ -19,7 +19,7 @@ use serde_json::Value;
 
 /// What the inspection prints: one JSON object.
 const INSPECT: &str = r#"
-import json, sys
+import json, sys, sysconfig
 def version(name):
     try:
         module = __import__(name)
@@ -28,6 +28,7 @@ def version(name):
         return None
 print(json.dumps({
     "version": list(sys.version_info[:3]),
+    "freeThreaded": bool(sysconfig.get_config_var("Py_GIL_DISABLED")),
     "prefixes": sorted({sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix}),
     "path": [p for p in sys.path if p],
     "pyspark": version("pyspark"),
@@ -53,6 +54,8 @@ pub struct Interpreter {
     pub path: PathBuf,
     /// `major.minor.micro`.
     pub version: (u32, u32, u32),
+    /// Whether it is a free-threaded build, which needs more address space to start.
+    pub free_threaded: bool,
     /// The paths a worker of this interpreter must read: its prefixes, its `sys.path` and its own
     /// directory.
     pub read_paths: Vec<PathBuf>,
@@ -155,6 +158,7 @@ impl Interpreter {
         Ok(Interpreter {
             path,
             version: (major, minor, micro),
+            free_threaded: record.get("freeThreaded").and_then(Value::as_bool) == Some(true),
             read_paths,
             pyspark: package("pyspark"),
             pyarrow: package("pyarrow"),

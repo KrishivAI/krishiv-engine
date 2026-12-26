@@ -3,6 +3,7 @@
 //! through `ExecutePlan` end to end, with the rows a stock Spark client expects (P3-T012).
 #![expect(
     clippy::expect_used,
+    clippy::panic,
     reason = "integration-test helpers are outside #[test] fns"
 )]
 
@@ -2728,4 +2729,156 @@ async fn freq_items_streams_more_rows_than_one_batch() {
     let got = freq_items_text(items.as_ref()).expect("text");
     assert!(got.contains(&"7".to_owned()), "{got:?}");
     assert!(got.len() <= 2, "{got:?}");
+}
+
+/// A cell as the fixture records it: PySpark's `Row` as an object, a map as
+/// an object, a list as an array.
+fn json_cell(array: &dyn Array, row: usize) -> serde_json::Value {
+    use serde_json::Value;
+    if array.is_null(row) {
+        return Value::Null;
+    }
+    match array.data_type() {
+        DataType::Int32 => array.as_primitive::<Int32Type>().value(row).into(),
+        DataType::Utf8 => array.as_string::<i32>().value(row).into(),
+        DataType::List(_) => {
+            let values = array.as_list::<i32>().value(row);
+            (0..values.len())
+                .map(|i| json_cell(&values, i))
+                .collect::<Vec<_>>()
+                .into()
+        }
+        DataType::Struct(fields) => Value::Object(
+            fields
+                .iter()
+                .zip(array.as_struct().columns())
+                .map(|(f, c)| (f.name().clone(), json_cell(c, row)))
+                .collect(),
+        ),
+        DataType::Map(..) => {
+            let entries = array.as_map().value(row);
+            Value::Object(
+                (0..entries.len())
+                    .map(|i| {
+                        let key = entries.column(0).as_string::<i32>().value(i).to_owned();
+                        (key, json_cell(entries.column(1), i))
+                    })
+                    .collect(),
+            )
+        }
+        other => panic!("unexpected type {other}"),
+    }
+}
+
+/// A column as Spark's schema JSON writes it, without the metadata.
+fn spark_field(name: &str, data_type: &DataType, nullable: bool) -> serde_json::Value {
+    serde_json::json!({"name": name, "nullable": nullable, "type": spark_type(data_type)})
+}
+
+fn spark_type(data_type: &DataType) -> serde_json::Value {
+    let fields = |fields: &arrow_schema::Fields| -> Vec<serde_json::Value> {
+        fields
+            .iter()
+            .map(|f| spark_field(f.name(), f.data_type(), f.is_nullable()))
+            .collect()
+    };
+    match data_type {
+        DataType::Int32 => "integer".into(),
+        DataType::Utf8 => "string".into(),
+        DataType::Struct(f) => serde_json::json!({"type": "struct", "fields": fields(f)}),
+        DataType::List(e) => serde_json::json!({
+            "type": "array",
+            "elementType": spark_type(e.data_type()),
+            "containsNull": e.is_nullable(),
+        }),
+        other => panic!("unexpected type {other}"),
+    }
+}
+
+/// `value` without its `metadata` entries.
+fn without_metadata(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(o) => o
+            .iter()
+            .filter(|(k, _)| *k != "metadata")
+            .map(|(k, v)| (k.clone(), without_metadata(v)))
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
+        serde_json::Value::Array(a) => a.iter().map(without_metadata).collect::<Vec<_>>().into(),
+        other => other.clone(),
+    }
+}
+
+/// `col[k]`, `getField`, `withField` and `dropFields`: the plans PySpark 4.2
+/// sends, replayed (`gen_connect_complex_access_goldens.py`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn complex_access_answers_as_spark_does() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/spark-4.2.0/connect-complex-access.json"
+    ))
+    .expect("fixture");
+    let server = start().await;
+    let non_ansi = start_with(Some(("spark.sql.ansi.enabled", "false"))).await;
+    let mut failures = Vec::new();
+    for case in fixture["cases"].as_array().expect("cases") {
+        let name = case["name"].as_str().expect("name");
+        let server = if case["ansi"] == false {
+            &non_ansi
+        } else {
+            &server
+        };
+        let hex = case["plan"].as_str().expect("plan");
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex"))
+            .collect();
+        let plan = <pb::Plan as prost::Message>::decode(bytes.as_slice()).expect("plan");
+        let got = execute_batches(server, plan.op_type.clone().expect("op type")).await;
+        if let Some(error) = case.get("error") {
+            let spark = error["condition"].as_str().expect("condition");
+            match got {
+                Ok(_) => failures.push(format!("{name}: ran, Spark fails with {spark}")),
+                Err(status) if error_class(&status) != spark => {
+                    failures.push(format!("{name}: {}, Spark {spark}", status.message()));
+                }
+                Err(status) => {
+                    let message = error["message"].as_str().expect("message");
+                    if !status.message().contains(message) {
+                        failures.push(format!("{name}: {}\n  Spark: {message}", status.message()));
+                    }
+                }
+            }
+            continue;
+        }
+        let batches = match got {
+            Ok(batches) => batches,
+            Err(status) => {
+                failures.push(format!("{name}: {}", status.message()));
+                continue;
+            }
+        };
+        let rows: Vec<Vec<serde_json::Value>> = batches
+            .iter()
+            .flat_map(|b| {
+                (0..b.num_rows()).map(|row| b.columns().iter().map(|c| json_cell(c, row)).collect())
+            })
+            .collect();
+        let fields: Vec<serde_json::Value> = batches.first().map_or_else(Vec::new, |b| {
+            b.schema()
+                .fields()
+                .iter()
+                .map(|f| spark_field(f.name(), f.data_type(), f.is_nullable()))
+                .collect()
+        });
+        let want_fields = without_metadata(&case["schema"]["fields"]);
+        if serde_json::json!(rows) != case["rows"] || serde_json::json!(fields) != want_fields {
+            failures.push(format!(
+                "{name}: {} {}\n  Spark: {want_fields} {}",
+                serde_json::json!(fields),
+                serde_json::json!(rows),
+                case["rows"]
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
