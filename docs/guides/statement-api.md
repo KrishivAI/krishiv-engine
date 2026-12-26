@@ -71,6 +71,9 @@ curl -s -X DELETE "https://host:15002/api/sql/v1/sessions/$SESSION_ID" \
   -d "{\"server_side_session_id\": \"$SERVER_SIDE_ID\"}"
 ```
 
+The statement's query has the same id in `system.queries`, written as a UUID: statement `00112233445566778899aabbccddeeff`
+is `query_id` `00112233-4455-6677-8899-aabbccddeeff`.
+
 ### Parameters
 
 Write values as markers and send them in `parameters`, never spliced into the text. An array fills `?` markers in
