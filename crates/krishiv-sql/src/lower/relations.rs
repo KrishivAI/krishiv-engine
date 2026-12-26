@@ -291,22 +291,37 @@ impl Lowerer {
     pub(super) fn from(&mut self, f: &FromClause) -> R<LogicalPlan> {
         let mut plan: Option<LogicalPlan> = None;
         for r in &f.relations {
-            let right = self.relation(r)?;
-            plan = Some(match plan {
-                None => right,
-                Some(left) => self.node(
-                    PlanNode::Join {
-                        left: arc(left),
-                        right: arc(right),
-                        kind: if r.lateral {
-                            IrJoin::LateralInner
-                        } else {
-                            IrJoin::Inner
-                        },
-                        condition: JoinCondition::None,
+            let Some(left) = plan else {
+                plan = Some(self.relation(r)?);
+                continue;
+            };
+            // Spark reads `a, b JOIN c` as `(a, b) JOIN c`: what follows a comma item (joins,
+            // `PIVOT`, `UNPIVOT`) applies to everything before it, so an outer join keeps other
+            // rows than `a, (b JOIN c)`, and `ON` may name `a`.
+            // `spark.sql.ansi.relationPrecedence` turns the SQL standard's grouping on.
+            let right = if f.ansi_relation_precedence {
+                self.relation(r)?
+            } else {
+                Self::check_extensions(r)?;
+                self.factor(&r.primary)?
+            };
+            let joined = self.node(
+                PlanNode::Join {
+                    left: arc(left),
+                    right: arc(right),
+                    kind: if r.lateral {
+                        IrJoin::LateralInner
+                    } else {
+                        IrJoin::Inner
                     },
-                    r.span,
-                ),
+                    condition: JoinCondition::None,
+                },
+                r.span,
+            );
+            plan = Some(if f.ansi_relation_precedence {
+                joined
+            } else {
+                self.extensions(joined, r)?
             });
         }
         let plan = plan.ok_or_else(|| unsupported("an empty FROM clause", f.span))?;
@@ -327,6 +342,12 @@ impl Lowerer {
     }
 
     pub(super) fn relation(&mut self, r: &Relation) -> R<LogicalPlan> {
+        Self::check_extensions(r)?;
+        let plan = self.factor(&r.primary)?;
+        self.extensions(plan, r)
+    }
+
+    fn check_extensions(r: &Relation) -> R<()> {
         // Spark rejects a relation carrying both clauses
         // (`NOT_ALLOWED_IN_FROM.UNPIVOT_WITH_PIVOT`, also raised for the
         // pipe-operator chain in the goldens): a `PIVOT ... UNPIVOT ...`
@@ -343,7 +364,11 @@ impl Lowerer {
                 r.span,
             ));
         }
-        let mut plan = self.factor(&r.primary)?;
+        Ok(())
+    }
+
+    /// The joins, `PIVOT` and `UNPIVOT` written after `r`'s primary, applied to `plan`.
+    fn extensions(&mut self, mut plan: LogicalPlan, r: &Relation) -> R<LogicalPlan> {
         for ext in &r.extensions {
             match ext {
                 RelationExt::Join(j) => {
