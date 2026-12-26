@@ -486,6 +486,30 @@ fn a_group_that_the_owner_rolled_back_stays_out() {
     assert_eq!(table.world().branch.epochs(), [1, 3]);
 }
 
+#[test]
+fn another_deferred_group_does_not_hide_a_rollback() {
+    let table = Fake::new([]);
+    let mut state = TableState::default();
+    for g in 1..=2 {
+        run(&table, &mut state, FRESH, &[], group(g, &[g]))
+            .unwrap()
+            .unwrap();
+        table.world().closed.insert(g);
+    }
+    table.world().branch.head = Some(1);
+
+    // Group 3 waits without an intent.
+    let ended = run(
+        &table,
+        &mut table.restarted(),
+        RECOVERED,
+        &[3],
+        group(2, &[2]),
+    )
+    .unwrap();
+    assert!(matches!(ended, Err(Failure::Undecided(e)) if e == "lost {2}"));
+}
+
 /// After a fall-back the marker of the group can exist while the group is committed again.
 #[test]
 fn an_old_marker_does_not_close_the_groups_own_attempt() {

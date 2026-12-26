@@ -429,13 +429,12 @@ impl<S: IntentStore + Send> Table for SinkTable<'_, S> {
                 | Failure::Lasting(error)
                 | Failure::Undecided(error) => Refused::Unknown(error),
             }),
-            CommitOutcome::Conflict { .. } => {
-                delete_attempt(io, &new, Some(&list)).await;
-                Err(Refused::Conflict(internal(format!(
-                    "other writers kept committing to the table {} while the stream did",
-                    self.catalog.name()
-                ))))
-            }
+            // The files stay: the answer may be to a retried copy of a request that committed,
+            // and the table then reads them.
+            CommitOutcome::Conflict { .. } => Err(Refused::Conflict(internal(format!(
+                "other writers kept committing to the table {} while the stream did",
+                self.catalog.name()
+            )))),
             CommitOutcome::Unknown(reason) => Err(Refused::Unknown(internal(format!(
                 "a commit to the table {} was not answered: {reason}",
                 self.catalog.name()

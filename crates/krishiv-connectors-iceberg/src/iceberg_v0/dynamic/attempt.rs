@@ -176,16 +176,18 @@ pub(crate) async fn commit_table<T: Table>(
         let walked = walk(head, newest.map(|(_, intent)| intent), |id| {
             current.node(id)
         });
+        // Only the intent's own group counts: another one that waits says nothing about it.
+        let intent_deferred = newest.is_some_and(|(id, _)| taken.contains(&id.group));
         let known = Known {
             intent: newest,
             floor: order.floor,
             closed: match newest {
-                Some((id, _)) if !own_intent && taken.is_empty() && at_or_behind_base(walked) => {
+                Some((id, _)) if !own_intent && !intent_deferred && at_or_behind_base(walked) => {
                     table.closed(id.group).await?
                 }
                 _ => false,
             },
-            deferred: !taken.is_empty(),
+            deferred: intent_deferred,
         };
 
         let action = |epoch: u64| {

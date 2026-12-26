@@ -113,7 +113,7 @@ pub(crate) struct Known<'a> {
     /// Whether the intent's group is closed (`commits/<group>` exists): its sections were in the
     /// table then, or deferred.
     pub(crate) closed: bool,
-    /// Whether the table has a deferred file.
+    /// Whether the intent's group has a deferred file.
     pub(crate) deferred: bool,
 }
 

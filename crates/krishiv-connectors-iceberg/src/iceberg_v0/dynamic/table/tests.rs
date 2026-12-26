@@ -435,8 +435,6 @@ fn only_an_attempt_known_to_be_out_loses_its_metadata_files() {
         })
     };
 
-    assert!(matches!(attempt(Answer::Conflict), Refused::Conflict(_)));
-    assert_eq!(world.avro_files(), before);
     let refused = attempt(Answer::Refused(catalog_error("HTTP 403 (Forbidden)")));
     assert!(matches!(
         refused,
@@ -444,9 +442,12 @@ fn only_an_attempt_known_to_be_out_loses_its_metadata_files() {
     ));
     assert_eq!(world.avro_files(), before);
 
-    assert!(matches!(attempt(Answer::Dropped), Refused::Unknown(_)));
+    // A conflict may be the answer to the second copy of a request that committed.
+    assert!(matches!(attempt(Answer::Conflict), Refused::Conflict(_)));
     // The manifest and the manifest list.
     assert_eq!(world.avro_files().len(), before.len() + 2);
+    assert!(matches!(attempt(Answer::Dropped), Refused::Unknown(_)));
+    assert_eq!(world.avro_files().len(), before.len() + 4);
     assert_eq!(world.data_files(), 4);
 }
 

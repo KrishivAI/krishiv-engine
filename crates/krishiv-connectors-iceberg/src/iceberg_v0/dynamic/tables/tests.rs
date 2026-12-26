@@ -412,6 +412,22 @@ async fn a_retry_that_lost_the_race_leaves_no_trace() {
 }
 
 #[tokio::test]
+async fn a_failed_retry_does_not_skip_a_group_deferred_after_it_began() {
+    let (store, clock, table) = (Store::default(), Clock::default(), Fake::default());
+    let tables = tables(&store, &clock);
+    let first = due(&table, "a", Some(5));
+    tables.defer(&first, false, error("slow")).await.unwrap();
+    table.0.script([Next::Lasting]);
+    let retry = due(&table, "a", None);
+    assert!(tables.commit(&retry).await.is_err());
+    let second = due(&table, "a", Some(6));
+    tables.defer(&second, false, error("slow")).await.unwrap();
+    tables.skip(&retry, error("wrong format")).await.unwrap();
+    assert_eq!(store.groups().len(), 2);
+    assert!(table.0.snapshots().is_empty());
+}
+
+#[tokio::test]
 async fn a_table_that_hangs_does_not_hold_up_the_others() {
     let (store, clock) = (Store::default(), Clock::default());
     let (slow, quick) = (Fake::default(), Fake::default());

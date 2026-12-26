@@ -98,6 +98,16 @@ struct Behind<T: Table> {
     lag: Option<Lag>,
     /// Groups whose record is of no use but may still be on disk.
     stale: BTreeSet<u64>,
+    /// The groups that waited when the latest retry began.
+    retried: BTreeSet<u64>,
+}
+
+impl<T: Table> Behind<T> {
+    /// Whether a group was deferred after the retry `work` began. The retry's failure then says
+    /// nothing about that group, so it must neither skip it nor change how the table lags.
+    fn outran(&self, work: &Due<T>) -> bool {
+        work.group.is_none() && self.deferred.keys().any(|g| !self.retried.contains(g))
+    }
 }
 
 impl<T: Table> Default for Behind<T> {
@@ -107,6 +117,7 @@ impl<T: Table> Default for Behind<T> {
             deferred: BTreeMap::new(),
             lag: None,
             stale: BTreeSet::new(),
+            retried: BTreeSet::new(),
         }
     }
 }
@@ -286,6 +297,9 @@ where
         // Copies: the commit may be dropped at its time limit, and the sections then still wait.
         let deferred = behind.deferred.clone();
         let group = work.group.clone();
+        if group.is_none() {
+            behind.retried = behind.deferred.keys().copied().collect();
+        }
         let taken = commit_table(&work.table, &mut behind.state, order, deferred, group).await?;
         self.done(&work.uuid, &mut behind, taken).await;
         Ok(())
@@ -305,6 +319,9 @@ where
         error: KrishivError,
     ) -> Result<(), KrishivError> {
         let mut behind = self.locks.lock(&work.uuid).await;
+        if behind.outran(work) {
+            return Ok(());
+        }
         let now_ms = self.now_ms();
         if let Some((group, sections)) = &work.group {
             let record = Deferred {
@@ -341,6 +358,9 @@ where
 
     async fn skip(&self, work: &Due<T>, error: KrishivError) -> Result<(), KrishivError> {
         let mut behind = self.locks.lock(&work.uuid).await;
+        if behind.outran(work) {
+            return Ok(());
+        }
         let Some(batch) = join(behind.deferred.clone(), work.group.clone()) else {
             return Ok(());
         };
