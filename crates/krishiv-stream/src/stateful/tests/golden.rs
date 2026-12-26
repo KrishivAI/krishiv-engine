@@ -17,6 +17,8 @@ const GOLDEN: &str = include_str!(concat!(
 /// (key, event time in ms, value)
 type Input = (&'static str, Option<i64>, i64);
 type Log = Arc<Mutex<Vec<String>>>;
+/// One logged call: its (verb, timer time) and key, if it starts with a call's line, and its lines.
+type LoggedCall = (Option<((String, String), String)>, Vec<String>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Script {
@@ -74,9 +76,21 @@ struct Scripted {
     spec: Option<ProcessorSpec>,
     variable: Option<VariableId>,
     call: Option<Call>,
+    /// The processor has no time mode.
+    timeless: bool,
 }
 
 impl Scripted {
+    /// The watermark as the processor's timer values report it. Without a time mode pyspark's
+    /// client (`get_timestamps`) does not ask the state server and reports -1.
+    fn watermark(&self, state: &KeyedStateServer) -> i64 {
+        if self.timeless {
+            -1
+        } else {
+            state.watermark_ms()
+        }
+    }
+
     fn push(&self, line: String) {
         self.log.lock().unwrap().push(line);
     }
@@ -98,7 +112,7 @@ impl Scripted {
         if self.script.is_group() {
             return self.group(state, key, values, false).await;
         }
-        let watermark = state.watermark_ms();
+        let watermark = self.watermark(state);
         self.push(format!("data ('{key}',) {values:?} wm={watermark}"));
         match self.script {
             Script::TimerAtWatermark if key == "a" => {
@@ -157,7 +171,7 @@ impl Scripted {
             ));
             return Ok(());
         }
-        let watermark = state.watermark_ms();
+        let watermark = self.watermark(state);
         self.push(format!("timer ('{key}',) {at} wm={watermark}"));
         match self.script {
             Script::RegisteredWhileFiring => {
@@ -211,7 +225,7 @@ impl Scripted {
         });
         let set = GroupStateChange::Set(Bytes::from_static(b"1"));
         match self.script {
-            Script::GroupAtWatermark if timed_out => {
+            Script::GroupAtWatermark | Script::GroupOrder if timed_out => {
                 state
                     .set_group_state(GroupStateChange::Removed, None)
                     .await?;
@@ -224,11 +238,6 @@ impl Scripted {
                     _ => None,
                 };
                 state.set_group_state(set, timeout).await?;
-            }
-            Script::GroupOrder if timed_out => {
-                state
-                    .set_group_state(GroupStateChange::Removed, None)
-                    .await?;
             }
             Script::GroupOrder if watermark < 5000 => {
                 state.set_group_state(set, Some(5000)).await?;
@@ -342,6 +351,35 @@ fn normalise(line: &str) -> String {
     format!("{label}={timers:?}")
 }
 
+/// The log as calls (a header line and the lines under it), each run of calls of one kind (and, for
+/// timers, one time) ordered by key. Spark ran the cases with one shuffle partition, so it walks
+/// keys in key order; the operator walks them by key group first. All else is compared as logged.
+fn by_key<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let header = |line: &str| {
+        let (verb, rest) = line.split_once(' ')?;
+        let (key, after) = rest.split_once(",) ")?;
+        let at = match verb {
+            "data" | "timeout" => "",
+            "timer" => after.split(' ').next()?,
+            _ => return None,
+        };
+        Some(((verb.to_owned(), at.to_owned()), key.to_owned()))
+    };
+    let mut calls: Vec<LoggedCall> = Vec::new();
+    for line in lines {
+        let found = header(line);
+        match calls.last_mut() {
+            Some(call) if found.is_none() => call.1.push(normalise(line)),
+            _ => calls.push((found, vec![normalise(line)])),
+        }
+    }
+    let run = |call: &LoggedCall| call.0.as_ref().map(|(run, _)| run.clone());
+    for same in calls.chunk_by_mut(|a, b| run(a) == run(b)) {
+        same.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+    calls.into_iter().flat_map(|(_, lines)| lines).collect()
+}
+
 async fn replay(id: &str, script: Script, kind: ProcessorKind, batches: &[&[Input]]) {
     let golden: serde_json::Value = serde_json::from_str(GOLDEN).unwrap();
     let case = golden["cases"]
@@ -355,6 +393,7 @@ async fn replay(id: &str, script: Script, kind: ProcessorKind, batches: &[&[Inpu
     let log: Log = Arc::default();
     let base_ms = Arc::new(Mutex::new(0));
     let (shared_log, shared_base) = (Arc::clone(&log), Arc::clone(&base_ms));
+    let timeless = kind == ProcessorKind::TransformWithState(TimeMode::None);
     let operator = StatefulOperator::new(StatefulOperatorSpec {
         operator: StateOperatorId(3),
         processor: ProcessorSpec {
@@ -379,6 +418,7 @@ async fn replay(id: &str, script: Script, kind: ProcessorKind, batches: &[&[Inpu
                 spec: None,
                 variable: None,
                 call: None,
+                timeless,
             }) as Box<dyn ProcessorCaller>)
         }),
         max_rows_per_call: 100,
@@ -387,7 +427,6 @@ async fn replay(id: &str, script: Script, kind: ProcessorKind, batches: &[&[Inpu
     let local = operator.local_state(&context(0..KEY_GROUPS)).await.unwrap();
     let mut run = TaskRun { operator, local };
 
-    let timeless = kind == ProcessorKind::TransformWithState(TimeMode::None);
     let (mut seen_us, mut previous_us, mut latest_us) = (0, LATE_FREE, 0);
     for (at, expected) in calls.iter().enumerate() {
         let inputs = batches.get(at).copied().unwrap_or_default();
@@ -409,16 +448,15 @@ async fn replay(id: &str, script: Script, kind: ProcessorKind, batches: &[&[Inpu
             .fold(latest_us, i64::max);
         seen_us = latest_us;
 
-        let observed: Vec<String> = std::mem::take(&mut *log.lock().unwrap())
-            .iter()
-            .map(|line| normalise(line))
-            .collect();
-        let expected: Vec<String> = expected["log"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|line| normalise(line.as_str().unwrap()))
-            .collect();
+        let logged = std::mem::take(&mut *log.lock().unwrap());
+        let observed = by_key(logged.iter().map(String::as_str));
+        let expected = by_key(
+            expected["log"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|line| line.as_str().unwrap()),
+        );
         assert_eq!(observed, expected, "{id}, batch {at}");
     }
 }

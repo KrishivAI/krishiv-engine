@@ -688,8 +688,9 @@ async fn an_update_without_a_timeout_ends_the_old_one() {
     let mut task = second.whole(&snapshots).await;
     let (out, _) = task.epoch(1, at_ms(5), &[(1, 30, None)]).await;
     assert_eq!(out, [row(1, "data", 2)]);
-    assert_eq!(next_due_ms(&mut task.local).unwrap(), None);
+    // The old time stays the answer (too early, which `next_due_ms` allows) until an epoch looks for it.
     assert!(task.epoch(2, at_ms(50), &[]).await.0.is_empty());
+    assert_eq!(next_due_ms(&mut task.local).unwrap(), None);
 }
 
 #[tokio::test]
