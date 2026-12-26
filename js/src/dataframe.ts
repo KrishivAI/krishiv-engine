@@ -3,6 +3,7 @@ import { Table, type Schema, type RecordBatch } from "apache-arrow";
 import type { Backend, ResultStream } from "./backend.js";
 import { KrishivError } from "./errors.js";
 import { collectTable, toObjects, type ObjectOptions, type Row } from "./result.js";
+import { DataFrameWriter, DataFrameWriterV2 } from "./writer.js";
 
 // Always backtick-quoted, so reserved words (`select`, `order`) work as column names.
 // The engine rewrites `${...}` in the SQL text, identifiers included (`spark.sql.variable.substitute`),
@@ -353,6 +354,11 @@ export class DataFrame {
   createOrReplaceTempView(name: string): Promise<void> { return this.view("OR REPLACE TEMPORARY", name); }
   createGlobalTempView(name: string): Promise<void> { return this.view("GLOBAL TEMPORARY", name); }
   createOrReplaceGlobalTempView(name: string): Promise<void> { return this.view("OR REPLACE GLOBAL TEMPORARY", name); }
+
+  /** Writes the result to files or a table. */
+  get write(): DataFrameWriter { return new DataFrameWriter(this.backend, this.text); }
+  /** Creates, replaces or appends to the table `table` from this query. */
+  writeTo(table: string): DataFrameWriterV2 { return new DataFrameWriterV2(this.backend, this.text, table); }
 
   // actions
   private run(): Promise<ResultStream> { return this.backend.execute(this.text); }
