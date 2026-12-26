@@ -252,6 +252,11 @@ impl SchemaMapper {
     #[must_use]
     pub fn file_request(&self, req: &ScanRequest) -> ScanRequest {
         ScanRequest {
+            variant_predicates: req
+                .variant_predicates
+                .iter()
+                .filter_map(|p| self.map_variant_predicate(p))
+                .collect(),
             table_schema: Arc::clone(&self.stored),
             projection: self.file_projection.clone(),
             predicate: req.predicate.as_ref().and_then(|p| self.map_predicate(p)),
@@ -309,6 +314,27 @@ impl SchemaMapper {
     #[must_use]
     pub fn map_predicate(&self, expr: &PushdownExpr) -> Option<PushdownExpr> {
         self.resolver.map_predicate(expr)
+    }
+
+    /// A conjunct on a variant request field (column path: the variant
+    /// column, then the field's index) with the column in the file's names;
+    /// `None` drops it, which only loses pruning.
+    fn map_variant_predicate(&self, expr: &PushdownExpr) -> Option<PushdownExpr> {
+        let mut mapped = expr.clone();
+        let (PushdownExpr::Cmp { column: path, .. }
+        | PushdownExpr::In { column: path, .. }
+        | PushdownExpr::IsNull(path)
+        | PushdownExpr::IsNotNull(path)) = &mut mapped
+        else {
+            return None;
+        };
+        let (field, variant) = path.0.split_last()?;
+        let (mut file, _, _) = self
+            .resolver
+            .resolve_path(&ColumnPath(variant.to_vec()))??;
+        file.0.push(field.clone());
+        *path = file;
+        Some(mapped)
     }
 
     /// A decoded batch (in [`Self::file_output_schema`]) in the table's

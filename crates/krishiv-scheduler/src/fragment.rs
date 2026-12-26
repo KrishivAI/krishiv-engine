@@ -430,9 +430,15 @@ fn cross_stage_filters(root: &mut PhysNode) -> BTreeSet<FilterId> {
 /// sized for the whole scan. Only a plan run on one worker, never cut,
 /// keeps it.
 ///
-/// No scan of a cut plan keeps a filter marked as Spark's dynamic partition
-/// pruning filter (`ScanRuntimeFilter::spark_dpp`, VS-1 note r7): its value
-/// may arrive after the scan starts, so the scan treats it as absent.
+/// A scan keeps a filter's Spark dynamic partition pruning mark
+/// (`ScanRuntimeFilter::spark_dpp`) only when its producer is in this
+/// fragment: the task runs as pipelines, which hold the scan until the filter
+/// is published or clear the mark themselves. A crossing filter loses it, as
+/// nothing proves its value arrives before the scan starts, so under a raising
+/// read prefix the scan treats it as absent. The optimizer does not know a
+/// plan will be cut, so whoever runs cut plans with pushed variant requests
+/// must not push a raising request into such a scan: Spark does not raise on
+/// the partitions its pruning skips.
 fn local_filters(roots: &mut [&mut PhysNode], crossing: &BTreeSet<FilterId>) {
     let mut scanned = BTreeSet::new();
     let mut produced = BTreeSet::new();
@@ -448,7 +454,8 @@ fn local_filters(roots: &mut [&mut PhysNode], crossing: &BTreeSet<FilterId>) {
             stack.extend(n.children());
         }
     }
-    let mut keep: BTreeSet<FilterId> = scanned.intersection(&produced).copied().collect();
+    let same_fragment: BTreeSet<FilterId> = scanned.intersection(&produced).copied().collect();
+    let mut keep = same_fragment.clone();
     keep.extend(scanned.intersection(crossing).copied());
     for root in roots.iter_mut() {
         let mut stack: Vec<&mut PhysNode> = vec![&mut **root];
@@ -457,7 +464,7 @@ fn local_filters(roots: &mut [&mut PhysNode], crossing: &BTreeSet<FilterId>) {
                 PhysNode::Scan(s) => {
                     s.runtime_filters.retain(|f| keep.contains(&f.id));
                     for f in &mut s.runtime_filters {
-                        f.spark_dpp = false;
+                        f.spark_dpp &= same_fragment.contains(&f.id);
                     }
                 }
                 PhysNode::HashJoin(j) => {

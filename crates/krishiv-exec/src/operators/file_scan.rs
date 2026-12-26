@@ -923,6 +923,7 @@ fn table_request(scan: &FileScan, p: &ScanPushdowns) -> Result<TableRequest> {
     request.limit = p.limit.filter(|_| p.filters.is_empty());
     request.metadata_cols = p.metadata;
     request.variant_requests.clone_from(&p.variant_requests);
+    request.variant_predicates.clone_from(&p.variant_predicates);
     request.metadata_cols.row_index |= p.row_id;
     request.mapping = match &p.mapping {
         // A pushdown that names no mapping takes the session's case rule.
