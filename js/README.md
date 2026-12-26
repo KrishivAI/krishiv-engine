@@ -21,7 +21,9 @@ const rows = await spark
 ## Remote mode
 
 `Session.builder().remote("krishiv://host:port")` talks Arrow Flight SQL to `krishiv server` (the Spark Connect port,
-`krishiv.connect.port`, default 15002). The token is sent as a bearer token. A session keeps its settings and temporary
+`krishiv.connect.port`, default 15002). The token is sent as a bearer token. Where the token is renewed in a file (a sandbox's identity file), name it with
+`.tokenFile(path)` or `KRISHIV_TOKEN_FILE` instead of `.token()`: the file is read on every call, so the session
+continues across renewals. `.header("traceparent", value)` puts the queries of a session under your trace. A session keeps its settings and temporary
 views between calls (the server's session cookie). Remote mode needs no native binary.
 
 ## Functions

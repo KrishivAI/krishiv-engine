@@ -39,7 +39,37 @@ Body fields (only `statement` is required): `catalog`, `schema`, `tags` (as Spar
 `parameters` (below), `settings` (`spark.sql.session.timeZone`, `spark.sql.ansi.enabled`, `spark.sql.shuffle.partitions`),
 `wait_timeout` (seconds, 0 to 30, default 10), `on_wait_timeout` (`continue` or `cancel`), `disposition` (`kept`
 or `stream`) and `format` (`arrow_stream`, the default, or `json`). A statement is one SQL statement or a script.
-Each statement runs in a fresh session, so temporary views and variables live only inside one script.
+Each statement runs in a fresh session, so temporary views and variables live only inside one script, unless the
+request names a kept session.
+
+The statement object's `statement_kind` is `relation` (a query, whose rows are the result), `command`, or `null`
+while the server does not know it yet.
+
+### Keep a session between statements
+
+A notebook sends `session_id`, a UUID it makes, and the statements that name it share one session: temporary views,
+variables and `SET` values stay. The answers carry `session_id` and `server_side_session_id`; a streamed answer
+carries the latter in the `Krishiv-Server-Side-Session-Id` header. Send both ids with every later statement:
+
+```json
+{"statement": "SELECT count(*) FROM v",
+ "session_id": "5f0b0f3e-6c1a-4d55-9d1e-2b7a3b0c9a11",
+ "server_side_session_id": "<from the first answer>"}
+```
+
+A request with `server_side_session_id` never creates a session, so a lost session is never silently replaced by
+an empty one: `409` `INVALID_HANDLE.SESSION_CHANGED` when the server has another session under the id, or none (it
+restarted), and `410` `INVALID_HANDLE.SESSION_CLOSED` when it was released. Send `catalog`, `schema` and `settings`
+as statements in a kept session (`USE`, `SET`); as fields they are a `400`. Cancelling a statement leaves the
+session and its other statements running.
+
+A kept session ends when it is idle longer than the server's session timeout, or when you release it (`204`):
+
+```sh
+curl -s -X DELETE "https://host:15002/api/sql/v1/sessions/$SESSION_ID" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d "{\"server_side_session_id\": \"$SERVER_SIDE_ID\"}"
+```
 
 ### Parameters
 
@@ -143,10 +173,12 @@ Refusals answer `{"error": {"error_class", "sql_state", "message", "message_para
 | 405 | `KRISHIV_STATEMENT_INVALID_REQUEST` | a method a resource does not take |
 | 406 | `KRISHIV_STATEMENT_UNSUPPORTED_FORMAT`, `KRISHIV_STATEMENT_RESULT_TOO_LARGE_FOR_JSON` | an `Accept` the API cannot serve; JSON over its limit |
 | 409 | `KRISHIV_STATEMENT_NOT_FINISHED` | a result asked before the statement succeeded |
+| 409 | `INVALID_HANDLE.SESSION_CHANGED` | `server_side_session_id` is not that of the session the server has, or it has none (also on `DELETE`) |
+| 410 | `INVALID_HANDLE.SESSION_CLOSED` | the kept session was released |
 | 410 | `KRISHIV_STATEMENT_EXPIRED`, `KRISHIV_STATEMENT_KEY_ALREADY_RUN` | a result past its age; an `Idempotency-Key` whose statement ran and is no longer kept |
 | 422 | `KRISHIV_STATEMENT_INVALID_REQUEST` | an `Idempotency-Key` reused with a different body |
 | 413 | `KRISHIV_STATEMENT_TOO_LARGE` | statement text over 1 MiB |
 | 429 | `KRISHIV_STATEMENT_TOO_MANY` | more than `krishiv.statement.maxActivePerCaller` (20) statements pending or running; `Retry-After` |
 | 429 | `KRISHIV_STATEMENT_TOO_MANY_KEYS` | a caller holds 100,000 `Idempotency-Key`s; `Retry-After` |
-| 429 | `KRISHIV_SESSION_LIMIT` | the server's Spark Connect session limits (`krishiv.connect.maxSessions`, `maxSessionsPerPrincipal`) are reached: each statement opens a session |
+| 429 | `KRISHIV_SESSION_LIMIT` | the server's Spark Connect session limits (`krishiv.connect.maxSessions`, `maxSessionsPerPrincipal`) are reached: each statement without a kept session opens one |
 | 503 | `KRISHIV_SERVER_DRAINING`, `KRISHIV_STATEMENT_UNAVAILABLE` | the server is shutting down; authentication cannot be checked now |

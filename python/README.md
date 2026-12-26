@@ -56,6 +56,20 @@ def test_totals(krishiv_session):
 
 `krishiv_session` is one session for the whole run; nothing registers the fixture unless you list the plugin.
 
+## A token that changes during a PySpark Connect session
+
+`krishiv.spark_connect.token_file_channel_builder` gives PySpark's Connect client a channel builder that sends the token
+in a file on every call, so a replaced token is used by the next call. Nothing is resent. The file is the argument or
+`KRISHIV_TOKEN_FILE`, and a host other than loopback needs `use_ssl=true`. It needs `pyspark-client`.
+
+```python
+from krishiv.spark_connect import token_file_channel_builder
+from pyspark.sql import SparkSession
+
+builder = token_file_channel_builder("sc://localhost:15002", "/run/krishiv/token")
+spark = SparkSession.builder.channelBuilder(builder).create()
+```
+
 ## Develop
 
 ```sh

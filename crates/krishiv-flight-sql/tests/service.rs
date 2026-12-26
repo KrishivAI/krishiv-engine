@@ -2213,3 +2213,59 @@ async fn a_requests_traceparent_names_the_trace_of_its_query_and_update() {
     assert_eq!(by_text.get("SELECT 42 AS plain_query"), Some(&vec![None]));
     assert_eq!(by_text.get("SELECT 43 AS odd_header"), Some(&vec![None]));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_requests_operation_tags_reach_its_query_history_row() {
+    const TAGS: &str = "krishiv-operation-tags";
+    let mut h = start(FlightSqlConfig::default()).await;
+    let cmd = CommandStatementQuery {
+        query: "SELECT 44 AS tagged_query".to_owned(),
+        transaction_id: None,
+    };
+    let descriptor = FlightDescriptor::new_cmd(cmd.as_any().encode_to_vec());
+    let response = h
+        .client
+        .get_flight_info(authed(descriptor.clone(), OPS, None))
+        .await
+        .expect("info");
+    let cookie = set_cookie(response.metadata()).expect("cookie");
+    // A query runs on DoGet, so its tags are that request's.
+    let mut get = authed(ticket(&response.into_inner()), OPS, Some(&cookie));
+    let value = "krishiv.ml.run_id=abc, etl".parse().expect("header");
+    get.metadata_mut().insert(TAGS, value);
+    let stream = h.client.do_get(get).await.expect("stream").into_inner();
+    let stream = stream.map_err(|s| FlightError::Tonic(Box::new(s)));
+    FlightRecordBatchStream::new_from_flight_data(stream)
+        .try_collect::<Vec<_>>()
+        .await
+        .expect("rows");
+
+    let history = "SELECT concat_ws(',', CAST(size(tags) AS STRING), \
+                   tags['krishiv.ml.run_id=abc'], tags['etl']) FROM system.queries \
+                   WHERE query_text = 'SELECT 44 AS tagged_query'";
+    let (info, _) = info(&mut h, OPS, Some(&cookie), history).await.unwrap();
+    let ticket = self::ticket(&info);
+    let batches = fetch(&mut h, OPS, Some(&cookie), ticket)
+        .await
+        .expect("history");
+    let column = batches[0].column(0).as_any().downcast_ref::<StringArray>();
+    assert_eq!(column.expect("strings").value(0), "2,,");
+
+    // Refused at GetFlightInfo already, and again on the DoGet that runs the query.
+    let mut ask = authed(descriptor.clone(), OPS, Some(&cookie));
+    ask.metadata_mut()
+        .insert(TAGS, "a,,b".parse().expect("header"));
+    let refused = h.client.get_flight_info(ask).await.expect_err("empty tag");
+    assert_eq!(refused.code(), Code::InvalidArgument, "{refused:?}");
+
+    let response = h
+        .client
+        .get_flight_info(authed(descriptor, OPS, Some(&cookie)))
+        .await
+        .expect("info");
+    let mut get = authed(self::ticket(&response.into_inner()), OPS, Some(&cookie));
+    get.metadata_mut()
+        .insert(TAGS, "a,,b".parse().expect("header"));
+    let refused = h.client.do_get(get).await.expect_err("empty tag");
+    assert_eq!(refused.code(), Code::InvalidArgument, "{refused:?}");
+}

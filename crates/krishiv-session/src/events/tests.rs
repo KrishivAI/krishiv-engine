@@ -17,6 +17,8 @@ fn event(kind: QueryEventKind, seq: u64) -> EngineEvent {
             actor: Some("agent-7".into()),
             compute_id: "c".into(),
             trace_id: None,
+            client_trace_id: None,
+            client_span_id: None,
             tags: vec![("k".into(), "v".into())],
             stage_id: None,
             task_id: None,
@@ -66,6 +68,7 @@ fn finished(seq: u64) -> EngineEvent {
             error_class: None,
             statement_class: Some("READ".into()),
             result_cache_hit: false,
+            plan_shape: None,
         })),
         seq,
     )
@@ -267,7 +270,7 @@ fn json_has_the_v1_shape_for_every_kind() {
     docs.push(finished(9).to_json());
     for doc in &docs {
         assert_eq!(doc["schema"], SCHEMA_NAME);
-        assert_eq!(doc["minor"], 2);
+        assert_eq!(doc["minor"], 4);
         assert_eq!(doc["query"]["query_id"], "q");
         assert_eq!(doc["query"]["actor"], "agent-7");
         assert_eq!(doc["query"]["tags"]["k"], "v");

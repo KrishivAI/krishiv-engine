@@ -36,6 +36,7 @@ krishiv-session = { path = "../krishiv-session", version = "=0.3.0", features = 
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 krishiv-udf-pool = { path = "../krishiv-udf-pool", version = "=0.3.0" }
 getrandom.workspace = true
+http-body.workspace = true
 object_store.workspace = true
 prost = { workspace = true, features = ["derive", "std"] }
 prost-types = { workspace = true, features = ["std"] }
@@ -55,6 +56,7 @@ krishiv-catalogs = { path = "../krishiv-catalogs", features = ["session", "testi
 krishiv-connectors-iceberg = { path = "../krishiv-connectors-iceberg", version = "=0.3.0", features = ["testing"] }
 # Signs act-as assertions in `tests/impersonation.rs` (feature `oidc`).
 aws-lc-rs.workspace = true
+http-body-util.workspace = true
 hyper-util = { workspace = true, features = ["tokio"] }
 tower = { workspace = true, features = ["util"] }
 tempfile.workspace = true

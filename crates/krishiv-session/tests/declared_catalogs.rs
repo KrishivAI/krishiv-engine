@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Declared catalogs on a runtime (design P3-T067 §2.2-§2.4, §7; PR-58a): the registry and its
 //! factories, startup refusals, per-tenant visibility, `system.catalogs` and the server-mode
-//! refusal of runtime catalog keys. The factory here is a fake (the `iceberg-rest` one lives in
+//! refusal of runtime catalog keys, and `system.jobs` resolved into a declared catalog (E10). The factory here is a fake (the `iceberg-rest` one lives in
 //! `krishiv-catalogs`, feature `session`).
 #![cfg(test)]
 
@@ -57,7 +57,9 @@ impl Catalog for OneTable {
         };
         Box::pin(async move {
             Ok(((id.namespace == ["db"] && id.name == "t")
-                || (id.namespace == ["default"] && id.name == "bare"))
+                || (id.namespace == ["default"] && id.name == "bare")
+                || (id.namespace == ["jobs"] && id.name == "runs")
+                || (id.namespace == ["billing"] && id.name == "usage"))
                 .then(|| TableMeta {
                     ident: id.clone(),
                     columns: vec![TableColumn::new("x", ty, true)],
@@ -1090,4 +1092,71 @@ fn a_statement_uses_its_own_requests_token() {
         "{}",
         caller.authenticated_with()
     );
+}
+
+/// A runtime with `lake` declared and named by `krishiv.system.catalog` (E10).
+fn records_runtime(tenants: &[(&str, &str)]) -> Arc<EngineRuntime> {
+    let pairs: Vec<_> = LAKE.iter().chain(tenants).copied().collect();
+    EngineRuntime::builder()
+        .config("krishiv.system.catalog", "LAKE")
+        .catalogs(setup(DeclMode::Server, &pairs, Arc::default()))
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn a_three_part_jobs_name_under_system_reads_the_named_catalog() {
+    let rt = records_runtime(&[]);
+    let s = session_as(&rt, None, Role::Operator);
+    for name in ["system.jobs.runs", "SYSTEM.jobs.runs"] {
+        let sql = format!("SELECT * FROM {name}");
+        assert_eq!(schema_of(&s, &sql).unwrap(), ["x"], "{name}");
+    }
+    assert_eq!(strings(&s, "SHOW SCHEMAS IN system", 0), ["jobs"]);
+    assert!(strings(&s, "SHOW SCHEMAS IN system LIKE 'x*'", 0).is_empty());
+    // Only `jobs`: the rest of the named catalog stays out of `system`.
+    assert!(run(&s, "SELECT * FROM system.billing.usage").is_err());
+    assert!(run(&s, "SELECT * FROM system.jobs.none").is_err());
+    // Two-part names stay this compute's own.
+    assert!(schema_of(&s, "SELECT * FROM system.memory").is_ok());
+}
+
+#[test]
+fn system_jobs_is_read_only() {
+    let rt = records_runtime(&[]);
+    let s = session_as(&rt, None, Role::Admin);
+    for sql in [
+        "INSERT INTO system.jobs.runs VALUES (1)",
+        "DELETE FROM system.jobs.runs",
+        "UPDATE system.jobs.runs SET x = 1",
+        "DROP TABLE system.jobs.runs",
+        "CREATE TABLE system.jobs.more (x INT) USING parquet",
+    ] {
+        let e = run(&s, sql).expect_err(sql);
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_RESERVED_NAME",
+            "{sql}: {e}"
+        );
+    }
+}
+
+#[test]
+fn system_jobs_is_absent_without_the_setting_or_the_catalog_s_visibility() {
+    let plain = runtime(DeclMode::Server, &LAKE);
+    let s = session_as(&plain, None, Role::Operator);
+    assert!(run(&s, "SELECT * FROM system.jobs.runs").is_err());
+    assert!(
+        run(&s, "SHOW SCHEMAS IN system")
+            .unwrap()
+            .iter()
+            .all(|b| b.num_rows() == 0)
+    );
+
+    let rt = records_runtime(&[("krishiv.catalog.lake.tenants", "acme")]);
+    let hidden = session_as(&rt, Some("other"), Role::Operator);
+    assert!(run(&hidden, "SELECT * FROM system.jobs.runs").is_err());
+    assert!(strings(&hidden, "SHOW SCHEMAS IN system", 0).is_empty());
+    let seen = session_as(&rt, Some("acme"), Role::Operator);
+    assert!(schema_of(&seen, "SELECT * FROM system.jobs.runs").is_ok());
 }

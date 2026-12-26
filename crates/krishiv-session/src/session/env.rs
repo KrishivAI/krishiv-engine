@@ -177,6 +177,8 @@ pub(crate) struct QueryEnv {
     /// The engine runs this query for itself (a cache fill, a checkpoint, a row-level command's
     /// find query): its rows never reach a caller, so no result cap applies to it.
     pub(crate) internal: bool,
+    /// The plan only reads the rows a command already made: it has no plan shape.
+    pub(crate) command_rows: bool,
 }
 
 /// The planning time of one statement's query: from the start of its parse (or of its analysis, for
@@ -193,6 +195,8 @@ pub(crate) struct PlanningClock {
     /// the reads of its analysis and planning (schema inference, footers, distinct-value samples)
     /// count, and a later run of the same analysis does not count them again.
     bytes_counted: std::sync::atomic::AtomicU64,
+    /// The shape fingerprint of the last plan made to run (`krishiv_plan::plan_shape_hash`).
+    shape: std::sync::Mutex<Option<u128>>,
 }
 
 impl PlanningClock {
@@ -207,6 +211,22 @@ impl PlanningClock {
     pub(crate) fn analysis_done(&self, began: std::time::Instant) {
         let from = self.parse_started.get().copied().unwrap_or(began);
         self.add(from.elapsed());
+    }
+
+    /// Keeps the shape of a plan made to run, for its finished event.
+    pub(crate) fn set_shape(&self, shape: u128) {
+        *self
+            .shape
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(shape);
+    }
+
+    /// The shape of the last plan made to run; a later action on the same frame reads it again.
+    pub(crate) fn shape(&self) -> Option<u128> {
+        *self
+            .shape
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The bytes of the env's I/O context no run has counted yet start after this value.

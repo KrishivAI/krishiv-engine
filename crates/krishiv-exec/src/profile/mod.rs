@@ -19,8 +19,10 @@ mod json;
 mod scans;
 mod text;
 
+pub mod diagnosis;
 pub mod hints;
 
+pub use diagnosis::{Diagnosis, Finding, OperatorTime, TimeSplit, diagnose};
 pub use hints::{Hint, HintCode, HintSettings, hints};
 
 use krishiv_common::error::{KrishivError, KrishivInvalidProfileDocument};

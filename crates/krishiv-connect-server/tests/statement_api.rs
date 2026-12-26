@@ -2413,6 +2413,151 @@ async fn an_unanswered_session_open_check_is_503() {
     assert_eq!(api.manager.counts().live, 0);
 }
 
+// ---- notebook kept sessions (NB-E1, NB-E3, NB-E4) ----
+
+const KEPT: &str = "5f0b0f3e-6c1a-4d55-9d1e-2b7a3b0c9a11";
+
+/// `POST` of `statement` in the kept session [`KEPT`], with the server-side id when one is held.
+async fn kept(api: &Api, token: &str, statement: &str, observed: Option<&str>) -> Answer {
+    let mut body = json!({"statement": statement, "format": "json", "session_id": KEPT});
+    if let Some(observed) = observed {
+        body["server_side_session_id"] = json!(observed);
+    }
+    submit(api, token, body).await
+}
+
+/// Opens [`KEPT`] with a temporary view `v` of three rows and answers its server-side id.
+async fn open_kept(api: &Api) -> String {
+    let a = kept(
+        api,
+        OPERATOR,
+        "CREATE TEMPORARY VIEW v AS SELECT id FROM range(3)",
+        None,
+    )
+    .await;
+    assert_eq!(a.status, StatusCode::OK);
+    let s = a.json();
+    assert_eq!(s["state"], "succeeded", "{s}");
+    assert_eq!(s["statement_kind"], "command", "{s}");
+    assert_eq!(s["session_id"], KEPT, "{s}");
+    s["server_side_session_id"]
+        .as_str()
+        .expect("a server-side id")
+        .to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_session_keeps_its_temporary_view_between_statements() {
+    let api = api();
+    let observed = open_kept(&api).await;
+    let a = kept(&api, OPERATOR, "SELECT id FROM v", Some(&observed)).await;
+    let s = a.json();
+    assert_eq!(s["state"], "succeeded", "{s}");
+    assert_eq!(s["statement_kind"], "relation", "{s}");
+    assert_eq!(s["server_side_session_id"], observed.as_str(), "{s}");
+    assert_eq!(s["result"]["rows"], json!([["0"], ["1"], ["2"]]), "{s}");
+    // A statement outside the session does not see the view, and names no session.
+    let outside = submit(&api, OPERATOR, json!({"statement": "SELECT id FROM v"}))
+        .await
+        .json();
+    assert_eq!(outside["state"], "failed", "{outside}");
+    assert!(outside.get("session_id").is_none(), "{outside}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_session_survives_a_cancelled_statement() {
+    let api = api();
+    let observed = open_kept(&api).await;
+    let a = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": SLOW, "session_id": KEPT,
+               "server_side_session_id": observed, "wait_timeout": 0}),
+    )
+    .await;
+    let id = a.json()["statement_id"].as_str().expect("id").to_owned();
+    let c = call(
+        &api,
+        "POST",
+        &format!("{BASE}/{id}/cancel"),
+        Some(OPERATOR),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(c.status, StatusCode::OK);
+    let after = kept(&api, OPERATOR, "SELECT count(*) FROM v", Some(&observed))
+        .await
+        .json();
+    assert_eq!(after["result"]["rows"], json!([["3"]]), "{after}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_or_released_kept_session_is_never_silently_recreated() {
+    let api = api();
+    let observed = open_kept(&api).await;
+    // An id another caller holds is unknown to this one.
+    let other = kept(&api, ADMIN, "SELECT 1", Some(&observed)).await;
+    assert_eq!(other.status, StatusCode::CONFLICT);
+    assert_eq!(error_class(&other), "INVALID_HANDLE.SESSION_CHANGED");
+    // A server-side id that is not the session's.
+    let stale = kept(&api, OPERATOR, "SELECT 1", Some("not-the-session")).await;
+    assert_eq!(stale.status, StatusCode::CONFLICT);
+    assert_eq!(error_class(&stale), "INVALID_HANDLE.SESSION_CHANGED");
+    let released = call(
+        &api,
+        "DELETE",
+        &format!("/api/sql/v1/sessions/{KEPT}"),
+        Some(OPERATOR),
+        None,
+        Some(json!({"server_side_session_id": observed})),
+    )
+    .await;
+    assert_eq!(released.status, StatusCode::NO_CONTENT);
+    for observed in [Some(observed.as_str()), None] {
+        let gone = kept(&api, OPERATOR, "SELECT 1", observed).await;
+        assert_eq!(gone.status, StatusCode::GONE, "{observed:?}");
+        assert_eq!(error_class(&gone), "INVALID_HANDLE.SESSION_CLOSED");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn kept_session_fields_are_validated() {
+    let api = api();
+    for body in [
+        json!({"statement": "SELECT 1", "server_side_session_id": "x"}),
+        json!({"statement": "SELECT 1", "session_id": "not-a-uuid"}),
+        json!({"statement": "SELECT 1", "session_id": KEPT, "schema": "default"}),
+    ] {
+        let a = submit(&api, OPERATOR, body.clone()).await;
+        assert_eq!(a.status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    open_kept(&api).await;
+    // A later request must say which session it saw.
+    let a = kept(&api, OPERATOR, "SELECT 1", None).await;
+    assert_eq!(a.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retried_first_statement_of_a_kept_session_is_replayed() {
+    let api = api();
+    let body = json!({"statement": "SELECT 1", "session_id": KEPT});
+    let key = [("idempotency-key", "first-cell")];
+    let first = call_with(
+        &api,
+        "POST",
+        BASE,
+        Some(OPERATOR),
+        None,
+        &key,
+        Some(body.clone()),
+    )
+    .await;
+    let again = call_with(&api, "POST", BASE, Some(OPERATOR), None, &key, Some(body)).await;
+    assert_eq!(again.status, StatusCode::OK);
+    assert_eq!(again.json()["statement_id"], first.json()["statement_id"]);
+}
+
 /// An API that also keeps results in `store`, as a process started on a shared bucket does.
 fn api_on(store: &Arc<object_store::memory::InMemory>) -> Api {
     let remote = ResultObjectStore::new(

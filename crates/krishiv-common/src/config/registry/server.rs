@@ -614,3 +614,39 @@ pub static STATEMENT_ALLOWED_ORIGINS_FILE: ConfigEntry = ConfigEntry {
     version_added: "0.4.0",
     spark_alias: None,
 };
+
+/// `krishiv.telemetry.otlp.endpoint`.
+pub static TELEMETRY_OTLP_ENDPOINT: ConfigEntry = ConfigEntry {
+    key: "krishiv.telemetry.otlp.endpoint",
+    value_type: ValueType::String,
+    default: None,
+    doc: "The base URL of an OTLP/HTTP collector, e.g. `http://localhost:4318`: `krishiv server` sends its query spans to `/v1/traces` and its metrics to `/v1/metrics`. When unset, nothing is exported (`OTEL_*` variables alone turn nothing on). A build without the `telemetry-otlp` feature refuses to start with it set.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.telemetry.otlp.headersFile`.
+pub static TELEMETRY_OTLP_HEADERS_FILE: ConfigEntry = ConfigEntry {
+    key: "krishiv.telemetry.otlp.headersFile",
+    value_type: ValueType::String,
+    default: None,
+    doc: "Path of a file of extra request headers for the collector, one `Name: value` per line; blank lines and lines starting with `#` are skipped. Read when the server starts; a malformed file stops the start without printing its content.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.telemetry.otlp.queryText`.
+pub static TELEMETRY_OTLP_QUERY_TEXT: ConfigEntry = ConfigEntry {
+    key: "krishiv.telemetry.otlp.queryText",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether exported spans carry the sanitized `db.query.text`. Off by default: only `db.query.summary` leaves the process.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};

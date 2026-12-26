@@ -31,6 +31,9 @@ Run `DESCRIBE system.<table>` for the columns of your version.
 In `system.queries` and `system.sessions`, `delegated_by` names the service that acted for the principal and `actor` the
 agent or token it acted for them with, as the platform named it. Both are null when the principal connected directly.
 
+`client_trace_id` and `client_span_id` in `system.queries` are the trace and span of the `traceparent` header the
+client sent with the request; `trace_id` is the engine's own. Both are null when the client sent none.
+
 ## `system.capabilities`
 
 Stability: stable since 0.3 for the row shape and the `surface` rows. The set of `feature` row names is experimental, because it follows the build's Cargo features.

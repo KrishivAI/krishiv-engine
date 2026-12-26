@@ -35,7 +35,7 @@ use tokio::sync::OwnedSemaphorePermit;
 use tonic::metadata::MetadataMap;
 use tonic::{Response, Status};
 
-use crate::call::{CallSession, shutting_down, traced};
+use crate::call::{CallSession, operation_tags, shutting_down, traced};
 use crate::cookies::{SessionCookie, session_cookie};
 use crate::encode::{RESPONSE_CONSUMER, encode_results};
 use crate::handles::HandleId;
@@ -426,6 +426,8 @@ impl FlightSqlServer {
     ) -> Result<(SchemaRef, SlotGuard), Status> {
         let inner = &self.inner;
         let cap = call.owner.cap_key();
+        // A query takes its tags from its DoGet; refused here too, so that a bad header fails at once.
+        operation_tags(metadata)?;
         let query_start = now_micros();
         let pending = Payload {
             owner: call.owner.clone(),
@@ -485,7 +487,7 @@ impl FlightSqlServer {
                         .operation_id(op.id())
                         .query_start(query_start),
                     metadata,
-                );
+                )?;
                 session
                     .sql_command_with(&sql, options)
                     .await
@@ -677,7 +679,7 @@ impl FlightSqlServer {
                         // fetch is work the server accepted, which a drain lets finish (T066 §5.1).
                         .admitted_before_drain(),
                     metadata,
-                );
+                )?;
                 let df = session
                     .sql_query_with(&payload.sql, options)
                     .await

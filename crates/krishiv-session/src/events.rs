@@ -43,7 +43,7 @@ pub struct SchemaVersion {
 }
 
 /// The version this build writes.
-pub const SCHEMA_VERSION: SchemaVersion = SchemaVersion { major: 1, minor: 2 };
+pub const SCHEMA_VERSION: SchemaVersion = SchemaVersion { major: 1, minor: 4 };
 
 /// Who and what a query event is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +63,11 @@ pub struct QueryRef {
     pub compute_id: String,
     /// The W3C trace id, if the request carried one.
     pub trace_id: Option<String>,
+    /// The caller's own W3C trace id, from the `traceparent` of the request or the session; kept
+    /// beside `trace_id` so a client's spans can be joined to this query.
+    pub client_trace_id: Option<String>,
+    /// The caller's span that issued the query, from the same `traceparent`.
+    pub client_span_id: Option<String>,
     /// The session's tags and the request's.
     pub tags: Vec<(String, String)>,
     /// The stage the event is about; `None` for an event of the whole query (every event in-process).
@@ -141,6 +146,9 @@ pub struct FinishedEvent {
     pub statement_class: Option<String>,
     /// Answered from the result cache, with no execution.
     pub result_cache_hit: bool,
+    /// The fingerprint of the plan's shape, 32 hex digits: the same for runs of one statement with
+    /// other constants or newer data. `None` when the query ran no plan.
+    pub plan_shape: Option<String>,
 }
 
 /// Whether a usage record is a sample or the exact end figure.
@@ -413,6 +421,8 @@ impl QueryEvent {
                 "actor": self.query.actor,
                 "compute_id": self.query.compute_id,
                 "trace_id": self.query.trace_id,
+                "client_trace_id": self.query.client_trace_id,
+                "client_span_id": self.query.client_span_id,
                 "tags": tags,
                 "stage_id": self.query.stage_id,
                 "task_id": self.query.task_id,
@@ -437,6 +447,7 @@ impl QueryEvent {
                 "error_class": f.error_class,
                 "statement_class": f.statement_class,
                 "result_cache_hit": f.result_cache_hit,
+                "plan_shape": f.plan_shape,
             }),
             QueryEventKind::Cancelled { reason, usage } => {
                 json!({"reason": reason, "usage": usage.to_json()})
@@ -837,6 +848,8 @@ impl EventBus {
             actor: row.actor.clone(),
             compute_id: self.compute_id.clone(),
             trace_id: row.trace_id.clone(),
+            client_trace_id: row.client_trace_id.clone(),
+            client_span_id: row.client_span_id.clone(),
             tags: row.tags.clone(),
             stage_id: None,
             task_id: None,
@@ -869,6 +882,7 @@ impl EventBus {
                 error_class: row.error_class.clone(),
                 statement_class: row.statement_class.map(str::to_owned),
                 result_cache_hit: row.result_cache_hit,
+                plan_shape: row.plan_shape.map(|s| format!("{s:032x}")),
             })),
         };
         EngineEvent::Query(QueryEvent {

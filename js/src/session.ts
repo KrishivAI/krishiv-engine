@@ -73,6 +73,7 @@ export class Session {
 export class SessionBuilder {
   private url: string | undefined;
   private tok: string | undefined;
+  private tokPath: string | undefined;
   private timeout: number | undefined;
   private readonly confs: Record<string, string> = {};
   private readonly hdrs: Record<string, string> = {};
@@ -81,6 +82,11 @@ export class SessionBuilder {
   remote(url: string): this { this.url = url; return this; }
   /** Bearer token for the server's authentication. */
   token(token: string): this { this.tok = token; return this; }
+  /**
+   * A file holding the bearer token, read on every call, so a renewed token keeps the session. Without `token()` and
+   * `tokenFile()`, the file named by `KRISHIV_TOKEN_FILE` is used.
+   */
+  tokenFile(path: string): this { this.tokPath = path; return this; }
   header(name: string, value: string): this { this.hdrs[name] = value; return this; }
   timeoutMs(ms: number): this { this.timeout = ms; return this; }
   config(key: string, value: string | number | boolean): this { this.confs[key] = String(value); return this; }
@@ -88,9 +94,10 @@ export class SessionBuilder {
   async getOrCreate(): Promise<Session> {
     let backend: Backend;
     if (this.url !== undefined) {
-      backend = new RemoteBackend({ ...parseRemoteUrl(this.url), token: this.tok, headers: this.hdrs, timeoutMs: this.timeout });
+      backend = new RemoteBackend({ ...parseRemoteUrl(this.url), token: this.tok, tokenFile: this.tokPath, headers: this.hdrs, timeoutMs: this.timeout });
     } else {
       if (this.tok !== undefined) throw new KrishivError("token() applies to remote sessions only");
+      if (this.tokPath !== undefined) throw new KrishivError("tokenFile() applies to remote sessions only");
       backend = await embeddedBackend(this.confs);
     }
     const s = new Session(backend);

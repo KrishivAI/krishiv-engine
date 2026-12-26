@@ -18,7 +18,7 @@ use axum::extract::{Path, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
-use axum::routing::{MethodRouter, any, get, post};
+use axum::routing::{MethodRouter, any, delete, get, post};
 use futures::StreamExt as _;
 use krishiv_common::error::{
     ErrorClass, InternalError, KrishivError, KrishivServerDraining, KrishivStatementAccessDenied,
@@ -69,6 +69,10 @@ pub(super) fn router(inner: Arc<StatementInner>) -> Router {
         .route("/api/sql/v1/statements/{id}", methods(get(status)))
         .route("/api/sql/v1/statements/{id}/result", methods(get(result)))
         .route("/api/sql/v1/statements/{id}/cancel", methods(post(cancel)))
+        .route(
+            "/api/sql/v1/sessions/{session_id}",
+            methods(delete(release)),
+        )
         .route("/api/sql/v1", any(no_route))
         .route("/api/sql/v1/", any(no_route))
         .route("/api/sql/v1/{*rest}", any(no_route))
@@ -672,9 +676,9 @@ async fn submit_as(
         None => {
             // The session first: statements share the Connect session limits, and one that cannot
             // get a session never ran, so it is refused here (`429`), not answered `failed`.
-            match run::open_session(inner, caller).await {
+            match run::open_session(inner, caller, request.session.as_ref()).await {
                 Ok(s) => session = Some(s),
-                Err(e) => return session_refusal(&e),
+                Err(e) => return session_refusal(&e, inner.draining.load(Ordering::Acquire)),
             }
             match &key {
                 None => inner
@@ -754,6 +758,11 @@ async fn submit_as(
             .into(),
         );
     };
+    let kept_ids = session.kept_ids();
+    if let Some(ids) = &kept_ids {
+        record.set_kept(ids.clone());
+        session.answered();
+    }
     match request.disposition {
         Disposition::Kept => {
             let wait = request.wait;
@@ -793,6 +802,11 @@ async fn submit_as(
                     if let Ok(v) = HeaderValue::from_str(&record.id) {
                         headers.insert(STATEMENT_ID_HEADER, v);
                     }
+                    if let Some((_, server)) = &kept_ids
+                        && let Ok(v) = HeaderValue::from_str(server)
+                    {
+                        headers.insert(SERVER_SIDE_SESSION_ID_HEADER, v);
+                    }
                     response
                 }
                 Ok(StreamStart::Ended) | Err(_) => statement_answer(inner, &record).await,
@@ -800,6 +814,9 @@ async fn submit_as(
         }
     }
 }
+
+/// A streamed statement of a kept session: its server-side session id.
+const SERVER_SIDE_SESSION_ID_HEADER: &str = "krishiv-server-side-session-id";
 
 /// The header a replayed answer carries.
 const IDEMPOTENT_REPLAYED: &str = "idempotent-replayed";
@@ -855,19 +872,73 @@ fn too_many(e: &KrishivError) -> Response {
 /// A session the manager would not open: `429` past a Connect session limit, `503` while the
 /// server shuts down or the platform's session-open check cannot be asked, `403` when the
 /// platform refuses the caller `RUN` (MCP-E3), `500` otherwise.
-fn session_refusal(e: &KrishivError) -> Response {
+fn session_refusal(e: &KrishivError, draining: bool) -> Response {
     match e.error_class() {
         ErrorClass::KrishivSessionLimit => too_many(e),
         ErrorClass::KrishivComputeRunRequired => error_response(StatusCode::FORBIDDEN, e),
         ErrorClass::KrishivComputeAccessCheckUnavailable => {
             error_response(StatusCode::SERVICE_UNAVAILABLE, e)
         }
-        ErrorClass::InvalidHandleSessionClosed => error_response(
+        ErrorClass::InvalidHandleSessionClosed if draining => error_response(
             StatusCode::SERVICE_UNAVAILABLE,
             &KrishivServerDraining {}.into(),
         ),
+        ErrorClass::InvalidHandleSessionClosed => error_response(StatusCode::GONE, e),
+        ErrorClass::InvalidHandleSessionChanged => error_response(StatusCode::CONFLICT, e),
+        ErrorClass::InvalidHandleSessionNotFound => error_response(StatusCode::NOT_FOUND, e),
+        ErrorClass::InvalidHandleFormat | ErrorClass::KrishivStatementInvalidRequest => {
+            error_response(StatusCode::BAD_REQUEST, e)
+        }
         _ => internal_error(e),
     }
+}
+
+/// The observed id in the body of `DELETE /sessions/{session_id}`, which holds nothing else.
+fn release_body(bytes: &[u8]) -> Option<String> {
+    let Value::Object(mut body) = serde_json::from_slice(bytes).ok()? else {
+        return None;
+    };
+    match body.remove("server_side_session_id") {
+        Some(Value::String(id)) if body.is_empty() => Some(id),
+        _ => None,
+    }
+}
+
+/// Releases a kept session (NB-E1): the same owner and the observed server-side id. Its id is
+/// tombstoned, as a released Connect session's is.
+async fn release(
+    State(inner): State<Arc<StatementInner>>,
+    id: Result<Path<String>, PathRejection>,
+    request: Request,
+) -> Response {
+    let (parts, body) = request.into_parts();
+    let caller = match authenticate(&inner, &parts).await {
+        Ok(c) => c,
+        Err(r) => return *r,
+    };
+    let response = match (id, read_body(body).await) {
+        (Err(_), _) => invalid("the session id is not UTF-8 text"),
+        (_, Err(r)) => *r,
+        (Ok(Path(id)), Ok(bytes)) => match release_body(&bytes) {
+            None => invalid("the body must be {\"server_side_session_id\": \"...\"}"),
+            Some(observed) => release_session(&inner, &caller, &id, &observed),
+        },
+    };
+    confirmed(&caller, response)
+}
+
+fn release_session(
+    inner: &StatementInner,
+    caller: &Authenticated,
+    id: &str,
+    observed: &str,
+) -> Response {
+    let draining = inner.draining.load(Ordering::Acquire);
+    if let Err(e) = inner.manager.get_kept(caller, id, observed) {
+        return session_refusal(&e, draining);
+    }
+    inner.manager.release(caller, id, false);
+    StatusCode::NO_CONTENT.into_response()
 }
 
 /// The value of the query parameter `name`, key and value percent-decoded (`chunk=%30` is
@@ -934,7 +1005,7 @@ async fn restored(
     {
         return Ok(None);
     }
-    let session = run::open_session(inner, caller).await?;
+    let session = run::open_session(inner, caller, None).await?;
     if session.durable_identity().map(|(_, v)| v) != Some(stored.policy_version) {
         return Ok(None);
     }

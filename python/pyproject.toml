@@ -158,6 +158,8 @@ include = [
     "tests/pyspark_udf/relation/cases.py",
     "tests/pyspark_udf/relation/gen_goldens.py",
     "tests/test_connect_plot.py",
+    "tests/test_token_file_channel.py",
+    "krishiv/spark_connect.py",
 ]
 
 [tool.ty.overrides.rules]

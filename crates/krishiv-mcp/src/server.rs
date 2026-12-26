@@ -26,7 +26,7 @@ use rmcp::service::{RequestContext, RoleServer, RunningService, ServerInitialize
 use rmcp::{ErrorData as McpError, ServerHandler, ServiceExt};
 
 use crate::protocol::{PINNED_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS};
-use crate::tools::{McpConfig, Tools, definitions};
+use crate::tools::{INBOUND_TRACE, McpConfig, Tools, definitions};
 
 /// Name this server reports in `initialize` results.
 pub const SERVER_NAME: &str = "krishiv-mcp";
@@ -168,23 +168,32 @@ impl ServerHandler for KrishivMcpServer {
             return dispatch_tool(name);
         };
         let args = request.arguments.unwrap_or_default();
+        let text = |key: &str| context.meta.get(key)?.as_str().map(str::to_owned);
+        let trace = (text("traceparent"), text("baggage"));
         let token = context
             .meta
             .get_progress_token()
             .filter(|_| crate::progress::TOOLS.contains(&name));
         let answer = match token {
-            None => Box::pin(tools.call(name, &args)).await,
+            None => {
+                INBOUND_TRACE
+                    .scope(trace, Box::pin(tools.call(name, &args)))
+                    .await
+            }
             Some(token) => {
                 let peer = context.peer;
-                crate::progress::report(Box::pin(tools.call(name, &args)), |progress, message| {
-                    let param = ProgressNotificationParam::new(token.clone(), progress)
-                        .with_message(message);
-                    let peer = peer.clone();
-                    // A client that has gone away is not the query's error.
-                    async move {
-                        let _ = peer.notify_progress(param).await;
-                    }
-                })
+                crate::progress::report(
+                    Box::pin(INBOUND_TRACE.scope(trace, tools.call(name, &args))),
+                    |progress, message| {
+                        let param = ProgressNotificationParam::new(token.clone(), progress)
+                            .with_message(message);
+                        let peer = peer.clone();
+                        // A client that has gone away is not the query's error.
+                        async move {
+                            let _ = peer.notify_progress(param).await;
+                        }
+                    },
+                )
                 .await
             }
         };

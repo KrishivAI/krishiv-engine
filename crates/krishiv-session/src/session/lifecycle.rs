@@ -846,6 +846,20 @@ impl Session {
         self.with_options(options)?.sql_command(query).await
     }
 
+    /// [`Self::sql_command_with`] as a boxed future, compiled once in this crate ([`Self::sql_boxed`]).
+    ///
+    /// # Errors
+    /// As [`Self::sql_command_with`].
+    #[cfg(feature = "unstable-ir")]
+    #[inline(never)]
+    pub fn sql_command_with_boxed<'a>(
+        &'a self,
+        query: &'a str,
+        options: crate::QueryOptions,
+    ) -> krishiv_plan::analyzer::BoxFuture<'a, Result<crate::SqlOutcome, KrishivError>> {
+        Box::pin(self.sql_command_with(query, options))
+    }
+
     /// The rows the statement run under the caller operation id `operation`
     /// ([`crate::QueryOptions::operation_id`]) wrote to files: the sum of `system.queries.rows_written`
     /// over this session's rows of that id, `0` when it wrote none or its rows are no longer

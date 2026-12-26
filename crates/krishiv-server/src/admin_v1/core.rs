@@ -12,11 +12,11 @@ use super::action::{self, Action};
 use super::idempotency::{Idempotency, MAX_ID_LEN, Run};
 use super::{
     AdminApi, AdminError, AdminResult, Call, CancelQueriesByTagRequest, CancelQueryRequest,
-    DrainRequest, GetCapabilitiesRequest, GetConfigRequest, GetDrainStatusRequest,
-    GetReadinessRequest, GetResourceGroupConfigRequest, GetVersionRequest, KillSessionRequest,
-    ListQueriesRequest, ListResourceGroupsRequest, ListSessionsRequest,
+    DrainRequest, GetCapabilitiesRequest, GetConfigRequest, GetDiagnosticBundleRequest,
+    GetDrainStatusRequest, GetReadinessRequest, GetResourceGroupConfigRequest, GetVersionRequest,
+    KillSessionRequest, ListQueriesRequest, ListResourceGroupsRequest, ListSessionsRequest,
     ReloadResourceGroupConfigRequest, ReplaceResourceGroupConfigRequest, ResumeServingRequest,
-    SetConfigDefaultsRequest, ValidateResourceGroupConfigRequest,
+    SetConfigDefaultsRequest, SetLogLevelRequest, ValidateResourceGroupConfigRequest,
 };
 
 /// The RPCs that change something: they take a `request_id`, are remembered by the idempotency
@@ -30,6 +30,7 @@ const MUTATING: &[&str] = &[
     "ReplaceResourceGroupConfig",
     "ReloadResourceGroupConfig",
     "SetConfigDefaults",
+    "SetLogLevel",
 ];
 
 pub(super) struct Core {
@@ -232,6 +233,10 @@ impl Core {
                     .await?
                     .encode_to_vec())
             }
+            "GetDiagnosticBundle" => {
+                let r = GetDiagnosticBundleRequest::decode(request).map_err(bad)?;
+                Ok(api.get_diagnostic_bundle(call, r).await?.encode_to_vec())
+            }
             "GetConfig" => {
                 let r = GetConfigRequest::decode(request).map_err(bad)?;
                 Ok(api.get_config(call, r).await?.encode_to_vec())
@@ -239,6 +244,10 @@ impl Core {
             "SetConfigDefaults" => {
                 let r = SetConfigDefaultsRequest::decode(request).map_err(bad)?;
                 Ok(api.set_config_defaults(call, r).await?.encode_to_vec())
+            }
+            "SetLogLevel" => {
+                let r = SetLogLevelRequest::decode(request).map_err(bad)?;
+                Ok(api.set_log_level(call, r).await?.encode_to_vec())
             }
             other => Err(AdminError::internal(format!("no handler for {other}"))),
         }
@@ -277,6 +286,7 @@ fn request_id_in(rpc: &str, request: &[u8]) -> AdminResult<String> {
                 .map_err(bad)?
                 .request_id
         }
+        "SetLogLevel" => SetLogLevelRequest::decode(request).map_err(bad)?.request_id,
         _ => String::new(),
     })
 }
@@ -323,6 +333,11 @@ fn without_request_id(rpc: &str, request: &[u8]) -> AdminResult<Vec<u8>> {
         }
         "SetConfigDefaults" => {
             let mut m = SetConfigDefaultsRequest::decode(request).map_err(bad)?;
+            m.request_id.clear();
+            m.encode_to_vec()
+        }
+        "SetLogLevel" => {
+            let mut m = SetLogLevelRequest::decode(request).map_err(bad)?;
             m.request_id.clear();
             m.encode_to_vec()
         }

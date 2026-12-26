@@ -47,6 +47,7 @@ use crate::execute::ResponseBudget;
 use crate::manager::SessionManager;
 use crate::operation::ExecuteLimits;
 use crate::service::{ConnectService, SparkConnectServiceServer};
+use crate::trace_errors::TraceErrorLayer;
 
 /// The listener's settings. The defaults are Spark 4.3.0's where Spark has
 /// the setting, the threat model's otherwise (design P3-T001 §3.3).
@@ -347,6 +348,8 @@ impl ConnectServer {
             .http2_keepalive_timeout(keepalive_timeout)
             .tcp_nodelay(true)
             .accept_http1(http1)
+            // Outermost, so a refusal by authentication names the trace too (OB4).
+            .layer(TraceErrorLayer)
             // Authentication runs on the headers, before the body is decoded.
             .layer(AuthLayer::new(Arc::clone(&auth)))
             .add_routes(routes.unwrap_or_default().add_service(service));

@@ -291,6 +291,7 @@ static builder(): SessionBuilder
 ```ts
 remote(url: string): this
 token(token: string): this
+tokenFile(path: string): this
 header(name: string, value: string): this
 timeoutMs(ms: number): this
 config(key: string, value: string | number | boolean): this
@@ -299,6 +300,7 @@ getOrCreate(): Promise<Session>
 
 - `remote`: Connect to a Krishiv server: `krishiv://host:port` (plaintext) or `krishivs://host:port` (TLS).
 - `token`: Bearer token for the server's authentication.
+- `tokenFile`: A file holding the bearer token, read on every call, so a renewed token keeps the session. Without `token()` and `tokenFile()`, the file named by `KRISHIV_TOKEN_FILE` is used.
 
 ### `Window`
 
@@ -4545,11 +4547,13 @@ host: string
 port: number
 tls: boolean
 token?: string
+tokenFile?: string
 headers?: Record<string, string>
 timeoutMs?: number
 maxReceiveBytes?: number
 ```
 
+- `tokenFile`: A file holding the bearer token. Default: `KRISHIV_TOKEN_FILE`.
 - `headers`: Extra gRPC metadata sent with every call.
 - `timeoutMs`: Milliseconds to wait for a call; 0 or unset: no deadline.
 - `maxReceiveBytes`: Largest gRPC message accepted, in bytes (default 256 MiB; grpc-js alone allows 4 MiB).

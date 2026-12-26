@@ -41,6 +41,7 @@ axum = { workspace = true, optional = true }
 # `tonic::service::Routes` carries the statement API and Flight SQL on the Connect listener (feature `server`).
 tonic = { workspace = true, features = ["router"], optional = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread"], optional = true }
+tracing-subscriber = { workspace = true, optional = true, features = ["registry", "std"] }
 serde_json = { workspace = true }
 krishiv-client = { workspace = true, features = ["commands"], optional = true }
 # `krishiv health` and the container entrypoint (feature `server`).
@@ -138,9 +139,9 @@ mimalloc = ["dep:mimalloc", "dep:krishiv-alloc"]
 # needs `RUSTFLAGS="--cfg tokio_unstable"` for the task names.
 tokio-console = ["krishiv/tokio-console"]
 # JSON logs on stderr with `KRISHIV_LOG=json` (T116).
-telemetry-logs = ["krishiv/telemetry-logs", "dep:krishiv-session"]
+telemetry-logs = ["krishiv/telemetry-logs", "dep:krishiv-session", "dep:tracing-subscriber"]
 # OTLP export of the query spans and engine metrics.
-telemetry-otlp = ["krishiv/telemetry-otlp", "dep:krishiv-session"]
+telemetry-otlp = ["krishiv/telemetry-otlp", "dep:krishiv-session", "dep:tracing-subscriber"]
 # Cloud object stores (S3, GCS, Azure). Opt-in so the default build stays
 # inside the dependency and binary-size budgets.
 cloud = ["krishiv/cloud"]

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use krishiv_plan::SqlArgs;
+use krishiv_session::QueryId;
 use serde_json::{Map, Value, json};
 
 /// The longest wait a request may ask for (HQ4).
@@ -23,9 +24,6 @@ pub(crate) const ALLOWED_SETTINGS: [&str; 3] = [
     "spark.sql.session.timeZone",
     "spark.sql.shuffle.partitions",
 ];
-
-/// Fields reserved for later rows: refused until each lands, so no client believes it was honoured.
-const RESERVED_FIELDS: [&str; 2] = ["session_id", "server_side_session_id"];
 
 /// What a request asks to happen when its wait runs out (HQ4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +63,15 @@ impl Format {
     }
 }
 
+/// The session a statement keeps (ADR 0067, NB-E1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct KeptSession {
+    /// The caller's session id, a UUID as Spark Connect's.
+    pub(crate) id: String,
+    /// The server-side id the caller saw last (NB-E3); absent on the first statement.
+    pub(crate) observed: Option<String>,
+}
+
 /// A parsed `POST /statements` body.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SubmitRequest {
@@ -88,6 +95,32 @@ pub(crate) struct SubmitRequest {
     pub(crate) disposition: Disposition,
     /// The result's format.
     pub(crate) format: Format,
+    /// The kept session, if the request names one.
+    pub(crate) session: Option<KeptSession>,
+}
+
+/// `session_id` and `server_side_session_id`. A kept session's catalog, schema and settings are
+/// its own: the request's are refused.
+fn parse_session(body: &Map<String, Value>) -> Result<Option<KeptSession>, RequestError> {
+    let id = string_field(body, "session_id")?;
+    let observed = string_field(body, "server_side_session_id")?;
+    let Some(id) = id else {
+        if observed.is_some() {
+            return Err(invalid("server_side_session_id needs session_id"));
+        }
+        return Ok(None);
+    };
+    if QueryId::parse(&id).is_err() {
+        return Err(invalid("session_id must be a UUID"));
+    }
+    for field in ["catalog", "schema", "settings"] {
+        if body.get(field).is_some_and(|v| !v.is_null()) {
+            return Err(invalid(format!(
+                "{field} cannot be set with session_id; use a statement in the session"
+            )));
+        }
+    }
+    Ok(Some(KeptSession { id, observed }))
 }
 
 /// Why a request was refused before anything ran: the reason of `KRISHIV_STATEMENT_INVALID_REQUEST`,
@@ -139,9 +172,6 @@ pub(crate) fn parse_submit(body: &[u8]) -> Result<SubmitRequest, RequestError> {
         return Err(invalid("the body must be a JSON object"));
     };
     for key in body.keys() {
-        if RESERVED_FIELDS.contains(&key.as_str()) {
-            return Err(invalid(format!("{key} is not supported yet")));
-        }
         if !matches!(
             key.as_str(),
             "statement"
@@ -154,6 +184,8 @@ pub(crate) fn parse_submit(body: &[u8]) -> Result<SubmitRequest, RequestError> {
                 | "on_wait_timeout"
                 | "disposition"
                 | "format"
+                | "session_id"
+                | "server_side_session_id"
         ) {
             return Err(invalid(format!("unknown field {key}")));
         }
@@ -243,6 +275,7 @@ pub(crate) fn parse_submit(body: &[u8]) -> Result<SubmitRequest, RequestError> {
         on_wait_timeout,
         disposition,
         format,
+        session: parse_session(&body)?,
     })
 }
 
@@ -476,10 +509,17 @@ mod tests {
         assert!(refused(r#"{"statement": " "}"#).contains("empty"));
         assert!(refused(r#"{"statement": 1}"#).contains("string"));
         assert!(refused(r#"{"statement": "x", "nope": 1}"#).contains("unknown field nope"));
-        assert!(refused(r#"{"statement": "x", "session_id": "a"}"#).contains("not supported yet"));
+        assert!(refused(r#"{"statement": "x", "session_id": "a"}"#).contains("UUID"));
         assert!(
             refused(r#"{"statement": "x", "server_side_session_id": "a"}"#)
-                .contains("not supported yet")
+                .contains("needs session_id")
+        );
+        assert!(
+            refused(
+                r#"{"statement": "x", "session_id": "0f0e0d0c-0b0a-4908-8706-050403020100",
+                    "schema": "s"}"#
+            )
+            .contains("cannot be set with session_id")
         );
         assert!(refused(r#"{"statement": "x", "wait_timeout": 31}"#).contains("0 to 30"));
         assert!(refused(r#"{"statement": "x", "wait_timeout": -1}"#).contains("0 to 30"));

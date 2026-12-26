@@ -671,9 +671,15 @@ impl QueryContext {
     /// result stream ends with it. Returns whether this call cancelled it
     /// (the first cancellation wins; later ones are no-ops).
     pub fn cancel_with(&self, error: KrishivError) -> bool {
-        if self.is_finished() {
-            return false;
-        }
+        !self.is_finished() && self.fail_delivery(error)
+    }
+
+    /// [`Self::cancel_with`] for a cancellation raised by the delivery of the
+    /// result, which also holds once the query finished: the engine may have
+    /// produced every row before the caller read the one that is refused, and
+    /// a result cut short is not a finished query. Returns whether `error`
+    /// became the query's error (an earlier one wins).
+    pub fn fail_delivery(&self, error: KrishivError) -> bool {
         let first = {
             let mut slot = lock(&self.error);
             if slot.is_none() {
