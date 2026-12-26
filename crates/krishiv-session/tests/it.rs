@@ -780,6 +780,9 @@ mod variant_error_timing;
 mod variant_get_names;
 #[path = "variant_parquet.rs"]
 mod variant_parquet;
+#[expect(clippy::unwrap_used, reason = "test code")]
+#[path = "variant_pruning.rs"]
+mod variant_pruning;
 #[path = "vector_alloc.rs"]
 mod vector_alloc;
 #[path = "vector_carrier.rs"]

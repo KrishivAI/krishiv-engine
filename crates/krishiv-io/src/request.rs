@@ -803,6 +803,11 @@ pub struct ScanRequest {
     /// here is also in `projection`, and the scan returns it as
     /// [`VariantRequest::output_type`]. Empty reads variants whole.
     pub variant_requests: Vec<VariantRequest>,
+    /// Conjuncts on the fields of [`variant_requests`](Self::variant_requests)
+    /// (column path: the variant column, then the field's index), used only to
+    /// skip row groups by shredded statistics. The reader skips a unit only
+    /// when no requested field can raise in it.
+    pub variant_predicates: Vec<PushdownExpr>,
     /// The table's partition columns, which are not in `table_schema` (a
     /// format that checks its data schema needs to know which columns a
     /// partition column replaced).
@@ -827,6 +832,7 @@ impl ScanRequest {
             metadata_cols: MetadataCols::default(),
             mapping: FieldMapping::default(),
             variant_requests: Vec::new(),
+            variant_predicates: Vec::new(),
             partition_columns: Vec::new(),
         }
     }
