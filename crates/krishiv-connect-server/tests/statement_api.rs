@@ -2455,6 +2455,19 @@ async fn a_kept_result_is_read_after_a_restart_by_its_owner_only() {
     assert_eq!(other.status, StatusCode::FORBIDDEN);
     assert_eq!(error_class(&other), "KRISHIV_STATEMENT_ACCESS_DENIED");
     assert_eq!(second.api.stored_bytes(), 0);
+    // The same principal asking read-only is another caller too.
+    let other = call_with(
+        &second,
+        "GET",
+        &result,
+        Some(OPERATOR),
+        Some(ARROW),
+        &[("x-krishiv-read-only", "true")],
+        None,
+    )
+    .await;
+    assert_eq!(other.status, StatusCode::FORBIDDEN);
+    assert_eq!(second.api.stored_bytes(), 0);
 
     let status = get(&second, OPERATOR, &format!("{BASE}/{id}"), None)
         .await

@@ -372,11 +372,13 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
 /// # Errors
 /// `PermissionDenied` for a root others may use; `Other` when it is not a directory.
 fn check_private_root(dir: &Path) -> io::Result<()> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "at start-up, before any query runs"
-    )]
-    let meta = fs::metadata(dir)?;
+    let meta = fs::symlink_metadata(dir)?;
+    if meta.file_type().is_symlink() {
+        return Err(io::Error::other(format!(
+            "the statement result directory {} is a symbolic link",
+            dir.display()
+        )));
+    }
     if !meta.is_dir() {
         return Err(io::Error::other(format!(
             "the statement result directory {} is not a directory",
@@ -385,7 +387,17 @@ fn check_private_root(dir: &Path) -> io::Result<()> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        // Its owner can open it to others at any time, whatever its mode says now.
+        if meta.uid() != rustix::process::geteuid().as_raw() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "the statement result directory {} belongs to another user",
+                    dir.display()
+                ),
+            ));
+        }
         let mode = meta.permissions().mode() & 0o777;
         if mode & 0o077 != 0 {
             return Err(io::Error::new(
@@ -911,6 +923,30 @@ mod tests {
                 max_statement_bytes: u64::MAX,
             })
             .is_err()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_root_that_is_a_symbolic_link_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("elsewhere");
+        create_private_dir(&target.join(ID)).unwrap();
+        create_private_dir(&target).unwrap();
+        let root = dir.path().join("results");
+        std::os::unix::fs::symlink(&target, &root).unwrap();
+        assert!(
+            ResultStore::open(StoreConfig {
+                dir: root,
+                chunk_bytes: 1,
+                max_bytes: u64::MAX,
+                max_statement_bytes: u64::MAX,
+            })
+            .is_err()
+        );
+        assert!(
+            target.join(ID).exists(),
+            "nothing is removed through a link"
         );
     }
 

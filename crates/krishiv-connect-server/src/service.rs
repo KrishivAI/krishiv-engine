@@ -32,11 +32,12 @@ use krishiv_session::auth::Authenticated;
 use tonic::codegen::BoxStream;
 use tonic::{Request, Response, Status, Streaming};
 
+use crate::analysis_gate::AnalysisGate;
 use crate::artifacts::{self, ArtifactLimits, ArtifactStore};
 use crate::auth::{Check, ConnectAuth, Rpc, check_rpc, enforce};
 use crate::codec::WireCodec;
 use crate::execute::ResponseBudget;
-use crate::manager::{SessionEntry, SessionManager};
+use crate::manager::{SessionEntry, SessionManager, principal_id};
 use crate::operation::ExecuteLimits;
 use crate::operation::{random_uuid, replay::uuid_text};
 use crate::sender::{self, SenderCaps};
@@ -102,6 +103,8 @@ pub struct ConnectService {
     limits: ExecuteLimits,
     budget: ResponseBudget,
     artifacts: Arc<ArtifactStore>,
+    /// The cap on concurrent `AnalyzePlan` requests per principal.
+    analyses: AnalysisGate,
 }
 
 impl ConnectService {
@@ -115,8 +118,19 @@ impl ConnectService {
             auth: Arc::new(ConnectAuth::off()),
             budget: ResponseBudget::new(ExecuteLimits::default().max_response_bytes),
             limits: ExecuteLimits::default(),
+            analyses: AnalysisGate::new(
+                crate::server::ConnectServerConfig::default().max_concurrent_analyses_per_principal,
+            ),
             artifacts: Arc::new(ArtifactStore::new(ArtifactLimits::default())),
         }
+    }
+
+    /// This service running at most `limit` `AnalyzePlan` requests of one principal at once
+    /// (`krishiv.connect.maxConcurrentAnalysesPerPrincipal`); further ones wait.
+    #[must_use]
+    pub fn with_analysis_limit(mut self, limit: usize) -> Self {
+        self.analyses = AnalysisGate::new(limit);
+        self
     }
 
     /// This service with the artifact quotas `limits`
@@ -335,6 +349,9 @@ impl SparkConnectService for ConnectService {
         let caller = self.caller(&request, Rpc::AnalyzePlan)?;
         let agent = user_agent(request.metadata());
         let request = request.into_inner();
+        // Held until the response is built; before the session is touched, so that a waiting
+        // request neither creates a session nor keeps one from being released.
+        let _slot = self.analyses.admit(principal_id(&caller)).await;
         let entry = self
             .session_for_work(
                 &caller,
@@ -713,5 +730,54 @@ impl SparkConnectService for ConnectService {
             )
             .map_err(|e| status_of(&e))?;
         Ok(Response::new(get_status::get_status(&entry, &request)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    use krishiv_connect::wire::decode_request;
+    use krishiv_session::Session;
+
+    use crate::manager::SessionLimits;
+    use prost::Message;
+    use tonic::Request;
+
+    use super::*;
+
+    fn analysis() -> Request<Decoded<pb::AnalyzePlanRequest>> {
+        let message = pb::AnalyzePlanRequest::default().encode_to_vec();
+        Request::new(decode_request(&message).expect("decode"))
+    }
+
+    #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test macro blocks on its runtime"
+    )]
+    async fn analyze_under_admission() {
+        let manager = Arc::new(SessionManager::from_base(
+            Session::new().expect("session"),
+            SessionLimits::default(),
+        ));
+        let service =
+            ConnectService::new(manager, Arc::new(AtomicBool::new(false))).with_analysis_limit(1);
+        let caller = service
+            .caller(&analysis(), Rpc::AnalyzePlan)
+            .expect("caller");
+        let held = service.analyses.admit(principal_id(&caller)).await;
+        let mut waiting = Box::pin(service.analyze_plan(analysis()));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut waiting)
+                .await
+                .is_err(),
+            "analysis runs over the principal's cap"
+        );
+        drop(held);
+        // It now runs, and is refused for what the empty request lacks.
+        assert!(waiting.await.is_err());
     }
 }

@@ -591,30 +591,63 @@ impl SessionOwner {
         }
     }
 
-    /// A digest of [`Self::cap_key`] that names the same owner in another process: what a kept
-    /// result in object storage records (ADR 0067 §8).
+    /// The owner a statement of the statement API belongs to: every part but the token id, which
+    /// changes while a program polls one statement. Another front end's groups, another agent and
+    /// a caller with other modes (read-only, no paths) are other owners.
+    #[must_use]
+    pub(crate) fn statement_key(&self) -> Self {
+        Self {
+            token_id: None,
+            ..self.clone()
+        }
+    }
+
+    /// A digest of [`Self::statement_key`] that names the same owner in another process: what a
+    /// kept result in object storage records (ADR 0067 §8). It starts with a version tag, so a
+    /// record written under another digest matches no caller and is answered as unknown.
     #[must_use]
     pub(crate) fn fingerprint(&self) -> String {
         use sha2::{Digest as _, Sha256};
-        let method = format!("{:?}", self.method);
-        let kind = format!("{:?}", self.kind);
+        // Every field is named, so a new one cannot be left out of the digest by accident.
+        let Self {
+            method,
+            kind,
+            tenant,
+            name,
+            delegated_by,
+            act_as_groups,
+            read_only,
+            no_paths,
+            actor,
+            token_id: _,
+        } = self;
+        let method = format!("{method:?}");
+        let kind = format!("{kind:?}");
         let mut hash = Sha256::new();
-        for part in [
+        hash.update(b"krishiv.statement.owner.v2\0");
+        // Each part is tagged and length-prefixed, so no two owners hash the same bytes.
+        let part = |hash: &mut Sha256, p: Option<&str>| match p {
+            Some(p) => {
+                hash.update([1]);
+                hash.update((p.len() as u64).to_le_bytes());
+                hash.update(p.as_bytes());
+            }
+            None => hash.update([0]),
+        };
+        for p in [
             Some(method.as_str()),
             Some(kind.as_str()),
-            self.tenant.as_deref(),
-            Some(self.name.as_str()),
-            self.delegated_by.as_deref(),
+            tenant.as_deref(),
+            Some(name.as_str()),
+            delegated_by.as_deref(),
+            actor.as_deref(),
         ] {
-            // Each part is tagged and length-prefixed, so no two owners hash the same bytes.
-            match part {
-                Some(p) => {
-                    hash.update([1]);
-                    hash.update((p.len() as u64).to_le_bytes());
-                    hash.update(p.as_bytes());
-                }
-                None => hash.update([0]),
-            }
+            part(&mut hash, p);
+        }
+        hash.update([u8::from(*read_only), u8::from(*no_paths)]);
+        hash.update((act_as_groups.len() as u64).to_le_bytes());
+        for group in act_as_groups {
+            part(&mut hash, Some(group));
         }
         hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
     }

@@ -69,6 +69,7 @@ impl<D: Request> Decoder for WireDecoder<D> {
         // tonic hands over exactly one message; its bytes are usually one
         // chunk, which `copy_to_bytes` takes without copying.
         let bytes = src.copy_to_bytes(src.remaining());
+        crate::decode_budget::admit(bytes.len())?;
         wire::decode_request::<D>(&bytes)
             .map(Some)
             .map_err(|e| status_of(&e))
