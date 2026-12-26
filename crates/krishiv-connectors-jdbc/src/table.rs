@@ -218,18 +218,29 @@ impl Scan {
         )
         .await
         .map_err(|error| failed(&shared.target, &error))?;
-        let selects: Vec<Select<'_>> = shared.columns.iter().map(|column| select(column)).collect();
+        let chosen = chosen(&shared.schema, self.projection.as_deref())?;
+        let schema = Arc::new(
+            shared
+                .schema
+                .project(&chosen)
+                .map_err(|error| internal(&error.to_string()))?,
+        );
+        let read: Vec<&Column> = chosen
+            .iter()
+            .filter_map(|&index| shared.columns.get(index))
+            .collect();
+        let selects: Vec<Select<'_>> = read.iter().map(|column| select(column)).collect();
         let clause = i32::try_from(index)
             .ok()
             .and_then(|index| shared.partitions.clause(index, shared.zone.as_ref()));
         let filters: Vec<&str> = clause.as_deref().into_iter().collect();
         let statement = Statement::rows(&shared.options, &selects, &filters);
-        let columns: Vec<ReadAs> = shared.columns.iter().map(|column| column.read).collect();
+        let columns: Vec<ReadAs> = read.iter().map(|column| column.read).collect();
         reader
             .rows(
                 &shared.options,
                 &statement,
-                Arc::clone(&shared.schema),
+                schema,
                 &columns,
                 batch_rows,
                 BATCH_BYTES,
@@ -237,6 +248,23 @@ impl Scan {
             .await
             .map_err(|error| failed(&shared.target, &error))
     }
+}
+
+/// The table's columns a scan reads and decodes: the projection's, or every one.
+fn chosen(schema: &Schema, projection: Option<&[ColumnPath]>) -> krishiv_exec::Result<Vec<usize>> {
+    let Some(paths) = projection else {
+        return Ok((0..schema.fields().len()).collect());
+    };
+    let mut chosen = Vec::new();
+    for path in paths {
+        let index = schema
+            .index_of(path.root())
+            .map_err(|error| internal(&error.to_string()))?;
+        if !chosen.contains(&index) {
+            chosen.push(index);
+        }
+    }
+    Ok(chosen)
 }
 
 fn select(column: &Column) -> Select<'_> {

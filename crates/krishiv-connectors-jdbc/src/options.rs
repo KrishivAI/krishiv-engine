@@ -67,8 +67,6 @@ pub struct Options {
     pub hint: String,
     /// `sessionInitStatement`.
     pub session_init_statement: Option<String>,
-    /// `customSchema`, as written.
-    pub custom_schema: Option<String>,
 }
 
 /// Names the kind alone: SQL text can hold a password.
@@ -151,7 +149,8 @@ pub enum OptionError {
         "requirement failed: Invalid value `{0}` for option `hint`. It should start with `/*+ ` and end with ` */`."
     )]
     Hint(String),
-    /// An option Spark takes and Krishiv does not: Kerberos and connection providers.
+    /// An option Spark takes and Krishiv does not: Kerberos, connection providers and
+    /// `customSchema`.
     #[error("the JDBC option '{0}' is not supported")]
     Unsupported(&'static str),
 }
@@ -306,7 +305,7 @@ impl Options {
             Some(hint) => return Err(OptionError::Hint(hint.to_owned())),
             None => String::new(),
         };
-        for name in ["keytab", "principal", "connectionProvider"] {
+        for name in ["keytab", "principal", "connectionProvider", "customSchema"] {
             if get(name).is_some() {
                 return Err(OptionError::Unsupported(name));
             }
@@ -327,7 +326,6 @@ impl Options {
             prepare_query: get("prepareQuery").map_or_else(String::new, |q| format!("{q} ")),
             hint,
             session_init_statement: get("sessionInitStatement").map(str::to_owned),
-            custom_schema: get("customSchema").map(str::to_owned),
         })
     }
 }

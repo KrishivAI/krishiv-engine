@@ -104,7 +104,7 @@ fn refused(extra: &[(&str, &str)]) -> Option<OptionError> {
 
 #[test]
 fn refuses_kerberos_and_providers_after_sparks_checks() {
-    for name in ["keytab", "principal", "connectionProvider"] {
+    for name in ["keytab", "principal", "connectionProvider", "customSchema"] {
         assert_eq!(
             refused(&[(name, "x")]),
             Some(OptionError::Unsupported(name))
