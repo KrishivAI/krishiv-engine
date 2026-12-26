@@ -32,7 +32,7 @@ Choose **New job**. A job has a name, which no other job of the workspace has, a
 | Runs after | The tasks that end before this one starts. The lists cannot make a loop. |
 | Retries | 0 to 10. |
 | Wait before a retry | 30 seconds when empty. Each later retry waits twice as long, up to 15 minutes. |
-| Time limit | In minutes, for one attempt. No limit when empty. |
+| Time limit | In minutes, for one attempt. 1 hour when empty. |
 
 **Compute, time limit and parameters** holds the settings of the whole job:
 

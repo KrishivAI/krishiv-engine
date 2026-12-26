@@ -68,8 +68,9 @@ removed, but stays `creating` with the error until the setting at fault is corre
 runs its steps again.
 
 **Delete.** `DELETE /api/v1/org/workspaces/{ws}` answers `204`. The workspace disappears from every read at once.
-Its computes drain and its schedules stop. Only an organization admin can still see it, by its id, with its
-`deleted_at` and `purge_at` times.
+Its computes drain and its schedules stop. Only an organization admin can still see it, by its id or in the
+list `GET /api/v1/org/workspaces?state=deleting`, with its `deleted_at` and `purge_at` times. Anyone else gets an
+empty list there.
 
 **Restore.** `POST /api/v1/org/workspaces/{ws}:restore` brings it back until the grace period ends: 7 days
 *(design)*. The name was free while the workspace was deleted. If another workspace took it, restore answers

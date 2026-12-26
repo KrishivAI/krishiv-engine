@@ -75,7 +75,7 @@ Workspace admins also have the **Access** page:
 - **Members**: who is in the workspace and their role. You can add and remove members here.
 - **Grants**: who holds which verb on an object, and whether it comes from the object itself, from something above it
   or from a role.
-- **Explain**: why someone can or cannot do something. The answer names the grant that allows it, or what is missing.
+- **Check access**: why someone can or cannot do something. The answer names the grant that allows it, or what is missing.
   Asking about someone else is recorded in the audit log.
 
 <picture>

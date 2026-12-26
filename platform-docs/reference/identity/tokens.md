@@ -30,7 +30,7 @@ A token's `scope` limits what it may do. It never gives more than its holder has
 | Scope | Allows |
 |---|---|
 | `read` (the default) | Reads, and statements in a read-only session |
-| `run` | `read`, and starting job runs |
+| `run` | `read`, and starting and cancelling job runs (not repairing them) |
 | `write` | Everything the holder may do |
 
 A token can also be limited to some workspaces (`workspaces`).

@@ -4,9 +4,6 @@ description: "The Krishiv Platform API: its roots, errors, paging, idempotency, 
 
 # API overview
 
-> **Draft.** The API frame described here is merged, but the `platformd` binary does not serve it yet: on `main`
-> it prints its version and exits. This page describes what the frame does once a release serves it.
-
 Every route of the Platform API is an entry in one route table. The router mounts the table's entries,
 `GET /api/v1/version` lists the deprecated ones, and the OpenAPI documents are generated from it. The rules on
 this page apply to every route. Each module's own routes are documented on that module's pages.
@@ -79,7 +76,7 @@ over the limit `413`), has the same shape:
 | `idempotency_mismatch` | 422 | The idempotency key was used before with a different request. |
 | `rate_limited` | 429 | Too many requests. `Retry-After` says when to try again; see [Request limits](#request-limits). |
 | `not_ready` | 409 | The object is in a state that does not allow this yet. |
-| `unavailable` | 503 | A dependency is down. Retry later. |
+| `unavailable` | 503 | A dependency is down. Try again in a minute. |
 | `internal` | 500 | Our fault. The `support_id` finds it. |
 
 The list of codes is open. A later release may add a code, but no code is ever renamed. A client that meets a

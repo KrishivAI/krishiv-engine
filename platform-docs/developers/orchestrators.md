@@ -15,8 +15,8 @@ orchestrator only starts a run, waits for it and, if asked, cancels it.
 1. An organization admin makes a service principal for the orchestrator.
 2. An admin of the workspace adds it as a member with the workspace role `admin`. The job routes do not read grants
    yet, only roles and the job's owner: `operator` can start a run but cannot read one of a job it does not own.
-3. Give the tool a credential with the scope `write`, limited to that workspace. A `run` token cannot start or
-   cancel a run yet: it gets `403` `KRISHIV_TOKEN_SCOPE`. It is one of:
+3. Give the tool a credential with the scope `run`, limited to that workspace. It reads, and starts and cancels
+   job runs; repairing a run needs `write`. It is one of:
    - a [service token](../reference/identity/tokens.md), kept in the tool's secret store;
    - in GitHub Actions, GitLab CI or Kubernetes, a
      [token exchange](../reference/identity/tokens.md#exchanging-a-workloads-token), which needs no stored secret.

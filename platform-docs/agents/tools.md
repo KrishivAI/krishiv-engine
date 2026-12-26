@@ -43,7 +43,11 @@ principal cannot.
 
 An address without a compute uses the agent's own default compute, then the workspace's default MCP compute; without
 either, the answer is
-`KRISHIV_MCP_NO_COMPUTE`. A stopped compute is started. When it is not ready in time, nothing ran and the answer is
+`KRISHIV_MCP_NO_COMPUTE`. A compute that stopped on its own, for example because it was idle, is
+started. One that a person stopped, or that stopped after repeated crashes, is not: nothing ran and the answer is
+`KRISHIV_COMPUTE_STOPPED`, with `stopped_by_user` or `crash_loop` in its message, until someone starts the compute.
+Other causes, such as its spending cap, give the same class with their own word. When a compute that is
+starting is not ready in time, nothing ran and the answer is
 `KRISHIV_MCP_COMPUTE_STARTING`: call again. When `max_seconds` ends, the rows read so far are the answer and the
 statement is cancelled; it is also cancelled when the rows reach a cap or the client hangs up. When the time ends
 before the first rows, the answer has none, and the audit record's state is `cancelled`.

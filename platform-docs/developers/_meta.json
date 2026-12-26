@@ -1,4 +1,9 @@
 {
+  "index": "Developers",
+  "python": "Python SDK",
+  "typescript": "TypeScript SDK",
   "orchestrators": "Airflow, Dagster and Prefect",
-  "projects": "Projects as code"
+  "projects": "Projects as code",
+  "webhooks": "Webhooks",
+  "terraform": "OpenTofu and Terraform"
 }

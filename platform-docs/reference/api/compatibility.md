@@ -4,8 +4,8 @@ description: "What a client of the Krishiv Platform API can rely on between rele
 
 # Deprecations and compatibility
 
-> **Draft.** The API is not served by a release yet (see the [API overview](index.md)). This page states the
-> rules of version 1 and what the merged code already does about them. It is updated as the checks land.
+> **Draft.** This page states the rules of version 1 of the API and what the code on `main` already does about them.
+> It is updated as the checks land.
 
 ## Version 1 changes only by adding
 
@@ -49,6 +49,5 @@ The changelog also lists every deprecation under its own heading.
 These parts of the rules arrive with later pull requests, and this page will describe them when they merge:
 
 - the CI check that compares each new `openapi.json` with the last released one and refuses a breaking change;
-- the `Deprecation` and `Sunset` headers on the answers of a deprecated operation, and the `410` it answers after
-  its sunset;
+- the `410` a deprecated operation answers after its sunset;
 - the deprecation window, and the notices in the console and the CLI.

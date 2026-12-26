@@ -10,7 +10,7 @@ description: "What a one-machine install starts, where its computes run, and wha
 |---|---|
 | `platformd` | The platform: console and API on `127.0.0.1:8470`, health and metrics on `127.0.0.1:8471` |
 | `postgres` | The platform's own database |
-| `minio` | An object store on `127.0.0.1:8473`. It holds the files of volumes; tables are not in it |
+| `minio` | An object store on `127.0.0.1:8473`. It holds the files of volumes; by default, tables are not in it |
 
 A fourth, `migrate`, runs once before each start and ends.
 
@@ -28,6 +28,12 @@ The setup makes one compute, `default`, and starts it. A compute is a `krishiv s
 `platformd` container**: the image carries the Krishiv engine this release was tested with, so nothing else is
 downloaded and the install needs no access to the Docker socket. Up to ten computes can run at a time. Their ports and
 the listener they read the catalogs over are on the container's loopback and are not published.
+
+The computes stop with the container and start new when it is back, so an upgrade of this install leaves none running
+from the release before. This differs where `platformd` runs under systemd with a delegated cgroup: there a compute
+outlives a restart of `platformd`. One that was started before the upgrade keeps running and is managed with the
+certificate of its own release until it is next started. `platformd` names such computes at its start in one log line
+with `"event": "member_trust"`. With the router on they are replaced without a stop; with it off, restart them.
 
 At first at most four computes start at once; the start of a further one waits for its turn. The limit moves with how long
 starts take: it grows by one while they are fast, up to 32, and is halved when, within ten minutes, two computes that started beside others took
@@ -113,6 +119,22 @@ organization and of the workspace `default`.
 **The old account stays, and 0.1 cannot remove it.** Someone who has its passkey can still sign in, without the
 password. If the passkey was stolen and not just lost, stop the install (`./krishiv stop`).
 
+## Backups
+
+**The compose install makes no backups yet, and this release has no command that restores one.** Keep copies of the
+Postgres database and of the install's folders by your own means.
+
+`platformd` has the parts for those who run it without the compose file: `platformd backup role-sql` prints the SQL of
+the database role, `platformd backup init` prints the worker's key (the first line) and the **kit** (the rest), and
+`platformd backup-worker` makes the backups. Only the kit opens a backup, so keep it, and keep it off the machine.
+Run `umask 077` before you write either to a file, so that only your user can read it.
+`KRISHIV_BACKUP_KEY_FILE` names the file with the worker's key. `KRISHIV_BACKUP_STATE_DIR` names a folder that stays
+across restarts, that the worker can write and that the `platformd` service cannot.
+
+The role `krishiv_platform_backup` can read every organization's rows and write none. It is a member of Postgres's
+`pg_read_all_data`, which covers every database of the server and the password hashes of its roles, so do not put other
+data on the platform's Postgres server.
+
 ## Storage keys from AWS STS
 
 With `KRISHIV_OBJECT_STORE_KEY_MODE=sts` and the `aws` dialect, each upload or download URL is signed with a key cut
@@ -160,6 +182,62 @@ whole volume) and a `mode`. `read` needs `READ` on the volume; `write_files` and
   `409 KRISHIV_FILE_URL_UNAVAILABLE`. Ask for the folder above, or move the files.
 
 A key that is refused is written to the audit log; each key that is given is recorded in the table `vended_keys`.
+
+## Managed tables in an object store
+
+`KRISHIV_STORAGE_ROOT` names where managed tables are kept. It is a folder of the machine
+(`file:///var/lib/krishiv/lake/`, as this form sets it) or a place in the object store:
+
+```text
+KRISHIV_STORAGE_ROOT=s3://<bucket>/<prefix>/
+```
+
+- The bucket must be the one `KRISHIV_OBJECT_STORE_BUCKET` names, and the `KRISHIV_OBJECT_STORE_*` settings give its
+  address and keys. `platformd` does not start with another bucket, or without those settings.
+- The prefix may be left out. It is made of letters, digits, `.`, `_`, `-` and `/`, and cannot be `o` or start with
+  `o/`, where the files of volumes are.
+- With `KRISHIV_OBJECT_STORE_KEY_MODE=sts`, each commit writes under a key cut for its one table. Commits are refused
+  until the store's STS has answered; the log word is `table_keys_not_ready`, and the system health shows storage as
+  failing. With `KRISHIV_OBJECT_STORE_STS_DIALECT=minio` such a key could also overwrite files of that table, because
+  MinIO's STS refuses the create-only condition; `platformd` itself never overwrites. The `aws` dialect has not been run
+  against AWS yet.
+- The key in `KRISHIV_OBJECT_STORE_CREDENTIALS_FILE` needs `s3:ListBucket` on the bucket as well. Without it S3 answers
+  `403` for a file that is not there, and the system health shows storage as failing.
+
+Two limits in this version. Computes that `platformd` starts get no catalog of the managed tables while the root is in
+an object store, so their SQL does not see those tables. And uploaded files cannot be loaded into tables there. Keep the
+folder if you need either.
+
+**Set the root before the first table is made.** Tables keep the place they were made in. `platformd` does not move
+them, and a table made under another root can no longer be read or changed through it.
+
+### Keys for a table's files
+
+With the root in an object store and `KRISHIV_OBJECT_STORE_KEY_MODE=sts`, an Iceberg client can read and write the
+files of a managed table itself, with a key the catalog gives it. The client sends the header
+`X-Iceberg-Access-Delegation: vended-credentials` when it loads the table, and the key is in the answer's `config`.
+The key of a load also writes when the caller has `WRITE` on the table. `GET …/tables/{table}/credentials` gives a fresh
+key without loading the table again: one that reads, or with the header `X-Krishiv-Access: write`, which needs `WRITE`,
+one that writes too.
+
+- **A key works for at most 15 minutes, and until then nothing ends it.** When a right is taken away no new key is
+  given, but one that is already out works until it expires.
+- **A key opens the folder of one table.** That includes its metadata and the files of its older snapshots, so a holder
+  of `READ` can read rows that were deleted since, while those files are kept.
+- **A write key adds files and cannot delete any.** With `KRISHIV_OBJECT_STORE_STS_DIALECT=minio` it can also overwrite
+  files of that table, its metadata included, because MinIO's STS refuses the create-only condition. Give `WRITE` there
+  only to those you trust with the whole table.
+- **A caller that a tag policy applies to gets no key for the table.** Its files hold every row and value, so a load of
+  the table, with or without the header, and `credentials` answer `403 KRISHIV_POLICY_REQUIRES_ENGINE`.
+- **The store needs an address that clients reach.** Without one no keys are offered, a table load answers without them,
+  and `platformd` writes `table_keys_unavailable` to its log when it starts. The same holds, without the log line, in the
+  `static` mode and for a root in a folder.
+- A store that does not answer gives `503 KRISHIV_STORAGE_KEYS_UNAVAILABLE`, and too many keys in a short time give
+  `429` with `Retry-After`.
+
+Each key that is given is recorded in the table `vended_keys`. A key that is refused, and one over the limit, is written
+to the audit log as a refused `table.read` with the privilege that was asked for: `WRITE` for a key that writes. A `503`
+is only in `platformd`'s log.
 
 ## What this form does not do
 

@@ -1,4 +1,11 @@
 {
+  "index": "Overview",
+  "deployment": "Deployment",
+  "kubernetes": "Kubernetes (preview)",
+  "monitoring": "Monitoring",
+  "troubleshooting": "Troubleshooting",
   "grafana": "Grafana",
-  "retention-and-deletion": "Retention and deletion"
+  "records-collector": "Records collector",
+  "retention-and-deletion": "Retention and deletion",
+  "upgrade": "Upgrading from 0.1"
 }

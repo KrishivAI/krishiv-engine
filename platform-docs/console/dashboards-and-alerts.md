@@ -142,7 +142,11 @@ on, and they can turn it on.
 ### Evaluate now
 
 **Evaluate now** runs the query once with your rights and shows the answer. It does not change the alert's state and is
-not added to **Evaluations**. It gives up after 25 seconds, and only a few can run at the same time in a workspace.
+not added to **Evaluations**. It gives up after 25 seconds.
+
+One alert is evaluated once at a time, and a workspace evaluates at most four alerts at a time. Each `platformd` process
+counts its own. Over the limit, the call is refused with `429`: wait until one has ended and try again. A call refused
+for this limit is not in the audit log; an evaluation that starts is.
 
 ### What an evaluation costs
 
@@ -154,3 +158,8 @@ is billed while it runs. If a person stopped the compute, or it reached its spen
 
 The console uses the public API: `/api/v1/w/{ws}/dashboards` and `/api/v1/w/{ws}/alerts`. The
 [API overview](../reference/api/index.md) explains errors, paging and versions.
+
+A dashboard can store a `time_range`, and a run can send its own, which wins. It is `last_24h`, with `m`, `h`, `d` or
+`w` as the unit and at most ten years, or two RFC 3339 instants with a `/` between them. When a run is refused with
+`400` because the range does not read, the error's field says which one: `time_range` is the run's, `document` is the
+dashboard's. In the second case correct the dashboard, or send a `time_range` with the run.

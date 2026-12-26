@@ -18,6 +18,7 @@ The SQL itself is the engine's, which follows Spark SQL: see the
 </picture>
 
 - `Ctrl Enter` (`Cmd Enter` on a Mac) or **Run** runs the statement. With text selected, only the selection runs.
+  While the list of computes is still loading, the statement waits and runs once it is there.
 - The text is saved to **My files** two seconds after your last keystroke. A new query becomes `Untitled.sql`, or
   `Untitled 2.sql` and on while the name is taken.
 - Each open file has a tab. `Alt Shift T` opens the tab you closed last.
@@ -59,6 +60,10 @@ A single row larger than 16 MiB is shown alone. When a result has expired, run t
 statement's steps with their times and figures. A failed statement shows its error and, when the engine gives one, the
 line and column to go to.
 
+A query goes on when you leave the page. When you come back, the results area offers your last query of the past 24
+hours: **Show its result** while the result is kept, or **Open its text**, which opens it as a new file. The text has
+its values masked, so put the values back before you run it.
+
 ## Queries
 
 **Queries** lists what is running or queued, then the finished queries, from the SQL editor, notebooks, job runs, BI
@@ -66,6 +71,8 @@ tools and agents. You see your own. With **Monitor** on a compute you also see e
 
 - Filter by person, status, compute, source and time: the last hour, 24 hours, 7 days or 30 days.
 - **Cancel** ends a running or queued query.
-- **Run again** opens the query's text in the SQL editor. The record keeps the text with its values masked, so put
-  the values back before you run it.
+- The text of a query is kept with its values masked: `WHERE region = 'EMEA'` shows as `WHERE region = ?`. This holds
+  for your own queries too. Comments are left out.
+- **Run again** opens that text in the SQL editor. Put the values back before you run it.
+- A query whose text was not recorded shows its id instead.
 - Open a query for its time, memory, spill and data read, its profile and plan, and its error if it failed.
