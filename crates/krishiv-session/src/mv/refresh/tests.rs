@@ -343,28 +343,25 @@ fn ints(session: &Session, query: &str) -> Vec<i32> {
 
 #[test]
 fn a_refresh_reads_the_source_and_not_a_cached_relation() {
-    let dir = tempfile::tempdir().unwrap();
-    let session = Session::new().unwrap();
-    let source = view_over_source(dir.path(), &session, "a");
-    let read = format!("SELECT a FROM {source}");
-    let _cached = block_on(session.sql(&read)).unwrap().cache();
-    assert_eq!(ints(&session, &read), [1]);
-
-    // Another session's write leaves this session's cached rows as they were.
-    let writer = Session::new().unwrap();
-    sql(&writer, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
-    assert_eq!(ints(&session, &read), [1], "the cached relation is stale");
-
-    let stored = format!("SELECT a FROM {} ORDER BY a", view_table(dir.path()));
+    // A refresh drops cached file reads, so each kind starts from its own
+    // stale cache.
     for refresh in ["", " FULL"] {
+        let dir = tempfile::tempdir().unwrap();
+        let session = Session::new().unwrap();
+        let source = view_over_source(dir.path(), &session, "a");
+        let read = format!("SELECT a FROM {source}");
+        let _cached = block_on(session.sql(&read)).unwrap().cache();
+        assert_eq!(ints(&session, &read), [1]);
+
+        // Another session's write leaves this session's cached rows as they were.
+        let writer = Session::new().unwrap();
+        sql(&writer, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
+        assert_eq!(ints(&session, &read), [1], "the cached relation is stale");
+
         sql(&session, &format!("REFRESH MATERIALIZED VIEW v{refresh}")).unwrap();
+        let stored = format!("SELECT a FROM {} ORDER BY a", view_table(dir.path()));
         assert_eq!(ints(&writer, &stored), [1, 2], "refresh{refresh}");
     }
-    assert_eq!(
-        ints(&session, &read),
-        [1],
-        "the refresh leaves the cache alone"
-    );
 }
 
 #[test]

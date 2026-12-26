@@ -314,6 +314,7 @@ impl DataFrame {
     /// This frame reading its sources and never the relation cache: it neither takes cached rows
     /// nor fills a registration. For rows that are stored with the source versions they came
     /// from: a cached relation may be older than the version a table has now.
+    #[cfg(feature = "delta")]
     pub(crate) fn uncached(mut self) -> Self {
         self.uncached = true;
         self
