@@ -249,6 +249,18 @@ fn request_digest(
     })
 }
 
+/// What a request was admitted with, for the requests a `foreachBatch` function it starts sends back.
+#[derive(Debug, Clone)]
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "streaming")),
+    expect(dead_code, reason = "only foreachBatch reads them")
+)]
+pub(crate) struct Caller {
+    pub(crate) limits: ExecuteLimits,
+    pub(crate) budget: ResponseBudget,
+    pub(crate) inbound: InboundTrace,
+}
+
 /// `prepare`, unless the operation is cancelled first: then
 /// `OPERATION_CANCELED` and `prepare` is dropped (a release or a closed
 /// session also stops a plan that is still being analysed).
@@ -335,6 +347,11 @@ pub async fn execute_plan(
     // The queries the host runs for a pivot's values are the request's too, but the operation id
     // names the request's own statement only (a second query under it would collide).
     let helper_options = base.clone();
+    let caller = Caller {
+        limits: limits.clone(),
+        budget: budget.clone(),
+        inbound: inbound.clone(),
+    };
     let query_options = base.operation_id(id.as_str());
     let opts = options(request);
     let op = Arc::new(
@@ -393,6 +410,7 @@ pub async fn execute_plan(
                         limits,
                         &query_options,
                         &helper_options,
+                        &caller,
                     ))
                     .await?
                     {
@@ -411,6 +429,7 @@ pub async fn execute_plan(
                             limits,
                             &query_options,
                             &helper_options,
+                            &caller,
                         ))
                         .await?
                         else {
@@ -479,6 +498,7 @@ pub async fn execute_plan(
                     limits,
                     &query_options,
                     &helper_options,
+                    &caller,
                 ))
                 .await?
                 else {
@@ -535,6 +555,7 @@ pub async fn execute_plan(
                 limits,
                 &query_options,
                 &helper_options,
+                &caller,
             ))
             .await?
             {
@@ -817,11 +838,12 @@ fn translate_conf_with(session: &krishiv_session::Session, variables: Variables)
 /// refusals (`KRISHIV_INSUFFICIENT_PERMISSIONS`), a command's errors, and
 /// the refusal of a command that is not run yet.
 async fn execution_plan(
-    entry: &SessionEntry,
+    entry: &Arc<SessionEntry>,
     plan: &pb::Plan,
     limits: &ExecuteLimits,
     query_options: &QueryOptions,
     helper_options: &QueryOptions,
+    caller: &Caller,
 ) -> Result<Executed, KrishivError> {
     let session = entry.session();
     load_persisted_udfs(entry).await;
@@ -894,7 +916,7 @@ async fn execution_plan(
                 RunCommand::StreamStart(spec) => {
                     let source =
                         command_source(entry, input, udfs, &cached, query_options.clone()).await?;
-                    let answer = Box::pin(streaming::start(entry, &source, *spec)).await?;
+                    let answer = Box::pin(streaming::start(entry, &source, *spec, caller)).await?;
                     return Ok(Executed::Answered(Box::new(answer)));
                 }
                 #[cfg(feature = "streaming")]

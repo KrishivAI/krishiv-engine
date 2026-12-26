@@ -362,6 +362,11 @@ fn error_class(status: &tonic::Status) -> String {
 /// Spark's `command` for `body` (a Python function `f`) returning `return_type` (a pyspark type), made by
 /// the interpreter's own cloudpickle as a client makes it, and the interpreter's `major.minor`.
 fn pickle(python: Option<&Path>, body: &str, return_type: &str) -> (Vec<u8>, String) {
+    dumps(python, body, &format!("(f, {return_type})"))
+}
+
+/// `value` after `body`, pickled like [`pickle`].
+fn dumps(python: Option<&Path>, body: &str, value: &str) -> (Vec<u8>, String) {
     let Some(python) = python else {
         // Never unpickled: the tests without an interpreter start no worker.
         return (
@@ -371,7 +376,7 @@ fn pickle(python: Option<&Path>, body: &str, return_type: &str) -> (Vec<u8>, Str
     };
     let code = format!(
         "import sys\nfrom pyspark import cloudpickle\nfrom pyspark.sql.types import *\n{body}\n\
-         sys.stdout.buffer.write(cloudpickle.dumps((f, {return_type})))"
+         sys.stdout.buffer.write(cloudpickle.dumps({value}))"
     );
     let out = Command::new(python)
         .args(["-c", &code])
@@ -2876,6 +2881,14 @@ mod foreach {
             if n and batch >= 2:\n        \
                 raise ValueError('partition %d saw rows in a later batch' % partition_id)";
 
+    /// Raises once it has counted the rows of a micro-batch, with what two queries of its own answered.
+    const BATCH_RAISES: &str = "def f(df, batch_id):\n    \
+            n = df.count()\n    \
+            if n:\n        \
+                rows = df.filter(df.value >= 0).collect()\n        \
+                answer = df.sparkSession.sql('select 40 + 2 as a').collect()[0].a\n        \
+                raise ValueError('counted %s collected %s and %d' % (n > 0, len(rows) == n, answer))";
+
     fn command(command_type: pb::command::CommandType) -> pb::Plan {
         pb::Plan {
             op_type: Some(pb::plan::OpType::Command(Box::new(pb::Command {
@@ -2884,9 +2897,20 @@ mod foreach {
         }
     }
 
-    /// `writeStream.foreach(f).start()` over the rate source.
-    fn start_foreach(python: Option<&Path>) -> pb::Plan {
-        let (bytes, python_ver) = pickle(python, RAISES_LATER, "None");
+    fn function(command: Vec<u8>, python_ver: String) -> pb::StreamingForeachFunction {
+        pb::StreamingForeachFunction {
+            function: Some(pb::streaming_foreach_function::Function::PythonFunction(
+                pb::PythonUdf {
+                    command,
+                    python_ver,
+                    ..Default::default()
+                },
+            )),
+        }
+    }
+
+    /// `start` over the rate source.
+    fn over_rate(start: pb::WriteStreamOperationStart) -> pb::Plan {
         let rate = pb::Relation {
             rel_type: Some(RelType::Read(pb::Read {
                 is_streaming: true,
@@ -2900,19 +2924,29 @@ mod foreach {
         command(pb::command::CommandType::WriteStreamOperationStart(
             Box::new(pb::WriteStreamOperationStart {
                 input: Some(rate),
-                query_name: "each".to_owned(),
-                foreach_writer: Some(pb::StreamingForeachFunction {
-                    function: Some(pb::streaming_foreach_function::Function::PythonFunction(
-                        pb::PythonUdf {
-                            command: bytes,
-                            python_ver,
-                            ..Default::default()
-                        },
-                    )),
-                }),
-                ..Default::default()
+                ..start
             }),
         ))
+    }
+
+    /// `writeStream.foreach(f).start()` over the rate source.
+    fn start_foreach(python: Option<&Path>) -> pb::Plan {
+        let (bytes, python_ver) = pickle(python, RAISES_LATER, "None");
+        over_rate(pb::WriteStreamOperationStart {
+            query_name: "each".to_owned(),
+            foreach_writer: Some(function(bytes, python_ver)),
+            ..Default::default()
+        })
+    }
+
+    /// `writeStream.foreachBatch(f).start()` over the rate source.
+    fn start_foreach_batch(python: Option<&Path>) -> pb::Plan {
+        let (bytes, python_ver) = dumps(python, BATCH_RAISES, "f");
+        over_rate(pb::WriteStreamOperationStart {
+            query_name: "batches".to_owned(),
+            foreach_batch: Some(function(bytes, python_ver)),
+            ..Default::default()
+        })
     }
 
     fn result(responses: Vec<pb::ExecutePlanResponse>) -> pb::execute_plan_response::ResponseType {
@@ -2927,26 +2961,24 @@ mod foreach {
         let py = python();
         let run = start(py.as_deref()).await;
         for token in [VIEWER, OPERATOR] {
-            let s = execute(&run.channel, start_foreach(py.as_deref()), token)
-                .await
-                .expect_err("no client code below admin (ADR 0046 N1)");
-            assert_eq!(s.code(), Code::PermissionDenied);
-            assert_eq!(error_class(&s), "KRISHIV_INSUFFICIENT_PERMISSIONS");
-            // Both tokens use one session id, which belongs to the principal that made it.
-            release(&run.channel, token).await;
+            for start in [start_foreach, start_foreach_batch] {
+                let s = execute(&run.channel, start(py.as_deref()), token)
+                    .await
+                    .expect_err("no client code below admin (ADR 0046 N1)");
+                assert_eq!(s.code(), Code::PermissionDenied);
+                assert_eq!(error_class(&s), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+                // Both tokens use one session id, which belongs to the principal that made it.
+                release(&run.channel, token).await;
+            }
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_foreach_function_runs_on_every_micro_batch_and_its_error_ends_the_query() {
+    /// Starts the query of `plan` and waits for the error that ends it.
+    async fn failure(run: &Running, plan: pb::Plan) -> String {
         use pb::execute_plan_response::ResponseType;
         use pb::streaming_query_command::Command;
 
-        let Some(py) = python() else { return };
-        let run = start(Some(&py)).await;
-        let started = execute(&run.channel, start_foreach(Some(&py)), ADMIN)
-            .await
-            .expect("start");
+        let started = execute(&run.channel, plan, ADMIN).await.expect("start");
         let ResponseType::WriteStreamOperationStartResult(started) = result(started) else {
             panic!("a start result")
         };
@@ -2959,7 +2991,7 @@ mod foreach {
             )))
         };
         let deadline = Instant::now() + Duration::from_secs(60);
-        let message = loop {
+        loop {
             let answer = execute(&run.channel, ask(Command::Exception(true)), ADMIN)
                 .await
                 .expect("exception");
@@ -2970,13 +3002,31 @@ mod foreach {
                 answer.result_type
                 && let Some(message) = e.exception_message
             {
-                break message;
+                return message;
             }
             assert!(Instant::now() < deadline, "the query never failed");
             tokio::time::sleep(Duration::from_millis(200)).await;
-        };
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_foreach_function_runs_on_every_micro_batch_and_its_error_ends_the_query() {
+        let Some(py) = python() else { return };
+        let run = start(Some(&py)).await;
+        let message = failure(&run, start_foreach(Some(&py))).await;
         assert!(
             message.contains("partition 0 saw rows in a later batch"),
+            "{message}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_foreach_batch_function_queries_its_micro_batch_through_the_session() {
+        let Some(py) = python() else { return };
+        let run = start(Some(&py)).await;
+        let message = failure(&run, start_foreach_batch(Some(&py))).await;
+        assert!(
+            message.contains("counted True collected True and 42"),
             "{message}"
         );
     }

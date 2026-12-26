@@ -2,10 +2,11 @@
 //! Structured Streaming over Connect (P4 S20; Spark's `SparkConnectPlanner` `handleWriteStreamOperationStart` and the
 //! two streaming query commands): the same `readStream` and `writeStream` calls the Rust API makes, so a Connect query
 //! and an embedded one share every check and error. A started query is kept with the session after it ends, so that
-//! `exception()` still answers. Progress and listeners are not carried yet.
+//! `exception()` still answers. A `foreachBatch` function's requests are served
+//! by the `loopback` module (Linux). Progress and listeners are not carried yet.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use krishiv_common::error::{
@@ -21,7 +22,18 @@ use krishiv_plan::PlanNode;
 use krishiv_session::stream::StreamingQuery;
 use krishiv_session::{DataFrame, Session, Trigger};
 
+use crate::execute::Caller;
+#[cfg(target_os = "linux")]
+use crate::loopback::Loopback;
 use crate::manager::SessionEntry;
+#[cfg(target_os = "linux")]
+use crate::operation::{random_uuid, replay::uuid_text};
+#[cfg(target_os = "linux")]
+use crate::udf::ForeachBatchCall;
+#[cfg(target_os = "linux")]
+use krishiv_common::error::InternalError;
+#[cfg(target_os = "linux")]
+use krishiv_udf_pool::RemoteBatch;
 
 /// The queries this Connect session started, by query id. A later run of a query replaces the earlier one.
 #[derive(Default)]
@@ -94,11 +106,42 @@ fn wait<F: Future>(f: F) -> F::Output {
     }
 }
 
+/// Gives one micro-batch to a `foreachBatch` function: the session holds it as a cached relation for
+/// the call, and the function's requests about it come back through `loopback`.
+#[cfg(target_os = "linux")]
+fn run_batch(
+    call: &ForeachBatchCall,
+    loopback: &Loopback,
+    frame: DataFrame,
+    batch_id: u64,
+) -> Result<(), KrishivError> {
+    // Weak: the session holds the query, so the query must not hold the session.
+    let Some(entry) = loopback.entry.upgrade() else {
+        return Err(InternalError {
+            message: "the session of this query is closed".to_owned(),
+        }
+        .into());
+    };
+    let frame_id = uuid_text(random_uuid()?);
+    entry.cache_frame(frame_id.clone(), frame);
+    let done = call(
+        RemoteBatch {
+            session_id: entry.client_session_id().to_owned(),
+            frame_id: frame_id.clone(),
+            rpc: loopback.clone().into_rpc(),
+        },
+        batch_id,
+    );
+    entry.remove_cached_frame(&frame_id);
+    done
+}
+
 /// Starts a query over `source` and answers its ids.
 pub(crate) async fn start(
-    entry: &SessionEntry,
+    entry: &Arc<SessionEntry>,
     source: &DataFrame,
     spec: StreamStartSpec,
+    caller: &Caller,
 ) -> Result<ResponseType, KrishivError> {
     let mut writer = source
         .write_stream()
@@ -127,6 +170,33 @@ pub(crate) async fn start(
         writer = writer.foreach_batch(move |df, batch_id| {
             call(futures::executor::block_on(df.collect())?, batch_id)
         });
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(function) = &spec.foreach_batch {
+        let session = entry.session();
+        crate::auth::enforce(&crate::auth::client_code(), session).await?;
+        let call =
+            entry
+                .python()
+                .foreach_batch(session, &function.command, &function.python_ver)?;
+        let loopback = Loopback {
+            entry: Arc::downgrade(entry),
+            limits: caller.limits.clone(),
+            budget: caller.budget.clone(),
+            inbound: caller.inbound.clone(),
+            runtime: tokio::runtime::Handle::current(),
+        };
+        writer =
+            writer.foreach_batch(move |df, batch_id| run_batch(&call, &loopback, df, batch_id));
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = caller;
+    #[cfg(not(target_os = "linux"))]
+    if spec.foreach_batch.is_some() {
+        return Err(KrishivUnsupportedFeature {
+            feature: "writeStream.foreachBatch on this server's platform".to_owned(),
+        }
+        .into());
     }
     let query = match &spec.destination {
         StreamDestination::None => writer.start().await?,

@@ -124,7 +124,20 @@ pub trait SessionUdfRuntime: UdfRuntime {
         let _ = (command, python_ver);
         None
     }
+    /// The client's pickled `foreachBatch` function as a call over one micro-batch the session holds
+    /// as a cached relation. `None` (the default) from a runtime that runs none.
+    #[cfg(all(target_os = "linux", feature = "streaming"))]
+    fn foreach_batch(&self, command: &[u8], python_ver: &str) -> Option<ForeachBatchCall> {
+        let _ = (command, python_ver);
+        None
+    }
 }
+
+/// One micro-batch, as the relation the client's function reads, and its batch id. It blocks until
+/// the function has returned.
+#[cfg(all(target_os = "linux", feature = "streaming"))]
+pub type ForeachBatchCall =
+    Box<dyn Fn(krishiv_udf_pool::RemoteBatch, u64) -> Result<(), KrishivError> + Send + Sync>;
 
 /// One micro-batch's rows and its batch id, given to a client's Python `foreach` writer. It blocks
 /// until the writer has seen every row.
@@ -195,6 +208,15 @@ impl SessionUdfRuntime for krishiv_udf_pool::SessionUdfs {
         let function = self.foreach_function(Arc::from(command), python_ver);
         Some(Box::new(move |batches, batch_id| {
             function.run(batches, batch_id)
+        }))
+    }
+    #[cfg(feature = "streaming")]
+    fn foreach_batch(&self, command: &[u8], python_ver: &str) -> Option<ForeachBatchCall> {
+        let function = self
+            .foreach_function(Arc::from(command), python_ver)
+            .for_each_batch();
+        Some(Box::new(move |batch, batch_id| {
+            function.run_batch(batch, batch_id)
         }))
     }
 }
@@ -571,6 +593,27 @@ impl SessionPython {
             .ok_or_else(|| {
                 KrishivUnsupportedFeature {
                     feature: "writeStream.foreach on this server's UDF runtime".to_owned(),
+                }
+                .into()
+            })
+    }
+
+    /// The client's `foreachBatch` function, run in the session's workers.
+    ///
+    /// # Errors
+    /// `KRISHIV_UNSUPPORTED_FEATURE` when the server runs no UDF worker pool.
+    #[cfg(all(target_os = "linux", feature = "streaming"))]
+    pub(crate) fn foreach_batch(
+        &self,
+        session: &Session,
+        command: &[u8],
+        python_ver: &str,
+    ) -> Result<ForeachBatchCall, KrishivError> {
+        self.grant(session)?
+            .foreach_batch(command, python_ver)
+            .ok_or_else(|| {
+                KrishivUnsupportedFeature {
+                    feature: "writeStream.foreachBatch on this server's UDF runtime".to_owned(),
                 }
                 .into()
             })

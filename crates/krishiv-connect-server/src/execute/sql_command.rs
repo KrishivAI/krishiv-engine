@@ -31,7 +31,9 @@ use krishiv_connect::translate::{
 use krishiv_plan::PlanNode;
 use krishiv_session::{QueryOptions, Session, SqlOutcome};
 
-use super::{Executed, Sender, Stop, arrow, decode_command, decompress, deep, execution_plan};
+use super::{
+    Caller, Executed, Sender, Stop, arrow, decode_command, decompress, deep, execution_plan,
+};
 use crate::manager::SessionEntry;
 use crate::operation::ExecuteLimits;
 
@@ -301,11 +303,12 @@ pub(super) async fn drop_reference_views(entry: &SessionEntry, command: &pb::Sql
 /// # Errors
 /// The argument relations' errors, and as [`run`].
 pub(super) async fn with_references(
-    entry: &SessionEntry,
+    entry: &Arc<SessionEntry>,
     command: &pb::SqlCommand,
     limits: &ExecuteLimits,
     query_options: &QueryOptions,
     helper_options: &QueryOptions,
+    caller: &Caller,
 ) -> Result<Option<Answer>, KrishivError> {
     let Some(RelType::WithRelations(w)) = command.input.as_ref().and_then(|r| r.rel_type.as_ref())
     else {
@@ -366,6 +369,7 @@ pub(super) async fn with_references(
             limits,
             helper_options,
             helper_options,
+            caller,
         ))
         .await?
         else {
