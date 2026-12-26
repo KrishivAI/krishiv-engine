@@ -60,6 +60,18 @@ impl Instantiation<'_> {
             .into());
         }
         let provider = self.worker.tables.provider(table)?;
+        // A connector that does not know the mark would write the rows and lose it, so a client that
+        // resumes would send them again.
+        if let TableWriteRequest::Write(w) = request
+            && !w.ingest_marks()?.is_empty()
+            && !(matches!(w.mode, crate::planner::WriteMode::Append)
+                && provider.capabilities().ingest_marks)
+        {
+            return Err(krishiv_common::error::KrishivIngestUnsupportedTable {
+                table_name: w.table_name.clone(),
+            }
+            .into());
+        }
         let sink = match request {
             TableWriteRequest::Write(w) => provider.writer(w)?,
             TableWriteRequest::RowLevel(r) => {

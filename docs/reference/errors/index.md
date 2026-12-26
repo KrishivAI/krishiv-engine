@@ -1803,6 +1803,14 @@ Krishiv raises.
 | [`KRISHIV_ICEBERG_REFS_COMMIT_FAILED`](krishiv.md#krishiv_iceberg_refs_commit_failed) | `40001` |
 | [`KRISHIV_ICEBERG_REFS_COMMIT_STATE_UNKNOWN`](krishiv.md#krishiv_iceberg_refs_commit_state_unknown) | `40003` |
 | [`KRISHIV_IDEMPOTENCY_KEY_REUSED`](krishiv.md#krishiv_idempotency_key_reused) | `22023` |
+| [`KRISHIV_INGEST_FENCED`](krishiv.md#krishiv_ingest_fenced) | `55000` |
+| [`KRISHIV_INGEST_IDLE`](krishiv.md#krishiv_ingest_idle) | `HY008` |
+| [`KRISHIV_INGEST_LIMIT`](krishiv.md#krishiv_ingest_limit) | `53400` |
+| [`KRISHIV_INGEST_MARK_LOST`](krishiv.md#krishiv_ingest_mark_lost) | `55000` |
+| [`KRISHIV_INGEST_OFFSET`](krishiv.md#krishiv_ingest_offset) | `22023` |
+| [`KRISHIV_INGEST_STREAM_ID`](krishiv.md#krishiv_ingest_stream_id) | `22023` |
+| [`KRISHIV_INGEST_TABLE_CHANGED`](krishiv.md#krishiv_ingest_table_changed) | `55000` |
+| [`KRISHIV_INGEST_UNSUPPORTED_TABLE`](krishiv.md#krishiv_ingest_unsupported_table) | `0A000` |
 | [`KRISHIV_INSUFFICIENT_PERMISSIONS`](krishiv.md#krishiv_insufficient_permissions) | `42501` |
 | [`KRISHIV_INVALID_ARROW_DATA`](krishiv.md#krishiv_invalid_arrow_data) | `22000` |
 | [`KRISHIV_INVALID_ARTIFACT_TRANSFER`](krishiv.md#krishiv_invalid_artifact_transfer) | `22023` |

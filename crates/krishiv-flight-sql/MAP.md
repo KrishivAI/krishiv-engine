@@ -53,6 +53,16 @@ Paths are relative to this crate.
   become `krishiv_session::IngestTarget`; a transaction, any `options` key and an unspecified option are refused
   before the stream is read; the rows go to `Session::ingest` (spooled to a spill file, then the `DataFrame`
   writers); a cookie-less permanent load runs in a transient session (`tests/service/ingest.rs`)
+- `src/push_ingest.rs` `DoPut(krishiv.ingest.v1.OpenStream)`, push streams into a Delta or Iceberg table
+  (`Session::open_push`): `Source` reads the client's messages and checks their offsets, `group` cuts them into
+  commits (`PushLimits`: linger, bytes) under the `PushClock` of `PushIngest::join`, which streams of one table share;
+  `Push::commit` answers each stream its own offset; a newer call of the same id ends the older one
+  (`PushIngest::taken_over`), idle or not; a drain commits the open group and ends the call; `PushSlots` counts open
+  streams, and its slot is taken before an older call is ended (`tests/service/push_ingest.rs`)
+- `src/ingest_client.rs` (feature `client`) `IngestStream`, the Rust client of a push stream: keeps the batches the
+  table does not hold yet, opens again after a lost connection and resends them; `KRISHIV_INGEST_FENCED` is final
+  (`tests/service/ingest_client.rs`)
+- `src/ingest_proto.rs` the messages of `proto/krishiv/ingest/v1/ingest.proto`, hand-written; a test compares them
 - `src/prepared.rs` prepared statements (design §4.4): `CreatePreparedStatement` classifies with `sql_query_with`
   (a parameterized statement with each `?` bound to `NULL`; nothing runs), stores a `Kind::Prepared` handle (never
   evicted) and marks the session changed; `dataset_schema` of every query, `parameter_schema` one nullable field per

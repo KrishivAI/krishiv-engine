@@ -22,6 +22,7 @@
   "lakehouse-tables": "Iceberg and Delta tables, and catalogs",
   "access-control": "Access control",
   "flight-sql": "Arrow Flight SQL",
+  "push-ingest": "Push rows into a table",
   "mcp": "Query your data from an AI agent (MCP)",
   "mcp-http": "Serve MCP tools over HTTP",
   "bi-tools": "BI and SQL tools: DBeaver and Apache Superset",

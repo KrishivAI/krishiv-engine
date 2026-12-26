@@ -52,5 +52,7 @@ Feature `table_write_base` (Semantic): a `TableWrite` request's pinned `TableBas
 
 Feature `table_delete_where` (Semantic): a row-level write marked `DELETE_WHERE_OPTION`, Spark's metadata-only `deleteWhere` (no input rows; an older reader would run the rewriter over nothing and delete nothing); golden `tests/golden/table_delete_where/`.
 
+Feature `ingest_mark` (Semantic): an append with `INGEST_MARK_OPTION`, a push-ingest stream's offset committed with its rows (an older reader would commit the rows without it); golden `tests/golden/table_write/table_write_ingest_mark.bin`.
+
 Feature `stream_exchange` (Semantic; proto `Node` 36 `StreamExchangeNode`, 37 `StreamExchangeSourceNode`, 0.4 S1): a stream plan's exchange and its fragment-leaf source; an older reader refuses the plan. Goldens: `tests/golden/stream_exchange/`.
 Feature `ivm_v1` (proto `Node` 38 to 42; 36 and 37 are S1's `stream_exchange`): the five incremental-view stream nodes (change feed, delta join, incremental and recompute aggregates, distinct; design 0.4-M1 §8). Code in `src/encode_stream.rs` and `src/decode_stream.rs`. Change-feed versions are never compared (Iceberg snapshot ids are unordered). A stream aggregate with partial output, unique keys or a sorted-runs key is refused on both sides. Golden `tests/golden/ivm_v1/`.

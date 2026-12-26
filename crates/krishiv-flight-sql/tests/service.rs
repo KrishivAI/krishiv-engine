@@ -41,10 +41,15 @@ use tonic::{Code, Request, Status};
 
 #[path = "service/ingest.rs"]
 mod ingest;
+#[cfg(feature = "client")]
+#[path = "service/ingest_client.rs"]
+mod ingest_client;
 #[path = "service/metadata.rs"]
 mod metadata;
 #[path = "service/prepared.rs"]
 mod prepared;
+#[path = "service/push_ingest.rs"]
+mod push_ingest;
 #[path = "service/read_only.rs"]
 mod read_only;
 #[path = "service/served_environment.rs"]
@@ -90,6 +95,12 @@ struct Harness {
     /// The runtime of the base session, whose drain flag refuses queries (design P3-T066 §5.1).
     runtime: Arc<krishiv_session::EngineRuntime>,
     client: FlightServiceClient<Channel>,
+    /// Where the server listens.
+    #[cfg_attr(
+        not(feature = "client"),
+        expect(dead_code, reason = "the Rust client's tests")
+    )]
+    addr: std::net::SocketAddr,
     /// Sending (or dropping) it starts `serve`'s shutdown.
     stop: Option<oneshot::Sender<()>>,
     /// `serve`'s task: it ends once shutdown has waited for the running operations.
@@ -179,6 +190,7 @@ async fn start_with(config: FlightSqlConfig, setup: Setup) -> Harness {
         draining,
         runtime,
         client: FlightServiceClient::new(channel),
+        addr,
         stop: Some(stop),
         served,
         budget,

@@ -104,6 +104,7 @@ fn marker(
         table: table.to_owned(),
         write_id,
         idempotency_key: None,
+        ingest_marks: krishiv_exec::planner::IngestMarks::default(),
         operation,
         operation_parameters,
         operation_metrics,

@@ -491,6 +491,21 @@ impl DeltaTable {
             .await?
     }
 
+    /// The offset this version holds for the push-ingest stream `stream`
+    /// ([`crate::commit::ingest_app_id`]); `None` when it holds none.
+    ///
+    /// # Errors
+    /// As [`has_idempotency_key`](Self::has_idempotency_key).
+    pub async fn ingest_mark(&self, stream: &str) -> Result<Option<i64>, KrishivError> {
+        crate::commit::held_ingest_mark(
+            &self.inner.engine,
+            &self.inner.snapshot,
+            stream,
+            self.inner.engine.table_root().as_str(),
+        )
+        .await
+    }
+
     /// The kernel snapshot.
     #[must_use]
     pub fn snapshot(&self) -> &SnapshotRef {
@@ -730,6 +745,11 @@ impl TableProvider for DeltaTable {
     /// Append, truncate, overwrite by filter and dynamic overwrite (design section 4.1).
     fn capabilities(&self) -> krishiv_exec::planner::TableCapabilities {
         crate::write::sink::capabilities()
+    }
+
+    /// The `txn` offset of the stream at this version.
+    fn ingest_mark<'a>(&'a self, stream: &'a str) -> krishiv_exec::planner::HeldMark<'a> {
+        Box::pin(DeltaTable::ingest_mark(self, stream))
     }
 
     /// The Delta write sink ([`crate::write`]); its commit loop is bounded by

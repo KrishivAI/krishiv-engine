@@ -82,6 +82,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/window/mod.rs` window operator and plan types
 - `src/operators/file_scan.rs` and `file_write.rs` file scan and write operators over `krishiv-io`
 - `src/planner/write.rs` `WriteMode`, `WriteRequest` and `TableCapabilities`
+- `src/planner/ingest_mark.rs` `IngestMark` and `IngestMarks`, the push-ingest offsets a write moves with its rows
 - `src/python_udtf.rs` the UDTF call data a relation call carries and the `analyze` seam
 - `src/python_relation.rs` the Python relation seam
 - `src/planner/row_level.rs` the row-level interface

@@ -51,11 +51,12 @@ use std::time::Duration;
 use arrow_array::RecordBatch;
 use delta_kernel::actions::deletion_vector::DeletionVectorDescriptor;
 use delta_kernel::expressions::PredicateRef;
+use krishiv_exec::planner::IngestMarks;
 
 pub use self::run::commit;
 pub(crate) use self::run::{
-    commit_info, commit_info_schema, latest_snapshot, map_row, replace_lost, write_id_row,
-    write_id_schema,
+    commit_info, commit_info_schema, held_ingest_mark, latest_snapshot, map_row, replace_lost,
+    write_id_row, write_id_schema,
 };
 use self::winner::FileAction;
 
@@ -150,6 +151,10 @@ pub struct StagedCommit {
     /// action (app id [`idempotency_app_id`], version 1); a table whose snapshot has it already
     /// gets no commit ([`Committed::deduplicated`]).
     pub idempotency_key: Option<String>,
+    /// The push-ingest marks this commit moves (design `0.4-push-ingest` §4): a `txn` action
+    /// each (app id [`ingest_app_id`], the offset as its version), written only on a snapshot that
+    /// still holds every expected offset.
+    pub ingest_marks: IngestMarks,
     /// The operation.
     pub operation: CommitOperation,
     /// `commitInfo.operationParameters`, already stringified.
@@ -266,6 +271,12 @@ pub struct Committed {
 #[must_use]
 pub fn idempotency_app_id(key: &str) -> String {
     format!("krishiv.idempotency:{key}")
+}
+
+/// The `txn` application id that carries the mark of the push-ingest stream `stream`.
+#[must_use]
+pub fn ingest_app_id(stream: &str) -> String {
+    format!("krishiv.ingest/{stream}")
 }
 
 /// Partition values by physical name.

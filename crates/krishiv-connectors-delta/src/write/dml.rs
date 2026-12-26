@@ -900,6 +900,7 @@ pub(crate) async fn stage(
             table: table.name().to_owned(),
             write_id: write_id.to_owned(),
             idempotency_key: None,
+            ingest_marks: krishiv_exec::planner::IngestMarks::default(),
             operation: plan.operation(),
             operation_parameters: info.parameters(),
             operation_metrics: metrics
@@ -1019,6 +1020,7 @@ pub(crate) async fn stage(
         table: table.name().to_owned(),
         write_id: write_id.to_owned(),
         idempotency_key: None,
+        ingest_marks: krishiv_exec::planner::IngestMarks::default(),
         operation: plan.operation(),
         operation_parameters: vec![("predicate".to_owned(), Some(plan.predicate_parameter()))],
         operation_metrics: metrics

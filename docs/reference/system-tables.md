@@ -17,6 +17,7 @@ Stability: experimental since 0.3 for the tables and their columns. A minor rele
 | `system.queries` | one per query: its session, principal, tags, state, text, timings and usage |
 | `system.sessions` | one per client session, with its principal, client type, state and running queries |
 | `system.streams` | one per streaming query: its principal, state, delivery guarantee, source and watermark lag, input rate, epoch latency, checkpoint time, size and alignment, backpressure, state size and late rows dropped; a metric not measured yet is NULL. Experimental, as the other tables |
+| `system.ingest_streams` | one per push ingest call: its table, stream id, principal, state (`open`, `closed` or `failed`), last committed offset, rows, bytes and commits, the time of the oldest row not committed yet, and the error that ended it. A runtime remembers 1,000 calls; only ended ones are forgotten |
 | `system.operators` | one per operator of a query, with its metrics |
 | `system.catalogs` | the catalogs the caller may see |
 | `system.memory` | the memory pool and its reservations |

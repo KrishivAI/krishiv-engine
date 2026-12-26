@@ -23,7 +23,9 @@ use krishiv_common::error::{
     DeltaCannotModifyAppendOnly, DeltaReplaceWhereMismatch, InternalError, KrishivError,
     TableOrViewAlreadyExists, UnsupportedFeatureTableOperation,
 };
-use krishiv_exec::planner::{TableCapabilities, TableProvider, WriteMode, WriteRequest};
+use krishiv_exec::planner::{
+    IngestMarks, TableCapabilities, TableProvider, WriteMode, WriteRequest,
+};
 use krishiv_exec::{
     GlobalState, LocalState, QueryContext, ScanPushdown, Sink, SinkStatus, TaskContext,
 };
@@ -323,6 +325,7 @@ impl TableProvider for NewDeltaTable {
             mode: Mode::Append,
             write_id: write_id(request)?,
             idempotency_key: request.idempotency_key(),
+            ingest_marks: IngestMarks::default(),
             reads_target: false,
             limits: RetryLimits::default(),
             files: file_limits(request)?,
@@ -335,7 +338,9 @@ impl TableProvider for NewDeltaTable {
 /// dynamic overwrite.
 #[must_use]
 pub(crate) fn capabilities() -> TableCapabilities {
-    TableCapabilities::all_write_modes()
+    let mut c = TableCapabilities::all_write_modes();
+    c.ingest_marks = true;
+    c
 }
 
 fn write_id(request: &WriteRequest) -> Result<String, KrishivError> {
@@ -419,6 +424,7 @@ pub(crate) fn writer(
         mode,
         write_id: write_id(request)?,
         idempotency_key: request.idempotency_key(),
+        ingest_marks: request.ingest_marks()?,
         reads_target: request
             .options
             .get(READS_TARGET_OPTION)
@@ -463,6 +469,7 @@ pub(super) fn row_level_sink(
         mode: Mode::RowLevel(Arc::new(plan)),
         write_id,
         idempotency_key,
+        ingest_marks: IngestMarks::default(),
         reads_target: true,
         limits,
         files: FileLimits::default(),
@@ -528,6 +535,8 @@ pub struct DeltaWriteSink {
     write_id: String,
     /// `krishiv.write.idempotencyKey` (E34).
     idempotency_key: Option<String>,
+    /// `krishiv.write.ingestMark`: only an append of an existing table has one.
+    ingest_marks: IngestMarks,
     reads_target: bool,
     limits: RetryLimits,
     files: FileLimits,
@@ -1551,6 +1560,13 @@ impl DeltaWriteSink {
         // a blind append without files. A truncate or `replaceWhere` still commits its removes.
         if matches!(self.mode, Mode::Append | Mode::Dynamic) && written.adds.is_empty() {
             g.release_writers();
+            if !self.ingest_marks.is_empty() {
+                // A caller that took this for a commit would move its stream past rows that a
+                // resuming client then sends again.
+                return Err(Failure::NotCommitted(internal(
+                    "a push-ingest write without rows has no commit to hold its mark",
+                )));
+            }
             return Ok(());
         }
         let written_paths = written.paths.clone();
@@ -1558,6 +1574,7 @@ impl DeltaWriteSink {
             table: name.clone(),
             write_id: self.write_id.clone(),
             idempotency_key: self.idempotency_key.clone(),
+            ingest_marks: self.ingest_marks.clone(),
             operation: CommitOperation::Write,
             operation_parameters: parameters,
             operation_metrics: metrics,

@@ -44,7 +44,9 @@ use krishiv_exec::physical::{
     HashScheme, Partitioning, PhysNode, PhysicalPlan, ProjectItemPlan, StreamAggregatePlan,
     StreamExchangePlan, TableWriteRequest,
 };
-use krishiv_exec::planner::{DELETE_WHERE_OPTION, TableBase, TableVersion, WriteMode};
+use krishiv_exec::planner::{
+    DELETE_WHERE_OPTION, INGEST_MARK_OPTION, TableBase, TableVersion, WriteMode,
+};
 use krishiv_exec::window::{FrameBound, WindowFrame, WindowFunction};
 use krishiv_plan::{Expr, ExprNode, FunctionId, Literal, ResolvedExpr};
 use krishiv_types::DataType;
@@ -152,6 +154,7 @@ registry! {
     (histogram_numeric, HistogramNumeric, POST_MIGRATION_READER_VERSION, Semantic, "The `histogram_numeric` aggregate (Spark's `NumericHistogram`, with its folded number of bins)."),
     (hll_sketch_aggregates, HllSketchAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The DataSketches HLL aggregates (`hll_sketch_agg` with its folded lgConfigK, `hll_union_agg` with its folded allowDifferentLgConfigK): a sketch per group."),
     (indeterminate_collation, IndeterminateCollation, POST_MIGRATION_READER_VERSION, Semantic, "STRING types of the INDETERMINATE collation (`string collate null`: a mixed expression's operands' collations conflict), by its name `null`, alone or inside a nested type."),
+    (ingest_mark, IngestMark, POST_MIGRATION_READER_VERSION, Semantic, "An append that writes the offset of a push ingest stream in the commit of its rows (the write option `krishiv.write.ingestMark`, design 0.4-push-ingest §4). A reader without it would write the rows and lose the offset, so a client that resumes would send them again."),
     (interval_types, IntervalTypes, POST_MIGRATION_READER_VERSION, Semantic, "The year-month, day-time and calendar interval types, with their fields; calendar literals, and year-month and day-time literals as a cast or function argument. A bare year-month or day-time literal stays baseline."),
     (ivm_v1, IvmV1, POST_MIGRATION_READER_VERSION, Semantic, "The stream nodes of an incremental refresh (0.4 M1): a source's change feed between two table versions, the n-way delta join, the incremental and recompute-per-group aggregates and the distinct weight counter, each stateful one with its stable operator id."),
     (join_build_preserved, JoinBuildPreserved, POST_MIGRATION_READER_VERSION, Optimization, "Joins that build their preserved side (`RightSemi`, `RightAnti`, `RightOuter`); without it the planner builds the other side (`LeftSemi`, `LeftAnti`, `LeftOuter`)."),
@@ -303,6 +306,8 @@ pub enum Construct<'a> {
     FileSourceSchema,
     /// A metadata-only `DELETE` (`DELETE_WHERE_OPTION` on a row-level write).
     TableDeleteWhere,
+    /// An append that carries the mark of a push ingest stream (`INGEST_MARK_OPTION`).
+    IngestMark,
     /// A table write's pinned base (a version other than absent, or any id) or read context.
     TableWriteBase,
     /// A scan of a local relation (`ReadSource::Local`).
@@ -698,6 +703,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::NestedLiteralType | Construct::SchemaType => Some(Feature::NestedTypes),
         Construct::FileSourceSchema => Some(Feature::FileSourceSchema),
         Construct::TableDeleteWhere => Some(Feature::TableDeleteWhere),
+        Construct::IngestMark => Some(Feature::IngestMark),
         Construct::TableWriteBase => Some(Feature::TableWriteBase),
         Construct::LocalRelationSource => Some(Feature::LocalRelationSource),
         Construct::ProbeSelect => Some(Feature::FusedProbe),
@@ -982,6 +988,11 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
             visit_read_source(&table.source, f);
             if request.read().is_some() || *request.base() != TableBase::new(TableVersion::Absent) {
                 f(Construct::TableWriteBase);
+            }
+            if let TableWriteRequest::Write(w) = request
+                && w.options.contains_key(INGEST_MARK_OPTION)
+            {
+                f(Construct::IngestMark);
             }
             if let TableWriteRequest::RowLevel(r) = request
                 && r.options.contains_key(DELETE_WHERE_OPTION)

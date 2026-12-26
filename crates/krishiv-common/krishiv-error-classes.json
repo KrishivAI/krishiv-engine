@@ -332,6 +332,54 @@
     "sqlState" : "22023",
     "audience" : "operator"
   },
+  "KRISHIV_INGEST_FENCED" : {
+    "message" : [
+      "Another call has taken over the ingest stream <streamId> of the table <tableName>: the table holds the offset <found>, this call expected <expected>. Nothing of this group was written. If no other program uses this stream id, open the stream again and go on after the offset it answers."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_INGEST_IDLE" : {
+    "message" : [
+      "No record batch came on the ingest stream <streamId> for <timeout>; the call was ended. Every row up to the last answered offset is in the table. Open the stream again when there is more to send."
+    ],
+    "sqlState" : "HY008"
+  },
+  "KRISHIV_INGEST_LIMIT" : {
+    "message" : [
+      "Cannot use another ingest stream: at most <limit> <limitName> are allowed. Nothing was written. End a stream that is no longer needed, or go on with a stream id that is already in use there."
+    ],
+    "sqlState" : "53400"
+  },
+  "KRISHIV_INGEST_MARK_LOST" : {
+    "message" : [
+      "The table <tableName> holds no offset for the ingest stream <streamId>, although the call asked to resume it. Nothing was written: what the table already has of the stream is unknown. Compare the table with the source, then open the stream as new."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_INGEST_OFFSET" : {
+    "message" : [
+      "A batch of the ingest stream <streamId> covers the offsets after <prev> up to <last>, but the last accepted offset is <seen>. The batch was not written. Open the stream again and send what follows the offset it answers."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_INGEST_STREAM_ID" : {
+    "message" : [
+      "An ingest stream id has 1 to <maxLength> characters, each a letter A-Z or a-z, a digit, \"_\" or \"-\"."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_INGEST_TABLE_CHANGED" : {
+    "message" : [
+      "The table <tableName> changed while the ingest stream <streamId> was open: <change>. The rows after the offset <committed> were not written. Open the stream again; it is checked against the table as it is now."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_INGEST_UNSUPPORTED_TABLE" : {
+    "message" : [
+      "The table <tableName> cannot take an ingest stream: it has no place to keep the stream's offset with the rows. Delta and Iceberg tables have."
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_INSUFFICIENT_PERMISSIONS" : {
     "message" : [
       "The principal <principal> lacks the <privilege> privilege on <securable>."

@@ -56,6 +56,15 @@ fn target_of(command: CommandStatementIngest) -> Result<IngestTarget, Status> {
     })
 }
 
+/// What the client is told when the stream of its rows breaks: the transport's own status, or that
+/// the bytes are no Arrow IPC.
+pub(crate) fn broken_stream(e: FlightError) -> Status {
+    match e {
+        FlightError::Tonic(s) => *s,
+        other => Status::invalid_argument(format!("the ingested rows are not Arrow IPC ({other})")),
+    }
+}
+
 impl FlightSqlServer {
     /// `DoPut(CommandStatementIngest)`.
     pub(crate) async fn statement_ingest(
@@ -88,13 +97,7 @@ impl FlightSqlServer {
         let failed = {
             let broken = Arc::clone(&broken);
             move |e: FlightError| -> KrishivError {
-                let status = match e {
-                    FlightError::Tonic(s) => *s,
-                    other => Status::invalid_argument(format!(
-                        "the ingested rows are not Arrow IPC ({other})"
-                    )),
-                };
-                *broken.lock().unwrap_or_else(PoisonError::into_inner) = Some(status);
+                *broken.lock().unwrap_or_else(PoisonError::into_inner) = Some(broken_stream(e));
                 OperationCanceled {}.into()
             }
         };

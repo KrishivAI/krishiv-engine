@@ -4,10 +4,13 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
-use krishiv_common::error::{KrishivUnsupportedFeature, TableOrViewNotFound};
+use krishiv_common::error::{
+    KrishivError, KrishivIngestUnsupportedTable, KrishivUnsupportedFeature, TableOrViewNotFound,
+};
 use krishiv_memory::{RelationLease, SpillFile};
 use krishiv_optimizer::{Statistics, TableStats};
 use krishiv_plan::{ReadSource, Scan};
@@ -19,6 +22,10 @@ use crate::operators::{MemoryScan, ScanPushdown, SpilledScan};
 use crate::planner::metadata_answer::{MetadataAnswer, MetadataQuestion};
 use crate::planner::row_level::{RowLevelOperation, RowLevelTable};
 use crate::planner::write::{TableCapabilities, WriteRequest};
+
+/// The future of [`TableProvider::ingest_mark`].
+pub type HeldMark<'a> =
+    Pin<Box<dyn Future<Output = std::result::Result<Option<i64>, KrishivError>> + Send + 'a>>;
 
 /// A table the executor can read: the scan factory the planner pushes
 /// projections and filters into, and the table's statistics.
@@ -72,6 +79,21 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
     /// none, so a read-only table is never offered one.
     fn capabilities(&self) -> TableCapabilities {
         TableCapabilities::default()
+    }
+
+    /// The offset the opened version of the table holds for push stream
+    /// `stream`; `None` when it holds none. Only a table that declares
+    /// [`TableCapabilities::ingest_marks`] answers.
+    ///
+    /// # Errors
+    /// `KRISHIV_INGEST_UNSUPPORTED_TABLE` for every other table; the
+    /// format's own errors when the mark cannot be read.
+    fn ingest_mark<'a>(&'a self, stream: &'a str) -> HeldMark<'a> {
+        let _ = stream;
+        Box::pin(std::future::ready(Err(KrishivIngestUnsupportedTable {
+            table_name: format!("{self:?}"),
+        }
+        .into())))
     }
 
     /// The sink a write ends in. Every write commits atomically through the

@@ -135,6 +135,18 @@ impl FlightSqlServer {
             .await
     }
 
+    /// `DoPut(krishiv.ingest.v1.OpenStream)` after the gate.
+    pub(crate) async fn do_put_open_stream(
+        &self,
+        open: crate::ingest_proto::OpenStream,
+        stream: Peekable<Streaming<FlightData>>,
+        request: &Request<()>,
+    ) -> Result<Response<DoPutStream>, Status> {
+        let caller = self.admit_new(request)?;
+        self.open_push_stream(open, stream, request.metadata(), &caller)
+            .await
+    }
+
     /// `DoPut(CommandPreparedStatementQuery)` after the gate (design §4.4).
     pub(crate) async fn do_put_bind(
         &self,

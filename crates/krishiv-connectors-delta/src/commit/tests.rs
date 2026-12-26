@@ -15,6 +15,7 @@ use delta_kernel::schema::{DataType, MapType};
 use delta_kernel::{Snapshot, SnapshotRef};
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::CancellationToken;
+use krishiv_exec::planner::IngestMark;
 use krishiv_io::{IoConfig, IoScheduler, StoreId};
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use serde_json::{Value, json};
@@ -294,6 +295,7 @@ fn staged(write_id: &str, adds: Vec<RecordBatch>, read_set: ReadSet) -> StagedCo
         table: "delta.`t`".to_owned(),
         write_id: write_id.to_owned(),
         idempotency_key: None,
+        ingest_marks: IngestMarks::default(),
         operation: CommitOperation::Write,
         operation_parameters: vec![("mode".to_owned(), Some("Append".to_owned()))],
         operation_metrics: Vec::new(),
@@ -631,6 +633,109 @@ fn a_retried_statement_with_the_same_idempotency_key_commits_once() {
         .unwrap();
     assert!(!other.deduplicated);
     assert_eq!(env.latest(), latest + 1);
+}
+
+fn marked(write_id: &str, expected: Option<i64>, offset: i64, file: &str) -> StagedCommit {
+    let mut c = staged(write_id, vec![add(file, Some("x"))], ReadSet::default());
+    let mark = IngestMark::new("orders-1", expected, offset).unwrap();
+    c.ingest_marks = IngestMarks::new(vec![mark]).unwrap();
+    c
+}
+
+/// `0.4-push-ingest` §4: the mark moves in the commit that adds the rows, from the offset the
+/// writer expects.
+#[test]
+fn an_ingest_mark_moves_with_the_rows_it_covers() {
+    let env = Env::new();
+    let first = env
+        .commit(&env.snapshot(), marked("w1", None, 10, "a.parquet"))
+        .unwrap();
+    let log = env.log(first.version);
+    assert!(
+        log.iter()
+            .any(|a| a["txn"]["appId"] == "krishiv.ingest/orders-1" && a["txn"]["version"] == 10)
+    );
+    assert!(log.iter().any(|a| a["add"]["path"] == "a.parquet"));
+
+    let next = env
+        .commit(&env.snapshot(), marked("w2", Some(10), 25, "b.parquet"))
+        .unwrap();
+    assert_eq!(next.version, first.version + 1);
+    assert!(
+        env.log(next.version)
+            .iter()
+            .any(|a| a["txn"]["version"] == 25)
+    );
+}
+
+/// A writer that expects an offset the table no longer holds commits nothing: on a snapshot that
+/// shows the move, and on an older one, where the lost race shows it.
+#[test]
+fn a_moved_ingest_mark_fences_the_older_writer() {
+    let env = Env::new();
+    let s = env.snapshot();
+    env.commit(&s, marked("w1", None, 10, "a.parquet")).unwrap();
+    let latest = env.latest();
+    for (snapshot, id) in [(env.snapshot(), "w2"), (Arc::clone(&s), "w3")] {
+        let (c, _) = class(env.commit(&snapshot, marked(id, None, 5, "b.parquet")));
+        assert!(format!("{c:?}").starts_with("KrishivIngestFenced"), "{c:?}");
+        assert_eq!(env.latest(), latest, "no commit was made");
+    }
+}
+
+/// `0.4-push-ingest` §5: a shared commit moves the mark of each of its streams, and one moved mark
+/// fences all of it and names its stream.
+#[test]
+fn a_shared_commit_moves_every_mark_or_none() {
+    let env = Env::new();
+    let shared = |write_id: &str, a: (Option<i64>, i64), b: (Option<i64>, i64), file: &str| {
+        let mut c = staged(write_id, vec![add(file, Some("x"))], ReadSet::default());
+        c.ingest_marks = IngestMarks::new(vec![
+            IngestMark::new("orders-1", a.0, a.1).unwrap(),
+            IngestMark::new("orders-2", b.0, b.1).unwrap(),
+        ])
+        .unwrap();
+        c
+    };
+    let first = env
+        .commit(
+            &env.snapshot(),
+            shared("w1", (None, 10), (None, 3), "a.parquet"),
+        )
+        .unwrap();
+    let log = env.log(first.version);
+    for (app, version) in [
+        ("krishiv.ingest/orders-1", 10),
+        ("krishiv.ingest/orders-2", 3),
+    ] {
+        assert!(
+            log.iter()
+                .any(|a| a["txn"]["appId"] == app && a["txn"]["version"] == version),
+            "{app}"
+        );
+    }
+    let moved = shared("w2", (Some(10), 11), (Some(2), 4), "b.parquet");
+    let e = env.commit(&env.snapshot(), moved).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivIngestFenced);
+    assert!(e.to_string().contains("orders-2"), "{e}");
+    assert_eq!(env.latest(), first.version, "no commit was made");
+}
+
+/// A winner that does not touch the stream's mark is no fence, and the write that landed is
+/// found by its own id although it moved the mark itself.
+#[test]
+fn an_ingest_mark_survives_unrelated_winners_and_its_own_retry() {
+    let env = Env::new();
+    let s = env.snapshot();
+    env.commit(
+        &s,
+        staged("w0", vec![add("o.parquet", Some("x"))], ReadSet::default()),
+    )
+    .unwrap();
+    let mine = env.commit(&s, marked("w1", None, 10, "a.parquet")).unwrap();
+    let again = env.commit(&s, marked("w1", None, 10, "a.parquet")).unwrap();
+    assert!(again.found_by_landed_check);
+    assert_eq!(again.version, mine.version);
 }
 
 /// E34: a keyed write that reads the table and loses its race to a retry of the same statement

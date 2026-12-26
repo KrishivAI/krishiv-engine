@@ -85,6 +85,7 @@ pub fn code_of(class: &str, sql_state: Option<&str>) -> Code {
         "OPERATION_CANCELED" | "KRISHIV_QUERY_KILLED" => return Code::Cancelled,
         "KRISHIV_QUERY_TIMEOUT"
         | "KRISHIV_FLIGHT_SQL_FETCH_IDLE"
+        | "KRISHIV_INGEST_IDLE"
         | "KRISHIV_FLIGHT_SQL_METADATA_TIMEOUT" => return Code::DeadlineExceeded,
         "INVALID_HANDLE.FORMAT" => return Code::InvalidArgument,
         "INVALID_HANDLE.OPERATION_ALREADY_EXISTS" => return Code::AlreadyExists,
@@ -162,6 +163,12 @@ mod tests {
                 Some("53400"),
                 Code::ResourceExhausted,
             ),
+            (
+                "KRISHIV_INGEST_LIMIT",
+                Some("53400"),
+                Code::ResourceExhausted,
+            ),
+            ("KRISHIV_INGEST_IDLE", Some("HY008"), Code::DeadlineExceeded),
             ("OPERATION_CANCELED", Some("HY008"), Code::Cancelled),
             ("KRISHIV_QUERY_KILLED", Some("HY008"), Code::Cancelled),
             (

@@ -94,8 +94,13 @@ impl OpGuard {
         self.op.finish();
     }
 
+    /// The operation, for work that outlives a borrow of the guard.
+    pub(crate) fn operation(&self) -> Arc<Operation> {
+        Arc::clone(&self.op)
+    }
+
     /// The run or fetch failed.
-    fn fail(&self) {
+    pub(crate) fn fail(&self) {
         self.op.fail();
     }
 }

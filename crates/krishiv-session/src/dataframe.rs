@@ -686,16 +686,22 @@ impl DataFrame {
     /// frame's first action.
     fn pair(&self, other: &Self, node: PlanNode) -> Self {
         let mut out = self.derive(node);
-        if out.invalid.is_none() {
-            out.invalid.clone_from(&other.invalid);
+        out.hold(other);
+        out
+    }
+
+    /// Takes over what `other`, read by this frame's plan, holds: its deferred error and the
+    /// tables it keeps.
+    fn hold(&mut self, other: &Self) {
+        if self.invalid.is_none() {
+            self.invalid.clone_from(&other.invalid);
         }
         // A handle both frames hold (a join of a frame with one derived from it) is kept once.
         for k in &other.keep {
-            if !out.keep.iter().any(|have| Arc::ptr_eq(have, k)) {
-                out.keep.push(Arc::clone(k));
+            if !self.keep.iter().any(|have| Arc::ptr_eq(have, k)) {
+                self.keep.push(Arc::clone(k));
             }
         }
-        out
     }
 
     /// [`Self::intersect`], [`Self::intersect_all`],

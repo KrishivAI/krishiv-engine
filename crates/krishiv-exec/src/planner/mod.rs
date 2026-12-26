@@ -36,6 +36,7 @@ mod explain;
 mod file_table;
 mod finalize;
 mod footer_summary;
+mod ingest_mark;
 mod join;
 mod key_count;
 mod late_fetch;
@@ -72,6 +73,10 @@ pub use build::DefaultPlanner;
 pub(crate) use build::concat_schemas;
 pub use explain::{ExplainNode, FilterGap, FilterGapReason, InputFacts, NodeFacts};
 pub use file_table::FileTable;
+pub use ingest_mark::{
+    INGEST_MARK_OPTION, IngestMark, IngestMarks, MAX_STREAM_ID, check_stream_id,
+    shown as shown_offset,
+};
 pub use key_count::{KeyOptions, KeyOutcome, KeyResult, KeyUnknown};
 pub use metadata_answer::{
     AnswerMode, MetadataAggregate, MetadataAnswer, MetadataQuestion, PartitionFilter, PartitionFold,
@@ -84,7 +89,7 @@ pub use row_level::{
     RowLevelOperation, RowLevelProblem, RowLevelTable, RowLevelWrite, exact_pushdown,
 };
 pub use table::{
-    MemoryTable, MemoryTables, ProviderStatistics, SpilledTable, TableProvider,
+    HeldMark, MemoryTable, MemoryTables, ProviderStatistics, SpilledTable, TableProvider,
     TableProviderResolver,
 };
 pub use table_base::{

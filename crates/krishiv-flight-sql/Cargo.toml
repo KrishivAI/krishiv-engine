@@ -11,6 +11,10 @@ publish = true
 [lints]
 workspace = true
 
+[features]
+# The Rust client of push ingest (`IngestStream`).
+client = ["tonic/channel"]
+
 [dependencies]
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
 krishiv-connect-server = { path = "../krishiv-connect-server", version = "=0.3.0" }
@@ -30,6 +34,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
+krishiv-session = { path = "../krishiv-session", version = "=0.3.0", features = ["delta"] }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "time"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "time"] }
 tonic = { workspace = true, features = ["channel", "server", "router", "codegen"] }

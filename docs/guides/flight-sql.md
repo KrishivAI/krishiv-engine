@@ -123,6 +123,43 @@ cur.adbc_ingest("scratch", arrow_table, temporary=True)  # a table of this sessi
 - The ADBC driver refuses to send a batch over its message limit (16 MiB by default): pass a large table as
   `table.to_reader(max_chunksize=...)`.
 
+## Push streams
+
+A producer that sends rows all the time (a queue consumer, a change feed) keeps one `DoPut` call open instead of one
+load per batch. The server appends the rows to a Delta or Iceberg table that exists, and writes the producer's
+offset in the same table commit. A producer that starts again learns that offset and goes on after it, so no row is
+written twice. Python and Rust have a client that opens the stream again and resends by itself:
+[Push rows into a table](push-ingest.md). Any other client uses Arrow Flight and the messages of
+[`krishiv.ingest.v1`](https://github.com/KrishivAI/krishiv-engine/blob/main/proto/krishiv/ingest/v1/ingest.proto):
+
+1. Send the Arrow schema with an `OpenStream` command: the table, a stream id and `START_NEW` (the stream may be new)
+   or `START_RESUME` (the table must hold an offset of it).
+2. The server answers `Opened` with the last offset the table holds. Continue after it.
+3. Send record batches. The `app_metadata` of each is a `BatchOffsets`: `last` is the offset of its last row, `prev`
+   the `last` of the batch before. A batch the table already held is dropped; a gap or an overlap is
+   `KRISHIV_INGEST_OFFSET`.
+4. The server answers `Committed` after every table commit. Rows after that offset are not in the table yet: keep them.
+5. Close the sending side to commit the rest and end the call.
+
+After any error, open the stream again and go on after `Opened.committed`.
+
+| Limit | Value |
+|---|---|
+| Wait before a commit | 5 s, or the command's `linger_ms` (at least 1,000) |
+| Size that commits without waiting | 128 MiB |
+| Rows held for one commit | 256 MiB; one larger batch is a commit of its own |
+| Open streams | 16 in a session, 256 in the server (`KRISHIV_INGEST_LIMIT`) |
+| Time without a batch | 10 minutes (`KRISHIV_INGEST_IDLE`) |
+| Stream ids in an Iceberg table | 1,000 |
+
+- Every commit adds a table version and at least one file. Use a longer wait where the rows are not needed at once.
+- Streams that are open on one table at the same time share a commit, so ten producers do not add ten versions.
+- One producer at a time uses a stream id. A newer call ends the older one with `KRISHIV_INGEST_FENCED`.
+- `system.ingest_streams` lists the open and recent streams with their offsets, rows and errors.
+- A batch without rows moves the offset on, but it is committed and answered only with the next rows.
+- A server that shuts down commits and answers the rows it has read, then ends the call with `UNAVAILABLE`.
+- The call needs the same access as an `INSERT`; a read-only session is refused.
+
 ## Not supported yet
 
 | What a client does | What happens | Use instead |

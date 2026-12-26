@@ -110,6 +110,7 @@ mod profile_history;
 mod undrop;
 pub use profile_history::{StoredProfile, read_history as read_profile_history};
 mod information_schema;
+mod ingest_streams;
 mod python_sources;
 mod python_udfs;
 mod query_fold;
@@ -201,6 +202,8 @@ pub use session::{RecordBatchStream, Session, SessionBuilder};
 #[cfg(feature = "unstable-ir")]
 pub use session::{SqlOutcome, SqlQuery};
 pub use table_commands::ingest::{IfTableExists, IfTableMissing, IngestTarget};
+pub use table_commands::push_group::PushClock;
+pub use table_commands::push_ingest::{PushIngest, PushStart, PushTarget};
 /// Native Rust scalar UDFs: the [`ScalarUdf`] trait and its boundary types,
 /// for [`Session::register_udf`].
 pub use udfs::SessionFunctions;
