@@ -1,0 +1,518 @@
+{
+ "format_version": 1,
+ "spark_version": "4.1.0",
+ "status": "oracle",
+ "generator": "tests/scripts/gen_streaming_progress_goldens.py",
+ "mode": "local[2], in-memory catalog, session time zone UTC, shuffle partitions 2",
+ "cases": [
+  {
+   "id": "progress-noop",
+   "what": "Every key of the progress of a file source into the noop sink, two batches.",
+   "observed": {
+    "recentProgress": [
+     {
+      "id": "<uuid>",
+      "runId": "<uuid>",
+      "name": "named",
+      "timestamp": "<timestamp>",
+      "batchId": 0,
+      "batchDuration": "<ms>",
+      "numInputRows": 3,
+      "inputRowsPerSecond": "<rate>",
+      "processedRowsPerSecond": "<rate>",
+      "durationMs": {
+       "addBatch": "<ms>",
+       "commitOffsets": "<ms>",
+       "getBatch": "<ms>",
+       "latestOffset": "<ms>",
+       "queryPlanning": "<ms>",
+       "triggerExecution": "<ms>",
+       "walCommit": "<ms>"
+      },
+      "stateOperators": [],
+      "sources": [
+       {
+        "description": "FileStreamSource[file:<dir>/in]",
+        "startOffset": null,
+        "endOffset": {
+         "logOffset": 0
+        },
+        "latestOffset": null,
+        "numInputRows": 3,
+        "inputRowsPerSecond": "<rate>",
+        "processedRowsPerSecond": "<rate>"
+       }
+      ],
+      "sink": {
+       "description": "NoopTable",
+       "numOutputRows": 3
+      }
+     },
+     {
+      "id": "<uuid>",
+      "runId": "<uuid>",
+      "name": "named",
+      "timestamp": "<timestamp>",
+      "batchId": 1,
+      "batchDuration": "<ms>",
+      "numInputRows": 2,
+      "inputRowsPerSecond": "<rate>",
+      "processedRowsPerSecond": "<rate>",
+      "durationMs": {
+       "addBatch": "<ms>",
+       "commitOffsets": "<ms>",
+       "getBatch": "<ms>",
+       "latestOffset": "<ms>",
+       "queryPlanning": "<ms>",
+       "triggerExecution": "<ms>",
+       "walCommit": "<ms>"
+      },
+      "stateOperators": [],
+      "sources": [
+       {
+        "description": "FileStreamSource[file:<dir>/in]",
+        "startOffset": {
+         "logOffset": 0
+        },
+        "endOffset": {
+         "logOffset": 1
+        },
+        "latestOffset": null,
+        "numInputRows": 2,
+        "inputRowsPerSecond": "<rate>",
+        "processedRowsPerSecond": "<rate>"
+       }
+      ],
+      "sink": {
+       "description": "NoopTable",
+       "numOutputRows": 2
+      }
+     }
+    ],
+    "lastProgress_is_last": true
+   }
+  },
+  {
+   "id": "progress-foreach-batch",
+   "what": "Source and sink descriptions and row counts with `foreachBatch`.",
+   "observed": {
+    "recentProgress": [
+     {
+      "id": "<uuid>",
+      "runId": "<uuid>",
+      "name": null,
+      "timestamp": "<timestamp>",
+      "batchId": 0,
+      "batchDuration": "<ms>",
+      "numInputRows": 3,
+      "inputRowsPerSecond": "<rate>",
+      "processedRowsPerSecond": "<rate>",
+      "durationMs": {
+       "addBatch": "<ms>",
+       "commitOffsets": "<ms>",
+       "getBatch": "<ms>",
+       "latestOffset": "<ms>",
+       "queryPlanning": "<ms>",
+       "triggerExecution": "<ms>",
+       "walCommit": "<ms>"
+      },
+      "stateOperators": [],
+      "sources": [
+       {
+        "description": "FileStreamSource[file:<dir>/in]",
+        "startOffset": null,
+        "endOffset": {
+         "logOffset": 0
+        },
+        "latestOffset": null,
+        "numInputRows": 3,
+        "inputRowsPerSecond": "<rate>",
+        "processedRowsPerSecond": "<rate>"
+       }
+      ],
+      "sink": {
+       "description": "ForeachBatchSink",
+       "numOutputRows": -1
+      }
+     },
+     {
+      "id": "<uuid>",
+      "runId": "<uuid>",
+      "name": null,
+      "timestamp": "<timestamp>",
+      "batchId": 1,
+      "batchDuration": "<ms>",
+      "numInputRows": 2,
+      "inputRowsPerSecond": "<rate>",
+      "processedRowsPerSecond": "<rate>",
+      "durationMs": {
+       "addBatch": "<ms>",
+       "commitOffsets": "<ms>",
+       "getBatch": "<ms>",
+       "latestOffset": "<ms>",
+       "queryPlanning": "<ms>",
+       "triggerExecution": "<ms>",
+       "walCommit": "<ms>"
+      },
+      "stateOperators": [],
+      "sources": [
+       {
+        "description": "FileStreamSource[file:<dir>/in]",
+        "startOffset": {
+         "logOffset": 0
+        },
+        "endOffset": {
+         "logOffset": 1
+        },
+        "latestOffset": null,
+        "numInputRows": 2,
+        "inputRowsPerSecond": "<rate>",
+        "processedRowsPerSecond": "<rate>"
+       }
+      ],
+      "sink": {
+       "description": "ForeachBatchSink",
+       "numOutputRows": -1
+      }
+     }
+    ],
+    "lastProgress_is_last": true
+   }
+  },
+  {
+   "id": "progress-memory-aggregate",
+   "what": "An aggregation in complete mode into the memory sink: `stateOperators` and the sink's row count.",
+   "observed": {
+    "recentProgress": [
+     {
+      "id": "<uuid>",
+      "runId": "<uuid>",
+      "name": "agg",
+      "timestamp": "<timestamp>",
+      "batchId": 0,
+      "batchDuration": "<ms>",
+      "numInputRows": 3,
+      "inputRowsPerSecond": "<rate>",
+      "processedRowsPerSecond": "<rate>",
+      "durationMs": {
+       "addBatch": "<ms>",
+       "commitOffsets": "<ms>",
+       "getBatch": "<ms>",
+       "latestOffset": "<ms>",
+       "queryPlanning": "<ms>",
+       "triggerExecution": "<ms>",
+       "walCommit": "<ms>"
+      },
+      "stateOperators": [
+       {
+        "operatorName": "stateStoreSave",
+        "numRowsTotal": 3,
+        "numRowsUpdated": 3,
+        "allUpdatesTimeMs": "<ms>",
+        "numRowsRemoved": 0,
+        "allRemovalsTimeMs": "<ms>",
+        "commitTimeMs": "<ms>",
+        "memoryUsedBytes": "<bytes>",
+        "numRowsDroppedByWatermark": 0,
+        "numShufflePartitions": 2,
+        "numStateStoreInstances": 2,
+        "customMetrics": {
+         "SnapshotLastUploaded.partition_0_default": "<metric>",
+         "SnapshotLastUploaded.partition_1_default": "<metric>",
+         "loadedMapCacheHitCount": "<metric>",
+         "loadedMapCacheMissCount": "<metric>",
+         "stateOnCurrentVersionSizeBytes": "<metric>"
+        }
+       }
+      ],
+      "sources": [
+       {
+        "description": "FileStreamSource[file:<dir>/in]",
+        "startOffset": null,
+        "endOffset": {
+         "logOffset": 0
+        },
+        "latestOffset": null,
+        "numInputRows": 3,
+        "inputRowsPerSecond": "<rate>",
+        "processedRowsPerSecond": "<rate>"
+       }
+      ],
+      "sink": {
+       "description": "MemorySink",
+       "numOutputRows": 3
+      }
+     },
+     {
+      "id": "<uuid>",
+      "runId": "<uuid>",
+      "name": "agg",
+      "timestamp": "<timestamp>",
+      "batchId": 1,
+      "batchDuration": "<ms>",
+      "numInputRows": 2,
+      "inputRowsPerSecond": "<rate>",
+      "processedRowsPerSecond": "<rate>",
+      "durationMs": {
+       "addBatch": "<ms>",
+       "commitOffsets": "<ms>",
+       "getBatch": "<ms>",
+       "latestOffset": "<ms>",
+       "queryPlanning": "<ms>",
+       "triggerExecution": "<ms>",
+       "walCommit": "<ms>"
+      },
+      "stateOperators": [
+       {
+        "operatorName": "stateStoreSave",
+        "numRowsTotal": 5,
+        "numRowsUpdated": 2,
+        "allUpdatesTimeMs": "<ms>",
+        "numRowsRemoved": 0,
+        "allRemovalsTimeMs": "<ms>",
+        "commitTimeMs": "<ms>",
+        "memoryUsedBytes": "<bytes>",
+        "numRowsDroppedByWatermark": 0,
+        "numShufflePartitions": 2,
+        "numStateStoreInstances": 2,
+        "customMetrics": {
+         "SnapshotLastUploaded.partition_0_default": "<metric>",
+         "SnapshotLastUploaded.partition_1_default": "<metric>",
+         "loadedMapCacheHitCount": "<metric>",
+         "loadedMapCacheMissCount": "<metric>",
+         "stateOnCurrentVersionSizeBytes": "<metric>"
+        }
+       }
+      ],
+      "sources": [
+       {
+        "description": "FileStreamSource[file:<dir>/in]",
+        "startOffset": {
+         "logOffset": 0
+        },
+        "endOffset": {
+         "logOffset": 1
+        },
+        "latestOffset": null,
+        "numInputRows": 2,
+        "inputRowsPerSecond": "<rate>",
+        "processedRowsPerSecond": "<rate>"
+       }
+      ],
+      "sink": {
+       "description": "MemorySink",
+       "numOutputRows": 5
+      }
+     }
+    ],
+    "lastProgress_is_last": true
+   }
+  },
+  {
+   "id": "progress-before-first-batch",
+   "what": "`lastProgress` and `recentProgress` of a query that has not run a batch yet.",
+   "observed": {
+    "lastProgress": {
+     "id": "<uuid>",
+     "runId": "<uuid>",
+     "name": null,
+     "timestamp": "<timestamp>",
+     "batchId": 0,
+     "batchDuration": "<ms>",
+     "numInputRows": 0,
+     "inputRowsPerSecond": "<rate>",
+     "processedRowsPerSecond": "<rate>",
+     "durationMs": {
+      "latestOffset": "<ms>",
+      "triggerExecution": "<ms>"
+     },
+     "stateOperators": [],
+     "sources": [
+      {
+       "description": "FileStreamSource[file:<dir>/in]",
+       "startOffset": null,
+       "endOffset": null,
+       "latestOffset": null,
+       "numInputRows": 0,
+       "inputRowsPerSecond": "<rate>",
+       "processedRowsPerSecond": "<rate>"
+      }
+     ],
+     "sink": {
+      "description": "NoopTable",
+      "numOutputRows": -1
+     }
+    },
+    "recentProgress": [
+     {
+      "id": "<uuid>",
+      "runId": "<uuid>",
+      "name": null,
+      "timestamp": "<timestamp>",
+      "batchId": 0,
+      "batchDuration": "<ms>",
+      "numInputRows": 0,
+      "inputRowsPerSecond": "<rate>",
+      "processedRowsPerSecond": "<rate>",
+      "durationMs": {
+       "latestOffset": "<ms>",
+       "triggerExecution": "<ms>"
+      },
+      "stateOperators": [],
+      "sources": [
+       {
+        "description": "FileStreamSource[file:<dir>/in]",
+        "startOffset": null,
+        "endOffset": null,
+        "latestOffset": null,
+        "numInputRows": 0,
+        "inputRowsPerSecond": "<rate>",
+        "processedRowsPerSecond": "<rate>"
+       }
+      ],
+      "sink": {
+       "description": "NoopTable",
+       "numOutputRows": -1
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "events-available-now",
+   "what": "Order and fields of the listener events of a named two-batch run that ends by itself.",
+   "observed": {
+    "terminated_delivered": true,
+    "events": [
+     {
+      "event": "QueryStartedEvent",
+      "id": "<uuid>",
+      "runId": "<uuid>",
+      "name": "named",
+      "timestamp": "<timestamp>",
+      "jobTags": []
+     },
+     {
+      "event": "QueryProgressEvent",
+      "batchId": 0,
+      "numInputRows": 3
+     },
+     {
+      "event": "QueryProgressEvent",
+      "batchId": 1,
+      "numInputRows": 2
+     },
+     {
+      "event": "QueryTerminatedEvent",
+      "id": "<uuid>",
+      "runId": "<uuid>",
+      "exception": null,
+      "errorClassOnException": null
+     }
+    ]
+   }
+  },
+  {
+   "id": "events-idle-then-stop",
+   "what": "A processing-time query with one file: the events up to the first idle event, then `stop()`.",
+   "observed": {
+    "events": [
+     {
+      "event": "QueryStartedEvent",
+      "id": "<uuid>",
+      "runId": "<uuid>",
+      "name": null,
+      "timestamp": "<timestamp>",
+      "jobTags": []
+     },
+     {
+      "event": "QueryProgressEvent",
+      "batchId": 0,
+      "numInputRows": 1
+     },
+     {
+      "event": "QueryIdleEvent",
+      "id": "<uuid>",
+      "runId": "<uuid>",
+      "timestamp": "<timestamp>"
+     },
+     {
+      "event": "QueryTerminatedEvent",
+      "id": "<uuid>",
+      "runId": "<uuid>",
+      "exception": null,
+      "errorClassOnException": null
+     }
+    ],
+    "terminated_delivered": true
+   }
+  },
+  {
+   "id": "events-failed-query",
+   "what": "The events of a query whose batch function raises.",
+   "observed": {
+    "awaitTermination": "StreamingQueryException",
+    "terminated_delivered": true,
+    "events": [
+     {
+      "event": "QueryStartedEvent",
+      "id": "<uuid>",
+      "runId": "<uuid>",
+      "name": null,
+      "timestamp": "<timestamp>",
+      "jobTags": []
+     },
+     {
+      "event": "QueryTerminatedEvent",
+      "id": "<uuid>",
+      "runId": "<uuid>",
+      "exception": "py4j.Py4JException: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):",
+      "errorClassOnException": "FOREACH_BATCH_USER_FUNCTION_ERROR"
+     }
+    ]
+   }
+  },
+  {
+   "id": "events-throwing-listener",
+   "what": "A listener that raises in started and progress: the query's outcome and what the listener still receives.",
+   "observed": {
+    "rows": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "query_exception": null,
+    "terminated_delivered": true,
+    "events": [
+     {
+      "event": "QueryStartedEvent",
+      "id": "<uuid>",
+      "runId": "<uuid>",
+      "name": null,
+      "timestamp": "<timestamp>",
+      "jobTags": []
+     },
+     {
+      "event": "QueryProgressEvent",
+      "batchId": 0,
+      "numInputRows": 3
+     },
+     {
+      "event": "QueryProgressEvent",
+      "batchId": 1,
+      "numInputRows": 2
+     },
+     {
+      "event": "QueryTerminatedEvent",
+      "id": "<uuid>",
+      "runId": "<uuid>",
+      "exception": null,
+      "errorClassOnException": null
+     }
+    ]
+   }
+  }
+ ]
+}
