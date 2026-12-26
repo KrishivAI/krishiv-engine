@@ -181,6 +181,9 @@ pub struct TtlState {
     /// Per key group, the time through which its index is swept. The stored value may be older (an
     /// epoch that removes nothing writes nothing): that only widens the next scan.
     swept: Vec<i64>,
+    /// The committed epoch [`TtlState::open`] rebuilt the index at. The rebuilt keys are not
+    /// readable until a later epoch commits, so no sweep moves its bound past them before that.
+    reindexed_at: Option<EpochId>,
 }
 
 impl TtlState {
@@ -215,6 +218,7 @@ impl TtlState {
             ttl,
             swept: vec![NEVER; groups.len()],
             groups,
+            reindexed_at: None,
         };
         let owned = state.key_groups()?;
         let keys: Vec<Bytes> = owned.iter().map(|&g| encode_key(g, &[NOTE])).collect();
@@ -236,6 +240,7 @@ impl TtlState {
                     if let Some(new) = ttl {
                         reindex(handle, group, new.clock == clock, at).await?;
                         handle.delete(encode_key(group, &[NOTE]));
+                        state.reindexed_at = Some(at);
                     }
                 }
                 Some(_) => return Err(corrupt("a TTL note has an unknown kind")),
@@ -355,6 +360,8 @@ impl TtlState {
 
     /// Removes every committed entry that has expired at `now_us` and returns how many
     /// (`numValuesRemovedDueToTTLExpiry`). Runs at the epoch's barrier, before the epoch's writes.
+    /// `at` is the last committed epoch. After a start that rebuilt the index it removes nothing
+    /// until the rebuilt index is committed; the read filter hides the expired values meanwhile.
     ///
     /// # Errors
     /// What the handle's reads and flushes return, or `CANNOT_LOAD_STATE_STORE.UNCATEGORIZED` for
@@ -365,7 +372,7 @@ impl TtlState {
         now_us: i64,
         at: EpochId,
     ) -> Result<u64, KrishivError> {
-        if self.ttl.is_none() {
+        if self.ttl.is_none() || self.reindexed_at == Some(at) {
             return Ok(0);
         }
         let mut removed = 0;
