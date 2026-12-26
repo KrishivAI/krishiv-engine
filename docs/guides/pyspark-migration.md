@@ -11,14 +11,15 @@ DataFrames and `pyspark.sql.functions`-style functions behave as in Spark. This 
 The tables below are generated from the compatibility data, so they cannot drift from it.
 
 Krishiv needs Python 3.11 or newer, the floor of the Spark 4.3 Python client; the examples here run on 3.11 to 3.14.
+A job that moves to the embedded `krishiv` API removes every `import pyspark` and `from pyspark...` import: its examples import `krishiv` and `krishiv.sql` instead. A Spark Connect client (`krishiv.start_local()`, see the embedded Connect guide) keeps its `pyspark-client` imports. An error that names `pyspark` in an embedded job means the code still imports PySpark; the error comes from that package, not from Krishiv.
 
 ## Step 1: install and switch the session
 
 ```bash
-pip install "krishiv[pyarrow]"
+pip install krishiv
 ```
 
-`collect()` and `toArrow()` return Arrow data, so the `pyarrow` extra is needed for them.
+`collect()` and `toArrow()` return Arrow data; pyarrow is installed with the package.
 
 ```python
 import krishiv
@@ -32,7 +33,7 @@ assert [tuple(r) for r in out.collect()] == [("east", 15.5), ("west", 20.0)]
 
 ## Step 2: find the functions your code calls
 
-Search your project for the function names in the tables below. The `krishiv check-compat` scanner that automates this is not part of 0.2.0 (see [check-compat](check-compat.md)).
+Search your project for the function names in the tables below. The `krishiv check-compat` scanner that automates this (see [check-compat](check-compat.md)).
 
 ## Spark functions Krishiv does not run yet (8)
 
@@ -146,7 +147,7 @@ Each row links to the full description in [known differences](../concepts/known-
 ## Where it runs
 
 Krishiv has three deployment modes: embedded (in your Python process, as above), single-node and distributed.
-Single-node, one `krishiv server` process that PySpark and other clients reach over Spark Connect, is in development: 0.2 has the server's web UI and admin API, not Spark Connect. See [Deployment](deploy.md).
+Single-node, one `krishiv server` process that PySpark and other clients reach over Spark Connect, is in development: 0.2 has the server's web UI and admin API, not Spark Connect. See [Deployment](../deploy/index.md).
 
 ## Step 3: check the result
 

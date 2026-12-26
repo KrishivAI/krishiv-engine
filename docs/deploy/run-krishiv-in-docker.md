@@ -25,7 +25,7 @@ only when a release is tagged.
 
 The entry point is `krishiv container-entrypoint` (`docker-entrypoint.sh` in 0.3.0) and the default command is `server`, so `docker run IMAGE` starts the server.
 Any other command passes through to `krishiv`: `docker run --rm IMAGE sql -e "SELECT 1"` runs the SQL command line (see
-[Run SQL from the command line](run-sql-from-the-command-line.md)). The process runs as a non-root user (uid and gid
+[Run SQL from the command line](../guides/run-sql-from-the-command-line.md)). The process runs as a non-root user (uid and gid
 `10001`) with `/var/lib/krishiv` as its working directory.
 
 From the release after 0.3.0 the entry point and the health check (`krishiv health`) are part of the binary, and the
@@ -82,7 +82,7 @@ docker run --rm --name krishiv \
 ```
 
 A static service token must carry an expiry date. Token roles, OIDC, client certificates and path confinement are in
-[Securing a single-node server](single-node-server-security.md) and [Deployment](deploy.md#authentication-roles-and-tls).
+[Securing a single-node server](single-node-server-security.md) and [Deployment](index.md#authentication-roles-and-tls).
 
 Every `--conf KEY=VALUE` is an engine setting; the keys are in the [configuration reference](../reference/config/index.md).
 `--conf` is repeatable.
@@ -103,7 +103,7 @@ Every `--conf KEY=VALUE` is an engine setting; the keys are in the [configuratio
 
 With no `krishiv.memory.limit`, the server's pool is 80% of the container's memory limit (`docker run --memory 4g` gives
 about 3.2 GiB; a smaller container keeps more outside the pool, so `--memory 2g` gives about 1.39 GiB and `--memory 1g` 512 MiB), and operators spill to disk past it. Set a memory limit on the container; without one the pool is sized
-from the host's memory. See [the memory limit in a container](deploy.md#the-memory-limit-in-a-container).
+from the host's memory. See [the memory limit in a container](index.md#the-memory-limit-in-a-container).
 
 ## Volumes
 
@@ -166,9 +166,9 @@ With a certificate that your system does not trust (a self-signed one), point gR
 
 `DataFrame.show()` is served from 0.3.1; on 0.3.0 use `collect()` or `toPandas()`.
 
-JDBC and ADBC clients connect to the same port with the Flight SQL driver; see [Arrow Flight SQL](flight-sql.md).
+JDBC and ADBC clients connect to the same port with the Flight SQL driver; see [Arrow Flight SQL](../guides/flight-sql.md).
 
 ## Related
 
 - [Local lakehouse with docker compose](local-lakehouse-docker-compose.md): the image, MinIO and a notebook together.
-- [Deployment](deploy.md) and [Securing a single-node server](single-node-server-security.md).
+- [Deployment](index.md) and [Securing a single-node server](single-node-server-security.md).

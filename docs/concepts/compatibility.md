@@ -17,7 +17,7 @@ Status per surface. Anything not listed here is unknown and not supported.
 | JSON | supported |  |
 | Text | supported |  |
 | Avro | supported |  |
-| ORC | not yet |  |
+| ORC | not yet on 0.3.2; reads on main | On 0.3.2 reads are refused. On main, `read.orc`, `format("orc")` and ``orc.`path` `` read. |
 | Writing ORC (`df.write.orc`, `format("orc").save`) | not yet | Fails with KRISHIV_UNSUPPORTED_FEATURE; `df.write.orc` does not exist. |
 
 ## Lakehouse tables
@@ -33,9 +33,9 @@ Status per surface. Anything not listed here is unknown and not supported.
 
 | Surface | Status | Notes |
 | --- | --- | --- |
-| Python (PySpark names: 552 functions, 287 session, DataFrame, column, reader, writer and catalog methods) | partial | Has 505 of 552 functions and 238 of 287 methods by name, checked against PySpark 4.3.0 in CI. |
-| Rust (typed builders; every SQL function is also reachable through SQL text) | partial | Has 151 of 287 PySpark method names and 19 typed function builders. |
-| JavaScript and TypeScript | partial | Has 30 of 287 PySpark method names and 11 typed function builders; SQL text reaches every SQL function. |
+| Python (PySpark names: 552 functions, 287 session, DataFrame, column, reader, writer and catalog methods) | partial | Has 514 of 552 functions and 241 of 287 methods by name, checked against PySpark 4.3.0 in CI. |
+| Rust (typed builders; every SQL function is also reachable through SQL text) | partial | Has 212 of 287 PySpark method names and 513 of 552 typed function builders. |
+| JavaScript and TypeScript | partial | Has 30 of 287 PySpark method names and 501 of 552 typed function builders; SQL text reaches every SQL function. |
 
 ## Not covered
 
@@ -46,7 +46,7 @@ Status per surface. Anything not listed here is unknown and not supported.
 | `pyspark.ml` and MLlib | not yet | Not provided. |
 | `spark-submit` and cluster managers (`master('yarn')`, `spark.executor.*` keys) | not yet | Not provided; a script runs in-process. |
 | Spark Streaming and Structured Streaming APIs in Python | not yet | Not provided. |
-| XML file source (`format('xml')`) | not yet | Fails with DATA_SOURCE_NOT_FOUND: xml. |
+| XML file source (`format('xml')`) | not yet on 0.3.2; yes on main | 0.3.2 fails with DATA_SOURCE_NOT_FOUND: xml. Main reads and writes XML files. |
 | JDBC data source and Hive support | not yet | Not provided. |
 
 ## Object stores
@@ -64,7 +64,7 @@ Status per surface. Anything not listed here is unknown and not supported.
 | Queries (SELECT, joins, aggregates, window functions, set operations, CTEs) | partial | Measured by the Spark golden suite below. |
 | Subqueries (scalar, IN, EXISTS, correlated) | partial | Common shapes are supported; remaining gaps appear as failures in the golden suite. |
 | DDL and DML (CREATE/INSERT/DELETE on file-backed tables and views) | partial | Statements the golden suite covers are counted in its pass rates. |
-| `bucketBy` on writes | not yet | Fails with a clear unsupported-feature error. |
+| `bucketBy` on writes | partial | `saveAsTable` creates and writes a bucketed table on main (buckets, sort columns, `CLUSTERED BY` in `SHOW CREATE TABLE`). `save` and `insertInto` of a bucketed writer are refused, as in Spark. |
 | DataFrameWriterV2 (`writeTo`) | partial | `create`, `append` and `partitionedBy` on columns work, from a Python session and from Spark Connect clients. `replace` and `createOrReplace` replace a Delta table in place and are refused for a table of another format; `overwrite(condition)` and `overwritePartitions` always fail with KRISHIV_UNSUPPORTED_FEATURE; `clusterBy` fails when the write runs. |
 | Spark version | partial | `krishiv server` gives each Spark Connect session the behaviour of the Spark release its client declares (`--spark-profile auto`, the default: a PySpark 3.5 client gets Spark 3.5 behaviour, ANSI mode off), or one release for every session (`--spark-profile 3.5` to `4.3`, also `krishiv.connect.sparkProfile`). Embedded sessions choose one with `SessionBuilder::profile`. Differences between releases are covered where the goldens show them, the ANSI default first. |
 

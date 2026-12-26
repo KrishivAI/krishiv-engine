@@ -4,7 +4,7 @@ description: "Read Apache Iceberg tables through a declared REST catalog: what i
 
 # Apache Iceberg tables
 
-**Source: yes. Sink: no.** Batch only. **Artifacts:** the Docker image, the `krishiv` release binary, and the Python wheel from 0.3.1 (the 0.3.0 wheel does not have it).
+**Source: yes. Sink: yes, on a catalog declared with `option.write = true`** (appends, whole-table overwrites, `DELETE` and `UPDATE`). Batch only. **Artifacts:** the Docker image, the `krishiv` release binary, and the Python wheel from 0.3.1 (the 0.3.0 wheel does not have it).
 
 An Iceberg table is read through a [declared REST catalog](iceberg-rest-catalog.md): there is no `read.format("iceberg").load(path)` on a
 metadata file. Point a declared catalog at an Iceberg REST catalog you run, then:
@@ -32,4 +32,4 @@ spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").s
 come from the [object store](object-stores.md) settings (`storage = allowed-prefixes`), or are the ones the catalog
 returns (`storage = vended`).
 
-**Limits.** To write an Iceberg table use Spark, or write Delta or Parquet from Krishiv.
+**Limits.** Partition overwrite, `REPLACE WHERE` and `CREATE TABLE` on Iceberg are refused (use Spark for them, or write Delta or Parquet from Krishiv).

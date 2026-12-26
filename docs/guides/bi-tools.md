@@ -9,7 +9,7 @@ driver can browse its catalog and run SQL. This page sets up two of them: DBeave
 JDBC driver, and Apache Superset, through the `flightsql-dbapi` SQLAlchemy dialect. Both were run against a
 `krishiv server` built with the `flight-sql` feature; the harnesses are named under each tool.
 
-Start the server with a token (see [Securing a single-node server](single-node-server-security.md)); the examples use
+Start the server with a token (see [Securing a single-node server](../deploy/single-node-server-security.md)); the examples use
 `localhost:15002` and a token `<token>`.
 
 ## DBeaver

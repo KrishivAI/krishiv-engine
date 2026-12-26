@@ -39,8 +39,8 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 | Artifact | Delta | Iceberg | Iceberg REST catalogs | Cloud stores | Flight SQL |
 |---|---|---|---|---|---|
 | Python wheel (`pip install krishiv`) | yes | yes, from 0.3.1 (0.3.0: no) | yes, from 0.3.1, declared on the session builder | yes | no |
-| `krishiv` release binary (0.3.0) | yes | yes | yes | yes | yes |
+| `krishiv` release binary (0.3.2) | yes | yes | yes | yes | yes |
 | Docker image | yes | yes | yes | yes | yes |
 
-The 0.3.0 release binary is built with `server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest` (no `oidc`, no Kafka). A build without a feature refuses its tables (`DATA_SOURCE_NOT_FOUND` for Delta). Building the `krishiv` binary from source with the
+The 0.3.2 release binary is built with `server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest` (no `oidc`, no Kafka). A build without a feature refuses its tables (`DATA_SOURCE_NOT_FOUND` for Delta). Building the `krishiv` binary from source with the
 `delta`, `iceberg`, `catalog-iceberg-rest`, `cloud` and `flight-sql` features gives the Docker image's set.

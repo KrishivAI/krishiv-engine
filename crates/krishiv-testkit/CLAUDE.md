@@ -39,6 +39,9 @@ layer has one), and the fixtures `cast-timestamp-differential`, `dst-transitions
 (type, nullability or analysis error class vs Spark, both ANSI modes); failures are listed with reasons in
 `tests/fixtures/analysis/registry-matrix/`, one file per function name (`KRISHIV_UPDATE_MANIFEST=1` rewrites
 only the changed files).
+`fn_census` counts each (function, argument, type) probe per Spark release as works, refused, gap or not implemented:
+`tests/fixtures/analysis/fn-census/` (tables, `reasons.json`) and the generated `docs/reference/sql/coverage.md`
+(`KRISHIV_UPDATE_MANIFEST=1` rewrites). Both tests share `tests/analyze_case/`.
 The generic `FileFormat` conformance suite (`file_format`, P2-T117: 13 checks over a `FormatFixture`,
 `file_format_conformance!(name, fixture)`) and its `MockFormat`; every format crate instantiates it, directly and
 through the executor (`file_format::drive::ThroughExecutor`, P2-T117b). `file_format::parquet::ParquetFixture`

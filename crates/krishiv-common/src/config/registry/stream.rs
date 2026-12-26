@@ -64,7 +64,7 @@ pub static EXPERIMENTAL_UNALIGNED_CHECKPOINTS: ConfigEntry = ConfigEntry {
     key: "krishiv.experimental.unalignedCheckpoints",
     value_type: ValueType::Bool,
     default: Some(ConfigValue::Bool(false)),
-    doc: "Experimental: allow unaligned checkpoints under sustained backpressure.",
+    doc: "Experimental, no effect yet: allow unaligned checkpoints under sustained backpressure.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.1.0",
@@ -134,7 +134,7 @@ pub static STREAM_MIN_EPOCHS_TO_RETAIN: ConfigEntry = per_query(
     // ("minBatchesToRetain has to be positive"); so does the coordinator (S2 R16 (b)).
     ValueType::Int32 { min: i32::MIN },
     Some(ConfigValue::Int(100)),
-    "How many of its newest usable checkpoints a streaming query keeps; older ones and the state \
+    "No effect yet. How many of its newest usable checkpoints a streaming query keeps; older ones and the state \
      only they name are deleted. A query that may fall back to an older checkpoint \
      (`krishiv.stream.recovery.onCorruptCheckpoint` = `previous`) needs at least 2. A value below 1 is \
      accepted when set and refused when the query starts, as in Spark.",
@@ -198,7 +198,7 @@ pub static STREAM_RECOVERY_CLOSE_TIMEOUT: ConfigEntry = per_query(
     "krishiv.stream.recovery.closeTimeout",
     ValueType::Duration,
     Some(ConfigValue::Duration(Duration::from_secs(10))),
-    "How long a streaming query that fails before its first checkpoint waits for each task to \
+    "No effect yet. How long a streaming query that fails before its first checkpoint waits for each task to \
      close its state before it deletes the state the attempt wrote. A task that does not close in \
      time keeps its state until a later checkpoint cleans it up. Counted inside the recovery time \
      of a retry.",

@@ -33,7 +33,7 @@ warehouse directory and run `dbt build` again. Keep the data that dbt does not r
 somewhere else.
 
 dbt creates schemas and tables: on a server with authentication, its user needs the `admin` role or the grants for that
-(see [Access control](access-control.md)).
+(see [Access control](../deploy/access-control.md)).
 Tables replaced in place, which Delta table models and snapshots need, are newer than release 0.3.1.
 
 ## The dbt-krishiv adapter
@@ -125,7 +125,7 @@ refuses.
 | a contract with a `check` constraint on a Delta model | `ADD CONSTRAINT` is refused | a dbt test |
 | `incremental_strategy: insert_overwrite` without `partition_by`, where the model reads its own table (`{{ this }}`) | the overwrite is refused | add `partition_by`, or `file_format: delta` with `merge` |
 | `dbt clone` | `SHALLOW CLONE` is refused | `dbt run` in the other schema |
-| `grants` | not supported | [`GRANT` statements](access-control.md) outside dbt |
+| `grants` | not supported | [`GRANT` statements](../deploy/access-control.md) outside dbt |
 | `incremental_strategy: merge`, and snapshots, on Parquet | refused by dbt-spark | `file_format: delta` |
 | a seed whose rows are longer than about 1,000 bytes, with `dbt-krishiv` | refused: the statement is over 1 MB | raise `krishiv.flightSql.maxStatementBytes` on the server |
 
