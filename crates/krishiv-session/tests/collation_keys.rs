@@ -508,17 +508,17 @@ fn icu_collations_stay_refused_in_every_key_position() {
     }
 }
 
-/// The refusal names the missing feature (R1-D-8: the Python wheel has no `collations-icu`).
+/// The refusal says that this build has no ICU collations (R1-D-8: the Python wheel has none).
 #[cfg(not(feature = "collations-icu"))]
 #[test]
-fn icu_refusals_name_the_missing_feature() {
+fn icu_refusals_of_sort_keys_name_the_build() {
     let s = Session::new().unwrap();
     for sql in [
         "SELECT c FROM (SELECT 'a' COLLATE unicode_ci AS c) ORDER BY c",
         "SELECT upper('a' COLLATE de)",
     ] {
         let msg = rows_in(&s, sql).unwrap_err().to_string();
-        assert!(msg.contains("collations-icu"), "{sql}: {msg}");
+        assert!(msg.contains("no ICU collations"), "{sql}: {msg}");
     }
     // A non-ICU refusal does not mention it.
     let msg = rows_in(
@@ -526,7 +526,7 @@ fn icu_refusals_name_the_missing_feature() {
         "SELECT mode(c) FROM (SELECT 'a' COLLATE utf8_lcase AS c)",
     );
     if let Err(e) = msg {
-        assert!(!e.to_string().contains("collations-icu"));
+        assert!(!e.to_string().contains("no ICU collations"));
     }
 }
 
