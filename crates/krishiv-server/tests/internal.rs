@@ -174,10 +174,16 @@ impl UiSource for Fake {
                      "source_lag": 1200, "watermark_lag_ms": 350, "input_rows_per_sec": 5400.5,
                      "epoch_latency_ms": 80, "checkpoint_duration_ms": 40, "checkpoint_size_bytes": 2048,
                      "backpressure_ratio": 0.25, "state_size_bytes": 4096, "late_rows_dropped": 3,
-                     "internal_note": "hunter2"},
+                     "freshness_ms": 2500, "backfill_ratio": 0.62,
+                     "state_hint": "agg: state is 120 times the size of the result",
+                     "pipeline": "etl", "internal_note": "hunter2"},
                     {"stream_id": "st-new", "name": null, "principal": "ann", "state": "failed",
                      "started_at": 30, "delivery_guarantee": "exactly_once", "late_rows_dropped": 0,
-                     "error": "source gone"}
+                     "error": "source gone", "error_class": "SOURCE_GONE"},
+                    // Named like another stream's id: the name wins a lookup.
+                    {"stream_id": "st-shadow", "name": "st-old", "principal": "ann", "state": "stopped",
+                     "started_at": 5, "delivery_guarantee": "at_least_once", "late_rows_dropped": 0,
+                     "error": "<b>bold</b>"}
                 ])),
                 // `SystemTable` is non-exhaustive: a table added later has no rows here.
                 _ => Vec::new(),
@@ -327,6 +333,7 @@ async fn every_internal_endpoint_needs_the_token() {
         "/api/internal/groups",
         "/api/internal/advice",
         "/api/internal/streams",
+        "/api/internal/streams/orders",
         "/api/internal/udf-workers",
     ] {
         let (status, _, body) = request(addr, "GET", path, false).await;
@@ -1226,12 +1233,54 @@ async fn the_streams_page_lists_running_streams_first_with_only_allowlisted_colu
         .iter()
         .map(|s| s["stream_id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["st-live", "st-new", "st-old"]);
+    assert_eq!(ids, ["st-live", "st-new", "st-old", "st-shadow"]);
     assert_eq!(page["truncated"], false);
     let live = &page["streams"][0];
     assert_eq!(live["watermark_lag_ms"], 350);
     assert_eq!(live["backpressure_ratio"], 0.25);
     assert_eq!(live["late_rows_dropped"], 3);
+    assert_eq!(live["freshness_ms"], 2500);
+    assert_eq!(live["backfill_ratio"], 0.62);
+    assert_eq!(
+        live["state_hint"],
+        "agg: state is 120 times the size of the result"
+    );
     assert!(live.get("internal_note").is_none(), "{live}");
     assert_eq!(page["streams"][1]["error"], "source gone");
+    assert_eq!(page["streams"][1]["error_class"], "SOURCE_GONE");
+}
+
+#[tokio::test]
+async fn a_stream_is_found_by_id_first_then_by_name_with_only_allowlisted_columns() {
+    let (addr, _) = start(false).await;
+    let live = get(addr, "/api/internal/streams/orders").await;
+    assert_eq!(live["stream_id"], "st-live");
+    assert_eq!(live["pipeline"], "etl");
+    assert_eq!(live["watermark_lag_ms"], 350);
+    assert!(live.get("internal_note").is_none(), "{live}");
+    assert_eq!(get(addr, "/api/internal/streams/st-live").await, live);
+    // A stream without a name is reached by its id; no pipeline column reads as null.
+    let unnamed = get(addr, "/api/internal/streams/st-new").await;
+    assert_eq!(unnamed["error"], "source gone");
+    assert_eq!(unnamed["pipeline"], Value::Null);
+    // `st-old` is both a stream's id and another stream's name: the id wins, and the other is reached by its own.
+    let old = get(addr, "/api/internal/streams/st-old").await;
+    assert_eq!(old["stream_id"], "st-old");
+    let shadow = get(addr, "/api/internal/streams/st-shadow").await;
+    assert_eq!(shadow["name"], "st-old");
+    assert_eq!(
+        get(addr, "/api/internal/streams/clicks").await["stream_id"],
+        "st-old"
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_stream_answers_404_with_the_query_lookups_class() {
+    let (addr, _) = start(false).await;
+    let (status, _, body) = request(addr, "GET", "/api/internal/streams/nope", true).await;
+    assert_eq!(status, 404);
+    assert_eq!(body["error"], "no_such_query");
+    let (status, _, query) = request(addr, "GET", "/api/internal/queries/nope", true).await;
+    assert_eq!(status, 404);
+    assert_eq!(query["error"], body["error"]);
 }

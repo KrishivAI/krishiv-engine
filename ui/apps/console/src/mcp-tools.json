@@ -1,0 +1,118 @@
+{
+  "source": "The tools krishiv mcp registers; krishiv-mcp/tests/console_tools.rs checks them against the server. `data` is false, true or the argument that makes the tool return rows; `switch` is null or the setting that turns the tool on. Generated from vocabulary.json once MCP-E1 lands.",
+  "tools": [
+    {
+      "name": "server_status",
+      "class": "read",
+      "data": false,
+      "switch": null,
+      "server": "both",
+      "description": "Report this server's name, version and pinned MCP revision."
+    },
+    {
+      "name": "list_catalogs",
+      "class": "read",
+      "data": false,
+      "switch": null,
+      "server": "both",
+      "description": "List the catalogs."
+    },
+    {
+      "name": "list_tables",
+      "class": "read",
+      "data": false,
+      "switch": null,
+      "server": "both",
+      "description": "List the tables of a namespace (default: the current one)."
+    },
+    {
+      "name": "search_tables",
+      "class": "read",
+      "data": false,
+      "switch": null,
+      "server": "both",
+      "description": "Find tables whose name matches a pattern (`*` matches any text)."
+    },
+    {
+      "name": "describe_table",
+      "class": "read",
+      "data": "sample_rows",
+      "switch": null,
+      "server": "both",
+      "description": "Describe a table's columns and show a few sample rows."
+    },
+    {
+      "name": "run_query",
+      "class": "read",
+      "data": true,
+      "switch": null,
+      "server": "both",
+      "description": "Run one read-only SQL statement. Rows, bytes and seconds are capped; a query estimated to scan a lot is not run unless `allow_heavy` is true."
+    },
+    {
+      "name": "explain",
+      "class": "read",
+      "data": false,
+      "switch": null,
+      "server": "both",
+      "description": "Show the plan of a read-only SQL statement without running it."
+    },
+    {
+      "name": "explain_analyze",
+      "class": "read",
+      "data": true,
+      "switch": null,
+      "server": "both",
+      "description": "Run a read-only SQL statement and show its plan with row counts and timings per operator. Subject to the same caps and scan gate as run_query."
+    },
+    {
+      "name": "query_history",
+      "class": "read",
+      "data": false,
+      "switch": null,
+      "server": "both",
+      "description": "List the most recent queries this server ran: id, milliseconds, ok or error, statement."
+    },
+    {
+      "name": "get_query_profile",
+      "class": "read",
+      "data": true,
+      "switch": null,
+      "server": "both",
+      "description": "Profile a query this server ran earlier (an id from query_history or a run_query result): the plan with row counts and timings per operator. The statement is run again under the same caps and scan gate."
+    },
+    {
+      "name": "sql_reference",
+      "class": "read",
+      "data": false,
+      "switch": null,
+      "server": "both",
+      "description": "Find SQL functions by name pattern, or list all functions."
+    },
+    {
+      "name": "stream_status",
+      "class": "read",
+      "data": false,
+      "switch": null,
+      "server": "both",
+      "description": "Show the streaming queries of the runtime this server runs in: state, delivery guarantee, lag and errors. With no dataset, the newest 200. Empty with a status when the server has no runtime."
+    },
+    {
+      "name": "mv_status",
+      "class": "read",
+      "data": false,
+      "switch": null,
+      "server": "both",
+      "description": "Show the materialized views of the runtime this server runs in. Empty with a status when the server has no runtime."
+    }
+  ],
+  "limits": {
+    "max_rows": 1000,
+    "max_bytes": 200000,
+    "max_cell_chars": 500,
+    "max_seconds": 30,
+    "heavy_scan_bytes": 1073741824,
+    "running": 1,
+    "queued": 4
+  }
+}

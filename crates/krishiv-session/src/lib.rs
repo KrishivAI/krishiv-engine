@@ -152,7 +152,7 @@ pub use admission::{AdmissionController, Permit, QueryRequest, Unlimited};
 pub use analyze::{Analysis, AnalysisWarning, OutputColumn};
 pub use config_defaults::{ConfigListing, ConfigSource};
 pub use sessions::Transport;
-pub use streams::{DeliveryGuarantee, StreamInfo, StreamRegistry, StreamState};
+pub use streams::{DeliveryGuarantee, StateSample, StreamInfo, StreamRegistry, StreamState};
 pub use system::{capabilities, register_build_features, register_surface};
 
 pub mod agent;

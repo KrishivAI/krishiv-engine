@@ -1,5 +1,6 @@
-// The embedded view (P3-T071): `?embed=1&exp=..&sig=..[&session=..][&theme=..]` on `/queries/{id}/profile`. The
-// signed link is the only credential (one query, of the session it names if any, read-only, bounded life); the
+// The embedded view (P3-T071, T056): `?embed=1&exp=..&sig=..[&session=..][&theme=..]` on `/queries/{id}/profile`,
+// `?embed=1&exp=..&sig=..[&pipeline=..][&theme=..]` on `/streams/{stream_id}`. The signed link is the only credential (one
+// query, of the session it names if any; one stream; or the streams of one pipeline; read-only, bounded life); the
 // page keeps no session. An embedding console may theme it with a `theme` parameter or a `postMessage` from an
 // allowed origin; both pass `validateTheme`, which
 // mirrors krishiv-server's `embed::validate_theme`: colours, font names and radii only, never a URL or CSS text.
@@ -52,7 +53,7 @@ export function applyTheme(theme: Theme, root: HTMLElement = document.documentEl
   for (const [name, value] of Object.entries(theme.tokens)) root.style.setProperty(`--k-${name}`, value);
 }
 
-export type EmbedLink = { exp: string; sig: string; theme: string | null };
+export type EmbedLink = { exp: string; sig: string; theme: string | null; pipeline: string | null };
 
 /** The embed parameters of the address, or null when this is not the embedded view. */
 export function embedLink(search: string): EmbedLink | null {
@@ -60,7 +61,13 @@ export function embedLink(search: string): EmbedLink | null {
   // Exactly one `embed`, as the server decides framing (a repeated parameter is not the embedded view).
   const all = p.getAll("embed");
   if (all.length !== 1 || all[0] !== "1") return null;
-  return { exp: p.get("exp") ?? "", sig: p.get("sig") ?? "", theme: p.get("theme") };
+  return { exp: p.get("exp") ?? "", sig: p.get("sig") ?? "", theme: p.get("theme"), pipeline: p.get("pipeline") };
+}
+
+/** The signed parameters a read through the link sends: `exp`, `sig` and, for a pipeline's link, `pipeline`. */
+export function embedParams(link: EmbedLink): string {
+  const q = `exp=${encodeURIComponent(link.exp)}&sig=${encodeURIComponent(link.sig)}`;
+  return link.pipeline === null ? q : `${q}&pipeline=${encodeURIComponent(link.pipeline)}`;
 }
 
 /** The origins as the browser reports them (`MessageEvent.origin` has no default port). */

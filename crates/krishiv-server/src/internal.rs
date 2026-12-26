@@ -287,14 +287,15 @@ pub fn random_token() -> Result<String, UiError> {
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
 connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'";
 
-/// Whether `req` is the embeddable view: the profile page of one query (`/queries/{id}/profile`, the only
-/// `embeddable` route of `ui/routes.json`) with exactly one `embed` parameter, and it is `1`. Anything else (another
+/// Whether `req` is an embeddable view: the profile page of one query (`/queries/{id}/profile`) or one stream's
+/// page (`/streams/{id}`), the `embeddable` routes of `ui/routes.json`, with exactly one `embed` parameter, and it is `1`. Anything else (another
 /// page, `embed=0&embed=1`, an API path) is never framable.
 fn is_embed_page(req: &axum::extract::Request) -> bool {
     let mut seg = req.uri().path().trim_matches('/').split('/');
     let profile = matches!(
         (seg.next(), seg.next(), seg.next(), seg.next()),
-        (Some("queries"), Some(id), Some("profile"), None) if !id.is_empty()
+        (Some("queries"), Some(id), Some("profile"), None)
+            | (Some("streams"), Some(id), None, None) if !id.is_empty()
     );
     // Names and values are decoded as the page decodes them (`emb%65d` is `embed`).
     let mut embeds = req.uri().query().unwrap_or("").split('&').filter_map(|kv| {
@@ -393,6 +394,10 @@ pub fn router_with_ui_policy(
         )
         .route("/api/internal/groups", get(crate::workload::groups))
         .route("/api/internal/streams", get(crate::streams::streams))
+        .route(
+            "/api/internal/streams/{id}",
+            get(crate::streams::stream_detail),
+        )
         .route("/api/internal/advice", get(crate::advice::advice))
         .route("/api/internal/events", get(events))
         .route("/api/internal/catalog/catalogs", get(pages::catalogs))
@@ -415,6 +420,10 @@ pub fn router_with_ui_policy(
         .route("/api/internal/session", post(pages::create_session))
         .route("/api/internal/openapi.json", get(pages::openapi_json))
         .route("/api/internal/queries/{id}/embed-link", get(embed_link))
+        .route(
+            "/api/internal/streams/{id}/embed-link",
+            get(crate::streams::stream_embed_link),
+        )
         .with_state(state.clone())
         .layer(middleware::from_fn_with_state(state.clone(), require_token))
         .layer(middleware::from_fn_with_state(
@@ -427,6 +436,10 @@ pub fn router_with_ui_policy(
     let embed_open = Router::new()
         .route("/api/internal/embed/config", get(embed_config))
         .route("/api/internal/embed/queries/{id}", get(embed_query))
+        .route(
+            "/api/internal/embed/streams/{id}",
+            get(crate::streams::embed_stream),
+        )
         .with_state(state.clone())
         .layer(middleware::from_fn_with_state(state, pages::host_guard));
     crate::router()
@@ -1064,14 +1077,8 @@ fn plan_nodes(plan: &Value) -> Option<Value> {
     ))
 }
 
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
 /// The value of `name` in a query string, percent-decoded.
-fn query_param(raw: Option<&str>, name: &str) -> Option<String> {
+pub(crate) fn query_param(raw: Option<&str>, name: &str) -> Option<String> {
     raw?.split('&').find_map(|kv| {
         let (k, v) = kv.split_once('=')?;
         (k == name)
@@ -1094,62 +1101,109 @@ async fn embed_link(
         Ok(session) => session,
         Err(e) => return *e,
     };
+    let page = format!("/queries/{}/profile", crate::embed::percent_encode(&id));
+    let scope = crate::embed::Scope::Query {
+        id: &id,
+        session: session.as_deref(),
+    };
+    let extra: Vec<(&str, &str)> = session.iter().map(|v| ("session", v.as_str())).collect();
+    let (url, expires) = match signed_link(&s, scope, &page, raw.as_deref(), &extra) {
+        Ok(link) => link,
+        Err(e) => return *e,
+    };
+    json_response(
+        StatusCode::OK,
+        &json!({"url": url, "expires_at": expires, "query_id": id, "session_id": session}),
+    )
+}
+
+/// A signed link to `page` (an encoded path) for `scope`, with `extra` parameters, and its expiry: the life is the
+/// request's `ttl`, at most `krishiv.ui.embed.linkTtl`, and its `theme` (checked) travels in the link. The handlers
+/// of every scope's `embed-link` share it (T071, T056).
+pub(crate) fn signed_link(
+    s: &UiState,
+    scope: crate::embed::Scope<'_>,
+    page: &str,
+    raw: Option<&str>,
+    extra: &[(&str, &str)],
+) -> Result<(String, u64), Box<Response>> {
     let embed = s.policy.embed();
     let max = embed.ttl().as_secs();
-    let ttl = match query_param(raw.as_deref(), "ttl") {
+    let ttl = match query_param(raw, "ttl") {
         None => max,
         Some(t) => match t.parse::<u64>() {
             Ok(n) if n > 0 => n.min(max),
             _ => {
-                return error(
+                return Err(Box::new(error(
                     StatusCode::BAD_REQUEST,
                     "bad_request",
                     "ttl is a whole number of seconds",
-                );
+                )));
             }
         },
     };
-    let theme = match query_param(raw.as_deref(), "theme") {
+    let theme = match query_param(raw, "theme") {
         None => None,
         Some(t) if t.len() > crate::embed::MAX_THEME_BYTES => {
-            return error(
+            return Err(Box::new(error(
                 StatusCode::BAD_REQUEST,
                 "bad_theme",
                 "the theme is too long",
-            );
+            )));
         }
         Some(t) => match serde_json::from_str::<Value>(&t)
             .map_err(|e| e.to_string())
             .and_then(|v| crate::embed::validate_theme(&v))
         {
             Ok(theme) => Some(theme.to_json().to_string()),
-            Err(m) => return error(StatusCode::BAD_REQUEST, "bad_theme", &m),
+            Err(m) => return Err(Box::new(error(StatusCode::BAD_REQUEST, "bad_theme", &m))),
         },
     };
-    let expires = now_secs().saturating_add(ttl);
-    let Some(sig) = embed.sign_in(&id, session.as_deref(), expires) else {
-        return error(
+    let expires = embed.now().saturating_add(ttl);
+    let Some(sig) = embed.sign_scope(scope, expires) else {
+        return Err(Box::new(error(
             StatusCode::SERVICE_UNAVAILABLE,
             "unavailable",
             "the server has no signing key",
-        );
+        )));
     };
     let mut url = format!(
-        "/queries/{}/profile?{}=1&exp={expires}&sig={sig}",
-        crate::embed::percent_encode(&id),
+        "{page}?{}=1&exp={expires}&sig={sig}",
         crate::embed::EMBED_PARAM
     );
-    if let Some(session) = &session {
-        url.push_str("&session=");
-        url.push_str(&crate::embed::percent_encode(session));
+    for (k, v) in extra
+        .iter()
+        .copied()
+        .chain(theme.as_deref().map(|t| ("theme", t)))
+    {
+        url.push('&');
+        url.push_str(k);
+        url.push('=');
+        url.push_str(&crate::embed::percent_encode(v));
     }
-    if let Some(t) = theme {
-        url.push_str("&theme=");
-        url.push_str(&crate::embed::percent_encode(&t));
+    Ok((url, expires))
+}
+
+/// Whether the request's `exp` and `sig` are a valid link for `scope` now.
+pub(crate) fn link_opens(s: &UiState, scope: crate::embed::Scope<'_>, raw: Option<&str>) -> bool {
+    let exp = query_param(raw, "exp").and_then(|e| e.parse::<u64>().ok());
+    let sig = query_param(raw, "sig");
+    match (exp, sig) {
+        (Some(exp), Some(sig)) => {
+            let embed = s.policy.embed();
+            embed.verify_scope(scope, exp, &sig, embed.now())
+        }
+        _ => false,
     }
-    json_response(
-        StatusCode::OK,
-        &json!({"url": url, "expires_at": expires, "query_id": id, "session_id": session}),
+}
+
+/// The answer to a link that is not valid for what it asks for: one class for every reason (a bad or tampered
+/// signature, an expired link, another scope, a stream outside the pipeline), so the answer tells nothing.
+pub(crate) fn link_refused() -> Response {
+    error(
+        StatusCode::UNAUTHORIZED,
+        "unauthorized",
+        "the link is not valid, or has expired",
     )
 }
 
@@ -1171,23 +1225,18 @@ async fn embed_query(
     RawQuery(raw): RawQuery,
     uri: Uri,
 ) -> Response {
-    let exp = query_param(raw.as_deref(), "exp").and_then(|e| e.parse::<u64>().ok());
-    let sig = query_param(raw.as_deref(), "sig");
     // A session that is there but empty or does not decode was never signed: the link is not valid.
-    let session = session_param(&uri, "session").ok();
-    match (exp, sig, session) {
-        (Some(exp), Some(sig), Some(session))
-            if s.policy
-                .embed()
-                .verify_in(&id, session.as_deref(), exp, &sig, now_secs()) =>
-        {
-            detail(&s, &id, session.as_deref()).await
-        }
-        _ => error(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "the link is not valid, or has expired",
-        ),
+    let Ok(session) = session_param(&uri, "session") else {
+        return link_refused();
+    };
+    let scope = crate::embed::Scope::Query {
+        id: &id,
+        session: session.as_deref(),
+    };
+    if link_opens(&s, scope, raw.as_deref()) {
+        detail(&s, &id, session.as_deref()).await
+    } else {
+        link_refused()
     }
 }
 

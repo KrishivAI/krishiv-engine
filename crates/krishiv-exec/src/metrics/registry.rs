@@ -25,9 +25,10 @@
 //!   (failed queries only), `cache`, `op`, `store_kind`, plus the
 //!   build-stamped `version` and `git_sha` of `krishiv.build.info`.
 //!   Definitions whose source does not exist yet keep their catalogue entry
-//!   (marked "no source yet") and emit nothing. The prefixes
-//!   `krishiv.stream.*`, `krishiv.ivm.*` and `krishiv.cluster.*` are
-//!   reserved and have no entries.
+//!   (marked "no source yet") and emit nothing. `krishiv.stream.*` gauges are
+//!   aggregates over the runtime's streaming queries and never name one. The
+//!   prefixes `krishiv.ivm.*` and `krishiv.cluster.*` are reserved and have
+//!   no entries.
 //!
 //! Process-wide cumulative counters without a per-query breakdown (I/O
 //! requests and bytes by operation and store, cache evictions) and the
@@ -174,6 +175,12 @@ pub const ERROR_CLASS_LABEL: LabelDef = LabelDef {
     values: &[],
 };
 
+/// `state`: where a streaming query is in its life.
+const STREAM_STATE_LABEL: LabelDef = LabelDef {
+    name: "state",
+    values: &["starting", "running", "stopped", "failed"],
+};
+
 /// `surface`: the server listener a request came in on (ADR 0046 §8).
 pub const SURFACE_LABEL: LabelDef = LabelDef {
     name: "surface",
@@ -295,6 +302,7 @@ pub const LABEL_ALLOWLIST: &[&str] = &[
     "privilege",
     "command",
     "outcome",
+    "state",
 ];
 
 /// The most distinct `error_class` label values kept per metric; further
@@ -606,6 +614,105 @@ pub const CATALOGUE: &[MetricDef] = &[
                       last checkpoint, since the runtime started (a running total); emitted by \
                       builds with the `delta` feature.",
         since: "0.2.0",
+        source: MetricSource::Scrape,
+    },
+    MetricDef {
+        name: "krishiv.stream.queries",
+        kind: MetricKind::Gauge,
+        unit: "{stream}",
+        labels: &[STREAM_STATE_LABEL],
+        description: "Streaming queries the runtime remembers, by state. Ended ones are remembered up to a cap, oldest forgotten first.",
+        since: "0.4.0",
+        source: MetricSource::Scrape,
+    },
+    MetricDef {
+        name: "krishiv.stream.late_rows_dropped",
+        kind: MetricKind::Gauge,
+        unit: "{row}",
+        labels: &[],
+        description: "Rows dropped for arriving after the watermark, summed over the streaming queries the runtime remembers; it falls when an ended stream is forgotten.",
+        since: "0.4.0",
+        source: MetricSource::Scrape,
+    },
+    MetricDef {
+        name: "krishiv.stream.source.lag.max",
+        kind: MetricKind::Gauge,
+        unit: "1",
+        labels: &[],
+        description: "How far the running stream that is furthest behind is from the head of its source, in the unit its source reports (records or bytes). Absent while no running stream reports it.",
+        since: "0.4.0",
+        source: MetricSource::Scrape,
+    },
+    MetricDef {
+        name: "krishiv.stream.watermark.lag.max_ms",
+        kind: MetricKind::Gauge,
+        unit: "ms",
+        labels: &[],
+        description: "The largest event-time watermark lag of a running stream, in milliseconds. Absent while no running stream reports it.",
+        since: "0.4.0",
+        source: MetricSource::Scrape,
+    },
+    MetricDef {
+        name: "krishiv.stream.freshness.max_ms",
+        kind: MetricKind::Gauge,
+        unit: "ms",
+        labels: &[],
+        description: "The stalest running stream: the largest age now of the newest input event or snapshot time in a stream's last committed epoch, in milliseconds. It grows while a stream commits nothing. Absent while no running stream reports it.",
+        since: "0.4.0",
+        source: MetricSource::Scrape,
+    },
+    MetricDef {
+        name: "krishiv.stream.epoch.latency.max_ms",
+        kind: MetricKind::Gauge,
+        unit: "ms",
+        labels: &[],
+        description: "The longest last-epoch latency of a running stream, in milliseconds. Absent while no running stream reports it.",
+        since: "0.4.0",
+        source: MetricSource::Scrape,
+    },
+    MetricDef {
+        name: "krishiv.stream.checkpoint.age.max_ms",
+        kind: MetricKind::Gauge,
+        unit: "ms",
+        labels: &[],
+        description: "Time since the last completed checkpoint of the running stream that has gone longest without one, in milliseconds. Absent until a running stream has completed a checkpoint.",
+        since: "0.4.0",
+        source: MetricSource::Scrape,
+    },
+    MetricDef {
+        name: "krishiv.stream.checkpoint.duration.max_ms",
+        kind: MetricKind::Gauge,
+        unit: "ms",
+        labels: &[],
+        description: "The longest last-checkpoint duration of a running stream, in milliseconds. Absent while no running stream reports it.",
+        since: "0.4.0",
+        source: MetricSource::Scrape,
+    },
+    MetricDef {
+        name: "krishiv.stream.checkpoint.alignment.max_ms",
+        kind: MetricKind::Gauge,
+        unit: "ms",
+        labels: &[],
+        description: "The longest barrier alignment in the last checkpoint of a running stream, in milliseconds. Absent while no running stream reports it.",
+        since: "0.4.0",
+        source: MetricSource::Scrape,
+    },
+    MetricDef {
+        name: "krishiv.stream.backpressure.max_percent",
+        kind: MetricKind::Gauge,
+        unit: "%",
+        labels: &[],
+        description: "The largest share of time, in whole percent, the slowest operator of a running stream was blocked on its output. Absent while no running stream reports it.",
+        since: "0.4.0",
+        source: MetricSource::Scrape,
+    },
+    MetricDef {
+        name: "krishiv.stream.state.size",
+        kind: MetricKind::Gauge,
+        unit: "By",
+        labels: &[],
+        description: "Bytes of operator state held, summed over the running streams that report it, in bytes. Absent while none does.",
+        since: "0.4.0",
         source: MetricSource::Scrape,
     },
     MetricDef {
@@ -1094,9 +1201,10 @@ impl MetricsRegistry {
              is false; gauges evaluate at scrape time. Labels are bounded enums only: no \
              principal, user, tenant, query id, session id, table, path or query text ever \
              labels a series.\n\n\
-             The prefixes `krishiv.stream.*`, `krishiv.ivm.*` and `krishiv.cluster.*` are \
-             reserved for streaming, incremental view maintenance and multi-node clusters; \
-             they have no entries yet.\n\n\
+             The `krishiv.stream.*` gauges are aggregates over the engine's streaming queries \
+             and never name one; each stream's own numbers are in `system.streams`. The \
+             prefixes `krishiv.ivm.*` and `krishiv.cluster.*` are reserved for incremental \
+             view maintenance and multi-node clusters; they have no entries yet.\n\n\
              ## Histogram buckets\n\n\
              One set serves every histogram in v1 (the bounds are seconds, so the byte-valued \
              `krishiv.query.memory.peak` lands in the overflow bucket until a byte set is \

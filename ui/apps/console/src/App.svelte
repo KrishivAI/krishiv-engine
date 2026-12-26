@@ -3,17 +3,22 @@
   import { api, ApiError, initSession } from "./api";
   import { consoleInfo, loadConsole, pagesOf } from "./console.svelte";
   import { applyTheme, embedLink, listenForTheme, validateTheme } from "./embed";
-  import { parseRoute } from "./routes";
+  import { parseRoute, ROUTES } from "./routes";
   import Catalog from "./pages/Catalog.svelte";
   import Editor from "./pages/Editor.svelte";
   import Environment from "./pages/Environment.svelte";
   import Health from "./pages/Health.svelte";
   import Queries from "./pages/Queries.svelte";
   import QueryDetail from "./pages/QueryDetail.svelte";
+  import StreamPage from "./pages/StreamDetail.svelte";
   import History from "./pages/History.svelte";
   import Resources from "./pages/Resources.svelte";
   import Sessions from "./pages/Sessions.svelte";
   import Streams from "./pages/Streams.svelte";
+  import Mvs from "./pages/Mvs.svelte";
+  import MvPage from "./pages/MvDetail.svelte";
+  import PipelinePage from "./pages/PipelineDetail.svelte";
+  import Mcp from "./pages/Mcp.svelte";
   import Workload from "./pages/Workload.svelte";
   import Advisor from "./pages/Advisor.svelte";
   import { Badge } from "@krishiv/ui/components/badge";
@@ -25,7 +30,7 @@
   import markLight from "@krishiv/ui/tokens/mark-light.svg";
   import "./app.css";
 
-  // The embedded view (`?embed=1` on /queries/{id}/profile) has no session: its signed link is the credential.
+  // The embedded view (`?embed=1` on /queries/{id}/profile or /streams/{id}) has no session: its signed link is the credential.
   const embed = embedLink(window.location.search);
   // The mark shows only once the config says it may (no flash in an embed that hides it).
   let hideAttribution = $state(true);
@@ -96,6 +101,8 @@
     history: "History",
     sessions: "Sessions",
     streams: "Streams",
+    mvs: "Materialized views",
+    mcp: "MCP",
     workload: "Workload",
     advisor: "Advisor",
     resources: "Resources",
@@ -106,10 +113,18 @@
   const pages = $derived(pagesOf(consoleInfo.mode, consoleInfo.role));
   const links = $derived(pages.map((id) => [id, labels[id]]));
   // An address of a page this mode lacks (or none) opens the mode's first page. A stored profile is a query's
-  // page, so `queries/<id>` stays reachable where the live list is not. The embedded view is always a query's.
+  // page, so `queries/<id>` stays reachable where the live list is not. The embedded view is a query's or a stream's.
+  // A pipeline has a page but no list, so it is not in the menu; only a server has pipelines.
   const page = $derived(
-    pages.includes(route.page) || (route.page === "queries" && route.id) ? route.page : pages[0],
+    pages.includes(route.page) ||
+      (route.page === "queries" && route.id) ||
+      (embed === null && consoleInfo.mode === "server" && route.page === "pipelines" && route.id) ||
+      (embed !== null && route.page === "streams" && route.id)
+      ? route.page
+      : pages[0],
   );
+  // An address that names no page at all says so; a page this mode merely lacks opens the first one silently.
+  const unknown = $derived(!ROUTES.some((r) => r.split("/")[1] === route.page));
   const linkClass = (id: string, wide: boolean) =>
     cn(
       "rounded-md px-3 text-sm font-medium text-text-2 no-underline hover:bg-accent",
@@ -124,6 +139,8 @@
     <main class="mx-auto max-w-7xl px-3 py-4 md:px-4">
       {#if page === "queries" && route.id && route.sub === "profile"}
         <QueryDetail id={route.id} {embed} session={route.session} />
+      {:else if page === "streams" && route.id && !route.sub}
+        <StreamPage id={route.id} {embed} />
       {:else}
         <h1>This view cannot be embedded</h1>
       {/if}
@@ -204,6 +221,9 @@
         browser's session is kept, so the address with the token is not needed again.
       </p>
       <Button onclick={() => open(false)}>Try again</Button>
+    {:else if unknown}
+      <h1 class="mb-4">No page at this address</h1>
+      <p class="text-muted-foreground"><a class="underline underline-offset-4" href={`#/${pages[0]}`}>Open {labels[pages[0]]}</a></p>
     {:else if page === "queries" && route.id}
       <QueryDetail id={route.id} session={route.session} />
     {:else if page === "queries"}
@@ -212,8 +232,18 @@
       <History />
     {:else if page === "sessions"}
       <Sessions />
+    {:else if page === "streams" && route.id}
+      <StreamPage id={route.id} />
     {:else if page === "streams"}
       <Streams />
+    {:else if page === "mvs" && route.id}
+      <MvPage name={route.id} />
+    {:else if page === "mvs"}
+      <Mvs />
+    {:else if page === "pipelines" && route.id}
+      <PipelinePage name={route.id} />
+    {:else if page === "mcp"}
+      <Mcp />
     {:else if page === "workload"}
       <Workload />
     {:else if page === "advisor"}

@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: Apache-2.0
+# Prometheus alerting rules for Krishiv streaming queries. The thresholds are starting points: set them from the
+# latency your own pipelines promise. Every expression reads a gauge of docs/reference/metrics-v1.md.
+# A gauge has no sample until a running stream has measured it, so an idle server raises none of these.
+groups:
+  - name: krishiv-streaming
+    rules:
+      - alert: KrishivStreamFailed
+        expr: sum by (job, instance) (krishiv_stream_queries{state="failed"}) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "A Krishiv streaming query has failed on {{ $labels.instance }}"
+          description: >-
+            {{ $value }} failed stream(s). Read the reason with
+            SELECT stream_id, name, error FROM system.streams WHERE state = 'failed'.
+            The alert clears when the server restarts or forgets the stream.
+
+      - alert: KrishivStreamCheckpointStalled
+        expr: max by (job, instance) (krishiv_stream_checkpoint_age_max_ms) > 600000
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No checkpoint for over 10 minutes on {{ $labels.instance }}"
+          description: >-
+            A running stream has not completed a checkpoint for {{ $value }} ms. A failure now replays
+            everything since that checkpoint. A stream that has never completed a checkpoint is not
+            covered: find it with last_checkpoint_at IS NULL in system.streams.
+
+      - alert: KrishivStreamStale
+        expr: max by (job, instance) (krishiv_stream_freshness_max_ms) > 900000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A Krishiv stream's newest committed input is over 15 minutes old on {{ $labels.instance }}"
+          description: >-
+            The newest input in the last committed epoch is {{ $value }} ms old. A hung stream does this, and so
+            do a source that sends nothing and a backfill in progress: check last_progress_at and backfill_ratio
+            in system.streams.
+
+      - alert: KrishivStreamWatermarkLag
+        expr: max by (job, instance) (krishiv_stream_watermark_lag_max_ms) > 900000
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Event-time watermark is over 15 minutes behind on {{ $labels.instance }}"
+          description: >-
+            Watermark lag is {{ $value }} ms. Windows do not close and append output is held back.
+            An input partition with no new events is a common cause.
+
+      - alert: KrishivStreamLateRows
+        expr: max by (job, instance) (delta(krishiv_stream_late_rows_dropped[10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "A Krishiv stream is dropping late rows on {{ $labels.instance }}"
+          description: >-
+            Rows arrived after the watermark and were dropped. Find the stream with late_rows_dropped in
+            system.streams, and consider a longer watermark delay. The gauge falls when ended streams are
+            forgotten, which can hide new drops in the same 10 minutes.
+
+      - alert: KrishivStreamSourceLagGrowing
+        expr: >-
+          max by (job, instance) (deriv(krishiv_stream_source_lag_max[30m])) > 0
+          and max by (job, instance) (krishiv_stream_source_lag_max) > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A Krishiv stream is falling behind its source on {{ $labels.instance }}"
+          description: "The largest source lag has grown for 30 minutes: input arrives faster than it is processed."
+
+      - alert: KrishivStreamBackpressure
+        expr: max by (job, instance) (krishiv_stream_backpressure_max_percent) > 80
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A Krishiv stream is backpressured on {{ $labels.instance }}"
+          description: "An operator has been blocked on its output {{ $value }}% of the time for 15 minutes. Check the sink first."
+
+      - alert: KrishivStreamSlowAlignment
+        expr: max by (job, instance) (krishiv_stream_checkpoint_alignment_max_ms) > 60000
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Checkpoint barriers take over a minute to align on {{ $labels.instance }}"
+          description: "Alignment took {{ $value }} ms. One slow or skewed input is holding the others back."

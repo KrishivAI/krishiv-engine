@@ -36,6 +36,8 @@
   "delta-dml": "Changing rows in a Delta table",
   "asof-join": "As-of joins",
   "query-events": "Query events",
+  "streaming-monitoring": "Monitor streaming queries",
+  "console-streams-and-views": "Streams, views and pipelines in the console",
   "python-udf-tenants": "Python UDFs per tenant",
   "vector-search": "Vector search with SQL",
   "python-table-functions": "Python table functions",

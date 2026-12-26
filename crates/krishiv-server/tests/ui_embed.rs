@@ -99,6 +99,15 @@ async fn only_the_embed_view_is_framable_and_only_by_the_listed_origins() {
     );
     assert!(!csp.contains("frame-ancestors 'none'"), "{csp}");
     assert_eq!(header(&head, "x-frame-options"), None);
+    // A stream's page is the other embeddable view.
+    let (_, head, _) = get(addr, "/streams/s1?embed=1", false).await;
+    assert!(
+        header(&head, "content-security-policy")
+            .unwrap()
+            .contains("frame-ancestors https://console.example.com"),
+        "streams"
+    );
+    assert_eq!(header(&head, "x-frame-options"), None);
     // The same page without the embed flag, other pages and the API stay unframable.
     for path in [
         "/queries/q1/profile",
@@ -114,6 +123,11 @@ async fn only_the_embed_view_is_framable_and_only_by_the_listed_origins() {
         "/queries/q1/profile?embed=1&embed=1",
         "/?notembed=1",
         "/api/internal/embed/config?embed=1",
+        "/streams/s1",
+        "/streams?embed=1",
+        "/streams/?embed=1",
+        "/streams/s1/x?embed=1",
+        "/streams/s1?embed=1&embed=1",
     ] {
         let (_, head, _) = get(addr, path, false).await;
         assert!(
@@ -281,9 +295,9 @@ fn the_manifest_and_the_pages_router_agree() {
         paths.len(),
         "routes.ts and routes.json list different routes"
     );
-    // Only the profile view is embeddable.
+    // Only a query's profile and a stream's page are embeddable.
     let embeddable: Vec<_> = paths.iter().filter(|p| p.2).map(|p| p.0.as_str()).collect();
-    assert_eq!(embeddable, ["/queries/{id}/profile"]);
+    assert_eq!(embeddable, ["/queries/{id}/profile", "/streams/{id}"]);
 }
 
 /// A link for a query that ran returns that query's detail (its operators), and the same link is refused once its

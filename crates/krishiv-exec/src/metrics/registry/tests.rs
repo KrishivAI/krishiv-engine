@@ -558,3 +558,89 @@ fn totals_derive_from_the_query_metrics() {
     );
     assert_eq!(scan_rows(&mixed), 600);
 }
+
+/// Every `krishiv_*` identifier in `text`.
+fn prometheus_names_in(text: &str) -> HashSet<String> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|word| word.starts_with("krishiv_"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    clippy::unwrap_used,
+    reason = "a test helper reads a committed example file; no worker runs here, and a missing file fails the test"
+)]
+fn monitoring_file(name: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/monitoring/streaming")
+        .join(name);
+    std::fs::read_to_string(path).unwrap()
+}
+
+fn emitted_names() -> HashSet<String> {
+    CATALOGUE
+        .iter()
+        .filter(|def| def.source != MetricSource::NoSource)
+        .map(MetricDef::prometheus_name)
+        .collect()
+}
+
+fn stream_names() -> HashSet<String> {
+    CATALOGUE
+        .iter()
+        .filter(|def| def.name.starts_with("krishiv.stream."))
+        .map(MetricDef::prometheus_name)
+        .collect()
+}
+
+#[test]
+fn no_stream_metric_is_labelled_by_anything_but_state() {
+    for def in CATALOGUE {
+        let labels: Vec<&str> = def.labels.iter().map(|l| l.name).collect();
+        if def.name == "krishiv.stream.queries" {
+            assert_eq!(labels, ["state"]);
+        } else if def.name.starts_with("krishiv.stream.") {
+            assert!(labels.is_empty(), "{} labels {labels:?}", def.name);
+        }
+    }
+}
+
+#[test]
+fn the_streaming_dashboard_queries_only_metrics_the_engine_emits() {
+    let text = monitoring_file("grafana-dashboard.json");
+    let dashboard: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let mut queried = HashSet::new();
+    let panels = dashboard["panels"].as_array().unwrap();
+    assert!(!panels.is_empty());
+    for panel in panels {
+        let targets = panel["targets"].as_array().unwrap();
+        assert!(!targets.is_empty(), "{}", panel["title"]);
+        for target in targets {
+            let names = prometheus_names_in(target["expr"].as_str().unwrap());
+            assert!(!names.is_empty(), "{}", panel["title"]);
+            queried.extend(names);
+        }
+    }
+    // Every query reads an emitted metric, and every stream gauge has a panel.
+    assert_eq!(queried, stream_names());
+    let variable = dashboard["templating"]["list"][1]["query"]
+        .as_str()
+        .unwrap();
+    assert!(prometheus_names_in(variable).is_subset(&emitted_names()));
+}
+
+#[test]
+fn the_streaming_alerts_read_only_metrics_the_engine_emits() {
+    let text = monitoring_file("alerts.yml");
+    let rules: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect();
+    let names = prometheus_names_in(&rules.join("\n"));
+    assert!(!names.is_empty());
+    let emitted = stream_names();
+    let unknown: Vec<&String> = names.difference(&emitted).collect();
+    assert!(unknown.is_empty(), "alerts read {unknown:?}");
+}

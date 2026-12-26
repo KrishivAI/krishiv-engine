@@ -138,6 +138,9 @@ session has a query under the same id. A statement that writes (`INSERT`) is lis
 its SQL; reading its empty result afterwards is a second run with no SQL. A DataFrame built from two statements
 (a `union` of two `sql` results) is listed under the first one's SQL.
 
+The Streams, Materialized views and pipeline pages (experimental) need the operator role; see
+[Streams, views and pipelines in the console](console-streams-and-views.md).
+
 The Sessions page lists the sessions of every client: who opened each, with which client and over which protocol,
 its current catalog and namespace, when it was last active and how many queries it runs and has started (the
 count opens History on that session). Sessions that ended (closed, expired, killed) are listed on request.

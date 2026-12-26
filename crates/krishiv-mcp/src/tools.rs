@@ -54,12 +54,14 @@ pub const DATA_FRAMING: &str =
 pub const DEFAULT_MAX_SECONDS: f64 = 30.0;
 /// Default scan estimate (bytes) at which `run_query` asks for `allow_heavy`.
 pub const DEFAULT_GATE_BYTES: u64 = 1 << 30;
+/// Calls that run at once.
+pub const MAX_RUNNING: usize = 1;
 /// Most bytes of rows one answer over a [`SessionSource`] holds before it is written (or
 /// `max_bytes`, when that is more): there, callers share the server's memory.
 const MAX_HELD_BYTES: usize = 64 * 1024 * 1024;
 
 /// Most calls waiting behind the running one.
-const QUEUE_DEPTH: usize = 4;
+pub const QUEUE_DEPTH: usize = 4;
 
 /// Server settings, fixed at start.
 #[derive(Debug, Clone)]
@@ -486,7 +488,7 @@ impl Tools {
     /// Tools over `config`.
     #[must_use]
     pub fn new(config: McpConfig) -> Self {
-        Self::over(config, None, 1)
+        Self::over(config, None, MAX_RUNNING)
     }
 
     /// Tools whose every call runs in a session of its own from `source`. The session's policy is

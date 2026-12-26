@@ -17,7 +17,7 @@ import json
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 HERE = Path(__file__).parent
 ASSETS = HERE.parent.parent / "crates" / "krishiv-ui-assets" / "assets"
@@ -62,6 +62,7 @@ DEEP_LINKS = (
     "history",
     "sessions",
     "streams",
+    "mvs",
     "workload",
     "advisor",
     "resources",
@@ -122,6 +123,37 @@ SESSION_XSS = "01932a40-2b00-7b01-8001-5e55100000d4"
 MINUTE = 60_000_000
 
 
+# What a signed link shows of a stream (krishiv-server's `EMBED_STREAM_COLUMNS` and `EMBED_STREAM_NUMBERS`): no
+# owner, pipeline, error text or state advice.
+EMBED_STREAM_FIELDS = (
+    "stream_id",
+    "name",
+    "state",
+    "started_at",
+    "last_progress_at",
+    "last_checkpoint_at",
+    "delivery_guarantee",
+    "error_class",
+    "source_lag",
+    "watermark_lag_ms",
+    "input_rows_per_sec",
+    "epoch_latency_ms",
+    "checkpoint_duration_ms",
+    "checkpoint_size_bytes",
+    "checkpoint_alignment_ms",
+    "backpressure_ratio",
+    "state_size_bytes",
+    "late_rows_dropped",
+    "freshness_ms",
+    "backfill_ratio",
+)
+
+
+def embedded(stream: dict) -> dict:
+    """The part of a stream's row a signed link shows."""
+    return {k: stream[k] for k in EMBED_STREAM_FIELDS if k in stream}
+
+
 def fresh_streams() -> list[dict]:
     """The streams of a server (`system.streams`) as `/api/internal/streams` orders them: the running ones
     first, each part newest first; times count back from now."""
@@ -147,6 +179,11 @@ def fresh_streams() -> list[dict]:
             "state_size_bytes": 4_194_304,
             "late_rows_dropped": 3,
             "error": None,
+            "error_class": None,
+            "freshness_ms": 1750,
+            "backfill_ratio": 0.429,
+            "state_hint": "set a watermark delay to bound this state",
+            "pipeline": "etl",
         },
         {
             "stream_id": "st-clicks-0002",
@@ -157,7 +194,197 @@ def fresh_streams() -> list[dict]:
             "last_progress_at": None,
             "delivery_guarantee": "at_least_once",
             "late_rows_dropped": 0,
-            "error": "source unreachable",
+            "error": "source unreachable: <b>broker-1</b>",
+            "error_class": "STREAM_FAILED",
+        },
+    ]
+
+
+MV_ORDERS = "spark_catalog.sales.daily_orders"
+MV_TOP = "spark_catalog.sales.top_customers"
+MV_BROKEN = "spark_catalog.ops.<b>broken</b>"
+MV_ERROR = "refresh failed: " + XSS
+
+
+def fresh_mvs() -> list[dict]:
+    """The materialized views of a server (`system.materialized_views`, design 0.4 §5) as `/api/internal/mvs`
+    orders them: the failed ones first. Reason and error texts carry markup, which the pages must show as text."""
+    now = int(time.time() * 1_000_000)
+    return [
+        {
+            "name": MV_BROKEN,
+            "pipeline": None,
+            "state": "failed",
+            "refresh_mode": "full",
+            "last_refresh_at": now - 30 * MINUTE,
+            "last_refresh_kind": "full",
+            "last_refresh_reason": "source_schema_changed",
+            "last_refresh_reason_text": None,
+            "freshness_lag_ms": 1_800_000,
+            "sources": ["spark_catalog.ops.events"],
+            "error": MV_ERROR,
+        },
+        {
+            "name": MV_ORDERS,
+            "pipeline": "etl",
+            "state": "fresh",
+            "refresh_mode": "incremental",
+            "last_refresh_at": now - 2 * MINUTE,
+            "last_refresh_kind": "incremental",
+            "last_refresh_reason": "append_only_sources",
+            "last_refresh_reason_text": "Only rows were added to the sources: " + XSS,
+            "freshness_lag_ms": 1200,
+            "sources": ["spark_catalog.sales.orders", "spark_catalog.sales.customers"],
+            "row_count": 48_210,
+            "size_bytes": 3_145_728,
+        },
+        {
+            "name": MV_TOP,
+            "pipeline": "etl",
+            "state": "stale",
+            "refresh_mode": "incremental",
+            "sources": [MV_ORDERS],
+        },
+    ]
+
+
+def mv_refreshes(name: str) -> list[dict]:
+    """The refreshes of one MV (`system.mv_refreshes`), newest first: the running one, then finished ones."""
+    now = int(time.time() * 1_000_000)
+    if name != MV_ORDERS:
+        return []
+    return [
+        {
+            "mv_name": name,
+            "refresh_id": "r-3",
+            "started_at": now - 10_000_000,
+            "kind": "incremental",
+            "reason": "append_only_sources",
+            "reason_text": None,
+        },
+        {
+            "mv_name": name,
+            "refresh_id": "r-2",
+            "started_at": now - 2 * MINUTE,
+            "finished_at": now - 2 * MINUTE + 400_000,
+            "kind": "incremental",
+            "reason": "append_only_sources",
+            "reason_text": "Only rows were added to the sources: " + XSS,
+            "rows_inserted": 120,
+            "rows_deleted": 0,
+            "duration_ms": 400,
+        },
+        {
+            "mv_name": name,
+            "refresh_id": "r-1",
+            "started_at": now - 60 * MINUTE,
+            "finished_at": now - 59 * MINUTE,
+            "kind": "full",
+            "reason": "first_refresh",
+            "reason_text": "The first refresh computes the whole view.",
+            "rows_inserted": 48_090,
+            "rows_deleted": 0,
+            "duration_ms": 60_000,
+            "error": None,
+        },
+    ]
+
+
+PIPELINE_ERROR = "KRISHIV_" + XSS
+
+
+def fresh_pipelines() -> list[dict]:
+    """The pipelines of a server with their members (`system.pipelines`, design/0.4-M4-pipeline-deploy.md §7).
+    `idle` changed owner, has never run and has no members."""
+    now = int(time.time() * 1_000_000)
+    return [
+        {
+            "pipeline_id": "pl-0001",
+            "name": "etl",
+            "key": "s3://lake/pipelines/etl",
+            "owner": "alice",
+            "state": "active",
+            "deployment_version": 7,
+            "graph_fingerprint": "9f2c41d07be35a68",
+            "member_count": 4,
+            "stale_members": 1,
+            "last_run_id": "run-3",
+            "last_run_status": "running",
+            "last_run_ended_at": None,
+            "last_epoch": 41,
+            "created_at": now - 9000 * MINUTE,
+            "updated_at": now - 60 * MINUTE,
+            "awaiting_owner": None,
+            "members": [
+                {"name": "orders", "kind": "stream", "state": "running"},
+                {"name": MV_ORDERS, "kind": "mv", "state": "fresh"},
+                {"name": MV_TOP, "kind": "mv", "state": "stale"},
+                {
+                    "name": "spark_catalog.sales.raw_orders",
+                    "kind": "streaming_table",
+                    "state": None,
+                },
+            ],
+        },
+        {
+            "pipeline_id": "pl-0002",
+            "name": "idle",
+            "key": "idle",
+            "owner": "alice",
+            "state": "stopped",
+            "deployment_version": 1,
+            "member_count": 0,
+            "awaiting_owner": "bob" + XSS,
+            "members": [],
+        },
+    ]
+
+
+def pipeline_runs(name: str) -> list[dict]:
+    """The runs of one pipeline (`system.pipeline_runs`), newest first: a running, a failed and a finished one."""
+    now = int(time.time() * 1_000_000)
+    if name != "etl":
+        return []
+    return [
+        {
+            "run_id": "run-3",
+            "deployment_version": 7,
+            "trigger": "schedule",
+            "triggered_by": None,
+            "run_as": "alice",
+            "started_at": now - 10_000_000,
+            "status": "running",
+            "members": [],
+        },
+        {
+            "run_id": "run-2",
+            "deployment_version": 7,
+            "trigger": "manual",
+            "triggered_by": "bob",
+            "run_as": "alice",
+            "started_at": now - 30 * MINUTE,
+            "finished_at": now - 30 * MINUTE + 2_500_000,
+            "status": "failed",
+            "error_class": PIPELINE_ERROR,
+            "sqlstate": "22012",
+            "members": [
+                {"name": MV_ORDERS, "outcome": "failed", "refresh_id": None},
+                {"name": MV_TOP, "outcome": "skipped", "refresh_id": None},
+            ],
+        },
+        {
+            "run_id": "run-1",
+            "deployment_version": 6,
+            "trigger": "sdp",
+            "triggered_by": "alice",
+            "run_as": "alice",
+            "started_at": now - 60 * MINUTE,
+            "finished_at": now - 59 * MINUTE,
+            "status": "succeeded",
+            "epoch": 41,
+            "members": [
+                {"name": MV_ORDERS, "outcome": "succeeded", "refresh_id": "r-1"},
+            ],
         },
     ]
 
@@ -568,6 +795,50 @@ def route(
         return {"sessions": sessions or [], "truncated": False}
     if path == "/api/internal/streams" and mode == "server":
         return {"streams": fresh_streams(), "truncated": False}
+    if (
+        path.startswith("/api/internal/streams/")
+        and len(parts) == 5
+        and mode == "server"
+    ):
+        # One stream: its id first, then its name; an unknown one is a 404, as `stream_detail` answers.
+        wanted = unquote(parts[4])
+        streams = fresh_streams()
+        found = next((s for s in streams if s["stream_id"] == wanted), None) or next(
+            (s for s in streams if s["name"] == wanted), None
+        )
+        return found
+    if (
+        path.startswith("/api/internal/pipelines/")
+        and len(parts) in (5, 6)
+        and mode == "server"
+    ):
+        # One pipeline by its name (encoded once); an unknown one is a 404. There is no list in 0.4.
+        wanted = unquote(parts[4])
+        found = next((p for p in fresh_pipelines() if p["name"] == wanted), None)
+        if found is None or len(parts) == 5:
+            return found
+        return {"runs": pipeline_runs(wanted)} if parts[5] == "runs" else None
+    if path == "/api/internal/mvs" and mode == "server":
+        return {"mvs": fresh_mvs(), "truncated": False}
+    if (
+        path.startswith("/api/internal/mvs/")
+        and len(parts) in (5, 6)
+        and mode == "server"
+    ):
+        # One MV by its three-part name (encoded once), with the MVs that read it; an unknown one is a 404.
+        wanted = unquote(parts[4])
+        mvs = fresh_mvs()
+        found = next((m for m in mvs if m["name"] == wanted), None)
+        if found is None:
+            return None
+        if len(parts) == 6:
+            return (
+                {"refreshes": mv_refreshes(wanted)} if parts[5] == "refreshes" else None
+            )
+        return {
+            **found,
+            "downstream": [m["name"] for m in mvs if wanted in m["sources"]],
+        }
     if path == "/api/internal/groups" and mode == "server":
         return {"groups": groups or []}
     if path == "/api/internal/advice" and mode == "server":
@@ -681,6 +952,29 @@ class Handler(BaseHTTPRequestHandler):
             if not valid:
                 return self.send_json(401, {"error": "unauthorized"})
             return self.send_json(200, DATA["detail"])
+        if url.path.startswith("/api/internal/embed/streams/"):
+            # `ok` opens the stream whose id is in the path (never by name); `ok-once` does so for one read and has
+            # then expired; `ok-pipeline` was signed for pipeline `etl` and opens only its members (any other
+            # stream is refused alike, as the server answers).
+            asked = parse_qs(url.query, keep_blank_values=True)
+            wanted = unquote(url.path.rsplit("/", 1)[1])
+            found = next((s for s in fresh_streams() if s["stream_id"] == wanted), None)
+            valid = asked.get("sig") == ["ok"]
+            if asked.get("sig") == ["ok-once"]:
+                valid = not self.server.expired_link  # type: ignore[attr-defined]
+                self.server.expired_link = True  # type: ignore[attr-defined]
+            if valid and "pipeline" not in asked:
+                if found is None:
+                    return self.send_json(404, {"error": "no_such_query"})
+                return self.send_json(200, embedded(found))
+            if (
+                asked.get("sig") == ["ok-pipeline"]
+                and asked.get("pipeline") == ["etl"]
+                and found is not None
+                and found.get("pipeline") == "etl"
+            ):
+                return self.send_json(200, embedded(found))
+            return self.send_json(401, {"error": "unauthorized"})
         if url.path.startswith("/api/internal/"):
             authorised = (
                 self.headers.get("Authorization") == f"Bearer {TOKEN}"
@@ -752,11 +1046,9 @@ class Handler(BaseHTTPRequestHandler):
         name = url.path.lstrip("/") or "index.html"
         parts = name.split("/")
         framed = (
-            len(parts) == 3
-            and parts[0] == "queries"
-            and parts[2] == "profile"
-            and parse_qs(url.query).get("embed") == ["1"]
-        )
+            (len(parts) == 3 and parts[0] == "queries" and parts[2] == "profile")
+            or (len(parts) == 2 and parts[0] == "streams" and parts[1] != "")
+        ) and parse_qs(url.query).get("embed") == ["1"]
         # The page's asset links are relative, so on a deep link they are asked for below the path: the root's files,
         # as the real server serves them.
         if "assets/" in name:
@@ -771,7 +1063,7 @@ class Handler(BaseHTTPRequestHandler):
         file, content_type = served
         raw = file.read_bytes()
         if framed:
-            # Only the embedded profile may be framed, and only from the allowed origin.
+            # Only the embedded views may be framed, and only from the allowed origin.
             self.csp = CSP.replace(
                 "frame-ancestors 'none'",
                 f"frame-ancestors {EMBED_PARENT} {EMBED_OTHER}",
@@ -887,6 +1179,7 @@ def serve(
     server.asked = []  # type: ignore[attr-defined]
     server.health_failures = health_failures  # type: ignore[attr-defined]
     server.sessions = fresh_sessions()  # type: ignore[attr-defined]
+    server.expired_link = False  # type: ignore[attr-defined]
     server.closed = []  # type: ignore[attr-defined]
     server.groups = GROUPS if groups else []  # type: ignore[attr-defined]
     server.advice = ADVICE if advice else []  # type: ignore[attr-defined]

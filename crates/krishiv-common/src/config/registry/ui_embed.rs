@@ -61,8 +61,9 @@ pub static UI_EMBED_LINK_TTL: ConfigEntry = ConfigEntry {
     value_type: ValueType::Duration,
     default: Some(ConfigValue::Duration(Duration::from_secs(300))),
     doc: "How long a signed embed link stays valid, at most. A link grants read-only access to \
-          one query's profile and nothing else; a request for a longer life gets this one. The \
-          signing key is made at start-up, so every link also ends when the server restarts.",
+          one query's profile or one stream's page and nothing else; a request for a longer life \
+          gets this one. The signing key is made at start-up, so every link also ends when the \
+          server restarts.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.3.0",
