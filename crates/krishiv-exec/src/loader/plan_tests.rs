@@ -228,7 +228,7 @@ fn a_plan_is_outdated_when_the_query_reads_something_else() {
     };
     assert!(reason(&[hash(1, "cd")], &settings).contains("reads other columns"));
     assert!(reason(&[hash(2, "ab")], &settings).contains("version 1"));
-    let mut changed = settings.clone();
+    let mut changed = settings;
     changed.insert("ansi".to_owned(), "false".to_owned());
     assert!(reason(&[hash(1, "ab")], &changed).contains("ansi was `true` and is now `false`"));
     changed.clear();
@@ -259,7 +259,7 @@ fn a_plan_file_holds_the_place_of_a_store_and_not_what_opened_it() {
     let (bound, new) = crate::loader::bind_units(&read.units, &files).unwrap();
     assert_eq!((bound, new), (Arc::clone(&plan.units), 0));
 
-    let mut again = plan.clone();
+    let mut again = plan;
     again.plan_hash.clear();
     assert!(again.take_hash(&read, b"q", b"q").is_empty());
 }

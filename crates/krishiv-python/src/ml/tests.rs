@@ -6,7 +6,6 @@
 
 #![expect(
     clippy::unwrap_used,
-    clippy::panic,
     reason = "test code: a failed unwrap or a panicking test is a failed test"
 )]
 

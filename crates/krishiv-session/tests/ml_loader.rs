@@ -165,7 +165,7 @@ fn hashes(df: &DataFrame, table: &str, schema: &str) -> Vec<(u32, String)> {
     let frame = block_on(df.loader_frame()).unwrap();
     read_hashes(frame.analyzed(), table, schema)
         .into_iter()
-        .map(|h| (h.version, h.hash.to_string()))
+        .map(|h| (h.version, h.hash))
         .collect()
 }
 

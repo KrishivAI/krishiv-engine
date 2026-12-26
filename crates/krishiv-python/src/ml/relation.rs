@@ -459,7 +459,6 @@ fn function(
 /// reads the type of nested members from.
 fn literal(value: &Literal) -> Result<expression::Literal> {
     let data_type = match value {
-        Literal::Null(_) => None,
         Literal::Decimal { data_type, .. } => Some(DataType::Decimal(*data_type)),
         Literal::YearMonthInterval { start, end, .. } => Some(DataType::YearMonthInterval {
             start: *start,

@@ -98,7 +98,7 @@ impl PyMlLoaderPlan {
             shuffle,
             epoch_end,
         };
-        let like = like.as_ref().map(|l| l.get());
+        let like = like.as_ref().map(pyo3::Bound::get);
         block_on(
             py,
             create(

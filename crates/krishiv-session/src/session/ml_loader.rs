@@ -207,13 +207,13 @@ fn only_scan(plan: &PhysicalPlan) -> Result<ScanId, KrishivError> {
     let mut found = None;
     let mut stack = vec![plan.root()];
     while let Some(node) = stack.pop() {
-        if let PhysNode::Scan(scan) = node {
-            if found.replace(scan.id).is_some() {
-                return Err(InternalError {
-                    message: "a loader query planned into two scans".to_owned(),
-                }
-                .into());
+        if let PhysNode::Scan(scan) = node
+            && found.replace(scan.id).is_some()
+        {
+            return Err(InternalError {
+                message: "a loader query planned into two scans".to_owned(),
             }
+            .into());
         }
         stack.extend(node.children());
     }
