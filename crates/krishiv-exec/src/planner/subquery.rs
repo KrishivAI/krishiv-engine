@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use arrow_array::{Array, ArrayRef, BooleanArray, RecordBatch, new_null_array};
 use arrow_schema::DataType as ArrowType;
 use futures::future::BoxFuture;
-use krishiv_common::error::{KrishivError, ScalarSubqueryTooManyRows};
+use krishiv_common::error::{ErrorSite, KrishivError, ScalarSubqueryTooManyRows};
 use krishiv_plan::{BoundColumn, Expr, ExprNode, LogicalPlan, ResolvedExpr, SubqueryKind};
 use krishiv_types::batch::Batch;
 
@@ -40,6 +40,8 @@ pub(crate) struct SubquerySink {
     data_type: ArrowType,
     values: Arc<dyn ValueService>,
     producer: Producer,
+    /// Where the subquery was written ([`SubqueryPlan::site`](crate::physical::SubqueryPlan::site)).
+    site: Option<ErrorSite>,
 }
 
 impl SubquerySink {
@@ -50,6 +52,7 @@ impl SubquerySink {
         data_type: ArrowType,
         values: Arc<dyn ValueService>,
         producer: Producer,
+        site: Option<ErrorSite>,
     ) -> Arc<Self> {
         Arc::new(Self {
             id,
@@ -57,6 +60,7 @@ impl SubquerySink {
             data_type,
             values,
             producer,
+            site,
         })
     }
 }
@@ -94,7 +98,11 @@ impl Sink for SubquerySink {
             return Ok(SinkStatus::Finished);
         }
         if seen.is_some() || input.num_rows() > 1 {
-            return Err(ScalarSubqueryTooManyRows {}.into());
+            let error = KrishivError::from(ScalarSubqueryTooManyRows {});
+            return Err(match self.site {
+                Some(site) => error.with_pending_site(site),
+                None => error,
+            });
         }
         let column = input
             .data()
@@ -205,15 +213,34 @@ impl ExecNode for WithSubqueries {
     }
 }
 
+/// An uncorrelated subquery an expression reads.
+pub(super) struct Found {
+    pub(super) kind: SubqueryValueKind,
+    pub(super) plan: Arc<LogicalPlan>,
+    /// The span of SQL text the subquery expression was lowered from.
+    pub(super) site: Option<ErrorSite>,
+}
+
 /// The uncorrelated subqueries `e` reads (not inside subquery plans).
-pub(super) fn subqueries(e: &Expr, out: &mut Vec<(SubqueryValueKind, Arc<LogicalPlan>)>) {
+pub(super) fn subqueries(e: &Expr, out: &mut Vec<Found>) {
     if let ExprNode::Subquery { kind, plan } = &e.node {
-        match kind {
-            SubqueryKind::Scalar => out.push((SubqueryValueKind::Scalar, Arc::clone(plan))),
-            SubqueryKind::Exists => out.push((SubqueryValueKind::Exists, Arc::clone(plan))),
+        let kind = match kind {
+            SubqueryKind::Scalar => Some(SubqueryValueKind::Scalar),
+            SubqueryKind::Exists => Some(SubqueryValueKind::Exists),
             // `IN (subquery)` is a semi join after analysis; one left here
             // fails when compiled.
-            _ => {}
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            out.push(Found {
+                kind,
+                plan: Arc::clone(plan),
+                site: e.origin.sql.map(|(source, span)| ErrorSite {
+                    source: source.0,
+                    start: span.start,
+                    end: span.end,
+                }),
+            });
         }
     }
     e.for_each_child(&mut |c| subqueries(c, out));

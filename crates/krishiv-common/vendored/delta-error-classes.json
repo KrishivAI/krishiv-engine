@@ -293,6 +293,12 @@
     ],
     "sqlState" : "0AKDC"
   },
+  "DELTA_NON_PARTITION_COLUMN_ABSENT" : {
+    "message" : [
+      "Data written into Delta needs to contain at least one non-partitioned column.<details>"
+    ],
+    "sqlState" : "KD005"
+  },
   "DELTA_NOT_A_DELTA_TABLE" : {
     "message" : [
       "<tableName> is not a Delta table. Please drop this table first if you would like to recreate it with Delta Lake."
@@ -317,6 +323,12 @@
       "Operation not allowed: `<operation>` is not supported for Delta tables"
     ],
     "sqlState" : "0AKDC"
+  },
+  "DELTA_PARTITION_COLUMN_NOT_FOUND" : {
+    "message" : [
+      "Partition column <columnName> not found in schema [<schemaMap>]"
+    ],
+    "sqlState" : "42703"
   },
   "DELTA_PATH_EXISTS" : {
     "message" : [
