@@ -32,7 +32,9 @@ Spark 3.5.x servers: the 4.x Connect client hangs on a 3.5 server (even `SELECT 
 matching client (`uv run --no-project --python 3.11 --with "pyspark[connect]==3.5.9" --with "numpy<2"
 --with "pyarrow<17" --with "pandas<2.3" --with "protobuf<5" python tests/scripts/gen_function_matrix.py ...`). 3.5's
 `start-connect-server.sh` daemonizes (no `--wait`) and needs `--packages org.apache.spark:spark-connect_2.12:3.5.9`;
-keep the container alive with `tail -F /opt/spark/logs/*.out`.
+keep the container alive with `tail -F /opt/spark/logs/*.out`. That client drops the error class, so it is read from
+the message (`[CLASS] ...`) and its SQLSTATE from Spark's own `error-classes.json`; message parameters stay empty, and
+an error without a class in its message (`_LEGACY_ERROR_TEMP_*` too) is recorded as `UNCLASSIFIED.<exception>`.
 
 Usage (from repo root; take the bench lock, start Spark, stop it afterwards; see bench/README.md):
 
@@ -49,6 +51,7 @@ import argparse
 import contextlib
 import getpass
 import hashlib
+import io
 import json
 import re
 import socket
@@ -56,6 +59,7 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
 from decimal import Decimal
 from pathlib import Path
 
@@ -572,10 +576,27 @@ def spark_phase(e: Exception) -> str:
     return "analysis" if isinstance(e, AnalysisException) else "execution"
 
 
+# `[CLASS.SUBCLASS] ` at the start of a message, after the `(java.class.Name) ` a generic Connect error puts first.
+MESSAGE_CLASS = re.compile(r"\s*(?:\([\w.$]+\) )?\[([A-Z][A-Z0-9_]*(?:\.[A-Z0-9_]+)?)\] ")
+
+
+def class_in_message(msg: str, states: dict[str, str | None]) -> tuple[str | None, str | None]:
+    """(error class, SQLSTATE) a 3.x message names, if `states` (that Spark's own error classes) has the class."""
+    found = MESSAGE_CLASS.match(msg)
+    main = found.group(1).split(".")[0] if found else None
+    return (found.group(1), states[main]) if found and main in states else (None, None)
+
+
+# Error class -> SQLSTATE of a 3.x server; empty for 4.x, whose client gives both with the exception.
+ERROR_STATES: dict[str, str | None] = {}
+
+
 def error_of(e: Exception) -> dict:
     phase = spark_phase(e)
     cond = getattr(e, "getCondition", lambda: None)()
     state = getattr(e, "getSqlState", lambda: None)()
+    if not cond and ERROR_STATES:  # the 3.x client drops the class and only keeps the message
+        cond, state = class_in_message(str(e), ERROR_STATES)
     params = getattr(e, "getMessageParameters", lambda: None)() or {}
     params = {k: re.sub(r"#\d+", "#N", str(v)) for k, v in sorted(params.items())}
     if not cond:
@@ -895,6 +916,15 @@ def dump_registry(container: str) -> tuple[str, list[dict]]:
     return version, [json.loads(line[5:]) for line in lines if line.startswith("@@FN ")]
 
 
+def error_states(container: str) -> dict[str, str | None]:
+    """Error class -> SQLSTATE from the `error-classes.json` in the container's Spark jars (3.x layout)."""
+    cmd = ["docker", "exec", container, "sh", "-c", "cat /opt/spark/jars/spark-common-utils_*.jar"]
+    jar = subprocess.run(cmd, capture_output=True, check=True).stdout
+    with zipfile.ZipFile(io.BytesIO(jar)) as z:
+        classes = json.loads(z.read("error/error-classes.json"))
+    return {name: entry.get("sqlState") for name, entry in classes.items()}
+
+
 def classify_nondeterministic(container: str, keys: list[tuple[str, dict]]) -> set[int]:
     """Indexes of (sql, conf) whose analyzed plan Spark reports as non-deterministic / CURRENT_LIKE."""
     script = (Path(__file__).parent / "fnmatrix" / "classify_cases.scala").read_text(encoding="utf-8")
@@ -1005,6 +1035,8 @@ def main() -> int:
     if main_session.version != version:
         raise SystemExit(f"registry dump version {version} != Connect server {main_session.version}")
     args.out = args.out or default_out(version)
+    if pyspark_major() < 4:
+        ERROR_STATES.update(error_states(args.container))
     shown = sorted(r[0] for r in main_session.sql("SHOW FUNCTIONS").collect())
     by_name = {}
     for fn in registry:

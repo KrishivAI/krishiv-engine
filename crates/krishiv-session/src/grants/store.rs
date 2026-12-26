@@ -128,23 +128,12 @@ impl FileGrantStore {
     /// format version, and when the store is already open (in this or another process).
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, KrishivError> {
         let path = path.into();
-        let mut lock_name = path.as_os_str().to_os_string();
-        lock_name.push(".lock");
-        let mut options = std::fs::OpenOptions::new();
-        options.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
-        }
-        let lock = options
-            .open(PathBuf::from(lock_name))
-            .map_err(|e| failure("open", &e.kind().to_string()))?;
-        lock.try_lock().map_err(|e| match e {
-            std::fs::TryLockError::WouldBlock => {
+        let lock = crate::durable_file::lock_beside(&path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::WouldBlock {
                 failure("open", "the store is already open in another process")
+            } else {
+                failure("open", &e.kind().to_string())
             }
-            std::fs::TryLockError::Error(e) => failure("open", &e.kind().to_string()),
         })?;
         let state = match std::fs::metadata(&path) {
             Ok(meta) if meta.len() > MAX_FILE_BYTES => {
@@ -198,52 +187,9 @@ fn failure(operation: &str, reason: &str) -> KrishivError {
     .into()
 }
 
-/// Writes `bytes` to a temporary file beside `path` (owner-only on Unix), syncs it, renames it
-/// over `path` and syncs the directory.
+/// Replaces the store's file with `bytes`, atomically.
 fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), KrishivError> {
-    use std::io::Write as _;
-    let io = |e: std::io::Error| failure("written", &e.kind().to_string());
-    let dir = path
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let name = path
-        .file_name()
-        .ok_or_else(|| failure("written", "the path names no file"))?;
-    // A fresh name, created exclusively (review m2): a file or link planted at a fixed name is
-    // never followed or reused, and the new file gets its mode.
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let mut tmp_name = name.to_os_string();
-    tmp_name.push(format!(
-        ".tmp.{}.{}",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let tmp = dir.join(tmp_name);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&tmp).map_err(io)?;
-    let written = file
-        .write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| {
-            drop(file);
-            std::fs::rename(&tmp, path)
-        });
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(io(e));
-    }
-    #[cfg(unix)]
-    std::fs::File::open(dir)
-        .and_then(|d| d.sync_all())
-        .map_err(io)?;
-    Ok(())
+    crate::durable_file::replace(path, bytes).map_err(|e| failure("written", &e.kind().to_string()))
 }
 
 fn grantee_json(g: &Grantee) -> Value {
