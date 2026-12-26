@@ -23,7 +23,7 @@
 //! [`fragment()`]: crate::fragment()
 
 use arrow_schema::SchemaRef;
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::physical::{
     ExchangeId, ExchangePlan, MarksId, Partitioning, PhysNode, PhysicalPlan, PlanSchemas,
     UnmatchedBuildPlan,
@@ -108,9 +108,15 @@ fn walk(
         build_schema,
     };
     let schema = unmatched.schema()?;
-    *next_marks += 1;
-    let (local, rest) = (ExchangeId(*next_exchange), ExchangeId(*next_exchange + 1));
-    *next_exchange += 2;
+    let out_of_ids = || {
+        KrishivError::from(InternalError {
+            message: "a plan has no free exchange or marks id".to_owned(),
+        })
+    };
+    *next_marks = next_marks.checked_add(1).ok_or_else(out_of_ids)?;
+    let local = ExchangeId(*next_exchange);
+    let rest = ExchangeId(next_exchange.checked_add(1).ok_or_else(out_of_ids)?);
+    *next_exchange = rest.0.checked_add(1).ok_or_else(out_of_ids)?;
     let mut join = j.clone();
     join.marks = Some(marks);
     schemas.exchanges.insert(local, SchemaRef::clone(&schema));

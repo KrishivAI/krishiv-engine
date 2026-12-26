@@ -277,10 +277,15 @@ fn split_joins_on_four_tasks_equal_one_worker() {
             _ => 2,
         };
         assert_eq!(want.len(), expected, "{join_type:?}: {want:?}");
-        for runner in [&stages, &one] {
+        // The probe and build inputs (a `range` runs as one task each); four
+        // tasks add the local tasks and the unmatched-build task, one task has
+        // nothing to split.
+        for (runner, tasks) in [(&stages, 2 + 4 + 1), (&one, 2)] {
             id += 1;
+            let before = runner.tasks_run();
             let got = run(runner, &plan, &root, id).unwrap();
             assert_eq!(got, want, "{join_type:?}");
+            assert_eq!(runner.tasks_run() - before, tasks, "{join_type:?}");
         }
     }
     assert_eq!(root.reserved(), 0);
@@ -324,8 +329,10 @@ fn a_spilled_build_publishes_its_bitmap_after_the_last_chunk() {
             "the build fits the small pool: nothing spills"
         );
         id += 1;
+        let before = stages.tasks_run();
         let got = run_on(&stages, &plan, &spilling, &small, id).unwrap();
         assert_eq!(got, want, "{join_type:?}");
+        assert_eq!(stages.tasks_run() - before, 2 + 8 + 1, "{join_type:?}");
     }
     assert_eq!(small.reserved(), 0);
     assert_eq!(big.reserved(), 0);
@@ -371,11 +378,13 @@ fn a_task_without_probe_rows_still_publishes_its_bitmap() {
         };
         assert_eq!(want.len(), expected, "{join_type:?}");
         id += 1;
+        let before = stages.tasks_run();
         assert_eq!(
             run(&stages, &plan, &root, id).unwrap(),
             want,
             "{join_type:?}"
         );
+        assert_eq!(stages.tasks_run() - before, 2 + 4 + 1, "{join_type:?}");
     }
     assert_eq!(root.reserved(), 0);
 }

@@ -256,7 +256,7 @@ impl Inner {
             let mut runs: FuturesUnordered<_> = specs
                 .into_iter()
                 .map(|mut spec| {
-                    values.give(&mut spec);
+                    values.give(&stage.plan, &mut spec);
                     self.run_task(
                         job,
                         Arc::clone(&bytes),
@@ -287,7 +287,7 @@ impl Inner {
             .and_then(|t| t.first())
             .cloned()
             .ok_or_else(|| internal("a root stage without a task".to_owned()))?;
-        values.give(&mut spec);
+        values.give(&root.plan, &mut spec);
         let worker = worker.with_exchange(Arc::new(HostExchange::coordinator(
             job,
             self.workers.clone(),

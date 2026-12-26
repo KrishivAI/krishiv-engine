@@ -471,7 +471,7 @@ impl StageRunner {
             let mut runs = specs(stage)?
                 .into_iter()
                 .map(|mut spec| {
-                    values.give(&mut spec);
+                    values.give(&stage.plan, &mut spec);
                     let worker = worker.clone();
                     let query = &query;
                     async move { self.map_task(stage, worker, spec, query).await }
@@ -514,7 +514,7 @@ impl StageRunner {
             .into_iter()
             .next()
             .ok_or_else(|| internal("a root stage without a task".to_owned()))?;
-        values.give(&mut spec);
+        values.give(&root.plan, &mut spec);
         let node = Self::instantiate(&self.executor, root.plan.clone(), worker, spec).await?;
         query.check_cancelled()?;
         self.roots.execute(node, query).await
@@ -562,6 +562,13 @@ impl StageRunner {
     #[must_use]
     pub fn cross_stage_filters(&self) -> u64 {
         self.cross_stage.load(Ordering::Relaxed)
+    }
+
+    /// The map tasks this runner has started, over all queries (the root
+    /// task is not counted).
+    #[must_use]
+    pub fn tasks_run(&self) -> u64 {
+        self.next_task.load(Ordering::Relaxed)
     }
 
     /// The bytes this runner's map tasks wrote to spill files, summed over
@@ -751,10 +758,20 @@ impl StageValues {
         self.marks.extend(other.marks);
     }
 
-    /// Gives a task of a later stage these values.
-    pub fn give(&self, spec: &mut TaskSpec) {
+    /// Gives a task of a later stage running `fragment` these values: the
+    /// filters, and the bitmaps its [`PhysNode::UnmatchedBuild`] nodes read.
+    pub fn give(&self, fragment: &PhysicalPlan, spec: &mut TaskSpec) {
         spec.filters.clone_from(&self.filters);
-        spec.marks.clone_from(&self.marks);
+        spec.marks.clear();
+        let mut stack: Vec<&PhysNode> = fragment.roots().collect();
+        while let Some(node) = stack.pop() {
+            if let PhysNode::UnmatchedBuild(u) = node
+                && let Some(bytes) = self.marks.get(&u.marks)
+            {
+                spec.marks.insert(u.marks, bytes.clone());
+            }
+            stack.extend(node.children());
+        }
     }
 }
 
