@@ -4,12 +4,16 @@
 **Plan:** P4-T021; design `../krishiv-internal/design/0.4-postgres-cdc.md`.
 
 ## Purpose
-Change data capture source connectors. Today: the PostgreSQL replication client and messages (feature
-`postgres-cdc`); no source yet, so no artifact links the crate.
+Change data capture source connectors. Today: the PostgreSQL source (feature `postgres-cdc`). `readStream` does not
+reach it yet, so no artifact links the crate.
 
 ## Layout
+- `src/position.rs` (tests in `position_tests.rs`): the position a stream leaves in its target's commits, for every kind
+  of source, and what a start makes of the target's history. It knows no table format; `History` reads one.
 - `src/postgres/client.rs` (tests in `client_tests.rs`): sign-in, simple queries, the replication stream, over any
   byte stream the caller opened.
+- `src/postgres/copy.rs` (tests in `copy_tests.rs`): the first copy of a table: adding it to the publication, the
+  exported snapshot and its position, and the rows as inserts at that position.
 - `src/postgres/lsn.rs`: log positions.
 - `src/postgres/reader.rs`: bounds-checked reads and `ProtocolError`.
 - `src/postgres/frame.rs`: `CopyData` bodies of the replication stream (data, keepalive, standby status).
@@ -29,17 +33,44 @@ Change data capture source connectors. Today: the PostgreSQL replication client 
 - `src/postgres/source.rs` (tests in `source_tests.rs`; kills and slow sinks in
   `source_faults_tests.rs`): one `StreamSource` per table over the slot's one reader.
 - `src/postgres/server.rs` (tests in `server_tests.rs`): the start checks (server, slot, publication) and the log a slot
-  holds back. It only reads.
+  holds back, with its warnings and its present reader. It only reads.
+- `src/postgres/create.rs` (tests in `create_tests.rs`): makes the slot and the publication when the caller permits it,
+  and checks those that exist; managed and provided publications.
+- `src/postgres/leave.rs` (tests in `leave_tests.rs`): takes tables out of the slot's record, then out of a managed
+  publication, and reports each step.
+- `src/postgres/options.rs` (tests in `options_tests.rs`): the options of a slot and of a table.
+- `src/postgres/partitions.rs` (tests in `partitions_tests.rs`): the partitions a table's copy has, and those that were
+  attached with rows, detached or dropped since, which the stream does not tell. It only finds them.
+- `src/postgres/progress.rs` (tests in `progress_tests.rs`): what each table of the slot is doing, and how far behind.
+- `src/progress.rs` (tests in `progress_tests.rs`): the progress event of a stream of any source, at most one in 10 s.
+  A view only: a start never reads it. Nothing sends it yet.
 - `tests/golden.rs` over `tests/data/pgoutput-<major>.txt`, written by `tests/data/generate.sh` (needs Docker).
 - `tests/live.rs`: the client against a real Postgres (ignored by default, needs Docker).
+- `tests/live/faults.rs`: the tables of one slot while a real server is written to: the process is killed, the server
+  ends the connection, the server crashes, tables join, stop and are copied again; every row once, and
+  nothing confirmed that is not durable. Its soak runs for `KRISHIV_CDC_SOAK_MINUTES`.
+- `tests/live/partitions.rs`: which changes of partitions count as missed.
+- `tests/live/refused.rs`: a slot lost to a small disk and its new copy; a restored server and a promoted standby.
 
 ## Invariants
 - Resume from `Commit::end`, never from `Begin::commit` or `Commit::commit`.
 - `standby_status(durable)` lets the server drop its log: pass only a position whose commit is durable in every
   attached table. `Slot::advance` is the only place that works it out.
+- A target's history decides where a stream goes on, never a hint from outside. A position that cannot be read stops the
+  start; passing it over would load rows twice.
+- Only `create.rs` makes the pipeline's own slot and publication, and only as `Permission` allows. A provided publication
+  is never changed. Only `leave.rs` takes a table out of the managed one, and only after the slot's record is durably
+  without it: a table that is attached but not published loses changes unseen. Nothing drops a slot to free the
+  server's disk: that loses changes, so it is a warning.
 - A change of the slot's tables counts only after its file is written; a damaged newest file is an error, never a
   reason to read the one before.
 - `Value::Unchanged` is not NULL, and the non-key values of `OldRow::Key` are not NULL either: both mean "not sent".
+- A copy is one commit at the snapshot's position, made after `TableCopy::next` gave `None`. A copy that broke off is
+  thrown away and starts again from `Slot::join`; the hold stays, so the log after the new snapshot is there.
+- A table changed between the snapshot and the lock is refused (`CopyError::Changed`): the snapshot would show it
+  empty, or with columns it no longer has.
+- `pg_publication_tables` answers from today's catalog, also inside the snapshot, while `pg_attribute` answers from the
+  snapshot. Without its own check, a column dropped in between looks like one that the publication leaves out.
 - A row's `commit_lsn` is the transaction's **end**. It is known only at the commit, so spooled rows do not have it and
   `TableSchema::complete` adds it.
 - The server never says that a column was renamed. The query compares its columns with those of each file (`rows::fit`):

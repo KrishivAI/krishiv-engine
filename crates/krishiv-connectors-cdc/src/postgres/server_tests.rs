@@ -76,8 +76,22 @@ fn a_slot_that_cannot_be_read_is_a_named_error() {
         slot(lost).check(),
         Err(ServerError::Lost { reason, .. }) if reason == "idle_timeout"
     ));
-    // The server calls it lost as well: the conflict is the better answer.
+    // Postgres 16 calls a slot conflicting also when it removed the slot's log, and gives no reason.
     lost[5] = Some("true");
+    lost[6] = None;
+    assert!(matches!(
+        slot(lost).check(),
+        Err(ServerError::Lost { reason, .. }) if reason == "wal_status = lost"
+    ));
+    // A real conflict there keeps the restart position. The server calls it lost as well: the conflict is the
+    // better answer.
+    lost[1] = HEALTHY[1];
+    assert!(matches!(
+        slot(lost).check(),
+        Err(ServerError::Conflicting(_))
+    ));
+    // Later versions give the reason.
+    lost[6] = Some("rows_removed");
     assert!(matches!(
         slot(lost).check(),
         Err(ServerError::Conflicting(_))
@@ -97,6 +111,78 @@ fn a_slot_that_cannot_be_read_is_a_named_error() {
         read_slot("s", &[row(&physical)]),
         Err(ServerError::Answer(_))
     ));
+}
+
+#[test]
+fn a_slot_warns_before_it_is_lost() {
+    let flushed = Lsn(0x300);
+    // It keeps 0x200 bytes.
+    let healthy = slot(HEALTHY);
+    assert_eq!(healthy.warnings(flushed, None), []);
+    assert_eq!(healthy.warnings(flushed, Some(0x200)), []);
+    let [warning] = &healthy.warnings(flushed, Some(0x1ff))[..] else {
+        panic!("one warning");
+    };
+    assert!(matches!(
+        warning,
+        SlotWarning::KeepsLog {
+            kept: 0x200,
+            limit: 0x1ff,
+            ..
+        }
+    ));
+    assert!(warning.to_string().contains("`s` keeps 512 bytes"));
+
+    let with = |status, left| {
+        let mut columns = HEALTHY;
+        columns[2] = Some(status);
+        columns[3] = left;
+        slot(columns).warnings(flushed, None)
+    };
+    assert_eq!(with("reserved", Some("512")), []);
+    // The server may still call it reserved.
+    let little = |left| SlotWarning::LittleLeft {
+        slot: "s".to_owned(),
+        kept: 0x200,
+        left,
+    };
+    assert_eq!(with("reserved", Some("511")), [little(511)]);
+    assert_eq!(with("extended", Some("-1")), [little(0)]);
+    let unreserved = SlotWarning::Unreserved {
+        slot: "s".to_owned(),
+    };
+    assert_eq!(with("unreserved", Some("-4096")), [unreserved]);
+    // An error, and not a warning.
+    assert_eq!(with("lost", None), []);
+}
+
+#[test]
+fn the_reader_of_a_slot_is_named_as_far_as_the_server_tells() {
+    let read = |columns: [Option<&str>; 5]| read_reader("s", &[row(&columns)]).unwrap();
+    assert_eq!(read([None; 5]), None);
+    let whole = read([
+        Some("4711"),
+        Some("cdc"),
+        Some("krishiv"),
+        Some("10.0.0.7"),
+        Some("2026-12-23 10:00:00+00"),
+    ])
+    .unwrap();
+    assert_eq!(whole.pid, 4711);
+    assert_eq!(whole.user.as_deref(), Some("cdc"));
+    assert_eq!(whole.address.as_deref(), Some("10.0.0.7"));
+    let hidden = read([Some("4711"), None, Some(""), None, None]).unwrap();
+    assert_eq!(
+        hidden,
+        SlotReader {
+            pid: 4711,
+            user: None,
+            application_name: None,
+            address: None,
+            started: None,
+        }
+    );
+    assert!(matches!(read_reader("s", &[]), Err(ServerError::NoSlot(_))));
 }
 
 #[test]

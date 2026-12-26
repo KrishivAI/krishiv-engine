@@ -316,3 +316,48 @@ fn positions_are_text_in_the_file() {
     let (_, back): (_, TableState) = checkpoint_file::decode(KIND, 1..=1, &bytes).unwrap();
     assert_eq!(back, state);
 }
+
+#[tokio::test]
+async fn a_copy_that_starts_again_keeps_its_hold() {
+    let place = Place::new();
+    let mut slot = place.create(100).await;
+    add(&mut slot, "a", 100).await;
+    slot.join("b").await.unwrap();
+    slot.copy_from("b", Lsn(300)).await.unwrap();
+    slot.report("a", Lsn(500)).unwrap();
+    slot.advance();
+    // The copy of `b` broke off, and so did the process.
+    let mut slot = place.open(100).await.unwrap();
+    slot.join("b").await.unwrap();
+    assert!(
+        slot.attach("b").await.is_err(),
+        "the new copy has no position"
+    );
+    // Anywhere from the first hold on: the log is still there.
+    slot.copy_from("b", Lsn(100)).await.unwrap();
+    slot.attach("b").await.unwrap();
+}
+
+#[tokio::test]
+async fn the_partitions_of_a_copy_last_until_the_next_copy() {
+    let partitions = |links: &str| -> Partitions {
+        serde_json::from_str(&format!(r#"{{"10":{{"name":"s.p","links":"{links}"}}}}"#)).unwrap()
+    };
+    let place = Place::new();
+    let mut slot = place.create(100).await;
+    slot.join("a").await.unwrap();
+    let early = slot.keep_partitions("a", partitions("1")).await;
+    assert!(matches!(early, Err(SlotError::State { .. })), "{early:?}");
+    slot.copy_from("a", Lsn(100)).await.unwrap();
+    slot.keep_partitions("a", partitions("1")).await.unwrap();
+    slot.attach("a").await.unwrap();
+    slot.keep_partitions("a", partitions("2")).await.unwrap();
+    drop(slot);
+
+    let mut slot = place.open(100).await.unwrap();
+    assert_eq!(slot.record().partitions["a"], partitions("2"));
+    slot.detach("a").await.unwrap();
+    assert!(slot.record().partitions.is_empty());
+    let unknown = slot.keep_partitions("b", partitions("1")).await;
+    assert!(matches!(unknown, Err(SlotError::State { .. })));
+}

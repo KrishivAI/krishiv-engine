@@ -332,6 +332,18 @@
     "sqlState" : "22023",
     "audience" : "operator"
   },
+  "KRISHIV_INGEST_HISTORY_GAP" : {
+    "message" : [
+      "The stream from <source> cannot go on in the table <table>: <reason>. Changes in between may be lost. Copy the table again."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_INGEST_TARGET_NOT_EMPTY" : {
+    "message" : [
+      "The table <table> has rows, but its history has no position of the stream from <source>. A first load would repeat rows that are already there. Copy the table again, which replaces its rows, or use an empty table."
+    ],
+    "sqlState" : "55000"
+  },
   "KRISHIV_INSUFFICIENT_PERMISSIONS" : {
     "message" : [
       "The principal <principal> lacks the <privilege> privilege on <securable>."

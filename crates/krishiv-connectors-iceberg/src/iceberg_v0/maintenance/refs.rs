@@ -201,7 +201,7 @@ fn with_retention(
 
 /// The snapshot ids from `from` back to the first ancestor the metadata still has, `from` first.
 /// A parent chain that repeats (broken metadata) ends at the repeat.
-fn ancestors(meta: &TableMetadata, from: Option<i64>) -> Vec<i64> {
+pub(super) fn ancestors(meta: &TableMetadata, from: Option<i64>) -> Vec<i64> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     let mut at = from.and_then(|id| meta.snapshot_by_id(id));

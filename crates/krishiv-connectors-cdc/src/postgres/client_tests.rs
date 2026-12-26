@@ -8,7 +8,7 @@ use tokio::io::{DuplexStream, duplex};
 
 use super::*;
 
-fn message(tag: u8, body: &[u8]) -> Vec<u8> {
+pub(in crate::postgres) fn message(tag: u8, body: &[u8]) -> Vec<u8> {
     let mut m = vec![tag];
     m.extend(u32::try_from(body.len() + 4).unwrap().to_be_bytes());
     m.extend(body);
@@ -19,7 +19,7 @@ fn auth(kind: i32, rest: &[u8]) -> Vec<u8> {
     message(b'R', &[&kind.to_be_bytes(), rest].concat())
 }
 
-fn error(code: &str, text: &str) -> Vec<u8> {
+pub(in crate::postgres) fn error(code: &str, text: &str) -> Vec<u8> {
     message(b'E', format!("SERROR\0C{code}\0M{text}\0\0").as_bytes())
 }
 
@@ -45,7 +45,7 @@ async fn sign_in(sent: &[u8]) -> Result<Client<DuplexStream>, ClientError> {
 }
 
 /// A signed-in client and the server's end of its connection.
-fn signed_in() -> (Client<DuplexStream>, DuplexStream) {
+pub(in crate::postgres) fn signed_in() -> (Client<DuplexStream>, DuplexStream) {
     let (ours, theirs) = duplex(1 << 20);
     let wire = Wire::new(ours, MAX_ANSWER);
     (Client { wire }, theirs)
@@ -385,4 +385,133 @@ fn names_are_quoted_for_both_grammars() {
         "START_REPLICATION SLOT \"s\" LOGICAL 1/AB (proto_version '1', \
          publication_names '\"p\",\"it''s \"\"odd\"\", yes\"')"
     );
+}
+
+/// A description of a query's columns: name, table, number, type and modifier.
+pub(in crate::postgres) fn described(fields: &[(&str, u32, u16, u32, i32)]) -> Vec<u8> {
+    let mut body = u16::try_from(fields.len()).unwrap().to_be_bytes().to_vec();
+    for (name, table, number, type_id, modifier) in fields {
+        body.extend(name.as_bytes());
+        body.push(0);
+        body.extend(table.to_be_bytes());
+        body.extend(number.to_be_bytes());
+        body.extend(type_id.to_be_bytes());
+        body.extend((-1_i16).to_be_bytes());
+        body.extend(modifier.to_be_bytes());
+        body.extend(0_u16.to_be_bytes());
+    }
+    message(b'T', &body)
+}
+
+pub(in crate::postgres) fn data(values: &[Option<&str>]) -> Vec<u8> {
+    let mut body = u16::try_from(values.len()).unwrap().to_be_bytes().to_vec();
+    for value in values {
+        match value {
+            None => body.extend((-1_i32).to_be_bytes()),
+            Some(text) => {
+                body.extend(i32::try_from(text.len()).unwrap().to_be_bytes());
+                body.extend(text.as_bytes());
+            }
+        }
+    }
+    message(b'D', &body)
+}
+
+/// The end of a statement and of its answer.
+pub(in crate::postgres) fn done() -> Vec<u8> {
+    [message(b'C', b"OK\0"), message(b'Z', b"I")].concat()
+}
+
+/// A whole answer with `rows`.
+pub(in crate::postgres) fn answer(rows: &[&[Option<&str>]]) -> Vec<u8> {
+    let names = vec![("c", 0, 0, 25, -1); rows.first().map_or(0, |row| row.len())];
+    let rows: Vec<u8> = rows.iter().flat_map(|row| data(row)).collect();
+    [described(&names), rows, done()].concat()
+}
+
+/// A refused statement.
+pub(in crate::postgres) fn refusal(code: &str) -> Vec<u8> {
+    [error(code, "no"), message(b'Z', b"I")].concat()
+}
+
+#[tokio::test]
+async fn rows_are_read_one_at_a_time() {
+    let (mut client, mut server) = signed_in();
+    let sent = [
+        described(&[("id", 16_400, 2, 23, -1), ("v", 16_400, 3, 1043, 14)]),
+        data(&[Some("1"), None]),
+        data(&[Some("2"), Some("")]),
+        done(),
+        answer(&[&[Some("next")]]),
+    ];
+    server.write_all(&sent.concat()).await.unwrap();
+    let fields = client.start_select("SELECT id, v FROM t").await.unwrap();
+    let seen: Vec<_> = fields
+        .iter()
+        .map(|f| (&*f.name, f.table, f.number, f.type_id, f.type_modifier))
+        .collect();
+    assert_eq!(
+        seen,
+        [("id", 16_400, 2, 23, -1), ("v", 16_400, 3, 1043, 14)]
+    );
+    let one = client.next_row().await.unwrap().unwrap();
+    assert_eq!(one, [Some(Bytes::from_static(b"1")), None]);
+    let two = client.next_row().await.unwrap().unwrap();
+    assert_eq!(two, [Some(Bytes::from_static(b"2")), Some(Bytes::new())]);
+    assert!(client.next_row().await.unwrap().is_none());
+    let rows = client.query("SELECT 1").await.unwrap();
+    assert_eq!(rows, [[Some(Bytes::from_static(b"next"))]]);
+}
+
+#[tokio::test]
+async fn a_refused_select_leaves_the_connection_usable() {
+    let (mut client, mut server) = signed_in();
+    let sent = [refusal("42P01"), answer(&[&[Some("1")]])].concat();
+    server.write_all(&sent).await.unwrap();
+    let refused = client.start_select("SELECT").await;
+    assert!(matches!(refused, Err(ClientError::Server { code, .. }) if code == "42P01"));
+    assert_eq!(client.query("SELECT 1").await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_part_of_the_rows_is_never_all_of_them() {
+    let ends = [
+        error("57014", "canceled"),
+        message(b'Z', b"I"),
+        [message(b'C', b"OK\0"), error("40001", "conflict")].concat(),
+        Vec::new(),
+    ];
+    for end in ends {
+        let (mut client, mut server) = signed_in();
+        let start = [described(&[("id", 1, 1, 23, -1)]), data(&[Some("1")])].concat();
+        server
+            .write_all(&[start, end.clone()].concat())
+            .await
+            .unwrap();
+        server.shutdown().await.unwrap();
+        client.start_select("SELECT id FROM t").await.unwrap();
+        assert!(client.next_row().await.unwrap().is_some());
+        assert!(client.next_row().await.is_err(), "{end:?}");
+        assert!(matches!(
+            client.query("SELECT 1").await,
+            Err(ClientError::Broken)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn no_other_query_runs_between_the_rows() {
+    let (mut client, mut server) = signed_in();
+    let sent = [
+        described(&[("id", 1, 1, 23, -1)]),
+        data(&[Some("1")]),
+        done(),
+    ]
+    .concat();
+    server.write_all(&sent).await.unwrap();
+    client.start_select("SELECT id FROM t").await.unwrap();
+    assert!(matches!(
+        client.query("SELECT 1").await,
+        Err(ClientError::Broken)
+    ));
 }

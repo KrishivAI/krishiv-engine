@@ -40,6 +40,8 @@ use super::client::ReplicationStream;
 use super::feed::{Feed, FeedLimits, Progress, StopReason};
 pub use super::log::Ended;
 use super::log::{Halt, Log};
+use super::partitions::Partitions;
+use super::progress::{self, TableProgress};
 use super::rows::{ColumnMapping, MappingError};
 use super::segment::{PartFile, PartReader, SegmentError, Spool};
 use super::slot::{Slot, SlotError, TableState};
@@ -576,6 +578,59 @@ impl PostgresReader {
         });
         self.0.let_go(&mut owned).await;
         Ok(())
+    }
+
+    /// Holds the log for the first copy of `table`, or for a new copy of it: the first step of [`super::copy`], before
+    /// the table is added to the publication. The running stream does not have the table; a reader started after
+    /// [`Self::attach`] does.
+    ///
+    /// # Errors
+    /// The table is attached (stop it first), or the record could not be written.
+    pub async fn join(&self, table: &str) -> Result<(), SourceError> {
+        Ok(self.0.owned.lock().await.slot.join(table).await?)
+    }
+
+    /// Records the position of the copy's snapshot.
+    ///
+    /// # Errors
+    /// The table is not joining, the log after `point` may be gone, or the record could not be written.
+    pub async fn copy_from(&self, table: &str, point: Lsn) -> Result<(), SourceError> {
+        let mut owned = self.0.owned.lock().await;
+        Ok(owned.slot.copy_from(table, point).await?)
+    }
+
+    /// Records the partitions that the target of `table` has right ([`Slot::keep_partitions`]).
+    ///
+    /// # Errors
+    /// The table has no copy, or the record could not be written.
+    pub async fn keep_partitions(
+        &self,
+        table: &str,
+        partitions: Partitions,
+    ) -> Result<(), SourceError> {
+        let mut owned = self.0.owned.lock().await;
+        Ok(owned.slot.keep_partitions(table, partitions).await?)
+    }
+
+    /// The partitions that the target of `table` has right, for [`compare`](super::partitions::compare). `None` for a
+    /// table that is not partitioned, or that is being copied.
+    pub async fn partitions(&self, table: &str) -> Option<Partitions> {
+        let owned = self.0.owned.lock().await;
+        owned.slot.record().partitions.get(table).cloned()
+    }
+
+    /// Ends the first copy of `table`, once the target's commit of it is durable.
+    ///
+    /// # Errors
+    /// The table has no copy, or the record could not be written.
+    pub async fn attach(&self, table: &str) -> Result<(), SourceError> {
+        Ok(self.0.owned.lock().await.slot.attach(table).await?)
+    }
+
+    /// Where each table of the slot stands, also those that this reader does not follow. `flushed` is the server's
+    /// position now ([`Identity::flushed`](super::server::Identity::flushed)).
+    pub async fn tables(&self, flushed: Lsn) -> Vec<TableProgress> {
+        progress::tables(&self.0.owned.lock().await.slot, flushed)
     }
 
     /// What the reader has done and holds.

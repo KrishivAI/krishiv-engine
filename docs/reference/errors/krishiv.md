@@ -436,6 +436,22 @@ SQLSTATE `22023`. Only operators see its details: a server sends a client the me
 The request id <requestId> was already used for another request. Send a new request id for a different request.
 ~~~
 
+## KRISHIV_INGEST_HISTORY_GAP
+
+SQLSTATE `55000`.
+
+~~~text
+The stream from <source> cannot go on in the table <table>: <reason>. Changes in between may be lost. Copy the table again.
+~~~
+
+## KRISHIV_INGEST_TARGET_NOT_EMPTY
+
+SQLSTATE `55000`.
+
+~~~text
+The table <table> has rows, but its history has no position of the stream from <source>. A first load would repeat rows that are already there. Copy the table again, which replaces its rows, or use an empty table.
+~~~
+
 ## KRISHIV_INSUFFICIENT_PERMISSIONS
 
 SQLSTATE `42501`.

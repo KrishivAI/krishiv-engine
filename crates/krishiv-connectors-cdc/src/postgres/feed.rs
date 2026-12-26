@@ -131,7 +131,7 @@ pub enum FeedError {
     Memory(#[source] MemoryError),
     /// One segment alone fills the spool.
     #[error(
-        "a transaction needs more than the spool's limit of {limit} bytes ({written} are written): raise the limit"
+        "a transaction needs more than the spool's limit of {limit} bytes ({written} are written): raise spoolBytes"
     )]
     SpoolTooSmall {
         /// The size of the segment's files so far.

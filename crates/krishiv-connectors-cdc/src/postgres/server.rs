@@ -101,8 +101,7 @@ impl Identity {
     /// How often to send a status message: every ten seconds, and at least three times in the server's timeout.
     #[must_use]
     pub fn status_every(&self) -> Duration {
-        let most = Duration::from_secs(10);
-        self.timeout.map_or(most, |timeout| most.min(timeout / 3))
+        super::feed::status_interval(self.timeout)
     }
 }
 
@@ -133,7 +132,8 @@ pub struct SlotStatus {
     /// How many more bytes of log can be written before the slot may be lost; `None` without a limit
     /// (`max_slot_wal_keep_size`), or when the slot is lost.
     pub safe_wal_size: Option<i64>,
-    /// The slot was invalidated by recovery on a standby (Postgres 16 and later).
+    /// What the server says of a conflict with recovery (Postgres 16 and later). Postgres 16 says it of every slot
+    /// that it invalidated, also of one whose log it removed: see [`check`](Self::check).
     pub conflicting: bool,
     /// Why the server invalidated the slot (Postgres 17 and later).
     pub invalidated: Option<String>,
@@ -149,6 +149,42 @@ impl SlotStatus {
             .map_or(0, |restart| flushed.0.saturating_sub(restart.0))
     }
 
+    /// What an operator should know about the slot, when the server's position is `flushed`. `limit` is the pipeline's
+    /// own: the log the slot may keep before that is worth a warning; `None` is no such warning.
+    ///
+    /// A slot that is lost already gives none: that is an error of [`check`](Self::check).
+    #[must_use]
+    pub fn warnings(&self, flushed: Lsn, limit: Option<u64>) -> Vec<SlotWarning> {
+        if self.wal_status == WalStatus::Lost {
+            return Vec::new();
+        }
+        let slot = || self.slot.clone();
+        let kept = self.kept_bytes(flushed);
+        let mut warnings = Vec::new();
+        if let Some(limit) = limit.filter(|limit| kept > *limit) {
+            warnings.push(SlotWarning::KeepsLog {
+                slot: slot(),
+                kept,
+                limit,
+            });
+        }
+        // A burst of writes takes a slot from `reserved` to `lost` between two looks, so `unreserved` alone can
+        // come too late.
+        if self.wal_status == WalStatus::Unreserved {
+            warnings.push(SlotWarning::Unreserved { slot: slot() });
+        } else if let Some(left) = self.safe_wal_size {
+            let left = u64::try_from(left).unwrap_or(0);
+            if left < kept {
+                warnings.push(SlotWarning::LittleLeft {
+                    slot: slot(),
+                    kept,
+                    left,
+                });
+            }
+        }
+        warnings
+    }
+
     /// Whether the slot can be read.
     ///
     /// # Errors
@@ -156,7 +192,9 @@ impl SlotStatus {
     /// reader's own earlier connection, which the server has not given up yet.
     pub fn check(&self) -> Result<(), ServerError> {
         let slot = || self.slot.clone();
-        if self.conflicting {
+        // Postgres 16 gives no reason and calls every invalidated slot conflicting. It clears the restart position
+        // only when it removed the slot's log, which is no conflict with recovery.
+        if self.conflicting && (self.invalidated.is_some() || self.restart.is_some()) {
             return Err(ServerError::Conflicting(slot()));
         }
         if self.wal_status == WalStatus::Lost || self.invalidated.is_some() {
@@ -171,6 +209,73 @@ impl SlotStatus {
         }
         Ok(())
     }
+}
+
+/// Something about a slot that still reads, and that somebody should look at. The engine does not drop a slot for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SlotWarning {
+    /// The slot keeps more log on the server's disk than the pipeline's limit.
+    KeepsLog {
+        /// The slot.
+        slot: String,
+        /// The bytes it keeps.
+        kept: u64,
+        /// The pipeline's limit.
+        limit: u64,
+    },
+    /// More than half of what the server keeps for a slot (`max_slot_wal_keep_size`) is used.
+    LittleLeft {
+        /// The slot.
+        slot: String,
+        /// The bytes it keeps.
+        kept: u64,
+        /// The bytes that can still be written before the slot may be lost.
+        left: u64,
+    },
+    /// The server no longer keeps the log for the slot: the next checkpoint may lose it.
+    Unreserved {
+        /// The slot.
+        slot: String,
+    },
+}
+
+impl std::fmt::Display for SlotWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::KeepsLog { slot, kept, limit } => write!(
+                f,
+                "replication slot `{slot}` keeps {kept} bytes of log on the server's disk, more than the limit of \
+                 {limit}; it lets go of them when every table has committed them"
+            ),
+            Self::LittleLeft { slot, kept, left } => write!(
+                f,
+                "replication slot `{slot}` keeps {kept} bytes of log and is lost after about {left} more \
+                 (max_slot_wal_keep_size); its tables would need a new copy"
+            ),
+            Self::Unreserved { slot } => write!(
+                f,
+                "replication slot `{slot}` is over the server's max_slot_wal_keep_size and may be lost at the next \
+                 checkpoint; its tables would need a new copy"
+            ),
+        }
+    }
+}
+
+/// Who streams a slot now. What the server hides from this role, or does not know, is `None`: it shows the
+/// sessions of other roles only to a member of `pg_read_all_stats`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotReader {
+    /// The server process.
+    pub pid: u32,
+    /// The role it signed in with.
+    pub user: Option<String>,
+    /// The name the client gave itself.
+    pub application_name: Option<String>,
+    /// The client's address; `None` also for a local socket.
+    pub address: Option<String>,
+    /// When its connection began, as the server writes it.
+    pub started: Option<String>,
 }
 
 /// A table of a publication.
@@ -259,6 +364,38 @@ pub async fn slot_status<S: AsyncRead + AsyncWrite + Unpin>(
     read_slot(slot, &client.query(&sql).await?)
 }
 
+/// Who reads `slot` now, `None` when nobody does.
+///
+/// # Errors
+/// The query fails, or there is no such slot ([`ServerError::NoSlot`]).
+pub async fn slot_reader<S: AsyncRead + AsyncWrite + Unpin>(
+    client: &mut Client<S>,
+    slot: &str,
+) -> Result<Option<SlotReader>, ServerError> {
+    let sql = format!(
+        "SELECT s.active_pid, a.usename, a.application_name, pg_catalog.host(a.client_addr), a.backend_start \
+         FROM pg_catalog.pg_replication_slots s \
+         LEFT JOIN pg_catalog.pg_stat_activity a ON a.pid = s.active_pid WHERE s.slot_name = {}",
+        literal(slot)
+    );
+    read_reader(slot, &client.query(&sql).await?)
+}
+
+/// Whether updates and deletes of the table `c` (a row of `pg_class`) can be written to the log.
+///
+/// A change is written to a partition, so the partitions need the identity. The stream describes their root, so
+/// without one there it does not say which columns are the key. Postgres does not use a deferrable key.
+pub(super) const HAS_IDENTITY: &str = "NOT EXISTS (\
+    SELECT FROM (SELECT c.oid UNION SELECT p.relid::pg_catalog.oid \
+      FROM pg_catalog.pg_partition_tree(c.oid) p) part \
+    JOIN pg_catalog.pg_class l ON l.oid = part.oid \
+    WHERE (l.relkind <> 'p' OR l.oid = c.oid) \
+    AND l.relreplident <> 'f' \
+    AND NOT EXISTS (\
+      SELECT FROM pg_catalog.pg_index i \
+      WHERE i.indrelid = l.oid AND i.indisvalid AND i.indimmediate \
+      AND (l.relreplident = 'd' AND i.indisprimary OR l.relreplident = 'i' AND i.indisreplident)))";
+
 /// The publication `name` of the client's database.
 ///
 /// # Errors
@@ -274,20 +411,9 @@ pub async fn publication<S: AsyncRead + AsyncWrite + Unpin>(
              FROM pg_catalog.pg_publication WHERE pubname = {name_sql}"
         ))
         .await?;
-    // A change is written to a partition, so the partitions need the identity. The stream describes their root,
-    // so without one there it does not say which columns are the key. Postgres does not use a deferrable key.
     let tables = client
         .query(&format!(
-            "SELECT c.oid, n.nspname, c.relname, NOT EXISTS (\
-               SELECT FROM (SELECT c.oid UNION SELECT p.relid::pg_catalog.oid \
-                 FROM pg_catalog.pg_partition_tree(c.oid) p) part \
-               JOIN pg_catalog.pg_class l ON l.oid = part.oid \
-               WHERE (l.relkind <> 'p' OR l.oid = c.oid) \
-               AND l.relreplident <> 'f' \
-               AND NOT EXISTS (\
-                 SELECT FROM pg_catalog.pg_index i \
-                 WHERE i.indrelid = l.oid AND i.indisvalid AND i.indimmediate \
-                 AND (l.relreplident = 'd' AND i.indisprimary OR l.relreplident = 'i' AND i.indisreplident))) \
+            "SELECT c.oid, n.nspname, c.relname, {HAS_IDENTITY} \
              FROM pg_catalog.pg_publication_tables t \
              JOIN pg_catalog.pg_namespace n ON n.nspname = t.schemaname \
              JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = t.tablename \
@@ -298,12 +424,12 @@ pub async fn publication<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 /// A string constant that means the same whatever `standard_conforming_strings` is.
-fn literal(text: &str) -> String {
+pub(super) fn literal(text: &str) -> String {
     format!("E'{}'", text.replace('\\', "\\\\").replace('\'', "''"))
 }
 
 /// The text of a column, `None` for null.
-fn text<'a>(
+pub(super) fn text<'a>(
     row: &'a Row,
     column: usize,
     what: &'static str,
@@ -317,7 +443,7 @@ fn text<'a>(
 }
 
 /// The value of a column, `None` for null.
-fn parsed<T: std::str::FromStr>(
+pub(super) fn parsed<T: std::str::FromStr>(
     row: &Row,
     column: usize,
     what: &'static str,
@@ -329,7 +455,7 @@ fn parsed<T: std::str::FromStr>(
 }
 
 /// The value of a column that is never null.
-fn required<T: std::str::FromStr>(
+pub(super) fn required<T: std::str::FromStr>(
     row: &Row,
     column: usize,
     what: &'static str,
@@ -337,7 +463,7 @@ fn required<T: std::str::FromStr>(
     parsed(row, column, what)?.ok_or(ServerError::Answer(what))
 }
 
-fn truth(row: &Row, column: usize, what: &'static str) -> Result<bool, ServerError> {
+pub(super) fn truth(row: &Row, column: usize, what: &'static str) -> Result<bool, ServerError> {
     match text(row, column, what)? {
         Some("t") => Ok(true),
         Some("f") => Ok(false),
@@ -385,6 +511,26 @@ fn read_slot(slot: &str, rows: &[Row]) -> Result<SlotStatus, ServerError> {
         conflicting: text(row, 5, "conflicting")? == Some("true"),
         invalidated: text(row, 6, "invalidation_reason")?.map(str::to_owned),
     })
+}
+
+fn read_reader(slot: &str, rows: &[Row]) -> Result<Option<SlotReader>, ServerError> {
+    let row = rows
+        .first()
+        .ok_or_else(|| ServerError::NoSlot(slot.to_owned()))?;
+    let Some(pid) = parsed(row, 0, "active_pid")? else {
+        return Ok(None);
+    };
+    let shown = |column, what| {
+        let value = text(row, column, what)?;
+        Ok::<_, ServerError>(value.filter(|v| !v.is_empty()).map(str::to_owned))
+    };
+    Ok(Some(SlotReader {
+        pid,
+        user: shown(1, "usename")?,
+        application_name: shown(2, "application_name")?,
+        address: shown(3, "client_addr")?,
+        started: shown(4, "backend_start")?,
+    }))
 }
 
 fn read_publication(name: &str, kinds: &[Row], tables: &[Row]) -> Result<Publication, ServerError> {
