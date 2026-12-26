@@ -1103,3 +1103,27 @@ fn q3_managed_dirs_do_not_reach_siblings() {
     expect(&ana, "DROP TABLE gone", false, &mut bad);
     assert!(bad.is_empty(), "{bad:#?}");
 }
+
+/// `writeTo(..).overwritePartitions()` needs the rights of `INSERT OVERWRITE`, not of creating a table.
+#[cfg(feature = "delta")]
+#[test]
+fn overwrite_partitions_asks_what_insert_overwrite_asks() {
+    let w = World::new();
+    let (root, ana) = (w.admin(), w.user("ana"));
+    ok(
+        &root,
+        "CREATE TABLE dt (a INT, p STRING) USING delta PARTITIONED BY (p)",
+    );
+    let write = || {
+        block_on(async {
+            let df = ana.sql("SELECT 10 AS a, 'x' AS p").await?;
+            df.write_to_table("dt").overwrite_partitions().await
+        })
+    };
+    ok(&root, "GRANT SELECT ON TABLE dt TO user:ana");
+    let e = write().unwrap_err();
+    assert_eq!(e.error_class().name(), DENIED, "{e}");
+    ok(&root, "GRANT MODIFY ON TABLE dt TO user:ana");
+    ok(&ana, "INSERT OVERWRITE dt SELECT 1, 'y'");
+    write().unwrap();
+}
