@@ -50,6 +50,9 @@ pub(crate) use declared::confined_inputs;
 #[cfg(test)]
 mod declared_tests;
 mod file_tables;
+mod frozen_reads;
+use frozen_reads::frozen_target;
+pub(crate) use frozen_reads::{freeze_reads, frozen_reads, thaw};
 mod global_views;
 pub(crate) use self::global_views::{GlobalViewSets, GlobalViews};
 use self::global_views::{is_global_pin, is_shared_name};
@@ -258,6 +261,8 @@ pub(crate) struct SessionCatalog {
     /// and the entry in `tables` change under this lock, which is always taken before that one.
     sources: std::sync::Mutex<HashMap<String, usize>>,
     epoch: AtomicU64,
+    /// The hidden copies frames hold of the temporary views they read ([`frozen_reads`]).
+    frozen: std::sync::Mutex<Vec<std::sync::Weak<frozen_reads::FrozenEntry>>>,
     /// Hidden names handed out for snapshot pins (see [`SessionCatalog::put_with_pins`]).
     hidden: AtomicU64,
     /// The global temporary views and their pins: the principal's, shared by its sessions on
