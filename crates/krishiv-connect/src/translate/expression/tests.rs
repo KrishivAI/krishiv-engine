@@ -289,8 +289,17 @@ fn aliases() {
         "a AS x",
         "empty metadata is none"
     );
-    let e = err(&alias(&["x"], Some("{\"k\":1}")));
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    let kept =
+        translate_expression(&alias(&["x"], Some("{\"k\":1}")), &conf()).expect("translates");
+    assert!(
+        matches!(&kept.node, ExprNode::Alias { expr, .. }
+            if matches!(expr.node, ExprNode::WithMetadata { .. })),
+        "{kept:?}"
+    );
+    assert_eq!(
+        fails(translate_expression(&alias(&["x"], Some("[1]")), &conf())).error_class(),
+        err(&alias(&["x"], Some("not json"))).error_class()
+    );
     let e = err(&alias(&["x", "y"], None));
     assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
     assert!(e.message().contains("several names"), "{}", e.message());

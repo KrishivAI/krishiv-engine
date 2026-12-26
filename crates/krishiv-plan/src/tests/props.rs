@@ -382,7 +382,7 @@ impl Gen<'_> {
                 expr: Arc::new(self.expr(d)),
                 comment: self.flag().then(|| self.name()),
             },
-            20 => ExprNode::WithMetadata {
+            22 => ExprNode::WithMetadata {
                 expr: Arc::new(self.expr(d)),
                 metadata: krishiv_types::Metadata::with_comment(self.name()),
             },

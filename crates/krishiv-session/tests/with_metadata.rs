@@ -30,7 +30,13 @@ fn metadata_shows_in_the_schema_and_not_in_the_batches() {
     let plain = block_on(df.schema()).unwrap();
     assert!(!plain.field(0).metadata().contains_key(SPARK_METADATA_KEY));
     let batches = block_on(df.collect()).unwrap();
-    assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 3);
+    assert_eq!(
+        batches
+            .iter()
+            .map(arrow_array::RecordBatch::num_rows)
+            .sum::<usize>(),
+        3
+    );
     for batch in batches {
         let schema = batch.schema();
         assert!(!schema.field(0).metadata().contains_key(SPARK_METADATA_KEY));

@@ -1285,12 +1285,27 @@ fn merge_into_runs_assignments_and_conditions_over_the_frames_columns() {
     );
 }
 
-/// The source is a read of the target itself: the frame's columns still mean the source.
+/// The source is a read of the target itself: a reference by the table's name means both sides
+/// and is refused; under another name the source and the target are told apart.
 #[test]
 fn merge_into_the_table_the_frame_reads() {
     let tmp = tempfile::tempdir().unwrap();
     let (session, _) = builder_tables(&tmp.path().join("t"));
     let source = session.table("t").filter(col("id").gt(lit(1)));
+    let error = block_on(
+        source
+            .merge_into("t", col("t.id").eq(source.col("id")))
+            .when_matched(None)
+            .delete()
+            .merge(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("names both the source and the target"),
+        "{error}"
+    );
+    let source = source.alias("s");
     block_on(
         source
             .merge_into("t", col("t.id").eq(source.col("id")))
