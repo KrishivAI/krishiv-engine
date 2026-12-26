@@ -1788,6 +1788,9 @@ Krishiv raises.
 | [`KRISHIV_FLIGHT_SQL_SCHEMA_TABLES_LIMIT`](krishiv.md#krishiv_flight_sql_schema_tables_limit) | `54000` |
 | [`KRISHIV_FLIGHT_SQL_STATEMENT_TOO_LARGE`](krishiv.md#krishiv_flight_sql_statement_too_large) | `54000` |
 | [`KRISHIV_GRANTS_STORE_FAILURE`](krishiv.md#krishiv_grants_store_failure) | `58030` |
+| [`KRISHIV_ICEBERG_ALTER_COMMIT_FAILED`](krishiv.md#krishiv_iceberg_alter_commit_failed) | `40001` |
+| [`KRISHIV_ICEBERG_ALTER_COMMIT_STATE_UNKNOWN`](krishiv.md#krishiv_iceberg_alter_commit_state_unknown) | `40003` |
+| [`KRISHIV_ICEBERG_ALTER_UNSUPPORTED`](krishiv.md#krishiv_iceberg_alter_unsupported) | `0A000` |
 | [`KRISHIV_ICEBERG_COMMIT_CONFLICT`](krishiv.md#krishiv_iceberg_commit_conflict) | `40001` |
 | [`KRISHIV_ICEBERG_COMMIT_FAILED`](krishiv.md#krishiv_iceberg_commit_failed) | `40001` |
 | [`KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN`](krishiv.md#krishiv_iceberg_commit_state_unknown) | `40003` |
@@ -1889,7 +1892,12 @@ Krishiv raises.
 | [`KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE`](krishiv.md#krishiv_statistics_percentile_out_of_range) | `22023` |
 | [`KRISHIV_STATISTICS_REQUIREMENT`](krishiv.md#krishiv_statistics_requirement) | `22023` |
 | [`KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`](krishiv.md#krishiv_stream_checkpoint_plan_features) | `0A000` |
+| [`KRISHIV_STREAM_COMMIT_MARK_LOST`](krishiv.md#krishiv_stream_commit_mark_lost) | `55000` |
+| [`KRISHIV_STREAM_DYNAMIC_PAYLOAD_INVALID`](krishiv.md#krishiv_stream_dynamic_payload_invalid) | `22023` |
+| [`KRISHIV_STREAM_DYNAMIC_SCHEMA_CONFLICT`](krishiv.md#krishiv_stream_dynamic_schema_conflict) | `42K09` |
+| [`KRISHIV_STREAM_DYNAMIC_TABLE_FAILED`](krishiv.md#krishiv_stream_dynamic_table_failed) | `58030` |
 | [`KRISHIV_STREAM_FAILED_STARTS_LIMIT`](krishiv.md#krishiv_stream_failed_starts_limit) | `54000` |
+| [`KRISHIV_STREAM_STAGED_FILE_MISSING`](krishiv.md#krishiv_stream_staged_file_missing) | `58030` |
 | [`KRISHIV_STREAM_STATE_ANCESTRY_LIMIT`](krishiv.md#krishiv_stream_state_ancestry_limit) | `54000` |
 | [`KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE`](krishiv.md#krishiv_substitution_circular_reference) | `22023` |
 | [`KRISHIV_SUBSTITUTION_LIMIT`](krishiv.md#krishiv_substitution_limit) | `54000` |

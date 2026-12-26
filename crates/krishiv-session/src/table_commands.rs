@@ -1353,6 +1353,9 @@ impl Session {
         ) {
             return self.exec_alter_refs(a).await;
         }
+        if let Some(parts) = self.declared_write_parts(&a.table, &env)? {
+            return self.exec_declared_alter(a, &parts, original).await;
+        }
         let (name, table) = self.altered_table(a, &env)?;
         #[cfg(feature = "delta")]
         if is_delta_table(&table) {
@@ -1442,21 +1445,34 @@ impl Session {
                 action,
                 ..
             } => {
-                let change = match action {
-                    ChangeColumnAction::Type(t) => {
-                        let (ty, declared) = t.to_column_type()?;
-                        ColumnChange::Type(ty, declared)
-                    }
-                    ChangeColumnAction::Comment(c) => ColumnChange::Comment(Some(c.clone())),
+                let typed = |t: &krishiv_sql::ast::DataTypeSpec| {
+                    t.to_column_type()
+                        .map(|(ty, declared)| ColumnChange::Type(ty, declared))
+                };
+                let changes = match action {
+                    ChangeColumnAction::Type(t) => vec![typed(t)?],
+                    ChangeColumnAction::Comment(c) => vec![ColumnChange::Comment(Some(c.clone()))],
                     ChangeColumnAction::First | ChangeColumnAction::After(_) => {
-                        ColumnChange::Position
+                        vec![ColumnChange::Position]
                     }
                     ChangeColumnAction::SetNotNull | ChangeColumnAction::DropNotNull => {
-                        ColumnChange::Nullability
+                        vec![ColumnChange::Nullability]
+                    }
+                    ChangeColumnAction::Hive {
+                        data_type,
+                        comment,
+                        position,
+                    } => {
+                        let mut changes = vec![typed(data_type)?];
+                        changes.extend(comment.clone().map(|c| ColumnChange::Comment(Some(c))));
+                        changes.extend(position.as_ref().map(|_| ColumnChange::Position));
+                        changes
                     }
                     _ => return Err(unsupported("this CHANGE COLUMN")),
                 };
-                self.change_column(&mut changed, column, change, &env)?;
+                for change in changes {
+                    self.change_column(&mut changed, column, change, &env)?;
+                }
             }
             AlterTableAction::AlterColumn {
                 name: column,
@@ -1943,6 +1959,7 @@ mod owned_directory_tests;
 
 mod bucket;
 mod connector_writes;
+mod declared_alter;
 mod declared_refs;
 pub(crate) use bucket::bucket_spec;
 mod declared_ddl;

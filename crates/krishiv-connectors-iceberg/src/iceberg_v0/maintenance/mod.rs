@@ -22,6 +22,7 @@ use krishiv_plan::procedure::{
 use super::sink::io_clock;
 use super::table::IcebergTable;
 
+pub(crate) mod alter;
 pub(crate) mod expire;
 pub(crate) mod orphans;
 pub(crate) mod paths;
@@ -177,8 +178,12 @@ const REMOVE_ORPHAN_FILES_ORDER: &[&str] = &[
     "older_than",
 ];
 
+/// `changes` is the JSON form of the plan's `TableChange` list (`table_changes_to_json`).
+const ALTER_TABLE_PARAMETERS: &[ProcedureParameter] =
+    &[req("table", T::String), req("changes", T::String)];
+
 /// The procedures of an Iceberg catalog's `system` namespace.
-const NAMES: [&str; 10] = [
+const NAMES: [&str; 11] = [
     "expire_snapshots",
     "rewrite_manifests",
     "rewrite_data_files",
@@ -189,12 +194,17 @@ const NAMES: [&str; 10] = [
     "rollback_to_timestamp",
     "ancestors_of",
     ALTER_REFS,
+    ALTER_TABLE,
 ];
 
 /// The internal procedure behind `ALTER TABLE .. CREATE|REPLACE|DROP BRANCH|TAG`: the session fills
 /// its arguments from the statement. It changes what `CALL` of its name does no more than the
 /// statement does (the same privilege, the same commit).
 pub(crate) const ALTER_REFS: &str = "__alter_refs";
+
+/// The internal procedure behind the other `ALTER TABLE` statements and `COMMENT ON TABLE`, filled
+/// by the session as `ALTER_REFS` is.
+pub(crate) const ALTER_TABLE: &str = "__alter_table";
 
 /// The procedure `name` (lower-case) over `tables`; `None` for a name Iceberg's `system`
 /// namespace does not have in this build (Spark's other procedures are not offered).
@@ -260,6 +270,7 @@ impl Procedure for Maintenance {
             "rollback_to_timestamp" => ROLLBACK_TO_TIMESTAMP,
             "ancestors_of" => ANCESTORS_OF,
             ALTER_REFS => ALTER_REFS_PARAMETERS,
+            ALTER_TABLE => ALTER_TABLE_PARAMETERS,
             _ => REMOVE_ORPHAN_FILES,
         }
     }
@@ -316,6 +327,7 @@ impl Procedure for Maintenance {
                 "remove_orphan_files" => self.orphans(table, &args, ctx.memory.as_ref()).await,
                 "ancestors_of" => self.ancestors(table, &args).await,
                 ALTER_REFS => self.alter_refs(table, &args).await,
+                ALTER_TABLE => self.alter_table(table, &args).await,
                 "fast_forward"
                 | "set_current_snapshot"
                 | "rollback_to_snapshot"
@@ -424,6 +436,31 @@ impl Maintenance {
         columns.push(Arc::new(Int64Array::from(vec![moved.before])));
         columns.push(Arc::new(Int64Array::from(vec![moved.after])));
         batch(self.name, fields, columns)
+    }
+
+    /// The other `ALTER TABLE` statements: one commit of schema and property updates, no rows.
+    async fn alter_table(
+        &self,
+        table: &str,
+        args: &[ProcedureValue],
+    ) -> Result<RecordBatch, KrishivError> {
+        let Some(ProcedureValue::String(text)) = args.get(1) else {
+            return Err(KrishivIcebergProcedureArgument {
+                message: "The changes of the table must be a JSON text".to_owned(),
+            }
+            .into());
+        };
+        let changes = krishiv_plan::analyzer::table_changes_from_json(text)
+            .map_err(|message| KrishivIcebergProcedureArgument { message })?;
+        let t = self.tables.open(table).await?;
+        let (committer, io, clock) = t.maintenance_parts(io_clock)?;
+        let cx = super::commit::CommitContext {
+            io: &io,
+            clock: clock.as_ref(),
+            max_metadata_bytes: t.max_metadata_bytes(),
+        };
+        alter::alter_table(committer.as_ref(), cx, &changes).await?;
+        Ok(RecordBatch::new_empty(Arc::new(Schema::empty())))
     }
 
     /// `ALTER TABLE .. CREATE|REPLACE|DROP BRANCH|TAG`: one commit of ref updates, no rows.

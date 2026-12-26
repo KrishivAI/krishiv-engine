@@ -206,6 +206,8 @@ pub(crate) struct DataFileWriter {
     sketches: Option<TaskSketches>,
     /// Set once the files were handed out or deleted.
     done: bool,
+    /// The caller charges [`DataFileWriter::held`] itself.
+    uncharged: bool,
 }
 
 impl std::fmt::Debug for DataFileWriter {
@@ -306,6 +308,7 @@ impl DataFileWriter {
             mem,
             sketches: None,
             done: false,
+            uncharged: false,
         })
     }
 
@@ -402,22 +405,72 @@ impl DataFileWriter {
             self.sketches = None;
             task_dropped("a column could not be sketched");
         }
+        for (key, values, rows) in self.split(&batch)? {
+            self.write_group(&key, &values, &rows).await?;
+        }
+        Ok(())
+    }
+
+    /// The rows of `batch` ([conformed](Self::conform)) by partition key, with
+    /// the key's partition values, keys in first-row order.
+    #[expect(clippy::type_complexity, reason = "a local triple")]
+    pub(crate) fn split(
+        &self,
+        batch: &RecordBatch,
+    ) -> Result<Vec<(Vec<u8>, Vec<Option<ScalarValue>>, RecordBatch)>, KrishivError> {
+        if batch.num_rows() == 0 {
+            return Ok(Vec::new());
+        }
         if self.fields.iter().all(|f| f.source.is_none()) {
             let values = vec![None; self.fields.len()];
             let mut key = Vec::new();
             key_bytes(&values, &mut key);
-            return self.write_group(&key, &values, &batch).await;
+            return Ok(vec![(key, values, batch.clone())]);
         }
-        for (key, values, rows) in self.groups(&batch)? {
+        let mut out = Vec::new();
+        for (key, values, rows) in self.groups(batch)? {
             let slice = if rows.len() == batch.num_rows() {
                 batch.clone()
             } else {
-                arrow_select::take::take_record_batch(&batch, &UInt32Array::from(rows))
+                arrow_select::take::take_record_batch(batch, &UInt32Array::from(rows))
                     .map_err(|e| internal(format!("taking a partition's rows: {e}")))?
             };
-            self.write_group(&key, &values, &slice).await?;
+            out.push((key, values, slice));
         }
-        Ok(())
+        Ok(out)
+    }
+
+    /// Another writer of the same table state, for the rows of one key: the
+    /// table's properties are not parsed again. It charges no memory; the
+    /// caller charges [`held`](Self::held). `n` must differ per call, as it
+    /// makes the write id, and so the file names, distinct.
+    pub(crate) fn another(&mut self, n: u64) -> Self {
+        Self {
+            io: self.io.clone(),
+            paths: Arc::clone(&self.paths),
+            schema: self.schema.clone(),
+            arrow: Arc::clone(&self.arrow),
+            spec: self.spec.clone(),
+            fields: self.fields.clone(),
+            columns: self.columns.clone(),
+            metrics: self.metrics.clone(),
+            locations: self.locations.clone(),
+            options: self.options.clone(),
+            target_file_bytes: self.target_file_bytes,
+            sort_order_id: self.sort_order_id,
+            max_open_files: 1,
+            partition_id: self.partition_id,
+            attempt_id: self.attempt_id,
+            write_id: format!("{}-{n}", self.write_id),
+            format_version: self.format_version,
+            files: 0,
+            open: Vec::new(),
+            finished: Vec::new(),
+            mem: self.mem.split(0),
+            sketches: None,
+            done: false,
+            uncharged: true,
+        }
     }
 
     /// Ends every open file; returns every file written, in the order they
@@ -425,7 +478,20 @@ impl DataFileWriter {
     ///
     /// # Errors
     /// Encode and upload errors; every file of the task is then deleted.
-    pub(crate) async fn finish(mut self) -> Result<Vec<WrittenDataFile>, KrishivError> {
+    pub(crate) async fn finish(self) -> Result<Vec<WrittenDataFile>, KrishivError> {
+        let (files, guard) = self.finish_guarded().await?;
+        guard.keep();
+        Ok(files)
+    }
+
+    /// As [`finish`](Self::finish), with a guard that deletes the files unless
+    /// it is kept.
+    ///
+    /// # Errors
+    /// As [`finish`](Self::finish).
+    pub(crate) async fn finish_guarded(
+        mut self,
+    ) -> Result<(Vec<WrittenDataFile>, FileGuard), KrishivError> {
         while !self.open.is_empty() {
             if let Err(e) = self.close(0).await {
                 self.abort_files().await;
@@ -433,10 +499,12 @@ impl DataFileWriter {
             }
         }
         self.done = true;
-        Ok(std::mem::take(&mut self.finished)
+        let (files, kept) = std::mem::take(&mut self.finished)
             .into_iter()
-            .map(|f| f.file)
-            .collect())
+            .map(|f| (f.file, (f.at, f.store)))
+            .unzip();
+        let io = self.io.clone();
+        Ok((files, FileGuard { io, files: kept }))
     }
 
     /// Abandons the write: open uploads are aborted, finished files deleted.
@@ -463,7 +531,7 @@ impl DataFileWriter {
     }
 
     /// `batch` under the table's Arrow schema (field ids included).
-    fn conform(&self, batch: &RecordBatch) -> Result<RecordBatch, KrishivError> {
+    pub(crate) fn conform(&self, batch: &RecordBatch) -> Result<RecordBatch, KrishivError> {
         let fields = self.arrow.fields();
         let got = batch.schema();
         if got.fields().len() != fields.len()
@@ -537,7 +605,7 @@ impl DataFileWriter {
     }
 
     /// Writes `batch` (rows of one key) into the key's file, rolling over.
-    async fn write_group(
+    pub(crate) async fn write_group(
         &mut self,
         key: &[u8],
         values: &[Option<ScalarValue>],
@@ -661,6 +729,9 @@ impl DataFileWriter {
     /// Charges what the open files hold to the reservation; under pressure
     /// encodes and ships what they buffer first (as `krishiv-io`'s `FileWriter`).
     async fn account(&mut self) -> Result<(), KrishivError> {
+        if self.uncharged {
+            return Ok(());
+        }
         let held = self.held();
         let size = self.mem.size();
         if held <= size {
@@ -670,11 +741,7 @@ impl DataFileWriter {
         if self.mem.try_grow(held - size).is_ok() {
             return Ok(());
         }
-        for f in &mut self.open {
-            f.encoder.flush().map_err(|e| e.into_error(&f.at.display))?;
-            drain(f).await?;
-            f.upload.wait_idle().await?;
-        }
+        self.flush().await?;
         let grow = self.held().saturating_sub(self.mem.size());
         if grow > 0 {
             self.mem.grow(grow).await?;
@@ -682,7 +749,22 @@ impl DataFileWriter {
         Ok(())
     }
 
-    fn held(&self) -> usize {
+    /// Ends the open files' row groups and waits until their bytes are with
+    /// the store.
+    ///
+    /// # Errors
+    /// Encode and upload errors.
+    pub(crate) async fn flush(&mut self) -> Result<(), KrishivError> {
+        for f in &mut self.open {
+            f.encoder.flush().map_err(|e| e.into_error(&f.at.display))?;
+            drain(f).await?;
+            f.upload.wait_idle().await?;
+        }
+        Ok(())
+    }
+
+    /// The bytes the open files buffer.
+    pub(crate) fn held(&self) -> usize {
         self.open
             .iter()
             .map(|f| {
@@ -694,21 +776,29 @@ impl DataFileWriter {
     }
 }
 
-impl Drop for DataFileWriter {
+/// Finished files that are deleted in the background unless they are kept.
+pub(crate) struct FileGuard {
+    io: IoContext,
+    files: Vec<(LocatedPath, PinnedStore)>,
+}
+
+impl FileGuard {
+    /// The files stay.
+    pub(crate) fn keep(mut self) {
+        self.files.clear();
+    }
+}
+
+impl Drop for FileGuard {
     fn drop(&mut self) {
-        if self.done {
-            return;
-        }
-        // Open uploads abort on their own drop; finished files are deleted
-        // in the background.
-        let files = std::mem::take(&mut self.finished);
+        let files = std::mem::take(&mut self.files);
         if files.is_empty() {
             return;
         }
         let io = self.io.clone();
         let delete = async move {
-            for f in files {
-                let _ = io.delete_pinned(&f.store, &f.at.path).await;
+            for (at, store) in files {
+                let _ = io.delete_pinned(&store, &at.path).await;
             }
         };
         // The I/O runtime first: it outlives a query's compute runtime, which
@@ -722,6 +812,23 @@ impl Drop for DataFileWriter {
         if let Some(h) = handle {
             h.spawn(delete);
         }
+    }
+}
+
+impl Drop for DataFileWriter {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        // Open uploads abort on their own drop; finished files are deleted
+        // in the background.
+        drop(FileGuard {
+            io: self.io.clone(),
+            files: std::mem::take(&mut self.finished)
+                .into_iter()
+                .map(|f| (f.at, f.store))
+                .collect(),
+        });
     }
 }
 

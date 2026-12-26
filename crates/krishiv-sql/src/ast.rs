@@ -852,6 +852,8 @@ pub struct LabelJump {
     pub span: Span,
 }
 
+mod alter_fields;
+pub use alter_fields::*;
 mod query_nodes;
 pub use query_nodes::*;
 

@@ -1,0 +1,623 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Tests of one table's loads and appends against a catalog in memory with files on disk.
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+
+use iceberg::{TableRequirement, TableUpdate};
+use krishiv_common::error::{KrishivCatalogDelegationUnavailable, KrishivCatalogFailure};
+use krishiv_io::ScalarValue;
+
+use super::super::super::append_tests::{MAX, create};
+use super::super::super::commit_tests::{TestClock, refs_only};
+use super::super::super::data_file::{WrittenDataFile, partition_tuple};
+use super::super::super::provider_tests::{Env, env};
+use super::super::super::storage::Registered;
+use super::super::attempt::{OnLost, Order, TableState, commit_table};
+use super::*;
+
+/// How the catalog treats one request.
+enum Answer {
+    Conflict,
+    /// Applied, but the answer is lost.
+    Applied,
+    /// Neither applied nor answered.
+    Dropped,
+    Refused(KrishivError),
+}
+
+struct Catalog {
+    metadata: Mutex<TableMetadata>,
+    /// The answers to the next requests; a request without one is applied.
+    answers: Mutex<VecDeque<Answer>>,
+    /// Whether each load asked for all snapshots.
+    loads: Mutex<Vec<bool>>,
+}
+
+impl Catalog {
+    fn now(&self) -> TableMetadata {
+        self.metadata.lock().unwrap().clone()
+    }
+
+    fn script(&self, answers: impl IntoIterator<Item = Answer>) {
+        self.answers.lock().unwrap().extend(answers);
+    }
+
+    fn take_loads(&self) -> Vec<bool> {
+        std::mem::take(&mut *self.loads.lock().unwrap())
+    }
+
+    /// The marks and row counts of the current branch, newest first.
+    fn history(&self) -> Vec<(Option<String>, String)> {
+        let metadata = self.now();
+        let mut at = metadata.current_snapshot().cloned();
+        let mut all = Vec::new();
+        while let Some(snapshot) = at {
+            let summary = &snapshot.summary().additional_properties;
+            let rows = summary.get("added-records").cloned();
+            all.push((
+                summary.get(EPOCH_PROP).cloned(),
+                rows.unwrap_or_else(|| "0".into()),
+            ));
+            at = snapshot
+                .parent_snapshot_id()
+                .and_then(|id| metadata.snapshot_by_id(id).cloned());
+        }
+        all
+    }
+}
+
+fn apply(
+    metadata: &TableMetadata,
+    requirements: &[TableRequirement],
+    updates: Vec<TableUpdate>,
+) -> iceberg::Result<TableMetadata> {
+    for requirement in requirements {
+        requirement.check(Some(metadata))?;
+    }
+    let mut builder = TableMetadataBuilder::new_from_metadata(metadata.clone(), None);
+    for update in updates {
+        builder = update.apply(builder)?;
+    }
+    Ok(builder.build()?.metadata)
+}
+
+#[async_trait]
+impl CommitTable for Catalog {
+    fn name(&self) -> String {
+        "db.t".into()
+    }
+
+    async fn commit(
+        &self,
+        requirements: Vec<TableRequirement>,
+        updates: Vec<TableUpdate>,
+    ) -> CommitOutcome {
+        let answer = self.answers.lock().unwrap().pop_front();
+        match answer {
+            Some(Answer::Conflict) => return CommitOutcome::Conflict { stale: true },
+            Some(Answer::Dropped) => return CommitOutcome::Unknown("timed out".into()),
+            Some(Answer::Refused(e)) => return CommitOutcome::Failed(e),
+            Some(Answer::Applied) | None => {}
+        }
+        let mut metadata = self.metadata.lock().unwrap();
+        match apply(&metadata, &requirements, updates) {
+            Ok(after) => *metadata = after,
+            Err(_) => return CommitOutcome::Conflict { stale: true },
+        }
+        if answer.is_some() {
+            CommitOutcome::Unknown("timed out".into())
+        } else {
+            CommitOutcome::Committed(Box::new(metadata.clone()))
+        }
+    }
+
+    async fn load(&self, all_snapshots: bool) -> Result<TableMetadata, KrishivError> {
+        self.loads.lock().unwrap().push(all_snapshots);
+        let metadata = self.now();
+        Ok(if all_snapshots {
+            metadata
+        } else {
+            refs_only(&metadata)
+        })
+    }
+}
+
+/// Numbers the intents; with `broken`, storage refuses them.
+#[derive(Default)]
+struct Memory {
+    next: AtomicU64,
+    broken: AtomicBool,
+}
+
+impl IntentStore for Memory {
+    async fn create(
+        &self,
+        group: u64,
+        generation: u64,
+        _n: u64,
+        _tables: Vec<TableIntent>,
+    ) -> Result<IntentId, RecordsError> {
+        if self.broken.load(Ordering::SeqCst) {
+            return Err(RecordsError::Storage(internal("no storage".into())));
+        }
+        let n = self.next.fetch_add(1, Ordering::SeqCst);
+        Ok(IntentId {
+            group,
+            generation,
+            n,
+        })
+    }
+}
+
+/// Every group below this one is closed.
+struct ClosedBelow(AtomicU64);
+
+#[async_trait]
+impl ClosedGroups for ClosedBelow {
+    async fn closed(&self, group: u64) -> Result<bool, KrishivError> {
+        Ok(group < self.0.load(Ordering::SeqCst))
+    }
+}
+
+struct World {
+    env: Env,
+    io: FileIO,
+    storage: Registered,
+    clock: TestClock,
+    catalog: Catalog,
+    closed: ClosedBelow,
+    intents: IntentWriter<Memory>,
+    uuid: String,
+}
+
+impl World {
+    fn new() -> Self {
+        let env = env();
+        let metadata = create(&env, 2).metadata().clone();
+        Self {
+            io: env.reg.file_io(),
+            storage: env.reg.registered().unwrap(),
+            clock: TestClock {
+                now: AtomicI64::new(1),
+                waits: Mutex::default(),
+                max_jitter: AtomicBool::new(false),
+            },
+            uuid: metadata.uuid().to_string(),
+            catalog: Catalog {
+                metadata: Mutex::new(metadata),
+                answers: Mutex::default(),
+                loads: Mutex::default(),
+            },
+            closed: ClosedBelow(AtomicU64::new(0)),
+            intents: IntentWriter::new(Memory::default(), 1),
+            env,
+        }
+    }
+
+    fn sink<'a>(&'a self, query_id: &'a str) -> SinkContext<'a, Memory> {
+        SinkContext {
+            commit: CommitContext {
+                io: &self.io,
+                clock: &self.clock,
+                max_metadata_bytes: MAX,
+            },
+            io: &self.storage.io,
+            paths: self.storage.paths.as_ref(),
+            closed: &self.closed,
+            intents: &self.intents,
+            query_id,
+            sink_id: "s",
+        }
+    }
+
+    fn table<'a>(&'a self, sink: &'a SinkContext<'a, Memory>) -> SinkTable<'a, Memory> {
+        SinkTable {
+            sink,
+            catalog: &self.catalog,
+            uuid: &self.uuid,
+            branch: "main",
+        }
+    }
+
+    /// Two files with 10 rows each, staged by `epoch`.
+    fn files(&self, epoch: u64) -> Files<StagedFile> {
+        let metadata = self.catalog.now();
+        let file = |x: i32| {
+            let name = format!("e{epoch}-{x}.parquet");
+            std::fs::write(self.env.dir.path().join(&name), b"data").unwrap();
+            let partition = partition_tuple(
+                metadata.default_partition_spec(),
+                metadata.current_schema(),
+                &[Some(ScalarValue::Int32(x))],
+            );
+            StagedFile::new(WrittenDataFile {
+                location: self.env.at(&name),
+                size: 4,
+                rows: 10,
+                metrics: Default::default(),
+                partition: partition.unwrap(),
+                spec_id: 0,
+                split_offsets: None,
+                sort_order_id: None,
+            })
+            .unwrap()
+        };
+        Files {
+            epoch,
+            schema_id: metadata.current_schema_id(),
+            spec_id: 0,
+            rows: 20,
+            files: vec![file(1), file(2)],
+        }
+    }
+
+    /// Commits `epoch` of the query `query_id` without the commit loop.
+    fn append(&self, query_id: &str, epoch: u64) {
+        let sink = self.sink(query_id);
+        let table = self.table(&sink);
+        self.env.rt.block_on(async {
+            let on = table.load().await.unwrap();
+            let sections = [self.files(epoch)];
+            table.append(&on, epoch, &sections).await.unwrap();
+        });
+        self.catalog.take_loads();
+    }
+
+    /// Commits `epoch` through the commit loop.
+    fn commit(
+        &self,
+        state: &mut TableState<Loaded>,
+        epoch: u64,
+        fresh: bool,
+    ) -> Result<Vec<u64>, Failure<KrishivError>> {
+        let sink = self.sink("q");
+        let table = self.table(&sink);
+        let order = Order {
+            uuid: &self.uuid,
+            branch: "main",
+            floor: None,
+            fresh,
+            on_lost: OnLost::Fail,
+        };
+        let group = Some((epoch, vec![self.files(epoch)]));
+        self.env
+            .rt
+            .block_on(commit_table(&table, state, order, BTreeMap::new(), group))
+    }
+
+    /// The names of the metadata files in the table's folder.
+    fn avro_files(&self) -> BTreeSet<String> {
+        let mut folders = vec![self.env.dir.path().to_path_buf()];
+        let mut found = BTreeSet::new();
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|e| e == "avro") {
+                    found.insert(path.to_string_lossy().into_owned());
+                }
+            }
+        }
+        found
+    }
+
+    fn data_files(&self) -> usize {
+        let entries = std::fs::read_dir(self.env.dir.path()).unwrap();
+        let is_data = |p: std::path::PathBuf| p.extension().is_some_and(|e| e == "parquet");
+        entries
+            .filter(|e| is_data(e.as_ref().unwrap().path()))
+            .count()
+    }
+}
+
+fn catalog_error(reason: &str) -> KrishivError {
+    KrishivError::from(KrishivCatalogFailure {
+        catalog: "c".into(),
+        relation_name: "db.t".into(),
+        reason: reason.into(),
+    })
+}
+
+fn mark(epoch: u64) -> (Option<String>, String) {
+    (Some(epoch.to_string()), "20".into())
+}
+
+#[test]
+fn a_new_table_and_an_own_head_need_one_light_load() {
+    let world = World::new();
+    let sink = world.sink("q");
+    let table = world.table(&sink);
+    let loaded = world.env.rt.block_on(table.load()).unwrap();
+    assert_eq!(loaded.head(), None);
+    assert_eq!(world.catalog.take_loads(), [false]);
+
+    world.append("q", 4);
+    let loaded = world.env.rt.block_on(table.load()).unwrap();
+    let head = loaded.head().unwrap();
+    assert_eq!(loaded.node(head).unwrap().mark, Some(4));
+    assert_eq!(world.catalog.take_loads(), [false]);
+}
+
+#[test]
+fn a_foreign_head_is_walked_back_to_the_newest_own_mark() {
+    let world = World::new();
+    for (query, epoch) in [("q", 1), ("q", 2), ("other", 7), ("other", 8)] {
+        world.append(query, epoch);
+    }
+    let sink = world.sink("q");
+    let loaded = world.env.rt.block_on(world.table(&sink).load()).unwrap();
+    assert_eq!(world.catalog.take_loads(), [false, true]);
+
+    let mut at = loaded.head();
+    let mut marks = Vec::new();
+    while let Some(node) = at.and_then(|id| loaded.node(id)) {
+        marks.push(node.mark);
+        at = node.parent;
+    }
+    // Another query's mark is no mark, and nothing behind the newest own one is kept.
+    assert_eq!(marks, [None, None, Some(2)]);
+    assert_eq!(loaded.metadata().snapshots().count(), 1);
+}
+
+#[test]
+fn a_recreated_table_and_a_missing_branch_do_not_recover() {
+    let world = World::new();
+    world.append("q", 1);
+    let sink = world.sink("q");
+    let mut table = world.table(&sink);
+    table.branch = "audit";
+    let error = world.env.rt.block_on(table.load()).unwrap_err();
+    assert!(
+        matches!(&error, Failure::Lasting(e) if e.message().contains("no branch \"audit\"")),
+        "{error:?}"
+    );
+
+    let mut table = world.table(&sink);
+    table.uuid = "00000000-0000-0000-0000-000000000001";
+    let error = world.env.rt.block_on(table.load()).unwrap_err();
+    assert!(
+        matches!(&error, Failure::Lasting(e) if e.message().contains("dropped and created again")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn an_append_is_one_snapshot_with_the_sinks_marks() {
+    let world = World::new();
+    let sink = world.sink("q");
+    let table = world.table(&sink);
+    world.env.rt.block_on(async {
+        let on = table.load().await.unwrap();
+        let sections = [world.files(3), world.files(5)];
+        let after = table.append(&on, 5, &sections).await.unwrap();
+        assert_eq!(after.node(after.head().unwrap()).unwrap().mark, Some(5));
+
+        // Without sections, only the mark goes in.
+        let after = table.append(&after, 6, &[]).await.unwrap();
+        assert_eq!(after.node(after.head().unwrap()).unwrap().mark, Some(6));
+        assert_eq!(after.metadata().snapshots().count(), 1);
+    });
+    let metadata = world.catalog.now();
+    assert_eq!(metadata.snapshots().count(), 2);
+    let summary = &metadata
+        .current_snapshot()
+        .unwrap()
+        .summary()
+        .additional_properties;
+    assert_eq!(summary[QUERY_ID_PROP], "q");
+    assert_eq!(summary[SINK_ID_PROP], "s");
+    assert_eq!(summary["total-records"], "40");
+    assert_eq!(
+        world.catalog.history(),
+        [
+            (Some("6".into()), "0".into()),
+            (Some("5".into()), "40".into())
+        ]
+    );
+}
+
+#[test]
+fn only_an_attempt_known_to_be_out_loses_its_metadata_files() {
+    let world = World::new();
+    world.append("q", 1);
+    let before = world.avro_files();
+    let sink = world.sink("q");
+    let table = world.table(&sink);
+    let sections = [world.files(2)];
+    let attempt = |answer| {
+        world.catalog.script([answer]);
+        world.env.rt.block_on(async {
+            let on = table.load().await.unwrap();
+            table.append(&on, 2, &sections).await.unwrap_err()
+        })
+    };
+
+    let refused = attempt(Answer::Refused(catalog_error("HTTP 403 (Forbidden)")));
+    assert!(matches!(
+        refused,
+        Refused::Failed(Failure::Passing { denied: true, .. })
+    ));
+    assert_eq!(world.avro_files(), before);
+
+    // A conflict may be the answer to the second copy of a request that committed.
+    assert!(matches!(attempt(Answer::Conflict), Refused::Conflict(_)));
+    // The manifest and the manifest list.
+    assert_eq!(world.avro_files().len(), before.len() + 2);
+    assert!(matches!(attempt(Answer::Dropped), Refused::Unknown(_)));
+    assert_eq!(world.avro_files().len(), before.len() + 4);
+    assert_eq!(world.data_files(), 4);
+}
+
+#[test]
+fn errors_are_sorted_by_what_can_recover() {
+    let kind = |error| match failure(error) {
+        Failure::Passing { denied, .. } => Some(denied),
+        Failure::Lasting(_) => None,
+        Failure::Undecided(e) => panic!("{e}"),
+    };
+    for reason in NO_SUCH_TABLE {
+        assert_eq!(kind(catalog_error(reason)), None, "{reason}");
+    }
+    let refused = "the catalog refused the request with HTTP";
+    for (status, denied) in [
+        (401, true),
+        (403, true),
+        (404, false),
+        (429, false),
+        (503, false),
+    ] {
+        let error = catalog_error(&format!("{refused} {status} (x)"));
+        assert_eq!(kind(error), Some(denied), "{status}");
+    }
+    assert_eq!(kind(internal("anything".into())), Some(false));
+
+    let storage = RecordsError::Storage(internal("x".into()));
+    let passing = |f| matches!(f, Failure::Passing { denied: false, .. });
+    assert!(passing(records_failure(storage)));
+    let taken = || RecordsError::Taken("x".into());
+    assert!(matches!(records_failure(taken()), Failure::Undecided(_)));
+    // The same when other tables hold the error too.
+    let shared = Arc::new(taken());
+    assert!(matches!(
+        shared_failure(Arc::clone(&shared)),
+        Failure::Undecided(_)
+    ));
+    let shared = Arc::new(RecordsError::Storage(internal("x".into())));
+    assert!(passing(shared_failure(Arc::clone(&shared))));
+}
+
+#[test]
+fn a_missing_staged_file_is_reported_with_its_epoch() {
+    let world = World::new();
+    let sink = world.sink("q");
+    let table = world.table(&sink);
+    let (old, new) = (world.files(3), world.files(4));
+    let check = || world.env.rt.block_on(table.check_files(&[&new, &old]));
+    assert!(check().is_ok());
+
+    for name in ["e4-1.parquet", "e3-2.parquet"] {
+        std::fs::remove_file(world.env.dir.path().join(name)).unwrap();
+    }
+    let Err(Failure::Undecided(error)) = check() else {
+        panic!("a missing file must stop the query");
+    };
+    let expected = KrishivError::from(KrishivStreamStagedFileMissing {
+        epoch: "3".into(),
+        table: "db.t".into(),
+        count: "2".into(),
+        path: world.env.at("e3-2.parquet"),
+    });
+    assert_eq!(error.message(), expected.message());
+}
+
+#[test]
+fn the_tables_retry_properties_limit_the_waits() {
+    let world = World::new();
+    let sink = world.sink("q");
+    let table = world.table(&sink);
+    world.env.rt.block_on(async {
+        let on = table.load().await.unwrap();
+        // `commit.retry.num-retries` is 4 unless the table says otherwise.
+        for attempt in 1..=4 {
+            assert!(table.wait(&on, attempt).await, "{attempt}");
+        }
+        assert!(!table.wait(&on, 5).await);
+    });
+    assert_eq!(world.clock.waits.lock().unwrap().len(), 4);
+}
+
+#[test]
+fn a_lost_mark_names_the_table_and_the_groups() {
+    let world = World::new();
+    let sink = world.sink("q");
+    let error = world.table(&sink).lost_mark(&BTreeSet::from([4, 9]));
+    assert_eq!(
+        error.error_class().name(),
+        "KRISHIV_STREAM_COMMIT_MARK_LOST"
+    );
+    assert_eq!(error.sql_state(), Some("55000"));
+    assert!(error.message().contains("db.t"), "{error}");
+    assert!(error.message().contains("4, 9"), "{error}");
+}
+
+#[test]
+fn a_lost_answer_commits_the_rows_once() {
+    for landed in [true, false] {
+        let world = World::new();
+        let mut state = TableState::default();
+        world.commit(&mut state, 1, true).unwrap();
+        world.catalog.script([if landed {
+            Answer::Applied
+        } else {
+            Answer::Dropped
+        }]);
+        world.commit(&mut state, 2, true).unwrap();
+        world.commit(&mut state, 3, true).unwrap();
+        assert_eq!(
+            world.catalog.history(),
+            [mark(3), mark(2), mark(1)],
+            "landed: {landed}"
+        );
+    }
+}
+
+#[test]
+fn a_replay_after_a_restart_adds_nothing() {
+    let world = World::new();
+    world.commit(&mut TableState::default(), 1, true).unwrap();
+    // Another writer commits in between, so the mark is not at the head.
+    world.append("other", 1);
+    world.commit(&mut TableState::default(), 1, false).unwrap();
+    assert_eq!(world.catalog.history(), [mark(1), mark(1)]);
+}
+
+#[test]
+fn a_conflict_is_retried_on_the_new_head() {
+    let world = World::new();
+    let mut state = TableState::default();
+    world.commit(&mut state, 1, true).unwrap();
+    // The kept state is now behind the table, so the first request conflicts.
+    world.append("other", 9);
+    world.commit(&mut state, 2, true).unwrap();
+    assert_eq!(world.catalog.history(), [mark(2), mark(9), mark(1)]);
+    assert_eq!(world.clock.waits.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_catalog_that_never_answers_ends_as_passing() {
+    let world = World::new();
+    world.catalog.script((0..5).map(|_| Answer::Dropped));
+    let result = world.commit(&mut TableState::default(), 1, true);
+    assert!(
+        matches!(result, Err(Failure::Passing { denied: false, .. })),
+        "{result:?}"
+    );
+    assert!(world.catalog.answers.lock().unwrap().is_empty());
+    assert!(world.catalog.history().is_empty());
+}
+
+#[test]
+fn nothing_is_sent_without_an_intent() {
+    let mut world = World::new();
+    let store = Memory::default();
+    store.broken.store(true, Ordering::SeqCst);
+    world.intents = IntentWriter::new(store, 1);
+    let result = world.commit(&mut TableState::default(), 1, true);
+    assert!(matches!(result, Err(Failure::Passing { .. })), "{result:?}");
+    assert!(world.catalog.history().is_empty());
+}
+
+#[test]
+fn a_denied_delegation_counts_as_denied() {
+    let error = KrishivError::from(KrishivCatalogDelegationUnavailable {
+        catalog: "c".into(),
+        reason: "no token".into(),
+    });
+    assert!(matches!(
+        failure(error),
+        Failure::Passing { denied: true, .. }
+    ));
+}

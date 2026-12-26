@@ -7,6 +7,7 @@
 //! ([`krishiv_connectors_delta::table::DeltaTable::alter`]); every other `ALTER` stays refused by
 //! name. The oracle is `tests/fixtures/delta-4.4.1/DDL.json`.
 
+use krishiv_common::error::UnsupportedDefaultValueWithoutSuggestion;
 use krishiv_connectors_delta::alter::{
     AlterAction, AlterRequest, ColumnChange, NewColumn, Position, names_match,
 };
@@ -79,6 +80,8 @@ pub(super) fn delta_alter_action(action: &AlterTableAction) -> bool {
                 | AlterColumnAction::SetDefault(_)
                 | AlterColumnAction::DropDefault
         ),
+        // Only to refuse the default as Spark does.
+        AlterTableAction::ReplaceColumns(defs) => defs.iter().any(|d| d.default.is_some()),
         _ => false,
     }
 }
@@ -171,7 +174,9 @@ impl Session {
                 let change = match action {
                     ChangeColumnAction::Comment(c) => ColumnChange::Comment(c.clone()),
                     ChangeColumnAction::SetNotNull => ColumnChange::SetNotNull,
-                    _ => ColumnChange::DropNotNull,
+                    ChangeColumnAction::DropNotNull => ColumnChange::DropNotNull,
+                    // A new type or position, and Hive's form that restates the type.
+                    _ => return Err(refused("ALTER TABLE")),
                 };
                 Ask::Column {
                     path: path_of(column)?,
@@ -208,9 +213,14 @@ impl Session {
                         ColumnChange::SetDefault(text)
                     }
                     AlterColumnAction::DropDefault => ColumnChange::DropDefault,
-                    _ => ColumnChange::DropNotNull,
+                    AlterColumnAction::DropNotNull => ColumnChange::DropNotNull,
+                    _ => return Err(refused("ALTER TABLE")),
                 };
                 Ask::Column { path, change }
+            }
+            // Spark refuses a default here before it looks at the table (`DEFAULTS.json`).
+            AlterTableAction::ReplaceColumns(defs) if defs.iter().any(|d| d.default.is_some()) => {
+                return Err(UnsupportedDefaultValueWithoutSuggestion {}.into());
             }
             _ => return Err(refused("ALTER TABLE")),
         };

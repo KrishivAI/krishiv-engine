@@ -620,3 +620,36 @@ fn new_column_names_and_nullability_are_checked_as_delta_spark_checks_them() {
         r#"{"name":"`s.z`","type":"integer","nullable":true,"metadata":{"comment":"dotted"}}"#
     );
 }
+
+/// A new type or position of a column is refused by name; it must not run as another change
+/// (`DROP NOT NULL`) of the column.
+#[test]
+fn a_column_type_or_position_change_is_refused_and_leaves_the_table() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!(
+            "CREATE TABLE ty (id INT NOT NULL, v INT NOT NULL) USING delta LOCATION '{}'",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    let before = log(&dir);
+    for change in [
+        "ALTER COLUMN v TYPE BIGINT",
+        "ALTER COLUMN v FIRST",
+        "ALTER COLUMN id AFTER v",
+        "CHANGE COLUMN v v INT COMMENT 'c'",
+        "REPLACE COLUMNS (id INT)",
+    ] {
+        let error = run(&s, &format!("ALTER TABLE ty {change}")).unwrap_err();
+        assert_eq!(
+            error.error_class().name(),
+            "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+            "{change}: {error}"
+        );
+    }
+    assert_eq!(log(&dir), before);
+}

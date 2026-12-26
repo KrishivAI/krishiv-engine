@@ -69,7 +69,8 @@ pub(crate) fn refuse_unhonoured(
             Ok(())
         }
         Statement::AlterTable(a) => match &a.action {
-            AlterTableAction::AddColumns(columns, _) => {
+            AlterTableAction::AddColumns(columns, _)
+            | AlterTableAction::ReplaceColumns(columns) => {
                 for c in columns {
                     refuse_collated_map_key(&declared(&c.data_type, None)?)?;
                 }

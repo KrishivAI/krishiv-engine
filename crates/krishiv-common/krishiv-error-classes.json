@@ -237,6 +237,24 @@
     "sqlState" : "58030",
     "audience" : "operator"
   },
+  "KRISHIV_ICEBERG_ALTER_COMMIT_FAILED" : {
+    "message" : [
+      "The change of the Iceberg table <table> was not applied in any of <attempts> requests: other commits changed the table each time. Raising \"commit.retry.num-retries\" or \"commit.retry.total-timeout-ms\" on the table allows more attempts."
+    ],
+    "sqlState" : "40001"
+  },
+  "KRISHIV_ICEBERG_ALTER_COMMIT_STATE_UNKNOWN" : {
+    "message" : [
+      "The change of the Iceberg table <table> may or may not have been applied: <reason>. Look at the table's schema and properties before running it again."
+    ],
+    "sqlState" : "40003"
+  },
+  "KRISHIV_ICEBERG_ALTER_UNSUPPORTED" : {
+    "message" : [
+      "Unsupported change of the Iceberg table <table>: <message>"
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_ICEBERG_COMMIT_CONFLICT" : {
     "message" : [
       "The commit of snapshot <snapshotId> to the Iceberg table <table> conflicts with the table at snapshot <conflictingSnapshotId> (<check>): <message> The write is not committed; <files>."
@@ -859,11 +877,42 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_STREAM_COMMIT_MARK_LOST" : {
+    "message" : [
+      "The table <table> no longer says whether group <group> of the query <queryId> was committed by the sink <sinkId>: the newest mark in the table is <stored>, but group <expected> was committed. Nothing was committed. Restart once with the sink option \"onLostCommitMark\": \"commit\" adds the files that the table does not hold (rows can be duplicated if such files were compacted), \"skip\" drops them (rows are lost if they were not in the table)."
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
+  },
+  "KRISHIV_STREAM_DYNAMIC_PAYLOAD_INVALID" : {
+    "message" : [
+      "The streaming query cannot read the payload of a row for table <table>: <reason>. Fix the row's payload or its schema at the source, or set the option dynamicDeadLetterTable to send such rows to another table."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_STREAM_DYNAMIC_SCHEMA_CONFLICT" : {
+    "message" : [
+      "The streaming query cannot write its rows to table <table>: for column <column> the table has <tableType> and the rows have <inputType>. Change the query or the table, or set the option dynamicDeadLetterTable to send such rows to another table."
+    ],
+    "sqlState" : "42K09"
+  },
+  "KRISHIV_STREAM_DYNAMIC_TABLE_FAILED" : {
+    "message" : [
+      "The dynamic streaming sink stopped at table <tableName>: <reason>"
+    ],
+    "sqlState" : "58030"
+  },
   "KRISHIV_STREAM_FAILED_STARTS_LIMIT" : {
     "message" : [
       "The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_STREAM_STAGED_FILE_MISSING" : {
+    "message" : [
+      "The streaming query cannot commit epoch <epoch> to <table>: <count> files that the query wrote before it stopped are gone, for example <path>. Another program may have deleted them as orphan files. Restore the files, or start the query with a new checkpoint, which reads the source again from its start position. A query must not stay stopped for longer than the age at which such a cleanup deletes files."
+    ],
+    "sqlState" : "58030"
   },
   "KRISHIV_STREAM_STATE_ANCESTRY_LIMIT" : {
     "message" : [
