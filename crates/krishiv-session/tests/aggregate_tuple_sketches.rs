@@ -242,16 +242,17 @@ fn a_merged_sketch_is_cut_to_the_requested_size() -> R {
     Ok(())
 }
 
-/// Spark 4.2.0 and 4.3.0: a window merges nothing, so its sketch keeps every entry.
+/// Spark answers a Tuple sketch over a window; Krishiv does not yet.
 #[test]
-fn a_window_sketch_is_not_cut() -> R {
+fn a_window_sketch_is_refused() -> R {
     let s = Session::new()?;
-    let got = rows(
+    let e = rows(
         &s,
-        "SELECT DISTINCT CAST(length(s) AS STRING), tuple_sketch_estimate_double(s), tuple_sketch_theta_double(s) \
-         FROM (SELECT tuple_sketch_agg_double(id, 1.0D, 5) OVER () s FROM range(0, 100, 1, 1))",
-    )?;
-    assert_eq!(got, ["891|143.0592520628264|0.3564956426418521"]);
+        "SELECT tuple_sketch_agg_double(id, 1.0D, 5) OVER () FROM range(0, 100)",
+    )
+    .err()
+    .ok_or("a window Tuple sketch answered")?;
+    assert!(e.to_string().contains("window aggregate"), "{e}");
     Ok(())
 }
 

@@ -699,12 +699,6 @@ impl RowTable {
         Ok(())
     }
 
-    /// [`Accumulator::takes_turns`] of any of its accumulators.
-    pub(crate) fn takes_turns(&self) -> bool {
-        let mut accs = self.parts.iter().flat_map(|p| &p.accs);
-        accs.any(Accumulator::takes_turns)
-    }
-
     /// Bytes [`widen`](Self::widen) needs beyond the table's while it
     /// runs: the copy of its rows and states (at most the table's bytes),
     /// the state arrays of one new partition at a time (at most the

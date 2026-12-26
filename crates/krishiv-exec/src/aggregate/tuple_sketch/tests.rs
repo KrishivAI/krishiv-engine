@@ -158,14 +158,16 @@ fn measured(lg: u8, n: i64, phases: bool) -> (usize, usize, f64, f64) {
     )
 }
 
-/// Spark 4.2.0 and 4.3.0, `OVER ()`: nothing merges, so every entry stays.
+/// An accumulator that merges nothing keeps every entry, as Spark's `OVER ()` does (the planner refuses that window
+/// today). At `lgNomEntries` 4 it keeps the entries of a sketch of 5, the smallest the library builds; Spark's window
+/// keeps 23 here.
 #[test]
 fn a_windows_sketch_keeps_every_entry() {
     for (lg, n, want) in [
         (
             4,
             100,
-            (415, 23, 136.158_336_656_804_1, 0.168_920_982_473_317),
+            (891, 51, 143.059_252_062_826_4, 0.356_495_642_641_852_1),
         ),
         (
             5,
