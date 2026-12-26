@@ -43,12 +43,14 @@ const SCHEMA_VERSION: &str = "1";
 const LOCAL_WORKER: &str = "local";
 
 /// Every table of the catalog.
-const TABLES: [&str; 13] = [
+const TABLES: [&str; 15] = [
     "capabilities",
     "caches",
     "catalogs",
+    "materialized_views",
     "memory",
     "metrics",
+    "mv_refreshes",
     "operators",
     "partition_advice",
     "pipeline_runs",
@@ -253,6 +255,8 @@ fn layout(table: &str) -> Option<Vec<(&'static str, Kind, bool)>> {
         "streams" => crate::streams::layout(),
         "pipelines" => crate::system_pipelines::layout(),
         "pipeline_runs" => crate::system_pipelines::run_layout(),
+        "materialized_views" => crate::system_mvs::layout(),
+        "mv_refreshes" => crate::system_mvs::refresh_layout(),
         _ => return None,
     })
 }
@@ -495,6 +499,12 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
     if table.eq_ignore_ascii_case("pipeline_runs") {
         return crate::system_pipelines::run_columns(sources);
     }
+    if table.eq_ignore_ascii_case("materialized_views") {
+        return crate::system_mvs::columns(sources);
+    }
+    if table.eq_ignore_ascii_case("mv_refreshes") {
+        return crate::system_mvs::refresh_columns(sources);
+    }
     if table.eq_ignore_ascii_case("partition_advice") {
         return crate::partition_advice::columns(sources);
     }
@@ -642,6 +652,9 @@ pub(crate) struct Sources {
     pub(crate) catalogs: crate::catalog_registry::DeclaredView,
     /// What lists the session catalog for `information_schema` (`None` in unit tests).
     pub(crate) information: Option<crate::information_schema::Source>,
+    /// The materialized views (`system.materialized_views`, `system.mv_refreshes`).
+    #[cfg(feature = "delta")]
+    pub(crate) mvs: Arc<dyn crate::mv::store::MvStore>,
 }
 
 pub(crate) use crate::monitor::Monitor;
@@ -1415,9 +1428,14 @@ impl Catalog for SystemCatalog {
             if !id.namespace.is_empty() {
                 return Ok(None);
             }
-            if ["pipelines", "pipeline_runs"]
-                .iter()
-                .any(|t| id.name.eq_ignore_ascii_case(t))
+            if [
+                "pipelines",
+                "pipeline_runs",
+                "materialized_views",
+                "mv_refreshes",
+            ]
+            .iter()
+            .any(|t| id.name.eq_ignore_ascii_case(t))
             {
                 self.monitor.decide_manage().await;
             }

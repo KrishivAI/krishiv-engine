@@ -38,6 +38,17 @@ async fn columns_are_stable() {
              refresh_selection full_refresh_selection full_refresh_all status started_at ended_at \
              error_class sqlstate epoch members",
         ),
+        (
+            "materialized_views",
+            "name pipeline state refresh_mode last_refresh_at last_refresh_kind \
+             last_refresh_reason last_refresh_reason_text freshness_lag_ms sources row_count \
+             size_bytes error_class error primary_key serving_index",
+        ),
+        (
+            "mv_refreshes",
+            "mv_name refresh_id started_at finished_at kind reason reason_text rows_inserted \
+             rows_deleted duration_ms error_class error",
+        ),
     ] {
         let df = f
             .session
@@ -80,4 +91,34 @@ async fn a_deploy_and_a_run_are_listed_for_the_owner_and_cluster_manage_only() {
     let admin = f.as_user("admin", &[]);
     assert_eq!(rows(&admin, "SELECT * FROM system.pipelines").await, 1);
     assert_eq!(rows(&admin, "SELECT * FROM system.pipeline_runs").await, 1);
+}
+
+#[cfg(feature = "delta")]
+#[tokio::test]
+async fn a_materialized_view_and_its_refreshes_are_listed_for_the_owner_and_cluster_manage_only() {
+    let f = Fixture::new().await;
+    let request = f.request("p", vec![mv("base", "SELECT k, v FROM src")]);
+    let key = request.key.clone();
+    deploy(&f.session, request).await;
+    let _ = f
+        .session
+        .pipelines()
+        .run(RunRequest::new(key, RunTrigger::Manual), &mut |_| {})
+        .await;
+
+    let view = "SELECT * FROM system.materialized_views \
+                WHERE refresh_mode = 'full' AND size(sources) = 1";
+    let refresh = "SELECT * FROM system.mv_refreshes WHERE kind = 'full'";
+    assert_eq!(rows(&f.session, view).await, 1);
+    assert!(rows(&f.session, refresh).await >= 1);
+
+    let other = f.as_user("other", &[("cluster", Privilege::Manage)]);
+    assert_eq!(
+        rows(&other, "SELECT * FROM system.materialized_views").await,
+        0
+    );
+    assert_eq!(rows(&other, "SELECT * FROM system.mv_refreshes").await, 0);
+    let admin = f.as_user("admin", &[]);
+    assert_eq!(rows(&admin, view).await, 1);
+    assert!(rows(&admin, refresh).await >= 1);
 }
