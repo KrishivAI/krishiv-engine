@@ -1,15 +1,19 @@
 # krishiv-sim
 
 **Layer:** L7 test infrastructure (`publish = false`; product crates must not depend on it; `cargo xtask layering`).  
-**Status:** P2-T176 unit 2: a simulated cluster on turmoil 0.7.2 (ADR 0029).
+**Status:** a simulated cluster on turmoil 0.7.2 (ADR 0029; P2-T176), with host, network, leader, clock and store faults (P5-T024).
 
 ## Purpose
-Deterministic simulation testing (DST): reproducible cluster runs from a seed, with fault injection (a killed map task
-now; host crash/restart, partitions, clock skew and object-store errors in P5-T024).
+Deterministic simulation testing (DST): reproducible cluster runs from a seed, with fault injection (a killed map
+task, host crash and restart, partitions, leader crashes, clock skew, object-store errors).
 
 ## Key files
 Paths are relative to this crate.
-- `src/lib.rs` `simulate` (the turmoil world: worker hosts + a coordinator client), `ClusterConfig`, `SimConfig`
+- `src/lib.rs` `simulate` (the turmoil world: worker hosts + a coordinator client), `simulate_with` (the same under a `FaultPlan`), `ClusterConfig`, `SimConfig`
+- `src/faults.rs` `FaultPlan`: `When` (a simulated time, a delay, a trace line) and `What` (crash, restart, partition, heal, hold, release) in order, the reply time-out that ends a request to an unreachable peer, the run's limit in simulated time
+- `src/leaders.rs` `simulate_leaders`: the coordinator on hosts that can crash; each start has the next term and job ids of its own; who leads is up to the test's closure, and workers do not check terms or drop a crashed leader's map outputs
+- `src/store.rs` `FlakyStore`: an object store whose nth or seeded-random requests fail, before or after taking effect; an upload with a failed part cannot complete, as with the cloud clients
+- `src/clock.rs` `Skew` (offset and drift) and `SkewedClock`, given to a worker's memory pool by `HostSetup::clock`; a scenario with leases reads `Skew::wall` itself (nothing in the simulator does)
 - `src/cluster.rs` `Coordinator`: a `krishiv_exec::Scheduler` that ships fragments and task descriptors to workers, retries a failed task as its next attempt, runs the root stage, records a trace, releases each job's map outputs
 - `src/worker.rs` `serve` (one worker host: own executor, pool, tables via `HostSetup`, one exchange and one
   `BroadcastTables` per job, so a broadcast join's table is built once per host and job, capped by the task's
@@ -21,10 +25,12 @@ Paths are relative to this crate.
   (with the file splits the coordinator dealt, `Coordinator::deal_scans`; relation batches are refused)
 - `tests/tpch_sim.rs` TPC-H on two workers with dealt scans equals one worker; same seed, same trace; a killed map
   task reruns; a two-worker write names files as Spark does and commits once; a file changed after listing fails; a nested grouping key is refused before any task runs; `krishiv.exec.join.sharedBroadcastBytes` reaches the workers (shared builds uncapped, every build falls back under a one-byte cap); a grouped aggregate under a 2 or 4 MiB limit spills (the one-worker breaker and the cluster's root stage, the final aggregate, counted by a spill-writer hook) and matches the unlimited rows on one worker and on the cluster; `the_scan_limit_sums_the_reads_of_every_workers_tasks` (AGN2: the coordinator's budget equals what the hosts read, and a quarter of it fails the query with `KRISHIV_QUERY_SCAN_LIMIT`)
+- `tests/tpch_sim/faults.rs` TPC-H Q3 under faults: a worker crash and a partition end the query with an error and the next one is right after restart or heal; a held link only delays; store errors never give wrong rows and some queries still succeed; a second leader answers after the first crashes; same seed and faults, same run
 
 ## Extension points
 - New scenario: a test calling `simulate` with its own `HostSetup` (which must share nothing between hosts but the object store, and write-only observers such as a log `HostSetup::released` appends to: per released job and host, the broadcast builds and fallbacks).
-- New fault: a field of `ClusterConfig` honoured by `HostExchange` or the worker.
+- New fault: a `What` applied in `faults.rs` for hosts and links; an `Op` in `store.rs` for the store; a field of `ClusterConfig` honoured by `HostExchange` or the worker for a task.
+- Not simulated yet: a paused host, seeded random message loss (links fail only by the plan's events).
 - Memory pressure: `HostSetup::task_memory` plus spill scopes from `HostSetup::worker` (`tpch_sim.rs` `Tight`); the client's root stage takes the pool and context the test passes.
 
 ## Invariants

@@ -1078,8 +1078,10 @@ impl<'a> Planner<'a> {
     /// Plans the uncorrelated subqueries `exprs` read and replaces each by
     /// the column of its value.
     pub(crate) fn prepare(&mut self, exprs: &[&Expr]) -> Result<Prepared> {
+        // The keys hold addresses: `roots` is read here and replaced below.
+        let roots: Vec<_> = exprs.iter().map(|e| Arc::new((*e).clone())).collect();
         let mut found = Vec::new();
-        for e in exprs {
+        for e in &roots {
             subqueries(e, &mut found);
         }
         let mut by_plan: ByPlan = HashMap::new();
@@ -1089,11 +1091,7 @@ impl<'a> Planner<'a> {
             values: Vec::new(),
             explain: Vec::new(),
         };
-        for (kind, plan) in found {
-            let key = (
-                kind == SubqueryValueKind::Scalar,
-                Arc::as_ptr(&plan) as usize,
-            );
+        for (key, kind, plan) in found {
             if by_plan.contains_key(&key) {
                 continue;
             }
@@ -1156,8 +1154,7 @@ impl<'a> Planner<'a> {
                 },
             );
         }
-        for e in exprs {
-            let e = Arc::new((*e).clone());
+        for e in roots {
             prepared.exprs.push(if by_plan.is_empty() {
                 e
             } else {

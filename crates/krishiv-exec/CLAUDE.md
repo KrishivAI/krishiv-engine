@@ -68,6 +68,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/planner/mod.rs` physical planner; `src/planner/runtime_filter.rs` runtime-filter sites
 - `src/planner/build.rs` `Planner::demand`: a projection or an aggregate passes the columns it reads down through filters, aliases
 - `src/planner/build_project.rs` an exact, narrowing expression above an inner hash join computed on the build input before its table is built
+- `src/planner/subquery.rs` uncorrelated scalar and `EXISTS` subqueries: one sink per deterministic plan, one per occurrence otherwise
 - `src/operators/mod.rs` stateless operators
 - `src/aggregate/mod.rs` hash aggregate; `src/join/mod.rs` hash join
 - `src/rows/mod.rs` row-table layout and pages shared by aggregate and join

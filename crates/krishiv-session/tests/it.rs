@@ -814,6 +814,8 @@ mod window_range_interval_keys;
 mod window_range_month_goldens;
 #[path = "write_modes_oracle.rs"]
 mod write_modes_oracle;
+#[path = "write_semantics_oracle.rs"]
+mod write_semantics_oracle;
 #[path = "write_under_file.rs"]
 mod write_under_file;
 #[path = "xml_functions.rs"]

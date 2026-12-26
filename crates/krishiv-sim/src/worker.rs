@@ -21,7 +21,7 @@ use krishiv_exec::{
     BroadcastTables, ExecConfig, Executor, QueryContext, QueryId, QueryRunner, TokioClock,
     TokioExecutor, WorkloadClass,
 };
-use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+use krishiv_memory::{Clock, MemoryConfig, MemoryPool, TreePool};
 use krishiv_scheduler::produced;
 use krishiv_shuffle::frame::batch_body;
 use turmoil::net::{TcpListener, TcpStream};
@@ -58,6 +58,14 @@ pub trait HostSetup: Send + Sync + 'static {
     /// context spill scopes.
     fn task_memory(&self) -> Option<usize> {
         None
+    }
+
+    /// The clock of host `host`: a scenario with clock skew returns a
+    /// [`SkewedClock`](crate::clock::SkewedClock). Called on the host's
+    /// runtime at each start.
+    fn clock(&self, host: usize) -> Arc<dyn Clock> {
+        let _ = host;
+        Arc::new(TokioClock)
     }
 }
 
@@ -123,7 +131,7 @@ pub async fn serve(
 ) -> Result<()> {
     let executor: Arc<dyn Executor> = TokioExecutor::deterministic(slots)?;
     let pool: Arc<dyn MemoryPool> =
-        TreePool::with_clock(&MemoryConfig::default(), Arc::new(TokioClock));
+        TreePool::with_clock(&MemoryConfig::default(), setup.clock(index));
     let worker = setup.worker().await?;
     let host = Arc::new(Host {
         seed,

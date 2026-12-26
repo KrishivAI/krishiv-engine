@@ -35,6 +35,7 @@ use krishiv_types::batch::Batch;
 use turmoil::net::TcpStream;
 
 use crate::exchange::{HostExchange, Workers};
+use crate::faults::within;
 use crate::task::{decode_partials, encode_task};
 use crate::wire::{Reply, Request};
 
@@ -55,7 +56,7 @@ struct Inner {
     workers: Workers,
     partitions: u32,
     roots: QueryRunner,
-    trace: Mutex<Vec<String>>,
+    trace: Arc<Mutex<Vec<String>>>,
     next_job: AtomicU64,
     /// The queries whose submission runs, so a cancel reaches their map
     /// stages too (checked between stages; a running stage's tasks finish).
@@ -85,13 +86,26 @@ impl Coordinator {
     /// hash exchange, running root stages on `executor`.
     #[must_use]
     pub fn new(executor: Arc<dyn Executor>, workers: Workers, partitions: u32) -> Self {
+        Self::with_trace(executor, workers, partitions, Arc::default(), 0)
+    }
+
+    /// [`new`](Self::new), recording into `trace` and numbering its jobs
+    /// from `first_job`: coordinators that share workers must not share job
+    /// ids.
+    pub(crate) fn with_trace(
+        executor: Arc<dyn Executor>,
+        workers: Workers,
+        partitions: u32,
+        trace: Arc<Mutex<Vec<String>>>,
+        first_job: u64,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 workers,
                 partitions,
                 roots: QueryRunner::new(executor),
-                trace: Mutex::default(),
-                next_job: AtomicU64::new(0),
+                trace,
+                next_job: AtomicU64::new(first_job),
                 running: Mutex::default(),
                 splits: Mutex::default(),
                 max_attempt: AtomicU32::new(0),
@@ -161,7 +175,7 @@ impl Inner {
                 "job {job} stage {} task {} attempt {} on {host}",
                 task.stage, task.partition, task.attempt
             );
-            let reply = async {
+            let reply = within(self.workers.timeout, &host, async {
                 let mut stream = TcpStream::connect((host.as_str(), self.workers.port))
                     .await
                     .map_err(|e| internal(format!("connect to {host}: {e}")))?;
@@ -173,7 +187,7 @@ impl Inner {
                 .write(&mut stream)
                 .await?;
                 Reply::read(&mut stream).await
-            }
+            })
             .await;
             match reply {
                 Ok(Reply::Done {
@@ -197,7 +211,10 @@ impl Inner {
                     self.max_attempt.fetch_max(task.attempt, Ordering::Relaxed);
                 }
                 Ok(other) => return Err(internal(format!("{event}: answered {other:?}"))),
-                Err(e) => return Err(e),
+                Err(e) => {
+                    self.record(format!("{event}: lost: {}", e.message()));
+                    return Err(e);
+                }
             }
         }
     }
@@ -348,11 +365,16 @@ impl Drop for Release {
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(async move {
                 for host in workers.names.iter() {
-                    if let Ok(mut s) = TcpStream::connect((host.as_str(), workers.port)).await
-                        && (Request::Release { job }).write(&mut s).await.is_ok()
-                    {
-                        let _ = Reply::read(&mut s).await;
-                    }
+                    // A worker that is down or unreachable has nothing to
+                    // release, or keeps it: a test's end frees it.
+                    let _ = within(workers.timeout, host, async {
+                        let mut s = TcpStream::connect((host.as_str(), workers.port))
+                            .await
+                            .map_err(|e| internal(format!("connect to {host}: {e}")))?;
+                        Request::Release { job }.write(&mut s).await?;
+                        Reply::read(&mut s).await
+                    })
+                    .await;
                 }
             });
         }
@@ -442,7 +464,9 @@ mod tests {
     fn an_unreachable_worker_fails_the_task() {
         let (message, trace) = run_one(Reply::done, "ghost");
         assert!(message.contains("connect to ghost"), "{message}");
-        assert!(trace.is_empty(), "{trace:?}");
+        assert_eq!(trace.len(), 1, "{trace:?}");
+        let lost = "job 0 stage 0 task 0 attempt 0 on ghost: lost: connect to ghost";
+        assert!(trace[0].starts_with(lost), "{trace:?}");
     }
 
     /// The workers get a job's `Release` as soon as its root stream ends,

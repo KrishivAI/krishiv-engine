@@ -82,6 +82,27 @@ default warehouse. That default warehouse is temporary: it is deleted when the r
 files written under it do not survive a restart. Set `spark.sql.warehouse.dir` when the session is built (it is a
 static key) to keep them, and to read it back.
 
+## Time zone rules newer than Spark's
+
+Krishiv ships one set of time zone rules (IANA 2026e) and uses it under every Spark profile. Spark takes the rules
+from its JVM, so they are as old as the JVM it runs on. Where a zone's rules changed in between, a conversion between
+an instant and local time differs by one hour from that Spark version. Measured against the Apache Spark images at
+the 15th of each month of 2026 and 2027:
+
+| Zones | Spark 4.0.0, 4.1.0 and 4.2.0 images | Krishiv and the Spark 4.3.0 image |
+| --- | --- | --- |
+| `America/Vancouver`, `Canada/Pacific` | UTC-8 from November to early March | UTC-7 all year, from November 2026 |
+| `America/Edmonton`, `America/Inuvik`, `America/Yellowknife`, `Canada/Mountain` | UTC-7 from November to early March | UTC-6 all year, from November 2026 |
+| `America/Winnipeg`, `America/Rainy_River`, `Canada/Central` | UTC-6 from November to early March | UTC-5 all year, from November 2026 |
+| `Africa/Casablanca`, `Africa/El_Aaiun` | UTC+1 outside Ramadan | UTC+0 from October 2026 |
+
+Every other zone the images know gave the same offsets at those instants. A Spark installation on a newer JVM, or one
+whose zone data was updated, has the newer rules too. Instants, and results in `UTC` or a fixed offset, do not depend
+on the rules.
+
+The JVM also knows 13 zone ids that are not in the IANA data, `SystemV/AST4` to `SystemV/YST9YDT`. Spark accepts
+them; Krishiv refuses them with `INVALID_TIMEZONE`.
+
 ## Zstandard text files under the Spark 3.5 and 4.0 profiles
 
 CSV, JSON and text reads decompress `.zst` and `.zstd` files from the 4.1 profile on. Under the 3.5 and 4.0 profiles

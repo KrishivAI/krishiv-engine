@@ -12,6 +12,8 @@ pub(crate) mod error;
 mod format;
 #[cfg(test)]
 mod format_tests;
+#[cfg(test)]
+mod instant_tests;
 mod lzo;
 mod memory;
 pub(crate) mod predicate;

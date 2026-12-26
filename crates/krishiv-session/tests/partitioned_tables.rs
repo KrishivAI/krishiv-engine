@@ -770,7 +770,13 @@ fn partition_values_are_constants() {
 #[test]
 fn add_partition_locations() {
     let dir = tempfile::tempdir().unwrap();
+    // The session keeps the working directory it is built in: a temporary one, so that the relative location
+    // below creates nothing in the source tree.
+    let before = std::env::current_dir().unwrap();
+    std::env::set_current_dir(dir.path()).unwrap();
+    let cwd = std::env::current_dir().unwrap();
     let s = session(dir.path());
+    std::env::set_current_dir(before).unwrap();
     run(
         &s,
         "CREATE TABLE t (a INT, p STRING) USING parquet PARTITIONED BY (p)",
@@ -807,25 +813,17 @@ fn add_partition_locations() {
         location("p = 'y'"),
         format!("Location\t{}", shown_location(&other))
     );
-    // A relative location is made absolute against the working directory (Spark's `makeQualified`). The
-    // directory `ADD PARTITION` creates there has a name of its own and is removed even if an assertion fails.
-    struct RemoveOnDrop(std::path::PathBuf);
-    impl Drop for RemoveOnDrop {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let rel = format!("krishiv-test-rel-{}", std::process::id());
-    let created = RemoveOnDrop(std::env::current_dir().unwrap().join(&rel));
+    // A relative location is made absolute against the working directory (Spark's `makeQualified`).
     run(
         &s,
-        &format!("ALTER TABLE t ADD PARTITION (p = 'z') LOCATION '{rel}'"),
+        "ALTER TABLE t ADD PARTITION (p = 'z') LOCATION 'relative'",
     );
+    let created = cwd.join("relative");
     assert_eq!(
         location("p = 'z'"),
-        format!("Location\t{}", shown_location(&created.0))
+        format!("Location\t{}", shown_location(&created))
     );
-    assert!(created.0.is_dir());
+    assert!(created.is_dir());
     assert_eq!(rows(&s, "SHOW PARTITIONS t"), ["p=x", "p=y", "p=z"]);
 }
 

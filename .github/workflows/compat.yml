@@ -41,7 +41,6 @@ jobs:
       - uses: $/.github/actions/install-tool
         with:
           tool: cargo-nextest
-      # Spark golden loaders, Murmur3 hash fixtures (93 cases), batch==stream harness and
-      # sqllogictest parsing. Tests that need SQL execution are #[ignore]d until P2/P4.
+      # Spark golden loaders, Murmur3 hash fixtures (93 cases) and the batch==stream harness.
       - name: Run testkit conformance tests
         run: cargo nextest run -p krishiv-testkit --all-features --locked

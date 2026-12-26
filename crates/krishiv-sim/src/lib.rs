@@ -9,10 +9,19 @@
 //! Hosts share nothing but what [`HostSetup`] shares (the object store) and
 //! simulated TCP: fragments travel as `krishiv.plan.v1` bytes with task
 //! descriptors ([`task`]), map outputs as Arrow IPC frames ([`wire`]).
+//!
+//! Faults (P5-T024): [`simulate_with`] crashes hosts and cuts links by a
+//! [`FaultPlan`], [`simulate_leaders`] runs the coordinator on hosts that
+//! can crash, [`store::FlakyStore`] fails object-store requests, and
+//! [`clock::Skew`] sets a host's clocks off.
 #![forbid(unsafe_code)]
 
+pub mod clock;
 pub mod cluster;
 pub mod exchange;
+pub mod faults;
+pub mod leaders;
+pub mod store;
 pub mod stream;
 pub mod task;
 pub mod wire;
@@ -20,7 +29,7 @@ pub mod worker;
 
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::physical::WorkerContext;
@@ -28,10 +37,20 @@ use krishiv_exec::{Executor, TokioExecutor};
 
 pub use cluster::Coordinator;
 pub use exchange::{Fault, HostExchange, Workers};
+pub use faults::{FaultPlan, What, When};
+pub use leaders::{Leader, simulate_leaders};
 pub use worker::HostSetup;
 
 /// The port every simulated worker serves on.
 pub const WORKER_PORT: u16 = 7070;
+
+/// The name of the client that runs a [`simulate`]d cluster's coordinator.
+pub const COORDINATOR: &str = "coordinator";
+
+/// Where the simulated wall clock starts, after the Unix epoch
+/// (2026-01-01): turmoil's default is the real now, which no seed
+/// reproduces.
+const EPOCH: Duration = Duration::from_secs(1_767_225_600);
 
 /// Configuration shared by every simulated run. The seed makes a run reproducible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +113,12 @@ fn internal(message: String) -> KrishivError {
 
 type HostResult = Result<(), Box<dyn std::error::Error>>;
 
+/// `run` as turmoil takes a host's or client's software.
+async fn boxed(run: impl Future<Output = Result<(), KrishivError>>) -> HostResult {
+    run.await
+        .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)
+}
+
 /// Runs `client` on the coordinator host of a simulated cluster of
 /// `config.workers` workers set up by `setup`, and returns the
 /// coordinator's trace (see [`Coordinator::trace`]).
@@ -101,6 +126,10 @@ type HostResult = Result<(), Box<dyn std::error::Error>>;
 /// # Errors
 /// The client's error, or the simulation's (a host failing, the simulated
 /// time running out).
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "every caller hands over the setup it has just built"
+)]
 pub fn simulate<F, Fut>(
     config: ClusterConfig,
     setup: Arc<dyn HostSetup>,
@@ -110,53 +139,92 @@ where
     F: FnOnce(Coordinator, WorkerContext) -> Fut + 'static,
     Fut: Future<Output = Result<(), KrishivError>> + 'static,
 {
-    let names: Arc<[String]> = (0..config.workers).map(|i| format!("worker-{i}")).collect();
+    simulate_with(config, &FaultPlan::default(), &setup, client)
+}
+
+/// [`simulate`] under a fault plan: the hosts `worker-{i}` can crash, and
+/// their links to each other and to the client `coordinator` fail. The
+/// trace has a `fault: …` line for each fault, where it happened. A query
+/// that a fault ends fails in `client`, which decides whether that is the
+/// run's error.
+///
+/// # Errors
+/// As [`simulate`]; also a plan that names an unknown host, or an event of
+/// it that never happened.
+pub fn simulate_with<F, Fut>(
+    config: ClusterConfig,
+    plan: &FaultPlan,
+    setup: &Arc<dyn HostSetup>,
+    client: F,
+) -> Result<Vec<String>, KrishivError>
+where
+    F: FnOnce(Coordinator, WorkerContext) -> Fut + 'static,
+    Fut: Future<Output = Result<(), KrishivError>> + 'static,
+{
+    let (mut sim, workers) = world(config, plan, setup);
+    let hosts = Arc::clone(&workers.names);
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let (setup, out) = (Arc::clone(setup), Arc::clone(&trace));
+    sim.client(
+        COORDINATOR,
+        boxed(async move {
+            let executor: Arc<dyn Executor> = TokioExecutor::deterministic(config.slots)?;
+            let coordinator = Coordinator::with_trace(executor, workers, config.partitions, out, 0);
+            let worker = setup.worker().await?;
+            client(coordinator, worker).await
+        }),
+    );
+    finish(sim, config, plan, &hosts, &[COORDINATOR], &trace)
+}
+
+/// A turmoil world with the cluster's worker hosts.
+fn world(
+    config: ClusterConfig,
+    plan: &FaultPlan,
+    setup: &Arc<dyn HostSetup>,
+) -> (turmoil::Sim<'static>, Workers) {
     let workers = Workers {
-        names: Arc::clone(&names),
+        names: (0..config.workers).map(|i| format!("worker-{i}")).collect(),
         port: WORKER_PORT,
+        timeout: plan.reply_timeout,
     };
     let mut sim = turmoil::Builder::new()
         .rng_seed(config.sim.seed)
-        .simulation_duration(Duration::from_secs(24 * 3600))
+        .epoch(SystemTime::UNIX_EPOCH + EPOCH)
+        .simulation_duration(plan.run_limit)
         .build();
-    for (index, name) in names.iter().enumerate() {
-        let (workers, setup) = (workers.clone(), Arc::clone(&setup));
+    for (index, name) in workers.names.iter().enumerate() {
+        let (workers, setup) = (workers.clone(), Arc::clone(setup));
         sim.host(name.as_str(), move || {
-            let (workers, setup) = (workers.clone(), Arc::clone(&setup));
-            async move {
-                worker::serve(
-                    config.sim.seed,
-                    index,
-                    workers,
-                    config.fault,
-                    setup,
-                    config.slots,
-                )
-                .await
-                .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)
-            }
+            boxed(worker::serve(
+                config.sim.seed,
+                index,
+                workers.clone(),
+                config.fault,
+                Arc::clone(&setup),
+                config.slots,
+            ))
         });
     }
-    let trace = Arc::new(Mutex::new(Vec::new()));
-    let out = Arc::clone(&trace);
-    sim.client("coordinator", async move {
-        let run = async {
-            let executor: Arc<dyn Executor> = TokioExecutor::deterministic(config.slots)?;
-            let coordinator = Coordinator::new(executor, workers, config.partitions);
-            let worker = setup.worker().await?;
-            let outcome = client(coordinator.clone(), worker).await;
-            *out.lock().unwrap_or_else(PoisonError::into_inner) = coordinator.trace();
-            outcome
-        };
-        let result: HostResult = run
-            .await
-            .map_err(|e| Box::new(e) as Box<dyn std::error::Error>);
-        result
-    });
-    sim.run()
-        .map_err(|e| internal(format!("simulation (seed {}): {e}", config.sim.seed)))?;
-    let trace = trace.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    Ok(trace)
+    (sim, workers)
+}
+
+/// Runs a built world under `plan` and returns its trace.
+fn finish(
+    mut sim: turmoil::Sim<'_>,
+    config: ClusterConfig,
+    plan: &FaultPlan,
+    hosts: &[String],
+    clients: &[&str],
+    trace: &Mutex<Vec<String>>,
+) -> Result<Vec<String>, KrishivError> {
+    plan.check(hosts, clients)?;
+    let failed = |e: String| internal(format!("simulation (seed {}): {e}", config.sim.seed));
+    let missed = faults::drive(&mut sim, plan, trace).map_err(|e| failed(e.to_string()))?;
+    if !missed.is_empty() {
+        return Err(failed(format!("faults that never happened: {missed:?}")));
+    }
+    Ok(trace.lock().unwrap_or_else(PoisonError::into_inner).clone())
 }
 
 /// Helpers of the unit tests: small turmoil worlds with a fake worker.
@@ -171,7 +239,10 @@ pub(crate) mod testing {
 
     /// A world with a fixed seed.
     pub(crate) fn sim() -> turmoil::Sim<'static> {
-        turmoil::Builder::new().rng_seed(1).build()
+        turmoil::Builder::new()
+            .rng_seed(1)
+            .epoch(SystemTime::UNIX_EPOCH + EPOCH)
+            .build()
     }
 
     /// The workers `names`, all on [`PORT`].
@@ -179,6 +250,7 @@ pub(crate) mod testing {
         Workers {
             names: names.iter().map(|n| (*n).to_owned()).collect(),
             port: PORT,
+            timeout: Duration::from_secs(600),
         }
     }
 
@@ -186,8 +258,11 @@ pub(crate) mod testing {
         let listener = TcpListener::bind(("0.0.0.0", PORT)).await?;
         loop {
             let (mut stream, _) = listener.accept().await?;
-            let _ = Request::read(&mut stream).await;
-            reply().write(&mut stream).await?;
+            // A client that gave up must not stop the next one's answer.
+            tokio::spawn(async move {
+                let _ = Request::read(&mut stream).await;
+                let _ = reply().write(&mut stream).await;
+            });
         }
     }
 
