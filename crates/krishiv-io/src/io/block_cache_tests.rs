@@ -112,6 +112,11 @@ async fn a_rescan_is_served_from_the_cache() {
     let first = scan(&cold, &files).await;
     let first_time = t.elapsed();
     let first_stats = cold.fault.stats();
+    let located = |r: &Rig| -> u64 {
+        let by_location = r.io.bytes_by_location();
+        by_location.iter().map(|l| l.bytes_read).sum()
+    };
+    assert_eq!(located(&cold), first_stats.bytes);
     let t = Instant::now();
     let second = scan(&cold, &files).await;
     let second_time = t.elapsed();
@@ -132,6 +137,8 @@ async fn a_rescan_is_served_from_the_cache() {
     );
     assert_eq!(requests, 0, "the re-scan reached the store");
     assert_eq!(bytes, 0);
+    // Cache hits transfer nothing, so they are not bytes of the store's location.
+    assert_eq!(located(&cold), first_stats.bytes);
     // (2) The cold scan costs no more requests than the uncached one (the
     // time is within noise of the uncached scan, which the request counts bound).
     assert!(first_stats.gets <= uncached_stats.gets);
