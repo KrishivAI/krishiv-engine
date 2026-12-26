@@ -9,7 +9,8 @@ use std::sync::Arc;
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use arrow_array::{
-    Array, ArrayRef, Int8Array, Int16Array, Int32Array, Int64Array, RecordBatch, StringArray,
+    Array, ArrayRef, BinaryViewArray, Int8Array, Int16Array, Int32Array, Int64Array, RecordBatch,
+    StringViewArray,
 };
 use arrow_buffer::BooleanBufferBuilder;
 use arrow_schema::{DataType, Field, Schema};
@@ -77,9 +78,13 @@ fn keys(numbers: &[Option<i64>], data_type: &DataType) -> ArrayRef {
                 .collect::<Int32Array>(),
         ),
         DataType::Int64 => Arc::new(it.collect::<Int64Array>()),
+        DataType::BinaryView => Arc::new(
+            it.map(|v| v.map(|v| format!("key-{v:03}").into_bytes()))
+                .collect::<BinaryViewArray>(),
+        ),
         _ => Arc::new(
             it.map(|v| v.map(|v| format!("key-{v:03}")))
-                .collect::<StringArray>(),
+                .collect::<StringViewArray>(),
         ),
     }
 }
@@ -166,7 +171,8 @@ fn every_key_type_and_page_version_keeps_the_same_rows() {
         DataType::Int16,
         DataType::Int32,
         DataType::Int64,
-        DataType::Utf8,
+        DataType::Utf8View,
+        DataType::BinaryView,
     ];
     for (i, t) in types.iter().enumerate() {
         for version in [WriterVersion::PARQUET_1_0, WriterVersion::PARQUET_2_0] {
@@ -217,7 +223,7 @@ fn a_chunk_is_read_once() {
 #[test]
 fn an_own_selection_is_kept() {
     let env = Env::new();
-    let t = DataType::Utf8;
+    let t = DataType::Utf8View;
     let f = file(&env, "own.parquet", &t, false, props());
     let mut req = request(&env, &f, &t, &[3, 40]);
     req.selection = Some(RowSelection::from_ranges(
@@ -242,7 +248,7 @@ fn a_filter_that_keeps_most_rows_turns_the_stage_off() {
 #[test]
 fn a_chunk_with_plain_pages_is_read_as_before() {
     let env = Env::new();
-    let t = DataType::Utf8;
+    let t = DataType::Utf8View;
     for (name, props) in [
         ("plain.parquet", props().set_dictionary_enabled(false)),
         ("mixed.parquet", props().set_dictionary_page_size_limit(64)),

@@ -290,6 +290,12 @@ pub enum JoinType {
 
 impl JoinType {
     /// Whether the probe emits matched pairs with their build columns.
+    /// Whether the build stores payload rows (every build column, keys
+    /// included): to return them, or for a residual condition (`filtered`).
+    pub(crate) fn needs_payload(self, filtered: bool) -> bool {
+        self.emits_build() || self.builds_preserved() || filtered
+    }
+
     fn emits_build(self) -> bool {
         matches!(
             self,
@@ -809,8 +815,7 @@ impl Shared {
             types.push(pf.data_type().clone());
         }
         let keys = keys::KeyCodec::new(&types, null_safe)?;
-        let needs_payload =
-            join_type.emits_build() || join_type.builds_preserved() || filter.is_some();
+        let needs_payload = join_type.needs_payload(filter.is_some());
         let (payload, build_fields) = if needs_payload {
             let fields = build_schema
                 .fields()

@@ -172,6 +172,7 @@ impl Sink for TransferSink {
         Box::pin(async move {
             let mut all = lock(&shared(global)?.0);
             let builders = std::mem::take(&mut all.builders);
+            let mut published = 0usize;
             for (t, builder) in self.targets.iter().zip(builders) {
                 let snapshot = match builder {
                     None => FilterSnapshot::Disabled(DisabledReason::ProducerFailed),
@@ -183,11 +184,15 @@ impl Sink for TransferSink {
                         } else {
                             keys.range_only()
                         };
+                        published = published.saturating_add(keys.heap_bytes());
                         FilterSnapshot::Final(Arc::new(keys))
                     }
                 };
                 self.publisher.publish(t.id, snapshot);
             }
+            // The builders are gone: only the published filters stay charged.
+            let excess = all.held.size().saturating_sub(published);
+            all.held.shrink(excess);
             Ok(())
         })
     }

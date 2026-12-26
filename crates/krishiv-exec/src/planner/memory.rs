@@ -200,14 +200,14 @@ impl Planner<'_> {
         plan: &LogicalPlan,
         build: &Planned,
         keys: &[usize],
+        payload: bool,
         config: &ExecConfig,
     ) -> MemoryEstimate {
         let key = self.columns_bytes(plan, build, keys.iter().copied());
-        let payload = self.columns_bytes(
-            plan,
-            build,
-            (0..build.layout.len()).filter(|i| !keys.contains(i)),
-        );
+        // A payload row holds every build column: the key columns are stored
+        // again beside the encoded key.
+        let columns = if payload { build.layout.len() } else { 0 };
+        let payload = self.columns_bytes(plan, build, 0..columns);
         let rows = row_count(self.stats.rows(plan));
         let sizes = crate::join::hash_build_estimate(
             rows,

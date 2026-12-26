@@ -26,7 +26,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use arrow_array::{
-    ArrayRef, BinaryArray, Int8Array, Int16Array, Int32Array, Int64Array, StringArray,
+    ArrayRef, BinaryArray, BinaryViewArray, Int8Array, Int16Array, Int32Array, Int64Array,
+    StringArray, StringViewArray,
 };
 use arrow_buffer::{BooleanBuffer, BooleanBufferBuilder, Buffer, OffsetBuffer, ScalarBuffer};
 use arrow_schema::DataType;
@@ -277,7 +278,10 @@ fn candidate(
             PhysicalType::INT32,
             DataType::Int8 | DataType::Int16 | DataType::Int32
         ) | (PhysicalType::INT64, DataType::Int64)
-            | (PhysicalType::BYTE_ARRAY, DataType::Utf8 | DataType::Binary)
+            | (
+                PhysicalType::BYTE_ARRAY,
+                DataType::Utf8 | DataType::Binary | DataType::Utf8View | DataType::BinaryView
+            )
     );
     let col = rg.columns().get(leaf)?;
     let range = super::decode::chunk(rg, leaf)?;
@@ -452,7 +456,7 @@ fn dictionary_array(
                 .map(|b| i64::from_le_bytes(*b));
             Arc::new(Int64Array::from(longs.collect::<Vec<_>>()))
         }
-        DataType::Utf8 | DataType::Binary => {
+        DataType::Utf8 | DataType::Binary | DataType::Utf8View | DataType::BinaryView => {
             // Each entry takes at least its length: bounds the offsets.
             if count > values.len() / 4 {
                 return Err(short());
@@ -471,16 +475,22 @@ fn dictionary_array(
             }
             let offsets = OffsetBuffer::new(ScalarBuffer::from(offsets));
             let data = Buffer::from_vec(data);
-            if *data_type == DataType::Utf8 {
-                Arc::new(
-                    StringArray::try_new(offsets, data, None)
-                        .map_err(|_| Rejected::from("a dictionary value that is not UTF-8"))?,
-                )
+            if matches!(data_type, DataType::Utf8 | DataType::Utf8View) {
+                let strings = StringArray::try_new(offsets, data, None)
+                    .map_err(|_| Rejected::from("a dictionary value that is not UTF-8"))?;
+                if *data_type == DataType::Utf8View {
+                    Arc::new(StringViewArray::from(&strings))
+                } else {
+                    Arc::new(strings)
+                }
             } else {
-                Arc::new(
-                    BinaryArray::try_new(offsets, data, None)
-                        .map_err(|_| Rejected::from("a dictionary that does not decode"))?,
-                )
+                let binaries = BinaryArray::try_new(offsets, data, None)
+                    .map_err(|_| Rejected::from("a dictionary that does not decode"))?;
+                if *data_type == DataType::BinaryView {
+                    Arc::new(BinaryViewArray::from(&binaries))
+                } else {
+                    Arc::new(binaries)
+                }
             }
         }
         _ => return Err(Rejected::from("a column type without a dictionary form")),

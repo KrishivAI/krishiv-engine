@@ -84,11 +84,27 @@ fn a_hash_build_counts_its_rows_twice_at_their_width() {
     let m = memory(&env(30.0), JOIN, "HashJoin", Config::new());
     assert_eq!(m.basis, MemoryBasis::Statistics);
     assert!(!m.lower_bound);
-    // The build holds `a` (4 bytes) and `s` (a 16-byte view and 30 bytes) behind an 8-byte hash,
-    // in the arena and its finalize copy, plus the index.
-    let arena = DIM_ROWS * (8 + 4 + 16 + 30);
+    // The build holds the key `a` (4 bytes) and the payload `a` and `s` (a 16-byte view and 30
+    // bytes) behind an 8-byte hash, in the arena and its finalize copy, plus the index.
+    let arena = DIM_ROWS * (8 + 4 + 4 + 16 + 30);
     assert!(m.peak_bytes > 2 * arena, "{m:?}");
     assert!(m.min_bytes < m.peak_bytes / 100, "{m:?}");
+}
+
+#[test]
+fn a_semi_join_build_holds_no_payload() {
+    let inner = memory(&env(30.0), JOIN, "HashJoin", Config::new());
+    let semi = memory(
+        &env(30.0),
+        "SELECT fact.b FROM fact LEFT SEMI JOIN dim ON fact.a = dim.a",
+        "HashJoin",
+        Config::new(),
+    );
+    // The inner join's payload, `a` again and `s`, twice; the keys and the index are the same.
+    assert_eq!(
+        inner.peak_bytes - semi.peak_bytes,
+        2 * DIM_ROWS * (4 + 16 + 30)
+    );
 }
 
 #[test]

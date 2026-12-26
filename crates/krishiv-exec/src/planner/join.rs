@@ -463,7 +463,8 @@ impl Planner<'_> {
             let memory = if merge {
                 self.merge_join_memory(b_plan, &config)
             } else {
-                self.hash_build_memory(b_plan, &build, &build_keys, &config)
+                let payload = join_type.needs_payload(filter.is_some());
+                self.hash_build_memory(b_plan, &build, &build_keys, payload, &config)
             };
             NodeFacts {
                 inputs: vec![
