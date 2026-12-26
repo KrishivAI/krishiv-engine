@@ -17,9 +17,9 @@ as typed Parquet columns (`typed_value`), and whatever does not fit stays in a b
   300, `maxSchemaDepth` 50). Every other value goes to the residual `value`, so every row reads back unchanged.
   `spark.sql.variant.writeShredding.enabled` is off under the 4.0 profile.
 - **Read.** With `spark.sql.variant.pushVariantIntoScan` on (the default; off under profiles before 4.1; Krishiv's own key is `krishiv.sql.variant.pushIntoScan`, [configuration reference](../reference/config/index.md)), a query that only
-- **Pruning.** A filter on a requested field skips row groups whose statistics rule it out. This needs a shredded leaf of the requested type (or a narrower integer for `bigint`) and an all-null `value` column in that row group. Filters that cast the extracted value (`v:a::int`) do not prune yet.
+- **Pruning.** A filter on a requested field skips row groups whose statistics rule it out. This needs a shredded leaf of the requested type (or a narrower integer for `bigint`) and an all-null `value` column in that row group. Filters that cast the extracted value (`v:a::int`) do not prune yet. In a plan cut into fragments, a dynamic partition pruning filter built in another fragment does not prune under a filter that may raise, so such a query [can fail where Spark returns rows](known-differences.md#dynamic-partition-pruning-in-cut-plans).
   extracts paths (`variant_get`, `try_variant_get`, `v:a.b::int`) is rewritten by the optimizer into a read of those paths, so a shredded file is read as typed columns. A bare use of `v` beside an
-  extraction reads the whole value. The row-group statistics of the typed columns allow a filter on a shredded leaf to skip row groups; the scan does not use them for extracted paths yet (VS1b).
+  extraction reads the whole value.
 - **Interop.** Files Spark 4.2 and 4.3 write, Krishiv reads, and the reverse; the nightly read-back job
   (`tests/scripts/variant_shredding_readback.sh`) has Spark read the files Krishiv writes.
 

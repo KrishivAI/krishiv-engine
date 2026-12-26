@@ -513,6 +513,14 @@ analysis time. They match PySpark 4.2.0's answers (`python/tests/pyspark_udf/udt
   cond` runs as Spark runs it, and `LEFT JOIN LATERAL f(..)` without a condition gives Spark's rows (those of the
   inner join).
 
+## Dynamic partition pruning in cut plans
+
+Spark prunes partitions by dynamic partition pruning before it lists files, so a conjunct that may raise (a variant
+extraction with a cast, for example) is never evaluated on a pruned partition. Krishiv does the same when the join that
+builds the filter is in the scan's plan fragment. In a plan cut into fragments, a filter built in another fragment does
+not count as such pruning: the scan reads the partitions, so the query can raise where Spark returns rows. It never
+drops rows or returns different ones.
+
 ## Parquet `VARIANT` annotation settings
 
 Krishiv follows Spark 4.1 and later for the Parquet `VARIANT(1)` annotation: writes annotate every variant group
