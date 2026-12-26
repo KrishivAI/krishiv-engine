@@ -80,3 +80,26 @@ def test_time32_from_arrow_is_refused(spark: SparkSession) -> None:
     with pytest.raises(errors.PySparkTypeError) as refused:
         spark.createDataFrame(pa.table({"t": pa.array([1], pa.time32("s"))}))
     assert refused.value.getCondition() == "UNSUPPORTED_DATA_TYPE_FOR_ARROW_CONVERSION"
+
+
+def test_create_dataframe_from_arrow_drops_digits_past_the_precision(spark: SparkSession) -> None:
+    import pyarrow as pa
+
+    value = datetime.time(1, 2, 3, 456789)
+    cut = datetime.time(1, 2, 3, 456000)
+    time = pa.time64("us")
+    table = pa.table(
+        {
+            "t": pa.array([value, None], time),
+            "s": pa.array([{"t": value}, None], pa.struct([("t", time)])),
+            "a": pa.array([[value], None], pa.list_(time)),
+            "m": pa.array([[("k", value)], None], pa.map_(pa.string(), time)),
+        }
+    )
+    ddl = "t time(3), s struct<t: time(3)>, a array<time(3)>, m map<string, time(3)>"
+    for data in (table, table.slice(0, 1)):
+        row = spark.createDataFrame(data, ddl).collect()[0]
+        assert row.t == cut
+        assert row.s.t == cut
+        assert row.a == [cut]
+        assert row.m == {"k": cut}

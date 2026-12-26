@@ -557,6 +557,34 @@ def _localized(array: Any, target: DataType | None, zone: str, pa: Any, pc: Any,
     return array.cast(_as_utc(t, pa)) if target is None else array
 
 
+def truncate_times(array: Any, data_type: DataType, pa: Any, pc: Any) -> Any:
+    """``array`` with the digits of its times past the precision of ``data_type`` dropped, as Spark drops them,
+    at the top level and inside structs, lists and maps."""
+    t = array.type
+    if isinstance(array, pa.ChunkedArray):
+        chunks = [truncate_times(c, data_type, pa, pc) for c in array.chunks]
+        return pa.chunked_array(chunks, type=t)
+    if isinstance(data_type, TimeType) and pa.types.is_time64(t) and t.unit == "ns":
+        step = pa.scalar(10 ** (9 - data_type.precision), pa.int64())
+        return pc.multiply(pc.divide(array.cast(pa.int64()), step), step).cast(t)
+    validity = array.is_valid().buffers()[1] if array.null_count else None
+    if isinstance(data_type, StructType) and pa.types.is_struct(t) and len(data_type.fields) == t.num_fields:
+        children = [truncate_times(array.field(i), f.dataType, pa, pc) for i, f in enumerate(data_type.fields)]
+        return pa.Array.from_buffers(t, len(array), [validity], array.null_count, children=children)
+    if isinstance(data_type, ArrayType) and pa.types.is_list(t):
+        values = truncate_times(array.values, data_type.elementType, pa, pc)
+    elif isinstance(data_type, MapType) and pa.types.is_map(t):
+        keys = truncate_times(array.keys, data_type.keyType, pa, pc)
+        items = truncate_times(array.items, data_type.valueType, pa, pc)
+        _ = keys.null_count  # stored before the map is built: see _localized
+        values = pa.StructArray.from_arrays([keys, items], fields=[t.key_field, t.item_field])
+    else:
+        return array
+    offsets = pc.subtract(array.offsets, pa.scalar(0, pa.int32())).buffers()[1]
+    # ``offsets`` keep their positions in the whole child, so a slice stays one.
+    return pa.Array.from_buffers(t, len(array), [validity, offsets], array.null_count, children=[values])
+
+
 def normalize_arrow_table(
     table: Any,
     pa: Any,
