@@ -925,7 +925,7 @@ def _bound_runner(bind: Callable[[], Evaluator]) -> Runner:
         for group in _groups(source):
             yield evaluate([b for _side, b in group])
 
-    run.bind = bind  # type: ignore[attr-defined]
+    run.bind = bind  # ty: ignore[unresolved-attribute]
     return run
 
 
@@ -1250,7 +1250,7 @@ class _GroupedAgg:
 
     def __init__(self, run: Runner, window: Runner) -> None:
         self._run = run
-        self.bind: Callable[[], Evaluator] = run.bind  # type: ignore[attr-defined]
+        self.bind: Callable[[], Evaluator] = run.bind  # ty: ignore[unresolved-attribute]
         self.window = window
 
     def __call__(self, source: FrameSource, key_count: int, arity: int) -> Iterator[Any]:
