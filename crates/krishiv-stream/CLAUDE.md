@@ -15,7 +15,45 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
 ## Layout (0.4 S0 skeleton 2; interfaces are internal, ADR 0026)
 - `ack.rs`: `BarrierAck`, `EventTimeStats` (S0 §2.2).
 - `context.rs`: `StreamTaskContext` (identity, generation, fixed confs, key-group range, exec `TaskContext`).
-- `operator.rs`: `StreamStateOp`, `EmitTrigger`, `EmitStep` (S0 §3.2).
+- `operator.rs` (+ `operator/tests.rs`): `StreamStateOp`, `PrefetchStep` (a batch may be processed in budgeted slices),
+  `EmitTrigger`, `EmitStep` (S0 §3.2).
+- `join.rs` + `join/` (S13): `bounds.rs` (a side's state bound and probe range), `config.rs` (`stateBucketMs`),
+  `layout.rs` (state keys, buckets, `join_meta`), `lower.rs` (`join_spec`: the plan node to a `SymmetricJoinSpec`), `overlay.rs` (writes held until the next checkpoint, read merged with
+  the committed state),
+  `symmetric.rs` (`SymmetricJoin`, the inner, outer or left semi join of two streams bounded on both ends: probe in budgeted slices, store,
+  evict whole buckets at every barrier, commit at a checkpoint) with `symmetric/input.rs` (a side's key, event time and
+  late rows; a window key is its start and end columns, and so must the exchange in front of it be keyed).
+  `symmetric/outer.rs`: the matched markers' use at a barrier, which rows of a preserved side are returned with NULLs
+  before they are evicted (in steps: the driver calls `emit` again after `Batch` and `Continue`).
+  `symmetric/tests/goldens.rs` replays the runs of `tests/spark-golden/streaming/join/spark-4.2.0.json` batch by
+  batch (rows, late, stored, removed); the key-first conditions are skipped by name until that layout exists.
+  `symmetric/tests/outer.rs`: outer and semi joins over barriers, restores, more tasks and a full pool.
+  `symmetric/tests/recovery.rs`: restores, more tasks over the same state, a hot key larger than memory, an hour of rows.
+- `columns.rs`: what the stateful operators read from a batch: key columns (a window by its fields) and event times.
+- `dedup.rs` (P4-T032): `StreamDedup`, `dropDuplicates` and `dropDuplicatesWithinWatermark` (`DedupKind`): the first row
+  of a key passes, an entry leaves when its time (or expiry) is at or below the watermark, after the batch's rows; written at
+  a checkpoint through the join's overlay. An empty key list is refused. `dedup/tests.rs`: against a reference model,
+  restores, more tasks, fewer tasks refused, a full pool; `dedup/tests/goldens.rs` replays `tests/spark-golden/streaming/dedup/spark-4.2.0.json`.
+  `dedup/lower.rs`: `dedup_spec`, the plan node to a `StreamDedupSpec`.
+  `dedup/arrival.rs`: `ArrivalDedup`, the file source's `krishiv.fileSource.dedupKeys`: `StreamDedup` with the hidden
+  arrival column as its event time. A key is new again `dedupWindow` after its first row (not extended by later rows); a
+  row with a null key passes; the watermark is ignored. An idle source leaves the state in place until the next batch.
+- `limit.rs` (P4-T034): `StreamLimit`, the first `n` rows to arrive over the query's life; one count, on the task that
+  owns the empty key's group, written at a checkpoint when it changed. `limit/tests/goldens.rs` replays the limit runs of
+  `tests/spark-golden/streaming/limit/spark-4.2.0.json`; the shapes that need more than a limit are skipped by name.
+  `limit/lower.rs`: `limit_spec`, the plan node to a `StreamLimitSpec`.
+- `topn.rs` (P4-T034): `StreamTopN`, the rows of each partition whose `row_number`, `rank` or `dense_rank` is at most `n`
+  (`TopNOutput`: changes, the whole result, or once when a partition closes). Insert-only input keeps only the top rows
+  (`n` a partition for `row_number`; `rank` and `dense_rank` keep every tie, without a bound), retracting input keeps
+  all. `topn/order_key.rs`: ORDER BY as bytes that sort; `topn/partition.rs`: the state key and
+  the ranking walk over one partition. `topn/tests.rs`: against a reference model, restores, more tasks, a full pool.
+  `topn/lower.rs`: `topn_spec`, the plan node to a `StreamTopNSpec`.
+- `window.rs` (P4-T034): `StreamWindow`, the window functions of a stream: a barrier feeds each partition the epoch changed
+  from state through krishiv-exec's `Window` and sends the rows whose values changed, or (`WindowOutput::Append`) a
+  partition once, when it closes. Ties are ordered by the row's bytes. `spill` spills the exec window of the partition
+  under way, so a partition may be larger than memory when the spec has a scope. An aggregate UDF is refused.
+  `window/entry.rs`: the rows and the results sent, one table; `window/tests.rs`: against a reference model, restores,
+  more tasks, a full pool, a spilled partition. `window/lower.rs`: `window_spec`, the plan node to a `StreamWindowSpec`.
 - `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
   `Delivery` (S0 §6.2).
@@ -45,10 +83,19 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   as Spark's `DataType.json` strings), `engine_version` and `plan_features` (E22: ADR 0040 ids; `start` refuses a
   manifest whose features this build lacks, `KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`, never falling back); its JSON form
   lives only in the private `wire` module.
-- `sources.rs` + `sources/`: the built-in sources; `rate.rs` is `rate-micro-batch`, `memory.rs` the in-process memory source, `file.rs` the file directory source (`FileSource` over a caller's `FileStore` and `FileDecoder`; `with_log` keeps its log durable and `open` reads it back at a start; without them it is in memory), `source_log.rs` that log's entry format, `sources/<id>/<n>`, written before the cut returns and never rewritten, `cloud_files.rs` the options of the `cloudFiles` format (what is not supported is refused by name), `schema_evolution.rs` the `cloudFiles` evolution modes, `schemaHints` and the append-only merge of new columns, `schema_inference.rs` which files the first schema is inferred from, the all-strings default and the widest-type merge of Parquet, Avro and ORC file schemas, `schema_log.rs` the schema versions `_schemas/<k>` under `schemaLocation`, each owned by one query and source and stored before the query fails for a restart.
+- `sources.rs` + `sources/`: the built-in sources; `rate.rs` is `rate-micro-batch`, `memory.rs` the in-process memory source, `file.rs` the file directory source (`FileSource` over a caller's `FileStore` and `FileDecoder`; `with_log` keeps its log durable and `open` reads it back at a start; without them it is in memory), `source_log.rs` that log's entry format, `sources/<id>/<n>`, written before the cut returns and never rewritten, `cloud_files.rs` the options of the `cloudFiles` format (what is not supported is refused by name; `for_mode` adds the default rescued data column of an evolution mode), `schema_evolution.rs` the `cloudFiles` evolution modes, `schemaHints`, the append-only merge of new columns and the documented type widening (`Widening`, only in `addNewColumnsWithTypeWidening`), `schema_inference.rs` which files the first schema is inferred from, the all-strings default and the widest-type merge of Parquet, Avro and ORC file schemas, `schema_log.rs` the schema versions `_schemas/<k>` under `schemaLocation`, each owned by one query and source and stored before the query fails for a restart; `evolve` returns `Ok` when no schema change helps and the batch is read with the rest rescued.
 - `sources/clean_policy.rs`, `clean_log.rs`, `cleaner.rs`, `path_glob.rs`: `cloudFiles.cleanSource` and the loose path
   patterns: the options and the move target; commit times and progress beside the source log; the deletes and moves
   (best effort: a failed file is tried again at the next start). `FileSource` runs them from its `committed` hook.
+- `sources/fingerprint.rs`: `Fingerprints`, `krishiv.fileSource.skipDuplicateContent`: a file with the size, partition
+  values and SHA-256 of a loaded one is skipped, in doubt it is loaded; hashes in `sources/<id>/<k>.hashes`, the
+  decision in the log entry (`SourceLogEntry::skipped`); a file is hashed before `cleanSource` removes it.
+- `sources/arrival.rs`: the `dedupKeys` and `dedupWindow` options and the hidden `_krishiv_arrival` column. The time is
+  chosen when a batch is cut, never goes back and is in the log entry (`arrival_us`), so a replay has the same one. All
+  rows of an epoch have the time of its last batch. A key column with a comma in its name cannot be given.
+- `sources/notifications.rs`, `sources/file/notified.rs`: `cloudFiles.useNotifications`: the `NotificationQueue` a caller
+  connects and which of its files belong to the input; receiving instead of listing. A message is acknowledged only
+  when its files are in the durable log or need no entry; messages are untrusted (size and time come from the store).
 - `sinks.rs` + `sinks/`: `console.rs` (Spark's `show` text), `memory.rs` (named in-process tables, output modes, restart rule), `foreach.rs` (`foreach` row-scoped, `foreachBatch` batch-scoped).
 - `task/` (S3): `run.rs` `StreamTask` (the long-running loop: `FrameInput` -> `FrameStep` -> `FrameOutput`, the S2 §2
   seam: `FrameInput::next` yields `(input index, frame)` and `barrier_positions`; `FrameStep::accept` then `next_output`

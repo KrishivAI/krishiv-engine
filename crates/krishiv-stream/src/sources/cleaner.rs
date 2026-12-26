@@ -20,6 +20,7 @@ use krishiv_exec::Result;
 use super::clean_log::CleanLog;
 use super::clean_policy::{CleanAction, CleanPolicy};
 use super::file::{FileEntry, FileStore};
+use super::fingerprint::Fingerprints;
 
 /// How many files are cleaned at a time.
 const PARALLEL: usize = 16;
@@ -30,6 +31,8 @@ pub struct Cleaner {
     policy: CleanPolicy,
     store: Arc<dyn FileStore>,
     log: CleanLog,
+    /// Told of files before they go, when the source skips copies.
+    fingerprints: Option<Arc<Fingerprints>>,
     /// The first entry this run has not tried.
     next: u64,
     /// Whether an entry before `next` has files left, so that no later one is recorded.
@@ -44,16 +47,25 @@ impl Cleaner {
             policy,
             store,
             log,
+            fingerprints: None,
             next: 0,
             left_over: false,
         }
+    }
+
+    /// The cleaner that has `fingerprints` hash the files before they go.
+    #[must_use]
+    pub fn with_fingerprints(mut self, fingerprints: Option<Arc<Fingerprints>>) -> Self {
+        self.fingerprints = fingerprints;
+        self
     }
 
     /// To call once entry `n` is committed: records the time and cleans what is due at `now_ms`.
     /// `files` gives the files of an entry; one that is void has none.
     ///
     /// # Errors
-    /// Only the clean log's; a file that cannot be cleaned is not an error.
+    /// The clean log's, and that of storing the hashes of the files to remove; a file that cannot
+    /// be cleaned is not an error.
     pub async fn committed(
         &mut self,
         n: u64,
@@ -65,7 +77,11 @@ impl Cleaner {
         let mut done = None;
         for entry in due.start.max(self.next)..due.end {
             let (policy, store) = (&self.policy, self.store.as_ref());
-            let all_clean = stream::iter(files(entry))
+            let files = files(entry);
+            if let Some(fingerprints) = &self.fingerprints {
+                fingerprints.before_removal(&files).await?;
+            }
+            let all_clean = stream::iter(files)
                 .map(|file| async move { clean(policy, store, &file).await })
                 .buffer_unordered(PARALLEL)
                 .fold(true, |all, outcome| async move { all && outcome.is_ok() })

@@ -3,7 +3,8 @@
 //!
 //! `cloudFiles` is not in Apache Spark, so there is no Spark golden to compare with: the expected
 //! behaviour is the one this page documents (read 2026-12-24, last updated 2026-11-05):
-//! <https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/schema>.
+//! <https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/schema>. The tests of type
+//! widening name their own page.
 
 use std::error::Error;
 use std::future::Future;
@@ -17,7 +18,7 @@ use krishiv_stream::checkpoint_file;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
 use krishiv_stream::sources::file::FileEntry;
 use krishiv_stream::sources::schema_evolution::{
-    SchemaEvolutionMode, SchemaHints, merge_new_columns, new_columns_error,
+    SchemaEvolutionMode, SchemaHints, Widening, merge_new_columns, new_columns_error,
 };
 use krishiv_stream::sources::schema_inference::{
     SAMPLE_MAX_BYTES, SAMPLE_MAX_FILES, all_strings, merge_file_schemas, sample,
@@ -71,7 +72,9 @@ const BAD_OPTION: Option<ErrorClass> = Some(ErrorClass::KrishivInvalidFormatOpti
 // Page, "How does ... schema evolution work?": the mode table and its defaults.
 #[test]
 fn the_mode_defaults_depend_on_a_user_schema() -> TestResult {
-    use SchemaEvolutionMode::{AddNewColumns, FailOnNewColumns, None as Ignore};
+    use SchemaEvolutionMode::{
+        AddNewColumns, AddNewColumnsWithTypeWidening, FailOnNewColumns, None as Ignore, Rescue,
+    };
     let parse = SchemaEvolutionMode::parse;
     assert_eq!(parse(None, false)?, AddNewColumns);
     assert_eq!(parse(None, true)?, Ignore);
@@ -80,8 +83,14 @@ fn the_mode_defaults_depend_on_a_user_schema() -> TestResult {
     assert_eq!(parse(Some("none"), false)?, Ignore);
     // "addNewColumns ... is not allowed when the schema of the stream is provided".
     assert_eq!(class(parse(Some("addNewColumns"), true)), BAD_OPTION);
-    // Not supported yet, or unknown: refused by name, never ignored.
-    for mode in ["rescue", "addNewColumnsWithTypeWidening", "merge", ""] {
+    let widening = Some("addNewColumnsWithTypeWidening");
+    assert_eq!(parse(widening, false)?, AddNewColumnsWithTypeWidening);
+    assert_eq!(class(parse(widening, true)), BAD_OPTION);
+    for with_schema in [false, true] {
+        assert_eq!(parse(Some("rescue"), with_schema)?, Rescue);
+    }
+    // Unknown: refused by name, never ignored.
+    for mode in ["merge", ""] {
         let error = parse(Some(mode), false).err().ok_or("accepted")?;
         assert_eq!(Some(error.error_class()), BAD_OPTION);
         let text = error.to_string();
@@ -98,6 +107,7 @@ fn new_columns_go_to_the_end_and_types_stay() -> TestResult {
         &schema("b: INT, a: STRING")?,
         &schema("a: BIGINT, `x y`: STRING, b: STRING, c: INT NOT NULL")?,
         true,
+        Widening::Off,
     );
     assert_eq!(
         merged.schema,
@@ -121,6 +131,7 @@ fn new_nested_fields_go_to_the_end_of_their_struct() -> TestResult {
              n: INT>, STRUCT<z: INT>>, t: STRUCT<z: INT>",
         )?,
         true,
+        Widening::Off,
     );
     assert_eq!(
         merged.schema,
@@ -133,20 +144,113 @@ fn new_nested_fields_go_to_the_end_of_their_struct() -> TestResult {
     Ok(())
 }
 
+/// The mode `addNewColumnsWithTypeWidening`, for `format`.
+fn widening(format: &str) -> Widening {
+    SchemaEvolutionMode::AddNewColumnsWithTypeWidening.widening(format)
+}
+
+// <https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/type-widening>
+// (read 2026-12-25, last updated 2026-12-23): the table of supported type changes, the starting
+// precisions of the decimals (10 for BYTE, SHORT and INT, 20 for LONG) and its example of an INT
+// column that meets DECIMAL(5,2).
+#[test]
+fn the_documented_type_changes_widen_and_no_others() -> TestResult {
+    let widened = |from: &str, data: &str, format: &str| -> TestResult<Option<StructType>> {
+        let (current, inferred) = (
+            schema(&format!("c: {from}"))?,
+            schema(&format!("c: {data}"))?,
+        );
+        let merged = merge_new_columns(&current, &inferred, true, widening(format));
+        assert_eq!((merged.added.len(), merged.refused.len()), (0, 0));
+        assert_eq!(merged.widened.is_empty(), merged.schema == current);
+        // Without the mode the types stay.
+        let off = merge_new_columns(&current, &inferred, true, Widening::Off);
+        assert_eq!((&off.schema, off.widened.len()), (&current, 0));
+        Ok((merged.schema != current).then_some(merged.schema))
+    };
+    for (from, data, to) in [
+        ("BYTE", "SHORT", "SHORT"),
+        ("BYTE", "INT", "INT"),
+        ("BYTE", "BIGINT", "BIGINT"),
+        ("BYTE", "DOUBLE", "DOUBLE"),
+        ("BYTE", "DECIMAL(10,0)", "DECIMAL(10,0)"),
+        ("SHORT", "INT", "INT"),
+        ("SHORT", "BIGINT", "BIGINT"),
+        ("SHORT", "DOUBLE", "DOUBLE"),
+        ("SHORT", "DECIMAL(3,1)", "DECIMAL(11,1)"),
+        ("INT", "BIGINT", "BIGINT"),
+        ("INT", "DOUBLE", "DOUBLE"),
+        ("INT", "DECIMAL(5,2)", "DECIMAL(12,2)"),
+        ("BIGINT", "DECIMAL(5,2)", "DECIMAL(22,2)"),
+        ("BIGINT", "DECIMAL(20,0)", "DECIMAL(20,0)"),
+        ("FLOAT", "DOUBLE", "DOUBLE"),
+        ("DECIMAL(5,2)", "DECIMAL(7,2)", "DECIMAL(7,2)"),
+        ("DECIMAL(5,2)", "DECIMAL(5,3)", "DECIMAL(6,3)"),
+    ] {
+        for format in ["json", "csv", "xml", "avro", "parquet"] {
+            let expected = Some(schema(&format!("c: {to}"))?);
+            assert_eq!(widened(from, data, format)?, expected, "{from} {data}");
+        }
+    }
+    for (from, data) in [
+        ("INT", "INT"),
+        ("INT", "SHORT"),
+        ("INT", "STRING"),
+        ("INT", "FLOAT"),
+        ("BIGINT", "INT"),
+        ("BIGINT", "DOUBLE"),
+        ("DOUBLE", "FLOAT"),
+        ("DOUBLE", "DECIMAL(5,2)"),
+        ("STRING", "INT"),
+        ("BOOLEAN", "INT"),
+        ("DECIMAL(7,2)", "DECIMAL(5,2)"),
+        ("DATE", "TIMESTAMP"),
+        ("INT", "ARRAY<INT>"),
+    ] {
+        assert_eq!(widened(from, data, "parquet")?, None, "{from} {data}");
+    }
+    // "only supported for Parquet files".
+    let ntz = Some(schema("c: TIMESTAMP_NTZ")?);
+    assert_eq!(widened("DATE", "TIMESTAMP_NTZ", "parquet")?, ntz);
+    assert_eq!(widened("DATE", "TIMESTAMP_NTZ", "json")?, None);
+    // No decimal has room for 20 whole digits and 30 of a fraction: the type stays.
+    assert_eq!(widened("BIGINT", "DECIMAL(38,30)", "json")?, None);
+    Ok(())
+}
+
+// The page does not speak of nested fields: ours widen like columns, except in the key of a map.
+#[test]
+fn nested_types_widen_and_map_keys_do_not() -> TestResult {
+    let merged = merge_new_columns(
+        &schema("s: STRUCT<x: INT, y: INT>, l: ARRAY<INT>, m: MAP<INT, INT>")?,
+        &schema("s: STRUCT<x: BIGINT, z: INT>, l: ARRAY<BIGINT>, m: MAP<BIGINT, BIGINT>")?,
+        true,
+        widening("json"),
+    );
+    assert_eq!(
+        merged.schema,
+        schema("s: STRUCT<x: BIGINT, y: INT, z: INT>, l: ARRAY<BIGINT>, m: MAP<INT, BIGINT>")?
+    );
+    assert_eq!(merged.added, ["s.z"]);
+    let paths: Vec<&str> = merged.widened.iter().map(|(path, _)| &**path).collect();
+    assert_eq!(paths, ["s.x", "l.element", "m.value"]);
+    Ok(())
+}
+
 #[test]
 fn a_name_in_another_case_is_never_a_second_column() -> TestResult {
     let (current, inferred) = (schema("id: INT, Id2: INT")?, schema("ID: INT, id2: INT")?);
-    let strict = merge_new_columns(&current, &inferred, true);
+    let strict = merge_new_columns(&current, &inferred, true, Widening::Off);
     assert_eq!(strict.schema, current);
     assert_eq!(strict.added, Vec::<String>::new());
     let refused: Vec<&str> = strict.refused.iter().map(|(path, _)| &**path).collect();
     assert_eq!(refused, ["ID", "id2"]);
-    let loose = merge_new_columns(&current, &inferred, false);
+    let loose = merge_new_columns(&current, &inferred, false, Widening::Off);
     assert_eq!(loose.schema, current);
     assert_eq!((loose.added.len(), loose.refused.len()), (0, 0));
 
     let empty = StructType::new([krishiv_types::StructField::new("", DataType::Integer, true)]);
-    let unnamed = merge_new_columns(&current, &empty, false);
+    let unnamed = merge_new_columns(&current, &empty, false, Widening::Off);
     assert_eq!(unnamed.schema, current);
     assert_eq!(unnamed.refused.len(), 1);
     Ok(())
@@ -256,7 +360,9 @@ fn the_wider_schema_is_stored_before_the_query_fails() -> TestResult {
     assert_eq!(v0, schema("a: STRING")?);
 
     let wider = schema("b: STRING, a: STRING, c: STRING")?;
-    let error = now(first.evolve(5, &v0, &wider, true));
+    let error = now(first.evolve(5, &v0, &wider, true, Widening::Off, false))
+        .err()
+        .ok_or("no error")?;
     assert_eq!(error.error_class(), ErrorClass::KrishivStreamColumnsAdded);
     assert!(error.to_string().contains("b, c"), "{error}");
 
@@ -269,7 +375,9 @@ fn the_wider_schema_is_stored_before_the_query_fails() -> TestResult {
     assert_eq!((of(5), of(9)), (Some(&v1), Some(&v1)));
 
     // A second report for the same batch, from a task still on the old schema, stores nothing.
-    let error = now(again.evolve(5, &v0, &wider, true));
+    let error = now(again.evolve(5, &v0, &wider, true, Widening::Off, false))
+        .err()
+        .ok_or("no error")?;
     assert_eq!(error.error_class(), ErrorClass::KrishivStreamColumnsAdded);
     assert_eq!(now(again.read_all())?.len(), 2);
     Ok(())
@@ -279,12 +387,21 @@ fn the_wider_schema_is_stored_before_the_query_fails() -> TestResult {
 fn an_earlier_batch_read_again_can_still_add_columns() -> TestResult {
     let log = log(&root(), 1, 0);
     let v0 = now(log.create_first(&schema("a: INT")?))?;
-    now(log.evolve(9, &v0, &schema("b: INT")?, true));
+    assert!(now(log.evolve(9, &v0, &schema("b: INT")?, true, Widening::Off, false)).is_err());
     // Batch 4 has a column only the version of batch 9 knows, then one no version knows.
     for (inferred, count) in [("b: INT", 3), ("c: INT", 4)] {
         let versions = now(log.read_all())?;
         let used = schema_for_batch(&versions, 4).ok_or("no version")?;
-        let error = now(log.evolve(4, &used.schema, &schema(inferred)?, true));
+        let error = now(log.evolve(
+            4,
+            &used.schema,
+            &schema(inferred)?,
+            true,
+            Widening::Off,
+            false,
+        ))
+        .err()
+        .ok_or("no error")?;
         assert_eq!(error.error_class(), ErrorClass::KrishivStreamColumnsAdded);
         assert_eq!(now(log.read_all())?.len(), count);
     }
@@ -301,19 +418,73 @@ fn an_earlier_batch_read_again_can_still_add_columns() -> TestResult {
 fn a_column_that_cannot_be_added_does_not_ask_for_a_restart() -> TestResult {
     let log = log(&root(), 1, 0);
     let v0 = now(log.create_first(&schema("a: INT")?))?;
-    let error = now(log.evolve(1, &v0, &schema("A: INT, b: INT")?, true));
+    let error = now(log.evolve(
+        1,
+        &v0,
+        &schema("A: INT, b: INT")?,
+        true,
+        Widening::Off,
+        false,
+    ))
+    .err()
+    .ok_or("no error")?;
     assert_eq!(
         error.error_class(),
         ErrorClass::KrishivStreamColumnsNotAddable
     );
     assert!(error.to_string().contains("only by case"), "{error}");
     // Reported as unknown but not found by the inference: a bug here, not the user's data.
-    let error = now(log.evolve(1, &v0, &v0, true));
+    let error = now(log.evolve(1, &v0, &v0, true, Widening::Off, false))
+        .err()
+        .ok_or("no error")?;
     assert_eq!(error.error_class(), ErrorClass::InternalError);
     assert_eq!(now(log.read_all())?.len(), 1);
 
     let error = new_columns_error(SourceId(2), 7, &["b".to_owned()]);
     assert_eq!(error.error_class(), ErrorClass::KrishivStreamNewColumns);
+    Ok(())
+}
+
+// Type widening page: on a supported change the stream stops after the schema location has the new
+// type; an unsupported change "is added to the rescued data column" and the stream goes on.
+#[test]
+fn a_wider_type_is_stored_and_asks_for_a_restart() -> TestResult {
+    let log = log(&root(), 1, 0);
+    let v0 = now(log.create_first(&schema("a: INT, t: INT")?))?;
+    let widen = widening("json");
+    let data = schema("a: BIGINT, t: STRING")?;
+    let error = now(log.evolve(3, &v0, &data, true, widen, true))
+        .err()
+        .ok_or("no error")?;
+    assert_eq!(error.error_class(), ErrorClass::KrishivStreamColumnsAdded);
+    assert!(error.to_string().contains("a (now BIGINT)"), "{error}");
+    let versions = now(log.read_all())?;
+    let v1 = schema("a: BIGINT, t: INT")?;
+    let of = |batch| schema_for_batch(&versions, batch).map(|v| &v.schema);
+    assert_eq!((of(2), of(3)), (Some(&v0), Some(&v1)));
+    // The batch read again: only the change nobody supports is left.
+    now(log.evolve(3, &v1, &data, true, widen, true))?;
+    assert_eq!(now(log.read_all())?.len(), 2);
+    Ok(())
+}
+
+// Design note 0.4-cloudfiles-parity, 3.2: a field that cannot be added is rescued.
+#[test]
+fn a_column_that_cannot_be_added_is_rescued_when_rescue_is_on() -> TestResult {
+    let log = log(&root(), 1, 0);
+    let v0 = now(log.create_first(&schema("a: INT")?))?;
+    now(log.evolve(1, &v0, &schema("A: INT")?, true, Widening::Off, true))?;
+    assert_eq!(now(log.read_all())?.len(), 1);
+    // Next to a column that can be added, that one is stored.
+    let data = schema("A: INT, b: INT")?;
+    let error = now(log.evolve(1, &v0, &data, true, Widening::Off, true))
+        .err()
+        .ok_or("no error")?;
+    assert_eq!(error.error_class(), ErrorClass::KrishivStreamColumnsAdded);
+    let versions = now(log.read_all())?;
+    let used = schema_for_batch(&versions, 1).ok_or("no version")?;
+    assert_eq!(used.schema, schema("a: INT, b: INT")?);
+    now(log.evolve(1, &used.schema, &data, true, Widening::Off, true))?;
     Ok(())
 }
 
@@ -375,7 +546,16 @@ fn damaged_missing_and_newer_versions_are_refused() -> TestResult {
     now(garbage.create("_schemas/0", b"garbage".to_vec()))?;
     assert_eq!(read(&garbage), internal);
     // Without a first version there is nothing to add columns to.
-    let error = now(log(&root(), 1, 0).evolve(0, &schema("a: INT")?, &schema("b: INT")?, true));
+    let error = now(log(&root(), 1, 0).evolve(
+        0,
+        &schema("a: INT")?,
+        &schema("b: INT")?,
+        true,
+        Widening::Off,
+        false,
+    ))
+    .err()
+    .ok_or("no error")?;
     assert_eq!(error.error_class(), ErrorClass::InternalError);
     Ok(())
 }

@@ -55,6 +55,7 @@ mod held_reads;
 pub mod key_bounds;
 pub mod partition;
 mod request;
+mod rescued;
 pub mod runtime_filter;
 mod scan;
 mod scan_gate;
@@ -114,6 +115,7 @@ pub use options::{
     OptionWarning,
 };
 pub use registry::{FormatRegistry, SPARK_FILE_SOURCES, is_spark_file_source};
+pub use rescued::{FILE_PATH_FIELD, RescuedData};
 pub use take::{RowFile, TakeRequest, TakeStream, take};
 
 pub use constants::{FileConstants, scalar_column};

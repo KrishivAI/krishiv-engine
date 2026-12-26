@@ -252,6 +252,24 @@ const ROWS: &[Row] = &[
         reasons: &[],
     },
     Row {
+        key: "kinesis",
+        name: "Amazon Kinesis sources and sinks",
+        source: Source::Crate("krishiv-connectors-kinesis"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-kinesis` yet; the facade and the CLI have no `kinesis` feature until the connector reads and writes a stream (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
+        key: "cloudfiles",
+        name: "File notifications for cloudFiles (Amazon SQS, Azure Queue Storage)",
+        source: Source::Crate("krishiv-connectors-cloudfiles"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-cloudfiles` yet; the facade and the CLI have no `cloudfiles` feature until a session can start a cloudFiles stream (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
         key: "cdc",
         name: "Change data capture sources",
         source: Source::Crate("krishiv-connectors-cdc"),

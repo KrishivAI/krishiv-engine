@@ -26,6 +26,16 @@ const KIND: &str = "source_log";
 /// How many entries a start reads at a time.
 const READ_AHEAD: usize = 16;
 
+/// A file that was not loaded because it is a copy of one that was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkippedCopy {
+    /// The copy.
+    pub file: FileEntry,
+    /// The path of the loaded file with the same content.
+    pub copy_of: String,
+}
+
 /// One entry: the files one cut selected.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,10 +48,15 @@ pub struct SourceLogEntry {
     pub include_existing_files: Option<bool>,
     /// Whether the content fingerprint was on when the files were selected.
     pub fingerprint: bool,
+    /// The files selected with `files` that are copies of loaded ones: seen but never read.
+    pub skipped: Vec<SkippedCopy>,
     /// A hash of the options that decide which files belong to the source.
     pub options_hash: String,
     /// Earlier entries that do not count: not read, and their files not seen.
     pub voids: Vec<u64>,
+    /// When the files were selected, in microseconds since the epoch: the arrival time of their rows. Never before
+    /// that of an earlier entry. `None` in an entry of an older build.
+    pub arrival_us: Option<i64>,
 }
 
 /// The durable log of one source.

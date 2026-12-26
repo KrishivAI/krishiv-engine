@@ -34,6 +34,10 @@
 //! of whose requested fields exists reads as a struct of nulls (null where
 //! the stored struct is null), as in Spark 4.2.
 
+mod rescue;
+#[cfg(test)]
+mod rescue_tests;
+
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
@@ -55,11 +59,15 @@ use krishiv_common::error::{
     LegacyErrorTemp2093,
 };
 
+use self::rescue::{Lost, Rescue};
 use crate::error::{FormatError, Result, internal};
+use crate::format::FileFormat;
+use crate::options::FormatOptions;
 use crate::request::{
     ColumnPath, FieldMapping, PushdownExpr, ROW_INDEX_COLUMN, RowLevel, ScalarValue, ScanRequest,
     WithoutFieldIds, project_schema,
 };
+use crate::rescued::RescuedData;
 
 /// Arrow field-metadata key of a field id (Parquet's, as arrow-rs reads it).
 pub const FIELD_ID_KEY: &str = "PARQUET:field_id";
@@ -91,6 +99,8 @@ enum Conv {
 enum Plan {
     /// Missing in the file.
     Null,
+    /// The rescued column, made of what the other columns cannot take.
+    Rescued,
     /// Position in the decoded batch and conversion.
     Take(usize, Conv),
 }
@@ -105,6 +115,9 @@ struct Resolver {
     /// The file has no field id and the mapping reads such files by
     /// position ([`WithoutFieldIds::Position`]).
     positional: bool,
+    /// The name of the rescued column, when the read rescues: what cannot be
+    /// read as the table's type is then NULL instead of an error.
+    rescued: Option<String>,
 }
 
 /// Maps a table-level request to one file and its batches back (see the
@@ -121,6 +134,8 @@ pub struct SchemaMapper {
     file_projection: Vec<ColumnPath>,
     columns: Vec<Plan>,
     row_index: bool,
+    /// Set when the rescued column is read.
+    rescue: Option<Arc<Rescue>>,
 }
 
 impl SchemaMapper {
@@ -132,6 +147,44 @@ impl SchemaMapper {
     /// type change of a projected column; `FAILED_READ_FILE.NO_HINT` caused
     /// by `_LEGACY_ERROR_TEMP_2093` for an ambiguous case-insensitive match.
     pub fn new(req: &ScanRequest, file_schema: SchemaRef, path: &str) -> Result<Self> {
+        Self::build(req, file_schema, path, None)
+    }
+
+    /// The mapper of a read with the options `o`: [`SchemaMapper::new`], and
+    /// with [`FormatOptions::rescued_data`] a Parquet or Avro file's unknown
+    /// columns and mismatched values go to the rescued column. The decoders
+    /// of JSON, CSV and XML rescue on their own.
+    ///
+    /// # Errors
+    /// As [`SchemaMapper::new`], but a type that cannot be read is no error
+    /// when it is rescued; `KRISHIV_UNSUPPORTED_FEATURE` for rescued data of
+    /// another format and for a rescued type that JSON cannot hold.
+    pub fn for_read(
+        format: &dyn FileFormat,
+        req: &ScanRequest,
+        file_schema: SchemaRef,
+        path: &str,
+        o: &FormatOptions,
+    ) -> Result<Self> {
+        let Some(rescued) = o.rescued_data() else {
+            return Self::new(req, file_schema, path);
+        };
+        match format.name() {
+            "json" | "csv" | "xml" => Self::new(req, file_schema, path),
+            "parquet" | "avro" => Self::build(req, file_schema, path, Some((rescued, o))),
+            name => Err(KrishivUnsupportedFeature {
+                feature: format!("rescued data for the {name} format"),
+            }
+            .into()),
+        }
+    }
+
+    fn build(
+        req: &ScanRequest,
+        file_schema: SchemaRef,
+        path: &str,
+        rescued: Option<(&RescuedData, &FormatOptions)>,
+    ) -> Result<Self> {
         let without_ids = match &req.mapping {
             FieldMapping::FieldIdOr(w) if !has_field_ids(file_schema.fields()) => Some(w),
             _ => None,
@@ -157,18 +210,34 @@ impl SchemaMapper {
             mapping: req.mapping.clone(),
             path: path.to_owned(),
             positional: matches!(without_ids, Some(WithoutFieldIds::Position)),
+            rescued: rescued.map(|(r, _)| r.column().to_owned()),
         });
         let projected = project_schema(&req.table_schema, &req.projection)?;
+        // What to rescue matters only when the rescued column is read.
+        let rescued =
+            rescued.filter(|(r, _)| projected.fields().iter().any(|f| f.name() == r.column()));
+        let lost: Vec<(usize, Lost)> = match rescued {
+            Some(_) => resolver.lost_columns(&req.partition_columns)?,
+            None => Vec::new(),
+        };
         let mut file_projection = Vec::new();
         let mut file_order: Vec<String> = Vec::new();
         let mut columns = Vec::with_capacity(projected.fields().len());
         for tf in projected.fields() {
+            if resolver.is_rescued(tf.name()) {
+                columns.push(Plan::Rescued);
+                continue;
+            }
             let Some(j) = resolver.find(resolver.file.fields(), tf, true)? else {
                 columns.push(Plan::Null);
                 continue;
             };
             let ff = resolver.file.field(j);
-            let resolved = resolver.resolve(tf, ff, &[tf.name().clone()], true)?;
+            let resolved = {
+                // A column that loses something is read whole.
+                let prune = !lost.iter().any(|(k, _)| *k == j);
+                resolver.resolve(tf, ff, &[tf.name().clone()], prune)?
+            };
             let Some((conv, subs)) = resolved else {
                 columns.push(Plan::Null);
                 continue;
@@ -187,6 +256,24 @@ impl SchemaMapper {
             }
             columns.push(Plan::Take(pos, conv));
         }
+        let rescue = match rescued {
+            Some((r, o)) => {
+                resolver.check_variant_requests(req, &lost)?;
+                let mut parts = Vec::with_capacity(lost.len());
+                for (j, l) in lost {
+                    let ff = &resolver.file.fields()[j];
+                    let known = file_order.iter().position(|n| n == ff.name());
+                    let pos = known.unwrap_or_else(|| {
+                        file_order.push(ff.name().clone());
+                        file_projection.push(ColumnPath(vec![ff.name().clone()]));
+                        file_order.len() - 1
+                    });
+                    parts.push((pos, Arc::clone(ff), l));
+                }
+                Some(Arc::new(Rescue::new(r, o, parts, path)?))
+            }
+            None => None,
+        };
         // A variant column read as extractions (design 0.4-VS1): the file
         // side projects it whole (the decoder picks its leaves) and returns
         // the request's struct, which passes through unchanged.
@@ -231,6 +318,7 @@ impl SchemaMapper {
             file_projection,
             columns,
             row_index,
+            rescue,
         })
     }
 
@@ -330,6 +418,10 @@ impl SchemaMapper {
         for (plan, field) in self.columns.iter().zip(self.output.fields()) {
             out.push(match plan {
                 Plan::Null => new_null_array(field.data_type(), rows),
+                Plan::Rescued => match &self.rescue {
+                    Some(rescue) => rescue.column(batch, field.data_type())?,
+                    None => new_null_array(field.data_type(), rows),
+                },
                 Plan::Take(pos, conv) => convert(batch.column(*pos), conv, field.data_type())?,
             });
         }
@@ -604,6 +696,12 @@ impl Resolver {
         if t.equals_datatype(f) && !needs_struct_resolution(t) && !list_nanos_cut(tf, ff) {
             return Ok(Some((Conv::Same, whole)));
         }
+        if self.rescued.is_some() {
+            use krishiv_types::arrow::is_variant_struct;
+            if is_variant_struct(t) != is_variant_struct(f) || rescue::narrowing(f, t) {
+                return Ok(None);
+            }
+        }
         match (t, f) {
             (DataType::Struct(tc), DataType::Struct(fc)) => {
                 let mut picks = Vec::with_capacity(tc.len());
@@ -661,43 +759,73 @@ impl Resolver {
                     if prune { subs } else { whole },
                 )))
             }
-            (DataType::List(te), DataType::List(fe))
-            | (DataType::LargeList(te), DataType::LargeList(fe)) => {
-                let elem = self
-                    .resolve(te, fe, at, false)?
-                    .map_or(Conv::Struct(Vec::new()), |(c, _)| c);
-                Ok(Some((Conv::List(Box::new(elem)), whole)))
-            }
             // A vector carrier in the file (`FixedSizeList`, kept by `ARROW:schema`) read into a table that declares
             // `array<T>`: the plain list of the same values (design P3-T075 §4).
-            (DataType::List(te), DataType::FixedSizeList(fe, _)) => {
-                let elem = self
-                    .resolve(te, fe, at, false)?
-                    .map_or(Conv::Struct(Vec::new()), |(c, _)| c);
+            (DataType::List(te), DataType::List(fe) | DataType::FixedSizeList(fe, _))
+            | (DataType::LargeList(te), DataType::LargeList(fe)) => {
+                let Some((elem, _)) = self.resolve(te, fe, at, false)? else {
+                    return Ok(None);
+                };
                 Ok(Some((Conv::List(Box::new(elem)), whole)))
             }
             (DataType::Map(te, _), DataType::Map(fe, _)) => {
                 let (DataType::Struct(tkv), DataType::Struct(fkv)) =
                     (te.data_type(), fe.data_type())
                 else {
-                    return Err(self.mismatch(at, t, f));
+                    return self.unreadable(at, t, f);
                 };
                 let (Some(tk), Some(tv), Some(fk), Some(fv)) =
                     (tkv.first(), tkv.get(1), fkv.first(), fkv.get(1))
                 else {
-                    return Err(self.mismatch(at, t, f));
+                    return self.unreadable(at, t, f);
                 };
-                let k = self
-                    .resolve(tk, fk, at, false)?
-                    .map_or(Conv::Same, |(c, _)| c);
-                let v = self
-                    .resolve(tv, fv, at, false)?
-                    .map_or(Conv::Same, |(c, _)| c);
+                let (Some((k, _)), Some((v, _))) = (
+                    self.resolve(tk, fk, at, false)?,
+                    self.resolve(tv, fv, at, false)?,
+                ) else {
+                    return Ok(None);
+                };
                 Ok(Some((Conv::Map(Box::new(k), Box::new(v)), whole)))
             }
             _ if leaf_castable(f, t) => Ok(Some((Conv::Cast, whole))),
-            _ => Err(self.mismatch(at, t, f)),
+            _ => self.unreadable(at, t, f),
         }
+    }
+
+    /// A file type that cannot be read as the table's: an error, or nothing
+    /// to read when the value is rescued.
+    fn unreadable<T>(&self, at: &[String], t: &DataType, f: &DataType) -> Result<Option<T>> {
+        if self.rescued.is_some() {
+            return Ok(None);
+        }
+        Err(self.mismatch(at, t, f))
+    }
+
+    fn is_rescued(&self, name: &str) -> bool {
+        self.rescued.as_deref() == Some(name)
+    }
+
+    /// Refuses the extraction of single paths from a Variant inside a column
+    /// that has to be read whole to rescue its other parts.
+    fn check_variant_requests(&self, req: &ScanRequest, lost: &[(usize, Lost)]) -> Result<()> {
+        for r in &req.variant_requests {
+            let root = r.column.0.first();
+            let Some(tf) = (self.table.fields().iter()).find(|f| Some(f.name()) == root) else {
+                continue;
+            };
+            let j = self.find(self.file.fields(), tf, true)?;
+            if lost.iter().any(|(k, _)| Some(*k) == j) {
+                return Err(KrishivUnsupportedFeature {
+                    feature: format!(
+                        "reading paths of a Variant in the column {} while other parts of it are \
+                         rescued",
+                        tf.name()
+                    ),
+                }
+                .into());
+            }
+        }
+        Ok(())
     }
 
     fn mismatch(&self, at: &[String], t: &DataType, f: &DataType) -> KrishivError {
@@ -727,6 +855,10 @@ impl Resolver {
                 fchildren = fc;
             }
             let tf = tchildren.iter().find(|f| f.name() == name)?;
+            // The file does not hold the rescued values.
+            if i == 0 && self.is_rescued(name) {
+                return None;
+            }
             let Ok(found) = self.find(&fchildren, tf, i == 0) else {
                 return None;
             };
@@ -741,6 +873,11 @@ impl Resolver {
             // (IS [NOT] NULL would be sound, since flooring keeps nulls, but
             // is refused too, to keep the one gate simple).
             if nanos_cut(tf, ff).is_some() {
+                return None;
+            }
+            // A value read as NULL because it is rescued has statistics in
+            // the file that say otherwise.
+            if self.rescued.is_some() && !matches!(self.resolve(tf, ff, &[], false), Ok(Some(_))) {
                 return None;
             }
             out.push(ff.name().clone());

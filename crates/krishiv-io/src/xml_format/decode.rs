@@ -18,10 +18,11 @@ use crate::error::{FormatError, FormatResult, internal};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::io::ByteRange;
 use crate::options::FormatOptions;
-use crate::request::{ROW_INDEX_COLUMN, ScanRequest};
+use crate::request::{FieldMapping, ROW_INDEX_COLUMN, ScanRequest};
+use crate::rescued::RescuedData;
 use crate::text::reader::WholeReader;
 use crate::text::{BATCH_ROWS, TextMetadata};
-use crate::xml::XmlReader;
+use crate::xml::{XmlReader, check_read_type};
 
 pub(crate) struct XmlDecoder {
     source: WholeReader,
@@ -41,6 +42,39 @@ pub(crate) struct XmlDecoder {
     metrics: ScanUnitMetrics,
     held: usize,
     row_tag: String,
+}
+
+/// Prepares `fields`, the columns the query reads, for rescued data: when its
+/// column is read, the other table columns are read too, so that the rescued
+/// text does not depend on the projection. Returns the names that are neither
+/// read from a record nor unknown.
+fn add_unread(
+    fields: &mut Vec<Arc<Field>>,
+    req: &ScanRequest,
+    rescued: &RescuedData,
+    corrupt: &str,
+) -> Vec<String> {
+    let mut known = req.partition_columns.clone();
+    known.push(corrupt.to_owned());
+    if !fields.iter().any(|f| f.name() == rescued.column()) {
+        return known;
+    }
+    for f in req.table_schema.fields() {
+        let name = f.name();
+        if name == rescued.column()
+            || name == ROW_INDEX_COLUMN
+            || known.contains(name)
+            || fields.iter().any(|read| read.name() == name)
+        {
+            continue;
+        }
+        if check_read_type(f.data_type()).is_ok() {
+            fields.push(Arc::clone(f));
+        } else {
+            known.push(name.clone());
+        }
+    }
+    known
 }
 
 impl XmlDecoder {
@@ -78,9 +112,24 @@ impl XmlDecoder {
                 },
             );
         }
+        let rescue = o.rescued_data().map(|r| {
+            (
+                r.clone(),
+                add_unread(&mut fields, req, r, &opts.corrupt_column),
+            )
+        });
         let fields = Fields::from(fields);
-        let reader = XmlReader::new("from_xml", fields, &opts.read_pairs(), &env(o)?)
+        let mut reader = XmlReader::new("from_xml", fields, &opts.read_pairs(), &env(o)?)
             .map_err(FormatError::Other)?;
+        if let Some((settings, known)) = rescue {
+            let exact = matches!(
+                req.mapping,
+                FieldMapping::ByName {
+                    case_sensitive: true
+                }
+            );
+            reader = reader.with_rescued(settings, exact, known);
+        }
         reader.check_types().map_err(FormatError::Other)?;
         let charset = crate::text::file_charset(o, "XML").map_err(FormatError::Other)?;
         let split = units.units.first().map_or(ByteRange::new(0, 0), |u| {

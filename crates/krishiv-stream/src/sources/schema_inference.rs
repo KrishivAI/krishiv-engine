@@ -188,7 +188,7 @@ fn whole_digits(decimal: DecimalType) -> u8 {
 }
 
 /// The decimal with room for `whole` digits before the point and `scale` after it, and for `other`.
-fn wider_decimal(whole: u8, scale: u8, other: DecimalType) -> Option<DataType> {
+pub(super) fn wider_decimal(whole: u8, scale: u8, other: DecimalType) -> Option<DataType> {
     let scale = scale.max(other.scale());
     let precision = u32::from(whole.max(whole_digits(other))) + u32::from(scale);
     let wider = DecimalType::try_new(precision, u32::from(scale)).ok()?;

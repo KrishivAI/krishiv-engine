@@ -263,8 +263,13 @@ fn inference_joins_the_columns_of_every_header() {
         inferred(&files, &by_name(&o)),
         "id INT, b STRING, a BOOLEAN, c STRING"
     );
-    // By position the first header names every file's columns, as in Spark.
-    assert_eq!(inferred(&files, &header(&o)), "id INT, b STRING");
+    // By position the header of the first partition names every file's columns,
+    // as in Spark. Partitions are packed from the largest split down, so that is
+    // the second file's, and the other headers are rows of text.
+    assert_eq!(
+        inferred(&files, &header(&o)),
+        "id STRING, a STRING, b STRING"
+    );
     assert_eq!(
         inferred(&files, &by_name(&json!({"multiLine": "true"}))),
         "id STRING, b STRING, a STRING, c STRING"

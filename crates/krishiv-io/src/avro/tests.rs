@@ -449,3 +449,4 @@ fn scan_err(env: &Env, file: &FileRef, req: &ScanRequest, o: &FormatOptions) -> 
 mod part1;
 mod part2;
 mod part3;
+mod rescue;

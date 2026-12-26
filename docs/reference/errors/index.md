@@ -1763,12 +1763,19 @@ Krishiv raises.
 | [`KRISHIV_CATALOG_LOCATION_REFUSED`](krishiv.md#krishiv_catalog_location_refused) | `58030` |
 | [`KRISHIV_CATALOG_SOFT_DELETE_UNSUPPORTED`](krishiv.md#krishiv_catalog_soft_delete_unsupported) | `0A000` |
 | [`KRISHIV_CATALOG_TABLE_UNSUPPORTED`](krishiv.md#krishiv_catalog_table_unsupported) | `0A000` |
+| [`KRISHIV_CLOUD_FILES_QUEUE_ERROR`](krishiv.md#krishiv_cloud_files_queue_error) | `08000` |
 | [`KRISHIV_COMMIT_LOG_CORRUPT`](krishiv.md#krishiv_commit_log_corrupt) | `58030` |
 | [`KRISHIV_COMPRESSED_CHUNK_TOO_LARGE`](krishiv.md#krishiv_compressed_chunk_too_large) | `54000` |
 | [`KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE`](krishiv.md#krishiv_compute_access_check_unavailable) | `08004` |
 | [`KRISHIV_COMPUTE_RUN_REQUIRED`](krishiv.md#krishiv_compute_run_required) | `42501` |
 | [`KRISHIV_CONCURRENT_COMMIT`](krishiv.md#krishiv_concurrent_commit) | `40001` |
+| [`KRISHIV_CONNECTOR_CANCELLED`](krishiv.md#krishiv_connector_cancelled) | `57014` |
+| [`KRISHIV_CONNECTOR_INVALID_OPTION`](krishiv.md#krishiv_connector_invalid_option) | `42000` |
+| [`KRISHIV_CONNECTOR_IO`](krishiv.md#krishiv_connector_io) | `58030` |
+| [`KRISHIV_CONNECTOR_NOT_FOUND`](krishiv.md#krishiv_connector_not_found) | `42704` |
+| [`KRISHIV_CONNECTOR_UNAVAILABLE`](krishiv.md#krishiv_connector_unavailable) | `0A000` |
 | [`KRISHIV_DECIMAL_REMAINDER_IMPOSSIBLE`](krishiv.md#krishiv_decimal_remainder_impossible) | `22003` |
+| [`KRISHIV_EXPERIMENTAL_FEATURE_DISABLED`](krishiv.md#krishiv_experimental_feature_disabled) | `0A000` |
 | [`KRISHIV_FILE_CHANGED_DURING_READ`](krishiv.md#krishiv_file_changed_during_read) | `KD001` |
 | [`KRISHIV_FLIGHT_SQL_FETCH_IDLE`](krishiv.md#krishiv_flight_sql_fetch_idle) | `HY008` |
 | [`KRISHIV_FLIGHT_SQL_HANDLE_LIMIT`](krishiv.md#krishiv_flight_sql_handle_limit) | `53400` |
@@ -1817,6 +1824,7 @@ Krishiv raises.
 | [`KRISHIV_JOIN_PARTITION_TOO_LARGE`](krishiv.md#krishiv_join_partition_too_large) | `53200` |
 | [`KRISHIV_JSON_NUMBER_NOT_DECIMAL`](krishiv.md#krishiv_json_number_not_decimal) | `22018` |
 | [`KRISHIV_JVM_FUNCTION_UNSUPPORTED`](krishiv.md#krishiv_jvm_function_unsupported) | `0A000` |
+| [`KRISHIV_KINESIS_CLIENT_ERROR`](krishiv.md#krishiv_kinesis_client_error) | `08000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.JOIN_TYPE`](krishiv.md#krishiv_lookup_join_unsupportedjoin_type) | `0A000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NOT_BUILT`](krishiv.md#krishiv_lookup_join_unsupportednot_built) | `0A000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NO_KEY_EQUALITY`](krishiv.md#krishiv_lookup_join_unsupportedno_key_equality) | `0A000` |
@@ -1886,6 +1894,7 @@ Krishiv raises.
 | [`KRISHIV_STREAM_FAILED_STARTS_LIMIT`](krishiv.md#krishiv_stream_failed_starts_limit) | `54000` |
 | [`KRISHIV_STREAM_NEW_COLUMNS`](krishiv.md#krishiv_stream_new_columns) | `55000` |
 | [`KRISHIV_STREAM_SCHEMA_LOCATION_IN_USE`](krishiv.md#krishiv_stream_schema_location_in_use) | `55000` |
+| [`KRISHIV_STREAM_SOURCE_DATA_LOSS`](krishiv.md#krishiv_stream_source_data_loss) | `22000` |
 | [`KRISHIV_STREAM_SOURCE_OPTIONS_CHANGED`](krishiv.md#krishiv_stream_source_options_changed) | `55000` |
 | [`KRISHIV_STREAM_STATE_ANCESTRY_LIMIT`](krishiv.md#krishiv_stream_state_ancestry_limit) | `54000` |
 | [`KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE`](krishiv.md#krishiv_substitution_circular_reference) | `22023` |

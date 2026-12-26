@@ -296,6 +296,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ),
     ("krishiv.exec.targetPartitionBytes", &TARGET_PARTITION_BYTES),
     (
+        "krishiv.experimental.connectorSdk",
+        &EXPERIMENTAL_CONNECTOR_SDK,
+    ),
+    (
         "krishiv.flightSql.maxSchemaTables",
         &FLIGHT_SQL_MAX_SCHEMA_TABLES,
     ),
@@ -345,6 +349,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.sql.storeAssignmentPolicy",
         &STORE_ASSIGNMENT_POLICY,
+    ),
+    (
+        "krishiv.stream.join.stateBucketMs",
+        &STREAM_JOIN_STATE_BUCKET_MS,
     ),
     (
         "krishiv.system.queryText.literals",

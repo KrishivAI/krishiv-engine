@@ -15,7 +15,9 @@ use krishiv_kernels::datetime_pattern::Purpose;
 
 use super::convert::{Column, Conv, Converter, Kind, Val};
 use super::header::FirstRecord;
+use super::infer::column_names;
 use super::options::{CsvOptions, Mode};
+use super::rescue::{DataColumn, Rescue};
 use super::tokenizer::{Token, TokenizeError, Tokenizer};
 use crate::error::{FormatError, FormatResult};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
@@ -28,6 +30,8 @@ use crate::text::{BATCH_ROWS, Charset, Datetimes, TextMetadata, cast_invalid_inp
 enum Out {
     /// The column of malformed records.
     Corrupt,
+    /// The rescued data of a record ([`Rescue`]).
+    Rescued,
     /// A value of data column `index`: the record's token at that place, or
     /// where [`CsvDecoder::places`] says.
     Data { index: usize, kind: Kind },
@@ -83,6 +87,8 @@ pub(crate) struct CsvDecoder {
     first_pending: bool,
     /// Each data column's token, when columns are found by header name.
     places: Option<Vec<Option<usize>>>,
+    /// Finds what a record holds that has no place in the schema.
+    rescue: Option<Rescue>,
     /// How many values a record of the file has.
     width: usize,
     /// The rows before the split are counted, not only its header read.
@@ -148,12 +154,14 @@ impl CsvDecoder {
         let dt = Datetimes::csv(o, Purpose::Parse)?;
         let schema = req.output_schema()?;
         let table = &req.table_schema;
-        // Token positions: the table's columns without the corrupt-record one.
+        let settings = o.rescued_data();
+        let rescued = |name: &str| settings.is_some_and(|r| r.column() == name);
+        // Token positions: the table's columns without the ones the reader fills.
         let data: Vec<&str> = table
             .fields()
             .iter()
             .map(|f| f.name().as_str())
-            .filter(|n| *n != opts.corrupt_column)
+            .filter(|n| *n != opts.corrupt_column && !rescued(n))
             .collect();
         let mut outs = Vec::with_capacity(schema.fields().len());
         let mut columns = Vec::with_capacity(schema.fields().len());
@@ -163,6 +171,8 @@ impl CsvDecoder {
                 outs.push(Out::RowIndex);
             } else if f.name() == &opts.corrupt_column {
                 outs.push(Out::Corrupt);
+            } else if rescued(f.name()) {
+                outs.push(Out::Rescued);
             } else {
                 let index = data
                     .iter()
@@ -174,6 +184,19 @@ impl CsvDecoder {
                 });
             }
         }
+        let rescue = settings.map(|settings| {
+            let columns = data.iter().enumerate().map(|(at, name)| DataColumn {
+                name: (*name).to_owned(),
+                kind: table
+                    .field_with_name(name)
+                    .ok()
+                    .and_then(|f| Kind::of_field(f).ok()),
+                read: outs
+                    .iter()
+                    .any(|o| matches!(o, Out::Data { index, .. } if *index == at)),
+            });
+            Rescue::new(columns.collect(), settings)
+        });
         let required = outs
             .iter()
             .filter(|c| matches!(c, Out::Data { .. }))
@@ -225,6 +248,7 @@ impl CsvDecoder {
             first_pending: !opts.header && split.start == 0 && first.needed(),
             first,
             places: None,
+            rescue,
             width: data.len(),
             count_prefix,
             prefix,
@@ -397,7 +421,12 @@ impl CsvDecoder {
             if !self.first.by_name {
                 return self.check_header(tokens);
             }
-            self.places = Some(self.first.positions(&self.o, tokens, &self.data_names));
+            let places = self.first.positions(&self.o, tokens, &self.data_names);
+            if let Some(rescue) = &mut self.rescue {
+                let names = column_names(&self.o, tokens);
+                rescue.set_header(names, &places, |n| self.first.is_other(n));
+            }
+            self.places = Some(places);
             self.width = tokens.len();
             if !self.count_prefix {
                 self.prefix = None;
@@ -407,7 +436,9 @@ impl CsvDecoder {
         if std::mem::take(&mut self.first_pending) {
             self.first.check(&self.o, tokens, &self.data_names)?;
         }
-        let mut bad = !self.pruned && tokens.len() != self.width;
+        // Values after the last column are rescued, if anything is.
+        let mut bad = !self.pruned
+            && (tokens.len() < self.width || (tokens.len() > self.width && self.rescue.is_none()));
         let count_bad = bad;
         let conv = Converter {
             o: &self.o,
@@ -417,10 +448,12 @@ impl CsvDecoder {
         // which only `FAILFAST` shows.
         let shown = matches!(self.o.mode, Mode::FailFast);
         let mut cause = (count_bad && shown).then(|| malformed_count(raw));
+        // The columns whose value is rescued.
+        let mut lost = Vec::new();
         let mut vals = Vec::with_capacity(self.outs.len());
         for out in &self.outs {
             vals.push(match out {
-                Out::Corrupt => Val::Null,
+                Out::Corrupt | Out::Rescued => Val::Null,
                 Out::RowIndex => Val::I64(self.row_no),
                 Out::Data { index, kind } => {
                     let place = match &self.places {
@@ -430,6 +463,10 @@ impl CsvDecoder {
                     let tok = place.and_then(|i| tokens.get(i)).and_then(|t| t.as_deref());
                     match conv.convert(kind, tok) {
                         Ok(v) => v,
+                        Err(Conv::Malformed) if self.rescue.is_some() => {
+                            lost.push(*index);
+                            Val::Null
+                        }
                         Err(Conv::Malformed) => {
                             // Only the default grammar's error has a class. A
                             // date has that grammar under `preferDate=false`;
@@ -449,6 +486,15 @@ impl CsvDecoder {
                     }
                 }
             });
+        }
+        // A malformed record is not rescued: its raw text is in the column of
+        // malformed records.
+        let at = self.outs.iter().position(|o| matches!(o, Out::Rescued));
+        if let (false, None, Some(at), Some(rescue)) = (bad, &self.prefix, at, &self.rescue)
+            && let Some(text) = rescue.record(&conv, tokens, &lost)?
+            && let Some(v) = vals.get_mut(at)
+        {
+            *v = Val::Text(text);
         }
         if bad {
             match self.o.mode {
