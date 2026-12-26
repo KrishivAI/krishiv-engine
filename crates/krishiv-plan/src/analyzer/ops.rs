@@ -6,15 +6,14 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use krishiv_common::error::{
-    AmbiguousReference, AssignmentArityMismatch, DatatypeMismatchFilterNotBoolean,
-    DatatypeMismatchInvalidOrderingType, FailedToParseTooComplex, GroupByAggregate,
-    GroupByPosAggregate, GroupByPosOutOfRange, InvalidLimitLikeExpressionDataType,
-    InvalidNonDeterministicExpressions, InvalidWhereCondition, JoinConditionIsNotBooleanType,
-    MissingAggregation, MissingGroupBy, NumTableValueAliasesMismatch, OrderByPosOutOfRange,
-    QualifyAggregateNotAllowed, QualifyRequiresWindowFunction, StarGroupByPos,
-    SumOfLimitAndOffsetExceedsMaxInt, TableOrViewNotFound, UdtfAliasNumberMismatch,
-    UnresolvedUsingColumnForJoin, UnsupportedExprForOperator,
-    UnsupportedFeatureLateralColumnAliasInAggregateFunc,
+    AssignmentArityMismatch, DatatypeMismatchFilterNotBoolean, DatatypeMismatchInvalidOrderingType,
+    FailedToParseTooComplex, GroupByAggregate, GroupByPosAggregate, GroupByPosOutOfRange,
+    InvalidLimitLikeExpressionDataType, InvalidNonDeterministicExpressions, InvalidWhereCondition,
+    JoinConditionIsNotBooleanType, MissingAggregation, MissingGroupBy,
+    NumTableValueAliasesMismatch, OrderByPosOutOfRange, QualifyAggregateNotAllowed,
+    QualifyRequiresWindowFunction, StarGroupByPos, SumOfLimitAndOffsetExceedsMaxInt,
+    TableOrViewNotFound, UdtfAliasNumberMismatch, UnresolvedUsingColumnForJoin,
+    UnsupportedExprForOperator, UnsupportedFeatureLateralColumnAliasInAggregateFunc,
     UnsupportedFeatureLateralColumnAliasInGroupBy, UnsupportedGeneratorNestedInExpressions,
     UnsupportedSubqueryExpressionCategoryAggregateFunctionMixedOuterLocalReferences,
     UnsupportedSubqueryExpressionCategoryLateralJoinConditionNonDeterministic,
