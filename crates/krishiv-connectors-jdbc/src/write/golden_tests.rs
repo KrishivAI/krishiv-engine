@@ -79,6 +79,11 @@ fn column_type(name: &str) -> Option<ColumnType> {
         "timestamp" => ColumnType::Timestamp,
         "timestamp_ntz" => ColumnType::TimestampNtz,
         "array<int>" => ColumnType::Array(Box::new(ColumnType::Int)),
+        "time(0)" => ColumnType::Time(0),
+        "time(6)" => ColumnType::Time(6),
+        "time(9)" => ColumnType::Time(9),
+        "timestamp_ntz(7)" => ColumnType::TimestampNanos(7),
+        "timestamp_ntz(9)" | "timestamp_ltz(9)" => ColumnType::TimestampNanos(9),
         _ => return None,
     })
 }
@@ -95,7 +100,7 @@ fn field(name: &str, column_type: Option<ColumnType>, nullable: bool) -> Field {
 fn every_type_is_created_as_spark_does() {
     for (release, text) in RELEASES {
         let types = recorded(text, "types");
-        assert_eq!(types.len(), 26, "{release:?}");
+        assert_eq!(types.len(), 34, "{release:?}");
         for entry in types {
             let name = entry["type"].as_str().unwrap();
             let rules = TypeRules {
@@ -104,6 +109,12 @@ fn every_type_is_created_as_spark_does() {
             };
             let fields = [field("c", column_type(name), true)];
             let list = create_list(&MySql, &fields, &[], NAMES, rules);
+            // Spark sends a precision above 6 and the server refuses it, so there is no text to
+            // compare: the column must be written all the same.
+            if entry["error"]["exception"] == "java.sql.SQLSyntaxErrorException" {
+                assert!(list.is_ok(), "{release:?} {name}: {list:?}");
+                continue;
+            }
             let Some(create) = entry["create"].as_array().and_then(|all| all.first()) else {
                 assert!(
                     matches!(list, Err(ColumnError::NoType(_))),

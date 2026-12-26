@@ -71,7 +71,20 @@ TYPES = {
         "timestamp_ntz'0001-01-01 00:00:00'",
         "timestamp_ntz'9999-12-31 23:59:59'",
     ],
-    "time(6)": ["time'12:34:56.789012'"],
+    "timestamp_ntz(7)": ["timestamp_ntz'2024-02-29 12:34:56.7890129'"],
+    "timestamp_ntz(9)": [
+        "timestamp_ntz'2024-02-29 12:34:56.789012345'",
+        "timestamp_ntz'2024-02-29 12:34:56.4'",
+        "timestamp_ntz'0001-01-01 00:00:00'",
+    ],
+    "timestamp_ltz(9)": [
+        "timestamp_ltz'2024-02-29 12:34:56.789012345'",
+        "timestamp_ltz'2024-02-29 12:34:56.4'",
+        "timestamp_ltz'1970-01-01 00:00:00'",
+    ],
+    "time(0)": ["time'12:34:56'", "time'23:59:59'"],
+    "time(6)": ["time'12:34:56.789012'", "time'00:00:00'", "time'23:59:59.999999'", "time'01:02:03.120'"],
+    "time(9)": ["time'12:34:56.789012345'"],
     "array<int>": ["array(1, 2)"],
     "map<string,int>": ["map('a', 1)"],
     "struct<a:int>": ["named_struct('a', 1)"],
@@ -152,6 +165,8 @@ def types(spark: SparkSession, log: Log) -> list[dict]:
                     spark.sql("DROP TABLE IF EXISTS source")
                     spark.sql(f"CREATE TABLE source (c {name}) USING parquet")
                     empty = spark.table("source")
+                # PySpark 4.3 cannot parse the name of a nanosecond type, the JVM can.
+                empty._jdf.schema()
             except Exception as e:
                 case["analysis"] = error(e)
                 continue
@@ -227,6 +242,8 @@ def main() -> None:
         SparkSession.builder.config("spark.sql.session.timeZone", ZONE)
         .config("spark.driver.extraJavaOptions", f"-Duser.timezone={ZONE}")
         .config("spark.sql.warehouse.dir", "/tmp/warehouse")
+        .config("spark.sql.timeType.enabled", "true")
+        .config("spark.sql.timestampNanosTypes.enabled", "true")
         .getOrCreate()
     )
     spark.sparkContext.setLogLevel("OFF")

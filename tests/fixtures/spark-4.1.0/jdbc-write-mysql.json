@@ -607,11 +607,50 @@
    ]
   },
   {
-   "type": "time(6)",
+   "type": "timestamp_ntz(7)",
    "legacy": false,
    "analysis": {
-    "class": "UNSUPPORTED_TIME_TYPE",
+    "class": "UNSUPPORTED_DATATYPE",
     "sqlstate": "0A000"
+   }
+  },
+  {
+   "type": "timestamp_ntz(9)",
+   "legacy": false,
+   "analysis": {
+    "class": "UNSUPPORTED_DATATYPE",
+    "sqlstate": "0A000"
+   }
+  },
+  {
+   "type": "timestamp_ltz(9)",
+   "legacy": false,
+   "analysis": {
+    "class": "UNSUPPORTED_DATATYPE",
+    "sqlstate": "0A000"
+   }
+  },
+  {
+   "type": "time(0)",
+   "legacy": false,
+   "error": {
+    "class": "UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE",
+    "sqlstate": "0A000"
+   }
+  },
+  {
+   "type": "time(6)",
+   "legacy": false,
+   "error": {
+    "class": "UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE",
+    "sqlstate": "0A000"
+   }
+  },
+  {
+   "type": "time(9)",
+   "legacy": false,
+   "analysis": {
+    "message": "An error occurred while calling o39.sql."
    }
   },
   {
@@ -772,6 +811,30 @@
      }
     }
    ]
+  },
+  {
+   "type": "timestamp_ntz(7)",
+   "legacy": true,
+   "analysis": {
+    "class": "UNSUPPORTED_DATATYPE",
+    "sqlstate": "0A000"
+   }
+  },
+  {
+   "type": "timestamp_ntz(9)",
+   "legacy": true,
+   "analysis": {
+    "class": "UNSUPPORTED_DATATYPE",
+    "sqlstate": "0A000"
+   }
+  },
+  {
+   "type": "timestamp_ltz(9)",
+   "legacy": true,
+   "analysis": {
+    "class": "UNSUPPORTED_DATATYPE",
+    "sqlstate": "0A000"
+   }
   }
  ],
  "modes": [
