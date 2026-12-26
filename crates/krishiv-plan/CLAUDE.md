@@ -22,7 +22,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/plan/generator.rs` `GeneratorKind` / `generator_arg`
 - `src/local.rs` `LocalRelation`, the carrier of `ReadSource::Local`
 - `src/origin.rs` origins; `src/literal.rs` literal values
-- `src/encode.rs` canonical encoding and `StructuralHash`
+- `src/encode.rs` canonical encoding and `StructuralHash` (`encode/literal.rs`: literal values)
 - `src/walk.rs` child mapping and tree rewrites
 - `src/analyzer/mod.rs` analyzer entry; `src/analyzer/bind.rs` Bind stage
 - `src/analyzer/hints.rs` hint resolution; `src/analyzer/hints/approx_nearest.rs` `APPROX_NEAREST(<table>[, recall])`

@@ -118,7 +118,7 @@ struct Mapped {
 }
 
 impl Mapped {
-    fn mapped(&self, batch: Batch) -> Result<Batch> {
+    fn mapped(&self, batch: &Batch) -> Result<Batch> {
         let out = (self.map)(batch.data())?;
         if out.schema_ref().fields() != self.whole.fields() {
             return Err(crate::error::internal(
@@ -169,7 +169,7 @@ impl Source for Mapped {
     ) -> BoxFuture<'a, Result<Option<Batch>>> {
         Box::pin(async move {
             match self.inner.get_data(local, global).await? {
-                Some(b) => Ok(Some(self.mapped(b)?)),
+                Some(b) => Ok(Some(self.mapped(&b)?)),
                 None => Ok(None),
             }
         })

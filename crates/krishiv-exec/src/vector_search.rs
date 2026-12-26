@@ -146,6 +146,7 @@ pub(crate) struct Totals {
     pub(crate) exact: AtomicU64,
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "passed to map_err")]
 pub(crate) fn arrow(e: arrow_schema::ArrowError) -> krishiv_common::error::KrishivError {
     internal(format!("a search through an index: {e}"))
 }

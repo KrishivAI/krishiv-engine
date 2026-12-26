@@ -287,7 +287,7 @@ impl Source<'_> {
             op: RowLevelOperation::Delete,
             files: None,
         };
-        let frame = self.frame(self.columns.clone(), Arc::new(table));
+        let frame = self.frame(&self.columns, Arc::new(table));
         let nulls = key
             .iter()
             .map(|k| expr_with(&format!("count_if({} IS NULL)", ident(k)), self.parser))
@@ -537,7 +537,7 @@ impl Source<'_> {
     }
 
     /// Every vector that has a score with its list, in the order of the list files.
-    fn assigned(&self, dim: usize, centroids: Arc<Vec<f32>>) -> Result<DataFrame, KrishivError> {
+    fn assigned(&self, dim: usize, centroids: Arc<[f32]>) -> Result<DataFrame, KrishivError> {
         let metric = self.spec.metric;
         let ids = Arc::new(self.file_ids()?);
         let schema = placed("list", ArrowType::Int32);
@@ -588,7 +588,7 @@ impl Source<'_> {
         let read = [ROW_FILE_COLUMN, ROW_POSITION_COLUMN, column]
             .map(ColumnPath::new)
             .to_vec();
-        let columns = columns
+        let columns: Vec<TableColumn> = columns
             .iter()
             .map(|(name, data_type)| TableColumn {
                 name: (*name).to_owned(),
@@ -599,7 +599,7 @@ impl Source<'_> {
             .collect();
         let table = Arc::clone(&self.table);
         self.frame(
-            columns,
+            &columns,
             Arc::new(Lazy {
                 table,
                 read,
@@ -609,10 +609,10 @@ impl Source<'_> {
         )
     }
 
-    fn frame(&self, columns: Vec<TableColumn>, provider: Arc<dyn TableProvider>) -> DataFrame {
+    fn frame(&self, columns: &[TableColumn], provider: Arc<dyn TableProvider>) -> DataFrame {
         let catalog = &self.session.state.catalog;
-        let (name, entry) = catalog.put_hidden_provider(columns.clone(), provider);
-        self.session.hidden_frame(&name, entry, &columns).internal()
+        let (name, entry) = catalog.put_hidden_provider(columns.to_vec(), provider);
+        self.session.hidden_frame(&name, entry, columns).internal()
     }
 
     /// Each data file's row in `files.parquet`, by the text a scan names it with.
