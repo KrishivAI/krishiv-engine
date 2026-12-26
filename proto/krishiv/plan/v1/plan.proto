@@ -225,6 +225,8 @@ message Node {
     StreamDistinctNode stream_distinct = 41;
     // feature: ivm_v1
     StreamAggregateNode stream_recompute_groups = 42;
+    // feature: keyed_merge
+    KeyedMergeNode keyed_merge = 60;
   }
 }
 
@@ -838,6 +840,28 @@ enum RankLikeFunction {
   RANK_LIKE_FUNCTION_ROW_NUMBER = 1;
   RANK_LIKE_FUNCTION_RANK = 2;
   RANK_LIKE_FUNCTION_DENSE_RANK = 3;
+}
+
+// feature: keyed_merge
+// Of the versions of each row, the one a table format's rule chooses, over an
+// input sorted by `key`, then `sequence` (ADR 0079).
+message KeyedMergeNode {
+  uint32 input = 1;
+  // At least one column.
+  repeated uint64 key = 2;
+  uint64 sequence = 3;
+  oneof rule {
+    HudiMergeRule hudi = 4;
+  }
+}
+
+// feature: keyed_merge
+message HudiMergeRule {
+  // The column with each row's kind: 0 data, 1 delete, 2 delete stored as a
+  // record, 3 base row.
+  uint64 kind = 1;
+  // The ordering column; without one the merge is by commit time.
+  optional uint64 ordering = 2;
 }
 
 message WindowFunctionPlan {

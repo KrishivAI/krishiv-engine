@@ -31,7 +31,7 @@ use krishiv_exec::window::{
     FrameBound, FrameUnits, GroupLimitPlan, RankLike, WindowFrame, WindowFunction,
     WindowFunctionPlan, WindowPlan,
 };
-use krishiv_exec::{FetchSlot, RowStageSettings, SortKey};
+use krishiv_exec::{FetchSlot, KeyedMergePlan, MergeRule, RowStageSettings, SortKey};
 use krishiv_io::{ColumnPath, FilterId, KeyFilterOptions};
 use krishiv_plan::{
     AttrId, BoundColumn, Builtin, CastMode, DayTimeField, Expr, ExprNode, FunctionId, FunctionKind,
@@ -1618,6 +1618,40 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     },
                 }),
                 window: window_ranking(),
+            },
+        ),
+        (
+            "keyed_merge",
+            PhysNode::KeyedMerge {
+                input: boxed(PhysNode::Sort {
+                    input: boxed(scan()),
+                    keys: vec![SortKey::asc(0), SortKey::asc(1), SortKey::asc(2)],
+                }),
+                merge: KeyedMergePlan {
+                    key: vec![0, 1],
+                    sequence: 2,
+                    rule: MergeRule::Hudi {
+                        kind: 3,
+                        ordering: Some(1),
+                    },
+                },
+            },
+        ),
+        (
+            "keyed_merge_commit_time",
+            PhysNode::KeyedMerge {
+                input: boxed(PhysNode::Sort {
+                    input: boxed(scan()),
+                    keys: vec![SortKey::asc(0), SortKey::asc(2)],
+                }),
+                merge: KeyedMergePlan {
+                    key: vec![0],
+                    sequence: 2,
+                    rule: MergeRule::Hudi {
+                        kind: 3,
+                        ordering: None,
+                    },
+                },
             },
         ),
         (

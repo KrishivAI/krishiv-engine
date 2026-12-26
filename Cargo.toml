@@ -212,6 +212,10 @@ slatedb = { version = "=0.18.1", default-features = false }
 # minors (P3-T021 design note section 7); a bump reviews the items listed in the
 # connector's crate docs.
 delta_kernel = { version = "=0.30.1", default-features = false }
+# Our fork of hudi-rs 0.7.0 on Arrow 60, without DataFusion, with the log records of a slice block by block
+# (ADR 0028 update 2026-12-25). Upstream's crate of this version has not that API: the `hudi` feature does
+# not build from crates.io.
+hudi-core = { git = "https://github.com/KrishivAI/hudi-rs", rev = "ee5bd0fea2a17bcfb7cc946d17a6e23aa57cc6c9", version = "=0.7.0", default-features = false }
 iceberg = { version = "0.11.0", default-features = false }
 # `iceberg`'s `Storage`/`StorageFactory` are `#[typetag::serde]` traits: Krishiv's
 # implementation in krishiv-connectors-iceberg registers through the same crate
@@ -332,6 +336,7 @@ codegen-units = 1
 # their 60.2.0 sources unchanged, so there is one copy of each. Remove the whole table at the
 # first parquet release that carries the change.
 [patch.crates-io]
+arrow = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
 arrow-arith = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
 arrow-array = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }
 arrow-buffer = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f" }

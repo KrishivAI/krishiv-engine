@@ -58,6 +58,7 @@ variants!(
     TopN,
     Window,
     WindowGroupLimit,
+    KeyedMerge,
     Aggregate,
     HashJoin,
     SortMergeJoin,
@@ -106,6 +107,7 @@ fn variant_of(node: &PhysNode) -> Variant {
         PhysNode::TopN { .. } => Variant::TopN,
         PhysNode::Window { .. } => Variant::Window,
         PhysNode::WindowGroupLimit { .. } => Variant::WindowGroupLimit,
+        PhysNode::KeyedMerge { .. } => Variant::KeyedMerge,
         PhysNode::Aggregate { .. } => Variant::Aggregate,
         PhysNode::HashJoin(_) => Variant::HashJoin,
         PhysNode::SortMergeJoin(_) => Variant::SortMergeJoin,
@@ -863,7 +865,9 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "captured_eval_mode"
             | "finalize_state"
             | "write_files_bucketed"
-            | "write_files_with_plan" => POST_MIGRATION_READER_VERSION,
+            | "write_files_with_plan"
+            | "keyed_merge"
+            | "keyed_merge_commit_time" => POST_MIGRATION_READER_VERSION,
             n if n.starts_with("generate_") || n.starts_with("union_loop") => 6,
             _ => MIN_READER_VERSION,
         };

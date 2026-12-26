@@ -169,7 +169,7 @@ pub struct ExplainNode {
 pub struct Node {
     #[prost(
         oneof = "node::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 60"
     )]
     pub kind: ::core::option::Option<node::Kind>,
 }
@@ -289,6 +289,9 @@ pub mod node {
         /// feature: ivm_v1
         #[prost(message, tag = "42")]
         StreamRecomputeGroups(super::StreamAggregateNode),
+        /// feature: keyed_merge
+        #[prost(message, tag = "60")]
+        KeyedMerge(super::KeyedMergeNode),
     }
 }
 /// feature: table_write
@@ -1078,6 +1081,40 @@ pub struct WindowGroupLimitNode {
     /// At least one.
     #[prost(uint64, tag = "5")]
     pub limit: u64,
+}
+/// feature: keyed_merge
+/// Of the versions of each row, the one a table format's rule chooses, over an
+/// input sorted by `key`, then `sequence` (ADR 0079).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct KeyedMergeNode {
+    #[prost(uint32, tag = "1")]
+    pub input: u32,
+    /// At least one column.
+    #[prost(uint64, repeated, tag = "2")]
+    pub key: ::prost::alloc::vec::Vec<u64>,
+    #[prost(uint64, tag = "3")]
+    pub sequence: u64,
+    #[prost(oneof = "keyed_merge_node::Rule", tags = "4")]
+    pub rule: ::core::option::Option<keyed_merge_node::Rule>,
+}
+/// Nested message and enum types in `KeyedMergeNode`.
+pub mod keyed_merge_node {
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Rule {
+        #[prost(message, tag = "4")]
+        Hudi(super::HudiMergeRule),
+    }
+}
+/// feature: keyed_merge
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct HudiMergeRule {
+    /// The column with each row's kind: 0 data, 1 delete, 2 delete stored as a
+    /// record, 3 base row.
+    #[prost(uint64, tag = "1")]
+    pub kind: u64,
+    /// The ordering column; without one the merge is by commit time.
+    #[prost(uint64, optional, tag = "2")]
+    pub ordering: ::core::option::Option<u64>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct WindowFunctionPlan {

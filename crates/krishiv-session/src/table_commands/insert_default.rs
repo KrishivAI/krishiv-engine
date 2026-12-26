@@ -122,6 +122,15 @@ impl Session {
             let source = super::delta_source(&self.qualify_path(&path.replace("``", "`"))?);
             return Ok(Some(self.logged_columns(&source, None, env).await?));
         }
+        // Hudi's own columns take no value.
+        #[cfg(feature = "hudi")]
+        if let Some(path) = quoted
+            .strip_prefix("hudi.`")
+            .and_then(|r| r.strip_suffix('`'))
+        {
+            let path = self.qualify_path(&path.replace("``", "`"))?;
+            return super::hudi_writes::path_columns(&path, env).await;
+        }
         let _ = quoted;
         let Some(entry) = self.state.catalog.store.table(&name.namespace, &name.name) else {
             return Ok(None);

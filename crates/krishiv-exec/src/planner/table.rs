@@ -16,6 +16,7 @@ use krishiv_types::batch::Batch;
 use crate::error::Result;
 use crate::operator::Sink;
 use crate::operators::{MemoryScan, ScanPushdown, SpilledScan};
+use crate::planner::merge_on_read::MergeOnRead;
 use crate::planner::metadata_answer::{MetadataAnswer, MetadataQuestion};
 use crate::planner::row_level::{RowLevelOperation, RowLevelTable};
 use crate::planner::write::{TableCapabilities, WriteRequest};
@@ -30,6 +31,13 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
     /// # Errors
     /// Errors opening the table.
     fn scan(&self) -> Result<Arc<dyn ScanPushdown>>;
+
+    /// How to read a table that keeps several versions of a row in its files, which the planner
+    /// merges (ADR 0079). `None` when [`scan`](Self::scan) reads the table's rows; with one, `scan`
+    /// serves only the table's schema and must refuse to read.
+    fn merge_on_read(&self) -> Option<MergeOnRead> {
+        None
+    }
 
     /// Row count and column statistics, when known (Parquet footers,
     /// table-format metadata); the optimizer orders joins by them.

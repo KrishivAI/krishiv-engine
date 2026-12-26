@@ -200,6 +200,52 @@
       "cells": [
         {
           "artifact": "wheel",
+          "available": false,
+          "reason": "no artifact enables it: `hudi-core` is a git dependency, which no registry accepts; build from the repository with `--features hudi`"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "no artifact enables it: `hudi-core` is a git dependency, which no registry accepts; build from the repository with `--features hudi`"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "no artifact enables it: `hudi-core` is a git dependency, which no registry accepts; build from the repository with `--features hudi`"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "no artifact enables it: `hudi-core` is a git dependency, which no registry accepts; build from the repository with `--features hudi`"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "no artifact enables it: `hudi-core` is a git dependency, which no registry accepts; build from the repository with `--features hudi`"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "no artifact enables it: `hudi-core` is a git dependency, which no registry accepts; build from the repository with `--features hudi`"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "no artifact enables it: `hudi-core` is a git dependency, which no registry accepts; build from the repository with `--features hudi`"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "no artifact enables it: `hudi-core` is a git dependency, which no registry accepts; build from the repository with `--features hudi`"
+        }
+      ],
+      "key": "hudi",
+      "name": "Apache Hudi tables"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
           "available": true,
           "reason": null
         },

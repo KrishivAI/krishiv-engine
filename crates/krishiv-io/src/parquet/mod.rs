@@ -604,8 +604,10 @@ impl FileFormat for ParquetFormat {
         req: &ScanRequest,
         o: &FormatOptions,
     ) -> FormatResult<()> {
-        let FieldMapping::ByName { case_sensitive } = req.mapping else {
-            return Ok(());
+        let case_sensitive = match req.mapping {
+            FieldMapping::ByName { case_sensitive } => case_sensitive,
+            FieldMapping::ByNameChangedTypes => false,
+            _ => return Ok(()),
         };
         if req.projection.is_empty() || o.bool(IGNORE_VARIANT_ANNOTATION).unwrap_or(false) {
             return Ok(());

@@ -97,7 +97,7 @@ pub use stream::{
 use crate::aggregate::{AggregateExpr, AggregateOutput};
 use crate::error::Result;
 use crate::join::JoinType;
-use crate::operators::{FetchSlot, RowStageSettings, SortKey};
+use crate::operators::{FetchSlot, KeyedMergePlan, RowStageSettings, SortKey};
 use crate::planner::{
     ExplainNode, Isolation, ReadContext, ReadFiles, RowLevelOperation, RowLevelWrite, TableBase,
     TableVersion, WriteMode, WriteRequest,
@@ -692,6 +692,15 @@ pub enum PhysNode {
         input: Box<PhysNode>,
         /// Partitioning, ordering, function and limit.
         limit: GroupLimitPlan,
+    },
+    /// Of the versions of each row in `input`, the one a table format's rule
+    /// chooses (ADR 0079). `input` is sorted by [`KeyedMergePlan::sort_keys`],
+    /// with every version of a key in one partition.
+    KeyedMerge {
+        /// The sorted input.
+        input: Box<PhysNode>,
+        /// The key, the order of the versions and the rule.
+        merge: KeyedMergePlan,
     },
     /// A hash aggregate.
     Aggregate {

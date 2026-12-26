@@ -130,6 +130,11 @@ impl TableProvider for Target {
         }
     }
 
+    fn merge_on_read(&self) -> Option<krishiv_exec::planner::MergeOnRead> {
+        // The files of a rewrite are read as they are.
+        self.files.is_none().then(|| self.table.merge_reads())?
+    }
+
     fn row_level(&self, op: RowLevelOperation) -> Option<Arc<dyn RowLevelTable>> {
         (op == self.op).then(|| Arc::clone(&self.table))
     }
@@ -257,6 +262,18 @@ impl Session {
             {
                 return Err(KrishivUnsupportedFeature {
                     feature: format!("{} of the nested field {}", op.name(), a.column),
+                }
+                .into());
+            }
+        }
+        if op == RowLevelOperation::Update {
+            let fixed = table.fixed_columns();
+            let is_fixed =
+                |a: &&Assignment| fixed.iter().any(|f| f.eq_ignore_ascii_case(&a.column));
+            if let Some(a) = assignments.iter().find(is_fixed) {
+                return Err(krishiv_common::error::UnsupportedFeatureTableOperation {
+                    table_name: quoted.to_owned(),
+                    operation: format!("UPDATE of the key or partition column {}", a.column),
                 }
                 .into());
             }

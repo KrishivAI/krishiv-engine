@@ -916,7 +916,7 @@ impl Planner<'_> {
 
     /// `input` placed by `keys` (one partition without) and sorted by
     /// `keys` then `then`, ascending.
-    fn clustered_and_sorted(
+    pub(super) fn clustered_and_sorted(
         &mut self,
         input: Planned,
         keys: &[usize],

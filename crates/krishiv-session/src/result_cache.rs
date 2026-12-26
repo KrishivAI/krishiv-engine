@@ -492,6 +492,10 @@ impl Session {
             if crate::table_commands::is_delta_table(&table) {
                 return Err("it reads a Delta table");
             }
+            // Nor would it see a Hudi table's latest instant.
+            if crate::hudi::handles(&table.provider) {
+                return Err("it reads a Hudi table");
+            }
             tables.push(TableId {
                 namespace: table.namespace.clone(),
                 name: table.name.clone(),

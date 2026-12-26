@@ -36,6 +36,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/spark_catalog.rs` `Session::catalog()`: `Database`/`Table`/`Column`/`Function` structs
 - `src/function_commands.rs` `DROP [TEMPORARY] FUNCTION` and `REFRESH FUNCTION` with Spark's refusals
 - `src/catalog.rs` session catalog
+- `src/hudi.rs` Hudi tables in the session: `spark.read.format("hudi").load(p)`, `` hudi.`p` ``
+- `src/table_root.rs` the store, root and columns of a table read by path
 - `src/delta.rs` Delta tables in the session: `spark.read.format("delta").load(p)`, `` delta.`p` ``
 - `src/carrier.rs` decimals and calendar intervals at the session's edges
 - `src/local_relation.rs` `Session::local_relation(ipc, user_schema)`
@@ -68,6 +70,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/partition_keys.rs` the partition columns of `key=value` directories, for a `CREATE TABLE... LOCATION` without columns
 - `src/partitions.rs` partitioned and bucketed tables
 - `src/column_stats.rs` `ANALYZE TABLE.. FOR COLUMNS`
+- `src/table_commands/hudi_writes.rs` writes to Hudi tables: saves, `CREATE TABLE .. USING hudi`, `INSERT`
+- `src/call/hudi.rs` `CALL run_compaction` of a Hudi table
 - `src/table_commands/row_level.rs` copy-on-write `DELETE`/`UPDATE` on a table whose provider offers `TableProvider::row_level`
 - `src/table_commands/merge.rs` copy-on-write `MERGE INTO` over the same `RowLevelTable`, generic over the table
 - `src/table_commands/ingest.rs` `Session::ingest`

@@ -116,7 +116,8 @@ fn kept_order(node: &PhysNode, order: &[OrderKey], layout: &[AttrId]) -> Vec<Ord
         | PhysNode::Sample { .. }
         | PhysNode::CollectMetrics { .. }
         | PhysNode::Window { .. }
-        | PhysNode::WindowGroupLimit { .. } => order
+        | PhysNode::WindowGroupLimit { .. }
+        | PhysNode::KeyedMerge { .. } => order
             .iter()
             .take_while(|k| layout.contains(&k.attr))
             .copied()
@@ -270,7 +271,7 @@ pub(crate) struct Planner<'a> {
     /// pruning); each instance is planned once per parent, so each can read only its own.
     pub(super) demand: Option<HashSet<AttrId>>,
     /// `krishiv.exec.scan.instanceProjection`: whether a scan reads only its `demand`.
-    instance_projection: bool,
+    pub(super) instance_projection: bool,
 }
 
 impl<'a> Planner<'a> {
@@ -1212,16 +1213,6 @@ impl<'a> Planner<'a> {
             .checked_add(1)
             .ok_or_else(|| internal("scan id overflow"))?;
         Ok(id)
-    }
-
-    fn scan(
-        &mut self,
-        plan: &Arc<LogicalPlan>,
-        scan: &krishiv_plan::Scan,
-        filter: Option<&Arc<Expr>>,
-        demand: Option<&HashSet<AttrId>>,
-    ) -> Result<Planned> {
-        self.scan_reading(plan, scan, filter, false, demand)
     }
 
     /// A scan; with `row_id`, its output ends in the row id, in two columns

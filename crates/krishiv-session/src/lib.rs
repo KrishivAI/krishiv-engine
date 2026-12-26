@@ -75,6 +75,7 @@ mod function_commands;
 pub mod functions;
 pub mod grants;
 mod history;
+mod hudi;
 mod identifier_clause;
 mod introspection;
 mod introspection_functions;
@@ -133,6 +134,8 @@ mod system;
 mod system_catalogs;
 mod system_groups;
 mod table_commands;
+#[cfg(feature = "hudi")]
+mod table_root;
 mod telemetry;
 mod trace_context;
 mod udfs;

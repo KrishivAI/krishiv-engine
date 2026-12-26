@@ -127,6 +127,31 @@ impl Session {
             partition_by: &partition_names,
             bucket: t.bucket.as_ref(),
         };
+        #[cfg(feature = "hudi")]
+        if crate::hudi::handles(&table.provider) && t.as_query.is_none() {
+            table.columns = self.declared_columns(t, original, &typed_partitions)?;
+            if !table.columns.is_empty() {
+                table.layout = crate::partitions::table_layout(
+                    &name,
+                    &mut table.columns,
+                    layout.partition_by,
+                    layout.bucket,
+                    env.analysis.conf.case_sensitive,
+                )?;
+            }
+            // Only an explicit LOCATION adopts what is already there.
+            if replacing.is_none() && table.managed && table.location.exists() {
+                return Err(LocationAlreadyExists {
+                    identifier: name.quoted(),
+                    location: table.location.display().to_string(),
+                }
+                .into());
+            }
+            // The table first: a failure leaves no entry without one.
+            self.new_hudi_entry(&mut table, None).await?;
+            self.add_table(table, mode, true).await?;
+            return self.empty_frame().await;
+        }
         match &t.as_query {
             Some(query) => {
                 self.create_table_as(table, query, mode, &layout, ids, replacing.as_ref())
@@ -394,6 +419,8 @@ impl Session {
         let lower = provider.to_lowercase();
         if PROVIDERS.contains(&lower.as_str()) || crate::delta::handles(&lower) {
             Ok(lower)
+        } else if crate::hudi::handles(&lower) {
+            Ok(crate::hudi::HUDI.to_owned())
         } else {
             Err(DataSourceNotFound { provider }.into())
         }
@@ -724,6 +751,16 @@ impl Session {
                 Some(r) => self.replace_entry(&r.old, table)?,
                 None => self.add_table(table, mode, true).await?,
             }
+            return Ok(());
+        }
+        #[cfg(feature = "hudi")]
+        if crate::hudi::handles(&table.provider) && replace.is_none() {
+            drop(pre.take());
+            self.new_hudi_entry(&mut table, Some(&df)).await?;
+            if let Some(owned) = owned {
+                owned.keep();
+            }
+            self.add_table(table, mode, true).await?;
             return Ok(());
         }
         if replace.is_some() {
@@ -1306,8 +1343,8 @@ impl Session {
         .into())
     }
 
-    /// The table a row-level statement changes and the name it is read under: a Delta table by
-    /// path (`delta.`/path``, no catalog entry) as written, else a permanent table that may be
+    /// The table a row-level statement changes and the name it is read under: a Delta or Hudi table by
+    /// path (`delta.`/path``, `hudi.`/path``, no catalog entry) as written, else a permanent table that may be
     /// written by `operation`. The outer error is the name's or the path's own check; the inner one
     /// is the target's refusal (`table_for_write`), which [`Self::row_level_target_checked`] orders
     /// after the subqueries' time travel check, as Spark does.
@@ -1329,13 +1366,15 @@ impl Session {
             return Ok(Ok((target.entry().0, target.quoted())));
         }
         let name = self.table_name(table, env)?;
-        // `delta.`/path``: a Delta table by path (no catalog entry), read as its scans read it.
-        // The raw path beside its quoted form.
-        #[cfg(feature = "delta")]
+        // `delta.`/path`` or `hudi.`/path``: a table by path (no catalog entry), read as its scans
+        // read it. The raw path beside its quoted form.
+        #[cfg(any(feature = "delta", feature = "hudi"))]
         let by_path = match crate::access::ddl_parts(table, env)?.as_slice() {
             [format, path]
-                if format.eq_ignore_ascii_case("delta")
-                    && super::delta_writes::is_delta_path(path)
+                if (cfg!(feature = "delta") && format.eq_ignore_ascii_case("delta")
+                    || cfg!(feature = "hudi")
+                        && format.eq_ignore_ascii_case(crate::hudi::HUDI))
+                    && super::by_path::is_table_path(path)
                     && self
                         .state
                         .catalog
@@ -1344,18 +1383,20 @@ impl Session {
                         .is_none() =>
             {
                 // The path as written: a table name is case-folded, a path is not.
-                Some((path.clone(), format!("delta.`{}`", path.replace('`', "``"))))
+                let format = format.to_ascii_lowercase();
+                let quoted = format!("{format}.`{}`", path.replace('`', "``"));
+                Some((path.clone(), quoted))
             }
             _ => None,
         };
-        #[cfg(not(feature = "delta"))]
+        #[cfg(not(any(feature = "delta", feature = "hudi")))]
         let by_path: Option<(String, String)> = None;
         let quoted = match by_path {
             Some((path, quoted)) => {
                 // The statement's own check named the target as a table; a table by path changes
-                // the files at that path, so `Modify` on it is asked first, as a Delta save to the
+                // the files at that path, so `Modify` on it is asked first, as a save to the
                 // path asks.
-                #[cfg(feature = "delta")]
+                #[cfg(any(feature = "delta", feature = "hudi"))]
                 {
                     let qualified = self.qualify_path(&path)?;
                     self.authorize_qualified_root(
@@ -1365,7 +1406,7 @@ impl Session {
                     )
                     .await?;
                 }
-                #[cfg(not(feature = "delta"))]
+                #[cfg(not(any(feature = "delta", feature = "hudi")))]
                 let _ = path;
                 quoted
             }

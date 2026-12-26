@@ -28,7 +28,7 @@ use krishiv_exec::window::{
     FrameBound, FrameUnits, GroupLimitPlan, RankLike, WindowFrame, WindowFunction,
     WindowFunctionPlan, WindowPlan,
 };
-use krishiv_exec::{FetchSlot, SortKey};
+use krishiv_exec::{FetchSlot, KeyedMergePlan, MergeRule, SortKey};
 use krishiv_io::{FilterId, KeyFilterOptions};
 use krishiv_plan::{
     AttrId, BoundColumn, Builtin, CastMode, DayTimeField, Expr, ExprNode, FunctionId, FunctionKind,
@@ -735,6 +735,10 @@ impl Decoder {
                 input: self.boxed(g.input)?,
                 limit: group_limit(g)?,
             },
+            Kind::KeyedMerge(m) => PhysNode::KeyedMerge {
+                input: self.boxed(m.input)?,
+                merge: keyed_merge(m)?,
+            },
             Kind::Aggregate(a) => PhysNode::Aggregate {
                 input: self.boxed(a.input)?,
                 aggregate: aggregate(a)?,
@@ -1261,6 +1265,21 @@ fn group_limit(g: &pb::WindowGroupLimitNode) -> Result<GroupLimitPlan> {
             DenseRank => RankLike::DenseRank,
         })?,
         limit: g.limit,
+    })
+}
+
+fn keyed_merge(m: &pb::KeyedMergeNode) -> Result<KeyedMergePlan> {
+    if m.key.is_empty() {
+        return Err(corrupt("a keyed merge without a key"));
+    }
+    let pb::keyed_merge_node::Rule::Hudi(rule) = required(&m.rule, "a keyed merge's rule")?;
+    Ok(KeyedMergePlan {
+        key: usizes(&m.key)?,
+        sequence: usize_of(m.sequence)?,
+        rule: MergeRule::Hudi {
+            kind: usize_of(rule.kind)?,
+            ordering: rule.ordering.map(usize_of).transpose()?,
+        },
     })
 }
 

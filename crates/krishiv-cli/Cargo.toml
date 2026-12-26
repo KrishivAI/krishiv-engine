@@ -77,6 +77,8 @@ platform = ["dep:krishiv-client"]
 # Strictly additive (ADR 0027); each forwards to the facade crate.
 iceberg = ["krishiv/iceberg"]
 delta = ["krishiv/delta"]
+# Apache Hudi tables. Builds in this repository only (our fork of hudi-core is not on crates.io).
+hudi = ["krishiv/hudi"]
 # The Connect server hosts the Python UDF worker pool; the binary runs its sandbox trampoline (P3-T014).
 connect = ["krishiv/connect", "dep:krishiv-udf-pool"]
 # Arrow Flight SQL on the Spark Connect port of `krishiv server` (P3-T101); implies `server`.

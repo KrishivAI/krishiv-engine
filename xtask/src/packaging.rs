@@ -222,6 +222,15 @@ const ROWS: &[Row] = &[
         ],
     },
     Row {
+        key: "hudi",
+        name: "Apache Hudi tables",
+        source: Source::Feature("krishiv-session", "hudi"),
+        everywhere: Some(
+            "no artifact enables it: `hudi-core` is a git dependency, which no registry accepts; build from the repository with `--features hudi`",
+        ),
+        reasons: &[],
+    },
+    Row {
         key: "unity",
         name: "Unity Catalog",
         source: Source::Feature("krishiv-catalogs", "unity"),

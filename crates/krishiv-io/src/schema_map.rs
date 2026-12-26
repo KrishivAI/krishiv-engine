@@ -27,6 +27,7 @@
 //! silently). An ANSI interval's stored integer reads as that integer (a
 //! year-month interval as an `int`, a day-time one as a `bigint`), and the
 //! other way round, as Spark's Parquet reader goes by the physical type.
+//! [`FieldMapping::ByNameChangedTypes`] adds the changes Apache Hudi allows.
 //! Anything else is `FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`.
 //! Case-insensitive resolution matching several fields is
 //! `FAILED_READ_FILE.NO_HINT` caused by Spark's duplicate-field error
@@ -77,6 +78,9 @@ enum Conv {
     /// table column over a file's `(9)`): each value floored to a multiple of
     /// this many nanoseconds, as Spark 4.3 cuts the digits past the precision.
     FloorNanos(i64),
+    /// A number read as the type a later write gave the column
+    /// ([`FieldMapping::ByNameChangedTypes`]).
+    Changed,
     /// Per table child: its position in the decoded file struct and its
     /// conversion, or `None` (missing: null).
     Struct(Vec<Option<(usize, Conv)>>),
@@ -168,7 +172,11 @@ impl SchemaMapper {
                 continue;
             };
             let ff = resolver.file.field(j);
-            let resolved = resolver.resolve(tf, ff, &[tf.name().clone()], true)?;
+            let resolved = if resolver.changed(tf, ff) {
+                Some((Conv::Changed, vec![Vec::new()]))
+            } else {
+                resolver.resolve(tf, ff, &[tf.name().clone()], true)?
+            };
             let Some((conv, subs)) = resolved else {
                 columns.push(Plan::Null);
                 continue;
@@ -244,6 +252,14 @@ impl SchemaMapper {
     #[must_use]
     pub fn file_output_schema(&self) -> &SchemaRef {
         &self.file_output
+    }
+
+    /// Whether [`Self::map_batch`] casts a column by the changed-types
+    /// rules, which builds a second copy of it.
+    pub(crate) fn converts_types(&self) -> bool {
+        self.columns
+            .iter()
+            .any(|p| matches!(p, Plan::Take(_, Conv::Changed)))
     }
 
     /// The file-level request: file names, nested pruning, the predicate
@@ -516,6 +532,12 @@ fn leaf_castable(file: &DataType, table: &DataType) -> bool {
 }
 
 impl Resolver {
+    /// Whether the top-level file column `ff` is read as `tf` by the rules for changed types.
+    fn changed(&self, tf: &Field, ff: &Field) -> bool {
+        matches!(self.mapping, FieldMapping::ByNameChangedTypes)
+            && crate::changed_types::reads(ff.data_type(), tf.data_type())
+    }
+
     /// The file field among `children` (the file's top-level columns when
     /// `top`) that `table_field` maps to.
     fn find(&self, children: &Fields, table_field: &Field, top: bool) -> Result<Option<usize>> {
@@ -531,7 +553,8 @@ impl Resolver {
             } => children.iter().position(|f| f.name() == table_field.name()),
             FieldMapping::ByName {
                 case_sensitive: false,
-            } => {
+            }
+            | FieldMapping::ByNameChangedTypes => {
                 let want = table_field.name().to_lowercase();
                 let hits: Vec<usize> = children
                     .iter()
@@ -711,8 +734,9 @@ impl Resolver {
 
     /// The file path, file type and table type of the table column `path`;
     /// `Some(None)` when it is missing in the file; `None` when it cannot be
-    /// resolved (ambiguous, not a struct path) or is read floored to a lower
-    /// nanosecond precision (no predicate is pushed onto it).
+    /// resolved (ambiguous, not a struct path), is read floored to a lower
+    /// nanosecond precision or by the rules for changed types (no predicate
+    /// is pushed onto it).
     fn resolve_path(&self, path: &ColumnPath) -> Option<Option<(ColumnPath, DataType, DataType)>> {
         let mut tchildren = self.table.fields().clone();
         let mut fchildren = self.file.fields().clone();
@@ -741,6 +765,11 @@ impl Resolver {
             // (IS [NOT] NULL would be sound, since flooring keeps nulls, but
             // is refused too, to keep the one gate simple).
             if nanos_cut(tf, ff).is_some() {
+                return None;
+            }
+            // Likewise a number read as another type: the file's order and
+            // equality are not those of the values read.
+            if i == 0 && self.changed(tf, ff) {
                 return None;
             }
             out.push(ff.name().clone());
@@ -1118,6 +1147,7 @@ fn convert(array: &ArrayRef, conv: &Conv, target: &DataType) -> Result<ArrayRef>
                 })?;
             Ok(Arc::new(floored.with_timezone_opt(tz.clone())))
         }
+        Conv::Changed => crate::changed_types::cast(array, target),
         Conv::Same if array.data_type() == target => Ok(Arc::clone(array)),
         Conv::Same | Conv::Cast if !is_nested(target) => cast_leaf(array, target),
         Conv::Same | Conv::Cast => convert(array, &same_conv(target), target),

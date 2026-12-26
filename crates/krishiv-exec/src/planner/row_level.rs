@@ -61,6 +61,13 @@ pub enum CardinalityRule {
     DeltaWithUnconditionalDeleteExemption,
     /// Spark's `MERGE_CARDINALITY_VIOLATION`, what Iceberg tables raise in Spark.
     SparkMergeCardinality,
+    /// No error: the table's rewriter is given every match and keeps one row per key, as Hudi does. Hudi
+    /// 1.2.1 in Spark leaves or updates rows that a `DELETE` clause matched, so that clause is refused
+    /// unless `deletes`. `NOT MATCHED BY SOURCE` is refused too.
+    TableCombines {
+        /// Whether a `DELETE` clause works when it is the only `MATCHED` one and has no condition.
+        deletes: bool,
+    },
 }
 
 /// What a [`RowLevelTable`] can do. Copy-on-write is always offered.
@@ -386,6 +393,29 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
     /// # Errors
     /// Errors opening the table.
     fn scan(&self) -> Result<Arc<dyn ScanPushdown>>;
+
+    /// How [`scan`](Self::scan) is read when the table keeps several versions of a row
+    /// ([`TableProvider::merge_on_read`](super::TableProvider::merge_on_read)); both reads have the row id
+    /// columns. `None`: the scan's rows are the table's.
+    fn merge_reads(&self) -> Option<super::MergeOnRead> {
+        None
+    }
+
+    /// The top-level columns an `UPDATE` must not assign, such as the ones a row is found by. Default: none.
+    fn fixed_columns(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// The top-level columns the table writes itself. The `*` of a `MERGE` clause leaves them out. Default: none.
+    fn own_columns(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Whether `_krishiv_row_file` names one row and not a file. A `MERGE` then keeps no list of what it
+    /// touches, and its rewrite reads [`scan`](Self::scan) again instead of [`scan_files`](Self::scan_files).
+    fn addresses_rows(&self) -> bool {
+        false
+    }
 
     /// [`scan`](Self::scan) restricted to `files` (values of `_krishiv_row_file`): the input of a
     /// rewrite.

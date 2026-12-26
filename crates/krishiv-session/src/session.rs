@@ -1181,6 +1181,15 @@ impl Session {
             .with_nanos_types_known(self.state.profile >= SparkProfile::V4_3),
         );
         let declared_paths = Arc::clone(&paths);
+        let slots =
+            crate::catalog::partition_slots(&config, self.state.runtime.executor.parallelism());
+        let hudi = Arc::new(crate::hudi::HudiReads::new(crate::hudi::HudiInputs {
+            io: io.clone(),
+            paths: Arc::clone(&paths),
+            runtime: self.state.runtime.executor.io_handle().clone(),
+            config: Arc::clone(&config),
+            slots,
+        }));
         let delta = Arc::new(crate::delta::DeltaReads::new(crate::delta::DeltaInputs {
             io: io.clone(),
             paths,
@@ -1192,21 +1201,11 @@ impl Session {
         let scans = FileScans {
             io: io.clone(),
             config: Arc::clone(&config),
-            // File partitions are cut for this many slots. Under `krishiv.deterministicOrder` it
-            // is a constant, never the machine's thread count: a morsel never spans a partition,
-            // so the partitions decide which rows a lane reads (T094 G1).
-            slots: if config
-                .get(&krishiv_common::config::DETERMINISTIC_ORDER)
-                .and_then(krishiv_common::config::ConfigValue::as_bool)
-                .unwrap_or(false)
-            {
-                16
-            } else {
-                u64::try_from(self.state.runtime.executor.parallelism().max(1)).unwrap_or(1)
-            },
+            slots,
             runtime: self.state.runtime.executor.io_handle().clone(),
             relations: Arc::clone(&self.state.relations),
             memory: Arc::clone(&self.state.memory),
+            hudi: Arc::clone(&hudi),
         };
         let declared = self.declared_catalogs().for_query(
             crate::catalog_registry::ScanInputs::new(
@@ -1308,7 +1307,7 @@ impl Session {
                 Arc::clone(&udtfs) as _,
             ),
             sql: Some(Arc::new(BindingFrontend(Frontend { options: parser }))),
-            files: Some(Arc::new(crate::delta::SessionFiles { files, delta })),
+            files: Some(Arc::new(crate::delta::SessionFiles { files, delta, hudi })),
             connectors: Some(Arc::new(krishiv_exec::connector::ConnectorSchemas::new(
                 Arc::clone(&self.state.connectors),
                 krishiv_common::experimental::is_enabled(&config, "connectorSdk"),

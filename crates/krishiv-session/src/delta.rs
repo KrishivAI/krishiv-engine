@@ -22,7 +22,6 @@ use std::sync::Arc;
 use krishiv_common::error::KrishivError;
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::FileReads;
-#[cfg(feature = "delta")]
 use krishiv_plan::ReadSource;
 use krishiv_plan::analyzer::{BoxFuture, FileSchemaResolver, SourceKind, TableColumn};
 
@@ -103,8 +102,9 @@ mod disabled {
 #[cfg(not(feature = "delta"))]
 pub(crate) use disabled::{DeltaCache, DeltaReads};
 
-/// The query's file reads with Delta read beside them: a `delta` source reads its table's
-/// schema from the log; every other source goes to the file reads unchanged.
+/// The query's file reads with Delta and Hudi read beside them: a `delta` source reads its table's
+/// schema from the log, a `hudi` source from its table; every other source goes to the file reads
+/// unchanged.
 pub(crate) struct SessionFiles {
     pub(crate) files: Arc<FileReads>,
     #[cfg_attr(
@@ -115,11 +115,12 @@ pub(crate) struct SessionFiles {
         )
     )]
     pub(crate) delta: Arc<DeltaReads>,
+    pub(crate) hudi: Arc<crate::hudi::HudiReads>,
 }
 
 impl FileSchemaResolver for SessionFiles {
     fn source_kind(&self, name: &str) -> SourceKind {
-        if handles(name) {
+        if handles(name) || crate::hudi::handles(name) {
             SourceKind::File
         } else {
             self.files.source_kind(name)
@@ -143,6 +144,12 @@ impl FileSchemaResolver for SessionFiles {
                 self.delta.columns(&source, None).await
             });
         }
+        if crate::hudi::handles(format) {
+            return Box::pin(async move {
+                let source = ReadSource::files(crate::hudi::HUDI, paths.to_vec(), options.clone());
+                self.hudi.columns(&source).await
+            });
+        }
         self.files.infer(format, paths, options)
     }
 
@@ -163,6 +170,14 @@ impl FileSchemaResolver for SessionFiles {
                 .into())
             });
         }
+        if crate::hudi::handles(format) {
+            return Box::pin(async {
+                Err(krishiv_common::error::KrishivUnsupportedFeature {
+                    feature: "a user-specified schema on a Hudi read".to_owned(),
+                }
+                .into())
+            });
+        }
         self.files.with_schema(format, paths, options, schema)
     }
 
@@ -173,7 +188,8 @@ impl FileSchemaResolver for SessionFiles {
         if handles(format) {
             return true;
         }
-        self.files.keeps_nullability(format)
+        // So does a Hudi read.
+        crate::hudi::handles(format) || self.files.keeps_nullability(format)
     }
 }
 

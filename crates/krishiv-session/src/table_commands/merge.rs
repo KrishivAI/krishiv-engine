@@ -277,7 +277,7 @@ impl Session {
         // As `UPDATE` and `DELETE`: a session key is refused before anything runs (E34).
         super::row_level::refuse_idempotency_key(&probe.env.config)?;
         let rule = table.capabilities().cardinality;
-        if rule != CardinalityRule::DeltaWithUnconditionalDeleteExemption {
+        if rule == CardinalityRule::SparkMergeCardinality {
             return Err(KrishivUnsupportedFeature {
                 feature: "MERGE INTO a table with Spark's own multiple-match (cardinality) rule"
                     .to_owned(),
@@ -385,6 +385,33 @@ impl Session {
             has(ClauseKind::NotMatchedBySource),
         );
         let insert_only = !matched && !by_source && flag(INSERT_ONLY_CONF) != Some(false);
+        // One unconditional `DELETE` is the only `MATCHED` clause.
+        let exempt = {
+            let mut m_clauses = resolved.iter().filter(|c| c.kind == ClauseKind::Matched);
+            matches!(
+                (m_clauses.next(), m_clauses.next()),
+                (Some(c), None) if c.delete && c.condition.is_none()
+            )
+        };
+        if let CardinalityRule::TableCombines { deletes } = rule {
+            let refused = if by_source {
+                Some("a NOT MATCHED BY SOURCE clause")
+            } else if resolved.iter().any(|c| c.delete) && !(exempt && deletes) {
+                // Spark with Hudi 1.2.1 keeps such rows or updates them.
+                Some(
+                    "a DELETE clause, unless it is the only MATCHED clause, has no condition and the \
+                     table is copy-on-write with an ordering column",
+                )
+            } else {
+                None
+            };
+            if let Some(what) = refused {
+                return Err(KrishivUnsupportedFeature {
+                    feature: format!("MERGE INTO a table of this format with {what}"),
+                }
+                .into());
+            }
+        }
 
         // 1. The source: as it is (insert-only), a pinned snapshot, or a spilled copy
         // (`merge_source.rs`).
@@ -489,6 +516,12 @@ impl Session {
                 crate::functions::max(col("act")).alias("act"),
                 crate::functions::sum(expr(&ins)?).alias("ins"),
             ]);
+            // A row's address is not a file to list: what counts is whether there is a target row.
+            let per_row = if table.addresses_rows() {
+                per_row.with_column("f", expr("if(f IS NULL, f, CAST('' AS BINARY))")?)
+            } else {
+                per_row
+            };
             let per_file = per_row.group_by([col("f"), col("act")]).agg([
                 expr("count(*)")?.alias("rows"),
                 crate::functions::max(col("touch")).alias("touch"),
@@ -507,14 +540,8 @@ impl Session {
         let scan_ms = find_started.elapsed().as_millis();
 
         // 3. The multiple-match check (Delta's rule; an insert-only `MERGE` skips it).
-        let exempt = {
-            let mut m_clauses = resolved.iter().filter(|c| c.kind == ClauseKind::Matched);
-            matches!(
-                (m_clauses.next(), m_clauses.next()),
-                (Some(c), None) if c.delete && c.condition.is_none()
-            )
-        };
-        if found.multiple > 0 && !exempt {
+        let combines = matches!(rule, CardinalityRule::TableCombines { .. });
+        if found.multiple > 0 && !exempt && !combines {
             return Err(
                 krishiv_common::error::DeltaMultipleSourceRowMatchingTargetRowInMerge {
                     usage_reference: super::merge_checks::USAGE_REFERENCE.to_owned(),
@@ -554,7 +581,8 @@ impl Session {
                 )?,
             )
         } else {
-            let (name, touched) = target_frame(Some(found.touched.clone()));
+            let files = (!table.addresses_rows()).then(|| found.touched.clone());
+            let (name, touched) = target_frame(files);
             let how = if inserts {
                 JoinType::FullOuter
             } else {

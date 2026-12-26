@@ -61,7 +61,12 @@ impl Session {
                 {
                     return Err(delta_write_refused(name.quoted(), operation));
                 }
-                #[cfg(not(feature = "delta"))]
+                #[cfg(feature = "hudi")]
+                if access == Access::Write && crate::hudi::handles(&table.provider) {
+                    let table = super::hudi_writes::written_table(&table, operation)?;
+                    return Ok(Arc::new(table));
+                }
+                #[cfg(not(any(feature = "delta", feature = "hudi")))]
                 let _ = access;
                 return Ok(table);
             }
@@ -724,6 +729,18 @@ impl Session {
                 .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment));
         }
         let _ = reads_target;
+        #[cfg(feature = "hudi")]
+        if target.view.is_none() && crate::hudi::handles(&table.provider) {
+            if dry {
+                return Ok(());
+            }
+            let written = self.insert_hudi(table, &df, target, dynamic).await;
+            self.state.catalog.store.bump();
+            self.forget_column_stats(name);
+            self.forget_cached(name);
+            return written
+                .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment));
+        }
         let key = target
             .options
             .and_then(|o| super::explicit_key(o, |v: &OptionValue| v.as_plain()));

@@ -213,6 +213,23 @@ impl DataFrameWriter {
                 .await
                 .map(|()| Vec::new());
         }
+        #[cfg(feature = "hudi")]
+        if !dry && crate::hudi::handles(&self.format) {
+            self.assert_not_bucketed("save")?;
+            let df = self.df;
+            let session = df.session.clone();
+            let (mode, options, partition_by) = (self.mode, self.options, self.partition_by);
+            let path = path.to_owned();
+            drop(admitted);
+            return session
+                .on_executor(async move {
+                    df.session
+                        .save_hudi(&df, &path, &mode, &options, &partition_by)
+                        .await
+                })
+                .await
+                .map(|()| Vec::new());
+        }
         if !dry
             && self
                 .df
