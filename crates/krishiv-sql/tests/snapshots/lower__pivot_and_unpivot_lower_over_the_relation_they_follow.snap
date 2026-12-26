@@ -5,7 +5,7 @@ expression: "report(&[\"SELECT a FROM t PIVOT (sum(a) FOR b IN (1))\",\n\"SELECT
 SELECT a FROM t PIVOT (sum(a) FOR b IN (1))
   => Project [a] | +- Pivot [b], [[1]], [sum(a)] |    +- Read t | 
 SELECT a FROM t, u PIVOT (sum(a) FOR b IN (1))
-  => Project [a] | +- Join Inner |    :- Read t |    +- Pivot [b], [[1]], [sum(a)] |       +- Read u | 
+  => Project [a] | +- Pivot [b], [[1]], [sum(a)] |    +- Join Inner |       :- Read t |       +- Read u | 
 SELECT * FROM t PIVOT (sum(a) AS s, avg(b) FOR (c, d) IN ((1, 2) AS one, (3, 4) two)) p
   => Project [*] | +- SubqueryAlias p |    +- Pivot [c, d], [[1, 2 AS one], [3, 4 AS two]], [sum(a) AS s, avg(b)] |       +- Read t | 
 SELECT * FROM t UNPIVOT INCLUDE NULLS (v FOR n IN (a AS x, b)) AS u

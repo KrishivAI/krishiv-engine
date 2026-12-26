@@ -388,3 +388,33 @@ impl krishiv_session::AggregateUdf for Count {
         Err(krishiv_session::UdfError::new("never called"))
     }
 }
+
+/// A session limited to built-in functions: `EXPLAIN` analyzes twice, first as a trial, and still
+/// leaves one record.
+#[test]
+fn each_refused_user_function_leaves_one_audit_record() {
+    let _ = tracing::subscriber::set_global_default(Capture);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = krishiv_session::EngineRuntime::builder()
+        .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    let base = Session::builder().runtime(rt).build().unwrap();
+    let run = |s: &Session, sql: &str| block_on(async { s.sql(sql).await?.collect().await });
+    run(&base, "CREATE FUNCTION g(x INT) RETURNS INT RETURN x").unwrap();
+    let s = base.new_built_ins_only_session_as_with_profile(
+        Principal::new("nia", PrincipalKind::User),
+        Arc::new(krishiv_session::AllowAll),
+        base.spark_profile(),
+    );
+    for sql in ["SELECT g(1)", "EXPLAIN SELECT g(1)"] {
+        let e = run(&s, sql).expect_err(sql);
+        let class = e.error_class().name();
+        assert_eq!(class, "KRISHIV_MCP_STATEMENT_NOT_ALLOWED", "{sql}: {e}");
+        let mut all = RECORDS.lock().unwrap();
+        let (own, rest): (Vec<_>, Vec<_>) = (std::mem::take(&mut *all).into_iter())
+            .partition(|r: &String| r.contains("principal=nia "));
+        *all = rest;
+        assert_eq!(own.len(), 1, "{sql}: {own:?}");
+    }
+}

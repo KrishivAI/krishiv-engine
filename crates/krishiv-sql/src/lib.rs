@@ -86,6 +86,10 @@ pub struct ParserOptions {
     /// `spark.sql.ansi.enabled` and `spark.sql.ansi.doubleQuotedIdentifiers`:
     /// `"x"` is an identifier, not a string.
     pub double_quoted_identifiers: bool,
+    /// `spark.sql.ansi.enabled` and `spark.sql.ansi.relationPrecedence`: a join binds tighter than
+    /// a comma in `FROM`, so `a, b JOIN c` is `a, (b JOIN c)`. Off (Spark's default), it is
+    /// `(a, b) JOIN c`.
+    pub ansi_relation_precedence: bool,
     /// `spark.sql.legacy.setopsPrecedence.enabled`: all set operators have
     /// one precedence.
     pub legacy_setops_precedence: bool,
@@ -207,6 +211,7 @@ impl ParserOptions {
         Self {
             enforce_reserved_keywords: ansi && on("spark.sql.ansi.enforceReservedKeywords", false),
             double_quoted_identifiers: ansi && on("spark.sql.ansi.doubleQuotedIdentifiers", false),
+            ansi_relation_precedence: ansi && on("spark.sql.ansi.relationPrecedence", false),
             legacy_setops_precedence: on("spark.sql.legacy.setopsPrecedence.enabled", false),
             escaped_string_literals: on("spark.sql.parser.escapedStringLiterals", false),
             legacy_bang_equals_not: on("spark.sql.legacy.bangEqualsNot", false),

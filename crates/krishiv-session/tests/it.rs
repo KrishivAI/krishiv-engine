@@ -56,6 +56,8 @@ mod aggregate_moments;
 mod aggregate_percentiles;
 #[path = "aggregate_pick_nested.rs"]
 mod aggregate_pick_nested;
+#[path = "aggregate_product.rs"]
+mod aggregate_product;
 #[path = "aggregate_quantile_matrix.rs"]
 mod aggregate_quantile_matrix;
 #[path = "aggregate_simple.rs"]
@@ -108,6 +110,8 @@ mod binary_math_null_left;
 mod binary_output_style;
 #[path = "bitwise_predicate_number.rs"]
 mod bitwise_predicate_number;
+#[path = "builtins_only.rs"]
+mod builtins_only;
 #[path = "cache.rs"]
 mod cache;
 #[path = "cache_file_sources.rs"]
@@ -132,6 +136,8 @@ mod collation_edge_cases;
 mod collation_keys;
 #[path = "collect_union_forms.rs"]
 mod collect_union_forms;
+#[path = "comma_join_grouping.rs"]
+mod comma_join_grouping;
 #[path = "commit_log.rs"]
 mod commit_log;
 #[path = "compressed_text_suffixes.rs"]

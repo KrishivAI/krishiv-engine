@@ -1480,6 +1480,37 @@ fn a_store_failure_whose_text_shows_the_cause_is_not_repeated() {
 }
 
 #[test]
+fn a_refused_request_tells_the_client_only_that_access_was_denied() {
+    let file = FileRef {
+        store: StoreId::new("s3://bucket"),
+        path: "secret-dir/k".into(),
+        size: 1,
+        version: VersionToken::Immutable,
+        modified_micros: None,
+    };
+    let refused = |path: &str| object_store::Error::PermissionDenied {
+        path: path.to_owned(),
+        source: "SignatureDoesNotMatch".into(),
+    };
+    let unknown = object_store::Error::Unauthenticated {
+        path: "k".to_owned(),
+        source: "InvalidAccessKeyId".into(),
+    };
+    for store_error in [refused("secret-dir/k"), unknown] {
+        let Attempt::Fail(e) = classify(&store_error, &file) else {
+            panic!("a refused request is not retried: {store_error}");
+        };
+        assert_eq!(
+            e.error_class(),
+            krishiv_common::error::ErrorClass::KrishivObjectStoreAccessDenied
+        );
+        let client = e.for_client().error().to_string();
+        assert!(client.contains("denied access"), "{client}");
+        assert!(!client.contains("secret-dir"), "{client}");
+    }
+}
+
+#[test]
 fn a_store_failure_keeps_no_presigned_query_of_its_text() {
     // object_store's own text can hold the request URL; an Azure SAS signature is a query parameter.
     let reason =

@@ -762,7 +762,7 @@ impl Checker<'_> {
                 }
                 self.column_def(c, a.span)
             }),
-            AlterTableAction::DropColumns(columns) => {
+            AlterTableAction::DropColumns(columns, _) => {
                 columns.iter().try_for_each(|c| self.column_name(c))
             }
             AlterTableAction::RenameColumn { from, to, .. } => {

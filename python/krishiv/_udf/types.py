@@ -3,10 +3,10 @@
 ``Row``/``_create_row``, ``VariantVal``, ``typing.cast`` (which ``pyspark.sql.types`` re-exports) and
 ``_NoValue`` (``pyspark._globals``, read as ``pyspark._NoValue``).
 
-``krishiv.sql.types`` has no ``TimeType``, geometry, geography or user-defined types yet: the classes below
-stand in for them so that the vendored code keeps Spark's branches unchanged. ``TimeType`` is made when an
-input column is a ``time64`` (an engine ``TIME``); the others are only tested against and never made from
-engine data.
+``krishiv.sql.types`` has no geometry, geography or user-defined types yet: the classes below stand in
+for them so that the vendored code keeps Spark's branches unchanged. They are only tested against and never
+made from engine data. A PySpark 3.5 or 4.0 pool worker has no ``TimeType`` either; its stand-in is made when
+an input column is a ``time64`` (an engine ``TIME``).
 """
 
 from __future__ import annotations
@@ -96,6 +96,7 @@ else:
         StructType,
         TimestampNTZType,
         TimestampType,
+        TimeType,
         VarcharType,
         VariantType,
         YearMonthIntervalType,
@@ -176,12 +177,12 @@ if not IN_WORKER:
             raise NotImplementedError
 
 
-# Stand-ins for what the host's types lack: `krishiv.sql.types` in-process, an older PySpark in a pool worker
+# Stand-ins for what the host's types lack: an older PySpark in a pool worker
 # (no input or declared return type of such a client can be one of them).
 if "TimeType" not in globals():
 
     class TimeType(AtomicType):
-        """Stands in for ``pyspark.sql.types.TimeType`` (``TIME(6)``): made for a ``time64`` input column."""
+        """Stands in for ``pyspark.sql.types.TimeType`` in a PySpark 3.5 or 4.0 worker (``time64`` input columns)."""
 
         def __init__(self, precision: int = 6) -> None:
             self.precision = precision

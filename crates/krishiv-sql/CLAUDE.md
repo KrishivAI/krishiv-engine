@@ -67,7 +67,9 @@ Paths are relative to this crate.
 - `OVER w` resolves as Spark's `WindowsSubstitution`: the innermost `WINDOW` clause around decides (derived
   tables in its `FROM` see it, subquery expressions do not); a name it lacks is `MISSING_WINDOW_SPECIFICATION`
   at lowering; with no clause around, the name stays in the IR for the analyzer. `n PRECEDING` is `-(n)`.
-- Lowering mirrors Spark's `AstBuilder` shapes (comma joins fold left into inner joins, balanced `AND`/`OR`,
+- Lowering mirrors Spark's `AstBuilder` shapes (comma joins fold left into inner joins, and what follows a comma
+  item applies to all before it: `a, b JOIN c` is `(a, b) JOIN c` unless `ParserOptions::ansi_relation_precedence`;
+  balanced `AND`/`OR`,
   `<>` as `not(==)`, `HAVING` as a filter over the aggregate); the TPC-H oracle is `krishiv-plan`'s hand-built
   plans. Constructs the IR lacks fail with `KRISHIV_UNSUPPORTED_FEATURE` naming the construct, never silently.
   Recursion follows the tree (bounded by the parser) and hops to a fresh stack every `STEP` levels; join lists
@@ -81,7 +83,8 @@ Paths are relative to this crate.
 
 - `CREATE [OR REPLACE] [TEMPORARY] FUNCTION` / `DROP FUNCTION` (`parser/function.rs`): the parameters are `CREATE TABLE`
   column definitions, the body keeps its span, `name => value` lowers to the call's `arg_names`
-  (the analyzer uses them for SQL functions and the built-ins with a named signature, and refuses them elsewhere).
+  (the analyzer uses them for SQL functions and the built-ins with a named signature, passes them on to Python UDFs
+  from Spark 4.0, and refuses them elsewhere).
 
 ## ADRs (in `../krishiv-internal/adr/`)
 0003, 0008, 0012, 0038

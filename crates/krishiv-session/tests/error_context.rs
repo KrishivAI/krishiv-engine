@@ -81,6 +81,76 @@ fn table_or_view_not_found() {
     insta::assert_snapshot!(render_with_context(&e, sql));
 }
 
+/// An uncorrelated scalar subquery of several rows points at the subquery, parentheses
+/// included, with ANSI on or off (Spark 4.2.0, executed).
+#[test]
+fn a_scalar_subquery_of_two_rows_points_at_the_subquery() {
+    const T: &str = "(VALUES (1), (2) t(a))";
+    for ansi in ["true", "false"] {
+        let s = Session::new().unwrap();
+        block_on(s.sql(&format!("SET spark.sql.ansi.enabled = {ansi}"))).unwrap();
+        for (head, tail) in [
+            ("SELECT ", " AS x"),
+            ("SELECT 1 + ", ""),
+            ("SELECT * FROM VALUES (1) u(b) WHERE b = ", ""),
+            ("SELECT 1,\n  ", ""),
+        ] {
+            let subquery = format!("(SELECT a\n FROM {T})");
+            let sql = format!("{head}{subquery}{tail}");
+            let e = block_on(async { s.sql(&sql).await?.collect().await }).expect_err(&sql);
+            assert_eq!(e.error_class(), ErrorClass::ScalarSubqueryTooManyRows);
+            let stop = head.len() + subquery.len() - 1;
+            assert_eq!(span(&e), (head.len(), stop, subquery.as_str()), "{sql}");
+        }
+    }
+}
+
+/// `SET VAR` points at the subquery too (Spark 4.2.0, executed).
+#[test]
+fn set_variable_points_at_the_scalar_subquery() {
+    let s = Session::new().unwrap();
+    block_on(s.sql("DECLARE VARIABLE x INT")).unwrap();
+    let sql = "SET VAR x = (SELECT a FROM VALUES (1), (2) t(a))";
+    let e = block_on(async { s.sql(sql).await?.collect().await }).expect_err(sql);
+    assert_eq!(e.error_class(), ErrorClass::ScalarSubqueryTooManyRows);
+    assert_eq!(span(&e), (12, sql.len() - 1, &sql[12..]));
+}
+
+/// In a script the span is in the script's own text, in a statement and in a condition (Spark
+/// 4.2.0, executed).
+#[test]
+fn a_script_points_at_the_scalar_subquery() {
+    const T: &str = "VALUES (1), (2) t(a)";
+    let two = format!("(SELECT a FROM {T})");
+    let flags = format!("(SELECT a > 0 FROM {T})");
+    for (sql, subquery) in [
+        (format!("BEGIN\n  SELECT 2;\n  SELECT {two};\nEND"), &two),
+        (
+            format!("BEGIN\n  IF {flags} THEN\n    SELECT 1;\n  END IF;\nEND"),
+            &flags,
+        ),
+    ] {
+        let s = Session::new().unwrap();
+        block_on(s.sql("SET spark.sql.scripting.enabled = true")).unwrap();
+        let e = block_on(async { s.sql(&sql).await?.collect().await }).expect_err(&sql);
+        assert_eq!(e.error_class(), ErrorClass::ScalarSubqueryTooManyRows);
+        assert!(!e.query_contexts().is_empty(), "{sql}: {e}");
+        let start = sql.find(subquery.as_str()).unwrap();
+        let stop = start + subquery.len() - 1;
+        assert_eq!(span(&e), (start, stop, subquery.as_str()), "{sql}");
+    }
+}
+
+/// A correlated scalar subquery carries no context, as in Spark 4.2.0.
+#[test]
+fn a_correlated_scalar_subquery_of_two_rows_has_no_context() {
+    let sql = "SELECT (SELECT b FROM VALUES (1, 10), (1, 11) u(k, b) WHERE k = a) \
+               FROM VALUES (1) t(a)";
+    let e = fails(sql);
+    assert_eq!(e.error_class(), ErrorClass::ScalarSubqueryTooManyRows);
+    assert!(e.query_contexts().is_empty(), "{:?}", e.query_contexts());
+}
+
 #[test]
 fn parse_error() {
     let sql = "SELECT *\nFORM t";
