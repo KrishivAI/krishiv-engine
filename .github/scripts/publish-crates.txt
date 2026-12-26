@@ -5,6 +5,8 @@ krishiv-kernels
 krishiv-udf-sdk
 krishiv-connector-sdk
 krishiv-udf-sandbox
+krishiv-ai-sdk
+krishiv-ai
 krishiv-memory
 krishiv-store
 krishiv-io

@@ -14,7 +14,7 @@
 //! one are not); a call over another
 //! call's result, or calls of another eval type, go in a node above.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use krishiv_common::error::{KrishivError, UnsupportedFeaturePythonUdfInOnClause};
@@ -24,6 +24,7 @@ use krishiv_plan::{
 };
 use krishiv_types::DataType;
 
+use super::ai_guard::{has_ai_call, holds_call};
 use super::build::{Planned, Planner, has_subquery, internal};
 use super::explain::ExplainNode;
 use super::runtime_filter::kept;
@@ -126,21 +127,34 @@ fn innermost(e: &Arc<Expr>, out: &mut Vec<Arc<Expr>>, seen: &mut HashSet<usize>)
     e.for_each_child(&mut |c| innermost(c, out, seen));
 }
 
-/// `e` with each call of `columns` replaced by a read of its column.
-fn replaced(e: &Arc<Expr>, columns: &[(Arc<Expr>, BoundColumn)]) -> Result<Arc<Expr>> {
-    Arc::clone(e).transform_up(&mut |n: Arc<Expr>| -> Result<Arc<Expr>> {
-        if python_call(&n).is_none() {
-            return Ok(n);
+/// `exprs` with each call of `columns` replaced by a read of its column. A node the expressions share
+/// stays shared, also between two of them: two copies of a model call would be two requests.
+fn replaced(exprs: &[Arc<Expr>], columns: &[(Arc<Expr>, BoundColumn)]) -> Result<Vec<Arc<Expr>>> {
+    fn within(
+        e: Arc<Expr>,
+        columns: &[(Arc<Expr>, BoundColumn)],
+        done: &mut HashMap<*const Expr, Arc<Expr>>,
+    ) -> Result<Arc<Expr>> {
+        let key = Arc::as_ptr(&e);
+        if let Some(out) = done.get(&key) {
+            return Ok(Arc::clone(out));
         }
-        Ok(columns
-            .iter()
-            .find(|(call, _)| same_call(call, &n))
-            .map_or(n, |(_, column)| {
-                Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Column(
-                    column.clone(),
-                ))))
-            }))
-    })
+        let mut out = e.map_children(|c| within(c, columns, done))?;
+        if python_call(&out).is_some()
+            && let Some((_, column)) = columns.iter().find(|(call, _)| same_call(call, &out))
+        {
+            let read = ExprNode::Resolved(ResolvedExpr::Column(column.clone()));
+            out = Arc::new(Expr::new(read));
+        }
+        done.insert(key, Arc::clone(&out));
+        Ok(out)
+    }
+    // `exprs` keeps every node alive, so an address names one node throughout.
+    let mut done = HashMap::new();
+    exprs
+        .iter()
+        .map(|e| within(Arc::clone(e), columns, &mut done))
+        .collect()
 }
 
 impl Planner<'_> {
@@ -158,7 +172,7 @@ impl Planner<'_> {
     /// [`Self::extract_python`] for the calls `wanted` accepts only (a
     /// join side's: the calls reading only its columns); the others stay in
     /// the expressions.
-    fn extract_python_where(
+    pub(super) fn extract_python_where(
         &mut self,
         mut input: Planned,
         exprs: &[Arc<Expr>],
@@ -193,10 +207,7 @@ impl Planner<'_> {
                 columns.push((call, column));
             }
             input = self.python_eval(input, &columns)?;
-            exprs = exprs
-                .iter()
-                .map(|e| replaced(e, &columns))
-                .collect::<Result<_>>()?;
+            exprs = replaced(&exprs, &columns)?;
         }
     }
 
@@ -286,7 +297,7 @@ impl Planner<'_> {
         }
         let mut conjuncts = Vec::new();
         super::join::conjuncts_of(on, &mut conjuncts);
-        let (udf, rest): (Vec<_>, Vec<_>) = conjuncts.into_iter().partition(|c| has_python_udf(c));
+        let (udf, rest): (Vec<_>, Vec<_>) = conjuncts.into_iter().partition(|c| holds_call(c));
         let condition = match conjoined(rest) {
             Some(rest) => JoinCondition::On(rest),
             None => JoinCondition::None,
@@ -294,7 +305,7 @@ impl Planner<'_> {
         let joined = self.join(left, right, kind, &condition, None)?;
         let predicate =
             conjoined(udf).ok_or_else(|| internal("a Python UDF join without its conjuncts"))?;
-        let (input, exprs) = self.extract_python(joined, std::slice::from_ref(&predicate))?;
+        let (input, exprs) = self.extract_calls(joined, std::slice::from_ref(&predicate))?;
         let predicate = exprs
             .first()
             .ok_or_else(|| internal("a filter without a predicate"))?;
@@ -303,7 +314,6 @@ impl Planner<'_> {
 }
 
 impl Planner<'_> {
-    /// The non-inner case of [`Self::join_with_python_udfs`].
     /// A filter whose predicate calls Python UDFs: the calls evaluated below
     /// it (`PythonEval`), the predicate reading their columns.
     pub(super) fn python_filter(
@@ -312,6 +322,9 @@ impl Planner<'_> {
         predicate: &Arc<Expr>,
     ) -> Result<Planned> {
         let input = self.plan(input)?;
+        if has_ai_call(predicate) {
+            return self.ai_filter(input, predicate);
+        }
         let (input, exprs) = self.extract_python(input, std::slice::from_ref(predicate))?;
         let predicate = exprs
             .first()
@@ -319,6 +332,7 @@ impl Planner<'_> {
         self.filter(input, predicate)
     }
 
+    /// The non-inner case of [`Self::join_with_python_udfs`].
     fn outer_join_with_python_udfs(
         &mut self,
         left: &Arc<LogicalPlan>,
@@ -346,6 +360,9 @@ impl Planner<'_> {
             return Err(KrishivError::from(UnsupportedFeaturePythonUdfInOnClause {
                 join_type: spark_join_type(kind).to_owned(),
             }));
+        }
+        if has_ai_call(on) {
+            return self.outer_join_with_ai_calls((left, right), (lp, rp), hints, kind, on);
         }
         // A side's calls are those reading nothing of the other side: a call
         // over an inner one already extracted reads that call's new column,
@@ -387,7 +404,7 @@ fn visit_calls_in(e: &Expr, f: &mut dyn FnMut(&Expr), seen: &mut HashSet<usize>)
 }
 
 /// `conjuncts` joined by `AND`; `None` when there are none.
-fn conjoined(conjuncts: Vec<Arc<Expr>>) -> Option<Arc<Expr>> {
+pub(super) fn conjoined(conjuncts: Vec<Arc<Expr>>) -> Option<Arc<Expr>> {
     conjuncts.into_iter().reduce(|l, r| {
         let nullable = nullable_of(&l) || nullable_of(&r);
         Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
@@ -426,5 +443,65 @@ fn spark_join_type(kind: JoinKind) -> &'static str {
         JoinKind::LeftSemi => "LEFT SEMI",
         JoinKind::LeftAnti => "LEFT ANTI",
         _ => "EXISTENCE",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use krishiv_plan::{
+        AttrId, BoundColumn, Builtin, Expr, ExprNode, FunctionId, FunctionKind, PythonEvalType,
+        ResolvedExpr, ResolvedFunction,
+    };
+    use krishiv_types::DataType;
+
+    use super::replaced;
+    use crate::planner::ai_guard::boolean_call;
+
+    /// Two expressions over one node (a model call in a query) still share it once the Python UDF
+    /// call below it is a column: a copy each would be computed twice.
+    #[test]
+    fn a_node_two_expressions_share_stays_one() {
+        let call = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+            ResolvedFunction {
+                id: FunctionId::PythonUdf {
+                    name: "f".to_owned(),
+                    version: 1,
+                    eval_type: PythonEvalType::ArrowBatched,
+                    thread_safe: true,
+                },
+                kind: FunctionKind::Scalar,
+                args: Vec::new(),
+                distinct: false,
+                filter: None,
+                within_group: Vec::new(),
+                data_type: DataType::Boolean,
+                nullable: true,
+                deterministic: true,
+            },
+        ))));
+        let shared = boolean_call(Builtin::Not, vec![Arc::clone(&call)], true);
+        let over = boolean_call(Builtin::Not, vec![Arc::clone(&shared)], true);
+        let column = BoundColumn {
+            id: AttrId(7),
+            name: "f".to_owned(),
+            data_type: DataType::Boolean,
+            nullable: true,
+        };
+
+        let out = replaced(&[shared, over], &[(call, column)]).unwrap();
+
+        let ExprNode::Resolved(ResolvedExpr::Function(over)) = &out[1].node else {
+            panic!("{:?} is not a call", out[1]);
+        };
+        assert!(Arc::ptr_eq(&out[0], &over.args[0]));
+        let ExprNode::Resolved(ResolvedExpr::Function(shared)) = &out[0].node else {
+            panic!("{:?} is not a call", out[0]);
+        };
+        assert!(matches!(
+            &shared.args[0].node,
+            ExprNode::Resolved(ResolvedExpr::Column(c)) if c.id == AttrId(7)
+        ));
     }
 }

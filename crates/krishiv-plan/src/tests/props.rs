@@ -1156,6 +1156,11 @@ fn m_expr(e: &mut Arc<Expr>, w: &mut Walk) -> bool {
                         eval_type: *eval_type,
                         thread_safe: *thread_safe,
                     },
+                    FunctionId::Ai(call) => {
+                        let mut call = call.clone();
+                        call.model.push('x');
+                        FunctionId::Ai(call)
+                    }
                 };
                 site!(w, *id = other);
                 site!(w, flip(kind, FunctionKind::Scalar, FunctionKind::Window));

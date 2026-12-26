@@ -3264,6 +3264,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "krishiv-ai"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "krishiv-ai-sdk",
+ "krishiv-common",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "krishiv-ai-sdk"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "krishiv-common",
+ "proptest",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "krishiv-alloc"
 version = "0.3.0"
 dependencies = [
@@ -3351,6 +3374,7 @@ dependencies = [
  "getrandom 0.4.3",
  "jiff",
  "krishiv",
+ "krishiv-ai",
  "krishiv-alloc",
  "krishiv-catalogs",
  "krishiv-client",
@@ -3567,12 +3591,14 @@ dependencies = [
  "arrow-row",
  "arrow-schema 60.2.0",
  "arrow-select 60.2.0",
+ "async-trait",
  "codspeed-criterion-compat",
  "console-subscriber",
  "foldhash",
  "futures",
  "hashbrown 0.17.1",
  "insta",
+ "krishiv-ai-sdk",
  "krishiv-common",
  "krishiv-connector-sdk",
  "krishiv-functions",
@@ -3903,11 +3929,13 @@ dependencies = [
  "arrow-array 60.2.0",
  "arrow-cast 60.2.0",
  "arrow-schema 60.2.0",
+ "async-trait",
  "axum",
  "futures",
  "getrandom 0.4.3",
  "hyper-util",
  "krishiv-access-proto",
+ "krishiv-ai",
  "krishiv-common",
  "krishiv-connect-server",
  "krishiv-exec",

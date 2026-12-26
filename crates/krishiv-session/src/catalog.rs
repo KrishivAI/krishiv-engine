@@ -987,6 +987,7 @@ fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical::ScanNode>,
             | PhysNode::WindowGroupLimit { input, .. }
             | PhysNode::Aggregate { input, .. }
             | PhysNode::PythonEval { input, .. }
+            | PhysNode::AiEval { input, .. }
             | PhysNode::PythonMap { input, .. }
             | PhysNode::PythonGroupMap { input, .. }
             | PhysNode::PythonCoGroupMap { input, .. }

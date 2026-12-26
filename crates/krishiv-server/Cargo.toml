@@ -29,6 +29,8 @@ prost = { workspace = true, features = ["derive", "std"], optional = true }
 prost-reflect = { workspace = true, features = ["serde"], optional = true }
 prost-types = { workspace = true, features = ["std"], optional = true }
 reqwest = { workspace = true, features = ["rustls"], optional = true }
+async-trait = { workspace = true, optional = true }
+krishiv-ai = { path = "../krishiv-ai", version = "=0.3.0", optional = true }
 tonic = { workspace = true, features = ["server", "router", "codegen"], optional = true }
 tonic-prost = { workspace = true, optional = true }
 getrandom.workspace = true
@@ -68,13 +70,16 @@ access-external = [
 # The platform's session-open check (MCP-E3, SES-E1a): `access_check::HttpAccessCheck`, a JSON client
 # of `platformd`'s `access:check` over reqwest and rustls, for `krishiv-connect-server`'s gate.
 access-check = ["dep:krishiv-connect-server", "dep:reqwest", "tokio/fs"]
+# The exchange of a session's grant for a token of the platform's AI gateway (`gateway_token`), over the
+# access check's client.
+ai-gateway = ["access-check", "dep:async-trait", "dep:krishiv-ai"]
 # The admin listener over TLS (`tls::serve_capped_tls`, P3-T002 design §3.5).
 tls = ["dep:tokio-rustls", "krishiv-session?/tls"]
 
 [dev-dependencies]
 # Turns on `session` for this package's own test targets, so the UI page tests (`tests/ui_pages.rs`) run
 # under default features too (the coverage gate runs them; without this they were compiled out).
-krishiv-server = { path = ".", features = ["session", "access-external", "access-check"] }
+krishiv-server = { path = ".", features = ["session", "access-external", "access-check", "ai-gateway"] }
 krishiv-session = { path = "../krishiv-session" }
 # The end-to-end test of the `external` provider builds sessions through `provider_sessions`.
 krishiv-connect-server = { path = "../krishiv-connect-server" }

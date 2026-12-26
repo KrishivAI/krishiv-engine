@@ -49,6 +49,30 @@ SQLSTATE `08004`. Only operators see its details: a server sends a client the me
 The admin API cannot answer now: <reason>.
 ~~~
 
+## KRISHIV_AI_BUDGET_EXCEEDED
+
+SQLSTATE `53400`.
+
+~~~text
+The query reached its limit for AI functions: <config> allows <limit>, and the next request would exceed it. No further request was sent. Raise "<config>" or reduce the rows that call <functionName>.
+~~~
+
+## KRISHIV_AI_FUNCTION_CALL_FAILED
+
+SQLSTATE `38000`.
+
+~~~text
+<functionName> failed with the model <model>: <reason>. Check the settings of the model (krishiv.ai.models.*) and of its provider (krishiv.ai.provider.*).
+~~~
+
+## KRISHIV_AI_PROVIDER_UNAVAILABLE
+
+SQLSTATE `08001`.
+
+~~~text
+<functionName> got no answer from the provider of the model <model> after <attempts> attempts: <reason>. Check that the provider runs and that its address (krishiv.ai.provider.*) is right, then run the query again.
+~~~
+
 ## KRISHIV_ARTIFACT_LIMIT
 
 SQLSTATE `53400`.

@@ -1,0 +1,31 @@
+[package]
+name = "krishiv-ai"
+description = "Model declarations and providers for Krishiv's AI functions"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = true
+
+[dependencies]
+async-trait = { workspace = true }
+krishiv-ai-sdk = { path = "../krishiv-ai-sdk", version = "=0.3.0" }
+krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+serde_json = { workspace = true, features = ["std"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+url = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
+
+[features]
+# The fake model server (`testing::FakeModelServer`) for other crates' tests.
+testing = []
+
+[lints]
+workspace = true

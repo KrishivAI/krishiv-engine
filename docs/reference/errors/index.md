@@ -1755,6 +1755,9 @@ Krishiv raises.
 | [`KRISHIV_ADMIN_REQUEST_TOO_LARGE`](krishiv.md#krishiv_admin_request_too_large) | `54000` |
 | [`KRISHIV_ADMIN_UNAUTHENTICATED`](krishiv.md#krishiv_admin_unauthenticated) | `28000` |
 | [`KRISHIV_ADMIN_UNAVAILABLE`](krishiv.md#krishiv_admin_unavailable) | `08004` |
+| [`KRISHIV_AI_BUDGET_EXCEEDED`](krishiv.md#krishiv_ai_budget_exceeded) | `53400` |
+| [`KRISHIV_AI_FUNCTION_CALL_FAILED`](krishiv.md#krishiv_ai_function_call_failed) | `38000` |
+| [`KRISHIV_AI_PROVIDER_UNAVAILABLE`](krishiv.md#krishiv_ai_provider_unavailable) | `08001` |
 | [`KRISHIV_ARTIFACT_LIMIT`](krishiv.md#krishiv_artifact_limit) | `53400` |
 | [`KRISHIV_AUTH_IMPERSONATION_DENIED`](krishiv.md#krishiv_auth_impersonation_denied) | `42501` |
 | [`KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`](krishiv.md#krishiv_catalog_delegation_unavailable) | `42501` |

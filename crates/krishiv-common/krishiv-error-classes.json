@@ -34,6 +34,24 @@
     "sqlState" : "08004",
     "audience" : "operator"
   },
+  "KRISHIV_AI_BUDGET_EXCEEDED" : {
+    "message" : [
+      "The query reached its limit for AI functions: <config> allows <limit>, and the next request would exceed it. No further request was sent. Raise \"<config>\" or reduce the rows that call <functionName>."
+    ],
+    "sqlState" : "53400"
+  },
+  "KRISHIV_AI_FUNCTION_CALL_FAILED" : {
+    "message" : [
+      "<functionName> failed with the model <model>: <reason>. Check the settings of the model (krishiv.ai.models.*) and of its provider (krishiv.ai.provider.*)."
+    ],
+    "sqlState" : "38000"
+  },
+  "KRISHIV_AI_PROVIDER_UNAVAILABLE" : {
+    "message" : [
+      "<functionName> got no answer from the provider of the model <model> after <attempts> attempts: <reason>. Check that the provider runs and that its address (krishiv.ai.provider.*) is right, then run the query again."
+    ],
+    "sqlState" : "08001"
+  },
   "KRISHIV_ARTIFACT_LIMIT" : {
     "message" : [
       "Cannot add the artifact <name>: <limitName> allows at most <limit> bytes. Release the session's artifacts (ReleaseSession, or spark.stop() in the client) or raise \"<limitName>\"."

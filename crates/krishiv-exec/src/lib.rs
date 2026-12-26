@@ -89,6 +89,7 @@ pub mod idle;
 mod input_coalesce;
 // 0.4 M1 (design `0.4-M1-incrementalization` §2): incremental view maintenance state that exec owns
 // (the invertible aggregate state `IncAggregateOp` in krishiv-stream wraps).
+pub mod ai_eval;
 pub mod ivm;
 mod join;
 mod loops;

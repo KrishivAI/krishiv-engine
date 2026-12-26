@@ -43,6 +43,7 @@
 //!   that runs a fragment (design P2-T171, I5). On one worker each exchange
 //!   is lowered into the operators around it ([`instantiate`]).
 
+mod ai;
 mod children;
 pub(crate) mod data;
 mod data_impls;
@@ -68,6 +69,7 @@ mod shared_tests;
 
 mod plan_walks;
 mod union_columns;
+pub use ai::AiCallPlan;
 use plan_walks::{check_shared_reads, next_exchange_id};
 pub(crate) use union_columns::{same_columns, union_mismatch};
 
@@ -481,6 +483,17 @@ pub enum PhysNode {
         layout: Vec<AttrId>,
         /// The calls, in output column order.
         calls: Vec<PythonCallPlan>,
+    },
+    /// The rows of `input`, then one column per model call. A call runs for
+    /// the rows its guard accepts and is NULL for the others; rows with equal
+    /// inputs may share one request.
+    AiEval {
+        /// The input.
+        input: Box<PhysNode>,
+        /// The attribute of each input column.
+        layout: Vec<AttrId>,
+        /// The calls, in output column order.
+        calls: Vec<AiCallPlan>,
     },
     /// `mapInPandas` / `mapInArrow` (design P3-T085 §3.1): each partition
     /// of `input` sent to a Python UDF task; the rows are what it yields.

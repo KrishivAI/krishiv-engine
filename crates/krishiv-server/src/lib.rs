@@ -34,9 +34,13 @@ pub mod admin_v1;
 mod advice;
 pub mod drain;
 pub mod embed;
+#[cfg(feature = "ai-gateway")]
+pub mod gateway_token;
 pub mod guard;
 pub mod internal;
 pub mod pages;
+#[cfg(feature = "access-check")]
+mod platform_http;
 pub mod readiness;
 mod streams;
 #[cfg(feature = "tls")]

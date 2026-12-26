@@ -376,7 +376,7 @@ pub(super) fn pretty_node(
             let op = match &f.id {
                 FunctionId::Builtin(b) => Some(*b),
                 FunctionId::Registry { name, .. } => builtin_op(name, f.args.len()),
-                FunctionId::Udf { .. } | FunctionId::PythonUdf { .. } => None,
+                FunctionId::Udf { .. } | FunctionId::PythonUdf { .. } | FunctionId::Ai(_) => None,
             };
             // As above: the argument children come first, then the
             // filter child, then any ordering keys.

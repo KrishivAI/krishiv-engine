@@ -18,6 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Display, Formatter, Write};
 
 use krishiv_common::secret::SecretUrl;
+use twox_hash::XxHash3_128;
 
 use crate::walk::{self, Node};
 use crate::{
@@ -89,7 +90,8 @@ thread_local! {
 
 /// `e` as text for comparing expressions inside the engine (an aggregate's
 /// identity, a grouping key's): the display without redaction, so two calls
-/// that differ only in an AES key stay different. Never show or log it.
+/// that differ only in an AES key stay different. A text over the display's limit ends in a digest
+/// of the whole expression, so two long expressions differ too. Never show or log it.
 #[doc(hidden)]
 #[must_use]
 pub fn identity_string(e: &Expr) -> String {
@@ -937,6 +939,9 @@ impl Display for Text<'_> {
                     end -= 1;
                 }
                 f.write_str(&text[..end])?;
+                if IDENTITY.with(std::cell::Cell::get) {
+                    return write!(f, "...#{:032x}", digest(self.0));
+                }
                 return f.write_str("...(truncated)");
             }
             written += text.len();
@@ -953,11 +958,59 @@ impl Display for Text<'_> {
     }
 }
 
+/// A digest of the whole text of `root`, which the text itself may be too long to print. Each
+/// shared subtree is hashed once and enters its parents by its digest, so a DAG takes linear time.
+fn digest(root: &Expr) -> u128 {
+    let mut done: HashMap<*const Expr, u128> = HashMap::new();
+    let mut stack = vec![root];
+    let mut pieces = Vec::new();
+    let mut bytes = Vec::new();
+    while let Some(&e) = stack.last() {
+        if done.contains_key(&std::ptr::from_ref(e)) {
+            stack.pop();
+            continue;
+        }
+        pieces.clear();
+        expr_pieces(e, &mut pieces);
+        let waiting = stack.len();
+        stack.extend(pieces.iter().filter_map(|p| match p {
+            Piece::Expr(child) if !done.contains_key(&std::ptr::from_ref(*child)) => Some(*child),
+            _ => None,
+        }));
+        if stack.len() > waiting {
+            continue;
+        }
+        bytes.clear();
+        for piece in &pieces {
+            let text: &str = match piece {
+                Piece::Expr(child) => {
+                    bytes.push(1);
+                    let child = done.get(&std::ptr::from_ref(*child)).copied();
+                    bytes.extend_from_slice(&child.unwrap_or_default().to_le_bytes());
+                    continue;
+                }
+                Piece::Str(s) => s,
+                Piece::Owned(s) => s,
+            };
+            bytes.push(2);
+            bytes.extend_from_slice(&(text.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(text.as_bytes());
+        }
+        done.insert(std::ptr::from_ref(e), XxHash3_128::oneshot(&bytes));
+        stack.pop();
+    }
+    done.get(&std::ptr::from_ref(root))
+        .copied()
+        .unwrap_or_default()
+}
+
 /// A literal's text, never formatting more of a long string or binary
 /// value than an expression can print: the clipped value already overflows
-/// [`MAX_EXPR_TEXT`], so the writer cuts it and adds the marker.
+/// [`MAX_EXPR_TEXT`], so the writer cuts it and adds the marker. An identity's digest needs the
+/// whole value.
 fn literal_text(v: &Literal) -> String {
     match v {
+        v if IDENTITY.with(std::cell::Cell::get) => v.to_string(),
         Literal::String(s) if s.len() > MAX_EXPR_TEXT => {
             let mut end = MAX_EXPR_TEXT + 1;
             while !s.is_char_boundary(end) {
@@ -1096,8 +1149,15 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
                 FunctionId::Builtin(b) => Some(*b),
                 FunctionId::Registry { .. }
                 | FunctionId::Udf { .. }
-                | FunctionId::PythonUdf { .. } => None,
+                | FunctionId::PythonUdf { .. }
+                | FunctionId::Ai(_) => None,
             };
+            // The model and the options are not arguments: only an identity shows them.
+            if let FunctionId::Ai(call) = id
+                && IDENTITY.with(std::cell::Cell::get)
+            {
+                out.push(Piece::Owned(format!("system.ai[{}].", call.identity())));
+            }
             // A session UDF may share a built-in's name: its identity
             // says which (the shown name stays Spark's).
             if let FunctionId::Udf { version, .. } = id

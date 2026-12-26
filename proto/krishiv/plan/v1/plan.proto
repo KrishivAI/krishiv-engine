@@ -225,6 +225,8 @@ message Node {
     StreamDistinctNode stream_distinct = 41;
     // feature: ivm_v1
     StreamAggregateNode stream_recompute_groups = 42;
+    // feature: ai_functions
+    AiEvalNode ai_eval = 43;
   }
 }
 
@@ -570,6 +572,27 @@ message PythonEvalNode {
 message PythonCall {
   uint32 call = 1;
   uint64 output = 2;
+}
+
+// feature: ai_functions
+// The rows of `input`, then one column per model call.
+message AiEvalNode {
+  uint32 input = 1;
+  repeated uint64 layout = 2;
+  repeated AiEvalCall calls = 3;
+}
+
+// feature: ai_functions
+// One call of an `AiEvalNode`.
+message AiEvalCall {
+  // The call expression, whose function is an `AiFunctionCall`.
+  uint32 call = 1;
+  // The ANSI mode its arguments are evaluated in; absent, the query's.
+  optional bool ansi = 2;
+  // True on the rows that send a request; absent, every row sends one.
+  optional uint32 guard = 3;
+  // The attribute of its output column.
+  uint64 output = 4;
 }
 
 // feature: exchange_source
@@ -1767,6 +1790,8 @@ message Function {
     UdfFunction udf = 10;
     // feature: python_udf
     PythonUdfFunction python_udf = 11;
+    // feature: ai_functions
+    AiFunctionCall ai = 12;
   }
   FunctionKind kind = 3;
   repeated uint32 args = 4;
@@ -1801,6 +1826,30 @@ message PythonUdfFunction {
   // Spark's `PythonEvalType` code.
   int32 eval_type = 3;
   bool thread_safe = 4;
+}
+
+// feature: ai_functions
+enum AiFunctionKind {
+  AI_FUNCTION_KIND_UNSPECIFIED = 0;
+  AI_FUNCTION_KIND_COMPLETE = 1;
+  AI_FUNCTION_KIND_EMBED = 2;
+  AI_FUNCTION_KIND_COUNT_TOKENS = 3;
+}
+
+// A call of a model by its declared name. The process that runs the call
+// resolves the name through its own provider registry: an endpoint, a header
+// or a credential is never part of a plan.
+// feature: ai_functions
+message AiFunctionCall {
+  AiFunctionKind function = 1;
+  // The `try_` form: a failed row gives an error value.
+  bool is_try = 2;
+  string model = 3;
+  uint32 template_version = 4;
+  // The answer's schema as the query wrote it.
+  optional string response_format = 5;
+  // The named options, in key order, each key once.
+  repeated MapLiteralEntry options = 6;
 }
 
 // A Spark type.
